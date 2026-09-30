@@ -42,3 +42,28 @@ vulnerabilities:
       node-tar (DoS on a crafted archive) inside the agent CLIs. Perch never hands one an archive;
       what a CLI unpacks is what it fetched for itself, inside the runner's sandbox.
     expired_at: 2026-10-17
+  - id: CVE-2026-102276
+    paths:
+      - "opt/node/lib/node_modules/**"
+    statement: >-
+      brace-expansion (DoS) inside the npm that ships with Node 24.21.0 (npm 11.19.0 bundles
+      5.0.7), not inside anything Perch depends on. Node 24.21.0 is the newest 24.x, and the newest
+      npm (12.2.0) still bundles 5.0.9, below the fixed 5.0.10; the fix has to come from npm. npm in
+      the runner image serves people's own projects inside the sandbox, bounded by that container.
+    expired_at: 2026-10-17
+  - id: CVE-2026-102278
+    paths:
+      - "opt/node/lib/node_modules/**"
+    statement: >-
+      brace-expansion again (uncontrolled recursion), in the same copy bundled by Node's npm. Same
+      tree, same reasoning, same date: fixed in 5.0.11, which no published npm carries yet.
+    expired_at: 2026-10-17
+  - id: CVE-2026-19534
+    paths:
+      - "opt/node/lib/node_modules/**"
+    statement: >-
+      undici (DoS through an unrequested WebSocket subprotocol) inside the npm that ships with Node
+      24.21.0 (npm 11.19.0 bundles 6.27.0; the newest npm, 12.2.0, bundles 6.28.0, below the fixed
+      6.28.1). npm uses it to reach registries, not WebSocket servers, and Perch's own requests do
+      not go through it.
+    expired_at: 2026-10-17

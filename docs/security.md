@@ -77,9 +77,11 @@ passes the scan fails again and somebody looks.
 | CVE-2026-14257, CVE-2026-69152 | `brace-expansion`, inside the agent CLIs | Denial of service in a package Perch does not depend on. The four CLIs are pinned (`deploy/agents.json`, ADR-0152) and each is already at its newest published version; the fix has to come from upstream. | 2026-10-17 |
 | CVE-2026-69192 | `ip-address`, inside the agent CLIs | SSRF through inconsistent parsing. Perch's own outbound requests do not go through it — the gateway and the connectors use their own clients — and no credential is reachable from a runner (spec §1.6). | 2026-10-17 |
 | CVE-2026-73566 | `tar`, inside the agent CLIs | Denial of service on a crafted archive. Perch never hands a CLI an archive; what one unpacks is what it fetched for itself. | 2026-10-17 |
+| CVE-2026-102276, CVE-2026-102278 | `brace-expansion`, inside the npm that ships with Node | Denial of service in npm's own bundled copy (npm 11.19.0 in Node 24.21.0, the newest 24.x). The newest npm, 12.2.0, still bundles a vulnerable version; the fix has to come from npm. | 2026-10-17 |
+| CVE-2026-19534 | `undici`, inside the npm that ships with Node | Denial of service through a WebSocket subprotocol. npm uses it to reach registries, not WebSocket servers, and Perch's own requests do not go through it; no published npm carries the fix yet. | 2026-10-17 |
 
-All four live in `opt/node/lib/node_modules/**` — the tree the runner image installs Codex, Claude
-Code, Gemini CLI and OpenCode into. The entries are scoped to that path, so the same CVE appearing
+All of them live in `opt/node/lib/node_modules/**` — the tree the runner image installs Codex,
+Claude Code, Gemini CLI and OpenCode into, beside the npm that ships with Node. The entries are scoped to that path, so the same CVE appearing
 in Perch's own dependencies still fails the scan. And the runner is the sandbox: it runs agent code
 by design, one container per workspace, with the limits that container was given (and, since
 ADR-0171, with only that workspace's files in it). A denial of service inside one is bounded by what
