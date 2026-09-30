@@ -354,7 +354,8 @@ describe.skipIf(!nativeRequired && nativeError !== "")("the native webview layer
             url?: string;
             loaded?: string | null;
             pageEvents?: boolean;
-            path?: string;
+            method?: string;
+            route?: string;
             status?: number;
             msg?: string;
           };
@@ -369,9 +370,15 @@ describe.skipIf(!nativeRequired && nativeError !== "")("the native webview layer
       expect(report.loaded?.startsWith(report.url ?? "?")).toBe(true);
     } else {
       // Windows: the shell cannot see page loads; the server's request log shows the webview
-      // fetched the app (info level, one line per request).
+      // fetched the app (info level, one line per request). The line names the route pattern,
+      // not the concrete path (ADR-0172): the web app's pages and files are all served by "/*",
+      // and nothing but the webview asks this throwaway server for them.
       const pageRequests = lines.filter(
-        (line) => line.msg === "request" && line.path === "/" && line.status === 200,
+        (line) =>
+          line.msg === "request" &&
+          line.method === "GET" &&
+          line.route === "/*" &&
+          line.status === 200,
       );
       expect(pageRequests.length).toBeGreaterThan(0);
     }
