@@ -29,3 +29,6 @@ blob-report/
 .vscode/*
 !.vscode/extensions.json
 *.log
+
+# Private working notes that must never be published (docs/handoff.md): the review's plan.
+/.review/

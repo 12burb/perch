@@ -4,18 +4,32 @@ Where the last session left the repository, what bit it, and what is next. Writt
 picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.md` and before
 `TASKS.md`; end your own session by updating it. Keep it short: the reasoning lives in the ADRs.
 
-## Where things stand (2026-09-21)
+## Where things stand (2026-09-30)
 
-- **v0.3.0 is released** and every task in `TASKS.md` is checked. `main` was green on all nine CI
-  checks when this file landed. Verify before trusting it:
+- **v0.3.0 is released** and every task in `TASKS.md` is checked. Verify CI before trusting any
+  line here:
   `curl -s https://api.github.com/repos/12burb/perch/commits/main/check-runs | jq '.check_runs[] | [.name, .conclusion]'`.
-- **The code audit is done.** Twelve lenses, 88 distinct findings, every confirmed one fixed with a
-  test that failed first: ADR-0160 (runner child environments), 0161 (OpenCode per environment),
-  0162 (api tokens and membership), 0163 (runner call budgets and reconnects), 0164 (argv and
-  filesystem discipline), 0165 (nothing left running, growing or waiting), 0166 (dependencies
-  declared where used, boundaries checked), 0167 (session pane feed, capped lists, strings through
-  the catalog), 0168 (one test process per workspace, verified image downloads, bounded wake
-  memory, the committed gate).
+- **The code review is two-fifths landed.** The 2026-09-24 review produced 366 findings, and
+  adversarial checks confirmed them. They were merged into 22 batches in three waves, where each
+  wave's batches own disjoint files. Wave 1 (7 batches, 96 fixes, one finding refuted) and the
+  runner isolation work landed at 96fe577: ADR-0170 (verified image downloads) through ADR-0178.
+  **15 batches remain**: wave 2 (bots-runtime, model-and-mcp-gateway, policy-git-ship,
+  realtime-membership, sessions-engines, preview-inspector, webhooks-and-spec-endpoints, web-chat,
+  ci-release) and wave 3 (runner-ops, runner-trust-api, events-cards-background, deploy-config,
+  web-work-settings, cli-laptop). Their ADR numbers are reserved in that order, ADR-0179 to
+  ADR-0193.
+- **The plan for those batches is private.** It lists unfixed security findings in released
+  versions, so it must never be committed to this public repository. The maintainer holds it as
+  `.review/perch-review-plan.md`. `.review/` is gitignored, so put the file there in your checkout.
+  If it is missing, ask the maintainer for it; do not re-run the review. The file carries the
+  working rules for each batch and the owner-side list, which goes to the maintainer only once
+  every batch has landed.
+- **CI on 96fe577 had two red checks, fixed forward on 2026-09-30.** The Windows desktop smoke
+  still read a `path` field that the request log no longer writes (ADR-0172 logs the route pattern
+  instead). The daily image scan found brace-expansion and undici advisories in the npm that ships
+  inside Node 24.21.0. Neither the newest Node 24 nor the newest npm carries the fixes yet, so
+  these are dated exceptions in `.trivyignore.yaml` that return on 2026-10-17, along with the four
+  earlier ones.
 - **Standing directions from the maintainer**, still in force: work lands on `main` directly
   (ADR-0065) with the full local gate green before every push; a red `main` is fixed forward before
   anything else; there are no paid plans and never will be, anyone connects their own models
@@ -41,15 +55,32 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 4. CI diagnosis without a browser: the check runs at
    `https://api.github.com/repos/12burb/perch/commits/<sha>/check-runs`, each one's annotations
    at `/repos/12burb/perch/check-runs/<id>/annotations`, and the job log through the GitHub API
-   (`actions/jobs/<id>/logs`). A push to `main` cancels the run in progress for the previous
-   commit, so a "cancelled" job is not a failure.
+   (`actions/jobs/<id>/logs`). That endpoint redirects to blob storage, which a cloud agent
+   sandbox's proxy may refuse; the GitHub MCP tool `get_job_logs` returns the same text. A push to
+   `main` cancels the run in progress for the previous commit, so a "cancelled" job is not a
+   failure.
 5. Commits: conventional subject, DCO sign-off (`git commit -s`), a body with what, why, the spec
    sections, the acceptance evidence (test names, or a command and its output) and the ADRs added.
    A changeset for every user-visible change; an ADR in `DECISIONS.md` for every choice the spec
    does not make.
+6. Push once per integrated wave, not once per batch. Every push to `main` starts the full CI
+   matrix (macOS, Windows, ARM, the images), and one gated push per wave is the same safety for a
+   fraction of the runs.
+7. On your own machine you need Bun 1.3.11, git and bash (on Windows, use Git Bash or WSL for the
+   gate). Run `bunx playwright install chromium` once for the ct and e2e steps. Docker is needed
+   only for the spikes and the image jobs, which run in CI anyway.
 
 ## What bit us, so it does not bite you
 
+- `git stash` is shared by every worktree of a repository. Two agents stashing in parallel
+  worktrees picked up each other's work. Set work aside by committing it on your own branch.
+- An agent running inside a Workflow must never be sent a message: the message resumes a second,
+  independent copy of it in the same worktree. Stop the workflow instead.
+- When a whole integrated series is cherry-picked again, git re-applies commits whose conflict
+  resolution changed their patch. Pick the remaining commits one at a time.
+- The request log line carries the route pattern (`route`, ADR-0172), not the path. The web app
+  answers under `/*`, so a test that greps server logs must look for the route. Windows-only
+  branches of the desktop tests run only in CI, which is why this showed there first.
 - A test that commits with plain `git` must pass `-c user.name=… -c user.email=…`: CI runners have
   no identity, and the test passes on every laptop.
 - On Windows a killed child holds its working directory for a moment. Await the exit before
@@ -83,12 +114,8 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 
 ## Open items, in order
 
-1. **Signatures on the runner image's downloads.** Bun, Node and uv are fetched from their release
-   pages and checked against the checksums published with the release (ADR-0168). That proves the
-   transfer, not who cut the release. Bun and Node publish signed checksum files and uv publishes
-   attestations; verifying those in `deploy/Dockerfile.runner` is the next step. The image builds
-   in CI on every push ("The agent CLIs in the runner image"), so a wrong step shows within ten
-   minutes.
+1. **The review's remaining 15 batches**: wave 2, then wave 3, following the private plan (see
+   above). Integrate each wave on one branch, run the full gate, and push it to `main` once.
 2. **Unit-test memory.** Watch the check job. If PGlite runs out of memory again inside the api
    workspace's own process, split that run further (by directory) or close what its tests open.
 3. **Renovate's regex managers** (`deploy/agents.json`, the Dockerfile's `BUN_VERSION`,
@@ -97,12 +124,12 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
    the config, the error names the key.
 4. **Windows** is green on the laptop smoke and the PTY, and remains the least exercised platform.
    A Windows-only failure is fixed forward, never skipped or excused.
-5. **Product.** `TASKS.md` is complete. The plan's "Later" row (`docs/spec/PERCH-PLAN.md` §8) holds
-   the candidates: Perch Link (hosted OAuth broker), a Helm chart, SAML/SCIM, push and an offline
-   PWA, voice notes to bots, a bot and connector marketplace, an LSP-rich editor, multi-node
-   runners, Slack and Discord bridges, the `native-code` engine. Choose with the maintainer, then add
-   the task to `TASKS.md` with prerequisites and an acceptance criterion before building; the
-   workflow in `AGENTS.md` §2 takes it from there.
+5. **Product.** `TASKS.md` is complete. Once the review has landed, the plan's "Later" row
+   (`docs/spec/PERCH-PLAN.md` §8) holds the candidates: Perch Link (hosted OAuth broker), a Helm
+   chart, SAML/SCIM, push and an offline PWA, voice notes to bots, a bot and connector marketplace,
+   an LSP-rich editor, multi-node runners, Slack and Discord bridges, the `native-code` engine.
+   Choose with the maintainer, then add the task to `TASKS.md` with prerequisites and an acceptance
+   criterion before building; the workflow in `AGENTS.md` §2 takes it from there.
 
 ## Session log
 
@@ -111,3 +138,10 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   race in the ACP test, and one PGlite out-of-memory in the single-process test run. The
   maintainer's Bun question was answered (stay). The last-mile batch (ADR-0168) and this file
   were written; its gate found the Preview tab's four-second reload (ADR-0169).
+- **2026-09-24/25.** A code review (area and cross-cutting lenses, adversarial verification,
+  366 findings) was planned into 22 batches. Wave 1 and the runner isolation work (ADR-0170 to
+  ADR-0178) were integrated, gated green, and pushed as 96fe577. The wave-2 run stopped at the
+  account's usage limit before it changed anything.
+- **2026-09-30.** Two red checks on 96fe577 were fixed forward: the Windows desktop smoke
+  (route, not path) and npm-in-Node advisories (dated exceptions). The remaining plan was written
+  out privately for the maintainer so that the work can continue from their own machine.
