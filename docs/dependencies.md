@@ -94,7 +94,7 @@ only the packages it declares.
 | `node-pty` | 1.1.0 | spikes/pty only | opt-in probe for the CI platform matrix; trusted install script (compiles from source on Linux) |
 | `@webviewjs/webview` | 0.4.5 | apps/desktop | the desktop window: N-API binding to tao/wry (WebView2, WebKit, WebKitGTK 4.1), prebuilt per platform, Rust stays upstream (ADR-0063) |
 | `@electric-sql/pglite-pgvector` | 0.0.9 | packages/db (from task 0.5), spikes/pglite | pgvector for the PGlite 0.5 line ships as its own package (ADR-0032) |
-| `simple-git` | 4.0.2 | apps/runner | git; v4 refuses a `GIT_*` variable in `.env()` unless it is named in `allowEnvironment` (`asUserGit` in `apps/runner/src/identity.ts`) |
+| `simple-git` | 4.3.0 | apps/runner | git; v4 refuses a `GIT_*` variable in `.env()` unless it is named in `allowEnvironment` (`asUserGit` in `apps/runner/src/identity.ts`) |
 | `chokidar` | 5.0.0 | apps/runner | file watching |
 | `quickjs-emscripten` | 0.32.0 | packages/bots | WASM sandbox for code bots |
 | `arctic` | 3.7.0 | packages/connect | plain OAuth2 providers from manifests |

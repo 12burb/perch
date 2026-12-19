@@ -22,7 +22,7 @@
     "@perch/events": "workspace:*",
     "bun-pty": "0.4.10",
     "chokidar": "5.0.0",
-    "simple-git": "4.0.2",
+    "simple-git": "4.3.0",
     "zod": "4.6.6"
   },
   "devDependencies": {
