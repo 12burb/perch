@@ -156,9 +156,9 @@ install and out of both images (task 4.7, ADR-0153).
 | Image / tool | Pin | Where |
 |---|---|---|
 | `oven/bun` | `1.3.11`, `1.3.11-slim` | `deploy/Dockerfile.api` |
-| `node` | `24.21.0-bookworm-slim` (LTS; the `node` binary for Vite in the api build stage) | `deploy/Dockerfile.api` |
+| `node` | `24.24.0-bookworm-slim` (LTS; the `node` binary for Vite in the api build stage) | `deploy/Dockerfile.api` |
 | `ubuntu` | `24.04` | `deploy/Dockerfile.runner` |
-| Node tarball | `24.21.0` (its signed `SHASUMS256.txt.asc` checked with `gpgv` against `nodejs/release-keys` at the pinned `NODE_KEYS_COMMIT`, then the tarball against the checksums; ADR-0170) | `deploy/Dockerfile.runner` |
+| Node tarball | `24.24.0` (its signed `SHASUMS256.txt.asc` checked with `gpgv` against `nodejs/release-keys` at the pinned `NODE_KEYS_COMMIT`, then the tarball against the checksums; ADR-0170) | `deploy/Dockerfile.runner` |
 | Bun | `1.3.11` (copied out of `oven/bun:1.3.11`, whose build verifies Bun's signature; ADR-0170) | `deploy/Dockerfile.runner` |
 | uv | `0.12.13` (copied out of `ghcr.io/astral-sh/uv:0.12.13`; ADR-0170) | `deploy/Dockerfile.runner` |
 | Playwright Chromium | `1.62.1` | `deploy/Dockerfile.runner` |
@@ -167,7 +167,7 @@ install and out of both images (task 4.7, ADR-0153).
 | `@google/gemini-cli` (Gemini CLI) | `0.60.0` | `deploy/agents.json`, and the ACP table's npx pin |
 | `opencode-ai` (binary) | `1.18.30` (held at `@opencode-ai/sdk`'s version: the client and the server it drives move together) | `deploy/agents.json` |
 | `@agentclientprotocol/codex-acp` | `1.12.0` | `deploy/agents.json`, and the ACP table's npx pin |
-| `@agentclientprotocol/claude-agent-acp` | `0.78.0` | `deploy/agents.json`, and the ACP table's npx pin |
+| `@agentclientprotocol/claude-agent-acp` | `0.90.0` | `deploy/agents.json`, and the ACP table's npx pin |
 | Hermes Agent | `v2026.9.14` (git tag; package version `0.21.3`, extra `[acp]`, Python 3.12) | `deploy/Dockerfile.runner`, `HERMES_VERSION` in `apps/runner/src/hermes.ts` |
 | `caddy` | `2.11.4`, `2.11.4-builder` | `deploy/Dockerfile.caddy` |
 | `pgvector/pgvector` | `0.8.6-pg16` | `deploy/docker-compose.yml` |

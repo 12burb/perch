@@ -36,7 +36,7 @@ RUN mkdir -p /prod \
  && bun install --frozen-lockfile --ignore-scripts --production --omit=peer --filter @perch/runner
 
 FROM ubuntu:${UBUNTU_VERSION} AS base
-ARG NODE_VERSION=24.21.0
+ARG NODE_VERSION=24.24.0
 # Node's release keys, at a commit of nodejs/release-keys: the keyring its signed checksums are
 # checked against (ADR-0170). A release signed by a key newer than this commit fails the build,
 # and the fix is to move the commit forward, which Renovate does.

@@ -121,8 +121,8 @@ macOS, and Windows.
 
 | Image | Built from | Base |
 |---|---|---|
-| `ghcr.io/12burb/perch-api` | `deploy/Dockerfile.api` | `oven/bun:1.3.11` (build, with Node 24.21.0 for Vite) → `oven/bun:1.3.11-slim` |
-| `ghcr.io/12burb/perch-runner` | `deploy/Dockerfile.runner` (repo root context) | `ubuntu:24.04` + Bun 1.3.11, Node 24.21.0, uv 0.12.13, Playwright 1.62.1 Chromium, the runner agent at `/opt/perch` |
+| `ghcr.io/12burb/perch-api` | `deploy/Dockerfile.api` | `oven/bun:1.3.11` (build, with Node 24.24.0 for Vite) → `oven/bun:1.3.11-slim` |
+| `ghcr.io/12burb/perch-runner` | `deploy/Dockerfile.runner` (repo root context) | `ubuntu:24.04` + Bun 1.3.11, Node 24.24.0, uv 0.12.13, Playwright 1.62.1 Chromium, the runner agent at `/opt/perch` |
 | `ghcr.io/12burb/perch-caddy` | `deploy/Dockerfile.caddy` | `caddy:2.11.4` (+ `caddy-dns/<provider>`) |
 | postgres | upstream | `pgvector/pgvector:0.8.6-pg16` |
 | ollama, cloudflared | upstream | `ollama/ollama:0.34.0`, `cloudflare/cloudflared:2026.9.1` |

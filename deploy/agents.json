@@ -21,7 +21,7 @@
       "command": "claude",
       "acp": {
         "package": "@agentclientprotocol/claude-agent-acp",
-        "version": "0.78.0",
+        "version": "0.90.0",
         "command": "claude-agent-acp"
       }
     },
