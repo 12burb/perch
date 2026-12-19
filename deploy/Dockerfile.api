@@ -2,7 +2,7 @@
 # perch/api (spec §8): the api, worker, and supervisor entrypoints in one image.
 # Bun runs the TypeScript sources directly; the web app is built once with Vite (which needs Node).
 ARG BUN_VERSION=1.3.11
-ARG NODE_VERSION=24.21.0
+ARG NODE_VERSION=24.24.0
 
 FROM node:${NODE_VERSION}-bookworm-slim AS node
 

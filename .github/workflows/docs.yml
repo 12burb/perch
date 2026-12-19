@@ -43,7 +43,7 @@ jobs:
           bun-version-file: package.json
       - name: Pages and links
         run: bun scripts/docs-site.ts
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@v6
       - name: Build the site (Astro Starlight, with its Pagefind search index)
         working-directory: docs/site
         env:
@@ -59,4 +59,4 @@ jobs:
         with:
           path: docs/site/dist
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

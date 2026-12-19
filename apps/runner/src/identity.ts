@@ -620,14 +620,41 @@ export function asUser(
   return active ? active.launch(who, argv, env) : { argv: [...argv], env };
 }
 
+/**
+ * The `GIT_*` variables that make git run another program or read other config. simple-git refuses
+ * them when they are handed to `.env()`, and the callers strip them before they get here
+ * (`cloneEnv` in projects.ts); they are never named in `allowEnvironment`.
+ */
+const GIT_PROGRAM_ENV =
+  /^GIT_(ASKPASS|CONFIG.*|EDITOR|EXEC_PATH|EXTERNAL_DIFF|PAGER|PROXY_COMMAND|SEQUENCE_EDITOR|SSH|SSH_COMMAND|TEMPLATE_DIR)$/i;
+
+/**
+ * simple-git 4 rejects a task whose `.env()` carries a `GIT_*` variable that is not named in
+ * `allowEnvironment`. The ones Perch hands it on purpose (`GIT_TERMINAL_PROMPT`, a commit's
+ * `GIT_AUTHOR_*` / `GIT_COMMITTER_*`) are named here; the ones that run a program are not, so
+ * simple-git still refuses those if one ever gets through.
+ */
+function allowedGitEnv(env: Record<string, string>): string[] {
+  return Object.keys(env).filter((key) => /^GIT_/i.test(key) && !GIT_PROGRAM_ENV.test(key));
+}
+
 /** simple-git's options and environment for git as `who` (the wrapper where isolation is on). */
 export function asUserGit(
   who: RunAs,
   env: Record<string, string>,
 ): { options: Partial<SimpleGitOptions>; env: Record<string, string> } {
-  if (!active) return { options: {}, env };
+  if (!active) return { options: { allowEnvironment: allowedGitEnv(env) }, env };
   const git = active.git(who, env);
-  return { options: { binary: git.binary, config: git.config }, env: git.env };
+  return {
+    options: {
+      binary: git.binary,
+      config: git.config,
+      // safe.directory is outside simple-git's built-in list of known-safe keys (ADR-0171).
+      allowConfig: ["safe.directory"],
+      allowEnvironment: allowedGitEnv(git.env),
+    },
+    env: git.env,
+  };
 }
 
 /** `fn`, with `who`'s filesystem credentials where isolation is on; synchronous only. */

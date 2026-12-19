@@ -74,18 +74,18 @@ passes the scan fails again and somebody looks.
 
 | CVE | Where | Why it is accepted | Returns |
 |---|---|---|---|
-| CVE-2026-14257, CVE-2026-69152 | `brace-expansion`, inside the agent CLIs | Denial of service in a package Perch does not depend on. The four CLIs are pinned (`deploy/agents.json`, ADR-0152) and each is already at its newest published version; the fix has to come from upstream. | 2026-10-17 |
-| CVE-2026-69192 | `ip-address`, inside the agent CLIs | SSRF through inconsistent parsing. Perch's own outbound requests do not go through it — the gateway and the connectors use their own clients — and no credential is reachable from a runner (spec §1.6). | 2026-10-17 |
-| CVE-2026-73566 | `tar`, inside the agent CLIs | Denial of service on a crafted archive. Perch never hands a CLI an archive; what one unpacks is what it fetched for itself. | 2026-10-17 |
-| CVE-2026-102276, CVE-2026-102278 | `brace-expansion`, inside the npm that ships with Node | Denial of service in npm's own bundled copy (npm 11.19.0 in Node 24.21.0, the newest 24.x). The newest npm, 12.2.0, still bundles a vulnerable version; the fix has to come from npm. | 2026-10-17 |
-| CVE-2026-19534 | `undici`, inside the npm that ships with Node | Denial of service through a WebSocket subprotocol. npm uses it to reach registries, not WebSocket servers, and Perch's own requests do not go through it; no published npm carries the fix yet. | 2026-10-17 |
+| CVE-2026-140118, CVE-2026-140119, CVE-2026-140229 to CVE-2026-140231, CVE-2026-140234 to CVE-2026-140236, CVE-2026-140238 to CVE-2026-140242, CVE-2026-140244 to CVE-2026-140252 | `tar`, inside the npm that ships with Node | node-tar 7.5.22 in npm's own bundled copy (npm 11.21.3 in Node 24.24.0). The fixes are in node-tar 8.0.0 (one in 7.5.24), and no published npm bundles either yet: 11.21.3 and 12.2.3, the newest of each line, both stay on tar 7.5.x, so the fix has to come from npm. | 2027-01-31 |
 
-All of them live in `opt/node/lib/node_modules/**` — the tree the runner image installs Codex,
-Claude Code, Gemini CLI and OpenCode into, beside the npm that ships with Node. The entries are scoped to that path, so the same CVE appearing
-in Perch's own dependencies still fails the scan. And the runner is the sandbox: it runs agent code
-by design, one container per workspace, with the limits that container was given (and, since
-ADR-0171, with only that workspace's files in it). A denial of service inside one is bounded by what
-it was already allowed to spend.
+All of them live in `opt/node/lib/node_modules/npm/**`, the npm that ships with the runner image's
+Node, and the entries are scoped to that path: the same CVE appearing in Perch's own dependencies or
+in the agent CLIs still fails the scan. npm there unpacks the packages a member installs into their
+own project, and a package can already run its install scripts there as that member, so a crafted
+tarball reaches no further than the package itself could. And the runner is the sandbox: it runs
+agent code by design, one container per workspace, with the limits that container was given (and,
+since ADR-0171, with only that workspace's files in it).
+
+The earlier entries (brace-expansion, ip-address and tar in the agent CLIs and npm, and undici in
+npm) came back on 2026-10-17 and are gone: Node 24.24.0's npm bundles fixed versions of all four.
 
 The disclosure drill asserts that every entry here has a reason and a date that has not passed, so
 an exception cannot quietly become permanent.

@@ -13,6 +13,6 @@
     "test": "bun test"
   },
   "dependencies": {
-    "zod": "4.6.3"
+    "zod": "4.6.6"
   }
 }

@@ -55,7 +55,7 @@ export const ACP_AGENTS: Record<string, AcpAgentSpec> = {
   claude: {
     name: "Claude Agent",
     command: "claude-agent-acp",
-    npx: { package: "@agentclientprotocol/claude-agent-acp@0.78.0" },
+    npx: { package: "@agentclientprotocol/claude-agent-acp@0.90.0" },
   },
   goose: { name: "goose", command: "goose", args: ["acp"] },
   opencode: { name: "OpenCode", command: "opencode", args: ["acp"] },

@@ -88,7 +88,7 @@ the compiled binary) on Linux, macOS, and Windows on every push.
 `Perch-macos-arm64.app.zip`, `perch-desktop-windows-x64.exe`, or `perch-desktop-linux-<arch>` from the
 release page and open it; data lives in `~/.perch`, shared with `perch dev`. `perch-desktop --url
 https://perch.example.com` opens a team instance instead. Details, Linux packages, and the first-launch
-notes for unsigned builds are in `docs/desktop.md`.
+notes for unsigned builds are in [`docs/desktop.md`](docs/desktop.md).
 
 ### From source
 
@@ -112,7 +112,7 @@ Requirements: [Bun](https://bun.sh) 1.3.11 (see `packageManager` in `package.jso
 | `connectors/` | `manifest.yaml` per provider + `connectors.json` |
 | `templates/` | bot templates, starter stacks, demo workspace seed |
 | `deploy/` | `docker-compose.yml`, `Caddyfile`, `Dockerfile.api`, `Dockerfile.runner` |
-| `docs/` | the spec, policies, telemetry, RFCs |
+| `docs/` | the spec, policies, telemetry, RFCs, and a page per feature ([index](docs/README.md)) |
 | `spikes/` | Phase 0 spikes, kept runnable (outcomes in `DECISIONS.md`) |
 
 ## Bring your own brain
@@ -137,7 +137,7 @@ Read [`CONTRIBUTING.md`](CONTRIBUTING.md) (DCO sign-off, no CLA), [`GOVERNANCE.m
 
 ```sh
 bun install --frozen-lockfile
-bun run check        # Biome + typecheck + bun test
+bun run check        # Biome + workflow parse + typecheck + bun test
 bun run dev          # api + web + in-process runner against PGlite
 bun run e2e          # Playwright against the laptop-mode server
 bun run ct           # component tests with axe

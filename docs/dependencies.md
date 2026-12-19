@@ -24,7 +24,7 @@ only the packages it declares.
 | `oauth2-mock-server` | 9.2.0 | root (dev), apps/api (dev) | OIDC provider double for the better-auth generic OIDC test (ADR-0026) |
 | `react`, `react-dom` | 19.3.0 | apps/web; packages/ui (peer + dev) | the peer pin is exact too (ADR-0166) |
 | `@types/react`, `@types/react-dom` | 19.3.0 | apps/web (dev), packages/ui (dev) | |
-| `vite` | 8.3.0 | apps/web (dev), packages/ui (dev) | Rolldown-based Vite 8 |
+| `vite` | 8.3.7 | apps/web (dev), packages/ui (dev) | Rolldown-based Vite 8 |
 | `@vitejs/plugin-react` | 6.1.1 | apps/web (dev), packages/ui (dev) | peer `vite ^8` |
 | `@tanstack/react-router` | 1.170.35 | apps/web | file-based routing |
 | `@tanstack/router-plugin` | 1.168.37 | apps/web (dev) | generates `routeTree.gen.ts` (committed, Biome-ignored; ADR-0050) |
@@ -61,9 +61,9 @@ only the packages it declares.
 | `vite-plugin-pwa` | 1.3.0 | apps/web (dev) | PWA manifest and service worker |
 | `hono` | 4.13.7 | apps/api | `Bun.serve` with native WebSockets |
 | `@hono/zod-openapi` | 1.6.3 | apps/api | OpenAPI document (peer `zod ^4`) |
-| `zod` | 4.6.3 | every package with a boundary | Zod 4 everywhere (Hono, AI SDK, better-auth all accept ^4) |
-| `better-auth` | 1.7.4 | apps/api, apps/web (client) | email + password, generic OIDC, Drizzle adapter; `better-auth/react` client |
-| `@better-auth/passkey` | 1.7.4 | apps/api, apps/web (client) | passkeys moved out of core in better-auth 1.7 |
+| `zod` | 4.6.6 | every package with a boundary | Zod 4 everywhere (Hono, AI SDK, better-auth all accept ^4) |
+| `better-auth` | 1.7.7 | apps/api, apps/web (client) | email + password, generic OIDC, Drizzle adapter; `better-auth/react` client |
+| `@better-auth/passkey` | 1.7.7 | apps/api, apps/web (client) | passkeys moved out of core in better-auth 1.7 |
 | `drizzle-orm` | 0.45.2 | apps/api, packages/db, packages/jobs | one `Db` type over both drivers |
 | `drizzle-kit` | 0.31.10 | packages/db (dev) | the stable line; 1.0 is still an RC (ADR-0024) |
 | `postgres` | 3.4.9 | apps/api, packages/db | postgres.js, team mode |
@@ -86,7 +86,7 @@ only the packages it declares.
 | `@ai-sdk/mistral` | 4.0.43 | packages/gateway | |
 | `@ai-sdk/groq` | 4.0.41 | packages/gateway | |
 | `@ai-sdk/openai-compatible` | 3.0.48 | packages/gateway | Ollama, LM Studio, vLLM, llama.cpp, aggregators |
-| `@modelcontextprotocol/sdk` | 1.30.0 | packages/connect, apps/api, apps/runner | MCP client and server, client auth (CIMD, DCR, PKCE) |
+| `@modelcontextprotocol/sdk` | 1.32.0 | packages/connect, apps/api, apps/runner | MCP client and server, client auth (CIMD, DCR, PKCE) |
 | `@agentclientprotocol/sdk` | 1.4.0 | apps/runner | the official ACP TypeScript SDK (ADR-0021) |
 | `@opencode-ai/sdk` | 1.18.30 | apps/runner | OpenCode server client; the binary is pinned in the runner image |
 | `opencode-ai` | 1.18.30 | spikes only | the npm-distributed OpenCode binary, used by spike 0.4.3 |
@@ -94,7 +94,7 @@ only the packages it declares.
 | `node-pty` | 1.1.0 | spikes/pty only | opt-in probe for the CI platform matrix; trusted install script (compiles from source on Linux) |
 | `@webviewjs/webview` | 0.4.5 | apps/desktop | the desktop window: N-API binding to tao/wry (WebView2, WebKit, WebKitGTK 4.1), prebuilt per platform, Rust stays upstream (ADR-0063) |
 | `@electric-sql/pglite-pgvector` | 0.0.9 | packages/db (from task 0.5), spikes/pglite | pgvector for the PGlite 0.5 line ships as its own package (ADR-0032) |
-| `simple-git` | 3.36.0 | apps/runner | git |
+| `simple-git` | 4.3.0 | apps/runner | git; v4 refuses a `GIT_*` variable in `.env()` unless it is named in `allowEnvironment` (`asUserGit` in `apps/runner/src/identity.ts`) |
 | `chokidar` | 5.0.0 | apps/runner | file watching |
 | `quickjs-emscripten` | 0.32.0 | packages/bots | WASM sandbox for code bots |
 | `arctic` | 3.7.0 | packages/connect | plain OAuth2 providers from manifests |
@@ -122,6 +122,11 @@ workflows; the regex managers in `renovate.json` cover the pins they cannot see:
 `apps/runner/src/hermes.ts`). OpenCode's SDK and binary are one group, as are Playwright's test runner
 and the image's browser build, so each pair moves together.
 
+Transitive packages are pinned only when a security advisory needs a floor that the packages above
+them do not ask for yet: the `overrides` in the root `package.json` (and in `docs/site/package.json`
+for the docs site's own tree) each hold one package at its first fixed version. Each one can go once
+the package that pulls it in requires that version or newer itself.
+
 Agent eyes are not a dependency: `PERCH_PLAYWRIGHT_MCP` names the `@playwright/mcp` command an operator
 chose for their runner image, and the runner spawns it as given (`docs/inspector.md`).
 
@@ -146,14 +151,14 @@ install and out of both images (task 4.7, ADR-0153).
 |---|---|---|
 | `astro` | `7.3.3` | `docs/site/package.json` |
 | `@astrojs/starlight` | `0.42.1` | `docs/site/package.json` (search is its own Pagefind index, built at build time) |
-| `sharp` | `0.35.4` | `docs/site/package.json` (Astro's image pipeline) |
+| `sharp` | `0.35.5` | `docs/site/package.json` (Astro's image pipeline) |
 
 | Image / tool | Pin | Where |
 |---|---|---|
 | `oven/bun` | `1.3.11`, `1.3.11-slim` | `deploy/Dockerfile.api` |
-| `node` | `24.21.0-bookworm-slim` (LTS; the `node` binary for Vite in the api build stage) | `deploy/Dockerfile.api` |
+| `node` | `24.24.0-bookworm-slim` (LTS; the `node` binary for Vite in the api build stage) | `deploy/Dockerfile.api` |
 | `ubuntu` | `24.04` | `deploy/Dockerfile.runner` |
-| Node tarball | `24.21.0` (its signed `SHASUMS256.txt.asc` checked with `gpgv` against `nodejs/release-keys` at the pinned `NODE_KEYS_COMMIT`, then the tarball against the checksums; ADR-0170) | `deploy/Dockerfile.runner` |
+| Node tarball | `24.24.0` (its signed `SHASUMS256.txt.asc` checked with `gpgv` against `nodejs/release-keys` at the pinned `NODE_KEYS_COMMIT`, then the tarball against the checksums; ADR-0170) | `deploy/Dockerfile.runner` |
 | Bun | `1.3.11` (copied out of `oven/bun:1.3.11`, whose build verifies Bun's signature; ADR-0170) | `deploy/Dockerfile.runner` |
 | uv | `0.12.13` (copied out of `ghcr.io/astral-sh/uv:0.12.13`; ADR-0170) | `deploy/Dockerfile.runner` |
 | Playwright Chromium | `1.62.1` | `deploy/Dockerfile.runner` |
@@ -162,7 +167,7 @@ install and out of both images (task 4.7, ADR-0153).
 | `@google/gemini-cli` (Gemini CLI) | `0.60.0` | `deploy/agents.json`, and the ACP table's npx pin |
 | `opencode-ai` (binary) | `1.18.30` (held at `@opencode-ai/sdk`'s version: the client and the server it drives move together) | `deploy/agents.json` |
 | `@agentclientprotocol/codex-acp` | `1.12.0` | `deploy/agents.json`, and the ACP table's npx pin |
-| `@agentclientprotocol/claude-agent-acp` | `0.78.0` | `deploy/agents.json`, and the ACP table's npx pin |
+| `@agentclientprotocol/claude-agent-acp` | `0.90.0` | `deploy/agents.json`, and the ACP table's npx pin |
 | Hermes Agent | `v2026.9.14` (git tag; package version `0.21.3`, extra `[acp]`, Python 3.12) | `deploy/Dockerfile.runner`, `HERMES_VERSION` in `apps/runner/src/hermes.ts` |
 | `caddy` | `2.11.4`, `2.11.4-builder` | `deploy/Dockerfile.caddy` |
 | `pgvector/pgvector` | `0.8.6-pg16` | `deploy/docker-compose.yml` |

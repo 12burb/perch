@@ -125,6 +125,7 @@ describe("projects on a runner", () => {
         GIT_DIR: "/elsewhere",
         GIT_EDITOR: "vim",
         EDITOR: "vim",
+        VISUAL: "vim",
         GIT_PAGER: "less",
         UNSET: undefined,
       },
