@@ -49,7 +49,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers \
     PATH=/opt/bun/bin:/opt/uv:/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Ubuntu security updates for the base image first, as the api image does for Debian: CI and the
+# daily scan gate on Trivy's fixed HIGH/CRITICAL findings, and a base tag can trail its own updates.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
       ca-certificates curl gpgv unzip xz-utils git ripgrep tmux openssh-client jq less procps \
       python3 python3-venv build-essential pkg-config \
     && rm -rf /var/lib/apt/lists/*
