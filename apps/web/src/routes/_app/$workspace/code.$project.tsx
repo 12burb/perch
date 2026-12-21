@@ -11,6 +11,7 @@ import { api, unwrap } from "../../../lib/api.ts";
 import { projectsQuery, sessionsQuery } from "../../../lib/queries.ts";
 import { useAppShell } from "../../../shell/app-shell.tsx";
 import { ModePage } from "../../../shell/mode-page.tsx";
+import { useOpenDrawer } from "../../../shell/open-drawer.ts";
 
 // xterm.js loads when the drawer first shows the terminal, not with the editor route.
 const TerminalDrawer = lazy(() =>
@@ -164,10 +165,11 @@ function ProjectCode() {
   }, [workspaceId, projectId, queryClient, openSession]);
 
   /** A run action types its command in the terminal, so the drawer opens on that tab. */
+  const openDrawer = useOpenDrawer(shell);
   const showTerminal = useCallback(() => {
     setDrawerTab("terminal");
-    shell.onStateChange({ ...shell.state, drawerOpen: true });
-  }, [shell]);
+    openDrawer();
+  }, [openDrawer]);
 
   // The panel holds the session pane (spec §4: panel = agent session) while ?session= names one.
   // Keyed by the session: a dialog, a rename form, a diff scope or accepted hunks belong to the
