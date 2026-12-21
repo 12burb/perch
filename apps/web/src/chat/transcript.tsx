@@ -592,6 +592,10 @@ export function ChannelTranscript(props: {
     },
     onError: (err: unknown) => setError(message(err)),
   });
+  /** What the composer waits on: a refusal is on screen by then, and gives the box its text back. */
+  const say = async (input: { text: string; threadRootId?: string }) => {
+    await send.mutateAsync(input);
+  };
 
   const patch = useMutation({
     mutationFn: async (input: {
@@ -937,10 +941,7 @@ export function ChannelTranscript(props: {
             }
             suggest={suggest}
             onSend={(text) =>
-              send.mutate({
-                text,
-                ...(openThread && props.chat ? { threadRootId: openThread } : {}),
-              })
+              say({ text, ...(openThread && props.chat ? { threadRootId: openThread } : {}) })
             }
           />
         </div>
@@ -976,7 +977,7 @@ export function ChannelTranscript(props: {
                 label={t("chat.threadComposer")}
                 placeholder={t("chat.threadComposerPlaceholder")}
                 suggest={suggest}
-                onSend={(text) => send.mutate({ text, threadRootId: threadRoot })}
+                onSend={(text) => say({ text, threadRootId: threadRoot })}
               />
             </div>
           ) : null}
