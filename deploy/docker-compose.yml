@@ -81,7 +81,8 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: perch
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # Required: postgres refuses to initialise with an empty password. `perch init` generates one.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (e.g. openssl rand -hex 24)}
       POSTGRES_DB: perch
     volumes:
       - pgdata:/var/lib/postgresql/data

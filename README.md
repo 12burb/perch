@@ -37,7 +37,8 @@ mkdir perch && cd perch
 curl -fsSL https://raw.githubusercontent.com/12burb/perch/main/deploy/docker-compose.yml -o docker-compose.yml
 curl -fsSL https://raw.githubusercontent.com/12burb/perch/main/deploy/Caddyfile -o Caddyfile
 curl -fsSL https://raw.githubusercontent.com/12burb/perch/main/.env.example -o .env
-# edit .env: set PERCH_PUBLIC_URL and PERCH_MASTER_KEY (openssl rand -base64 32)
+# edit .env: set PERCH_PUBLIC_URL, PERCH_MASTER_KEY (openssl rand -base64 32),
+# and POSTGRES_PASSWORD (any strong value, e.g. openssl rand -hex 24) — postgres won't start without it
 docker compose up -d
 ```
 
