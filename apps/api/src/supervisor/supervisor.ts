@@ -203,7 +203,9 @@ export function createSupervisor(deps: SupervisorDeps) {
     const { token, row } = await mintRunnerToken(db, runner.id);
     const revoked = await revokeOtherRunnerTokens(db, runner.id, row.id);
     const containerId = await docker.create({
-      name: `perch-runner-${runner.id.slice(0, 8)}`,
+      // The end of the id: a UUIDv7 starts with the time, so runners made in the same minute share
+      // its first characters, and Docker refuses the second container of a name.
+      name: `perch-runner-${runner.id.slice(-12)}`,
       image: config.image,
       labels: {
         [RUNNER_LABELS.role]: RUNNER_ROLE,

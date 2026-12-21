@@ -70,6 +70,10 @@ function fakeDocker(self: SelfInfo = { mounts: [], networks: [] }) {
       );
     },
     async create(spec) {
+      // Docker's own rule: one container per name.
+      if ([...containers.values()].some((one) => one.name === spec.name)) {
+        throw new Error(`Conflict. The container name "/${spec.name}" is already in use`);
+      }
       const id = `c${++seq}`.padEnd(12, "0");
       containers.set(id, {
         id,
