@@ -140,7 +140,7 @@ const miniDocument = {
   },
 };
 
-const miniWindow = {
+export const miniWindow = {
   event: undefined,
   document: miniDocument,
   HTMLIFrameElement: class {},

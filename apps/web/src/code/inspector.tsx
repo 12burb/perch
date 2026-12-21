@@ -152,13 +152,13 @@ export function useInspector(
     [frame, nonce],
   );
 
-  const toggle = useCallback(() => {
-    setOn((value) => {
-      post({ type: value ? "disable" : "enable" });
-      if (!value) post({ type: "tree" });
-      return !value;
-    });
-  }, [post]);
+  const toggle = useCallback(() => setOn((value) => !value), []);
+  // Said to every page that loads, not only when the button is pressed: a reload, the dev server's
+  // own included, brings a new client that starts switched off under a button that still says on.
+  useEffect(() => {
+    post({ type: on ? "enable" : "disable" });
+    if (on) post({ type: "tree" });
+  }, [on, post]);
 
   const reveal = useCallback((path: number[]) => post({ type: "reveal", path }), [post]);
   /** A tweak in the page, before anybody writes it to source (task 3.21). */
