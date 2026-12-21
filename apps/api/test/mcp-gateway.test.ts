@@ -380,6 +380,51 @@ describe("the MCP gateway (task 1.17)", () => {
     ).toBe(true);
   }, 30_000);
 
+  test("a session's token stops working when its person leaves the workspace", async () => {
+    // A workspace connection, which outlives anybody's membership, granted to Pat's session.
+    const pat = await signUp("Pat", "pat-mcp@perch.test");
+    const patId = ((await call("/api/me", pat.cookie)) as { body: { id: string } }).body.id;
+    const invite = (await call(`/api/workspaces/${ws}/invites`, cookie, {
+      method: "POST",
+      json: { email: "pat-mcp@perch.test", role: "member" },
+    })) as { body: { accept_url: string } };
+    const code = invite.body.accept_url.split("/invite/")[1] ?? "";
+    await call(`/api/invites/${code}/accept`, pat.cookie, { method: "POST" });
+    const shared = (await call(`/api/workspaces/${ws}/connections`, cookie, {
+      method: "POST",
+      json: {
+        kind: "token",
+        provider: "github",
+        owner_type: "workspace",
+        token: PAT,
+        api_base: upstreamUrl,
+        mcp_url: `${upstreamUrl}/mcp`,
+      },
+    })) as { status: number; body: { id: string } };
+    expect(shared.status).toBe(201);
+    const patSession = crypto.randomUUID();
+    await upsertGrant(booted.db.db, {
+      connectionId: shared.body.id,
+      subjectType: "session",
+      subjectId: patSession,
+      allowedTools: null,
+      requiresPermission: null,
+      channels: null,
+      obo: false,
+      grantedBy: userId,
+    });
+    const { token } = await sessionToken(patId, patSession);
+    const url = `${base}/mcp/${shared.body.id}`;
+    const list = { method: "tools/list", params: {} };
+    expect((await rpc(url, token, list)).status).toBe(200);
+
+    const removed = await call(`/api/workspaces/${ws}/members/${patId}`, cookie, {
+      method: "DELETE",
+    });
+    expect(removed.status).toBe(204);
+    expect((await rpc(url, token, list)).status).toBe(401);
+  }, 30_000);
+
   test("no token, no gateway", async () => {
     const res = await fetch(gatewayUrl, {
       method: "POST",

@@ -267,6 +267,9 @@ async function callerOf(header: string | undefined, deps: Deps): Promise<Caller 
   if (!token) return null;
   const claims = await verifyToolToken(deps.env.sessionSecret, token);
   if (!claims) return null;
+  // It lasts twelve hours and speaks for a person; somebody removed from the workspace is refused
+  // here for the same reason their api token is.
+  if (!(await findMembership(deps.db.db, claims.ws, claims.user))) return null;
   return {
     workspaceId: claims.ws,
     userId: claims.user,
