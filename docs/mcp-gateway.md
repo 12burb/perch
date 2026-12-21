@@ -33,7 +33,8 @@ tools. A connection outage is not a broken turn.
 
 A grant may name the tools a session may use. With no list, the session sees everything the
 provider offers; with one, `tools/list` shows only those and a call to anything else is refused
-before the provider is contacted at all.
+before the provider is contacted at all. A tool the grant marks `requires_permission` is neither
+listed nor run here: nobody is there to say yes to it.
 
 ## The audit
 

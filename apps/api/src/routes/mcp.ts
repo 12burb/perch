@@ -109,13 +109,13 @@ export function registerMcp(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       connectionId,
     );
     if (!connection) throw PerchError.notFound("connection");
-    const allowList = await deps.mcp.allowListFor(connection, caller.sessionId);
+    const grant = await deps.mcp.grantFor(connection, caller.sessionId);
 
     const by: ActorContext = {
       actor: { type: "user", id: caller.userId },
       meta: { requestId: c.get("requestId") },
     };
-    const server = mcpServerFor(deps, connection, allowList, caller, by);
+    const server = mcpServerFor(deps, connection, grant, caller, by);
     // Stateless: every request stands alone, which is what a proxy in front of someone else's
     // server can honestly promise.
     const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
@@ -173,7 +173,7 @@ function localServerFor(deps: Deps, row: McpServer, caller: Caller, by: ActorCon
 function mcpServerFor(
   deps: Deps,
   connection: Connection,
-  allowList: string[] | null,
+  grant: { allowList: string[] | null; needsPerson: string[] },
   caller: Caller,
   by: ActorContext,
 ): Server {
@@ -182,20 +182,22 @@ function mcpServerFor(
     { capabilities: { tools: {} } },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => {
-    const tools = await deps.mcp.tools(connection, allowList);
+    const tools = await deps.mcp.tools(connection, grant.allowList);
     return {
-      tools: tools.map((tool) => ({
-        name: tool.name,
-        ...(tool.description ? { description: tool.description } : {}),
-        // The upstream's own schema, passed through: Perch does not get to reinterpret it.
-        inputSchema: (tool.inputSchema ?? { type: "object" }) as { type: "object" },
-      })),
+      tools: tools
+        .filter((tool) => !grant.needsPerson.includes(tool.name))
+        .map((tool) => ({
+          name: tool.name,
+          ...(tool.description ? { description: tool.description } : {}),
+          // The upstream's own schema, passed through: Perch does not get to reinterpret it.
+          inputSchema: (tool.inputSchema ?? { type: "object" }) as { type: "object" },
+        })),
     };
   });
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const result = await deps.mcp.call({
       connection,
-      allowList,
+      ...grant,
       tool: request.params.name,
       args: request.params.arguments ?? {},
       by,

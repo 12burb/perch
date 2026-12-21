@@ -9,6 +9,7 @@ import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
 import { upsertGrant } from "../src/repos/connections.ts";
 import { type RunningServer, serve } from "../src/server.ts";
+import { mintToolToken } from "../src/services/mcp.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /**
@@ -239,6 +240,16 @@ describe("the MCP gateway (task 1.17)", () => {
   let sessionId = "";
   let userId = "";
 
+  /** A gateway token as Perch mints one for a session. */
+  const sessionToken = async (user = userId, session = sessionId) => ({
+    token: await mintToolToken(booted.env.sessionSecret, {
+      ws,
+      user,
+      session,
+      exp: Date.now() + 60_000,
+    }),
+  });
+
   test("an agent lists issues through the gateway, and the token stays behind", async () => {
     const owner = await signUp("Mo", "mo-mcp@perch.test");
     cookie = owner.cookie;
@@ -340,6 +351,33 @@ describe("the MCP gateway (task 1.17)", () => {
     const rows = await auditRows(cookie, ws);
     const denied = rows.find((row) => row.details.outcome === "denied");
     expect(denied?.details).toMatchObject({ tool: "list_issues", connectionId });
+  }, 30_000);
+
+  test("a tool the grant keeps for a person's yes is not one a session may just call", async () => {
+    const { token } = await sessionToken();
+    await upsertGrant(booted.db.db, {
+      connectionId,
+      subjectType: "session",
+      subjectId: sessionId,
+      allowedTools: null,
+      requiresPermission: ["create_issue"],
+      channels: null,
+      obo: true,
+      grantedBy: userId,
+    });
+    const listed = await rpc(gatewayUrl, token, { method: "tools/list", params: {} });
+    expect(toolNames(listed.json)).toEqual(["list_issues"]);
+    const before = called.length;
+    const refused = await rpc(gatewayUrl, token, {
+      method: "tools/call",
+      params: { name: "create_issue", arguments: { title: "nobody said yes" } },
+    });
+    expect(JSON.stringify(refused.json)).toContain("person's permission");
+    expect(called.length).toBe(before);
+    const rows = await auditRows(cookie, ws);
+    expect(
+      rows.some((row) => row.details.tool === "create_issue" && row.details.outcome === "denied"),
+    ).toBe(true);
   }, 30_000);
 
   test("no token, no gateway", async () => {
