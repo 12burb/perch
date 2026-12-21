@@ -307,8 +307,8 @@ export function fetchable(raw: string): URL {
     if (a === 192 && b === 168) return true;
     return false;
   })();
-  const privateV6 =
-    host === "::1" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd");
+  // Only an address has a colon in it: `fda.gov` is a name that begins like a private one.
+  const privateV6 = host === "::1" || /^(fe80|f[cd][0-9a-f]{0,2}):/.test(host);
   if (privateName || privateV4 || privateV6) {
     throw PerchError.validation("that address is not reachable from a bot");
   }
