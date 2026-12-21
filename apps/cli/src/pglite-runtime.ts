@@ -5,7 +5,7 @@
  * handed to PGlite directly; the extension tarballs are copied once to a cache directory because
  * PGlite reads them through node:fs, which cannot open files inside the executable.
  */
-import { existsSync, mkdirSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -29,11 +29,24 @@ import vectorTar from "../node_modules/@electric-sql/pglite-pgvector/dist/vector
 
 let cached: Promise<PgliteRuntime> | null = null;
 
-async function materialize(embeddedPath: string, name: string): Promise<string> {
-  const dir = join(tmpdir(), `perch-pglite-${Bun.version}`);
+/**
+ * The copy is named by its content, so a Perch with another PGlite never picks up this one's, and
+ * checked against it: a copy cut short (a full disk, a kill half-way) is replaced, where one that
+ * merely existed used to be handed to PGlite on every start after.
+ */
+export async function materialize(embeddedPath: string, name: string): Promise<string> {
+  const bytes = await Bun.file(embeddedPath).bytes();
+  const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 16);
+  const dir = join(tmpdir(), `perch-pglite-${digest}`);
   mkdirSync(dir, { recursive: true });
   const target = join(dir, name);
-  if (!existsSync(target)) await Bun.write(target, Bun.file(embeddedPath));
+  const there = Bun.file(target);
+  if (!(await there.exists()) || !Buffer.from(await there.bytes()).equals(bytes)) {
+    // Beside it and renamed over, so a second Perch starting now reads all of it or none.
+    const partial = `${target}.${process.pid}.tmp`;
+    writeFileSync(partial, bytes);
+    renameSync(partial, target);
+  }
   return target;
 }
 
