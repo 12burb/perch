@@ -210,6 +210,9 @@ export function serverKey(cwd: string, env: Record<string, string>, external: bo
 /** The OpenCode servers of this runner: one per project directory and environment, started on first use. */
 export class OpenCodeHost {
   private readonly servers = new Map<string, Server>();
+  /** Servers on their way up, so two sessions opened together share one rather than orphan one. */
+  private readonly starting = new Map<string, Promise<Server>>();
+  private closed = false;
 
   private readonly options: OpenCodeOptions;
 
@@ -230,8 +233,19 @@ export class OpenCodeHost {
       user === null ? env : { ...env, "perch:run-as": user },
       Boolean(this.options.baseUrl),
     );
-    const existing = this.servers.get(key);
+    const existing = this.servers.get(key) ?? this.starting.get(key);
     if (existing) return existing;
+    const started = this.start(key, cwd, env, user).finally(() => this.starting.delete(key));
+    this.starting.set(key, started);
+    return started;
+  }
+
+  private async start(
+    key: string,
+    cwd: string,
+    env: Record<string, string>,
+    user: RunAs,
+  ): Promise<Server> {
     let url: string;
     let proc: ChildProcess | null = null;
     if (this.options.baseUrl) {
@@ -249,6 +263,10 @@ export class OpenCodeHost {
       );
       url = started.url;
       proc = started.proc;
+      if (this.closed) {
+        proc.kill();
+        throw new Error("the runner is shutting down");
+      }
       proc.on("exit", () => {
         const current = this.servers.get(key);
         if (current?.proc === proc) {
@@ -299,6 +317,7 @@ export class OpenCodeHost {
   }
 
   closeAll(): void {
+    this.closed = true;
     for (const [key, server] of this.servers) {
       this.servers.delete(key);
       server.events.close();

@@ -348,3 +348,65 @@ describe.skipIf(!opencodeBinary())("the OpenCode adapter with the real binary", 
     }
   }, 180_000);
 });
+
+/** Two sessions opened in the same moment, against a stand-in `opencode serve` that is really spawned. */
+test.skipIf(process.platform === "win32")(
+  "sessions opened together share one server, and closing leaves none behind",
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "perch-opencode-race-"));
+    const binary = join(dir, "opencode.ts");
+    const pids = join(dir, "pids");
+    writeFileSync(
+      binary,
+      `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(pids)}, process.pid + "\\n");
+const port = Number(process.argv.find((arg) => arg.startsWith("--port="))?.slice(7));
+let n = 0;
+Bun.serve({
+  port,
+  hostname: "127.0.0.1",
+  idleTimeout: 0,
+  fetch: (request) =>
+    new URL(request.url).pathname === "/event"
+      ? new Response(new ReadableStream({}), { headers: { "content-type": "text/event-stream" } })
+      : Response.json({ id: "oc_" + ++n }),
+});
+console.log("opencode server listening on http://127.0.0.1:" + port);
+`,
+      { mode: 0o755 },
+    );
+    const host = new OpenCodeHost({ binary });
+    const session = (sessionId: string) => ({
+      sessionId,
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? "" },
+      user: null,
+      mode: "build" as const,
+      emit: () => {},
+    });
+    const running = () =>
+      readFileSync(pids, "utf8")
+        .trim()
+        .split("\n")
+        .map(Number)
+        .filter((pid) => {
+          try {
+            process.kill(pid, 0);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+    try {
+      await Promise.all([host.open(session("one")), host.open(session("two"))]);
+      expect(running()).toHaveLength(1);
+      host.closeAll();
+      await until(() => running().length === 0);
+    } finally {
+      for (const pid of running()) process.kill(pid);
+      removeTree(dir);
+    }
+  },
+  30_000,
+);
