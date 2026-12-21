@@ -377,4 +377,21 @@ describe("/api/ws (task 0.10)", () => {
     expect(eventsOn(b, `ws:${nest}`)).toEqual([]);
     await b.close();
   }, 20_000);
+
+  test("one topic asked for twice at once is one subscription", async () => {
+    const a = await Client.connect(dawn.cookie);
+    await a.next((e) => e.type === "hello");
+    // A database that takes a moment, so the second ask arrives while the first is being answered.
+    const busy = booted.db.db.transaction(async () => await Bun.sleep(200));
+    a.send({ op: "subscribe", topics: [`ws:${nest}`] });
+    a.send({ op: "subscribe", topics: [`ws:${nest}`] });
+    await busy;
+    await a.next((e) => e.type === "subscribed");
+    await a.next((e) => e.type === "subscribed");
+    await rest(`/api/workspaces/${nest}`, dawn.cookie, { method: "PATCH", json: { name: "M" } });
+    a.send({ op: "ping", ts: 1 });
+    await a.next((e) => e.type === "pong");
+    expect(eventsOn(a, `ws:${nest}`).filter((e) => e.type === "workspace.updated")).toHaveLength(1);
+    await a.close();
+  }, 20_000);
 });

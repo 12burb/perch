@@ -85,6 +85,13 @@ export function createWsServer(deps: WsServerDeps) {
         fail(conn, "subscribe", "not_found", `${parsed.kind} not found`, topic);
         continue;
       }
+      // The answer took a while: the socket may have gone, or the same topic been asked for twice.
+      // Subscribing anyway would leave a handler on the bus that nothing ever takes off.
+      if (!connections.has(conn.id)) return;
+      if (conn.subscriptions.has(topic)) {
+        control(conn, WS_CONTROL_TYPES.subscribed, { topic }, topic, deps.bus.seq(topic));
+        continue;
+      }
       const off = deps.bus.subscribeTopic(topic, (event, seq) => fanout(conn, topic, event, seq));
       conn.subscriptions.set(topic, { off, workspaceId: grant.workspaceId });
       control(conn, WS_CONTROL_TYPES.subscribed, { topic }, topic, deps.bus.seq(topic));
