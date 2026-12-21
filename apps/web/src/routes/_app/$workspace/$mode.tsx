@@ -1,10 +1,11 @@
 import { Avatar, Badge, EmptyState, type RailMode, t } from "@perch/ui";
 import { useQuery } from "@tanstack/react-query";
-import { createFileRoute, notFound, useSearch } from "@tanstack/react-router";
+import { createFileRoute, notFound, redirect, useSearch } from "@tanstack/react-router";
 import { Bot, Code, Inbox, MessageSquare, Search, SquareKanban } from "lucide-react";
 import type { ComponentType } from "react";
 import { ChannelsMain } from "../../../chat/channels.tsx";
 import { SearchMain } from "../../../chat/search.tsx";
+import { projectOfSession } from "../../../code/links.ts";
 import { ProjectsMain } from "../../../code/projects.tsx";
 import { type InboxFilter, InboxMain, isFilter } from "../../../inbox/inbox.tsx";
 import { membersQuery, meQuery } from "../../../lib/queries.ts";
@@ -17,8 +18,19 @@ const MODES: RailMode[] = ["home", "code", "work", "bots", "inbox", "search"];
 
 /** One route for the six rail tabs; each mode renders its empty state until its phase lands. */
 export const Route = createFileRoute("/_app/$workspace/$mode")({
-  beforeLoad: ({ params }) => {
+  beforeLoad: async ({ params, search, context }) => {
     if (!MODES.includes(params.mode as RailMode)) throw notFound();
+    if (params.mode === "code") {
+      const found = await projectOfSession(context.queryClient, search);
+      if (found) {
+        throw redirect({
+          to: "/$workspace/code/$project",
+          params: { workspace: params.workspace, project: found.project },
+          search: { session: found.session },
+          replace: true,
+        });
+      }
+    }
     return { mode: params.mode as RailMode };
   },
   component: ModeRoute,

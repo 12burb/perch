@@ -5,6 +5,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useActionQueue } from "../../../code/action-store.ts";
 import { EditorPane } from "../../../code/editor-pane.tsx";
 import { useEditorStore } from "../../../code/editor-store.ts";
+import { projectNamed } from "../../../code/links.ts";
 import { SessionPane } from "../../../code/session-pane.tsx";
 import { useTerminalQueue } from "../../../code/terminal-store.ts";
 import { api, unwrap } from "../../../lib/api.ts";
@@ -89,7 +90,7 @@ function ProjectCode() {
   const openFile = useEditorStore((state) => state.open);
   const [drawerTab, setDrawerTab] = useState("terminal");
   const queueAction = useActionQueue((store) => store.run);
-  const project = projects.data?.find((p) => p.key === key) ?? null;
+  const project = projectNamed(projects.data, key) ?? null;
   const projectId = project?.status === "ready" ? project.id : null;
   const projectName = project?.name ?? "";
   const workspaceId = workspace?.id ?? null;

@@ -8,6 +8,7 @@ import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { BotsSection, ChannelsSection, DirectMessagesSection } from "../chat/channels.tsx";
 import { useEditorStore } from "../code/editor-store.ts";
 import { FileTree } from "../code/file-tree.tsx";
+import { projectNamed } from "../code/links.ts";
 import { SessionsSection } from "../code/sessions-list.tsx";
 import { askFor, type InboxFilter, isFilter } from "../inbox/inbox.tsx";
 import { inboxQuery, type MyWorkspace, previewsQuery, projectsQuery } from "../lib/queries.ts";
@@ -189,7 +190,7 @@ export function ModeSidebar(props: { mode: RailMode; workspace: MyWorkspace | nu
 function OpenProjectPreviews(props: { workspace: MyWorkspace; empty: MessageKey }) {
   const params = useParams({ strict: false }) as { project?: string };
   const projects = useQuery(projectsQuery(props.workspace.id)).data ?? [];
-  const open = params.project ? projects.find((p) => p.key === params.project) : undefined;
+  const open = projectNamed(projects, params.project);
   const previews = useQuery(previewsQuery(props.workspace.id, open?.id ?? ""));
   const ports = previews.data?.ports ?? [];
   return (
@@ -220,7 +221,7 @@ const SIDEBAR_ROWS = 30;
 function ProjectsSection(props: { workspace: MyWorkspace; empty: MessageKey }) {
   const projects = useQuery(projectsQuery(props.workspace.id)).data ?? [];
   const params = useParams({ strict: false }) as { project?: string };
-  const open = params.project ? projects.find((p) => p.key === params.project) : undefined;
+  const open = projectNamed(projects, params.project);
   const navigate = useNavigate();
   const { shell } = useAppShell();
   const openFile = useEditorStore((state) => state.open);
@@ -293,7 +294,7 @@ function OpenProjectSessions(props: { workspace: MyWorkspace; empty: MessageKey 
   const projects = useQuery(projectsQuery(props.workspace.id)).data ?? [];
   const params = useParams({ strict: false }) as { project?: string };
   const search = useSearch({ strict: false }) as { session?: string };
-  const open = params.project ? projects.find((p) => p.key === params.project) : undefined;
+  const open = projectNamed(projects, params.project);
   const navigate = useNavigate();
   const { shell } = useAppShell();
   if (open?.status !== "ready") {
