@@ -2,9 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { schema } from "@perch/db";
 import { FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
+import { insertChannel } from "../src/repos/channels.ts";
+import { getMessage, insertMessage } from "../src/repos/messages.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { decryptPush, subscribeAsBrowser, type UserAgent } from "./fixtures/push.ts";
@@ -280,6 +283,35 @@ describe("background sessions (task 3.17)", () => {
     expect(sent).toHaveLength(0);
     expect(await cardCount()).toBe(2);
   }, 180_000);
+
+  test("it reports only where its caller can write: their channels, and a thread of that channel", async () => {
+    const room = await insertChannel(booted.db.db, {
+      workspaceId: ws,
+      type: "private",
+      name: "board-only",
+      topic: null,
+    });
+    const said = await insertMessage(booted.db.db, {
+      workspaceId: ws,
+      channelId: room.id,
+      authorType: "system",
+      authorId: room.id,
+      blocks: [{ type: "text", text: "between us" }],
+    });
+    const before = await booted.db.db.$count(schema.codingSessions);
+    for (const json of [
+      { prompt: "look in", engine: "nightly", channel_id: room.id },
+      { prompt: "look in", engine: "nightly", channel_id: channel, thread_root_id: said.id },
+    ]) {
+      const refused = await call(`/api/workspaces/${ws}/projects/${project}/sessions/background`, {
+        method: "POST",
+        json,
+      });
+      expect(refused.status, refused.text).toBe(404);
+    }
+    expect((await getMessage(booted.db.db, said.id))?.replyCount).toBe(0);
+    expect(await booted.db.db.$count(schema.codingSessions)).toBe(before);
+  }, 60_000);
 
   test("a background session needs a channel to report in", async () => {
     const nowhere = await call(`/api/workspaces/${ws}/projects/${project}/sessions/background`, {
