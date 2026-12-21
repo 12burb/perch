@@ -34,6 +34,7 @@ import {
 } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
 import { canPick, internalHref, raceView } from "./cards.ts";
+import { inChat } from "./chats.ts";
 import { EditMessage, editable } from "./edit-message.tsx";
 
 function message(error: unknown): string {
@@ -649,12 +650,13 @@ export function ChannelTranscript(props: {
       return unwrap(
         await api.POST("/api/workspaces/{ws}/channels/{channel}/messages", {
           params: { path: { ws: props.workspaceId, channel: props.channelId } },
-          body: { blocks: [{ type: "file", fileId: uploaded.id }] },
+          body: { blocks: [{ type: "file", fileId: uploaded.id }], ...inChat(props.chat) },
         }),
       );
     },
-    onSuccess: async () => {
+    onSuccess: async (said) => {
       setError(null);
+      if (props.chat && !said.thread_root_id) props.chat.onStarted(said.id);
       await invalidate();
     },
     onError: (err: unknown) => setError(message(err)),

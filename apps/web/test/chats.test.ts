@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { botChats, titleOf } from "../src/chat/chats.ts";
+import { botChats, inChat, titleOf } from "../src/chat/chats.ts";
 import type { ChannelRow } from "../src/lib/queries.ts";
 
 /** Task 2.9: a chat with a bot is a DM of two, and it is named by what started it. */
@@ -48,5 +48,13 @@ describe("titleOf", () => {
     const long = titleOf("x".repeat(80), "Untitled");
     expect(long).toHaveLength(48);
     expect(long.endsWith("…")).toBe(true);
+  });
+});
+
+describe("inChat", () => {
+  test("what is said in a chat, a file included, hangs off the chat's opening message", () => {
+    expect(inChat({ rootId: "m1" })).toEqual({ thread_root_id: "m1" });
+    expect(inChat({ rootId: null })).toEqual({});
+    expect(inChat(undefined)).toEqual({});
   });
 });
