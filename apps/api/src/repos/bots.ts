@@ -27,6 +27,7 @@ const {
   botToolCalls,
   channels,
   channelMembers,
+  messages,
 } = schema;
 
 /** The bots this person can see: the workspace's own, plus their own private ones. */
@@ -238,6 +239,30 @@ export function runningRuns(db: Db, workspaceId: string): Promise<BotRun[]> {
     .where(and(eq(botRuns.workspaceId, workspaceId), eq(botRuns.status, "running")))
     .orderBy(asc(botRuns.startedAt))
     .limit(200);
+}
+
+/** Which of these bots are still in the middle of answering something said in this thread. */
+export async function botsAnswering(
+  db: Db,
+  botIds: readonly string[],
+  threadRootId: string,
+): Promise<Set<string>> {
+  if (botIds.length === 0) return new Set();
+  const said = db
+    .select({ id: sql<string>`${messages.id}::text` })
+    .from(messages)
+    .where(or(eq(messages.id, threadRootId), eq(messages.threadRootId, threadRootId)));
+  const rows = await db
+    .select({ botId: botRuns.botId })
+    .from(botRuns)
+    .where(
+      and(
+        inArray(botRuns.botId, [...botIds]),
+        inArray(botRuns.triggerRef, said),
+        eq(botRuns.status, "running"),
+      ),
+    );
+  return new Set(rows.map((row) => row.botId));
 }
 
 export async function listRuns(db: Db, botId: string, limit = 50): Promise<BotRun[]> {

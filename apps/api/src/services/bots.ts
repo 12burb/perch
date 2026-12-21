@@ -72,6 +72,7 @@ import {
 } from "../net/outbound.ts";
 import {
   botByHandle,
+  botsAnswering,
   botsByHandles,
   botsByIds,
   botsInChannel,
@@ -1044,7 +1045,10 @@ export class BotsService {
 
   /**
    * Waiting for the bots that were tagged (spec §5.4 "orchestrator collects (wait_for_replies)").
-   * A placeholder is not an answer, and neither is a message from before the wait began.
+   * A placeholder is not an answer, and neither is a message from before the question: a bot's
+   * answer counts from the last time this one tagged it, which is a model call or more before the
+   * wait begins, or from the wait itself when it never did. A reply is written as it streams, so
+   * one whose run is still going is half of one.
    */
   private async replies(
     bot: Bot,
@@ -1068,18 +1072,31 @@ export class BotsService {
           ? Math.min(input.quorum ?? 1, who.length)
           : who.length;
     const deadline = Date.now() + Math.min(input.timeoutMs ?? WAIT_MS, WAIT_MS);
-    const since = new Date();
+    const started = new Date();
     const seen = new Map<string, BotReply>();
     while (Date.now() < deadline && seen.size < need) {
+      // Asked before the messages are read: a run that ends in between has written its last.
+      const answering = await botsAnswering(
+        this.deps.db,
+        who.map((one) => one.id),
+        threadRootId,
+      );
       const rows = await listMessages(this.deps.db, channel.id, bot.ownerId, {
         threadRootId,
         limit: 100,
       });
+      const tags = new Map<string, Message>();
       for (const row of rows) {
-        if (row.authorType !== "bot" || row.createdAt < since) continue;
+        if (row.authorType !== "bot" || row.authorId !== bot.id) continue;
+        for (const handle of mentionsIn(textOf(row.blocks))) tags.set(handle, row);
+      }
+      for (const row of rows) {
+        if (row.authorType !== "bot") continue;
         const author = who.find((one) => one.id === row.authorId);
         const text = textOf(row.blocks).trim();
         if (!author || text === "" || text === PLACEHOLDER) continue;
+        if (answering.has(author.id)) continue;
+        if (row.createdAt < (tags.get(author.handle)?.createdAt ?? started)) continue;
         seen.set(author.handle, { handle: author.handle, text, at: row.createdAt.toISOString() });
       }
       if (seen.size >= need) break;
