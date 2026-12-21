@@ -15,6 +15,7 @@ import {
   runPostCreate,
   scrubUrl,
   setupProject,
+  worktreesDir,
   writeProjectFile,
 } from "../src/projects.ts";
 
@@ -302,4 +303,14 @@ describe("projects on a runner", () => {
     },
     30_000,
   );
+
+  test("removing a project removes its worktrees too", async () => {
+    const root = tmp("perch-projects-");
+    await setupProject({ root }, { ...ctx, source: { kind: "empty" } });
+    const worktrees = worktreesDir(projectDir(root, WS, PROJECT));
+    mkdirSync(join(worktrees, "perch-one"), { recursive: true });
+    writeFileSync(join(worktrees, "perch-one", "code.ts"), "export {};\n");
+    await removeProject({ root }, ctx);
+    expect(existsSync(worktrees)).toBe(false);
+  });
 });

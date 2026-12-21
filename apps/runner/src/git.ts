@@ -26,7 +26,7 @@ import {
 import { asUserFs, asUserGit, CREDENTIALED_GIT, type RunAs, userTempDir } from "./identity.ts";
 import type { Notify } from "./notify.ts";
 import { enforce, type RunnerPolicy } from "./policy.ts";
-import { cloneEnv, gitAuth, projectDir, runGit } from "./projects.ts";
+import { cloneEnv, gitAuth, projectDir, runGit, worktreesDir } from "./projects.ts";
 
 export type GitOptions = {
   root: string;
@@ -272,7 +272,7 @@ export function worktreePath(
   branch: string,
 ): string {
   const safe = branch.replace(/[^A-Za-z0-9._-]+/g, "-");
-  return join(`${projectDir(root, workspaceId, projectId)}.worktrees`, safe);
+  return join(worktreesDir(projectDir(root, workspaceId, projectId)), safe);
 }
 
 /** A worktree beside the project (`<project>.worktrees/<branch>`), creating the branch from base. */
@@ -291,7 +291,24 @@ export async function worktreeCreate(
   const path = worktreePath(options.root, params.workspace_id, params.project, params.branch);
   // Asking twice is asking where it is (task 3.15): the merge queue needs the directory a branch
   // is checked out in, and making a second one for the same branch is what git would refuse.
-  if (existsSync(path)) return { path, branch: params.branch };
+  if (existsSync(path)) {
+    // Two branches can flatten to one directory name (`feat/x`, `feat-x`). The second one is told
+    // so: handed the first one's checkout, its work would be committed to the wrong branch.
+    const there = (
+      await gitAt(path, params.user_id)
+        .raw(["branch", "--show-current"])
+        .catch(() => "")
+    ).trim();
+    if (
+      there !== params.branch &&
+      worktreePath(options.root, params.workspace_id, params.project, there) === path
+    ) {
+      throw new Error(
+        `the worktree directory for ${params.branch} already holds the branch ${there}; rename one of them`,
+      );
+    }
+    return { path, branch: params.branch };
+  }
   const existing = (await git.branchLocal()).all.includes(params.branch);
   const args = existing
     ? ["worktree", "add", "--end-of-options", path, params.branch]

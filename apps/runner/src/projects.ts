@@ -120,6 +120,11 @@ export function projectDir(root: string, workspaceId: string, projectId: string)
   return join(root, workspaceId, projectId);
 }
 
+/** Where a project's worktrees live: one directory beside the project's own. */
+export function worktreesDir(dir: string): string {
+  return `${dir}.worktrees`;
+}
+
 /**
  * A path inside a project, refusing anything that escapes it — as written, and as it resolves on
  * disk: a symlink inside the project that points outside it is followed no further than the
@@ -274,6 +279,7 @@ export async function setupProject(
   const dir = projectDir(options.root, params.workspace_id, params.project);
   prepareWorkspaceDir(join(options.root, params.workspace_id));
   if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  rmSync(worktreesDir(dir), { recursive: true, force: true });
   // Made here, before anything is put in it: on a hosted runner it is the workspace's, setgid and
   // group-writable, whoever fills it (ADR-0171).
   prepareProjectDir(dir);
@@ -368,6 +374,8 @@ export async function removeProject(
 ): Promise<{ removed: boolean }> {
   const dir = projectDir(options.root, params.workspace_id, params.project);
   if (!existsSync(dir)) return { removed: false };
+  // Its worktrees sit beside it and are its files too: nothing else ever removes them.
+  rmSync(worktreesDir(dir), { recursive: true, force: true });
   rmSync(dir, { recursive: true, force: true });
   return { removed: true };
 }
