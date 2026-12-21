@@ -13,6 +13,7 @@ import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import type { ConnectionsService } from "./connections.ts";
+import type { PolicyService } from "./policy.ts";
 import { runnerCall } from "./runners.ts";
 import type { SessionService } from "./sessions.ts";
 
@@ -20,6 +21,7 @@ export type OpenPullRequestInput = {
   project: Project;
   link: RunnerLink;
   userId: string;
+  by: ActorContext;
   connectionId: string;
   title: string;
   body?: string;
@@ -43,6 +45,39 @@ export function repoSlug(repoUrl: string): { owner: string; repo: string } | nul
   return owner && repo ? { owner, repo } : null;
 }
 
+/**
+ * The branch a push is about to send, once the workspace's policy has let it go (spec §5.7; task
+ * 2.11). Nobody naming one means the branch that is checked out, and that is the one to ask about:
+ * asking about the project's default branch let a protected one through whenever it was checked out.
+ */
+export async function pushableBranch(
+  deps: { policy: Pick<PolicyService, "enforce"> },
+  input: {
+    project: Project;
+    link: RunnerLink;
+    userId: string;
+    by: ActorContext;
+    branch?: string | undefined;
+  },
+): Promise<string> {
+  let branch = input.branch;
+  if (!branch) {
+    const raw = await runnerCall(input.link, "git.branch", {
+      workspace_id: input.project.workspaceId,
+      user_id: input.userId,
+      project: input.project.id,
+    });
+    branch = gitBranchResultSchema.parse(raw).current ?? "";
+  }
+  if (!branch) throw PerchError.conflict("no branch is checked out, so there is none to push");
+  await deps.policy.enforce(
+    { workspaceId: input.project.workspaceId, project: input.project },
+    { kind: "git.push", branch },
+    input.by,
+  );
+  return branch;
+}
+
 function safePath(url: string): string | null {
   try {
     return new URL(url).pathname;
@@ -52,7 +87,11 @@ function safePath(url: string): string | null {
 }
 
 export async function openPullRequest(
-  deps: { connections: ConnectionsService; fetch?: FetchLike },
+  deps: {
+    connections: ConnectionsService;
+    policy: Pick<PolicyService, "enforce">;
+    fetch?: FetchLike;
+  },
   input: OpenPullRequestInput,
 ): Promise<PullRequest> {
   const { project } = input;
@@ -74,18 +113,18 @@ export async function openPullRequest(
   const manifest = deps.connections.manifest(connection.provider);
   const token = await deps.connections.tokenFor(connection);
 
+  const branch = await pushableBranch(deps, { ...input, branch: input.head });
   // Push first: a pull request for a branch the remote has never seen is not a pull request.
   const pushed = gitPushResultSchema.parse(
     await runnerCall(input.link, "git.push", {
       workspace_id: project.workspaceId,
       user_id: input.userId,
       project: project.id,
-      ...(input.head ? { branch: input.head } : {}),
+      branch,
       auth: { kind: "token", token, username: "x-access-token" },
     }),
   );
-  const head = input.head ?? pushed.branch;
-  if (!head) throw PerchError.validation("there is no branch to open a pull request from");
+  const head = pushed.branch;
 
   const base = apiBaseOf(manifest, connection.metadata.apiBase);
   const call: FetchLike = deps.fetch ?? fetch;
