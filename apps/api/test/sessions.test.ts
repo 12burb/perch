@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { echoScript, FakeEngine } from "@perch/engines";
 import type { EngineEvent } from "@perch/events";
 import { createInProcessRunner } from "@perch/runner";
+import { sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -456,6 +457,29 @@ describe("sessions api (task 1.8)", () => {
     const settled = await untilStatus(cookie, id, "idle");
     expect(settled.turns).toBe(1);
   });
+
+  test("a session with a very long transcript can be forked", async () => {
+    const created = (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, cookie, {
+      method: "POST",
+      json: { engine: "fake", title: "Long" },
+    })) as { body: SessionBody };
+    const from = created.body.id;
+    const total = 17_000;
+    await booted.db.db.execute(sql`
+      insert into session_events (session_id, seq, event)
+      select ${from}::uuid, n, jsonb_build_object('type', 'text', 'delta', n::text)
+      from generate_series(1, ${sql.raw(String(total))}) as n`);
+    const forked = (await call(`/api/sessions/${from}/fork`, cookie, { method: "POST" })) as {
+      status: number;
+      body: SessionBody;
+    };
+    expect(forked.status).toBe(201);
+    const last = (await call(
+      `/api/sessions/${forked.body.id}/events?after_seq=${total - 1}`,
+      cookie,
+    )) as { body: EventsBody };
+    expect(last.body.events.map((e) => e.event)).toEqual([{ type: "text", delta: String(total) }]);
+  }, 60_000);
 
   test("rename and fork: the fork carries the transcript and starts idle", async () => {
     const created = (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, cookie, {
