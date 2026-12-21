@@ -42,7 +42,7 @@ export async function getEntry(db: Db, id: string): Promise<MergeQueueEntry | nu
   return row ?? null;
 }
 
-/** The whole queue for a project, in the order it will be worked. */
+/** A project's queue in the order it is worked: what waits, and the latest of what has finished. */
 export async function listQueue(
   db: Db,
   projectId: string,
@@ -50,12 +50,14 @@ export async function listQueue(
 ): Promise<MergeQueueEntry[]> {
   const where = [eq(mergeQueueEntries.projectId, projectId)];
   if (states?.length) where.push(inArray(mergeQueueEntries.state, [...states]));
-  return db
+  // Positions only grow, so the last ones are the ones still going on.
+  const latest = await db
     .select()
     .from(mergeQueueEntries)
     .where(and(...where))
-    .orderBy(asc(mergeQueueEntries.position))
+    .orderBy(desc(mergeQueueEntries.position))
     .limit(200);
+  return latest.reverse();
 }
 
 /**
