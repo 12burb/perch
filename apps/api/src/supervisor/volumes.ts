@@ -12,6 +12,9 @@ import type { Logger } from "pino";
 
 export type VolumeBackup = { file: string; bytes: number; projects: number };
 
+/** What tar says of a file that was written or removed while it was reading it. */
+const MOVED = /file changed as we read it|File removed before we read it|File shrank by/;
+
 /** Every top-level directory under the projects volume is one project's working copy. */
 export function projectsIn(dir: string): number {
   if (!existsSync(dir)) return 0;
@@ -40,7 +43,15 @@ export async function backupVolumes(
     stderr: "pipe",
   });
   const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
-  if (code !== 0) throw new Error(`tar exited with ${code}: ${stderr.trim()}`);
+  // GNU tar answers 1 when files changed or went away while it read them: people and agents go on
+  // working during a backup, and the archive is whole apart from what moved. 2 is a failure.
+  const moved = stderr.split("\n").filter((line) => MOVED.test(line));
+  if (code !== 0 && !(code === 1 && moved.length > 0)) {
+    throw new Error(`tar exited with ${code}: ${stderr.trim()}`);
+  }
+  if (moved.length > 0) {
+    log.info({ source, moved: moved.length }, "some project files changed while they were read");
+  }
   const unreadable = stderr
     .split("\n")
     .filter((line) => /Cannot open|Permission denied/.test(line));
