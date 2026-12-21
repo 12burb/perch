@@ -158,4 +158,31 @@ describe("exec (task 1.5)", () => {
     expect(big.stdout.length).toBeLessThan(140);
     expect(big.stdout).toContain("[truncated]");
   });
+
+  test.skipIf(win)(
+    "a command that never stops writing does not fill the runner's memory",
+    async () => {
+      const before = process.memoryUsage().rss;
+      let peak = before;
+      const watch = setInterval(() => {
+        peak = Math.max(peak, process.memoryUsage().rss);
+      }, 20);
+      const flood = await exec(
+        { root, policy: runnerPolicy(), maxOutputBytes: 1024 },
+        {
+          ...ctx,
+          command: "yes 0123456789012345678901234567890123456789",
+          cwd: dir,
+          timeout: 1_500,
+        },
+      );
+      clearInterval(watch);
+      expect(flood.timedOut).toBe(true);
+      expect(flood.stdout).toEndWith("… [truncated]");
+      expect(flood.stdout.length).toBeLessThan(1_100);
+      // It was over a gigabyte a second; what is left is the pipe's own chunks passing through.
+      expect(peak - before).toBeLessThan(400 * 1_048_576);
+    },
+    20_000,
+  );
 });
