@@ -72,11 +72,19 @@ export function scrubUrl(text: string): string {
 
 /**
  * Runs git with an explicit environment, as `user` (a member, nobody, or `CREDENTIALED_GIT` when it
- * holds a credential; ADR-0171); returns its (scrubbed) output, throws on a non-zero exit.
+ * holds a credential; ADR-0171); throws on a non-zero exit. Returns what git said, both streams
+ * scrubbed and trimmed, for a person to read; `raw` returns stdout exactly as git wrote it, for a
+ * caller that reads data out of it (a diff's last blank line and its URLs are part of the diff).
  */
 export async function runGit(
   args: string[],
-  options: { cwd: string; env: Record<string, string>; timeoutMs: number; user: RunAs },
+  options: {
+    cwd: string;
+    env: Record<string, string>;
+    timeoutMs: number;
+    user: RunAs;
+    raw?: boolean;
+  },
 ): Promise<string> {
   // A workspace's repositories are its members' together (ADR-0171): see Isolation.git.
   const safe = isolation() ? ["-c", "safe.directory=*"] : [];
@@ -100,7 +108,7 @@ export async function runGit(
     const detail = scrubUrl(stderr.trim().split("\n").slice(-3).join(" ")) || `exit ${exitCode}`;
     throw new Error(`git ${args.includes("clone") ? "clone" : verb} failed: ${detail}`);
   }
-  return scrubUrl(`${stdout}${stderr}`.trim());
+  return options.raw ? stdout : scrubUrl(`${stdout}${stderr}`.trim());
 }
 
 export function projectsRoot(env: Record<string, string | undefined> = process.env): string {
