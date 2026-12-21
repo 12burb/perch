@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { schema } from "@perch/db";
@@ -249,6 +250,27 @@ describe("runner control channel (task 1.1)", () => {
       };
       expect(answered.timedOut).toBe(false);
       expect(answered.stdout.trim()).toBe("slept");
+
+      // A commit takes as long as the project's own hooks do, and says nothing about it up front.
+      const project = Bun.randomUUIDv7();
+      const dir = join(projectsDir, workspaceId, project);
+      mkdirSync(dir, { recursive: true });
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: dir });
+      git("init", "-q", "-b", "main");
+      git("config", "user.name", "Perch");
+      git("config", "user.email", "perch@perch.test");
+      writeFileSync(join(dir, "a.txt"), "a\n");
+      writeFileSync(join(dir, ".git", "hooks", "pre-commit"), "#!/bin/sh\nsleep 3\n", {
+        mode: 0o755,
+      });
+      git("add", "a.txt");
+      const committed = await runnerCall(link, "git.commit", {
+        workspace_id: workspaceId,
+        user_id: userId,
+        project,
+        message: "slow hooks",
+      });
+      expect(committed).toMatchObject({ branch: "main", commit: expect.any(String) });
     } finally {
       await client.close();
       if (before === undefined) delete process.env.PERCH_PROJECTS_DIR;
