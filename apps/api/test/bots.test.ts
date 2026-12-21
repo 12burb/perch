@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Booted } from "../src/boot.ts";
 import { getBot } from "../src/repos/bots.ts";
 import { type RunningServer, serve } from "../src/server.ts";
-import { fetchable, mentionsIn, readable } from "../src/services/bots.ts";
+import { fetchable, fetchForBot, mentionsIn, readable } from "../src/services/bots.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { captureSpans, releaseSpans } from "./fixtures/spans.ts";
 
@@ -186,6 +186,45 @@ describe("bot plumbing (task 2.6)", () => {
     ]) {
       expect(() => fetchable(url)).toThrow();
     }
+  });
+
+  test("a public name that resolves or redirects inward is refused (ADR-0173)", async () => {
+    const asked: string[] = [];
+    const transport = async (input: string) => {
+      asked.push(input);
+      if (input.startsWith("https://bounce.example/")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "http://169.254.169.254/latest/meta-data/" },
+        });
+      }
+      return new Response("<p>public page</p>", { status: 200 });
+    };
+    const resolve = async (host: string) =>
+      host === "inward.example" ? ["10.0.0.7"] : ["93.184.215.14"];
+    expect(await fetchForBot("https://public.example/", { transport, resolve })).toEqual({
+      status: 200,
+      text: "public page",
+    });
+    await expect(fetchForBot("https://inward.example/", { transport, resolve })).rejects.toThrow(
+      /public address/,
+    );
+    await expect(fetchForBot("https://bounce.example/", { transport, resolve })).rejects.toThrow(
+      /link-local/,
+    );
+    await expect(fetchForBot("http://[::ffff:7f00:1]/", { transport, resolve })).rejects.toThrow();
+    // Neither the private name nor the redirect's target was ever requested.
+    expect(asked).toEqual(["https://public.example/", "https://bounce.example/"]);
+  });
+
+  test("a page larger than the cap is refused rather than read whole", async () => {
+    const big = "x".repeat(3 * 1024 * 1024);
+    await expect(
+      fetchForBot("https://public.example/", {
+        transport: async () => new Response(big, { status: 200 }),
+        resolve: async () => ["93.184.215.14"],
+      }),
+    ).rejects.toThrow(/larger than/);
   });
 });
 

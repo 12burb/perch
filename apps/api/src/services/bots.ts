@@ -63,6 +63,14 @@ import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import {
+  type FetchLike,
+  type OutboundOptions,
+  type OutboundPolicy,
+  OutboundRefused,
+  outboundFetch,
+  PUBLIC_ONLY,
+} from "../net/outbound.ts";
+import {
   botByHandle,
   botsByHandles,
   botsByIds,
@@ -143,6 +151,10 @@ export type BotsDeps = {
   budgets?: Pick<BudgetsService, "check"> | undefined;
   /** The ledger every model call is written to, so one query answers what a workspace spent. */
   usage?: Pick<ModelGatewayService, "record"> | undefined;
+  /** What a bot's `http_fetch` may reach (ADR-0173); public addresses only when unset. */
+  outbound?: OutboundPolicy | undefined;
+  /** What makes `http_fetch`'s request under the address checks (tests stand in a server). */
+  fetch?: FetchLike | undefined;
 };
 
 /**
@@ -300,6 +312,37 @@ export function fetchable(raw: string): URL {
     throw PerchError.validation("that address is not reachable from a bot");
   }
   return url;
+}
+
+/** The most of a page `http_fetch` reads; only the first 8,000 characters of its text are kept. */
+const BOT_FETCH_MAX_BYTES = 2 * 1024 * 1024;
+
+/**
+ * A bot's `http_fetch`. The URL is a model's, steered by whoever wrote in the channel or by the
+ * last page it read, so after the literal check above it goes through the address-checked fetch
+ * (ADR-0173): every name is resolved and every redirect checked, so a public URL that resolves or
+ * redirects inward is refused, and the answer is capped rather than read whole into the heap.
+ */
+export async function fetchForBot(
+  url: string,
+  options: Pick<OutboundOptions, "policy" | "transport" | "resolve"> = {},
+): Promise<{ status: number; text: string }> {
+  const target = fetchable(url);
+  const guarded = outboundFetch({
+    ...options,
+    timeoutMs: 15_000,
+    maxBytes: BOT_FETCH_MAX_BYTES,
+  });
+  try {
+    const response = await guarded(target.href, {
+      headers: { accept: "text/html,text/plain,application/json" },
+    });
+    const body = await response.text();
+    return { status: response.status, text: readable(body) };
+  } catch (error) {
+    if (error instanceof OutboundRefused) throw PerchError.validation(error.message);
+    throw error;
+  }
 }
 
 export class BotsService {
@@ -2178,16 +2221,11 @@ export class BotsService {
         }
         return threadFactsOf(this.deps.db, threadRootId);
       },
-      fetchUrl: async ({ url }) => {
-        const target = fetchable(url);
-        const response = await fetch(target, {
-          redirect: "follow",
-          headers: { accept: "text/html,text/plain,application/json" },
-          signal: AbortSignal.timeout(15_000),
-        });
-        const body = await response.text();
-        return { status: response.status, text: readable(body) };
-      },
+      fetchUrl: async ({ url }) =>
+        await fetchForBot(url, {
+          policy: this.deps.outbound ?? PUBLIC_ONLY,
+          transport: this.deps.fetch,
+        }),
       mention: async ({ handle, text, mode }) => {
         if (!threadRootId) return { ok: false, reason: "there is no thread to tag anybody in" };
         const [tagged] = await botsByHandles(this.deps.db, channel.workspaceId, [

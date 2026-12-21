@@ -275,6 +275,8 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     // The workspace's ceilings and the ledger under them (task 4.2).
     budgets,
     usage: modelGateway,
+    // What a bot's http_fetch may reach (ADR-0173).
+    outbound: { allowPrivate: env.outboundAllowPrivate },
     ...(env.search ? { search: env.search } : {}),
   });
   // The Nest as members (spec §5.3; task 3.9): a roster an admin installs, each entry becoming an
