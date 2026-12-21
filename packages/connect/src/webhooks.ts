@@ -136,21 +136,31 @@ async function mac(scheme: WebhookScheme, signed: string, secret: string): Promi
   );
 }
 
-/** What this scheme says is signed, with the delivery's own headers filled in. */
+/**
+ * What this scheme says is signed, with the delivery's own values filled in. One pass over the
+ * template: replacing `{body}` first and then `{id}` and `{timestamp}` would also rewrite those
+ * words wherever the body itself contains them (a commit message, an issue that quotes a
+ * template), and a real delivery would then fail its own signature.
+ */
+function fillSigned(template: string, values: { body: string; id: string; timestamp: string }) {
+  return template.replace(
+    /\{(body|id|timestamp)\}/g,
+    (_, name: "body" | "id" | "timestamp") => values[name],
+  );
+}
+
 function signedText(
   scheme: WebhookScheme,
   headers: Headers | Record<string, string>,
   body: string,
 ): string {
-  return scheme.signed
-    .replaceAll("{body}", body)
-    .replaceAll("{id}", scheme.id_header ? (header(headers, scheme.id_header) ?? "") : "")
-    .replaceAll(
-      "{timestamp}",
-      scheme.timestamp_header
-        ? timeOf(header(headers, scheme.timestamp_header) ?? "", scheme.timestamp_prefix)
-        : "",
-    );
+  return fillSigned(scheme.signed, {
+    body,
+    id: scheme.id_header ? (header(headers, scheme.id_header) ?? "") : "",
+    timestamp: scheme.timestamp_header
+      ? timeOf(header(headers, scheme.timestamp_header) ?? "", scheme.timestamp_prefix)
+      : "",
+  });
 }
 
 /**
@@ -236,10 +246,11 @@ export async function verifyDelivery(input: {
     if (drift > scheme.tolerance_s) return { ok: false, reason: "that delivery is too old" };
   }
 
-  const signed = scheme.signed
-    .replaceAll("{body}", input.body)
-    .replaceAll("{id}", delivery.id ?? "")
-    .replaceAll("{timestamp}", timestamp);
+  const signed = fillSigned(scheme.signed, {
+    body: input.body,
+    id: delivery.id ?? "",
+    timestamp,
+  });
   const candidates = offered(raw, scheme.prefix);
 
   // The secret is sent back as it is: this says who sent it and nothing about what they sent.
