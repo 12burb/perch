@@ -37,6 +37,14 @@ const fake = new FakeEngine({
         { type: "done" },
       ];
     }
+    if (turn.text.startsWith("binary:")) {
+      return [
+        // A tool that read a binary file, and a line cut in the middle of an emoji.
+        { type: "tool_result", id: "c1", output: "GIF89a\u0000\u0001", exitCode: 0 },
+        { type: "text", delta: "a bird \ud83d" },
+        { type: "done" },
+      ];
+    }
     if (turn.text.startsWith("fail:")) {
       return [
         { type: "text", delta: "oops" },
@@ -381,6 +389,23 @@ describe("sessions api (task 1.8)", () => {
     expect(again.status).toBe(202);
     const recovered = await untilStatus(cookie, id, "idle");
     expect(recovered.turns).toBe(3);
+  }, 30_000);
+
+  test("output Postgres cannot hold as it is does not end the round", async () => {
+    const created = (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, cookie, {
+      method: "POST",
+      json: { engine: "fake", prompt: "binary: read the picture" },
+    })) as { body: SessionBody };
+    await untilStatus(cookie, created.body.id, "idle");
+    const events = (await call(`/api/sessions/${created.body.id}/events`, cookie)) as {
+      body: EventsBody;
+    };
+    expect(events.body.events.map((e) => e.event)).toMatchObject([
+      { type: "turn" },
+      { type: "tool_result", output: "GIF89a\ufffd\u0001" },
+      { type: "text", delta: "a bird \ufffd" },
+      { type: "done" },
+    ]);
   }, 30_000);
 
   test("Stop ends a round whose engine cannot be reached, and its late events change nothing", async () => {

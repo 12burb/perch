@@ -7,6 +7,7 @@ import type { Db, MergeQueueEntry, MergeState, NewMergeQueueEntry } from "@perch
 import { schema } from "@perch/db";
 import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { isUniqueViolation } from "../errors.ts";
+import { storable } from "./storable.ts";
 
 const { mergeQueueEntries } = schema;
 
@@ -132,7 +133,7 @@ export async function updateEntry(
 ): Promise<MergeQueueEntry | null> {
   const [row] = await db
     .update(mergeQueueEntries)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({ ...storable(patch), updatedAt: new Date() })
     .where(eq(mergeQueueEntries.id, id))
     .returning();
   return row ?? null;

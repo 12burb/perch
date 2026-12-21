@@ -17,6 +17,7 @@ import {
 } from "@perch/db";
 import type { ModelRef, SessionEvent } from "@perch/events";
 import { and, asc, desc, eq, gt, inArray, ne, sql } from "drizzle-orm";
+import { storable } from "./storable.ts";
 
 const { codingSessions, sessionCheckpoints, sessionEvents } = schema;
 
@@ -162,7 +163,7 @@ export async function appendEvent(
     if (!bumped) throw new Error(`session ${sessionId} not found`);
     const [row] = await tx
       .insert(sessionEvents)
-      .values({ sessionId, seq: bumped.seq, event: event as StoredSessionEvent })
+      .values({ sessionId, seq: bumped.seq, event: storable(event) as StoredSessionEvent })
       .returning({ ts: sessionEvents.ts });
     if (!row) throw new Error("insert session_events returned no row");
     return { seq: bumped.seq, ts: row.ts };

@@ -10,6 +10,7 @@ import type {
 } from "@perch/db";
 import { schema } from "@perch/db";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { storable } from "./storable.ts";
 
 const { races, raceEntrants } = schema;
 
@@ -91,7 +92,7 @@ export async function updateEntrant(
 ): Promise<RaceEntrant | null> {
   const [row] = await db
     .update(raceEntrants)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({ ...storable(patch), updatedAt: new Date() })
     .where(eq(raceEntrants.id, id))
     .returning();
   return row ?? null;
