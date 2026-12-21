@@ -205,6 +205,10 @@ beforeAll(async () => {
 afterAll(async () => {
   proc?.kill("SIGTERM");
   await proc?.exited;
+  // The terminal test's shell runs in a tmux server of its own, which outlives `perch dev` by
+  // design (a shell survives a runner restart). Stop it here, as the runner's pty tests do, so a
+  // run leaves no tmux server behind in a directory that is about to be removed.
+  if (dataDir && process.platform !== "win32") Bun.spawnSync(["pkill", "-f", `tmux.*${dataDir}`]);
   provider?.stop(true);
   site?.stop(true);
   rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
