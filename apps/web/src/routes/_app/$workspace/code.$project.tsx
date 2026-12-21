@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useActionQueue } from "../../../code/action-store.ts";
+import { useFilesOnDisk } from "../../../code/disk-refresh.ts";
 import { EditorPane } from "../../../code/editor-pane.tsx";
 import { useEditorStore } from "../../../code/editor-store.ts";
 import { projectNamed } from "../../../code/links.ts";
@@ -95,6 +96,9 @@ function ProjectCode() {
   const projectName = project?.name ?? "";
   const workspaceId = workspace?.id ?? null;
   const workspaceSlug = workspace?.slug ?? "";
+
+  // The tabs, the tree and the Git panel follow what an agent or somebody else writes.
+  useFilesOnDisk(workspaceId, projectId);
 
   // A link that names a file opens it once the project is ready — a search result, a path in a
   // terminal, a bookmark. Opening the same file again is the editor's own no-op.
