@@ -3,7 +3,9 @@
  * connect token as the bearer, `runner.register` as the first message, heartbeats on the period the
  * api asks for, and every api → runner request checked (params, capability token, owner) before it
  * reaches a handler. A dropped connection is reopened with jittered backoff; a refused upgrade (a bad
- * or expired token) gives up after a few tries so a supervisor sees the exit.
+ * or expired token) gives up after a few tries so a supervisor sees the exit. An api that is merely
+ * down — restarting, upgrading, a proxy answering 502 for it — is not a refusal: a runner that has
+ * registered once keeps trying until it is back.
  */
 import { cpus, freemem, hostname, loadavg, totalmem } from "node:os";
 import type { RunnerCapabilities } from "@perch/db";
@@ -176,6 +178,26 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
   const maxMs = reconnect === false ? 0 : (reconnect.maxMs ?? 30_000);
   const maxRefusals = reconnect === false ? 1 : (reconnect.maxRefusals ?? 3);
   const url = runnerSocketUrl(options.apiUrl);
+  let everRegistered = false;
+
+  /**
+   * Whether the api is there and turned the token away. A WebSocket that never opened says only
+   * that it did not (1006 for a dead port, a 502 and a 403 alike), so the same address is asked
+   * over plain HTTP, where the api checks the token before it looks at the upgrade.
+   */
+  async function tokenRefused(): Promise<boolean> {
+    try {
+      const answer = await fetch(url.replace(/^ws/, "http"), {
+        headers: { authorization: `Bearer ${options.token}` },
+        redirect: "manual",
+        signal: AbortSignal.timeout(10_000),
+      });
+      await answer.body?.cancel();
+      return answer.status === 401 || answer.status === 403;
+    } catch {
+      return false;
+    }
+  }
 
   let status: RunnerClientStatus = "connecting";
   let runnerId: string | null = null;
@@ -241,9 +263,11 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
 
   function giveUp(error: Error): void {
     stopTimers();
-    setStatus("closed");
+    // Nobody is waiting on `registered()` any more once it has settled: say why here.
+    if (!firstRegistration) log("error", "giving up", { error: error.message });
     firstRegistration?.reject(error);
     firstRegistration = null;
+    setStatus("closed");
     for (const [id, entry] of pending) {
       entry.reject(error);
       pending.delete(id);
@@ -259,6 +283,7 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     ownerUserId = options.ownerUserId ?? result.owner_user_id ?? undefined;
     attempt = 0;
     refusals = 0;
+    everRegistered = true;
     setStatus("online");
     heartbeat();
     heartbeatTimer = setInterval(heartbeat, result.heartbeat_ms);
@@ -394,6 +419,9 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     ws.onopen = () => {
       opened = true;
       register().catch((error: unknown) => {
+        // The socket went before the api answered (a restart caught mid-register): nothing was
+        // refused, and onclose has already scheduled the next try.
+        if (socket !== ws) return;
         const err = error instanceof Error ? error : new Error(String(error));
         log("error", "registration refused", { error: err.message });
         // A refused registration is final: the token belongs to another kind of runner, or the
@@ -409,7 +437,7 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     ws.onerror = () => {
       // The close event that follows carries the outcome.
     };
-    ws.onclose = (event) => {
+    ws.onclose = async (event) => {
       if (socket !== ws) return;
       socket = null;
       if (heartbeatTimer) clearInterval(heartbeatTimer);
@@ -422,7 +450,10 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
         setStatus("closed");
         return;
       }
-      if (!opened) {
+      // Before the first registration every failure counts, so a mistyped URL or a dead host is
+      // said within seconds; after it, only the api saying no to the token does.
+      if (!opened && (!everRegistered || (await tokenRefused()))) {
+        if (closedByUs) return;
         refusals += 1;
         if (refusals >= maxRefusals) {
           giveUp(

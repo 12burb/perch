@@ -80,7 +80,9 @@ if (import.meta.main) {
     log,
     handlerOptions: { projects: { root } },
   });
+  let stopping = false;
   const stop = async () => {
+    stopping = true;
     log("info", "stopping");
     await client.close();
     process.exit(0);
@@ -93,4 +95,8 @@ if (import.meta.main) {
     log("error", error instanceof Error ? error.message : String(error));
     process.exit(1);
   }
+  // The token stopped being good: exit, so whoever started this (the supervisor) sees it.
+  client.onStatus((status) => {
+    if (status === "closed" && !stopping) process.exit(1);
+  });
 }

@@ -41,8 +41,16 @@ afterEach(() => {
 });
 
 function fakeApi(
-  options: { token?: string; refuse?: boolean; heartbeatMs?: number } = {},
+  options: {
+    token?: string;
+    refuse?: boolean;
+    heartbeatMs?: number;
+    port?: number;
+    /** Closes the socket on this many registrations instead of answering them. */
+    dropRegistrations?: number;
+  } = {},
 ): FakeApi {
+  let drop = options.dropRegistrations ?? 0;
   const registrations: unknown[] = [];
   const notifications: Message[] = [];
   const responses: Message[] = [];
@@ -51,7 +59,7 @@ function fakeApi(
   let seq = 100;
   const waiters = new Map<string, (m: Message) => void>();
   const server = Bun.serve<undefined>({
-    port: 0,
+    port: options.port ?? 0,
     hostname: "127.0.0.1",
     fetch(req, srv) {
       if (
@@ -71,6 +79,11 @@ function fakeApi(
         const message = JSON.parse(String(raw)) as Message;
         if (message.method === "runner.register" && message.id !== undefined) {
           registrations.push(message.params);
+          if (drop > 0) {
+            drop -= 1;
+            ws.close(1012, "api restarting");
+            return;
+          }
           ws.send(
             JSON.stringify({
               jsonrpc: "2.0",
@@ -280,6 +293,58 @@ describe("runner client (task 1.1)", () => {
     api.socket().close(1012, "api restarting");
     await api.waitFor(() => api.registrations.length >= 2, 5_000);
     await api.waitFor(() => client.status === "online", 5_000);
+    await client.close();
+  });
+
+  test("an api that is down for longer than the refusal limit is waited for, not given up on", async () => {
+    const api = fakeApi();
+    const client = connectRunner({
+      apiUrl: api.url,
+      token: "prt_ok",
+      portsIntervalMs: 0,
+      reconnect: { minMs: 5, maxMs: 10, maxRefusals: 2 },
+    });
+    await client.registered();
+    const port = api.server.port;
+    api.stop();
+    await Bun.sleep(300); // dozens of failed tries at 5–10 ms
+    expect(client.status).toBe("reconnecting");
+    const back = fakeApi({ port });
+    await back.waitFor(() => client.status === "online");
+    expect(back.registrations.length).toBe(1);
+    await client.close();
+  });
+
+  test("a token revoked after registering still ends the client", async () => {
+    const api = fakeApi();
+    const lines: string[] = [];
+    const client = connectRunner({
+      apiUrl: api.url,
+      token: "prt_ok",
+      portsIntervalMs: 0,
+      reconnect: { minMs: 5, maxMs: 10, maxRefusals: 2 },
+      log: (level, message) => lines.push(`${level} ${message}`),
+    });
+    await client.registered();
+    const port = api.server.port;
+    api.stop();
+    const back = fakeApi({ port, refuse: true });
+    await back.waitFor(() => client.status === "closed");
+    expect(back.registrations.length).toBe(0);
+    expect(lines).toContain("error giving up");
+  });
+
+  test("a socket dropped before the registration is answered is retried", async () => {
+    const api = fakeApi({ dropRegistrations: 1 });
+    const client = connectRunner({
+      apiUrl: api.url,
+      token: "prt_ok",
+      portsIntervalMs: 0,
+      reconnect: { minMs: 5, maxMs: 10 },
+    });
+    await client.registered();
+    expect(client.status).toBe("online");
+    expect(api.registrations.length).toBe(2);
     await client.close();
   });
 });
