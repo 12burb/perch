@@ -348,10 +348,17 @@ async function worktreeFor(git: SimpleGit, branch: string): Promise<string | nul
  * asked to fix.
  */
 export async function gitMerge(options: GitOptions, params: RunnerRequestParams<"git.merge">) {
+  // Both names reach `git rebase` and `git merge` as bare arguments: `--exec=…` there is a
+  // command run past the policy, so they are names here or nothing (ADR-0164).
+  assertBranchName(params.branch);
+  if (params.into !== undefined) assertBranchName(params.into);
   const dir = dirOf(options, params);
   const git = gitAt(dir, params.user_id, identity());
   enforce(options.policy, { kind: "git.branch", project: params.project, branch: params.branch });
   const into = params.into ?? (await git.revparse(["--abbrev-ref", "HEAD"])).trim();
+  if (!into || into === "HEAD")
+    return { merged: false, reason: "no branch to land on (detached HEAD)" };
+  assertBranchName(into);
   if (params.branch === into) return { merged: false, reason: "a branch cannot land on itself" };
 
   if (params.rebase !== false) {

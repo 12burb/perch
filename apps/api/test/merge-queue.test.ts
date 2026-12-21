@@ -398,6 +398,17 @@ describe("the merge queue (task 3.15)", () => {
     }
   }, 180_000);
 
+  test("a branch or base that is not a branch name is refused when it is queued (ADR-0164)", async () => {
+    for (const json of [{ branch: "--exec=true" }, { branch: "perch/ok", base: "-f" }]) {
+      const refused = await call(`/api/workspaces/${ws}/projects/${project}/merge-queue`, {
+        method: "POST",
+        json,
+      });
+      expect(refused.status, refused.text).toBe(422);
+    }
+    expect((await queue()).some((one) => one.branch === "--exec=true")).toBe(false);
+  });
+
   test("a branch that is not there fails, and the queue makes no branch (A-sm-09)", async () => {
     const before = git(checkout(), "rev-parse", "main").trim();
     const added = await call(`/api/workspaces/${ws}/projects/${project}/merge-queue`, {

@@ -4,6 +4,7 @@
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import { MERGE_FAILURES, MERGE_STATES } from "@perch/db";
+import { BRANCH_NAME } from "@perch/events";
 import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
@@ -144,6 +145,15 @@ export function registerMergeQueue(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       if (!branch) throw PerchError.validation("that item has no branch to land");
     }
     if (!branch) throw PerchError.validation("say which branch, or which work item");
+    // The runner takes only a branch name here (ADR-0164); say so now rather than fail the entry.
+    for (const [field, name] of [
+      ["branch", branch],
+      ["base", body.base],
+    ] as const) {
+      if (name !== undefined && !BRANCH_NAME.test(name)) {
+        throw PerchError.validation(`not a branch name: ${name}`, { field });
+      }
+    }
 
     const entry = await deps.mergeQueue.add({
       project,

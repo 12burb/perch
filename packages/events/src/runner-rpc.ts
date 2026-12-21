@@ -255,9 +255,9 @@ export const apiToRunnerParams = {
   "git.merge": z.object({
     ...ctx,
     project: z.uuid(),
-    branch: z.string(),
+    branch: branchName,
     /** The branch it lands on; the project's default branch when absent. */
-    into: z.string().optional(),
+    into: branchName.optional(),
     /** Rebase the branch onto `into` first. On by default: a queue lands in order. */
     rebase: z.boolean().optional(),
   }),

@@ -162,6 +162,23 @@ describe("names and paths are values, never options (ADR-0164)", () => {
     expect(made.current).toBe("feature/ok-1");
   }, 30_000);
 
+  test("a merge names its branches, so `--exec` never reaches git rebase", async () => {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy() };
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    await gitCommit(opts, { ...ctx, message: "first", author });
+    const marker = join(root, "ran");
+    for (const name of [`--exec=touch ${marker}`, "-f", "+HEAD:refs/heads/main"]) {
+      await expect(gitMerge(opts, { ...ctx, branch: name, into: "main" })).rejects.toThrow(
+        /not a branch name/,
+      );
+      await expect(gitMerge(opts, { ...ctx, branch: "main", into: name })).rejects.toThrow(
+        /not a branch name/,
+      );
+    }
+    expect(existsSync(marker)).toBe(false);
+  }, 30_000);
+
   test("a path to stage is a path: what .gitignore hides stays out of the commit", async () => {
     const { root, dir } = await project();
     const opts = { root, policy: runnerPolicy() };
