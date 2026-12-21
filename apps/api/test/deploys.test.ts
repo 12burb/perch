@@ -319,6 +319,29 @@ describe("deploys and the database panel (task 2.15)", () => {
     expect(isReadOnlySql("")).toBe(false);
   });
 
+  test("a write cannot hide between comment markers that are not comments", () => {
+    for (const sql of [
+      "select '/*'; drop table birds; select '*/'",
+      "select '--'; drop table birds",
+      'select 1 as "/*"; drop table birds; select 1 as "*/"',
+      "select 1 -- /*\n; drop table birds; -- */",
+      "select 1 -- x\r; drop table birds",
+      "select 1 /* /* */ -- */ ; drop table birds",
+      "select E'\\' /*'; drop table birds; select '*/'",
+      "select $$ /* $$; drop table birds; select $$ */ $$",
+      "select * into copied from birds",
+    ]) {
+      expect(isReadOnlySql(sql), sql).toBe(false);
+    }
+    for (const sql of [
+      "select '--' as dashes, 'it''s' as quoted -- a note",
+      "/* today's birds */ select name from birds where name like '%/*%';",
+      "select * from birds where id = $1",
+    ]) {
+      expect(isReadOnlySql(sql), sql).toBe(true);
+    }
+  });
+
   test("tables come back whichever shape the server listed them in", () => {
     expect(
       readTables({
