@@ -113,7 +113,9 @@ export class RaceService {
 
     const stem = input.workItem
       ? `perch/${input.project.key.toLowerCase()}-${input.workItem.number}`
-      : `perch/race-${race.id.slice(0, 8)}`;
+      : // The end of the id, not its start: a UUIDv7 starts with the time, so two races begun in
+        // the same minute would share their branches and worktrees.
+        `perch/race-${race.id.slice(-8)}`;
     // Every entrant's row goes in before any of them is asked anything, because a round can
     // finish inside `sendTurn` — a fast engine, a cached answer — and two things go wrong if it
     // does. An entrant with no row yet cannot be found when its session ends, so it never
@@ -476,8 +478,10 @@ export class RaceService {
       })),
     };
 
-    if (race.cardMessageId) {
-      const card = await getMessage(this.db, race.cardMessageId);
+    // Asked again, not read off `race`: `start` still holds the row from before its first card.
+    const cardMessageId = race.cardMessageId ?? (await getRace(this.db, race.id))?.cardMessageId;
+    if (cardMessageId) {
+      const card = await getMessage(this.db, cardMessageId);
       if (card) {
         await updateMessageBlocks(this.db, card, [block], {
           type: "system",
