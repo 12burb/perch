@@ -4,6 +4,7 @@ import { createFileRoute, Outlet, redirect, useParams } from "@tanstack/react-ro
 import { useEffect } from "react";
 import { authClient } from "../lib/auth-client.ts";
 import { instanceQuery, meQuery, workspacesQuery } from "../lib/queries.ts";
+import { signInFirst } from "../lib/redirect.ts";
 import { getSocket, refetchOnResync } from "../lib/ws.ts";
 import { AppShell } from "../shell/app-shell.tsx";
 import { PushToasts } from "../shell/push-toasts.tsx";
@@ -14,9 +15,7 @@ export const Route = createFileRoute("/_app")({
     const instance = await context.queryClient.ensureQueryData(instanceQuery);
     if (!instance.setup_complete) throw redirect({ to: "/setup" });
     const session = await authClient.getSession();
-    if (!session.data) {
-      throw redirect({ to: "/sign-in", search: { redirect: location.pathname } });
-    }
+    if (!session.data) throw redirect(signInFirst(location));
     const [me, workspaces] = await Promise.all([
       context.queryClient.ensureQueryData(meQuery),
       context.queryClient.ensureQueryData(workspacesQuery),
