@@ -7,6 +7,7 @@ import type { CodingSession } from "@perch/db";
 import { FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
+import { findProject } from "../src/repos/projects.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -223,6 +224,51 @@ describe("a worktree per task (task 3.14)", () => {
     expect(git(first, "rev-parse", "--abbrev-ref", "HEAD").trim()).toBe(firstBranch);
     expect(git(second, "rev-parse", "--abbrev-ref", "HEAD").trim()).toBe(secondBranch);
   }, 180_000);
+
+  test("a worktree session's diff and restore are its worktree's, never the project checkout's", async () => {
+    const row = await findProject(booted.db.db, ws, project);
+    const userId = row?.createdBy;
+    if (!row || !userId) throw new Error("no project");
+    const by = { actor: { type: "user" as const, id: userId }, meta: {} };
+    // Somebody's own uncommitted work, in the project directory.
+    writeFileSync(join(checkout(), "mine.txt"), "first thoughts\n");
+    const session = await booted.sessions.create({
+      project: row,
+      userId,
+      engine: "fake",
+      worktree: "perch/review",
+      by,
+    });
+    await booted.sessions.sendTurn(session, userId, { text: "note.txt" }, { by });
+    await until(() => !booted.sessions.running(session.id));
+
+    // Then the agent writes in its worktree, and the person goes on writing in the checkout.
+    const dir = join(`${checkout()}.worktrees`, "perch-review");
+    writeFileSync(join(dir, "agent.txt"), "from the agent\n");
+    writeFileSync(join(checkout(), "mine.txt"), "second thoughts\n");
+
+    const diff = await booted.sessions.diff(session, userId, null);
+    expect(diff.files.map((file) => file.path)).toEqual(["agent.txt"]);
+
+    // A fork inherits those checkpoints, so it works where they were taken.
+    const fork = await booted.sessions.fork(session, userId, by);
+    expect(fork.worktree).toBe("perch/review");
+
+    const restored = await booted.sessions.restore(session, userId, 1, by);
+    expect(restored.files).toEqual(["agent.txt"]);
+    expect(existsSync(join(dir, "agent.txt"))).toBe(false);
+    expect(readFileSync(join(checkout(), "mine.txt"), "utf8")).toBe("second thoughts\n");
+
+    // Once the worktree has been given back, what is left to show is its branch.
+    writeFileSync(join(dir, "kept.txt"), "committed\n");
+    git(dir, "add", ".");
+    git(dir, "commit", "-m", "kept");
+    expect(await booted.sessions.dropWorktree(session, userId)).toBe(true);
+    const after = await booted.sessions.diff(session, userId, null);
+    expect(after.files.map((file) => file.path)).toEqual(["kept.txt"]);
+    await expect(booted.sessions.restore(session, userId, 1, by)).rejects.toThrow(/worktree/);
+    rmSync(join(checkout(), "mine.txt"));
+  }, 60_000);
 
   test("closing an item gives its directory back, and keeps its branch", async () => {
     const item = items[0];

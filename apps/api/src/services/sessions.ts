@@ -270,6 +270,15 @@ export function unattended(names: readonly string[] | undefined, tool: string): 
   });
 }
 
+/**
+ * Where a session's files are, for the calls that snapshot, diff, patch or restore them: its own
+ * worktree when it has one (task 3.14), the project directory otherwise. Without it a restore on a
+ * worktree session put the project checkout, and whatever somebody was writing there, back in time.
+ */
+function inWorktree(session: CodingSession): { worktree?: string } {
+  return session.worktree ? { worktree: session.worktree } : {};
+}
+
 /** An engine's refusal as the §7.8 error it means to the caller. */
 export function engineFailure(error: unknown): PerchError {
   if (error instanceof PerchError) return error;
@@ -493,6 +502,11 @@ export class SessionService {
     const project = await getProject(this.deps.db, session.workspaceId, session.projectId);
     if (!project) throw PerchError.notFound("project");
     const link = await projectRunnerLink(this.deps, project, userId);
+    // It works where the session it copies worked: the checkpoints it inherits are of that
+    // directory, and restoring one anywhere else would write it over somebody else's files.
+    const worktree = session.worktree
+      ? await this.worktree(link, project, userId, session.worktree)
+      : null;
     const fork = await insertSession(this.deps.db, {
       workspaceId: session.workspaceId,
       projectId: session.projectId,
@@ -509,6 +523,7 @@ export class SessionService {
       title: session.title ? `${session.title} (fork)` : null,
       forkedFromId: session.id,
       turns: session.turns,
+      ...(worktree ? { worktree: worktree.branch, branch: worktree.branch } : {}),
     });
     await copyEvents(this.deps.db, session.id, fork.id);
     // The checkpoints come along: same project, same commits, so the fork can restore its
@@ -704,6 +719,7 @@ export class SessionService {
       project: session.projectId,
       ref: base.gitRef,
       ...(next ? { to: next.gitRef } : {}),
+      ...inWorktree(session),
     });
     const result = gitDiffResultSchema.parse(raw);
     return { turn, fromTurn: base.turn, toTurn: next?.turn ?? null, files: result.patches };
@@ -753,6 +769,7 @@ export class SessionService {
       project: session.projectId,
       patch,
       reverse: true,
+      ...inWorktree(session),
     });
     const { files } = gitApplyResultSchema.parse(raw);
     await this.deps.bus.publish(
@@ -790,6 +807,7 @@ export class SessionService {
       // The commit itself: a fork's checkpoints were taken under the session it copied, so the
       // runner must not have to find them by a ref named after this session (ADR-0079).
       git_ref: row.gitRef,
+      ...inWorktree(session),
     });
     const { git_ref, files } = sessionRestoreResultSchema.parse(raw);
     await this.record(session, { type: "restore", turn, gitRef: git_ref, userId }, by);
@@ -1145,6 +1163,7 @@ export class SessionService {
         session_id: session.id,
         turn,
         project: session.projectId,
+        ...inWorktree(session),
       });
       const { git_ref } = sessionCheckpointResultSchema.parse(raw);
       await upsertCheckpoint(this.deps.db, { sessionId: session.id, turn, gitRef: git_ref });

@@ -97,6 +97,11 @@ export type SessionMcpServer = z.infer<typeof sessionMcpServerSchema>;
 export const BRANCH_NAME =
   /^(?![-./])(?!.*(?:\.\.|@\{|\/\/|\/\.|\.lock(?:\/|$)))[^\s~^:?*[\\+]+(?<![./])$/;
 const branchName = z.string().min(1).max(200).regex(BRANCH_NAME, "not a branch name");
+/**
+ * Additive (tasks 1.13, 3.14): the branch whose worktree a snapshot, diff, patch or restore is
+ * about. Absent means the project's own directory.
+ */
+const inWorktree = { worktree: branchName.optional() };
 
 export const apiToRunnerParams = {
   "session.create": z.object({
@@ -142,6 +147,7 @@ export const apiToRunnerParams = {
     session_id: z.uuid(),
     turn: z.number().int().positive(),
     project: z.uuid(),
+    ...inWorktree,
   }),
   "session.restore": z.object({
     ...ctx,
@@ -153,6 +159,7 @@ export const apiToRunnerParams = {
       .string()
       .regex(/^[0-9a-f]{7,64}$/)
       .optional(),
+    ...inWorktree,
   }),
   "pty.open": z.object({
     ...ctx,
@@ -208,6 +215,7 @@ export const apiToRunnerParams = {
     project: z.uuid(),
     ref: z.string().optional(),
     to: z.string().optional(),
+    ...inWorktree,
   }),
   /** Additive (ADR-0079): a unified patch applied to the working tree, forward or in reverse. */
   "git.apply": z.object({
@@ -215,6 +223,7 @@ export const apiToRunnerParams = {
     project: z.uuid(),
     patch: z.string().min(1).max(4_000_000),
     reverse: z.boolean().optional(),
+    ...inWorktree,
   }),
   "git.commit": z.object({
     ...ctx,
