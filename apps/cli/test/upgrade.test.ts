@@ -13,6 +13,7 @@ import {
   assetFor,
   checksumsFrom,
   isDownloadedBinary,
+  olderThan,
   repoFrom,
   sha256,
   UpgradeError,
@@ -205,6 +206,31 @@ describe("upgrading in place (task 4.3)", () => {
 
     expect(await upgrade({ ...options, force: true })).toMatchObject({ already: false });
     expect(readFileSync(target, "utf8")).toBe("the new perch");
+  });
+});
+
+describe("a version newer than the newest release", () => {
+  test("is not replaced by an older one unless that is asked for", async () => {
+    expect(olderThan("v0.3.0", "0.4.0-rc.1")).toBe(true);
+    expect(olderThan("v0.4.0", "0.4.0-rc.1")).toBe(false);
+    expect(olderThan("v0.10.0", "0.9.0")).toBe(false);
+    expect(olderThan("v0.3.0", "dev")).toBe(false);
+
+    const dir = mkdtempSync(join(tmpdir(), "perch-upgrade-"));
+    const target = join(dir, "perch");
+    writeFileSync(target, "the release candidate");
+    const files: ReleaseFiles = { "perch-linux-x64": "the older release" };
+    files.SHA256SUMS = sumsFor(files);
+    const options = {
+      target,
+      platform: "linux",
+      arch: "x64",
+      version: "0.4.0-rc.1",
+      releases: serve("v0.3.0", files),
+    };
+    expect(await upgrade(options)).toMatchObject({ already: true, to: "v0.3.0" });
+    expect(readFileSync(target, "utf8")).toBe("the release candidate");
+    expect(await upgrade({ ...options, force: true })).toMatchObject({ already: false });
   });
 });
 
