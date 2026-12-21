@@ -168,28 +168,26 @@ export class WebhooksService {
       throw PerchError.forbidden(verdict.reason, { rule: "webhook.signature" });
     }
 
-    // The same delivery twice is one card. A provider that never heard the 200 will send again.
-    const deliveryId = verdict.delivery.id ?? (await hashOf(input.body));
-    if (
-      !(await firstTime(this.deps.db, {
-        webhookId: webhook.id,
-        deliveryId,
-        event: verdict.delivery.event,
-      }))
-    ) {
-      return { messageId: null, status: "duplicate" };
-    }
-    await touchWebhook(this.deps.db, webhook.id);
-
+    // The same delivery twice is one card. A provider that never heard the 200 will send again —
+    // so the delivery is remembered with its card or not at all: remembered alone, a card that
+    // could not be written would make the retry a duplicate of nothing.
+    const { delivery } = verdict;
+    const deliveryId = delivery.id ?? (await hashOf(input.body));
     const payload = parse(input.body);
-    const card = cardFor(webhook.provider, verdict.delivery.event, payload);
-    const message = await insertMessage(this.deps.db, {
-      workspaceId: webhook.workspaceId,
-      channelId: webhook.channelId,
-      authorType: "system",
-      authorId: webhook.createdBy ?? webhook.id,
-      blocks: [card] as MessageBlock[],
+    const card = cardFor(webhook.provider, delivery.event, payload);
+    const message = await this.deps.db.transaction(async (tx) => {
+      const seen = { webhookId: webhook.id, deliveryId, event: delivery.event };
+      if (!(await firstTime(tx, seen))) return null;
+      return await insertMessage(tx, {
+        workspaceId: webhook.workspaceId,
+        channelId: webhook.channelId,
+        authorType: "system",
+        authorId: webhook.createdBy ?? webhook.id,
+        blocks: [card] as MessageBlock[],
+      });
     });
+    if (!message) return { messageId: null, status: "duplicate" };
+    await touchWebhook(this.deps.db, webhook.id);
     await this.deps.bus.publish(
       "message.created",
       {

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { ed25519Keypair, parseManifest, signDelivery } from "@perch/connect";
 import { MANIFESTS } from "@perch/connectors";
+import { sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -312,5 +313,25 @@ describe("inbound webhooks (task 3.4)", () => {
     expect(gone.status).toBe(204);
     const after = await deliver(PUSH, { delivery: "d-3" });
     expect(after.status).toBe(404);
+  }, 60_000);
+
+  test("a delivery whose card could not be written is news again when it is sent again", async () => {
+    const made = (await call(`/api/workspaces/${ws}/webhooks`, {
+      method: "POST",
+      json: { provider: "github", name: "another", channel_id: channelId },
+    })) as { status: number; body: { webhook: Id; secret: string } };
+    expect(made.status).toBe(201);
+    hookId = made.body.webhook.id;
+    secret = made.body.secret;
+    await booted.db.db.execute(sql`create function refuse_card() returns trigger language plpgsql as
+      $$ begin raise exception 'the disk is full'; end $$`);
+    await booted.db.db.execute(
+      sql`create trigger refuse_card before insert on messages execute function refuse_card()`,
+    );
+    const lost = await deliver(PUSH, { delivery: "d-retry" });
+    await booted.db.db.execute(sql`drop trigger refuse_card on messages`);
+    expect(lost.status).toBe(500);
+    const retried = await deliver(PUSH, { delivery: "d-retry" });
+    expect(retried.body.status).toBe("posted");
   }, 60_000);
 });
