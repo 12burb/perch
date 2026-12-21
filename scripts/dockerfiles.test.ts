@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { parse } from "yaml";
 
 /**
  * What the images run is what their makers signed (ADR-0168, ADR-0170): no script fetched from
@@ -51,5 +52,38 @@ describe("the Dockerfiles", () => {
     // What the root agent runs is root's: nothing a member or a page runs as uid 1000 can change it.
     expect(runner).not.toMatch(/--chown=perch/);
     expect(runner).not.toMatch(/chown -R perch/);
+  });
+});
+
+describe("the compose file", () => {
+  type Service = {
+    user?: string;
+    entrypoint?: string[];
+    command?: string[];
+    volumes?: string[];
+  };
+  const { services } = parse(readFileSync(join(root, "deploy", "docker-compose.yml"), "utf8")) as {
+    services: Record<string, Service>;
+  };
+
+  test("the supervisor joins the Docker socket's own group and runs as uid 1000 (ADR-0179)", () => {
+    // The image's user cannot open a stock Engine's root:docker 0660 socket, and nobody but the
+    // host knows the docker gid, so it is read off the socket when the container starts.
+    const supervisor = services.supervisor;
+    expect(supervisor?.user).toBe("0:0");
+    expect(supervisor?.command).toEqual(["supervisor"]);
+    const [shell, flag, script, name] = supervisor?.entrypoint ?? [];
+    expect([shell, flag, name]).toEqual(["sh", "-c", "perch"]);
+    expect(script).toBe(
+      'exec setpriv --reuid=1000 --regid=1000 --groups="$$(stat -c %g /var/run/docker.sock)" -- bun apps/api/src/index.ts "$$@"',
+    );
+  });
+
+  test("nothing else mounts the socket or starts as root on purpose (spec §1.6)", () => {
+    for (const [name, service] of Object.entries(services)) {
+      if (name === "supervisor") continue;
+      expect(service.user, name).toBeUndefined();
+      expect(JSON.stringify(service.volumes ?? []), name).not.toContain("docker.sock");
+    }
   });
 });
