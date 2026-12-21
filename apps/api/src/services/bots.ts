@@ -118,6 +118,7 @@ import type { LocalMcpService } from "./local-mcp.ts";
 import type { McpGateway } from "./mcp.ts";
 import type { ModelGatewayService } from "./model-gateway.ts";
 import type { PolicyService } from "./policy.ts";
+import type { WebhookTrigger } from "./webhooks.ts";
 
 /** What the rails say about a bot hearing a mention over the Bot API (`mentionRails`). */
 export type MentionRails =
@@ -877,16 +878,15 @@ export class BotsService {
    * A provider said something happened, and a bot may have been waiting for it (spec §3.5, §5.3's
    * `webhook` trigger; task 3.4). The card the webhook posted is the message the run answers in,
    * so the bot's reply lands in the thread under it rather than loose in the channel.
+   *
+   * Like a message, it is not waited for: the caller is answering the provider, which hangs up
+   * long before a slow model has finished and calls that a failed delivery.
    */
-  async onWebhook(input: {
-    workspaceId: string;
-    channelId: string;
-    provider: string;
-    event: string | null;
-    messageId: string;
-    payload: Record<string, unknown>;
-    by: ActorContext;
-  }): Promise<void> {
+  onWebhook(input: WebhookTrigger): void {
+    this.track(this.offerWebhook(input));
+  }
+
+  private async offerWebhook(input: WebhookTrigger): Promise<void> {
     const channel = await getChannel(this.deps.db, input.channelId);
     if (!channel || channel.archivedAt) return;
     const message = await getMessage(this.deps.db, input.messageId);

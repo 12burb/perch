@@ -39,7 +39,7 @@ export type WebhooksDeps = {
   vault: Vault;
   connections: Pick<ConnectionsService, "manifest" | "connectionFor">;
   /** A delivery may set a bot off (spec §5.3 `webhook` trigger). */
-  bots: { onWebhook: (input: WebhookTrigger) => Promise<void> };
+  bots: { onWebhook: (input: WebhookTrigger) => void };
   log: Logger;
 };
 
@@ -200,19 +200,15 @@ export class WebhooksService {
       input.by,
     );
     // And a bot may have been waiting for exactly this (spec §5.3's `webhook` trigger).
-    await this.deps.bots
-      .onWebhook({
-        workspaceId: webhook.workspaceId,
-        channelId: webhook.channelId,
-        provider: webhook.provider,
-        event: verdict.delivery.event,
-        messageId: message.id,
-        payload,
-        by: input.by,
-      })
-      .catch((error: unknown) => {
-        this.deps.log.warn({ err: error, webhookId: webhook.id }, "a webhook trigger failed");
-      });
+    this.deps.bots.onWebhook({
+      workspaceId: webhook.workspaceId,
+      channelId: webhook.channelId,
+      provider: webhook.provider,
+      event: verdict.delivery.event,
+      messageId: message.id,
+      payload,
+      by: input.by,
+    });
     return { messageId: message.id, status: "posted" };
   }
 }
