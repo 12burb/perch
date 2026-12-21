@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { Composer } from "@perch/ui";
+import { Composer } from "@perch/ui/composer";
 import { act } from "react";
 import { fire, mount, typeInto } from "./mini-dom.ts";
 

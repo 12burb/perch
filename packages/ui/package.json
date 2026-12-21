@@ -14,6 +14,7 @@
     "./i18n/settings": "./src/i18n/settings.ts",
     "./i18n/work": "./src/i18n/work.ts",
     "./blocks": "./src/components/blocks.tsx",
+    "./composer": "./src/shell/composer.tsx",
     "./chain": "./src/components/chain-header.tsx",
     "./inbox": "./src/components/inbox-list.tsx",
     "./session": "./src/components/session-transcript.tsx",

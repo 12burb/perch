@@ -8,17 +8,10 @@
  * session sends (diff, session, tool) arrive with the bot runtime in 2.6.
  */
 import "@perch/ui/i18n/chat";
-import {
-  Badge,
-  BotBadge,
-  Button,
-  Composer,
-  type MentionQuery,
-  type Suggestion,
-  t,
-} from "@perch/ui";
+import { Badge, BotBadge, Button, t } from "@perch/ui";
 import { type BlockAct, BlockRenderer, type ChatBlock } from "@perch/ui/blocks";
 import { ChainHeader, type ChainHop } from "@perch/ui/chain";
+import { Composer, type MentionQuery, type Suggestion } from "@perch/ui/composer";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
