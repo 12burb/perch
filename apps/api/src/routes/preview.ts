@@ -90,6 +90,7 @@ export function registerPreview(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer?:
     const log = c.get("log");
     let upstream: WebSocket | null = null;
     let tunnelled: TunnelSocket | null = null;
+    let left = false;
     const backlog: (string | ArrayBuffer)[] = [];
     return {
       onOpen(_evt, ws: WSContext<unknown>) {
@@ -102,6 +103,12 @@ export function registerPreview(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer?:
           const target = found.tunnel;
           tunnelSocket(target, c.req.raw, found.path)
             .then(async (socket) => {
+              // The browser may have gone while the runner was opening it.
+              if (left) {
+                socket.ready.catch(() => {});
+                socket.close();
+                return;
+              }
               tunnelled = socket;
               await socket.ready;
               socket.onMessage((frame) => {
@@ -159,6 +166,7 @@ export function registerPreview(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer?:
         if (upstream.readyState === WebSocket.OPEN) upstream.send(frame);
       },
       onClose() {
+        left = true;
         upstream?.close();
         tunnelled?.close();
       },

@@ -11,6 +11,7 @@ export {
   withInspector,
 } from "./inject.ts";
 export {
+  asUnpacked,
   downstreamResponse,
   PreviewUnreachable,
   type ProxyOptions,
