@@ -417,6 +417,8 @@ const RESPONSES: Record<PermissionAnswer, "once" | "always" | "reject"> = {
 export class OpenCodeSession {
   private turn: Turn | null = null;
   private pending: { id: string; sessionID: string } | null = null;
+  /** Permissions asked while one was already waiting (parallel tools): shown one at a time. */
+  private readonly queued: Permission[] = [];
   private readonly children = new Set<string>();
   /** Files reported so far and their content then, so a cumulative session diff repeats nothing. */
   private readonly known = new Map<string, string>();
@@ -519,6 +521,7 @@ export class OpenCodeSession {
       off();
       this.turn = null;
       this.pending = null;
+      this.queued.length = 0;
     }
   }
 
@@ -563,6 +566,12 @@ export class OpenCodeSession {
         const permission = event.properties;
         if (!this.ownsEvent(permission.sessionID)) return;
         this.onPermission(permission);
+        return;
+      }
+      case "permission.replied": {
+        // Settled on the server (a rejection takes the others with it): nothing left to ask.
+        const at = this.queued.findIndex((one) => one.id === event.properties.permissionID);
+        if (at >= 0) this.queued.splice(at, 1);
         return;
       }
       case "session.error": {
@@ -629,6 +638,10 @@ export class OpenCodeSession {
   }
 
   private onPermission(permission: Permission): void {
+    if (this.pending && this.pending.id !== permission.id) {
+      if (!this.queued.some((one) => one.id === permission.id)) this.queued.push(permission);
+      return;
+    }
     this.pending = { id: permission.id, sessionID: permission.sessionID };
     this.options.emit({
       type: "permission",
@@ -647,12 +660,17 @@ export class OpenCodeSession {
     if (!this.pending || this.pending.id !== permissionId) return false;
     const pending = this.pending;
     this.pending = null;
-    const result = await this.server.client.postSessionIdPermissionsPermissionId({
-      path: { id: pending.sessionID, permissionID: pending.id },
-      body: { response: RESPONSES[answer] },
-    });
-    if (result.error) throw new Error(describeError(result.error));
-    return true;
+    try {
+      const result = await this.server.client.postSessionIdPermissionsPermissionId({
+        path: { id: pending.sessionID, permissionID: pending.id },
+        body: { response: RESPONSES[answer] },
+      });
+      if (result.error) throw new Error(describeError(result.error));
+      return true;
+    } finally {
+      const next = this.queued.shift();
+      if (next && this.turn) this.onPermission(next);
+    }
   }
 
   /** Aborts the running round; the prompt then answers with an aborted message. */

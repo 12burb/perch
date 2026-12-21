@@ -144,6 +144,22 @@ describe("the OpenCode adapter (task 1.10)", () => {
     await manager.close(id);
   }, 30_000);
 
+  test("two permissions asked at once are put to the person one after the other", async () => {
+    const id = "0190f2d0-0000-7000-8000-0000000000f9";
+    await open(id);
+    const asked = () => eventsOf(id).flatMap((e) => (e.type === "permission" ? [e.id] : []));
+    events = [];
+    await manager.send({ ...ctx, session_id: id, turn: { text: "both" } });
+    await until(() => asked().length === 1);
+    await Bun.sleep(100);
+    expect(asked()).toEqual(["perm-a"]);
+    await manager.permission({ ...ctx, session_id: id, permission_id: "perm-a", answer: "allow" });
+    await until(() => asked().length === 2);
+    await manager.permission({ ...ctx, session_id: id, permission_id: "perm-b", answer: "deny" });
+    await until(() => ended(id));
+    expect(eventsOf(id)[2]).toEqual({ type: "text", delta: "once reject" });
+  }, 30_000);
+
   test("permissions: allow lands the edit, deny does not; a model picks the provider", async () => {
     const id = "0190f2d0-0000-7000-8000-0000000000f2";
     await open(id, { model: { provider: "openai", modelId: "gpt-5" } });

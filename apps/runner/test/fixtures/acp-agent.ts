@@ -120,6 +120,25 @@ async function runTurn(
   }
   const [word] = text.split(/\s+/);
   switch (word) {
+    // Two tools at once, each asking before the other was answered.
+    case "both": {
+      const ask = (name: string) =>
+        cx.request(acp.methods.client.session.requestPermission, {
+          sessionId,
+          toolCall: { toolCallId: `call_${name}`, title: `Write ${name}`, kind: "edit" },
+          options: [
+            { kind: "allow_once", name: "Allow once", optionId: "once" },
+            { kind: "reject_once", name: "Deny", optionId: "no" },
+          ],
+        });
+      const answers = await Promise.all([ask("one"), ask("two")]);
+      await say(
+        answers
+          .map(({ outcome }) => (outcome.outcome === "selected" ? outcome.optionId : "cancelled"))
+          .join(" "),
+      );
+      return;
+    }
     case "edit": {
       await say("Reading the project");
       await notify({
