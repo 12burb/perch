@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -191,4 +191,53 @@ describe("collect", () => {
     ]);
     expect(failed).toEqual([{ url: "/x", status: 500 }]);
   });
+});
+
+/** A stand-in browser: enough of the DevTools protocol to be asked for a picture and not give one. */
+describe.skipIf(process.platform === "win32")("a page or a browser that never answers", () => {
+  const fakeBrowser = (body: string) => {
+    const dir = mkdtempSync(join(tmpdir(), "perch-fake-browser-"));
+    const path = join(dir, "browser.ts");
+    writeFileSync(path, `#!${process.execPath}\n${body}`, { mode: 0o755 });
+    return { path, dispose: () => rmSync(dir, { recursive: true, force: true }) };
+  };
+
+  test("a page stuck in a loop fails the visit at its budget instead of holding the browser open", async () => {
+    const browser = fakeBrowser(`
+      const server = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch(request, self) {
+          if (new URL(request.url).pathname === "/json/list")
+            return Response.json([{ type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:" + self.port + "/page" }]);
+          return self.upgrade(request) ? undefined : new Response("");
+        },
+        websocket: {
+          message(ws, raw) {
+            const { id, method } = JSON.parse(String(raw));
+            if (method !== "Page.captureScreenshot") ws.send(JSON.stringify({ id, result: {} }));
+          },
+        },
+      });
+      console.error("DevTools listening on ws://127.0.0.1:" + server.port + "/browser");
+    `);
+    try {
+      await expect(
+        visit({ port: 1, path: "/" }, { browser: browser.path, timeoutMs: 1_500, settleMs: 1 }),
+      ).rejects.toThrow(/did not answer Page.captureScreenshot in time/);
+    } finally {
+      browser.dispose();
+    }
+  }, 15_000);
+
+  test("a browser that says nothing at all is given up on", async () => {
+    const browser = fakeBrowser("await Bun.sleep(60_000);");
+    try {
+      await expect(
+        visit({ port: 1, path: "/" }, { browser: browser.path, timeoutMs: 500 }),
+      ).rejects.toThrow(/did not start in time/);
+    } finally {
+      browser.dispose();
+    }
+  }, 15_000);
 });

@@ -221,9 +221,17 @@ export async function visit(
       collect(message, lines, failed);
     };
     const send = (method: string, params: Record<string, unknown> = {}) =>
-      new Promise<Record<string, unknown>>((resolve) => {
+      new Promise<Record<string, unknown>>((resolve, reject) => {
         const n = ++id;
-        pending.set(n, resolve);
+        // A page stuck in a loop never answers, and neither does a browser that died.
+        const timer = setTimeout(() => {
+          pending.delete(n);
+          reject(new Error(`the page did not answer ${method} in time`));
+        }, budget);
+        pending.set(n, (message) => {
+          clearTimeout(timer);
+          resolve(message);
+        });
         socket?.send(JSON.stringify({ id: n, method, params }));
       });
 
@@ -296,6 +304,8 @@ async function announced(proc: { stderr: ReadableStream<Uint8Array> }, budget: n
   const reader = proc.stderr.getReader();
   const decoder = new TextDecoder();
   const stop = Date.now() + budget;
+  // A browser that says nothing at all would keep the read waiting past the budget.
+  const timer = setTimeout(() => void reader.cancel().catch(() => undefined), budget);
   let seen = "";
   try {
     while (Date.now() < stop) {
@@ -306,6 +316,7 @@ async function announced(proc: { stderr: ReadableStream<Uint8Array> }, budget: n
       if (found) return found;
     }
   } finally {
+    clearTimeout(timer);
     void reader.cancel().catch(() => undefined);
   }
   // With the browser's own last words, so a CI runner where it did not come up says why.
