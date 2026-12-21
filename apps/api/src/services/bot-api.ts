@@ -346,6 +346,7 @@ export class BotApiService {
       subjectType: "bot",
       subjectId: caller.bot.id,
       invokedBy: null,
+      channel: null,
     });
     if (!may.ok) throw PerchError.forbidden(may.reason, { rule: "connection.grant" });
     // A tool the grant says needs a person's permission each time (task 3.6) has nobody to ask on

@@ -78,6 +78,7 @@ export {
   inScope,
   matchesKeyword,
   names,
+  namesChannel,
   PATTERN_MAX,
   patternProblem,
   schedules,

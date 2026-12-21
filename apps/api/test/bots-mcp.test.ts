@@ -448,6 +448,38 @@ describe("MCP attach for bots (task 3.6)", () => {
     expect(called).toEqual([]);
   }, 60_000);
 
+  test("a grant for some channels is no grant in the others", async () => {
+    const grant = async (channels: string[] | null) =>
+      (
+        await call(`/api/workspaces/${ws}/connections/${connectionId}/grants`, robin.cookie, {
+          method: "POST",
+          json: {
+            subject_type: "bot",
+            subject_id: botId,
+            allowed_tools: ["list_issues"],
+            channels,
+          },
+        })
+      ).status;
+    const offeredHere = async () => {
+      asked.length = 0;
+      script = [{ text: "Right." }];
+      expect((await say("<@scout> what can you do?")).status).toBe(201);
+      await booted.bots.settled();
+      expect(asked.length).toBeGreaterThan(0);
+      return asked.join("\n").includes("mcp__github__list_issues");
+    };
+    expect(await grant(["somewhere-else"])).toBe(201);
+    expect(await offeredHere()).toBe(false);
+    // By name or by id, the way a bot's own scope names a channel.
+    expect(await grant(["#newsroom"])).toBe(201);
+    expect(await offeredHere()).toBe(true);
+    expect(await grant([channel])).toBe(201);
+    expect(await offeredHere()).toBe(true);
+    expect(await grant(null)).toBe(201);
+    expect(await offeredHere()).toBe(true);
+  }, 60_000);
+
   test("a bot's chat_post threads only under a message in the channel it posts in", async () => {
     // Code review (ADR-0176): a root from another channel would file the reply under somebody
     // else's conversation, and the chain rails would then read that thread as this one.

@@ -9,6 +9,7 @@
 
 import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { namesChannel } from "@perch/bots";
 import type { Bus } from "@perch/bus";
 import {
   accountFrom,
@@ -950,6 +951,11 @@ export class ConnectionsService {
      * the grant that needs a somebody (task 3.3).
      */
     invokedBy: string | null;
+    /**
+     * The channel this is happening in, or `null` when it is happening in none — a call over the
+     * Bot API names no channel, so a grant that is only for some of them does not cover it.
+     */
+    channel: { id: string; name: string | null } | null;
   }): Promise<
     | { ok: true; allowedTools: string[] | null; requiresPermission: string[] | null }
     | { ok: false; reason: string }
@@ -964,6 +970,9 @@ export class ConnectionsService {
         ok: false,
         reason: "this connection is one person's, and they are not the one asking",
       };
+    }
+    if (granted.channels && !(input.channel && namesChannel(granted.channels, input.channel))) {
+      return { ok: false, reason: "this connection is granted to it in other channels only" };
     }
     return {
       ok: true,

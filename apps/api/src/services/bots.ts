@@ -665,6 +665,7 @@ export class BotsService {
         subjectType: "bot",
         subjectId: bot.id,
         invokedBy,
+        channel,
       });
       if (!may.ok) {
         this.deps.log.info(
@@ -829,6 +830,7 @@ export class BotsService {
       subjectType: "bot",
       subjectId: call.botId,
       invokedBy: call.requestedBy,
+      channel,
     });
     if (!may.ok) {
       return await answered(`Not doing ${call.tool}: ${may.reason}`, "error", may.reason);
