@@ -1801,7 +1801,8 @@ export class BotsService {
     // A workspace's ceilings narrow a bot's own budget and never widen it (spec §5.7; task 2.11).
     const ceilings = (await this.deps.policy.policyFor({ workspaceId: channel.workspaceId }))
       .budgets;
-    let verdict = withinBudget(capped(bot.budget, ceilings), state);
+    const budget = capped(bot.budget, ceilings);
+    let verdict = withinBudget(budget, state);
     // And the workspace's own ceilings, counted from the ledger rather than from this bot's runs
     // (task 4.2): a bot inside its own budget is still inside the workspace's.
     if (verdict.ok && this.deps.budgets) {
@@ -1845,7 +1846,7 @@ export class BotsService {
         error: verdict.reason,
       });
       // Only a refusal about money is a budget event; a rate limit is not one (spec §7.7).
-      if (bot.budget.dailyUsd !== undefined && state.spentTodayUsd >= bot.budget.dailyUsd) {
+      if (budget.dailyUsd !== undefined && state.spentTodayUsd >= budget.dailyUsd) {
         await this.deps.bus.publish(
           "budget.exceeded",
           {
@@ -1853,7 +1854,7 @@ export class BotsService {
             subjectType: "bot",
             subjectId: bot.id,
             spentUsd: state.spentTodayUsd,
-            limitUsd: bot.budget.dailyUsd,
+            limitUsd: budget.dailyUsd,
           },
           input.by,
         );
@@ -1873,7 +1874,7 @@ export class BotsService {
       },
       async (traced) => {
         try {
-          return await this.answered(bot, channel, input, run, state, traced);
+          return await this.answered(bot, channel, input, run, budgetLeft(budget, state), traced);
         } finally {
           traced.end();
         }
@@ -1887,7 +1888,7 @@ export class BotsService {
     channel: Channel,
     input: RunInput,
     run: BotRun,
-    state: Awaited<ReturnType<typeof spending>>,
+    capUsd: number | null,
     traced: Span,
   ): Promise<RunOutcome> {
     // A code bot is its own answer: the file decides, not a model (spec §5.3; task 3.2).
@@ -1939,7 +1940,7 @@ export class BotsService {
             messages,
             tools,
             allowed,
-            capUsd: budgetLeft(bot.budget, state),
+            capUsd,
             ...(this.options.editEveryMs === undefined
               ? {}
               : { editEveryMs: this.options.editEveryMs }),
