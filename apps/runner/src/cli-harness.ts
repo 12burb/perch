@@ -15,7 +15,10 @@ import { projectRelative } from "./paths.ts";
 export type CliHarnessSpec = {
   name: string;
   command: string;
-  /** Arguments for a turn; `resume` is the CLI's own session id from an earlier turn. */
+  /**
+   * Arguments for a turn; `resume` is the CLI's own session id from an earlier turn. The prompt goes
+   * after `--`: one that begins with a dash (a pasted list, a flag's name) is text, not an option.
+   */
   args: (turn: {
     prompt: string;
     cwd: string;
@@ -284,6 +287,7 @@ export const CLI_HARNESS: Record<string, CliHarnessSpec> = {
       "--sandbox",
       mode === "plan" ? "read-only" : "workspace-write",
       ...(resume ? ["resume", resume] : []),
+      "--",
       prompt,
     ],
     parse: parseCodex,
@@ -299,6 +303,7 @@ export const CLI_HARNESS: Record<string, CliHarnessSpec> = {
       "--permission-mode",
       mode === "plan" ? "plan" : "acceptEdits",
       ...(resume ? ["--resume", resume] : []),
+      "--",
       prompt,
     ],
     parse: parseClaude,
