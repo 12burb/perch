@@ -18,6 +18,8 @@ ${"5".repeat(64)} *perch-windows-x64.exe
 `;
 
 describe("packaging manifests (task 4.3)", () => {
+  const files = packagingFor("v0.2.0", parseSums(SUMS));
+
   test("reads the release's own checksum file", () => {
     const sums = parseSums(SUMS);
     expect(sums["perch-linux-x64"]).toBe("1".repeat(64));
@@ -26,7 +28,6 @@ describe("packaging manifests (task 4.3)", () => {
   });
 
   test("writes Homebrew, winget, the AUR and nix with that version and those checksums", () => {
-    const files = packagingFor("v0.2.0", parseSums(SUMS));
     expect(Object.keys(files).sort()).toEqual([
       "aur/PKGBUILD",
       "homebrew/perch.rb",
@@ -74,6 +75,23 @@ describe("packaging manifests (task 4.3)", () => {
       ShortDescription: string;
     };
     expect(locale.ShortDescription).toContain("agentic workspace");
+  });
+
+  test("nothing strips the binary: strip cuts Perch off Bun's runtime and leaves a plain bun", () => {
+    // Checked by hand against a `bun build --compile` binary: after nixpkgs' own `strip -S -p`,
+    // `perch --version` answers with Bun's version. Both nix and makepkg strip unless told not to.
+    expect(files["nix/flake.nix"]).toContain("dontStrip = true;");
+    expect(files["aur/PKGBUILD"]).toContain("options=('!strip')");
+  });
+
+  test("every manifest names the license the repository is under", () => {
+    const { license } = JSON.parse(
+      readFileSync(resolve(import.meta.dir, "..", "package.json"), "utf8"),
+    ) as { license: string };
+    expect(license).toBe("AGPL-3.0-only");
+    expect(files["homebrew/perch.rb"]).toContain(`license "${license}"`);
+    expect(files["aur/PKGBUILD"]).toContain(`license=('${license}')`);
+    expect(files["winget/Perch.Perch.locale.en-US.yaml"]).toContain(`License: "${license}"`);
   });
 
   test("an asset the release did not publish is an error, not a blank checksum", () => {
