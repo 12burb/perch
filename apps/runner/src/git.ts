@@ -171,10 +171,15 @@ async function checkPushRemote(
   if (!auth) throw new Error("only a credentialed push is checked");
   const read = (args: string[]) =>
     runGit(args, { cwd: dir, env: cloneEnv(process.env, {}), timeoutMs: 30_000, user: who });
-  const pushUrl = (await read(["remote", "get-url", "--push", "origin"])).trim();
+  // All of them: git pushes to every `pushurl` a remote has, not only the first.
+  const [pushUrl = "", ...others] = (await read(["remote", "get-url", "--push", "--all", "origin"]))
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
   const state = runnerStateDir(options.root);
   const recorded = recordedOrigin(state, params.workspace_id, params.project);
   const origin = assertPushRemote(auth, pushUrl, recorded);
+  for (const other of others) assertPushRemote(auth, other, recorded ?? origin);
   const risky = riskyTransportConfig(await read(["config", "--show-scope", "--list"]));
   if (risky.length > 0) {
     throw new RunnerRpcError(
