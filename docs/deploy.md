@@ -21,6 +21,10 @@ perch init --dir ./perch --public-url https://perch.example.com
 | `docker-compose.yml` | the pinned compose file from `deploy/` |
 | `Caddyfile` | `{$PERCH_PUBLIC_URL}` → `api:3000`, plus the `*.{$PERCH_PREVIEW_DOMAIN}` wildcard block when a preview domain was given |
 
+`--force` writes over files that are there, to take a newer compose file, say. The existing `.env`'s
+`PERCH_MASTER_KEY` and `POSTGRES_PASSWORD` are kept, since the vault and the database are locked with
+them, and the old file is left as `.env.old` for whatever else was set in it.
+
 Every variable is documented in [`../.env.example`](../.env.example). `DATABASE_URL` is derived by compose
 from `POSTGRES_PASSWORD`; set it explicitly to use an external Postgres (16+ with `vector` and `citext`).
 
