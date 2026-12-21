@@ -154,6 +154,34 @@ describe("a Clerk delivery", () => {
     });
     expect(verdict.ok).toBe(true);
   });
+
+  test("is taken when its body quotes the template's own placeholders", async () => {
+    // A commit message or an issue can say `{id}` or `{timestamp}`; the body is signed as sent.
+    const now = Date.now();
+    const clerk = manifest("clerk");
+    const timestamp = String(Math.floor(now / 1000));
+    const body = JSON.stringify({ text: "fill in {id} at {timestamp} from {body}" });
+    const signature = await hmac(SECRET, `msg_1.${timestamp}.${body}`, "base64");
+    const verdict = await verifyDelivery({
+      manifest: clerk,
+      headers: {
+        "svix-id": "msg_1",
+        "svix-timestamp": timestamp,
+        "svix-signature": `v1,${signature}`,
+      },
+      body,
+      secret: SECRET,
+      now,
+    });
+    expect(verdict.ok).toBe(true);
+    const signed = await signDelivery({
+      manifest: clerk,
+      headers: { "svix-id": "msg_1", "svix-timestamp": timestamp },
+      body,
+      secret: SECRET,
+    });
+    expect(signed).toBe(`v1,${signature}`);
+  });
 });
 
 describe("a provider that signs nothing", () => {
