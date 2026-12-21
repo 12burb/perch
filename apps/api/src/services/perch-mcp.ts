@@ -468,7 +468,7 @@ export class PerchMcpService {
 }
 
 /** `admin` and `write` carry the narrower write scopes; `read` carries the read ones (spec §7.1). */
-function allowed(caller: PerchCaller, scope: PerchTool["scope"]): boolean {
+export function allowed(caller: Pick<PerchCaller, "scopes">, scope: PerchTool["scope"]): boolean {
   const held = new Set<string>(caller.scopes);
   if (held.has(scope)) return true;
   if (held.has("admin")) return true;

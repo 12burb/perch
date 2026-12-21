@@ -116,7 +116,8 @@ The runner spawns that command beside the checkout when somebody calls it (`mcp.
 and the api speaks MCP down the stream it answers with — MCP's stdio framing and a runner stream are
 the same shape. Nothing is listening on a port, and the process lives only as long as the call.
 
-From the outside it is the same server as any other: `/mcp/{id}` lists and calls it, and a bot
+From the outside it is the same server as any other: `/mcp/{id}` lists and calls it — an api token
+needs the `tools:call` scope to call — and a bot
 attaches it by naming it in its spec —
 
 ```yaml

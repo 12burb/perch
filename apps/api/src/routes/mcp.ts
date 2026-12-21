@@ -25,11 +25,17 @@ import { PerchError } from "../errors.ts";
 import { getMcpServer } from "../repos/mcp-servers.ts";
 import { findMembership } from "../repos/workspaces.ts";
 import { verifyToolToken } from "../services/mcp.ts";
-import type { PerchCaller } from "../services/perch-mcp.ts";
+import { allowed, type PerchCaller } from "../services/perch-mcp.ts";
 import { resolveApiToken } from "../services/tokens.ts";
 
 /** Who is calling, once their token has been read. */
-type Caller = { workspaceId: string; userId: string; sessionId: string };
+type Caller = {
+  workspaceId: string;
+  userId: string;
+  sessionId: string;
+  /** Whether it may run a tool: a session's token may, an api token needs the scope for it. */
+  runsTools: boolean;
+};
 
 /** The challenge an MCP client needs in order to know it should go and get a token. */
 function unauthorized(c: Context<AppEnv>, message: string) {
@@ -68,7 +74,12 @@ export function registerMcp(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const caller: Caller | null =
       (await callerOf(header, deps)) ??
       (outside?.workspaceId
-        ? { workspaceId: outside.workspaceId, userId: outside.userId, sessionId: "" }
+        ? {
+            workspaceId: outside.workspaceId,
+            userId: outside.userId,
+            sessionId: "",
+            runsTools: allowed(outside, "tools:call"),
+          }
         : null);
     // MCP clients expect the challenge, so they know to go and get a token.
     if (!caller) return unauthorized(c, "a gateway token is required");
@@ -120,7 +131,8 @@ export function registerMcp(app: OpenAPIHono<AppEnv>, deps: Deps): void {
 /**
  * A server the runner hosts, as an MCP server of Perch's (task 3.24). There is no allow-list here
  * because there is no grant: a local server carries no credential of anybody's, so what gates it
- * is the workspace it belongs to and the runner's policy on its command (ADR-0142).
+ * is the workspace it belongs to, the runner's policy on its command (ADR-0142), and — for an api
+ * token — the same `tools:call` scope Perch's own `connections.call` asks for.
  */
 function localServerFor(deps: Deps, row: McpServer, caller: Caller, by: ActorContext): Server {
   const server = new Server(
@@ -138,6 +150,12 @@ function localServerFor(deps: Deps, row: McpServer, caller: Caller, by: ActorCon
     };
   });
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    if (!caller.runsTools) {
+      throw PerchError.forbidden(`${request.params.name} needs the tools:call scope`, {
+        rule: "token.scope",
+        scope: "tools:call",
+      });
+    }
     const result = await deps.localMcp.call({
       server: row,
       allowList: null,
@@ -247,5 +265,10 @@ async function callerOf(header: string | undefined, deps: Deps): Promise<Caller 
   if (!token) return null;
   const claims = await verifyToolToken(deps.env.sessionSecret, token);
   if (!claims) return null;
-  return { workspaceId: claims.ws, userId: claims.user, sessionId: claims.session };
+  return {
+    workspaceId: claims.ws,
+    userId: claims.user,
+    sessionId: claims.session,
+    runsTools: true,
+  };
 }
