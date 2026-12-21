@@ -1,8 +1,8 @@
 /**
  * The one address-checked outbound fetch (ADR-0173). Every URL a member supplies — a connection's
  * API base or MCP server, anything MCP discovery finds from there, a brain's base URL, a web-push
- * endpoint — is fetched through this, so a member cannot use the api as a way into the api's own
- * network.
+ * endpoint, a page a bot's `http_fetch` asks for — is fetched through this, so a member cannot use
+ * the api as a way into the api's own network.
  *
  * What it does, on every hop:
  * - only `http:` and `https:` (and only `https:` where the caller asks for it);
