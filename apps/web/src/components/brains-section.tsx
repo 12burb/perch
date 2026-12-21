@@ -210,15 +210,17 @@ function AddCredential(props: {
     const data = new FormData(form);
     const secret = String(data.get("secret") ?? "").trim();
     const baseUrl = String(data.get("base_url") ?? "").trim();
-    add.mutate({
-      provider,
-      kind: wantsKey ? "api_key" : "endpoint",
-      scope: data.get("scope") === "workspace" ? "workspace" : "user",
-      label: String(data.get("label") ?? "").trim(),
-      ...(secret ? { secret } : {}),
-      ...(baseUrl ? { base_url: baseUrl } : {}),
-    });
-    form.reset();
+    add.mutate(
+      {
+        provider,
+        kind: wantsKey ? "api_key" : "endpoint",
+        scope: data.get("scope") === "workspace" ? "workspace" : "user",
+        label: String(data.get("label") ?? "").trim(),
+        ...(secret ? { secret } : {}),
+        ...(baseUrl ? { base_url: baseUrl } : {}),
+      },
+      { onSuccess: () => form.reset() },
+    );
   }
   return (
     <form onSubmit={onSubmit} aria-label={t("brains.add")} className="flex max-w-lg flex-col gap-3">
@@ -364,17 +366,19 @@ function ProfileList(props: {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
-    add.mutate({
-      name: String(data.get("name") ?? "").trim(),
-      // A brain with no credential runs on whatever the engine is already logged in as.
-      provider: credential?.provider ?? "custom",
-      model_id: String(data.get("model_id") ?? "").trim(),
-      ...(credentialId ? { credential_id: credentialId } : {}),
-      ...(isDefaultFor(data.get("default_for"))
-        ? { default_for: data.get("default_for") as ProfileDefault }
-        : {}),
-    });
-    form.reset();
+    add.mutate(
+      {
+        name: String(data.get("name") ?? "").trim(),
+        // A brain with no credential runs on whatever the engine is already logged in as.
+        provider: credential?.provider ?? "custom",
+        model_id: String(data.get("model_id") ?? "").trim(),
+        ...(credentialId ? { credential_id: credentialId } : {}),
+        ...(isDefaultFor(data.get("default_for"))
+          ? { default_for: data.get("default_for") as ProfileDefault }
+          : {}),
+      },
+      { onSuccess: () => form.reset() },
+    );
   }
   const rows = profiles.data ?? [];
   return (
