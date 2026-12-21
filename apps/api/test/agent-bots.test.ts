@@ -230,6 +230,31 @@ describe("agent bots (task 3.7)", () => {
     );
     expect(at).toBeDefined();
 
+    // A card somebody typed with the same id is not the bot's question, so it answers nothing.
+    const typed = (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, owner.cookie, {
+      method: "POST",
+      json: {
+        blocks: [
+          {
+            type: "approve_deny",
+            id: permission.id,
+            action: "session.permission",
+            text: "Lunch?",
+          },
+        ],
+      },
+    })) as { status: number; body: MessageBody };
+    expect(typed.status).toBe(201);
+    await call(`/api/workspaces/${ws}/messages/${typed.body.id}/interactions`, owner.cookie, {
+      method: "POST",
+      json: { block_id: permission.id, values: { decision: "approved" } },
+    });
+    await Bun.sleep(500);
+    const waiting = (await call(`/api/sessions/${card.sessionId}`, owner.cookie)) as {
+      body: { status: string };
+    };
+    expect(waiting.body.status).toBe("needs_you");
+
     const answered = await call(
       `/api/workspaces/${ws}/messages/${at?.id}/interactions`,
       owner.cookie,

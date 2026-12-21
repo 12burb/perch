@@ -518,11 +518,11 @@ export class BotsService {
         if (event.type !== "interaction.received") return;
         const payload = event.payload as InteractionReceived;
         if (payload.action === TOOL_CALL_ACTION) {
-          this.track(this.decided(payload));
+          this.track(this.decided(payload, event.botId));
           return;
         }
         if (payload.action !== INTERVENE_ACTION) return;
-        this.track(this.intervened(payload.block_id, payload.values.decision ?? ""));
+        this.track(this.intervened(payload, event.botId));
       }),
     ];
     return () => {
@@ -849,13 +849,20 @@ export class BotsService {
     }
   }
 
-  /** The card's answer, which arrives on the Bot API seam like every other block's (task 2.5). */
-  private async decided(payload: InteractionReceived): Promise<void> {
+  /**
+   * The card's answer, which arrives on the Bot API seam like every other block's (task 2.5).
+   *
+   * Anybody may post an `approve_deny` block and choose its id, so the id alone says nothing about
+   * whose question it was: only a card the asking bot wrote, in the channel it asked in, counts.
+   */
+  private async decided(payload: InteractionReceived, authorBotId: string | null): Promise<void> {
     const callId = payload.block_id.startsWith(`${TOOL_CALL_ACTION}:`)
       ? payload.block_id.slice(TOOL_CALL_ACTION.length + 1)
       : "";
     const decision = payload.values.decision === "denied" ? "denied" : "approved";
     if (!callId || payload.user.type !== "user") return;
+    const asked = await getBotToolCall(this.deps.db, callId);
+    if (asked?.botId !== authorBotId || asked?.channelId !== payload.channel_id) return;
     await this.decideToolCall({
       callId,
       decision,
@@ -962,13 +969,19 @@ export class BotsService {
 
   /**
    * Somebody pressed Continue or Stop on the intervene card (spec §5.4). Continue lets the thread
-   * carry on from where it stopped; Stop leaves it as it is, which is what it already was.
+   * carry on from where it stopped; Stop leaves it as it is, which is what it already was. As with
+   * a tool call, only a bot's own card in the thread's own channel is the question.
    */
-  private async intervened(blockId: string, decision: string): Promise<void> {
-    const threadRootId = blockId.startsWith(`${INTERVENE_ACTION}:`)
-      ? blockId.slice(INTERVENE_ACTION.length + 1)
+  private async intervened(
+    payload: InteractionReceived,
+    authorBotId: string | null,
+  ): Promise<void> {
+    const threadRootId = payload.block_id.startsWith(`${INTERVENE_ACTION}:`)
+      ? payload.block_id.slice(INTERVENE_ACTION.length + 1)
       : "";
-    if (!threadRootId || decision !== "approved") return;
+    if (!threadRootId || !authorBotId || payload.values.decision !== "approved") return;
+    const root = await getMessage(this.deps.db, threadRootId);
+    if (root?.channelId !== payload.channel_id) return;
     const facts = await threadFactsOf(this.deps.db, threadRootId);
     const was = typeof facts[BREAKER] === "string" ? facts[BREAKER] : "";
     const values: Record<string, ThreadFactValue> = { [STOPPED]: false, [BREAKER]: "" };
@@ -982,7 +995,7 @@ export class BotsService {
     }
     await upsertThreadFacts(this.deps.db, threadRootId, values, {
       type: "user",
-      id: (await getMessage(this.deps.db, threadRootId))?.authorId ?? threadRootId,
+      id: root.authorId,
     });
   }
 
