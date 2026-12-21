@@ -16,6 +16,7 @@ import {
 } from "@perch/events";
 import { simpleGit } from "simple-git";
 import { childEnv } from "./env.ts";
+import { collect, killTree, shell } from "./exec.ts";
 import {
   assertCredentialTransport,
   gitAuth,
@@ -206,31 +207,42 @@ function postCreateCommandOf(devcontainer: unknown): string | null {
 
 const OUTPUT_LIMIT = 64 * 1024;
 
+/**
+ * The devcontainer's command, with a budget that covers all of it: on a timeout the whole tree goes,
+ * as `exec`'s does, since a child left holding the pipe would keep the setup waiting on it.
+ */
 export async function runPostCreate(
   dir: string,
   command: string,
   timeoutMs: number,
   user: RunAs = null,
 ): Promise<{ command: string; exitCode: number; output: string }> {
-  const run = asUser(user, ["sh", "-c", command], childEnv(process.env, { CI: "1", PERCH: "1" }));
+  const { argv, group } = shell(command);
+  const run = asUser(user, argv, childEnv(process.env, { CI: "1", PERCH: "1" }));
   const proc = Bun.spawn(run.argv, {
     cwd: dir,
+    stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
     env: run.env,
   });
-  const timer = setTimeout(() => proc.kill(), timeoutMs);
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
+  const out = collect(proc.stdout, OUTPUT_LIMIT);
+  const err = collect(proc.stderr, OUTPUT_LIMIT);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    killTree(proc, group);
+    out.stop();
+    err.stop();
+  }, timeoutMs);
+  const [stdout, stderr, exitCode] = await Promise.all([out.text, err.text, proc.exited]);
   clearTimeout(timer);
   const output = `${stdout}${stderr ? `\n${stderr}` : ""}`;
+  const shown = output.length > OUTPUT_LIMIT ? `${output.slice(0, OUTPUT_LIMIT)}\n…` : output;
   return {
     command,
     exitCode,
-    output: output.length > OUTPUT_LIMIT ? `${output.slice(0, OUTPUT_LIMIT)}\n…` : output,
+    output: timedOut ? `${shown}\n(stopped after ${Math.round(timeoutMs / 1000)} s)` : shown,
   };
 }
 
