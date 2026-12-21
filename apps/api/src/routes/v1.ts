@@ -189,10 +189,15 @@ export function registerV1(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         messages,
         settings,
       });
+      // A client that hangs up stops being written to, and nothing else changes: the provider bills
+      // for the answer whoever is listening, so it is read to its end and its cost is recorded.
+      let listening = true;
       return c.body(
         new ReadableStream<Uint8Array>({
           async start(controller) {
-            const send = (text: string) => controller.enqueue(new TextEncoder().encode(text));
+            const send = (text: string) => {
+              if (listening) controller.enqueue(new TextEncoder().encode(text));
+            };
             send(sse(chunkBody({ id, model: body.model, role: "assistant", delta: "" })));
             try {
               for await (const delta of stream.textStream) {
@@ -237,8 +242,11 @@ export function registerV1(app: OpenAPIHono<AppEnv>, deps: Deps): void {
               );
               send(sse("[DONE]"));
             } finally {
-              controller.close();
+              if (listening) controller.close();
             }
+          },
+          cancel() {
+            listening = false;
           },
         }),
       );

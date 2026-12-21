@@ -27,6 +27,8 @@ let brokenUrl = "";
 /** What the stand-in was asked, so a test can prove what went out. */
 const asked: string[] = [];
 const reply = "Twigs, then moss.";
+/** How long the stand-in waits before each streamed piece, so a client can leave in the middle. */
+let pace = 0;
 
 function cookiesFrom(res: Response): string {
   return res.headers
@@ -86,10 +88,11 @@ beforeAll(async () => {
       }
       const chunks = reply.match(/.{1,8}/g) ?? [""];
       const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
+        async start(controller) {
           const send = (payload: unknown) =>
             controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`));
           for (const delta of chunks) {
+            if (pace > 0) await Bun.sleep(pace);
             send({
               id: "1",
               object: "chat.completion.chunk",
@@ -315,6 +318,41 @@ describe("the gateway at /v1 (task 4.1)", () => {
     expect(res.headers.get("perch-output-tokens")).toBe("30");
     expect(res.headers.get("perch-cost-usd")).toBe("0.000000");
   }, 60_000);
+
+  test("a streamed chat whose client hangs up is still paid for", async () => {
+    const rows = () =>
+      booted.db.db.select().from(schema.usageEvents).where(eq(schema.usageEvents.workspaceId, ws));
+    const minted = (await call(`/api/workspaces/${ws}/virtual-keys`, {
+      method: "POST",
+      json: { name: "Leaver", subject_type: "external" },
+    })) as { body: { key: string } };
+    const before = (await rows()).length;
+    pace = 150;
+    try {
+      const leaving = new AbortController();
+      const res = await fetch(`${base}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${minted.body.key}` },
+        body: JSON.stringify({
+          model: "chat",
+          stream: true,
+          messages: [{ role: "user", content: "what is a nest made of?" }],
+        }),
+        signal: leaving.signal,
+      });
+      expect(res.status).toBe(200);
+      const reader = res.body?.getReader();
+      expect((await reader?.read())?.done).toBe(false);
+      leaving.abort();
+      const deadline = Date.now() + 5_000;
+      while ((await rows()).length === before && Date.now() < deadline) await Bun.sleep(25);
+    } finally {
+      pace = 0;
+    }
+    const after = await rows();
+    expect(after).toHaveLength(before + 1);
+    expect(after.at(-1)).toMatchObject({ inputTokens: 120, outputTokens: 30 });
+  }, 30_000);
 
   test("a model this key may not name is a 404, in OpenAI's words", async () => {
     const minted = (await call(`/api/workspaces/${ws}/virtual-keys`, {
