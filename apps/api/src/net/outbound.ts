@@ -60,6 +60,12 @@ export const OUTBOUND_MAX_BYTES = 10 * 1024 * 1024;
 export const OUTBOUND_MAX_REDIRECTS = 5;
 
 /**
+ * The limits for a call that is the work itself — a model's answer, an MCP tool — rather than a
+ * lookup beside it: long enough for a slow model to finish streaming, and still an end.
+ */
+export const OUTBOUND_WORK = { timeoutMs: 10 * 60_000, maxBytes: 64 * 1024 * 1024 } as const;
+
+/**
  * Why an outbound request was not made, or was abandoned. `refused` is the URL itself — a scheme,
  * or an address the policy does not allow; `unresolved` is a name with no answer right now, which
  * may be a passing DNS failure; `limit` is a redirect chain or an answer that ran too long. The

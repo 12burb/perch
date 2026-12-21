@@ -52,6 +52,7 @@ import { z } from "zod";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import {
+  OUTBOUND_WORK,
   type OutboundPolicy,
   outboundFetch,
   PUBLIC_ONLY,
@@ -1054,6 +1055,19 @@ export class ConnectionsService {
   /** The fetch for anything a member supplied, or that was found from it (ADR-0173). */
   private guarded(): FetchLike {
     return outboundFetch({ policy: this.policy(), transport: this.deps.fetch });
+  }
+
+  /**
+   * What the MCP gateway's calls on this connection are made with, when a member typed where its
+   * server is: checked on every call, since a name can move after it was checked (ADR-0173).
+   */
+  mcpFetch(row: Connection): FetchLike | undefined {
+    if (!this.mcpOverride(this.manifest(row.provider), row.metadata.mcpUrl)) return undefined;
+    return outboundFetch({
+      policy: this.policy(),
+      transport: this.deps.fetch,
+      ...OUTBOUND_WORK,
+    });
   }
 
   /** A member's `api_base`, when it is not simply the manifest's own; null otherwise. */

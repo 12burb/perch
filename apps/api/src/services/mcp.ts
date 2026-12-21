@@ -264,7 +264,8 @@ export class McpGateway {
     const token = await this.deps.connections.tokenFor(connection);
     // Whatever else this provider asks for on a request, from its manifest (task 3.11): Notion
     // refuses one without `Notion-Version`, and its MCP server is no different from its REST.
-    return openUpstream({ url, token, headers: manifest.headers });
+    const fetch = this.deps.connections.mcpFetch(connection);
+    return openUpstream({ url, token, headers: manifest.headers, ...(fetch ? { fetch } : {}) });
   }
 
   private upstreamError(error: unknown): PerchError {

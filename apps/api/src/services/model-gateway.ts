@@ -247,6 +247,7 @@ export class ModelGatewayService {
       input: input.texts,
       ...(credential ? { apiKey: await this.deps.brains.secretOf(credential) } : {}),
       ...(credential?.baseUrl ? { baseUrl: credential.baseUrl } : {}),
+      ...(credential ? { fetch: this.deps.brains.fetchFor(credential) } : {}),
     });
     return { vectors, profile };
   }
