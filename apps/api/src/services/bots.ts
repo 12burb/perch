@@ -2352,13 +2352,25 @@ function withNote(text: string, stopped: string | undefined): string {
   return stopped ? `${text}\n\n_${stopped}._` : text;
 }
 
+/**
+ * `text` without what `span` matches, looking no further than the last `close`. Past that nothing
+ * can match, but each opening would still be tried against the whole rest of the page: two
+ * megabytes of `<` held the api for minutes.
+ */
+function cut(text: string, span: RegExp, close: RegExp): string {
+  let end = 0;
+  for (const match of text.matchAll(close)) end = match.index + match[0].length;
+  return `${text.slice(0, end).replace(span, " ")}${text.slice(end)}`;
+}
+
 /** A page as something a model can read: no markup, no scripts, and not the whole of it. */
 export function readable(html: string): string {
-  const withoutScripts = html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ");
-  const text = withoutScripts
-    .replace(/<[^>]+>/g, " ")
+  const withoutScripts = cut(
+    cut(html, /<script[\s\S]*?<\/script>/gi, /<\/script>/gi),
+    /<style[\s\S]*?<\/style>/gi,
+    /<\/style>/gi,
+  );
+  const text = cut(withoutScripts, /<[^>]+>/g, />/g)
     .replace(/&nbsp;/g, " ")
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
