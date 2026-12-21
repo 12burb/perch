@@ -310,4 +310,71 @@ describe("/api/ws (task 0.10)", () => {
     await a.close();
     await b.close();
   });
+
+  /** Bus events only: control envelopes carry no dot. */
+  const eventsOn = (client: Client, topic: string) =>
+    client.received.filter((e) => e.topic === topic && e.type.includes("."));
+
+  test("a token's scopes and its workspace hold on the socket as they do over REST (ADR-0162)", async () => {
+    const other = (
+      await rest<{ id: string }>("/api/workspaces", dawn.cookie, {
+        method: "POST",
+        json: { name: "Other Nest" },
+      })
+    ).id;
+    const mint = (scopes: string[]) =>
+      rest<{ token: string }>("/api/me/tokens", dawn.cookie, {
+        method: "POST",
+        json: { name: "bound", scopes, workspace_id: nest },
+      });
+    const open = async (token: string) => {
+      const socket = new WebSocket(`${base.replace("http", "ws")}/api/ws`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      const client = new Client(socket);
+      await client.next((e) => e.type === "hello");
+      return client;
+    };
+    const reader = await open((await mint(["read"])).token);
+    reader.send({
+      op: "subscribe",
+      topics: [`ws:${other}`, `inbox:${dawn.id}`, `ws:${nest}`],
+    });
+    await reader.next((e) => e.type === "subscribed" && e.topic === `ws:${nest}`);
+    for (const topic of [`ws:${other}`, `inbox:${dawn.id}`]) {
+      const refused = await reader.next((e) => e.type === "error" && e.topic === topic);
+      expect(refused.payload.code).toBe("not_found");
+    }
+    await rest(`/api/workspaces/${other}`, dawn.cookie, { method: "PATCH", json: { name: "O" } });
+    reader.send({ op: "ping", ts: 1 });
+    await reader.next((e) => e.type === "pong");
+    expect(eventsOn(reader, `ws:${other}`)).toEqual([]);
+    await reader.close();
+
+    // A token that was not given `read` reads nothing, its own workspace included.
+    const narrow = await open((await mint(["chat:write"])).token);
+    narrow.send({ op: "subscribe", topics: [`ws:${nest}`] });
+    const refused = await narrow.next((e) => e.type === "error");
+    expect(refused.payload.code).toBe("not_found");
+    await narrow.close();
+  }, 20_000);
+
+  test("somebody removed from a workspace hears nothing more from it on an open socket", async () => {
+    const b = await Client.connect(julius.cookie);
+    await b.next((e) => e.type === "hello");
+    b.send({ op: "subscribe", topics: [`ws:${nest}`, `inbox:${julius.id}`] });
+    await b.next((e) => e.type === "subscribed" && e.topic === `inbox:${julius.id}`);
+    const res = await fetch(`${base}/api/workspaces/${nest}/members/${julius.id}`, {
+      method: "DELETE",
+      headers: { cookie: dawn.cookie, origin: base },
+    });
+    expect(res.status).toBe(204);
+    await b.next((e) => e.type === "unsubscribed" && e.topic === `ws:${nest}`);
+    b.received.length = 0;
+    await rest(`/api/workspaces/${nest}`, dawn.cookie, { method: "PATCH", json: { name: "N" } });
+    b.send({ op: "ping", ts: 1 });
+    await b.next((e) => e.type === "pong");
+    expect(eventsOn(b, `ws:${nest}`)).toEqual([]);
+    await b.close();
+  }, 20_000);
 });

@@ -17,6 +17,7 @@ import type { Context } from "hono";
 import { createBunWebSocket } from "hono/bun";
 import type { WSContext } from "hono/ws";
 import type { Logger } from "pino";
+import { type TokenScope, tokenAllows } from "../auth/token-gate.ts";
 import type { AppEnv } from "../context.ts";
 import { PresenceRegistry } from "./presence.ts";
 import { authorizeTopic, parseTopic } from "./topics.ts";
@@ -27,8 +28,13 @@ type Connection = {
   id: string;
   user: User;
   ws: WSContext<unknown>;
-  /** topic → unsubscribe from the bus topic. */
-  subscriptions: Map<string, Unsubscribe>;
+  /**
+   * What the credential the socket was opened with allows (ADR-0162): a token's scopes, and the
+   * one workspace it may be bound to. `null` is a topic that reaches past any one workspace.
+   */
+  allows: (scope: TokenScope, workspaceId: string | null) => boolean;
+  /** topic → how to leave the bus topic, and the workspace whose membership opened it. */
+  subscriptions: Map<string, { off: Unsubscribe; workspaceId: string | null }>;
   /** Workspaces this connection subscribed to (ws:<id>), for presence. */
   workspaces: Set<string>;
   lastTyping: Map<string, number>;
@@ -75,10 +81,12 @@ export function createWsServer(deps: WsServerDeps) {
         fail(conn, "subscribe", grant.code, grant.message, topic);
         continue;
       }
-      const unsubscribe = deps.bus.subscribeTopic(topic, (event, seq) =>
-        fanout(conn, topic, event, seq),
-      );
-      conn.subscriptions.set(topic, unsubscribe);
+      if (!conn.allows("read", grant.workspaceId)) {
+        fail(conn, "subscribe", "not_found", `${parsed.kind} not found`, topic);
+        continue;
+      }
+      const off = deps.bus.subscribeTopic(topic, (event, seq) => fanout(conn, topic, event, seq));
+      conn.subscriptions.set(topic, { off, workspaceId: grant.workspaceId });
       control(conn, WS_CONTROL_TYPES.subscribed, { topic }, topic, deps.bus.seq(topic));
       if (parsed.kind === "ws") {
         conn.workspaces.add(parsed.id);
@@ -95,9 +103,9 @@ export function createWsServer(deps: WsServerDeps) {
 
   async function unsubscribe(conn: Connection, topics: string[]): Promise<void> {
     for (const topic of topics) {
-      const off = conn.subscriptions.get(topic);
-      if (!off) continue;
-      off();
+      const subscription = conn.subscriptions.get(topic);
+      if (!subscription) continue;
+      subscription.off();
       conn.subscriptions.delete(topic);
       const parsed = parseTopic(topic);
       if (parsed?.kind === "ws") {
@@ -146,7 +154,7 @@ export function createWsServer(deps: WsServerDeps) {
       id: op.channelId,
       topic,
     });
-    if (!grant.allowed || !grant.workspaceId) {
+    if (!grant.allowed || !grant.workspaceId || !conn.allows("write", grant.workspaceId)) {
       fail(conn, "typing", grant.allowed ? "not_found" : grant.code, "channel not found");
       return;
     }
@@ -232,11 +240,27 @@ export function createWsServer(deps: WsServerDeps) {
 
   async function close(conn: Connection): Promise<void> {
     connections.delete(conn.id);
-    for (const off of conn.subscriptions.values()) off();
+    for (const { off } of conn.subscriptions.values()) off();
     conn.subscriptions.clear();
     for (const workspaceId of conn.workspaces) await leaveWorkspace(conn, workspaceId);
     conn.workspaces.clear();
   }
+
+  /**
+   * A topic is authorized when it is subscribed to, so the membership that opened it has to close
+   * it again: somebody removed from a workspace hears nothing more from it on a socket they still
+   * have open.
+   */
+  deps.bus.subscribe("member.removed", async (event) => {
+    const { workspaceId, userId } = event.payload;
+    for (const conn of connections.values()) {
+      if (conn.user.id !== userId) continue;
+      const topics = [...conn.subscriptions]
+        .filter(([, subscription]) => subscription.workspaceId === workspaceId)
+        .map(([topic]) => topic);
+      await unsubscribe(conn, topics);
+    }
+  });
 
   /** The Hono handler for GET /api/ws; the caller must already be authenticated (checked in app.ts). */
   const handler = upgradeWebSocket((c: Context<AppEnv>) => {
@@ -253,6 +277,7 @@ export function createWsServer(deps: WsServerDeps) {
           id: Bun.randomUUIDv7(),
           user,
           ws,
+          allows: (scope, workspaceId) => tokenAllows(c, scope, workspaceId),
           subscriptions: new Map(),
           workspaces: new Set(),
           lastTyping: new Map(),
