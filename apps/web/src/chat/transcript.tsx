@@ -34,6 +34,7 @@ import {
 } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
 import { canPick, internalHref, raceView } from "./cards.ts";
+import { EditMessage, editable } from "./edit-message.tsx";
 
 function message(error: unknown): string {
   return error instanceof RequestFailed ? error.message : t("common.error");
@@ -368,7 +369,7 @@ function MessageItem(props: {
         <Button size="sm" variant="ghost" onClick={() => actions.onBookmark(row)}>
           {row.bookmarked ? t("chat.unsave") : t("chat.save")}
         </Button>
-        {actions.mine(row) ? (
+        {actions.mine(row) && editable(row) ? (
           <Button size="sm" variant="ghost" onClick={() => actions.onEdit(row)}>
             {t("chat.edit")}
           </Button>
@@ -885,30 +886,11 @@ export function ChannelTranscript(props: {
       ) : null}
 
       {editing ? (
-        <form
-          aria-label={t("chat.editHeading")}
-          className="flex items-end gap-2 border-t border-border p-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            patch.mutate({ id: editing.id, body: { text: String(data.get("text") ?? "") } });
-          }}
-        >
-          <label className="flex flex-1 flex-col gap-1 text-sm">
-            <span className="text-fg-muted">{t("chat.editHeading")}</span>
-            <input
-              name="text"
-              defaultValue={editing.blocks.map((b) => String(b.text ?? "")).join("\n")}
-              className="min-h-row rounded border border-border bg-surface px-2 text-md"
-            />
-          </label>
-          <Button type="submit" size="sm" variant="primary">
-            {t("chat.editSave")}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
-            {t("chat.editCancel")}
-          </Button>
-        </form>
+        <EditMessage
+          message={editing}
+          onSave={(text) => patch.mutate({ id: editing.id, body: { text } })}
+          onCancel={() => setEditing(null)}
+        />
       ) : null}
 
       {props.member ? (
