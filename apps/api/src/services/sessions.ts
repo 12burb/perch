@@ -685,13 +685,15 @@ export class SessionService {
     // A permission the round was stopped on is moot once it is cancelled (the engine answers it
     // no). Left in place it held an unattended session at `idle` for ever: auto-settle waits for
     // nobody to owe an answer (A-sm-24).
-    const waiting = this.pending.get(session.id);
     this.pending.delete(session.id);
     try {
       await round.engine.cancel(session.id);
     } catch (error) {
-      if (waiting && this.rounds.get(session.id) === round) this.pending.set(session.id, waiting);
-      throw engineFailure(error);
+      // An engine that cannot be told to stop (its runner has gone, or came back without the
+      // session) will not end the round either, and a round parked on a permission has no silence
+      // timer to end it: the session stayed at `needs_you` until the api restarted.
+      this.deps.log.warn({ err: error, sessionId: session.id }, "cancel did not reach the engine");
+      await this.abandon(session, round);
     }
     return { cancelled: true };
   }
@@ -1304,6 +1306,8 @@ export class SessionService {
             mode,
             ...(reasoning === "auto" ? {} : { reasoning }),
           })) {
+            // Abandoned meanwhile: the session has moved on, and what this round says is not its.
+            if (this.rounds.get(session.id) !== round) return;
             const { seq } = await this.record(session, event);
             traceEvent(round_, tools, event);
             if (event.type === "permission") {
@@ -1391,8 +1395,10 @@ export class SessionService {
           round_.end();
           if (round.timer) clearTimeout(round.timer);
           if (round.giveUp) clearTimeout(round.giveUp);
-          this.rounds.delete(session.id);
-          this.pending.delete(session.id);
+          if (this.rounds.get(session.id) === round) {
+            this.rounds.delete(session.id);
+            this.pending.delete(session.id);
+          }
         }
       },
     );

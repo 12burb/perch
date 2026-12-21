@@ -383,6 +383,36 @@ describe("sessions api (task 1.8)", () => {
     expect(recovered.turns).toBe(3);
   }, 30_000);
 
+  test("Stop ends a round whose engine cannot be reached, and its late events change nothing", async () => {
+    const created = (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, cookie, {
+      method: "POST",
+      json: { engine: "fake", prompt: "ask: before the runner went" },
+    })) as { body: SessionBody };
+    const id = created.body.id;
+    await untilStatus(cookie, id, "needs_you");
+    // The runner is gone: nothing sent over its link arrives, a cancel included.
+    const reach = fake.cancel.bind(fake);
+    fake.cancel = () => Promise.reject(new Error("the runner connection closed"));
+    try {
+      const cancelled = await call(`/api/sessions/${id}/cancel`, cookie, { method: "POST" });
+      expect(cancelled).toEqual({ status: 200, body: { cancelled: true } });
+    } finally {
+      fake.cancel = reach;
+    }
+    const stopped = await untilStatus(cookie, id, "error");
+    expect(stopped.status_message).toContain("could not be reached");
+    // The round nobody could reach ends after all: it is not this session's any more.
+    await fake.cancel(id);
+    await Bun.sleep(100);
+    expect((await booted.sessions.get(id))?.status).toBe("error");
+    const again = await call(`/api/sessions/${id}/turns`, cookie, {
+      method: "POST",
+      json: { text: "back" },
+    });
+    expect(again.status).toBe(202);
+    await untilStatus(cookie, id, "idle");
+  }, 30_000);
+
   test("two turns arriving together: one starts, the other is told a round is running (ADR-0165)", async () => {
     const made = (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, cookie, {
       method: "POST",

@@ -139,6 +139,29 @@ describe("runner control channel (task 1.1)", () => {
     expect(booted.runnerChannel.size).toBe(0);
   });
 
+  test("a call on a link whose socket has closed fails at once, not at its timeout", async () => {
+    const runner = await createRunner(booted.db.db, { workspaceId, kind: "hosted", name: "gone" });
+    const { token } = await mintRunnerToken(booted.db.db, runner.id);
+    const client = connectRunner({
+      apiUrl: running.url,
+      token,
+      name: "gone",
+      kind: "hosted",
+      reconnect: false,
+    });
+    await client.registered();
+    const link = booted.runners.get(runner.id)?.link;
+    if (!link) throw new Error("no link");
+    await client.close();
+    await until(() => booted.runners.get(runner.id) === undefined, 3_000);
+    const asked = Date.now();
+    const refused = await link
+      .call("ports.list", { workspace_id: workspaceId, user_id: workspaceId })
+      .catch((e: unknown) => e);
+    expect((refused as Error).message).toBe("the runner connection closed");
+    expect(Date.now() - asked).toBeLessThan(1_000);
+  });
+
   test("a runner that reconnects while its old socket lingers keeps the new registration (ADR-0163)", async () => {
     const runner = await createRunner(booted.db.db, { workspaceId, kind: "hosted", name: "twice" });
     const { token } = await mintRunnerToken(booted.db.db, runner.id);
