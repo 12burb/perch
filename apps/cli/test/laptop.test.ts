@@ -252,6 +252,14 @@ describe("laptop mode (task 0.14)", () => {
       expect(portableChecks.find((c) => c.name === "database (PGlite)")?.detail).toContain(
         "0 applied now",
       );
+      // A damaged backup restored into a fresh directory leaves it fresh: a half-loaded database
+      // there is what `perch dev` would open next, and what a second try would refuse to replace.
+      const dump = join(out, "database.jsonl.gz");
+      const whole = readFileSync(dump);
+      writeFileSync(dump, whole.subarray(0, whole.length >> 1));
+      const fresh = join(restored, "fresh");
+      await expect(restoreBackup(out, fresh, { portable: true })).rejects.toThrow();
+      expect(existsSync(laptopLayout(fresh).pglite)).toBe(false);
     } finally {
       rmSync(restored, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
