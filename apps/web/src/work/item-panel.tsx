@@ -28,7 +28,7 @@ function dayValue(value: string | null): string {
   return value ? value.slice(0, 10) : "";
 }
 
-export function ItemPanel(props: {
+type ItemPanelProps = {
   item: WorkItemRow;
   workspaceId: string;
   projectId: string;
@@ -39,7 +39,18 @@ export function ItemPanel(props: {
   resolve: (identifier: string) => WorkItemRow | undefined;
   onClose: () => void;
   onOpen: (item: WorkItemRow) => void;
-}) {
+};
+
+/**
+ * Keyed by the item: the description's editor, the estimate and the date hold what they were
+ * mounted with, so a panel reused for another item would show the last one's, and Save would
+ * write the last one's description over this one's.
+ */
+export function ItemPanel(props: ItemPanelProps) {
+  return <OneItem key={props.item.id} {...props} />;
+}
+
+function OneItem(props: ItemPanelProps) {
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
