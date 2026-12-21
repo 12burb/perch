@@ -17,7 +17,7 @@ import { schema } from "@perch/db";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { silentLogger } from "../src/logging.ts";
-import { authenticateRunnerToken } from "../src/services/runners.ts";
+import { authenticateRunnerToken, removeRunner } from "../src/services/runners.ts";
 import { completeSetup } from "../src/services/setup.ts";
 import { createWorkspace } from "../src/services/workspaces.ts";
 import type {
@@ -388,6 +388,47 @@ describe("supervisor (task 1.2)", () => {
       .from(schema.runners)
       .where(eq(schema.runners.id, a.runner.id));
     expect(rowA?.containerId).toBeNull();
+  });
+});
+
+describe("containers nobody has a row for", () => {
+  function supervise(docker: ReturnType<typeof fakeDocker>, tickMs?: number) {
+    return createSupervisor({
+      db: booted.db.db,
+      queue: booted.queue,
+      docker: docker.client,
+      config: config(tickMs === undefined ? {} : { tickMs }),
+      log: silentLogger(),
+    });
+  }
+
+  test("a container that would not start is taken away, so the next request can make another", async () => {
+    const docker = fakeDocker();
+    const supervisor = supervise(docker);
+    await supervisor.reconcile();
+    const start = docker.client.start;
+    docker.client.start = () => Promise.reject(new Error("network perch_default not found"));
+    await expect(supervisor.ensure(wsA)).rejects.toThrow("not found");
+    docker.client.start = start;
+    const made = await supervisor.ensure(wsA);
+    expect(docker.containers.get(made.containerId)?.running).toBe(true);
+    expect(docker.containers.size).toBe(1);
+  });
+
+  test("a removed runner's container goes while the supervisor runs, not at its next start", async () => {
+    const docker = fakeDocker();
+    const supervisor = supervise(docker, 50);
+    await supervisor.start();
+    try {
+      const a = await supervisor.ensure(wsA);
+      const b = await supervisor.ensure(wsB);
+      expect(await removeRunner(booted.db.db, booted.runners, a.runner.id)).toBe(true);
+      const until = Date.now() + 3_000;
+      while (docker.containers.has(a.containerId) && Date.now() < until) await Bun.sleep(20);
+      expect([...docker.containers.keys()]).toEqual([b.containerId]);
+    } finally {
+      await supervisor.stop();
+    }
   });
 });
 
