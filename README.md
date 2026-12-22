@@ -2,7 +2,10 @@
 
 **Your code. Your crew. Your bots. Your models. Self-hosted.**
 
-Perch is a self-hosted agentic workspace in one TypeScript monorepo on Bun:
+Perch is an open-source, self-hosted AI coding workspace: a web IDE, a team chat and AI coding agents in one
+place, on your own server or laptop, with the models you choose. People and agents work in the same channels.
+
+What's in it (one TypeScript monorepo on Bun):
 
 - an **OpenCode-simple IDE**: project → editor → terminal → agent session → diff review;
 - a **Slack-shaped team chat** where bots are members, can be `@tagged` by humans and by other bots, and

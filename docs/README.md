@@ -1,5 +1,8 @@
 # Perch docs
 
+How to install, run and use Perch, the open-source, self-hosted AI coding workspace: a web IDE, team chat and
+AI coding agents on your own server.
+
 | Page | What |
 |---|---|
 | [`spec/PERCH-SPEC.md`](spec/PERCH-SPEC.md) | The binding specification and operating manual |
