@@ -6,6 +6,7 @@
  * devcontainer.json (JSONC) and runs the devcontainer's postCreateCommand.
  */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { platform } from "node:os";
 import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import {
   JSON_RPC_ERRORS,
@@ -222,7 +223,9 @@ export async function runPostCreate(
   timeoutMs: number,
   user: RunAs = null,
 ): Promise<{ command: string; exitCode: number; output: string }> {
-  const { argv, group } = shell(command);
+  // A devcontainer's command is written for a POSIX shell, on Windows too, where Git brings one.
+  const { argv, group } =
+    platform() === "win32" ? { argv: ["sh", "-c", command], group: false } : shell(command);
   const run = asUser(user, argv, childEnv(process.env, { CI: "1", PERCH: "1" }));
   const proc = Bun.spawn(run.argv, {
     cwd: dir,
