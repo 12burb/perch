@@ -150,6 +150,19 @@ function frames(stream: RunnerStream): AsyncIterable<TunnelFrame> {
   };
 }
 
+/** Codings `fetch` unpacks by itself, leaving the header that announced them in place. */
+const UNPACKED = /^(x-)?gzip$|^deflate$|^br$|^zstd$/i;
+
+/**
+ * The answer's headers as they fit the bytes sent on: `fetch` has unpacked the body (the api needs it
+ * readable, to put the inspector in a page), so its coding and its packed length no longer hold.
+ */
+function unpackedHeaders(answer: Response): [string, string][] {
+  const headers = [...answer.headers.entries()] as [string, string][];
+  if (!UNPACKED.test(answer.headers.get("content-encoding")?.trim() ?? "")) return headers;
+  return headers.filter(([name]) => !/^content-(encoding|length)$/i.test(name));
+}
+
 /** One plain HTTP round trip: the request's body in, the response's head and body out. */
 async function relayRequest(
   stream: RunnerStream,
@@ -183,15 +196,13 @@ async function relayRequest(
     ...(body ? { body, duplex: "half" } : {}),
     redirect: "manual",
     signal: gone.signal,
-    // The bytes as they came: the headers that travel with them say how they are encoded.
-    decompress: false,
-  } as RequestInit & { duplex?: "half"; decompress?: boolean });
+  } as RequestInit & { duplex?: "half" });
 
   send(stream, {
     kind: "head",
     status: answer.status,
     statusText: answer.statusText,
-    headers: [...answer.headers.entries()],
+    headers: unpackedHeaders(answer),
   });
   if (answer.body) {
     const reader = answer.body.getReader();

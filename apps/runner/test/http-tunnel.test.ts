@@ -162,7 +162,7 @@ describe("what the dev server answered, and for how long it is read", () => {
     }
   };
 
-  test("a compressed answer crosses as it came, matching the headers it travels with", async () => {
+  test("a compressed answer crosses unpacked, and no longer says it is packed", async () => {
     const packed = Bun.gzipSync(Buffer.from("<h1>hello</h1>"));
     const server = Bun.serve({
       port: 0,
@@ -173,11 +173,11 @@ describe("what the dev server answered, and for how long it is read", () => {
       const { frames } = await ask(server.port ?? 0, "/");
       await until(() => frames.some((frame) => frame.kind === "end"));
       const head = frames.find((frame) => frame.kind === "head");
-      expect(head?.kind === "head" && new Headers(head.headers).get("content-encoding")).toBe(
-        "gzip",
-      );
+      const headers = new Headers(head?.kind === "head" ? head.headers : []);
+      expect(headers.get("content-encoding")).toBeNull();
+      expect(headers.get("content-length")).toBeNull();
       const body = Buffer.concat(frames.flatMap((f) => (f.kind === "bytes" ? [f.data] : [])));
-      expect(Buffer.from(Bun.gunzipSync(body)).toString()).toBe("<h1>hello</h1>");
+      expect(body.toString()).toBe("<h1>hello</h1>");
     } finally {
       server.stop(true);
     }
