@@ -80,4 +80,30 @@ describe.skipIf(!supported)("the project volumes in a backup", () => {
     expect(listed).toContain("shared.txt");
     expect(listed).not.toContain("private.key");
   }, 60_000);
+
+  test("files that come and go while they are read do not cost the backup", async () => {
+    const source = join(dir, "busy");
+    const project = join(source, "0190f2d0-0000-7000-8000-000000000002", "p");
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(project, "kept.txt"), "kept\n");
+    const out = join(dir, "busy-backup");
+    mkdirSync(out);
+    // An agent at work: a build that writes and removes its files the whole time.
+    const work = Bun.spawn(
+      ["sh", "-c", "while :; do for i in $(seq 1 60); do echo x > f$i; done; rm -f f*; done"],
+      { cwd: project, stdout: "ignore", stderr: "ignore" },
+    );
+    try {
+      // `tar` exits 1 on most of these runs, not on every one.
+      for (let run = 0; run < 25; run++) {
+        const result = await backupVolumes(out, silentLogger(), { projects: source });
+        expect(result.bytes).toBeGreaterThan(0);
+      }
+    } finally {
+      work.kill();
+      await work.exited;
+    }
+    const listed = Bun.spawnSync(["tar", "-tzf", join(out, "projects.tar.gz")]).stdout.toString();
+    expect(listed).toContain("kept.txt");
+  }, 60_000);
 });

@@ -111,7 +111,7 @@ describe("deploys and the database panel (task 2.15)", () => {
     // Writing the row is how this test gets there without a runner to clone on.
     await booted.db.db
       .update(projects)
-      .set({ repoUrl: "https://github.com/perch/nest.git" })
+      .set({ repoUrl: "https://github.com/perch/nest.git", head: "a".repeat(40) })
       .where(eq(projects.id, projectId));
     const channel = (await call(`/api/workspaces/${ws}/channels`, cookie, {
       method: "POST",
@@ -317,6 +317,29 @@ describe("deploys and the database panel (task 2.15)", () => {
       isReadOnlySql("with x as (insert into birds values (1) returning *) select * from x"),
     ).toBe(false);
     expect(isReadOnlySql("")).toBe(false);
+  });
+
+  test("a write cannot hide between comment markers that are not comments", () => {
+    for (const sql of [
+      "select '/*'; drop table birds; select '*/'",
+      "select '--'; drop table birds",
+      'select 1 as "/*"; drop table birds; select 1 as "*/"',
+      "select 1 -- /*\n; drop table birds; -- */",
+      "select 1 -- x\r; drop table birds",
+      "select 1 /* /* */ -- */ ; drop table birds",
+      "select E'\\' /*'; drop table birds; select '*/'",
+      "select $$ /* $$; drop table birds; select $$ */ $$",
+      "select * into copied from birds",
+    ]) {
+      expect(isReadOnlySql(sql), sql).toBe(false);
+    }
+    for (const sql of [
+      "select '--' as dashes, 'it''s' as quoted -- a note",
+      "/* today's birds */ select name from birds where name like '%/*%';",
+      "select * from birds where id = $1",
+    ]) {
+      expect(isReadOnlySql(sql), sql).toBe(true);
+    }
   });
 
   test("tables come back whichever shape the server listed them in", () => {

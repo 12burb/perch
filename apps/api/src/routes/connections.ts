@@ -575,11 +575,12 @@ export function registerConnections(app: OpenAPIHono<AppEnv>, deps: Deps): void 
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
     return c.json(
       await openPullRequest(
-        { connections },
+        { connections, policy: deps.policy },
         {
           project,
           link,
           userId: user.id,
+          by: actorOf(c),
           connectionId: body.connection_id,
           title: body.title,
           ...(body.body ? { body: body.body } : {}),

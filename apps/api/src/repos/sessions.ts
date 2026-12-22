@@ -16,7 +16,8 @@ import {
   schema,
 } from "@perch/db";
 import type { ModelRef, SessionEvent } from "@perch/events";
-import { and, asc, desc, eq, gt, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, max, ne, sql } from "drizzle-orm";
+import { storable } from "./storable.ts";
 
 const { codingSessions, sessionCheckpoints, sessionEvents } = schema;
 
@@ -162,7 +163,7 @@ export async function appendEvent(
     if (!bumped) throw new Error(`session ${sessionId} not found`);
     const [row] = await tx
       .insert(sessionEvents)
-      .values({ sessionId, seq: bumped.seq, event: event as StoredSessionEvent })
+      .values({ sessionId, seq: bumped.seq, event: storable(event) as StoredSessionEvent })
       .returning({ ts: sessionEvents.ts });
     if (!row) throw new Error("insert session_events returned no row");
     return { seq: bumped.seq, ts: row.ts };
@@ -175,25 +176,23 @@ export async function copyEvents(
   fromSessionId: string,
   toSessionId: string,
 ): Promise<number> {
-  const rows = await db
-    .select()
-    .from(sessionEvents)
-    .where(eq(sessionEvents.sessionId, fromSessionId))
-    .orderBy(asc(sessionEvents.seq));
-  if (rows.length === 0) return 0;
-  await db.transaction(async (tx) => {
-    await tx
-      .insert(sessionEvents)
-      .values(
-        rows.map((row) => ({ sessionId: toSessionId, seq: row.seq, event: row.event, ts: row.ts })),
-      );
-    const last = rows.at(-1)?.seq ?? 0;
+  // Copied inside the database: a long transcript has more values than one statement may carry.
+  return db.transaction(async (tx) => {
+    const id = (value: string) => sql.param(value, sessionEvents.sessionId);
+    await tx.execute(sql`
+      insert into ${sessionEvents} (session_id, seq, event, ts)
+      select ${id(toSessionId)}::uuid, seq, event, ts from ${sessionEvents}
+      where session_id = ${id(fromSessionId)}`);
+    const [copied] = await tx
+      .select({ count: count(), last: max(sessionEvents.seq) })
+      .from(sessionEvents)
+      .where(eq(sessionEvents.sessionId, toSessionId));
     await tx
       .update(codingSessions)
-      .set({ lastSeq: last })
+      .set({ lastSeq: copied?.last ?? 0 })
       .where(eq(codingSessions.id, toSessionId));
+    return copied?.count ?? 0;
   });
-  return rows.length;
 }
 
 /** Events after `afterSeq`, in order, at most `limit` of them. */

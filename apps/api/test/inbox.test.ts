@@ -204,6 +204,40 @@ describe("the inbox (task 2.10)", () => {
     expect(resolved?.status).toBe("resolved");
   }, 60_000);
 
+  test("a permission leaves the inbox with its round, snoozed or stopped", async () => {
+    const ask = async () => {
+      const made = (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, ada.cookie, {
+        method: "POST",
+        json: { engine: "fake", title: "Ask", prompt: "ask: write a file" },
+      })) as { body: { id: string } };
+      const item = await untilItem(ada.cookie, "permission");
+      expect(item.ref_id).toBe(`${made.body.id}:p-1`);
+      return { session: made.body.id, item: item.id };
+    };
+    const untilResolved = async (id: string) => {
+      const deadline = Date.now() + 3_000;
+      while (!(await inbox(ada.cookie, "?status=resolved")).items.some((row) => row.id === id)) {
+        if (Date.now() > deadline) throw new Error("the permission item stayed");
+        await Bun.sleep(20);
+      }
+    };
+    // Snoozed and then answered in the pane: it must not wake up later for nothing.
+    const first = await ask();
+    await call(`/api/inbox/${first.item}/snooze`, ada.cookie, {
+      method: "POST",
+      json: { until: new Date(Date.now() + 60_000).toISOString() },
+    });
+    await call(`/api/sessions/${first.session}/permissions/p-1`, ada.cookie, {
+      method: "POST",
+      json: { answer: "allow" },
+    });
+    await untilResolved(first.item);
+    // Stopped: nobody is waiting for the answer any more.
+    const second = await ask();
+    await call(`/api/sessions/${second.session}/cancel`, ada.cookie, { method: "POST" });
+    await untilResolved(second.item);
+  }, 60_000);
+
   test("being named puts one line in the inbox of whoever was named", async () => {
     const said = (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, ada.cookie, {
       method: "POST",

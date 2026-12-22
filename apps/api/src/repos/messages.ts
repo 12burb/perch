@@ -6,6 +6,7 @@
 import type { Db, Message, MessageBlock, MessageEdit } from "@perch/db";
 import { schema } from "@perch/db";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
+import { storable } from "./storable.ts";
 
 const { messages, messageEdits, messageReactions, pins, bookmarks, readState, users, bots } =
   schema;
@@ -226,7 +227,10 @@ export async function insertMessage(
     blocks: MessageBlock[];
   },
 ): Promise<Message> {
-  const [row] = await db.insert(messages).values(values).returning();
+  const [row] = await db
+    .insert(messages)
+    .values({ ...values, blocks: storable(values.blocks) })
+    .returning();
   if (!row) throw new Error("message insert returned no row");
   // A thread's root carries the count the channel shows beside it.
   if (values.threadRootId) {
@@ -263,7 +267,7 @@ export async function updateMessageBlocks(
   const now = new Date();
   const [row] = await db
     .update(messages)
-    .set({ blocks, updatedAt: now })
+    .set({ blocks: storable(blocks), updatedAt: now })
     .where(and(eq(messages.id, message.id), isNull(messages.deletedAt)))
     .returning();
   return row ?? null;
@@ -291,7 +295,7 @@ export async function rewriteMessageBlocks(
       .where(and(eq(messages.id, messageId), isNull(messages.deletedAt)))
       .for("update");
     if (!current) return null;
-    const blocks = change(current);
+    const blocks = storable(change(current));
     if (keepHistory) {
       await tx.insert(messageEdits).values({
         messageId,

@@ -33,11 +33,26 @@ const READ_STARTS = ["select", "with", "explain", "show", "table", "values"];
  * whose own identifiers spell one of these, which is a trade a read-only panel should take.
  */
 const WRITES =
-  /\b(insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|call|do|vacuum|analyze|analyse|merge|refresh|reindex|cluster|lock|comment|reset|set|begin|commit|rollback|savepoint|prepare|execute|listen|notify|discard)\b/i;
+  /\b(into|insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|call|do|vacuum|analyze|analyse|merge|refresh|reindex|cluster|lock|comment|reset|set|begin|commit|rollback|savepoint|prepare|execute|listen|notify|discard)\b/i;
 
-/** Comments out, so a write cannot hide behind a line comment or a block one. */
+/** A quoted string or name, or a comment, whichever starts first. */
+const QUOTED_OR_COMMENT = /'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n\r]*|\/\*[\s\S]*?\*\//g;
+
+/**
+ * Comments out, so a write cannot hide behind a line comment or a block one. A comment marker inside
+ * a quoted string is not a comment: taking `'/*'; drop table x; select '*\/'` for one would hide the
+ * write the server then runs. Where this reading could part ways with the server's (an escaped
+ * quote, a dollar quote, a comment in a comment) nothing is taken out, and the whole text is judged.
+ */
 export function stripSqlComments(sql: string): string {
-  return sql.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, " ");
+  if (/[\\$]/.test(sql)) return sql;
+  let nested = false;
+  const bare = sql.replace(QUOTED_OR_COMMENT, (piece) => {
+    if (piece.startsWith("'") || piece.startsWith('"')) return piece;
+    if (piece.startsWith("/*") && piece.includes("/*", 2)) nested = true;
+    return " ";
+  });
+  return nested ? sql : bare;
 }
 
 export function isReadOnlySql(sql: string): boolean {

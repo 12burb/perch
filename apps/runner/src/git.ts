@@ -97,6 +97,7 @@ export async function gitDiff(options: GitOptions, params: RunnerRequestParams<"
       user_id: params.user_id,
       from: params.ref,
       ...(params.to ? { to: params.to } : {}),
+      ...(params.worktree ? { worktree: params.worktree } : {}),
     });
   }
   const git = gitAt(dirOf(options, params), params.user_id);

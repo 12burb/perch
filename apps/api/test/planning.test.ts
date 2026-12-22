@@ -245,6 +245,55 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
     expect((declined.body as Item).intake_status).toBe("declined");
   }, 60_000);
 
+  test("another project's cycle is not there to accept into, and its item keeps its own name", async () => {
+    const other = (await call(`/api/workspaces/${ws}/projects`, {
+      method: "POST",
+      json: { name: "neighbour", key: "NBR", source: "empty", default_branch: "main" },
+    })) as { status: number; body: { id: string } };
+    expect(other.status).toBe(201);
+    const cycle = (await call(`/api/workspaces/${ws}/projects/${other.body.id}/cycles`, {
+      method: "POST",
+      json: {
+        name: "Theirs",
+        starts_at: new Date().toISOString(),
+        ends_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+      },
+    })) as { status: number; body: { id: string } };
+    expect(cycle.status).toBe(201);
+    const row = await findProject(booted.db.db, ws, project);
+    if (!row) throw new Error("no project");
+    const raised = await booted.work.create({
+      project: row,
+      title: "The feeder squeaks",
+      userId,
+      source: "intake",
+      by: { actor: { type: "system" }, meta: {} },
+    });
+    for (const id of [cycle.body.id, Bun.randomUUIDv7()]) {
+      const refused = await call(`/api/work-items/${raised.id}/intake/accept`, {
+        method: "POST",
+        json: { cycle_id: id },
+      });
+      expect(refused.status).toBe(404);
+    }
+
+    const theirs = (await call(`/api/workspaces/${ws}/projects/${other.body.id}/work-items`, {
+      method: "POST",
+      json: { title: "Next door" },
+    })) as { body: { id: string; identifier: string } };
+    const related = await call(`/api/work-items/${raised.id}/relations`, {
+      method: "POST",
+      json: { kind: "relates", related_id: theirs.body.id },
+    });
+    expect(related.status).toBe(201);
+    type Related = { item: { identifier: string } };
+    expect((related.body as Related).item.identifier).toBe(theirs.body.identifier);
+    const listed = await call(`/api/work-items/${raised.id}/relations`);
+    expect((listed.body as { relations: Related[] }).relations[0]?.item.identifier).toBe(
+      theirs.body.identifier,
+    );
+  }, 60_000);
+
   test("a cycle closes with its burndown, and what is unfinished carries over", async () => {
     const week = 7 * 86_400_000;
     const startsAt = new Date(Date.now() - week);

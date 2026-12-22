@@ -3,11 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PerchBot } from "@perch/bot-sdk";
+import { schema } from "@perch/db";
 import { echoScript, FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
 import { sessionsForWorkItem } from "../src/repos/sessions.ts";
-import { claimWorkItem, updateWorkItem } from "../src/repos/work.ts";
+import { claimWorkItem, insertWorkItem, listIntake, updateWorkItem } from "../src/repos/work.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -229,6 +230,35 @@ describe("work items and the board (task 3.13)", () => {
     ]);
     // Urgent first: priority 1 beats the one with none, whichever was made first.
     expect(board.body.items[0]?.id).toBe(itemId);
+  }, 60_000);
+
+  test("the board and the intake inbox run from urgent to low, and unset comes last", async () => {
+    const made = (await call(`/api/workspaces/${ws}/projects`, {
+      method: "POST",
+      json: { name: "in-order", source: "empty", default_branch: "main" },
+    })) as { status: number; text: string; body: { id: string } };
+    expect(made.status, made.text).toBe(201);
+    const by = (await booted.db.db.select().from(schema.users).limit(1))[0]?.id ?? "";
+    for (const intakeStatus of [null, "pending"] as const) {
+      // 1 is urgent, 4 is low, and 0 is nobody having said.
+      for (const priority of [0, 4, 2, 1, 3]) {
+        await insertWorkItem(booted.db.db, {
+          workspaceId: ws,
+          projectId: made.body.id,
+          title: `p${priority}`,
+          priority,
+          createdBy: by,
+          ...(intakeStatus ? { intakeStatus } : {}),
+        });
+      }
+    }
+    const board = (await call(`/api/workspaces/${ws}/projects/${made.body.id}/work-items`)) as {
+      body: { items: { title: string }[] };
+    };
+    const order = ["p1", "p2", "p3", "p4", "p0"];
+    expect([...new Set(board.body.items.map((one) => one.title))]).toEqual(order);
+    const intake = await listIntake(booted.db.db, made.body.id);
+    expect(intake.map((one) => one.title)).toEqual(order);
   }, 60_000);
 
   test("assigned to a bot: the bot hears it on the Bot API, as KEY-123", async () => {

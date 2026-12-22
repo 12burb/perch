@@ -30,6 +30,8 @@ let runnerId = "";
 let client: ReturnType<typeof connectRunner> | null = null;
 let dev: ReturnType<typeof Bun.serve> | null = null;
 let devPort = 0;
+/** Event streams the dev server still has open. */
+let streaming = 0;
 let projectsDir = "";
 
 const PAGE = "<!doctype html><title>laptop</title><h1 id=app>from the laptop</h1>";
@@ -54,6 +56,32 @@ beforeAll(async () => {
           cookie: request.headers.get("cookie"),
           forwardedHost: request.headers.get("x-forwarded-host"),
         });
+      }
+      if (url.pathname === "/zipped") {
+        const body = Bun.gzipSync(PAGE);
+        return new Response(body, {
+          headers: {
+            "content-type": "text/plain",
+            "content-encoding": "gzip",
+            "content-length": String(body.byteLength),
+          },
+        });
+      }
+      if (url.pathname === "/events") {
+        let beat: ReturnType<typeof setInterval>;
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              streaming += 1;
+              beat = setInterval(() => controller.enqueue("data: tick\n\n"), 50);
+            },
+            cancel() {
+              clearInterval(beat);
+              streaming -= 1;
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
       }
       if (url.pathname === "/bytes") {
         // Something that is not text, to prove the tunnel is not mangling bodies.
@@ -196,6 +224,28 @@ describe("the preview tunnel (task 1.19)", () => {
     expect(seen.host).toBe(`127.0.0.1:${devPort}`);
     expect(seen.cookie).toBeNull();
   }, 60_000);
+
+  test("a compressed page arrives readable, and leaving a stream closes it on the laptop", async () => {
+    await untilListening(devPort);
+    const zipped = await fetch(`${base}/p/${workspaceId}/${devPort}/zipped`, {
+      headers: { cookie },
+    });
+    expect(zipped.headers.get("content-encoding")).toBeNull();
+    expect(await zipped.text()).toBe(PAGE);
+
+    const leaving = new AbortController();
+    const events = await fetch(`${base}/p/${workspaceId}/${devPort}/events`, {
+      headers: { cookie },
+      signal: leaving.signal,
+    });
+    const reader = events.body?.getReader();
+    expect(new TextDecoder().decode((await reader?.read())?.value)).toContain("tick");
+    expect(streaming).toBe(1);
+    leaving.abort();
+    const deadline = Date.now() + 5_000;
+    while (streaming > 0 && Date.now() < deadline) await Bun.sleep(25);
+    expect(streaming).toBe(0);
+  }, 30_000);
 
   test("HMR: the socket is relayed frame for frame through the same connection", async () => {
     await untilListening(devPort);

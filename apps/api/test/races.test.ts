@@ -3,11 +3,14 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CodingSession } from "@perch/db";
+import { type CodingSession, schema } from "@perch/db";
 import { echoScript, FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
-import { claimDecision, getRace, insertRace } from "../src/repos/races.ts";
+import { insertChannel } from "../src/repos/channels.ts";
+import { insertMessage } from "../src/repos/messages.ts";
+import { claimDecision, getRace, insertRace, listEntrants } from "../src/repos/races.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -366,4 +369,95 @@ describe("race mode (task 3.16)", () => {
       booted.sessions.dropWorktree = drop;
     }
   }, 180_000);
+
+  test("two races started in the same minute work on different branches", async () => {
+    // A UUIDv7 begins with its time, so the start of the id is the same for about a minute.
+    const start = async () =>
+      (
+        (await call(`/api/workspaces/${ws}/projects/${project}/races`, {
+          method: "POST",
+          json: { prompt: "say hello", runners: [{ engine: "plain" }, { engine: "hold" }] },
+        })) as { body: Race }
+      ).body;
+    const races = [await start(), await start()];
+    const branches = races.flatMap((race) => race.entrants.map((one) => one.branch));
+    expect(new Set(branches).size).toBe(4);
+    for (const race of races) {
+      for (const one of race.entrants) {
+        if (one.engine !== "hold") continue;
+        const holding = one.session_id ?? "";
+        await until(async () => (await booted.sessions.get(holding))?.status === "needs_you");
+        const session = await booted.sessions.get(holding);
+        if (session) await booted.sessions.cancel(session);
+      }
+    }
+    await until(async () => {
+      const now = await Promise.all(races.map((race) => listEntrants(booted.db.db, race.id)));
+      return now.flat().every((one) => one.state !== "running");
+    });
+  }, 120_000);
+
+  test("a race in an item's thread posts one card and rewrites it", async () => {
+    const [user] = await booted.db.db.select().from(schema.users).limit(1);
+    const channel = await insertChannel(booted.db.db, {
+      workspaceId: ws,
+      type: "public",
+      name: `races-${Date.now()}`,
+      topic: null,
+    });
+    const root = await insertMessage(booted.db.db, {
+      workspaceId: ws,
+      channelId: channel.id,
+      authorType: "user",
+      authorId: user?.id ?? "",
+      blocks: [{ type: "text", text: "make a header" }],
+    });
+    const item = (await call(`/api/workspaces/${ws}/projects/${project}/work-items`, {
+      method: "POST",
+      json: { title: "a header", thread_root_id: root.id },
+    })) as { status: number; text: string; body: { id: string; identifier: string } };
+    expect(item.status, item.text).toBe(201);
+    // The item was started before, so its own branch is there: git takes no branch below another.
+    git(checkout(), "branch", `perch/${item.body.identifier.toLowerCase()}`);
+    const started = (await call(`/api/workspaces/${ws}/projects/${project}/races`, {
+      method: "POST",
+      json: {
+        prompt: "add a header",
+        work_item_id: item.body.id,
+        runners: [{ engine: "plain" }, { engine: "quick" }],
+      },
+    })) as { status: number; text: string; body: Race };
+    expect(started.status, started.text).toBe(201);
+    await until(async () => {
+      const now = await listEntrants(booted.db.db, started.body.id);
+      return now.every((one) => one.state !== "running");
+    });
+    expect((await listEntrants(booted.db.db, started.body.id)).map((one) => one.detail)).toEqual([
+      null,
+      null,
+    ]);
+    // Racing the same item again starts afresh, not on top of what the last race's losers wrote.
+    const again = (await call(`/api/workspaces/${ws}/projects/${project}/races`, {
+      method: "POST",
+      json: {
+        prompt: "add a header, shorter",
+        work_item_id: item.body.id,
+        runners: [{ engine: "plain" }, { engine: "quick" }],
+      },
+    })) as { status: number; text: string; body: Race };
+    expect(again.status, again.text).toBe(201);
+    const before = new Set(started.body.entrants.map((one) => one.branch));
+    expect(again.body.entrants.filter((one) => before.has(one.branch))).toEqual([]);
+    await until(async () => {
+      const now = await listEntrants(booted.db.db, again.body.id);
+      return now.every((one) => one.state !== "running");
+    });
+    const cards = (
+      await booted.db.db
+        .select()
+        .from(schema.messages)
+        .where(eq(schema.messages.channelId, channel.id))
+    ).filter((one) => one.blocks[0]?.type === "race_card");
+    expect(cards).toHaveLength(2);
+  }, 120_000);
 });

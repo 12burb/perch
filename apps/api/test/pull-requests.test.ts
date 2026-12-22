@@ -212,6 +212,15 @@ describe("the Pull Requests page (task 3.20)", () => {
     )) as { status: number; text: string; body: { pull_requests: { number: number }[] } };
     expect(list.status, list.text).toBe(200);
     expect(list.body.pull_requests.map((one) => one.number)).toEqual([7]);
+    // Newest first: past fifty, the ones left out are the oldest.
+    const seven = github.pulls.get(7);
+    if (!seven) throw new Error("no pull request 7");
+    github.pulls.set(8, { ...seven, number: 8 });
+    const two = (await call(
+      `/api/workspaces/${ws}/projects/${project}/pull-requests?connection_id=${connection}`,
+    )) as { body: { pull_requests: { number: number }[] } };
+    github.pulls.delete(8);
+    expect(two.body.pull_requests.map((one) => one.number)).toEqual([8, 7]);
 
     const one = (await call(
       `/api/workspaces/${ws}/projects/${project}/pull-requests/7?connection_id=${connection}`,
@@ -306,6 +315,40 @@ describe("the Pull Requests page (task 3.20)", () => {
     });
     expect(onTheRemote.trim()).toBe("42");
   }, 300_000);
+
+  test("a protected branch is refused as the branch that would be pushed, by every way to push", async () => {
+    const checkout = join(projectsDir, ws, project);
+    const current = git(checkout, "branch", "--show-current").trim();
+    const protect = async (branch: string) => {
+      const yaml = `version: 1\ngit:\n  protectedBranches: ["${branch}"]\n`;
+      const put = await call(`/api/workspaces/${ws}/policy`, { method: "PUT", json: { yaml } });
+      expect(put.status, put.text).toBe(200);
+    };
+    const push = (json: unknown) =>
+      call(`/api/workspaces/${ws}/projects/${project}/git/push`, { method: "POST", json });
+    git(checkout, "checkout", "-q", "-b", "release");
+    try {
+      // Nobody named a branch, so it is the one checked out that goes, not the default one.
+      await protect("release");
+      const pushed = await push({ connection_id: connection });
+      expect(pushed.status, pushed.text).toBe(451);
+      expect(pushed.text).toContain("git.protectedBranches");
+      // Opening a pull request pushes first, and that push is a push.
+      const opened = await call(`/api/workspaces/${ws}/projects/${project}/pull-request`, {
+        method: "POST",
+        json: { connection_id: connection, title: "around the back" },
+      });
+      expect(opened.status, opened.text).toBe(451);
+      expect(git(github.bare, "branch", "--list", "release").trim()).toBe("");
+      // And the default branch being protected says nothing about this one.
+      await protect(current);
+      const allowed = await push({ connection_id: connection });
+      expect(allowed.status, allowed.text).toBe(200);
+    } finally {
+      await call(`/api/workspaces/${ws}/policy`, { method: "PUT", json: { yaml: "" } });
+      git(checkout, "checkout", "-q", current);
+    }
+  }, 120_000);
 
   test("a pull request whose branch is not here is refused, not faked", async () => {
     github.pulls.set(9, {

@@ -188,6 +188,8 @@ async function relayRequest(
   });
   if (answer.body) {
     const reader = answer.body.getReader();
+    // Nobody is reading any more: an event stream would otherwise stay open on the dev server.
+    stream.onClose(() => void reader.cancel().catch(() => {}));
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;

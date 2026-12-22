@@ -124,10 +124,18 @@ export function runnerError(error: unknown): PerchError {
 const CALL_GRACE_MS = 30_000;
 /**
  * Methods whose work is long and whose params carry no budget of their own (ADR-0163): a project's
- * setup is a clone and a postCreateCommand, each given ten minutes on the runner.
+ * setup is a clone and a postCreateCommand, each given ten minutes on the runner. A push has ten
+ * minutes there too, a commit or a landing runs the project's own hooks, and a new worktree or a
+ * snapshot reads every file of a repository of any size.
  */
 const LONG_CALLS: Partial<Record<ApiToRunnerMethod, number>> = {
   "project.setup": 2 * 600_000 + CALL_GRACE_MS,
+  "git.push": 600_000 + CALL_GRACE_MS,
+  "git.commit": 600_000 + CALL_GRACE_MS,
+  "git.merge": 600_000 + CALL_GRACE_MS,
+  "worktree.create": 600_000 + CALL_GRACE_MS,
+  "session.checkpoint": 120_000 + CALL_GRACE_MS,
+  "session.restore": 120_000 + CALL_GRACE_MS,
 };
 
 /**

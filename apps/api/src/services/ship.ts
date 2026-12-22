@@ -183,11 +183,12 @@ export async function ship(deps: ShipDeps, input: ShipInput): Promise<Shipped> {
 
   try {
     out.pullRequest = await openPullRequest(
-      { connections: deps.connections as ConnectionsService },
+      { connections: deps.connections as ConnectionsService, policy: deps.policy },
       {
         project: input.project,
         link: input.link,
         userId: input.userId,
+        by: input.by,
         connectionId: input.connectionId,
         title: input.title ?? input.message.split("\n")[0] ?? "A change from Perch",
         ...(input.body ? { body: input.body } : {}),

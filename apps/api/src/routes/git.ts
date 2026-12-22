@@ -26,6 +26,7 @@ import {
   preflightVerdict,
 } from "../services/preflight.ts";
 import { getProject, projectRunnerLink } from "../services/projects.ts";
+import { pushableBranch } from "../services/pull-requests.ts";
 import { runnerCall } from "../services/runners.ts";
 import { wholeChange } from "../services/ship.ts";
 import { projectDeps } from "./projects.ts";
@@ -394,11 +395,13 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const user = currentUser(c);
     const link = await projectRunnerLink(services, project, user.id);
     // What this workspace protects, before the runner's own floor (spec §5.7; task 2.11).
-    await deps.policy.enforce(
-      { workspaceId: project.workspaceId, project },
-      { kind: "git.push", branch: body.branch ?? project.defaultBranch },
-      actorOf(c),
-    );
+    const branch = await pushableBranch(deps, {
+      project,
+      link,
+      userId: user.id,
+      by: actorOf(c),
+      branch: body.branch,
+    });
     // Preflight, when the project asks for one (spec §5.6; task 3.21). A `block` project does not
     // push on a red checklist; a `warn` one pushes and says what it found.
     let preflight: PreflightResult | null = null;
@@ -425,7 +428,7 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       workspace_id: ws,
       user_id: user.id,
       project: project.id,
-      ...(body.branch ? { branch: body.branch } : {}),
+      branch,
       ...(auth ? { auth } : {}),
     });
     const pushed = gitPushResultSchema.parse(raw);

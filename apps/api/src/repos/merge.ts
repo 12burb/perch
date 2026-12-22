@@ -7,6 +7,7 @@ import type { Db, MergeQueueEntry, MergeState, NewMergeQueueEntry } from "@perch
 import { schema } from "@perch/db";
 import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { isUniqueViolation } from "../errors.ts";
+import { storable } from "./storable.ts";
 
 const { mergeQueueEntries } = schema;
 
@@ -41,7 +42,7 @@ export async function getEntry(db: Db, id: string): Promise<MergeQueueEntry | nu
   return row ?? null;
 }
 
-/** The whole queue for a project, in the order it will be worked. */
+/** A project's queue in the order it is worked: what waits, and the latest of what has finished. */
 export async function listQueue(
   db: Db,
   projectId: string,
@@ -49,12 +50,14 @@ export async function listQueue(
 ): Promise<MergeQueueEntry[]> {
   const where = [eq(mergeQueueEntries.projectId, projectId)];
   if (states?.length) where.push(inArray(mergeQueueEntries.state, [...states]));
-  return db
+  // Positions only grow, so the last ones are the ones still going on.
+  const latest = await db
     .select()
     .from(mergeQueueEntries)
     .where(and(...where))
-    .orderBy(asc(mergeQueueEntries.position))
+    .orderBy(desc(mergeQueueEntries.position))
     .limit(200);
+  return latest.reverse();
 }
 
 /**
@@ -132,7 +135,7 @@ export async function updateEntry(
 ): Promise<MergeQueueEntry | null> {
   const [row] = await db
     .update(mergeQueueEntries)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({ ...storable(patch), updatedAt: new Date() })
     .where(eq(mergeQueueEntries.id, id))
     .returning();
   return row ?? null;

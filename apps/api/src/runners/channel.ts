@@ -59,6 +59,7 @@ class WsRunnerLink implements RunnerLink {
   private readonly handlers = new Set<(notification: RunnerNotification) => void>();
   private readonly pending = new Map<string, Pending>();
   private seq = 0;
+  private closed = false;
 
   constructor(
     readonly id: string,
@@ -87,6 +88,11 @@ class WsRunnerLink implements RunnerLink {
       method,
       exp: Date.now() + CAP_TTL_MS,
     });
+    // Nothing answers on a closed socket: a session still holding this link would otherwise wait out
+    // the whole budget to be told so.
+    if (this.closed) {
+      throw new RunnerRpcError(JSON_RPC_ERRORS.internal, "the runner connection closed");
+    }
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
@@ -105,6 +111,7 @@ class WsRunnerLink implements RunnerLink {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     if (this.ws.readyState === 0 || this.ws.readyState === 1) this.ws.close(1000, "api closing");
     this.failPending("the runner connection closed");
   }

@@ -120,6 +120,9 @@ function narrow(options: BoardOptions): SQL[] {
   return where;
 }
 
+/** Urgent (1) down to low (4), and then what nobody has given a priority (0). */
+const byPriority = sql`nullif(${workItems.priority}, 0) asc nulls last`;
+
 /** How a view is sorted. The default is the board's: urgent first, then oldest first. */
 function ordering(options: BoardOptions): SQL[] {
   const down = options.direction !== "asc";
@@ -134,7 +137,7 @@ function ordering(options: BoardOptions): SQL[] {
     case "title":
       return [options.direction === "desc" ? desc(workItems.title) : asc(workItems.title)];
     default:
-      return [desc(workItems.priority), asc(workItems.createdAt)];
+      return [byPriority, asc(workItems.createdAt)];
   }
 }
 
@@ -181,7 +184,7 @@ export async function listIntake(db: Db, projectId: string, limit = 200): Promis
     .select()
     .from(workItems)
     .where(and(eq(workItems.projectId, projectId), eq(workItems.intakeStatus, "pending")))
-    .orderBy(desc(workItems.priority), asc(workItems.createdAt))
+    .orderBy(byPriority, asc(workItems.createdAt))
     .limit(Math.min(limit, 500));
 }
 
