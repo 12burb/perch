@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Booted } from "../src/boot.ts";
+import { countOwners, insertMembership } from "../src/repos/workspaces.ts";
+import { changeMemberRole, createWorkspace, removeMember } from "../src/services/workspaces.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /**
@@ -406,5 +408,28 @@ describe("workspaces, RBAC, audit (task 0.9)", () => {
       )
     ).token;
     expect((await call(`/api/workspaces/${nest}/audit`, { token: adminToken })).status).toBe(200);
+  });
+});
+
+describe("two owners letting go at once", () => {
+  test("one of them stays: a workspace never ends up with no owner", async () => {
+    const [ada, bo] = [
+      await signUp("Ada", "ada-owners@example.test"),
+      await signUp("Bo", "bo-owners@example.test"),
+    ];
+    const db = booted.db.db;
+    const by = { actor: { type: "user" as const, id: ada.id }, meta: {} };
+    for (const letGo of [
+      (workspaceId: string, userId: string) =>
+        removeMember(db, booted.bus, { workspaceId, userId, by }),
+      (workspaceId: string, userId: string) =>
+        changeMemberRole(db, booted.bus, { workspaceId, userId, role: "member", by }),
+    ]) {
+      const made = await createWorkspace(db, booted.bus, { name: "Two Owners", by });
+      await insertMembership(db, { workspaceId: made.id, userId: bo.id, role: "owner" });
+      const both = await Promise.allSettled([letGo(made.id, ada.id), letGo(made.id, bo.id)]);
+      expect(both.map((one) => one.status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect(await countOwners(db, made.id)).toBe(1);
+    }
   });
 });
