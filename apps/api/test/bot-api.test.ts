@@ -595,6 +595,74 @@ describe("the Bot API stays inside its workspace", () => {
     outside.disconnect();
   }, 60_000);
 
+  test("a socket hears nothing more once its token is revoked or its bot is switched off", async () => {
+    const news = (id: string) => ({
+      type: "session.completed" as const,
+      botId: null,
+      workspaceId: ws,
+      ts: new Date().toISOString(),
+      payload: {
+        workspace_id: ws,
+        session_id: id,
+        project_id: crypto.randomUUID(),
+        status: "ended",
+        message: null,
+        ts: new Date().toISOString(),
+      },
+    });
+    const listen = async (token: string) => {
+      const heard: string[] = [];
+      let closed = 0;
+      const socket = new WebSocket(`${base.replace("http", "ws")}/api/bot/socket?token=${token}`);
+      const hello = Promise.withResolvers<void>();
+      socket.onmessage = (event) => {
+        const frame = JSON.parse(String(event.data)) as {
+          type: string;
+          payload: { session_id?: string };
+        };
+        if (frame.type === "hello") hello.resolve();
+        else heard.push(frame.payload.session_id ?? "");
+      };
+      socket.onclose = (event) => {
+        closed = event.code;
+      };
+      await hello.promise;
+      return { heard, closed: () => closed };
+    };
+    const until = async (done: () => boolean) => {
+      const deadline = Date.now() + 5_000;
+      while (!done() && Date.now() < deadline) await Bun.sleep(20);
+    };
+
+    const spare = await botWithToken(cookie, ws, "spare", ["channels:read"]);
+    const revoked = await listen(spare.token);
+    await booted.botEvents.emit(news("before"));
+    await until(() => revoked.heard.length > 0);
+    expect(revoked.heard).toEqual(["before"]);
+    const rows = (await call(`/api/workspaces/${ws}/bots/${spare.id}/tokens`)) as {
+      body: { tokens: { id: string }[] };
+    };
+    await call(`/api/workspaces/${ws}/bots/${spare.id}/tokens/${rows.body.tokens[0]?.id}`, {
+      method: "DELETE",
+    });
+    await booted.botEvents.emit(news("after"));
+    await until(() => revoked.closed() !== 0);
+    expect(revoked.closed()).toBe(1008);
+    expect(revoked.heard).toEqual(["before"]);
+
+    const idle = await botWithToken(cookie, ws, "idle", ["channels:read"]);
+    const off = await listen(idle.token);
+    const paused = await call(`/api/workspaces/${ws}/bots/${idle.id}`, {
+      method: "PATCH",
+      json: { status: "disabled" },
+    });
+    expect(paused.status, paused.text).toBe(200);
+    await booted.botEvents.emit(news("while off"));
+    await until(() => off.closed() !== 0);
+    expect(off.closed()).toBe(1008);
+    expect(off.heard).toEqual([]);
+  }, 60_000);
+
   test("a mention the native runtime hears is one an outside bot hears too", async () => {
     const bot = new PerchBot({ url: base, token: herald.token });
     const mentions: string[] = [];

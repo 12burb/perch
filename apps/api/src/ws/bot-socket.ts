@@ -12,12 +12,13 @@
 import { type BotEvent, deliversTo } from "@perch/bots";
 import type { Context } from "hono";
 import type { AppEnv, Deps } from "../context.ts";
+import type { BotCaller } from "../services/bot-api.ts";
 import type { WsServer } from "./server.ts";
 
 type Socket = { send: (data: string) => void; close: (code?: number, reason?: string) => void };
 
-/** One open socket: the bot it speaks for, and the workspace that bot belongs to. */
-type Connected = { botId: string; workspaceId: string; ws: Socket };
+/** One open socket: who it speaks for, and what it is still being told, in order. */
+type Connected = { caller: BotCaller; ws: Socket; telling: Promise<void> };
 
 export type BotSocketServer = {
   handler: WsServer["handler"];
@@ -29,15 +30,30 @@ export type BotSocketServer = {
 export function createBotSocket(deps: Deps, ws: WsServer): BotSocketServer {
   const connections = new Map<string, Connected>();
 
+  /**
+   * One event to one socket. The token is looked at again first: a socket stays open for days, and
+   * revoking the token, or switching the bot off, has to be the end of what it hears.
+   */
+  const tell = async (id: string, conn: Connected, event: BotEvent): Promise<void> => {
+    if (!connections.has(id)) return;
+    if (!(await deps.botApi.stillGood(conn.caller))) {
+      connections.delete(id);
+      conn.ws.close(1008, "that bot token is no longer good");
+      return;
+    }
+    conn.ws.send(JSON.stringify({ type: event.type, ts: event.ts, payload: event.payload }));
+  };
+
   const stop = deps.botEvents.subscribe((event: BotEvent) => {
-    for (const conn of connections.values()) {
+    for (const [id, conn] of connections) {
+      const { bot } = conn.caller;
       // A workspace's news goes to its own bots only; anything addressed, to the bot it names.
-      if (!deliversTo(event, { id: conn.botId, workspaceId: conn.workspaceId })) continue;
-      try {
-        conn.ws.send(JSON.stringify({ type: event.type, ts: event.ts, payload: event.payload }));
-      } catch (error) {
-        deps.log.warn({ err: error, botId: conn.botId }, "a bot socket would not take an event");
-      }
+      if (!deliversTo(event, { id: bot.id, workspaceId: bot.workspaceId })) continue;
+      conn.telling = conn.telling
+        .then(() => tell(id, conn, event))
+        .catch((error: unknown) => {
+          deps.log.warn({ err: error, botId: bot.id }, "a bot socket would not take an event");
+        });
     }
   });
 
@@ -49,6 +65,7 @@ export function createBotSocket(deps: Deps, ws: WsServer): BotSocketServer {
       url.searchParams.get("token") ??
       (c.req.header("authorization") ?? "").replace(/^Bearer\s+/i, "");
     let id: string | null = null;
+    let closed = false;
     return {
       async onOpen(_evt, socket) {
         const caller = await deps.botApi.caller(bearer).catch(() => null);
@@ -56,11 +73,13 @@ export function createBotSocket(deps: Deps, ws: WsServer): BotSocketServer {
           socket.close(1008, "a valid bot token is required");
           return;
         }
+        // It may have hung up while its token was being looked at.
+        if (closed) return;
         id = Bun.randomUUIDv7();
         connections.set(id, {
-          botId: caller.bot.id,
-          workspaceId: caller.bot.workspaceId,
+          caller,
           ws: socket as unknown as Socket,
+          telling: Promise.resolve(),
         });
         socket.send(
           JSON.stringify({
@@ -83,6 +102,7 @@ export function createBotSocket(deps: Deps, ws: WsServer): BotSocketServer {
         }
       },
       onClose() {
+        closed = true;
         if (id) connections.delete(id);
         id = null;
       },
