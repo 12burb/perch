@@ -150,8 +150,12 @@ class LivePerch {
   }
 }
 
-/** A picture of what is on screen, at the size of the screen. */
-async function shot(page: Page, name: string): Promise<void> {
+/**
+ * A picture of what is on screen, at the size of the screen. `of` is what the picture is meant to
+ * show: it has to be inside the window and not scrolled or squeezed out of its pane, since a test
+ * finds an element that nobody could see. Soft, so one run says it of every picture.
+ */
+async function shot(page: Page, name: string, ...of: Locator[]): Promise<void> {
   // The pointer leaves the message it was on, so no hover toolbar covers what the picture is of.
   await page.mouse.move(0, 0);
   await page.screenshot({
@@ -159,6 +163,9 @@ async function shot(page: Page, name: string): Promise<void> {
     scale: "css",
     animations: "disabled",
   });
+  for (const [index, one] of of.entries()) {
+    await expect.soft(one, `${name}: what it shows (${index + 1})`).toBeInViewport({ ratio: 0.9 });
+  }
 }
 
 const flowOf = (page: Page) => page.getByRole("log", { name: "Messages in #launch" });
@@ -175,7 +182,7 @@ async function say(page: Page, text: string): Promise<Locator> {
 }
 
 /** Opens the thread under a question and waits for what the bot said in it. */
-async function answered(page: Page, question: string): Promise<void> {
+async function answered(page: Page, question: string): Promise<Locator> {
   const asked = said(flowOf(page), question);
   await asked.getByTestId("reply-count").click({ timeout: 60_000 });
   const thread = page.getByRole("region", { name: "Thread" });
@@ -183,6 +190,7 @@ async function answered(page: Page, question: string): Promise<void> {
   await expect(answer).toBeVisible({ timeout: 60_000 });
   await expect(answer.getByText("BOT")).toBeVisible();
   await expect(answer.getByText("Wren", { exact: true })).toBeVisible();
+  return answer;
 }
 
 const closeThread = (page: Page) => page.getByRole("button", { name: "Close thread" }).click();
@@ -271,7 +279,12 @@ test("a first day on Perch, a restart, and all of it still there", async ({ page
     await page.getByLabel("Password").fill(ROBIN.password);
     await page.getByLabel("Workspace name").fill("Birdhouse");
     await expect(page.getByLabel(/Public URL/)).toHaveValue(baseURL);
-    await shot(page, "01-setup-wizard");
+    await shot(
+      page,
+      "01-setup-wizard",
+      page.getByRole("heading", { name: "Set up Perch" }),
+      page.getByLabel("Workspace name"),
+    );
     await page.getByRole("button", { name: "Finish setup" }).click();
     await expect(page).toHaveURL(/\/birdhouse\/home$/);
     await expect(page.getByTestId("signed-in-as")).toHaveText("Signed in as Robin");
@@ -335,7 +348,12 @@ test("a first day on Perch, a restart, and all of it still there", async ({ page
       buffer: Buffer.from(PLAN),
     });
     await expectTheChannel(page);
-    await shot(page, "02-channel");
+    await shot(
+      page,
+      "02-channel",
+      said(flowOf(page), "Launch day is Friday"),
+      flowOf(page).getByTestId("file"),
+    );
   });
 
   await test.step("a bot with a brain on this machine answers in the channel", async () => {
@@ -372,12 +390,12 @@ test("a first day on Perch, a restart, and all of it still there", async ({ page
     await card.getByLabel("#launch").click();
     await expect(card.getByLabel("#launch")).toBeChecked({ timeout: 30_000 });
     await card.scrollIntoViewIfNeeded();
-    await shot(page, "03-bot-in-settings");
+    await shot(page, "03-bot-in-settings", card.getByText("@wren"), card.getByLabel("#launch"));
 
     await page.goto(channelUrl);
     await say(page, "@wren what is left before launch?");
-    await answered(page, "what is left before launch?");
-    await shot(page, "04-bot-answers");
+    const answer = await answered(page, "what is left before launch?");
+    await shot(page, "04-bot-answers", answer);
     await closeThread(page);
   });
 
@@ -405,8 +423,9 @@ test("a first day on Perch, a restart, and all of it still there", async ({ page
     const permission = page.getByRole("region", { name: "Permission for Edit notes.txt" });
     await expect(permission).toBeVisible({ timeout: 60_000 });
     await expect(status).toHaveText("Needs you");
-    await shot(page, "05-agent-asks");
-    await permission.getByRole("button", { name: "Allow once" }).click();
+    const allow = permission.getByRole("button", { name: "Allow once" });
+    await shot(page, "05-agent-asks", allow);
+    await allow.click();
     await expect(permission).toContainText("Allowed once");
     await expect(status).toHaveText("Idle", { timeout: 60_000 });
     await expect(
@@ -419,7 +438,7 @@ test("a first day on Perch, a restart, and all of it still there", async ({ page
       timeout: 60_000,
     });
     await expect(changes).toContainText("written by the agent");
-    await shot(page, "06-agent-diff");
+    await shot(page, "06-agent-diff", changes.getByText("written by the agent").first());
   });
 
   await test.step("Ctrl-C, and the same command again", async () => {
@@ -445,8 +464,8 @@ test("a first day on Perch, a restart, and all of it still there", async ({ page
     await second.getByRole("link", { name: "Open launch" }).click();
     await expectTheChannel(second);
     await expect(second.getByLabel("Topic")).toHaveValue("getting Birdfeeder out of the door");
-    await answered(second, "what is left before launch?");
-    await shot(second, "07-channel-after-restart");
+    const answer = await answered(second, "what is left before launch?");
+    await shot(second, "07-channel-after-restart", answer);
     await closeThread(second);
   });
 
@@ -480,14 +499,18 @@ test("a first day on Perch, a restart, and all of it still there", async ({ page
       timeout: 60_000,
     });
     await expect(changes).toContainText("written by the agent");
-    await shot(second, "08-session-after-restart");
+    await shot(
+      second,
+      "08-session-after-restart",
+      changes.getByText("written by the agent").first(),
+    );
   });
 
   await test.step("after the restart: a new message, and the bot answers it", async () => {
     // From the tab that was open the whole time and was never reloaded.
     await say(page, "@wren are we still on for Friday?");
-    await answered(page, "are we still on for Friday?");
-    await shot(page, "09-bot-after-restart");
+    const answer = await answered(page, "are we still on for Friday?");
+    await shot(page, "09-bot-after-restart", answer);
   });
 
   await test.step("the channel on a phone, signed in there", async () => {
@@ -509,9 +532,14 @@ test("a first day on Perch, a restart, and all of it still there", async ({ page
     expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       390,
     );
-    await shot(phone, "10-phone-channel");
-    await answered(phone, "are we still on for Friday?");
-    await shot(phone, "11-phone-thread");
+    await shot(
+      phone,
+      "10-phone-channel",
+      newest,
+      phone.getByRole("textbox", { name: "Say something in #launch" }),
+    );
+    const answer = await answered(phone, "are we still on for Friday?");
+    await shot(phone, "11-phone-thread", answer);
     await context.close();
   });
 
