@@ -435,6 +435,14 @@ describe("the gateway at /v1 (task 4.1)", () => {
     expect(res.status, await res.clone().text()).toBe(200);
   }, 60_000);
 
+  test("two brains by one name are a conflict", async () => {
+    const again = await call(`/api/workspaces/${ws}/model-profiles`, {
+      method: "POST",
+      json: { name: "chat", provider: "custom", model_id: "stub-2" },
+    });
+    expect(again.status, again.text).toBe(409);
+  }, 60_000);
+
   test("a key that has spent its budget is refused before a provider is called", async () => {
     const minted = (await call(`/api/workspaces/${ws}/virtual-keys`, {
       method: "POST",
