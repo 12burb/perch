@@ -24,6 +24,8 @@ let provider: ReturnType<typeof Bun.serve> | null = null;
 let providerUrl = "";
 let broken: ReturnType<typeof Bun.serve> | null = null;
 let brokenUrl = "";
+/** The workspace credential that points at the stand-in that works. */
+let goodId = "";
 /** What the stand-in was asked, so a test can prove what went out. */
 const asked: string[] = [];
 const reply = "Twigs, then moss.";
@@ -159,6 +161,7 @@ beforeAll(async () => {
     },
   })) as { status: number; body: { id: string } };
   expect(credential.status).toBe(201);
+  goodId = credential.body.id;
   const down = (await call(`/api/workspaces/${ws}/credentials`, {
     method: "POST",
     json: {
@@ -397,6 +400,39 @@ describe("the gateway at /v1 (task 4.1)", () => {
     expect(res.headers.get("perch-provider")).toBe("custom");
     const body = (await res.json()) as { choices: { message: { content: string } }[] };
     expect(body.choices[0]?.message.content).toBe(reply);
+  }, 60_000);
+
+  test("a fallback whose credential is somebody else's is skipped, not a failure", async () => {
+    // Whoever made the profile may name a chain through their own personal key.
+    const personal = (await call(`/api/workspaces/${ws}/credentials`, {
+      method: "POST",
+      json: {
+        provider: "custom",
+        kind: "endpoint",
+        scope: "user",
+        label: "Mine",
+        base_url: providerUrl,
+      },
+    })) as { body: { id: string } };
+    for (const profile of [
+      { name: "mine", credential_id: personal.body.id },
+      { name: "careful", credential_id: goodId, fallbacks: ["mine", "chat"] },
+    ]) {
+      const made = await call(`/api/workspaces/${ws}/model-profiles`, {
+        method: "POST",
+        json: { provider: "custom", model_id: "stub-1", ...profile },
+      });
+      expect(made.status, made.text).toBe(201);
+    }
+    const minted = (await call(`/api/workspaces/${ws}/virtual-keys`, {
+      method: "POST",
+      json: { name: "Nobody", subject_type: "external" },
+    })) as { body: { key: string } };
+    const res = await v1("/v1/chat/completions", {
+      token: minted.body.key,
+      json: { model: "careful", messages: [{ role: "user", content: "hello?" }] },
+    });
+    expect(res.status, await res.clone().text()).toBe(200);
   }, 60_000);
 
   test("a key that has spent its budget is refused before a provider is called", async () => {
