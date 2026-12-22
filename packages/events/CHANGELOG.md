@@ -1,5 +1,55 @@
 # @perch/events
 
+## 0.2.1
+
+### Patch Changes
+
+- dbaaaa6: Dependencies are declared where they are used and nowhere else: the runner no longer ships
+  `@playwright/mcp` (the command in `PERCH_PLAYWRIGHT_MCP` is the operator's), `@perch/engines` drops
+  three packages it never imported, the api and the repository scripts declare the test doubles and
+  parsers they import, and `packages/ui` pins its peers exactly like everything else (the repository
+  invariant now checks peers). The lockfile is refreshed to the current workspace versions. Renovate
+  sees every pin: the agent CLIs in `deploy/agents.json` and the runner image's Bun, Playwright and
+  Hermes build arguments have regex managers, with OpenCode's SDK and binary, and Playwright's runner
+  and browser build, grouped so each pair moves together. The web app's tests are typechecked with the
+  app. On the wire: `/mcp/{id}` answers 404 for an id of a shape no connection or server has, rather
+  than a database error; the api parses the runner's `git.push`, `git.branch`, `fs.list` and `fs.read`
+  answers with their schemas instead of casting them; a preview tunnel's head frame is checked field by
+  field before a Response is built from it; and the bot SDK turns an answer that is not JSON into a
+  `PerchBotError` carrying the status and the code `bad_response` instead of throwing from its parser.
+- 59a79de: The merge queue takes only branch names (ADR-0164): `git.merge` validates `branch` and `into` in
+  its schema and again where the runner builds `git rebase` and `git merge`, so a value such as
+  `--exec=…` can never reach git as an option, and the queue's REST route answers a 422 for a branch
+  or base that is not a branch name instead of failing the entry later. A project directory on a
+  detached HEAD is now reported as having no branch to land on.
+- cdd0741: The runner passes everything a caller sends as a value, never an option: search queries and globs
+  go to ripgrep as option values, git is told where its options end before any ref and given `--`
+  before any path, and a branch name is checked against one rule shared with the protocol
+  (`BRANCH_NAME`) so names that read as options or refspecs are refused before git runs. A path is
+  kept inside the project on disk as well as as written (a link that points outside is not
+  followed, and a write never goes through a link), a read takes at most the cap from disk, and a
+  write lands whole or not at all (ADR-0164).
+- bc5da50: A runner call waits as long as its work: `RunnerLink.call` takes an optional `timeoutMs`, and the
+  api sizes it from the call's own budget (an `exec`'s `timeout`, a project setup's clone and
+  postCreateCommand allowance) instead of aborting every long call at the link's 30 s default while
+  the runner kept working. A runner that reconnects while its old socket lingers keeps the new
+  registration and stays online; the stream hub fails what was still waiting at shutdown instead of
+  hanging it (ADR-0163).
+- 037ce1b: Dependencies with critical and high advisories are moved to their first fixed versions, so the daily
+  security scan can go green again: better-auth and its passkey plugin 1.7.7, the MCP TypeScript SDK
+  1.32.0, zod 4.6.6, Vite 8.3.7 and simple-git 4.3.0, with root `overrides` holding proxy-addr,
+  body-parser, undici, @grpc/grpc-js, seroval, cross-spawn, shell-quote, launch-editor and
+  source-map-js at fixed versions until the packages that pull them in ask for them. simple-git 4
+  refuses any `GIT_*` variable handed to `.env()` that is not named in `allowEnvironment`, so the
+  runner now names the ones it passes on purpose (the prompt switch and a commit's author and
+  committer) and still never the ones that run a program; `VISUAL` joins the editor variables git
+  never inherits on a runner.
+- 10f1697: A session that works in its own worktree (a board item, a race entrant, a background run) is
+  checkpointed, diffed, reviewed and restored there. All four used to act on the project's own
+  checkout: its diff showed somebody else's changes, and Restore put the checkout's files back in
+  time. A fork of such a session keeps its worktree, and when the worktree has already gone back the
+  diff is the branch's.
+
 ## 0.2.0
 
 ### Minor Changes

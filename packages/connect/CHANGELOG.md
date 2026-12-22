@@ -1,5 +1,43 @@
 # @perch/connect
 
+## 0.2.1
+
+### Patch Changes
+
+- 738b421: Calls to a model endpoint or an MCP server whose URL a member typed are held to the outbound checks
+  every time they are made (ADR-0173), not only when the URL was saved. On a team instance a base URL
+  that redirected to a private address was followed there, and a name that moved to one after it was
+  saved was called, with the answer handed back to whoever asked.
+- c9c5b2b: A URL a member supplies — a connection's API base or MCP server, a brain's base URL, a push
+  endpoint — can no longer point the api at its own network: on a team instance it must be a public
+  address (push endpoints: public https), checked when it is entered (a 422 naming the field) and on
+  every request, redirects included, with a deadline and a size cap. Laptop mode, or the new
+  `PERCH_OUTBOUND_ALLOW_PRIVATE=on`, allows private addresses (ADR-0173).
+  
+  Connections: an OAuth sign-in finishes only in a browser signed in as the person who started it,
+  on the provider it was started for, and is recorded as theirs; the workspace's registered app is
+  used only with a provider's own MCP server; MCP discovery ignores metadata for another resource or
+  issuer, or with plain-http endpoints; MCP sign-in connections now refresh, once at a time, without
+  being marked invalid by a refresh another process already made; and disconnecting revokes the
+  tokens at the provider where it names a way to. The GitHub App card makes a real webhook endpoint
+  and shows its URL and one-time secret; `connection-providers` no longer returns a `webhook_url`.
+  
+  Previews reach a member's own runner only through its tunnel, whatever host it reports. A mention is
+  posted without waiting on push services, which get ten seconds per message.
+- 037ce1b: Dependencies with critical and high advisories are moved to their first fixed versions, so the daily
+  security scan can go green again: better-auth and its passkey plugin 1.7.7, the MCP TypeScript SDK
+  1.32.0, zod 4.6.6, Vite 8.3.7 and simple-git 4.3.0, with root `overrides` holding proxy-addr,
+  body-parser, undici, @grpc/grpc-js, seroval, cross-spawn, shell-quote, launch-editor and
+  source-map-js at fixed versions until the packages that pull them in ask for them. simple-git 4
+  refuses any `GIT_*` variable handed to `.env()` that is not named in `allowEnvironment`, so the
+  runner now names the ones it passes on purpose (the prompt switch and a commit's author and
+  committer) and still never the ones that run a program; `VISUAL` joins the editor variables git
+  never inherits on a runner.
+- 6844583: A webhook whose body contains the text `{id}` or `{timestamp}` (a commit message, an issue that
+  quotes a template) is verified against the bytes the provider actually signed. The signed template
+  is filled in one pass, so those words in the body are no longer replaced with the delivery's id
+  and time, which made a genuine delivery fail its signature check.
+
 ## 0.2.0
 
 ### Minor Changes

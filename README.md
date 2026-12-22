@@ -25,7 +25,7 @@ permits it, kept personal and never proxied. The server is AGPL-3.0; the SDKs, U
 connector manifests, and templates are MIT (see [License](#license) and [`PLEDGE.md`](PLEDGE.md);
 [RFC-0001](docs/rfcs/0001-no-paid-plans.md) adds the no-paid-plans promise to the pledge).
 
-> Status: public beta, v0.3.0. Phases 0–4 of [`TASKS.md`](TASKS.md) have landed — the IDE, chat,
+> Status: public beta, v0.3.1. Phases 0–4 of [`TASKS.md`](TASKS.md) have landed — the IDE, chat,
 > bots, connections, the model gateway, the Hub, and the install lanes below.
 
 ## 60-second install

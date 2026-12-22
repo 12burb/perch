@@ -1,5 +1,53 @@
 # @perch/api-client
 
+## 0.1.1
+
+### Patch Changes
+
+- 5123a44: Bot platform fixes from the code review (ADR-0176). A code bot whose tool answers after its run has
+  ended no longer crashes the api, and its 32-call limit holds for calls it never awaits. The bot
+  socket delivers only the bot's own workspace's events, and `users.info` answers only for people in
+  the bot's workspace. Keyword triggers match whole comma-separated phrases instead of every word,
+  and a `regex: true` pattern that could stall the api is refused when it is saved and runs on a time
+  budget. Tool output can no longer close the untrusted wrapper around it. `POST /api/bot/work.create`
+  exists behind `work:write`, and `app_mention` carries the thread's real hop, mode and remaining
+  budget, with outside bots held to the same hop limit and breaker. Hub installs, `bot.yaml` syncs and
+  the Nest follow the Forge's rules: an admin makes shared bots, a bot goes only into a channel its
+  installer can see, and a member's sync or skill install cannot change somebody else's bot. The Nest
+  skips a handle a person already has instead of failing part-way. Pending tool calls from private
+  channels are listed only to their members, and bot replies and deploy cards thread only under a
+  message in their own channel. The demo's bots are installed in #general and #the-nest. The bot SDK
+  reports failing handlers and dropped sockets instead of ending the process, and gains
+  `bot.work.create`.
+- 090b090: Messages hold up under concurrency and keep to what the caller can see (ADR-0174). The Later list
+  (`GET /api/workspaces/{ws}/bookmarks`) lists only that workspace's messages in channels you can open
+  now, as a page (`limit`, `before`). A deleted message keeps no edit history and cannot be written
+  back into by a streaming reply or a card; two deletes of one reply take one off its thread's count.
+  Two presses on one interactive block are one answer and one 409; two quick edits keep every version;
+  an edit counts only the mentions it adds. In an archived channel nobody edits and only a moderator
+  deletes. The cards Perch posts about its own work (session, diff, race, deploy, queue, background,
+  preflight, plan, webhook) are refused from people and Bot API bots, a race card draws its race from
+  the api before offering Pick, and a card's "Open" link must stay on this origin. A channel's
+  `project_id` and a webhook's `connection_id` outside the workspace are 404 instead of a 500, a
+  36-character non-uuid unfurl reference is no card instead of a 500, and a stray `%` in a reaction's
+  path is no longer a 500.
+- c9c5b2b: A URL a member supplies — a connection's API base or MCP server, a brain's base URL, a push
+  endpoint — can no longer point the api at its own network: on a team instance it must be a public
+  address (push endpoints: public https), checked when it is entered (a 422 naming the field) and on
+  every request, redirects included, with a deadline and a size cap. Laptop mode, or the new
+  `PERCH_OUTBOUND_ALLOW_PRIVATE=on`, allows private addresses (ADR-0173).
+  
+  Connections: an OAuth sign-in finishes only in a browser signed in as the person who started it,
+  on the provider it was started for, and is recorded as theirs; the workspace's registered app is
+  used only with a provider's own MCP server; MCP discovery ignores metadata for another resource or
+  issuer, or with plain-http endpoints; MCP sign-in connections now refresh, once at a time, without
+  being marked invalid by a refresh another process already made; and disconnecting revokes the
+  tokens at the provider where it names a way to. The GitHub App card makes a real webhook endpoint
+  and shows its URL and one-time secret; `connection-providers` no longer returns a `webhook_url`.
+  
+  Previews reach a member's own runner only through its tunnel, whatever host it reports. A mention is
+  posted without waiting on push services, which get ten seconds per message.
+
 ## 0.1.0
 
 ### Minor Changes

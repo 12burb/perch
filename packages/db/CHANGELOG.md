@@ -1,5 +1,64 @@
 # @perch/db
 
+## 0.2.1
+
+### Patch Changes
+
+- f53ea1e: Lifecycle fixes from the code audit (ADR-0165): two turns arriving together start one round, not
+  two; a round that fails before it starts ends the session's "running" state instead of leaving it;
+  a merge-queue landing the api never finished is failed and the queue moves on; a race is decided
+  once even when its entrants finish together; the job worker's sleep leaks no abort listener; the
+  event bus keeps a bounded number of replay buffers; projects a restart caught mid-setup are marked
+  error at boot; a runner container just started is not idle-stopped on a stale last-seen time; a
+  database backup walks each table in primary-key order; and `%` or `_` in a file search mean those
+  characters.
+- c9c5b2b: A URL a member supplies — a connection's API base or MCP server, a brain's base URL, a push
+  endpoint — can no longer point the api at its own network: on a team instance it must be a public
+  address (push endpoints: public https), checked when it is entered (a 422 naming the field) and on
+  every request, redirects included, with a deadline and a size cap. Laptop mode, or the new
+  `PERCH_OUTBOUND_ALLOW_PRIVATE=on`, allows private addresses (ADR-0173).
+  
+  Connections: an OAuth sign-in finishes only in a browser signed in as the person who started it,
+  on the provider it was started for, and is recorded as theirs; the workspace's registered app is
+  used only with a provider's own MCP server; MCP discovery ignores metadata for another resource or
+  issuer, or with plain-http endpoints; MCP sign-in connections now refresh, once at a time, without
+  being marked invalid by a refresh another process already made; and disconnecting revokes the
+  tokens at the provider where it names a way to. The GitHub App card makes a real webhook endpoint
+  and shows its URL and one-time secret; `connection-providers` no longer returns a `webhook_url`.
+  
+  Previews reach a member's own runner only through its tunnel, whatever host it reports. A mention is
+  posted without waiting on push services, which get ten seconds per message.
+- 5c84e9e: Backups, the job queue and the laptop data directory no longer lose data quietly (ADR-0175).
+  
+  - Only one Perch opens a laptop data directory at a time: `perch dev`, `perch demo` and the desktop
+    app hold `~/.perch/perch.lock`, and `perch backup`, `perch restore` and `perch doctor` refuse (doctor
+    reports who holds it) instead of opening a database another process is writing.
+  - `perch backup` writes the same format a team instance does, so a laptop backup restores into the
+    compose stack and a team backup restores with `perch restore`. The vault key is left out unless
+    `--include-key` or `PERCH_BACKUP_INCLUDE_KEY=on` asks for it; the manifest records its
+    fingerprint, and backup directories are readable by their owner only.
+  - A backup records the schema its rows came from: a backup from a newer Perch is refused, and an
+    older one is loaded at its own schema and migrated forward so data migrations apply. The team
+    `restore` command now runs before the api boots, into a database nothing has migrated yet.
+  - Bot schedules come back with a restore. Large tables are dumped by key instead of by offset, a
+    full disk ends a backup with its error instead of hanging it, and a failure to prune an old backup
+    no longer deletes the new one.
+  - A nightly job that fails every retry runs again the next night, a night missed while the instance
+    was off runs when it comes back, and a database blip no longer ends the worker process.
+  - A workspace or project has exactly one policy document, even when two saves race; duplicates
+    left by earlier races are removed (the newest is kept).
+  - A reindex drops the chunks of files deleted since the last one.
+  - A closing laptop database waits at most five seconds for a wedged query.
+- 037ce1b: Dependencies with critical and high advisories are moved to their first fixed versions, so the daily
+  security scan can go green again: better-auth and its passkey plugin 1.7.7, the MCP TypeScript SDK
+  1.32.0, zod 4.6.6, Vite 8.3.7 and simple-git 4.3.0, with root `overrides` holding proxy-addr,
+  body-parser, undici, @grpc/grpc-js, seroval, cross-spawn, shell-quote, launch-editor and
+  source-map-js at fixed versions until the packages that pull them in ask for them. simple-git 4
+  refuses any `GIT_*` variable handed to `.env()` that is not named in `allowEnvironment`, so the
+  runner now names the ones it passes on purpose (the prompt switch and a commit's author and
+  committer) and still never the ones that run a program; `VISUAL` joins the editor variables git
+  never inherits on a runner.
+
 ## 0.2.0
 
 ### Minor Changes

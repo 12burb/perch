@@ -4,9 +4,9 @@ Where the last session left the repository, what bit it, and what is next. Writt
 picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.md` and before
 `TASKS.md`; end your own session by updating it. Keep it short: the reasoning lives in the ADRs.
 
-## Where things stand (2026-09-30)
+## Where things stand (2026-12-22)
 
-- **v0.3.0 is released** and every task in `TASKS.md` is checked. Verify CI before trusting any
+- **v0.3.1 is the current release** and every task in `TASKS.md` is checked. Verify CI before trusting any
   line here:
   `curl -s https://api.github.com/repos/12burb/perch/commits/main/check-runs | jq '.check_runs[] | [.name, .conclusion]'`.
 - **The code review is two-fifths landed.** The 2026-09-24 review produced 366 findings, and
@@ -16,8 +16,13 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   **15 batches remain**: wave 2 (bots-runtime, model-and-mcp-gateway, policy-git-ship,
   realtime-membership, sessions-engines, preview-inspector, webhooks-and-spec-endpoints, web-chat,
   ci-release) and wave 3 (runner-ops, runner-trust-api, events-cards-background, deploy-config,
-  web-work-settings, cli-laptop). Their ADR numbers are reserved in that order, ADR-0179 to
-  ADR-0193.
+  web-work-settings, cli-laptop). Their ADR numbers are reserved in that order, ADR-0180 to
+  ADR-0194.
+- **A second audit landed before v0.3.1** (pull request 5): 78 fixes across the api, sessions, the
+  runner, the CLI, deployment and the web app, with ADR-0179 (how the supervisor reaches the Docker
+  socket). It worked from the code and not from the private plan, so some of the remaining batches'
+  findings are already fixed: check each against `main` before writing it. A team deployment made
+  before v0.3.1 has to take the new `supervisor` section of `deploy/docker-compose.yml`.
 - **The plan for those batches is private.** It lists unfixed security findings in released
   versions, so it must never be committed to this public repository. The maintainer holds it as
   `.review/perch-review-plan.md`. `.review/` is gitignored, so put the file there in your checkout.

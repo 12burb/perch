@@ -1,5 +1,18 @@
 # @perch/scripts
 
+## 0.1.1
+
+### Patch Changes
+
+- 2a58cdc: The DCO check counts a commit's parents with one `git cat-file --batch` for the whole range
+  instead of one process per commit, so checking a repository's own history takes milliseconds
+  rather than seconds, on a loaded machine too.
+- 5adacb0: The e2e server waits for the api as long as Playwright would, and fails plainly if it never comes
+  up; the Phase 3 spec waits for its three hand-offs to start before it waits for them to finish, and
+  no longer re-installs the Nest over the API when the button did not; the Phase 2 spec and the
+  worktrees test wait for their project to be ready before writing into it; and CI runs preflight's
+  browser acceptance where the browser is, with a test that fails if the browser is missing.
+
 ## 0.1.0
 
 ### Minor Changes

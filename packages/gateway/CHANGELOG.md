@@ -1,5 +1,23 @@
 # @perch/gateway
 
+## 0.2.1
+
+### Patch Changes
+
+- 738b421: Calls to a model endpoint or an MCP server whose URL a member typed are held to the outbound checks
+  every time they are made (ADR-0173), not only when the URL was saved. On a team instance a base URL
+  that redirected to a private address was followed there, and a name that moved to one after it was
+  saved was called, with the answer handed back to whoever asked.
+- 037ce1b: Dependencies with critical and high advisories are moved to their first fixed versions, so the daily
+  security scan can go green again: better-auth and its passkey plugin 1.7.7, the MCP TypeScript SDK
+  1.32.0, zod 4.6.6, Vite 8.3.7 and simple-git 4.3.0, with root `overrides` holding proxy-addr,
+  body-parser, undici, @grpc/grpc-js, seroval, cross-spawn, shell-quote, launch-editor and
+  source-map-js at fixed versions until the packages that pull them in ask for them. simple-git 4
+  refuses any `GIT_*` variable handed to `.env()` that is not named in `allowEnvironment`, so the
+  runner now names the ones it passes on purpose (the prompt switch and a commit's author and
+  committer) and still never the ones that run a program; `VISUAL` joins the editor variables git
+  never inherits on a runner.
+
 ## 0.2.0
 
 ### Minor Changes

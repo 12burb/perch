@@ -78,7 +78,7 @@ release:
 | **Homebrew** | **yes**, with the tap spelled out | `brew tap 12burb/perch https://github.com/12burb/perch` then `brew install 12burb/perch/perch`. The formula lives in this repository, so the tap needs its URL; the one-word `brew install 12burb/perch/perch` will only work once there is a `12burb/homebrew-perch` repository |
 | **winget** | not yet | the release builds the manifests; they have not been submitted to `microsoft/winget-pkgs`, so `winget install Perch.Perch` finds nothing |
 | **AUR** | not yet | the release builds a `PKGBUILD`; no package has been pushed to the AUR, so `yay -S perch-bin` finds nothing |
-| **npm** | not yet | the release can publish `perch-dev` and `perch-bot-sdk`, but only when the repository has an `NPM_TOKEN`; until then `npx perch-dev@latest` is a 404 |
+| **npm** | not yet | the release can publish `perch-dev` and `perch-bot-sdk`, but only when the repository has an `NPM_TOKEN` and the variable `NPM_PUBLISH=on`; until then `npx perch-dev@latest` is a 404 |
 
 The docs you are reading are published the same way: [`docs.yml`](../.github/workflows/docs.yml)
 puts them on GitHub Pages once the repository has Pages turned on (see

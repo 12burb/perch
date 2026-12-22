@@ -269,6 +269,7 @@ jobs:
     # skipped even when the secret is set. That is how `npx perch-dev@latest` stayed a 404.
     env:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      NPM_PUBLISH: ${{ vars.NPM_PUBLISH }}
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -309,14 +310,16 @@ jobs:
       # where the tools read them from: `nix run github:…` resolves the branch, and `brew tap <user>
       # <url>` clones it. Both have to name the release that just happened rather than the one
       # before it, and both are generated from this release's own checksums, which only exist now.
-      - name: npm publish perch-dev (skipped without NPM_TOKEN)
-        if: ${{ env.NPM_TOKEN != '' }}
+      # npm is opt-in: the maintainer publishes the binaries and the images, and a token added for
+      # something else must not start publishing packages. NPM_PUBLISH is a repository variable.
+      - name: npm publish perch-dev (skipped without NPM_TOKEN and NPM_PUBLISH=on)
+        if: ${{ env.NPM_TOKEN != '' && vars.NPM_PUBLISH == 'on' }}
         working-directory: release/cli/npm
         run: npm publish --provenance --access public ${{ needs.meta.outputs.prerelease == 'true' && '--tag next' || '' }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      - name: npm publish perch-bot-sdk (skipped without NPM_TOKEN)
-        if: ${{ env.NPM_TOKEN != '' }}
+      - name: npm publish perch-bot-sdk (skipped without NPM_TOKEN and NPM_PUBLISH=on)
+        if: ${{ env.NPM_TOKEN != '' && vars.NPM_PUBLISH == 'on' }}
         working-directory: release/bot-sdk
         run: npm publish --provenance --access public ${{ needs.meta.outputs.prerelease == 'true' && '--tag next' || '' }}
         env:
@@ -366,10 +369,10 @@ jobs:
             echo ""
             echo "- GitHub release: binaries, desktop apps, SBOMs, \`SHA256SUMS\` + signature"
             echo "- Images: \`ghcr.io/${{ github.repository_owner }}/perch-{api,runner,caddy}\`, signed"
-            if [ -n "$NPM_TOKEN" ]; then
+            if [ -n "$NPM_TOKEN" ] && [ "$NPM_PUBLISH" = on ]; then
               echo "- npm: \`perch-dev\`, \`perch-bot-sdk\`"
             else
-              echo "- npm: **not published** — no \`NPM_TOKEN\` secret, so \`npx perch-dev@latest\` is a 404"
+              echo "- npm: **not published** — it needs the \`NPM_TOKEN\` secret and the \`NPM_PUBLISH=on\` variable, so \`npx perch-dev@latest\` is a 404"
             fi
             echo "- nix and Homebrew: \`flake.nix\` and \`Formula/perch.rb\` on the default branch now track this release"
             echo "- winget, AUR: manifests are attached to the release, but **not published**"
