@@ -8,17 +8,10 @@
  * session sends (diff, session, tool) arrive with the bot runtime in 2.6.
  */
 import "@perch/ui/i18n/chat";
-import {
-  Badge,
-  BotBadge,
-  Button,
-  Composer,
-  type MentionQuery,
-  type Suggestion,
-  t,
-} from "@perch/ui";
+import { Badge, BotBadge, Button, t } from "@perch/ui";
 import { type BlockAct, BlockRenderer, type ChatBlock } from "@perch/ui/blocks";
 import { ChainHeader, type ChainHop } from "@perch/ui/chain";
+import { Composer, type MentionQuery, type Suggestion } from "@perch/ui/composer";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -34,6 +27,8 @@ import {
 } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
 import { canPick, internalHref, raceView } from "./cards.ts";
+import { inChat } from "./chats.ts";
+import { EditMessage, editable } from "./edit-message.tsx";
 
 function message(error: unknown): string {
   return error instanceof RequestFailed ? error.message : t("common.error");
@@ -368,7 +363,7 @@ function MessageItem(props: {
         <Button size="sm" variant="ghost" onClick={() => actions.onBookmark(row)}>
           {row.bookmarked ? t("chat.unsave") : t("chat.save")}
         </Button>
-        {actions.mine(row) ? (
+        {actions.mine(row) && editable(row) ? (
           <Button size="sm" variant="ghost" onClick={() => actions.onEdit(row)}>
             {t("chat.edit")}
           </Button>
@@ -592,6 +587,10 @@ export function ChannelTranscript(props: {
     },
     onError: (err: unknown) => setError(message(err)),
   });
+  /** What the composer waits on: a refusal is on screen by then, and gives the box its text back. */
+  const say = async (input: { text: string; threadRootId?: string }) => {
+    await send.mutateAsync(input);
+  };
 
   const patch = useMutation({
     mutationFn: async (input: {
@@ -644,12 +643,13 @@ export function ChannelTranscript(props: {
       return unwrap(
         await api.POST("/api/workspaces/{ws}/channels/{channel}/messages", {
           params: { path: { ws: props.workspaceId, channel: props.channelId } },
-          body: { blocks: [{ type: "file", fileId: uploaded.id }] },
+          body: { blocks: [{ type: "file", fileId: uploaded.id }], ...inChat(props.chat) },
         }),
       );
     },
-    onSuccess: async () => {
+    onSuccess: async (said) => {
       setError(null);
+      if (props.chat && !said.thread_root_id) props.chat.onStarted(said.id);
       await invalidate();
     },
     onError: (err: unknown) => setError(message(err)),
@@ -881,30 +881,11 @@ export function ChannelTranscript(props: {
       ) : null}
 
       {editing ? (
-        <form
-          aria-label={t("chat.editHeading")}
-          className="flex items-end gap-2 border-t border-border p-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            patch.mutate({ id: editing.id, body: { text: String(data.get("text") ?? "") } });
-          }}
-        >
-          <label className="flex flex-1 flex-col gap-1 text-sm">
-            <span className="text-fg-muted">{t("chat.editHeading")}</span>
-            <input
-              name="text"
-              defaultValue={editing.blocks.map((b) => String(b.text ?? "")).join("\n")}
-              className="min-h-row rounded border border-border bg-surface px-2 text-md"
-            />
-          </label>
-          <Button type="submit" size="sm" variant="primary">
-            {t("chat.editSave")}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
-            {t("chat.editCancel")}
-          </Button>
-        </form>
+        <EditMessage
+          message={editing}
+          onSave={(text) => patch.mutate({ id: editing.id, body: { text } })}
+          onCancel={() => setEditing(null)}
+        />
       ) : null}
 
       {props.member ? (
@@ -937,10 +918,7 @@ export function ChannelTranscript(props: {
             }
             suggest={suggest}
             onSend={(text) =>
-              send.mutate({
-                text,
-                ...(openThread && props.chat ? { threadRootId: openThread } : {}),
-              })
+              say({ text, ...(openThread && props.chat ? { threadRootId: openThread } : {}) })
             }
           />
         </div>
@@ -976,7 +954,7 @@ export function ChannelTranscript(props: {
                 label={t("chat.threadComposer")}
                 placeholder={t("chat.threadComposerPlaceholder")}
                 suggest={suggest}
-                onSend={(text) => send.mutate({ text, threadRootId: threadRoot })}
+                onSend={(text) => say({ text, threadRootId: threadRoot })}
               />
             </div>
           ) : null}

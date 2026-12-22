@@ -4,8 +4,9 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronDown, ChevronRight, File, Folder, Search } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RequestFailed } from "../lib/api.ts";
-import { type FsEntry, fsKey, fsListQuery, fsSearchQuery } from "../lib/queries.ts";
+import { type FsEntry, fsListQuery, fsSearchQuery } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
+import { touchesFiles } from "./disk-refresh.ts";
 
 /**
  * The file tree (spec §4 Code sidebar, task 1.6): directories load when expanded, the visible rows
@@ -49,22 +50,17 @@ export function FileTree(props: FileTreeProps) {
     [props.projectId, props.workspaceId, queryClient],
   );
 
-  // Edits and uploads change the tree: refetch what is expanded when the project's files change.
+  // Edits, uploads and an agent's round change the tree: refetch what is expanded when they do.
+  // (The file queries themselves are marked stale by `useFilesOnDisk`, which the screen runs.)
   useEffect(() => {
     const socket = getSocket();
     socket.subscribe(`ws:${props.workspaceId}`);
     return socket.onEvent((envelope) => {
-      const payload = envelope.payload as { projectId?: string; changes?: string[] };
-      if (
-        envelope.type === "project.updated" &&
-        payload.projectId === props.projectId &&
-        payload.changes?.includes("files")
-      ) {
-        void queryClient.invalidateQueries({ queryKey: fsKey(props.workspaceId, props.projectId) });
-        for (const dir of ["", ...expanded]) void load(dir);
-      }
+      if (!touchesFiles(envelope, props.workspaceId, props.projectId)) return;
+      // A folder that is gone has nothing to list; its parent's new listing drops the row.
+      for (const dir of ["", ...expanded]) load(dir).catch(() => undefined);
     });
-  }, [expanded, load, props.projectId, props.workspaceId, queryClient]);
+  }, [expanded, load, props.projectId, props.workspaceId]);
 
   const rows = useMemo<Row[]>(() => {
     const out: Row[] = [];

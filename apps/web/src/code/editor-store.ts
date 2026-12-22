@@ -44,6 +44,16 @@ type EditorState = {
    * the person may have typed on while the write was on its way; that typing stays, and dirty.
    */
   markSaved: (project: string, path: string, savedContent: string) => void;
+  /**
+   * The file was read again because it may have changed on disk: a buffer that still holds
+   * `expected`, unedited, becomes what is there now. Anything else is somebody's typing, or newer.
+   */
+  refreshed: (
+    project: string,
+    path: string,
+    expected: string,
+    file: Pick<OpenFile, "content" | "encoding" | "size" | "truncated">,
+  ) => void;
   setPreview: (project: string, path: string, preview: boolean) => void;
   revealed: (project: string, path: string) => void;
   /** Marks open files as stale after the disk changed underneath them (a restore, a rejected hunk); the pane fetches them again. */
@@ -139,6 +149,17 @@ export const useEditorStore = create<EditorState>((set) => ({
     ),
   markSaved: (project, path, savedContent) =>
     set((state) => update(state, project, path, (open) => ({ ...open, original: savedContent }))),
+  refreshed: (project, path, expected, file) =>
+    set((state) =>
+      update(state, project, path, (open) =>
+        open.loaded &&
+        open.original === expected &&
+        open.content === expected &&
+        file.content !== expected
+          ? { ...open, ...file, original: file.content }
+          : open,
+      ),
+    ),
   setPreview: (project, path, preview) =>
     set((state) => update(state, project, path, (open) => ({ ...open, preview }))),
   revealed: (project, path) =>

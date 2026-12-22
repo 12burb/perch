@@ -34,3 +34,11 @@ export function titleOf(text: string, untitled: string): string {
   if (line === "") return untitled;
   return line.length > 48 ? `${line.slice(0, 47)}…` : line;
 }
+
+/**
+ * Where a message goes when it is said in a chat: under the chat's opening message. A room that is
+ * not a chat, and a chat nobody has opened yet, have no such message, and the new one stands alone.
+ */
+export function inChat(chat: { rootId: string | null } | undefined): { thread_root_id?: string } {
+  return chat?.rootId ? { thread_root_id: chat.rootId } : {};
+}

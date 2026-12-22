@@ -19,7 +19,7 @@ import { getSocket } from "../lib/ws.ts";
 import { useAppShell } from "../shell/app-shell.tsx";
 import { ItemPanel } from "./item-panel.tsx";
 import { CalendarView, IntakeQueue, ListView, SpreadsheetView, TimelineView } from "./layouts.tsx";
-import { Burndown, useWorkSearch } from "./planning.tsx";
+import { Burndown, toProject, useWorkSearch } from "./planning.tsx";
 
 /**
  * The board (spec §4 "Work (Plane)"; task 3.13). One column per state, in the order §4 names them,
@@ -231,7 +231,7 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
           <select
             className="min-h-touch rounded border border-border bg-surface px-2 py-1"
             value={chosen}
-            onChange={(event) => go({ project: event.currentTarget.value, item: undefined })}
+            onChange={(event) => go(toProject(event.currentTarget.value))}
           >
             {projects.map((project) => (
               <option key={project.id} value={project.id}>

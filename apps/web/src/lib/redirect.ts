@@ -11,3 +11,11 @@ export function redirectSearch(search: Record<string, unknown>): RedirectSearch 
   const redirect = safeRedirect(search.redirect);
   return redirect ? { redirect } : {};
 }
+
+/** Where somebody signed out goes first: back to the whole address, `?session=` and all, after. */
+export function signInFirst(location: { pathname: string; searchStr: string }) {
+  return {
+    to: "/sign-in" as const,
+    search: { redirect: `${location.pathname}${location.searchStr}` },
+  };
+}

@@ -3,6 +3,7 @@
  * resume after a reconnect, presence heartbeat, and a presence store React can subscribe to.
  */
 import type { WsClientOp, WsServerEnvelope } from "@perch/events";
+import type { QueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
 type Listener = (envelope: WsServerEnvelope) => void;
@@ -13,7 +14,10 @@ const EMPTY: PresenceMap = new Map();
 
 export class PerchSocket {
   private socket: WebSocket | null = null;
-  private readonly topics = new Map<string, number>();
+  /** Topic → the last seq seen on it; null until the api has confirmed the subscription once. */
+  private readonly topics = new Map<string, number | null>();
+  /** After a reconnect: topic → the seq to resume from, until the api has replayed what follows. */
+  private readonly resumeFrom = new Map<string, number>();
   private readonly listeners = new Set<Listener>();
   private readonly presence = new Map<string, Map<string, PresenceStatus>>();
   private readonly presenceListeners = new Set<() => void>();
@@ -41,12 +45,13 @@ export class PerchSocket {
 
   subscribe(topic: string): void {
     if (this.topics.has(topic)) return;
-    this.topics.set(topic, 0);
+    this.topics.set(topic, null);
     this.send({ op: "subscribe", topics: [topic] });
   }
 
   unsubscribe(topic: string): void {
     if (!this.topics.delete(topic)) return;
+    this.resumeFrom.delete(topic);
     this.send({ op: "unsubscribe", topics: [topic] });
     const workspaceId = topic.startsWith("ws:") ? topic.slice(3) : null;
     if (workspaceId) {
@@ -85,12 +90,14 @@ export class PerchSocket {
     this.socket = socket;
     socket.addEventListener("open", () => {
       this.attempt = 0;
-      // Re-subscribe everything, resume from the last seq seen per topic, and announce presence.
+      // Re-subscribe everything. The api authorizes each topic against the database first, so the
+      // resume and the presence wait for its `subscribed` (see `confirmed`): sent now, they would
+      // be handled before there is a subscription, and refused or lost.
       for (const [topic, seq] of this.topics) {
+        // One still there was never answered (the socket dropped again first): it is the older gap.
+        if (seq !== null && !this.resumeFrom.has(topic)) this.resumeFrom.set(topic, seq);
         this.send({ op: "subscribe", topics: [topic] });
-        if (seq > 0) this.send({ op: "resume", topic, after_seq: seq });
       }
-      this.send({ op: "presence", status: this.status });
     });
     socket.addEventListener("message", (event) => {
       const envelope = JSON.parse(String(event.data)) as WsServerEnvelope;
@@ -115,8 +122,33 @@ export class PerchSocket {
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(op));
   }
 
+  /**
+   * The api confirmed a subscription: say who is here, and after a reconnect ask for what was
+   * missed. A seq lower than the one this tab had means the api restarted and counts again, so
+   * nothing it can replay covers the gap: that is a resync like any other.
+   */
+  private confirmed(envelope: WsServerEnvelope): void {
+    const { topic, seq } = envelope;
+    if (!this.topics.has(topic)) return;
+    if (topic.startsWith("ws:")) this.send({ op: "presence", status: this.status });
+    const since = this.resumeFrom.get(topic);
+    if (since !== undefined && seq > since) {
+      this.send({ op: "resume", topic, after_seq: since });
+      return;
+    }
+    this.resumeFrom.delete(topic);
+    this.topics.set(topic, seq);
+    if (since !== undefined && seq < since) {
+      this.handle({ ...envelope, type: "resync", payload: { oldest: seq + 1, latest: seq } });
+    }
+  }
+
   private handle(envelope: WsServerEnvelope): void {
-    if (envelope.seq > 0 && this.topics.has(envelope.topic)) {
+    if (envelope.type === "subscribed") {
+      const { resumed } = envelope.payload as { resumed?: boolean };
+      if (resumed) this.resumeFrom.delete(envelope.topic);
+      else this.confirmed(envelope);
+    } else if (envelope.seq > 0 && this.topics.has(envelope.topic)) {
       const seen = this.topics.get(envelope.topic) ?? 0;
       if (envelope.seq > seen) this.topics.set(envelope.topic, envelope.seq);
     }
@@ -142,7 +174,8 @@ export class PerchSocket {
       this.presence.set(payload.workspaceId, users);
       this.bumpPresence(payload.workspaceId);
     } else if (envelope.type === "resync") {
-      // The replay buffer no longer covers what this tab missed: callers refetch through REST.
+      // The replay buffer no longer covers what this tab missed: `refetchOnResync` reads it again.
+      this.resumeFrom.delete(envelope.topic);
       this.topics.set(envelope.topic, envelope.seq);
     }
     for (const listener of this.listeners) listener(envelope);
@@ -156,6 +189,16 @@ export class PerchSocket {
     this.snapshots = next;
     for (const listener of this.presenceListeners) listener();
   }
+}
+
+/**
+ * What a `resync` asks of the page (spec §7.2: "the client must refetch through REST"): every
+ * query on screen is read again, since any of them may be about something this tab never heard.
+ */
+export function refetchOnResync(socket: PerchSocket, queryClient: QueryClient): () => void {
+  return socket.onEvent((envelope) => {
+    if (envelope.type === "resync") void queryClient.invalidateQueries();
+  });
 }
 
 let shared: PerchSocket | null = null;

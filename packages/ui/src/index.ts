@@ -4,7 +4,8 @@
 // (`@perch/ui/blocks`, `/session`, `/diff`), so the fragment's strings load with the chunk that
 // needs them rather than with the first paint (ADR-0085). `@perch/ui/virtual-list` is off it for
 // the same reason with a library instead of strings: the virtualizer belongs to the screens that
-// have long lists, not to the first paint (ADR-0113).
+// have long lists, not to the first paint (ADR-0113). `@perch/ui/composer` is off it because what
+// this file names lands in the entry chunk, and only a chat or a session has something to write in.
 export const packageName = "@perch/ui";
 
 export { EditorGroup, type EditorGroupProps, type EditorTab } from "./components/editor-group.tsx";
@@ -38,12 +39,6 @@ export {
   type PaletteCommand,
   useCommandPaletteShortcut,
 } from "./shell/command-palette.tsx";
-export {
-  Composer,
-  type ComposerProps,
-  type MentionQuery,
-  type Suggestion,
-} from "./shell/composer.tsx";
 export { Drawer, type DrawerTab } from "./shell/drawer.tsx";
 export { EmptyState } from "./shell/empty-state.tsx";
 export { type MobileTab, MobileTabBar } from "./shell/mobile-tab-bar.tsx";

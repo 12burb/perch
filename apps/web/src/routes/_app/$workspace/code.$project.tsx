@@ -3,14 +3,17 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useActionQueue } from "../../../code/action-store.ts";
+import { useFilesOnDisk } from "../../../code/disk-refresh.ts";
 import { EditorPane } from "../../../code/editor-pane.tsx";
 import { useEditorStore } from "../../../code/editor-store.ts";
+import { projectNamed } from "../../../code/links.ts";
 import { SessionPane } from "../../../code/session-pane.tsx";
 import { useTerminalQueue } from "../../../code/terminal-store.ts";
 import { api, unwrap } from "../../../lib/api.ts";
 import { projectsQuery, sessionsQuery } from "../../../lib/queries.ts";
 import { useAppShell } from "../../../shell/app-shell.tsx";
 import { ModePage } from "../../../shell/mode-page.tsx";
+import { useOpenDrawer } from "../../../shell/open-drawer.ts";
 
 // xterm.js loads when the drawer first shows the terminal, not with the editor route.
 const TerminalDrawer = lazy(() =>
@@ -88,11 +91,14 @@ function ProjectCode() {
   const openFile = useEditorStore((state) => state.open);
   const [drawerTab, setDrawerTab] = useState("terminal");
   const queueAction = useActionQueue((store) => store.run);
-  const project = projects.data?.find((p) => p.key === key) ?? null;
+  const project = projectNamed(projects.data, key) ?? null;
   const projectId = project?.status === "ready" ? project.id : null;
   const projectName = project?.name ?? "";
   const workspaceId = workspace?.id ?? null;
   const workspaceSlug = workspace?.slug ?? "";
+
+  // The tabs, the tree and the Git panel follow what an agent or somebody else writes.
+  useFilesOnDisk(workspaceId, projectId);
 
   // A link that names a file opens it once the project is ready — a search result, a path in a
   // terminal, a bookmark. Opening the same file again is the editor's own no-op.
@@ -164,10 +170,11 @@ function ProjectCode() {
   }, [workspaceId, projectId, queryClient, openSession]);
 
   /** A run action types its command in the terminal, so the drawer opens on that tab. */
+  const openDrawer = useOpenDrawer(shell);
   const showTerminal = useCallback(() => {
     setDrawerTab("terminal");
-    shell.onStateChange({ ...shell.state, drawerOpen: true });
-  }, [shell]);
+    openDrawer();
+  }, [openDrawer]);
 
   // The panel holds the session pane (spec §4: panel = agent session) while ?session= names one.
   // Keyed by the session: a dialog, a rename form, a diff scope or accepted hunks belong to the
