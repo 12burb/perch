@@ -93,6 +93,7 @@ test("a key and an endpoint each become a brain that runs a session", async ({ p
     await expect(newSession).toBeVisible();
   };
   const pane = page.getByTestId("session-pane");
+  const log = pane.getByRole("log", { name: "Transcript" });
 
   /** Starts a session on a named brain and asks it which provider variables it was given. */
   const askEnv = async (brain: string): Promise<void> => {
@@ -108,6 +109,9 @@ test("a key and an endpoint each become a brain that runs a session", async ({ p
     await form.getByLabel("Brain").selectOption({ label: brain });
     await form.getByRole("button", { name: "Start" }).click();
     await expect(pane).toBeVisible({ timeout: 20_000 });
+    // The pane shows the last session, idle, until the new one exists. What is typed there stays
+    // that session's draft, so wait for the new session's empty transcript before typing.
+    await expect(log.getByTestId("transcript-text")).toHaveCount(0, { timeout: 20_000 });
     await expect(pane.getByTestId("session-status")).toHaveText("Idle", { timeout: 20_000 });
     const composer = pane
       .getByRole("form", { name: "Message the agent" })
@@ -116,7 +120,6 @@ test("a key and an endpoint each become a brain that runs a session", async ({ p
     await composer.press("Enter");
   };
 
-  const log = pane.getByRole("log", { name: "Transcript" });
   await askEnv("Cloud");
   await expect(log.getByTestId("transcript-text").last()).toHaveText(
     "env: OPENAI_API_KEY, OPENAI_BASE_URL",
