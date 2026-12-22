@@ -111,7 +111,7 @@ describe("deploys and the database panel (task 2.15)", () => {
     // Writing the row is how this test gets there without a runner to clone on.
     await booted.db.db
       .update(projects)
-      .set({ repoUrl: "https://github.com/perch/nest.git" })
+      .set({ repoUrl: "https://github.com/perch/nest.git", head: "a".repeat(40) })
       .where(eq(projects.id, projectId));
     const channel = (await call(`/api/workspaces/${ws}/channels`, cookie, {
       method: "POST",
