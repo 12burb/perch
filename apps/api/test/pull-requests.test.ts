@@ -212,6 +212,15 @@ describe("the Pull Requests page (task 3.20)", () => {
     )) as { status: number; text: string; body: { pull_requests: { number: number }[] } };
     expect(list.status, list.text).toBe(200);
     expect(list.body.pull_requests.map((one) => one.number)).toEqual([7]);
+    // Newest first: past fifty, the ones left out are the oldest.
+    const seven = github.pulls.get(7);
+    if (!seven) throw new Error("no pull request 7");
+    github.pulls.set(8, { ...seven, number: 8 });
+    const two = (await call(
+      `/api/workspaces/${ws}/projects/${project}/pull-requests?connection_id=${connection}`,
+    )) as { body: { pull_requests: { number: number }[] } };
+    github.pulls.delete(8);
+    expect(two.body.pull_requests.map((one) => one.number)).toEqual([8, 7]);
 
     const one = (await call(
       `/api/workspaces/${ws}/projects/${project}/pull-requests/7?connection_id=${connection}`,

@@ -297,7 +297,10 @@ export class PullRequestsService {
 
   /** The open ones, newest first — the list a person scans on a Monday. */
   async list(where: PullRequestWhere): Promise<PullRequestSummary[]> {
-    const rows = await this.ask<unknown[]>(where, "/pulls?state=open&per_page=50&sort=updated");
+    const rows = await this.ask<unknown[]>(
+      where,
+      "/pulls?state=open&per_page=50&sort=updated&direction=desc",
+    );
     return (Array.isArray(rows) ? rows : []).map(summaryOf).filter(Boolean) as PullRequestSummary[];
   }
 
