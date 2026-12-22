@@ -40,12 +40,12 @@ export default defineConfig({
   projects: [
     {
       name: "desktop",
-      testIgnore: /(phase1|phase2|phase3|phase4|push)\.e2e\.ts$/,
+      testIgnore: /(phase1|phase2|phase3|phase4|push|live-session)\.e2e\.ts$/,
       use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
     },
     {
       name: "mobile",
-      testIgnore: /(phase1|phase2|phase3|phase4|push)\.e2e\.ts$/,
+      testIgnore: /(phase1|phase2|phase3|phase4|push|live-session)\.e2e\.ts$/,
       use: { ...devices["Pixel 7"], viewport: { width: 390, height: 844 } },
     },
     // Web push (task 2.3) needs a browser that has the Push API, and the headless shell Playwright
@@ -86,6 +86,14 @@ export default defineConfig({
       name: "phase4",
       testMatch: /phase4\.e2e\.ts$/,
       use: { ...devices["Pixel 7"], viewport: { width: 390, height: 844 } },
+    },
+    // One person's session on a Perch the spec starts itself, stops, and starts again on the same
+    // data: what the shared server below, which stays up for the whole run, cannot show. It opens
+    // its own phone at the end.
+    {
+      name: "live-session",
+      testMatch: /live-session\.e2e\.ts$/,
+      use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
     },
   ],
   webServer: {

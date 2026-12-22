@@ -90,6 +90,15 @@ jobs:
           CI: "1"
           E2E_SETUP: wizard
           E2E_SKIP_BUILD: "1"
+      # What the restart spec saw on the way, green or red (e2e/live-session.e2e.ts).
+      - name: Screenshots of the live session
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: live-session-screenshots
+          path: test-results/live-session
+          if-no-files-found: ignore
+          retention-days: 5
       - name: The launch bar (task 4.13) — the legs this job measured
         run: bun scripts/launch-bar.ts --from test-results/launch-bar.json
       - uses: actions/upload-artifact@v7

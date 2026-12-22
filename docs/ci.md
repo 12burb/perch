@@ -17,6 +17,11 @@ ACP. `scripts/e2e-server.ts` starts what each lane talks to: a stand-in GitHub p
 OpenAI-shaped provider, a real Vite dev server, and a stand-in `opencode serve`; where each one
 ended up is written to `E2E_MANIFEST` (ADR-0089). Run one with
 `bunx playwright test --project=phase1-opencode`.
+
+`e2e/live-session.e2e.ts` runs once, on a Perch of its own: it starts `perch dev` on a temporary data
+directory, drives a person's first day through the UI (the wizard, a channel, a bot, an agent), stops
+the server with Ctrl-C, starts it again on the same directory and reads everything back, on a laptop
+and on a phone. Its pictures are the run's `live-session-screenshots` artifact, green or red.
 | `laptop-smoke` | Linux, macOS, Windows: `bun test apps/cli apps/runner` — `perch dev` on PGlite with the in-process runner, doctor, backup, restore, and the compiled binary serving the embedded web app; then `bun test apps/desktop` (a real window on laptop mode, under xvfb on Linux, `PERCH_DESKTOP_NATIVE=1`) and the desktop binary's `--check` |
 | `docs-site` | `bun scripts/docs-site.ts` (every page, every link between them, the sidebar) and then the Astro Starlight build with its Pagefind search index; the built site is uploaded as an artifact (task 4.7) |
 | `runner-agents` | builds the runner image's `agents` stage and checks that Codex, Claude Code, Gemini CLI and OpenCode each report the version `deploy/agents.json` pins, and that both ACP bridges are on PATH (task 4.6); then Trivy on that image, because the runner is the one that runs other people's code (task 4.9) |
