@@ -4,6 +4,8 @@
 
 ### Patch Changes
 
+- An option a command does not have (`perch dev --foo`) is named in one line, with where to look, and
+  exits 2 instead of printing a stack trace.
 - cc9db85: The Docker Compose quickstart in the README now says to set `POSTGRES_PASSWORD` as well, and the
   compose file refuses to start with a clear message when it is empty, instead of leaving postgres
   exiting on start and the api waiting on it. `perch init` already writes a generated password, so

@@ -23,6 +23,7 @@ import { asUser, asUserFs, type RunAs } from "./identity.ts";
 import type { Notify } from "./notify.ts";
 import { projectRelative } from "./paths.ts";
 import { enforce, type RunnerPolicy } from "./policy.ts";
+import { scrubUrl } from "./projects.ts";
 
 /** How a registry agent is launched: a binary on PATH, or an npm package through npx. */
 export type AcpAgentSpec = {
@@ -287,6 +288,25 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
+const LAST_WORDS = 5;
+const LAST_WORDS_CHARS = 600;
+const SECRET_NAME = /KEY|TOKEN|SECRET|PASS|AUTH|CREDENTIAL/i;
+
+/** The end of what an agent wrote on stderr, fit to show: no credential it was handed, bounded. */
+export function lastWordsOf(lines: string[], env: Record<string, string>): string {
+  let text = lines
+    .map((line) => line.trimEnd())
+    .filter(Boolean)
+    .slice(-LAST_WORDS)
+    .join("\n");
+  // Longest first, so a value that contains another is taken out whole.
+  const secrets = Object.entries(env)
+    .filter(([name, value]) => SECRET_NAME.test(name) && value.length >= 6)
+    .sort(([, a], [, b]) => b.length - a.length);
+  for (const [name, value] of secrets) text = text.split(value).join(`[redacted: ${name}]`);
+  return scrubUrl(text).slice(-LAST_WORDS_CHARS);
+}
+
 /** One agent process speaking ACP for one Perch session. */
 export class AcpSession {
   readonly agentSessionId: string;
@@ -337,11 +357,21 @@ export class AcpSession {
     });
     proc.stderr?.setEncoding("utf8");
     let stderrCarry = "";
+    // An agent that will not start says why on stderr, and that is the part a person can act on.
+    const lastWords: string[] = [];
+    const drained = deferred<void>();
+    proc.on("close", () => drained.resolve());
     proc.stderr?.on("data", (chunk: string) => {
       stderrCarry += chunk;
       const lines = stderrCarry.split("\n");
       stderrCarry = lines.pop() ?? "";
-      for (const line of lines) if (line.trim()) options.onStderr?.(line);
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        options.onStderr?.(line);
+        if (session) continue;
+        lastWords.push(line.trimEnd());
+        if (lastWords.length > LAST_WORDS) lastWords.shift();
+      }
     });
     const ready = deferred<AcpSession>();
     const closedSignal = deferred<void>();
@@ -403,7 +433,11 @@ export class AcpSession {
     } catch (error) {
       closedSignal.resolve();
       proc.kill();
-      throw error;
+      // The exit can arrive ahead of the last of stderr; a grandchild holding it open is not waited for.
+      await Promise.race([drained.promise, new Promise((done) => setTimeout(done, 500))]);
+      const said = lastWordsOf([...lastWords, stderrCarry], options.env);
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(said ? `${message}. It said:\n${said}` : message);
     }
   }
 
