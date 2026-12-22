@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { echoScript, FakeEngine } from "@perch/engines";
 import type { EngineEvent } from "@perch/events";
 import { createInProcessRunner } from "@perch/runner";
+import { sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -34,6 +35,14 @@ const fake = new FakeEngine({
           diff: [{ path: "a.txt", patch: "+hi\n", additions: 1, deletions: 0, status: "added" }],
         },
         { type: "usage", input: 10, output: 5, costUsd: 0.25 },
+        { type: "done" },
+      ];
+    }
+    if (turn.text.startsWith("binary:")) {
+      return [
+        // A tool that read a binary file, and a line cut in the middle of an emoji.
+        { type: "tool_result", id: "c1", output: "GIF89a\u0000\u0001", exitCode: 0 },
+        { type: "text", delta: "a bird \ud83d" },
         { type: "done" },
       ];
     }
@@ -383,6 +392,53 @@ describe("sessions api (task 1.8)", () => {
     expect(recovered.turns).toBe(3);
   }, 30_000);
 
+  test("output Postgres cannot hold as it is does not end the round", async () => {
+    const created = (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, cookie, {
+      method: "POST",
+      json: { engine: "fake", prompt: "binary: read the picture" },
+    })) as { body: SessionBody };
+    await untilStatus(cookie, created.body.id, "idle");
+    const events = (await call(`/api/sessions/${created.body.id}/events`, cookie)) as {
+      body: EventsBody;
+    };
+    expect(events.body.events.map((e) => e.event)).toMatchObject([
+      { type: "turn" },
+      { type: "tool_result", output: "GIF89a\ufffd\u0001" },
+      { type: "text", delta: "a bird \ufffd" },
+      { type: "done" },
+    ]);
+  }, 30_000);
+
+  test("Stop ends a round whose engine cannot be reached, and its late events change nothing", async () => {
+    const created = (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, cookie, {
+      method: "POST",
+      json: { engine: "fake", prompt: "ask: before the runner went" },
+    })) as { body: SessionBody };
+    const id = created.body.id;
+    await untilStatus(cookie, id, "needs_you");
+    // The runner is gone: nothing sent over its link arrives, a cancel included.
+    const reach = fake.cancel.bind(fake);
+    fake.cancel = () => Promise.reject(new Error("the runner connection closed"));
+    try {
+      const cancelled = await call(`/api/sessions/${id}/cancel`, cookie, { method: "POST" });
+      expect(cancelled).toEqual({ status: 200, body: { cancelled: true } });
+    } finally {
+      fake.cancel = reach;
+    }
+    const stopped = await untilStatus(cookie, id, "error");
+    expect(stopped.status_message).toContain("could not be reached");
+    // The round nobody could reach ends after all: it is not this session's any more.
+    await fake.cancel(id);
+    await Bun.sleep(100);
+    expect((await booted.sessions.get(id))?.status).toBe("error");
+    const again = await call(`/api/sessions/${id}/turns`, cookie, {
+      method: "POST",
+      json: { text: "back" },
+    });
+    expect(again.status).toBe(202);
+    await untilStatus(cookie, id, "idle");
+  }, 30_000);
+
   test("two turns arriving together: one starts, the other is told a round is running (ADR-0165)", async () => {
     const made = (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, cookie, {
       method: "POST",
@@ -401,6 +457,29 @@ describe("sessions api (task 1.8)", () => {
     const settled = await untilStatus(cookie, id, "idle");
     expect(settled.turns).toBe(1);
   });
+
+  test("a session with a very long transcript can be forked", async () => {
+    const created = (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, cookie, {
+      method: "POST",
+      json: { engine: "fake", title: "Long" },
+    })) as { body: SessionBody };
+    const from = created.body.id;
+    const total = 17_000;
+    await booted.db.db.execute(sql`
+      insert into session_events (session_id, seq, event)
+      select ${from}::uuid, n, jsonb_build_object('type', 'text', 'delta', n::text)
+      from generate_series(1, ${sql.raw(String(total))}) as n`);
+    const forked = (await call(`/api/sessions/${from}/fork`, cookie, { method: "POST" })) as {
+      status: number;
+      body: SessionBody;
+    };
+    expect(forked.status).toBe(201);
+    const last = (await call(
+      `/api/sessions/${forked.body.id}/events?after_seq=${total - 1}`,
+      cookie,
+    )) as { body: EventsBody };
+    expect(last.body.events.map((e) => e.event)).toEqual([{ type: "text", delta: String(total) }]);
+  }, 60_000);
 
   test("rename and fork: the fork carries the transcript and starts idle", async () => {
     const created = (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, cookie, {

@@ -45,7 +45,8 @@ not-yet-implemented methods are `-32601`; bad params `-32602`.
 
 The supervisor (task 1.2) mints the token, starts the container with these variables, and watches
 `runner.online`. The agent reconnects with jittered backoff (1 s to 30 s) when the api restarts; a
-refused upgrade three times in a row ends the process with exit code 1 so the supervisor sees it.
+refused upgrade (401 or 403) three times in a row ends the process with exit code 1 so the supervisor
+sees it; an api that is only down is waited for.
 
 ## The supervisor (hosted runners)
 

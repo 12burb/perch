@@ -18,6 +18,7 @@ import type { LanguageModel, ModelMessage } from "ai";
 
 export type { LanguageModel, ModelMessage };
 
+import type { FetchLike } from "./embeddings.ts";
 import { baseUrlFor } from "./providers.ts";
 
 export type ModelRequest = {
@@ -27,33 +28,46 @@ export type ModelRequest = {
   baseUrl?: string | null | undefined;
   /** The decrypted key. Absent for an endpoint that needs none (a local Ollama). */
   apiKey?: string | undefined;
+  /** What makes the requests, when the base URL is one the platform's fetch may not follow. */
+  fetch?: FetchLike | undefined;
 };
 
 /** The language model for one call. The key lives on the returned object and nowhere else. */
 export function modelFor(request: ModelRequest): LanguageModel {
   const baseURL = baseUrlFor(request.provider, request.baseUrl);
   const apiKey = request.apiKey ?? "";
+  const call = request.fetch ? { fetch: platformFetch(request.fetch) } : {};
   switch (request.provider) {
     case "openai":
-      return createOpenAI({ apiKey, baseURL })(request.modelId);
+      return createOpenAI({ apiKey, baseURL, ...call })(request.modelId);
     case "anthropic":
-      return createAnthropic({ apiKey, baseURL })(request.modelId);
+      return createAnthropic({ apiKey, baseURL, ...call })(request.modelId);
     case "xai":
-      return createXai({ apiKey, baseURL })(request.modelId);
+      return createXai({ apiKey, baseURL, ...call })(request.modelId);
     case "google":
-      return createGoogle({ apiKey, baseURL })(request.modelId);
+      return createGoogle({ apiKey, baseURL, ...call })(request.modelId);
     case "groq":
-      return createGroq({ apiKey, baseURL })(request.modelId);
+      return createGroq({ apiKey, baseURL, ...call })(request.modelId);
     case "mistral":
-      return createMistral({ apiKey, baseURL })(request.modelId);
+      return createMistral({ apiKey, baseURL, ...call })(request.modelId);
     default:
       // Ollama and friends want no key at all; the compatible adapter sends none when it has none.
       return createOpenAICompatible({
         name: request.provider,
         baseURL,
         ...(apiKey ? { apiKey } : {}),
+        ...call,
       })(request.modelId);
   }
+}
+
+/** The adapters ask for the whole of the platform's `fetch`; what they call is this much of it. */
+function platformFetch(call: FetchLike): typeof fetch {
+  return Object.assign(
+    (input: string | URL | Request, init?: RequestInit) =>
+      call(input instanceof Request ? input.url : String(input), init),
+    { preconnect: fetch.preconnect },
+  );
 }
 
 /** Dollars per million tokens, in and out. */

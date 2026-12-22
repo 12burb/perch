@@ -85,6 +85,19 @@ export function upstreamRequest(options: ProxyOptions): Request {
   } as RequestInit & { duplex?: "half" });
 }
 
+/** Codings `fetch` unpacks by itself, leaving the header that announced them in place. */
+const UNPACKED = /^(x-)?gzip$|^deflate$|^br$|^zstd$/i;
+
+/**
+ * Takes the coding off an answer `fetch` has already unpacked, and the length with it, which was
+ * the packed one. Passed on as they came, the browser would unpack plain text and show an error.
+ */
+export function asUnpacked(headers: Headers): void {
+  if (!UNPACKED.test(headers.get("content-encoding")?.trim() ?? "")) return;
+  headers.delete("content-encoding");
+  headers.delete("content-length");
+}
+
 /** The dev server's answer as the browser should see it. */
 export function downstreamResponse(
   upstream: Response,
@@ -95,6 +108,7 @@ export function downstreamResponse(
     if (HOP_BY_HOP.has(name.toLowerCase())) continue;
     headers.append(name, value);
   }
+  asUnpacked(headers);
   // A dev server redirecting to its own origin means "somewhere else on me", which in path mode is
   // somewhere else under the prefix.
   const location = upstream.headers.get("location");
@@ -132,12 +146,17 @@ export function rewriteLocation(
 export async function proxyRequest(options: ProxyOptions): Promise<Response> {
   const call = options.fetch ?? fetch;
   const request = upstreamRequest(options);
-  const signal = AbortSignal.timeout(options.timeoutMs ?? 30_000);
+  // For the answer to begin. Its body may go on for as long as the page is open: an event stream, a
+  // large download.
+  const giveUp = new AbortController();
+  const timer = setTimeout(() => giveUp.abort(), options.timeoutMs ?? 30_000);
   let upstream: Response;
   try {
-    upstream = await call(request, { signal, redirect: "manual" });
+    upstream = await call(request, { signal: giveUp.signal, redirect: "manual" });
   } catch (error) {
     throw new PreviewUnreachable(options.target, error);
+  } finally {
+    clearTimeout(timer);
   }
   const rest: { prefix?: string; target: ProxyTarget } = { target: options.target };
   if (options.prefix) rest.prefix = options.prefix;

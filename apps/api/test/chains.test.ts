@@ -367,4 +367,40 @@ describe("bots tagging bots (task 2.7)", () => {
       (await thread(rootId)).some((row) => row.blocks[0]?.text?.includes("Gamma is back")),
     ).toBe(true);
   }, 120_000);
+
+  test("the workspace's ceilings hold a bot that set none of its own", async () => {
+    const policy = async (yaml: string) =>
+      expect(
+        (
+          await call(`/api/workspaces/${ws}/policy`, robin.cookie, {
+            method: "PUT",
+            json: { yaml },
+          })
+        ).status,
+      ).toBe(200);
+    const free = await makeBot("free", "Free", { budget: { dailyUsd: undefined } });
+    SAYS.set("free", "Here you go.");
+    const answer = async () => {
+      const asked = await say("<@free> one more");
+      await booted.bots.settled();
+      const said = (await thread(asked.body.id)).filter((row) => row.author_type === "bot");
+      return said[0]?.blocks[0]?.text ?? "";
+    };
+    try {
+      // A run costs far more than this, and says so under its answer.
+      await policy("budgets:\n  perRunUsd: 0.0000001\n");
+      expect(await answer()).toContain("went over what was left of the budget");
+      // And a day's ceiling, once spent, is told to whoever owns the bot.
+      await policy("budgets:\n  dailyUsd: 0.0000001\n");
+      expect(await answer()).toContain("spent its budget for today");
+      const inbox = (await call("/api/inbox?status=open", robin.cookie)) as {
+        body: { items: { kind: string; ref_id: string }[] };
+      };
+      expect(inbox.body.items.some((one) => one.kind === "budget" && one.ref_id === free)).toBe(
+        true,
+      );
+    } finally {
+      await policy("");
+    }
+  }, 60_000);
 });

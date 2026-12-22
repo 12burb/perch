@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
+import { vapidKeys } from "../src/services/push.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { decryptPush, subscribeAsBrowser, type UserAgent } from "./fixtures/push.ts";
 
@@ -91,6 +92,14 @@ async function untilPushed(count: number): Promise<Sent> {
 }
 
 describe("web push (task 2.3)", () => {
+  test("two devices asking first at once are given one key, and it is the one kept", async () => {
+    // Before anybody has asked, so the pair is made by whichever of these gets there first.
+    const deps = { db: booted.db, vault: booted.vault, env: booted.env };
+    const asked = await Promise.all([1, 2, 3, 4].map(() => vapidKeys(deps)));
+    const kept = await vapidKeys(deps);
+    for (const one of asked) expect(one).toEqual(kept);
+  });
+
   test("a mention arrives on the phone, encrypted to that device alone", async () => {
     const stamp = Date.now();
     wren = await signUp("Wren", `wren-push-${stamp}@perch.test`);

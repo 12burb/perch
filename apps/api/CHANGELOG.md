@@ -1,5 +1,369 @@
 # @perch/api
 
+## 0.3.1
+
+### Patch Changes
+
+- 049baf5: An api token bound to a workspace is bound to a membership: it cannot be made for a workspace its
+  owner is not in, it stops working on the MCP routes when they leave, and on REST it is narrowed to
+  that workspace (ADR-0162). The brain credential a session runs on is redacted from its transcript
+  the same way a project's secrets are, so an agent asked to print its environment cannot put the
+  key into a model context or a client.
+- df2dafa: Authorization fixes from the code audit: revoking a grant is scoped to the connection in the path;
+  a Bot API token is minted, listed and revoked by the bot's owner or an admin, not any member; a
+  grant on a workspace-owned connection needs `connections.admin`, like disconnecting it; a work
+  item's cycle and module must belong to its project; deploy, screenshot and preflight cards go only
+  into channels the caller can see; somebody outside the workspace cannot be added to its channels;
+  an MCP OAuth connection sends its access token upstream, never the stored pair with the refresh
+  token; and a tool a grant marks `requires_permission` is refused to bots outside Perch, which have
+  nobody to ask.
+- cf9ecaa: A background session posts its card only in a channel its caller can see, and only in a thread of
+  that channel. The id of a private channel or of a message somewhere else used to be enough.
+- fd294ac: A backup of the project volumes is kept when files change while it runs. `tar` says so with exit code
+  1, which was taken for a failure, so an instance with an agent or a build at work got a backup whose
+  manifest had no projects in it.
+- 08720c8: The board and the intake inbox list urgent work first. They sorted the priority number the wrong way
+  round, so low came before urgent.
+- 48c689b: The workspace policy's `perRunUsd` applies to a bot's runs, and a bot stopped by the policy's
+  `dailyUsd` tells its owner's inbox. Both looked at the bot's own budget only, so a bot that had set
+  none of its own was held to neither.
+- f402b41: A bot's `http_fetch` reaches public sites whose name begins with `fc` or `fd`, such as `fda.gov`.
+  They were refused as if they were private IPv6 addresses.
+- b768931: A bot's `http_fetch` goes through the address-checked outbound fetch (ADR-0173) like every other
+  member-supplied URL. It used to check only the URL as written and then follow redirects freely, so
+  a public name that resolved to a private address, a public page that redirected to the metadata
+  service, or an IPv4-mapped IPv6 literal reached the api's own network. The answer is now also
+  capped at 2 MiB instead of being read whole, and `PERCH_OUTBOUND_ALLOW_PRIVATE` applies to it.
+- d15e39f: Reading a page for a bot's `http_fetch` takes time in proportion to the page. A page full of unclosed
+  `<` or `<script` was matched against itself at every one, so two megabytes of it, from any site a
+  bot was asked to look at, held the whole api for minutes.
+- 418ce44: Revoking a bot token, or pausing or disabling the bot, ends its open socket. The token was looked at
+  only when the socket opened, so a revoked one went on hearing every message in the bot's channels
+  for as long as it stayed connected.
+- 6697e88: Releases keep signing their checksums after cosign 3 changed what `sign-blob` writes by default.
+  The detached `SHA256SUMS.sig` and `SHA256SUMS.pem` are asked for by name, so every `install.sh` and
+  `perch upgrade` already on a machine keeps verifying, and a `SHA256SUMS.bundle` is published beside
+  them for verifiers that want the newer Sigstore bundle.
+- 2972146: The database panel's read-only check no longer takes a comment marker inside a quoted string for a
+  comment, which let `select '/*'; drop table birds; select '*/'` through as a read, and it refuses
+  `select … into`, which creates a table.
+- dbaaaa6: Dependencies are declared where they are used and nowhere else: the runner no longer ships
+  `@playwright/mcp` (the command in `PERCH_PLAYWRIGHT_MCP` is the operator's), `@perch/engines` drops
+  three packages it never imported, the api and the repository scripts declare the test doubles and
+  parsers they import, and `packages/ui` pins its peers exactly like everything else (the repository
+  invariant now checks peers). The lockfile is refreshed to the current workspace versions. Renovate
+  sees every pin: the agent CLIs in `deploy/agents.json` and the runner image's Bun, Playwright and
+  Hermes build arguments have regex managers, with OpenCode's SDK and binary, and Playwright's runner
+  and browser build, grouped so each pair moves together. The web app's tests are typechecked with the
+  app. On the wire: `/mcp/{id}` answers 404 for an id of a shape no connection or server has, rather
+  than a database error; the api parses the runner's `git.push`, `git.branch`, `fs.list` and `fs.read`
+  answers with their schemas instead of casting them; a preview tunnel's head frame is checked field by
+  field before a Response is built from it; and the bot SDK turns an answer that is not JSON into a
+  `PerchBotError` carrying the status and the code `bad_response` instead of throwing from its parser.
+- 5ee0528: A deploy that names no branch builds the project's default branch as it is now. It built the commit
+  the project was cloned at, so the Ship panel deployed the same old version however much had been
+  pushed since.
+- ed1aa95: The docs site has somewhere to live: `docs.yml` publishes it to GitHub Pages on every released
+  version, or by hand. It needs no secret — Pages set to "GitHub Actions" and a `DOCS_PAGES=on`
+  repository variable — and until those are set the job is skipped rather than failed, so a release
+  does not go red over a site nobody has turned on yet.
+- ca74722: Adding a brain under a name the workspace already uses answers `409` and says so, instead of an
+  internal error.
+- f2cb58e: Editing an element's text or classes from the preview refuses what would stop the file compiling: a
+  lone `>` or `}` in the text, and the quote a class list is written in.
+- e0d4c59: An approval card answers a bot's tool call, an agent bot's permission or a paused chain only when
+  the bot that asked wrote the card, in the channel it asked in. A member could post an
+  `approve_deny` block of their own with the same id, press it, and approve a call that was waiting in
+  a private channel they are not in.
+- 55cf53c: A session with a very long transcript (more than about 16,000 events) can be forked. The copy went
+  over the number of values one statement may carry, which answered a 500 and left an empty fork.
+- 6c53ebb: A session's MCP gateway token stops working when its person is removed from the workspace. It went
+  on reaching the workspace's connections and runner-local servers for the rest of its twelve hours.
+- 96ef352: A connection grant's `channels` is honoured. It was accepted, stored and shown back, but a bot
+  granted a connection for one channel could use it in every channel it was in.
+- 00816e3: A session's permission request leaves the inbox when its round is stopped or fails, and one that was
+  snoozed is resolved when it is answered in the session, so it no longer wakes up for something that
+  is over.
+- 3d1a584: Accepting something from intake takes only a cycle of its own project, and a related item from
+  another project is shown under that project's key.
+- ee862f1: The runner image downloads Bun and uv from their GitHub releases and verifies each against the
+  release's published checksums instead of piping an install script into a shell. The background
+  service's memory of what it woke a phone about is bounded to ten thousand sessions. `bun run test`
+  runs each workspace's tests in its own process, and `bun run gate` runs the whole local gate in
+  CI's order.
+- 172856b: Two owners leaving a workspace, or stepping down, at the same moment no longer leaves it with no
+  owner. Each used to count the other and both went through, and nobody was left who could make a new
+  one.
+- f53ea1e: Lifecycle fixes from the code audit (ADR-0165): two turns arriving together start one round, not
+  two; a round that fails before it starts ends the session's "running" state instead of leaving it;
+  a merge-queue landing the api never finished is failed and the queue moves on; a race is decided
+  once even when its entrants finish together; the job worker's sleep leaks no abort listener; the
+  event bus keeps a bounded number of replay buffers; projects a restart caught mid-setup are marked
+  error at boot; a runner container just started is not idle-stopped on a stale last-seen time; a
+  database backup walks each table in primary-key order; and `%` or `_` in a file search mean those
+  characters.
+- c3b5050: Calling a tool on a runner-local MCP server at `/mcp/{id}` with an api token needs the `tools:call`
+  scope (which `write` and `admin` carry). A token made to read the chat could run the server's tools
+  on the runner. Listing the tools is as it was.
+- 050558e: Commits, pushes, merge queue landings, new worktrees and checkpoints are given the time they take on
+  a hosted or connected runner. Each was given up on after 30 seconds, so a commit with slow hooks or a
+  large push was reported as failed while the runner went on and finished it.
+- 59a79de: The merge queue takes only branch names (ADR-0164): `git.merge` validates `branch` and `into` in
+  its schema and again where the runner builds `git rebase` and `git merge`, so a value such as
+  `--exec=…` can never reach git as an option, and the queue's REST route answers a 422 for a branch
+  or base that is not a branch name instead of failing the entry later. A project directory on a
+  detached HEAD is now reported as having no branch to land on.
+- a17ac21: A project's merge queue shows its latest 200 entries. It showed the first 200 ever queued, so after
+  that many landings nothing new appeared in it.
+- ba44eb8: The supervisor takes away the container of a removed hosted runner within a minute, where it used to
+  run on until the supervisor restarted, and a container Docker would not start no longer blocks every
+  later attempt by holding on to the runner's name.
+- 738b421: Calls to a model endpoint or an MCP server whose URL a member typed are held to the outbound checks
+  every time they are made (ADR-0173), not only when the URL was saved. On a team instance a base URL
+  that redirected to a private address was followed there, and a name that moved to one after it was
+  saved was called, with the answer handed back to whoever asked.
+- 8606497: Previews of dev servers that compress their answers load again: the proxy passed on the gzip header
+  of a body that was already unpacked, and the browser refused the page. Event streams and long
+  downloads are no longer cut after 30 seconds, and closing a previewed page closes its streams on a
+  laptop runner too.
+- 39f51d4: A protected branch is protected however it is pushed. A push that named no branch was checked as if
+  it were for the default branch while the runner pushed the one checked out, and opening a pull
+  request pushed without checking at all.
+- 8929a4d: The Pull Requests page lists the most recently updated first. GitHub sorts oldest first when only the
+  sort is named, so a repository with more than fifty open ones never showed the newest.
+- 80790a7: A board item that already had a session can be raced, and one can be raced again. Its race branches
+  were made below the item's own branch, which git refuses, so every entrant failed to start; and a
+  second race began on the branches, and the work, of the first.
+- 0a11b5f: Two races started within about a minute of each other no longer share branches and worktrees, and a
+  race started from an item's thread posts one card that it rewrites, where it used to post a second
+  one and leave the first at "running" for good.
+- def50c0: A project secret that was changed while a session was open stays out of its transcript. When the
+  session's runner restarted, the agent got the new value and the transcript was still cleaned of the
+  old one only.
+- 7b12adc: The request edge is stricter (ADR-0172).
+  
+  - An api token keeps its scopes and workspace binding on every route. It can no longer mint
+    tokens, which takes a signed-in session. A bound token lists only its own workspace and sees only
+    that workspace's inbox. Account-wide and instance-wide changes (profile, tokens, new workspaces,
+    the admin pages) take a session or an unbound `admin` token.
+  - A write or WebSocket upgrade authenticated by the session cookie must come from Perch's own
+    origin. A same-site preview page can no longer act as the person viewing it. A JSON route that
+    gets a body of another media type answers 415 in the usual error shape instead of 500.
+  - Requests addressed to a host name the instance does not answer to are refused, which protects
+    laptop and private-network instances from DNS rebinding. Extra names go in `PERCH_ALLOWED_HOSTS`.
+  - `X-Forwarded-For` is believed only from trusted proxies (`PERCH_TRUSTED_PROXIES`; loopback
+    always, `caddy` in the compose file). Audit addresses and sign-in rate limits can no longer be
+    spoofed.
+  - First-run setup is claimed atomically: of two concurrent wizards, one wins and the other gets 409.
+  - A workspace can no longer remove the instance's shared runner.
+  - Invite and password-reset mail is sent over `PERCH_SMTP_URL` (with `PERCH_SMTP_FROM`). The
+    links, which carry tokens, are never logged, and neither is a token in a request path.
+  - Log redaction now works at any depth and on camelCase names. `PERCH_LOG_PRETTY=on` works in the
+    published image and the compiled binary instead of crashing it.
+- 5123a44: Bot platform fixes from the code review (ADR-0176). A code bot whose tool answers after its run has
+  ended no longer crashes the api, and its 32-call limit holds for calls it never awaits. The bot
+  socket delivers only the bot's own workspace's events, and `users.info` answers only for people in
+  the bot's workspace. Keyword triggers match whole comma-separated phrases instead of every word,
+  and a `regex: true` pattern that could stall the api is refused when it is saved and runs on a time
+  budget. Tool output can no longer close the untrusted wrapper around it. `POST /api/bot/work.create`
+  exists behind `work:write`, and `app_mention` carries the thread's real hop, mode and remaining
+  budget, with outside bots held to the same hop limit and breaker. Hub installs, `bot.yaml` syncs and
+  the Nest follow the Forge's rules: an admin makes shared bots, a bot goes only into a channel its
+  installer can see, and a member's sync or skill install cannot change somebody else's bot. The Nest
+  skips a handle a person already has instead of failing part-way. Pending tool calls from private
+  channels are listed only to their members, and bot replies and deploy cards thread only under a
+  message in their own channel. The demo's bots are installed in #general and #the-nest. The bot SDK
+  reports failing handlers and dropped sockets instead of ending the process, and gains
+  `bot.work.create`.
+- 090b090: Messages hold up under concurrency and keep to what the caller can see (ADR-0174). The Later list
+  (`GET /api/workspaces/{ws}/bookmarks`) lists only that workspace's messages in channels you can open
+  now, as a page (`limit`, `before`). A deleted message keeps no edit history and cannot be written
+  back into by a streaming reply or a card; two deletes of one reply take one off its thread's count.
+  Two presses on one interactive block are one answer and one 409; two quick edits keep every version;
+  an edit counts only the mentions it adds. In an archived channel nobody edits and only a moderator
+  deletes. The cards Perch posts about its own work (session, diff, race, deploy, queue, background,
+  preflight, plan, webhook) are refused from people and Bot API bots, a race card draws its race from
+  the api before offering Pick, and a card's "Open" link must stay on this origin. A channel's
+  `project_id` and a webhook's `connection_id` outside the workspace are 404 instead of a 500, a
+  36-character non-uuid unfurl reference is no card instead of a 500, and a stray `%` in a reaction's
+  path is no longer a 500.
+- c9c5b2b: A URL a member supplies — a connection's API base or MCP server, a brain's base URL, a push
+  endpoint — can no longer point the api at its own network: on a team instance it must be a public
+  address (push endpoints: public https), checked when it is entered (a 422 naming the field) and on
+  every request, redirects included, with a deadline and a size cap. Laptop mode, or the new
+  `PERCH_OUTBOUND_ALLOW_PRIVATE=on`, allows private addresses (ADR-0173).
+  
+  Connections: an OAuth sign-in finishes only in a browser signed in as the person who started it,
+  on the provider it was started for, and is recorded as theirs; the workspace's registered app is
+  used only with a provider's own MCP server; MCP discovery ignores metadata for another resource or
+  issuer, or with plain-http endpoints; MCP sign-in connections now refresh, once at a time, without
+  being marked invalid by a refresh another process already made; and disconnecting revokes the
+  tokens at the provider where it names a way to. The GitHub App card makes a real webhook endpoint
+  and shows its URL and one-time secret; `connection-providers` no longer returns a `webhook_url`.
+  
+  Previews reach a member's own runner only through its tunnel, whatever host it reports. A mention is
+  posted without waiting on push services, which get ten seconds per message.
+- 5c84e9e: Backups, the job queue and the laptop data directory no longer lose data quietly (ADR-0175).
+  
+  - Only one Perch opens a laptop data directory at a time: `perch dev`, `perch demo` and the desktop
+    app hold `~/.perch/perch.lock`, and `perch backup`, `perch restore` and `perch doctor` refuse (doctor
+    reports who holds it) instead of opening a database another process is writing.
+  - `perch backup` writes the same format a team instance does, so a laptop backup restores into the
+    compose stack and a team backup restores with `perch restore`. The vault key is left out unless
+    `--include-key` or `PERCH_BACKUP_INCLUDE_KEY=on` asks for it; the manifest records its
+    fingerprint, and backup directories are readable by their owner only.
+  - A backup records the schema its rows came from: a backup from a newer Perch is refused, and an
+    older one is loaded at its own schema and migrated forward so data migrations apply. The team
+    `restore` command now runs before the api boots, into a database nothing has migrated yet.
+  - Bot schedules come back with a restore. Large tables are dumped by key instead of by offset, a
+    full disk ends a backup with its error instead of hanging it, and a failure to prune an old backup
+    no longer deletes the new one.
+  - A nightly job that fails every retry runs again the next night, a night missed while the instance
+    was off runs when it comes back, and a database blip no longer ends the worker process.
+  - A workspace or project has exactly one policy document, even when two saves race; duplicates
+    left by earlier races are removed (the newest is kept).
+  - A reindex drops the chunks of files deleted since the last one.
+  - A closing laptop database waits at most five seconds for a wedged query.
+- 9a1b3b0: The merge queue holds every branch to the project's checks: a branch the checks have nowhere to run
+  for (checked out in the project directory, or one git will not give a worktree) fails instead of
+  landing unchecked, a branch name that does not exist fails as `no such branch` instead of being made
+  from the base and reported landed, and each entry runs as the person who queued it. The queue picks
+  itself up after a restart, and a landing the previous process never finished is released at once.
+  
+  A restart no longer leaves work stuck: coding sessions and bot replies that were mid-flight are
+  marked as errors ("interrupted by a restart"), so the board, races and cards move on, and only the
+  api does this — the supervisor and `backup` no longer fail the api's in-progress project setups. On
+  shutdown the api stops taking requests before anything else goes.
+  
+  Picking a race winner or closing a work item stops an agent still working before its worktree is
+  removed. Two starts on one work item at once open one session and answer the other 409, and two
+  work items or queue entries created at the same moment get the next number instead of a 500.
+- b0c2f8d: Code mode keeps what you told it. A long session opens whole (the transcript replay reads page
+  after page until it has caught up), and a permission that arrives while a replay is on its way is
+  no longer missed. Replayed permissions show as answered instead of offering Allow / Deny again;
+  only the one the session is waiting on can be answered. Typing during a save is kept; a turn the
+  api refuses keeps its text and its context chips; a ⌘K prompt action waits until the session is
+  free and then runs, whether the pane was open or not; a run action is typed into an open terminal
+  at once; Reconnect reattaches to the same shell. Switching branches reloads the file tree and the
+  open files; opening a file from the tree keeps the session panel open; "Ask the agent to address
+  it" opens the session it started and says so; switching sessions starts the pane clean.
+  
+  Signing out releases this device's push notifications and, like signing in and signing up, loads
+  the page afresh, so nothing of one person's session is shown to the next one in the same tab.
+  Revoking a share link and removing a relation no longer report "request failed with 204", and an
+  error page from a proxy reads as "request failed with <status>". The file tree says why a listing
+  or a search failed. The Database panel draws tables and rows a hundred at a time. A workspace
+  whose slug starts with "settings" shows its own modes, and a workspace can no longer take a slug
+  that is one of the app's own paths (`settings`, `welcome`, `sign-in`, `api`, ...).
+- bc5da50: A runner call waits as long as its work: `RunnerLink.call` takes an optional `timeoutMs`, and the
+  api sizes it from the call's own budget (an `exec`'s `timeout`, a project setup's clone and
+  postCreateCommand allowance) instead of aborting every long call at the link's 30 s default while
+  the runner kept working. A runner that reconnects while its old socket lingers keeps the new
+  registration and stays online; the stream hub fails what was still waiting at shutdown instead of
+  hanging it (ADR-0163).
+- 4a385b5: Hosted runners are named after the end of their id. Two workspaces whose runners were created within
+  about a minute used to get the same container name, so Docker refused the second one and that
+  workspace had no runner.
+- fb62a04: A hosted runner no longer runs everything as one user. The runner agent runs as root and every
+  process it starts runs as the member it is for — a uid of their own, stable across restarts, with a
+  home only they can read — or, for version probes and the screenshot browser, as an unprivileged
+  shared uid; git holding a connection token or deploy key runs as an account of its own. What the
+  runner reads and writes for a member it does with that member's file permissions. Projects stay
+  shared: group-writable, setgid, one checkout per workspace. No child can read the runner's connect
+  token out of `/proc` any more; a local runner (`perch runner connect`) makes itself non-dumpable
+  on Linux for the same reason. The nightly project backup leaves out, and logs, files a member made
+  private instead of failing.
+- 0674d62: A workspace's runner container mounts only that workspace's directory of the homes and projects
+  volumes (a volume subpath on Docker Engine 26+, a bind of the same directory before that), so a
+  member of one workspace can no longer read or write another workspace's projects or anyone else's
+  home. Homes are per workspace now; each member's existing home is copied into a workspace the first
+  time its directory is made. Starting a replacement container revokes the runner's older connect
+  tokens. Shared mode keeps whole volumes and is documented as single-tenant.
+- 037ce1b: Dependencies with critical and high advisories are moved to their first fixed versions, so the daily
+  security scan can go green again: better-auth and its passkey plugin 1.7.7, the MCP TypeScript SDK
+  1.32.0, zod 4.6.6, Vite 8.3.7 and simple-git 4.3.0, with root `overrides` holding proxy-addr,
+  body-parser, undici, @grpc/grpc-js, seroval, cross-spawn, shell-quote, launch-editor and
+  source-map-js at fixed versions until the packages that pull them in ask for them. simple-git 4
+  refuses any `GIT_*` variable handed to `.env()` that is not named in `allowEnvironment`, so the
+  runner now names the ones it passes on purpose (the prompt switch and a commit's author and
+  committer) and still never the ones that run a program; `VISUAL` joins the editor variables git
+  never inherits on a runner.
+- 5697f7d: A tool that a session's connection grant marks `requires_permission` is refused at the MCP gateway,
+  as it already was over the Bot API. Agent sessions could list and run it without anybody being
+  asked.
+- d8eda79: Stop works when a session's runner has gone. A session waiting on a permission when its runner's
+  connection dropped could be neither answered nor stopped until the api restarted; Stop now ends the
+  round, and a call to a runner whose connection has closed fails at once rather than after 30 seconds.
+- f6ce907: A NUL byte or half an emoji in what a tool, a check or a person wrote is kept as U+FFFD. Postgres
+  refuses both, so an agent that read a binary file ended its round with an error, and the same output
+  from a project's checks lost a merge queue or race result.
+- 674fbe1: Team mode's supervisor can open the Docker socket on a stock Docker Engine, so hosted runners
+  start. It ran as uid 1000 against a socket only root and the docker group may open, exited with
+  EACCES and restarted for ever; the compose service now joins the socket's own group when it starts
+  (ADR-0179). An existing deployment has to take the new `supervisor` section of
+  deploy/docker-compose.yml.
+- 6189531: A `/v1` request is no longer refused because one of its model's fallbacks runs on a credential the
+  key may not use, such as a colleague's personal key. That fallback is skipped, and the model asked
+  for, and the rest of the chain, answer as usual.
+- 76d99c0: A streamed `/v1/chat/completions` whose client hangs up before the end is still written to the
+  usage ledger. Closing the connection early left no row, so a key could spend past its budget
+  without it ever showing.
+- 1afe1a7: The first devices to turn on notifications at the same moment are given the same push key. Each
+  request used to make its own pair and the last write won, so a device could be subscribed with a
+  key Perch no longer had and never be notified.
+- 8744c83: An orchestrator hears the bots it tagged, and hears them out. `wait_for_replies` counted only
+  messages that appeared after the wait began, so a bot that started answering while the orchestrator's
+  model was still deciding to wait was missed and the wait ran its full minute; and a reply still being
+  streamed was taken as finished, so `wait_for_replies` and `fan_out` could hand back half a sentence.
+- 2bde2d5: An inbound webhook is answered as soon as its card is posted. The provider used to wait for every
+  bot the delivery woke to finish its whole run, and one that gives up after ten seconds, as GitHub
+  does, marked the delivery as failed.
+- 711eca3: An inbound webhook delivery whose card could not be written is posted when the provider sends it
+  again. The delivery was remembered before its card was, so after a failure in between the retry was
+  answered "duplicate" and the card never appeared.
+- 10f1697: A session that works in its own worktree (a board item, a race entrant, a background run) is
+  checkpointed, diffed, reviewed and restored there. All four used to act on the project's own
+  checkout: its diff showed somebody else's changes, and Restore put the checkout's files back in
+  time. A fork of such a session keeps its worktree, and when the worktree has already gone back the
+  diff is the branch's.
+- bad6387: `/api/ws` holds a socket to the credential that opened it and to the membership behind each topic. An
+  api token bound to one workspace, or without the `read` scope, could subscribe to every workspace its
+  owner is in; it now gets the `not_found` the REST routes give (ADR-0162). Somebody removed from a
+  workspace kept hearing it, live session output included, for as long as their tab stayed open; their
+  subscriptions there now end with the membership.
+- b227e63: Two `subscribe` messages for the same topic, sent before the first was answered, made two
+  subscriptions: every event arrived twice, and one of the two outlived the socket. The second is now
+  answered with the subscription that is already there, and a socket that closes while its topic is
+  being authorized leaves nothing behind.
+- Updated dependencies [dbaaaa6]
+- Updated dependencies [f2cb58e]
+- Updated dependencies [96ef352]
+- Updated dependencies [f53ea1e]
+- Updated dependencies [59a79de]
+- Updated dependencies [738b421]
+- Updated dependencies [8606497]
+- Updated dependencies [5123a44]
+- Updated dependencies [c9c5b2b]
+- Updated dependencies [5c84e9e]
+- Updated dependencies [cdd0741]
+- Updated dependencies [bc5da50]
+- Updated dependencies [037ce1b]
+- Updated dependencies [6844583]
+- Updated dependencies [10f1697]
+  - @perch/engines@0.1.2
+  - @perch/events@0.2.1
+  - @perch/inspector@0.2.1
+  - @perch/bots@0.2.1
+  - @perch/bus@0.0.4
+  - @perch/jobs@0.1.1
+  - @perch/db@0.2.1
+  - @perch/connect@0.2.1
+  - @perch/gateway@0.2.1
+  - @perch/preview@0.1.1
+  - @perch/policy@0.2.1
+  - @perch/hub@0.1.2
+  - @perch/templates@0.1.0
+
 ## 0.3.0
 
 ### Minor Changes

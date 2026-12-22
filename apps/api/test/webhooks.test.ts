@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { ed25519Keypair, parseManifest, signDelivery } from "@perch/connect";
 import { MANIFESTS } from "@perch/connectors";
+import { sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -312,5 +313,99 @@ describe("inbound webhooks (task 3.4)", () => {
     expect(gone.status).toBe(204);
     const after = await deliver(PUSH, { delivery: "d-3" });
     expect(after.status).toBe(404);
+  }, 60_000);
+
+  test("a delivery whose card could not be written is news again when it is sent again", async () => {
+    const made = (await call(`/api/workspaces/${ws}/webhooks`, {
+      method: "POST",
+      json: { provider: "github", name: "another", channel_id: channelId },
+    })) as { status: number; body: { webhook: Id; secret: string } };
+    expect(made.status).toBe(201);
+    hookId = made.body.webhook.id;
+    secret = made.body.secret;
+    await booted.db.db.execute(sql`create function refuse_card() returns trigger language plpgsql as
+      $$ begin raise exception 'the disk is full'; end $$`);
+    await booted.db.db.execute(
+      sql`create trigger refuse_card before insert on messages execute function refuse_card()`,
+    );
+    const lost = await deliver(PUSH, { delivery: "d-retry" });
+    await booted.db.db.execute(sql`drop trigger refuse_card on messages`);
+    expect(lost.status).toBe(500);
+    const retried = await deliver(PUSH, { delivery: "d-retry" });
+    expect(retried.body.status).toBe("posted");
+  }, 60_000);
+
+  test("the provider is answered before the bot it woke has finished", async () => {
+    // A provider gives up on a delivery after about ten seconds; a model may well take longer.
+    const model = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch() {
+        await Bun.sleep(1_500);
+        const chunk = (delta: object, finish: string | null) =>
+          `data: ${JSON.stringify({
+            id: "1",
+            object: "chat.completion.chunk",
+            created: 1,
+            model: "stub-1",
+            choices: [{ index: 0, delta, finish_reason: finish }],
+          })}\n\n`;
+        return new Response(
+          `${chunk({ content: "Shipped." }, null)}${chunk({}, "stop")}data: [DONE]\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    });
+    try {
+      const credential = (await call(`/api/workspaces/${ws}/credentials`, {
+        method: "POST",
+        json: {
+          provider: "custom",
+          kind: "endpoint",
+          scope: "workspace",
+          label: "Slow",
+          base_url: `http://127.0.0.1:${model.port}/v1`,
+        },
+      })) as { body: Id };
+      await call(`/api/workspaces/${ws}/model-profiles`, {
+        method: "POST",
+        json: {
+          name: "Slow brain",
+          provider: "custom",
+          model_id: "stub-1",
+          credential_id: credential.body.id,
+          default_for: "chat",
+        },
+      });
+      const bot = (await call(`/api/workspaces/${ws}/bots`, {
+        method: "POST",
+        json: {
+          handle: "shipwatch",
+          name: "Shipwatch",
+          visibility: "workspace",
+          spec: {
+            persona: "You say what shipped.",
+            brain: { profile: "Slow brain" },
+            triggers: [{ on: "webhook" }],
+            tools: [],
+          },
+        },
+      })) as { status: number; body: Id };
+      expect(bot.status).toBe(201);
+      await call(`/api/workspaces/${ws}/bots/${bot.body.id}/install`, {
+        method: "POST",
+        json: { channel_id: channelId },
+      });
+
+      const started = performance.now();
+      expect((await deliver(PUSH, { delivery: "d-slow" })).body.status).toBe("posted");
+      expect(performance.now() - started).toBeLessThan(1_000);
+      await booted.bots.settled();
+      const said = await call(`/api/workspaces/${ws}/bots/${bot.body.id}/runs`);
+      expect(said.text).toContain('"done"');
+      await call(`/api/workspaces/${ws}/bots/${bot.body.id}`, { method: "DELETE" });
+    } finally {
+      model.stop(true);
+    }
   }, 60_000);
 });

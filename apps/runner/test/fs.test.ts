@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -265,4 +267,18 @@ describe("fs methods (task 1.5)", () => {
     }
     expect(existsSync(bigRoot)).toBe(false);
   }, 240_000);
+});
+
+describe("a write keeps the file's permissions", () => {
+  test.skipIf(process.platform === "win32")(
+    "a script saved from the editor stays executable",
+    async () => {
+      const path = join(dir, "deploy.sh");
+      writeFileSync(path, "#!/bin/sh\n", { mode: 0o755 });
+      chmodSync(path, 0o755);
+      await fsWrite(options(), { ...ctx, path: "deploy.sh", content: "#!/bin/sh\necho hi\n" });
+      expect(readFileSync(path, "utf8")).toContain("echo hi");
+      expect(statSync(path).mode & 0o777).toBe(0o755);
+    },
+  );
 });

@@ -7,7 +7,8 @@ import "@perch/ui/i18n/code";
 import type { WsServerEnvelope } from "@perch/events";
 // The pure diff helpers, not the schema barrel: it would bring Zod into the bundle (ADR-0079).
 import { parseHunks } from "@perch/events/diff";
-import { Badge, Button, Composer, Dialog, Input, t } from "@perch/ui";
+import { Badge, Button, Dialog, Input, t } from "@perch/ui";
+import { Composer } from "@perch/ui/composer";
 import { type DiffDecisionKind, type DiffFileView, DiffView } from "@perch/ui/diff";
 import { type CodeBlock, type PermissionAnswerKind, SessionTranscript } from "@perch/ui/session";
 import { useQuery, useQueryClient } from "@tanstack/react-query";

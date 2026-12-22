@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { decodeTunnelFrame, encodeTunnelFrame } from "@perch/events";
+import { decodeTunnelFrame, encodeTunnelFrame, type TunnelFrame } from "@perch/events";
 import { HttpTunnel } from "../src/http-tunnel.ts";
-import { streamOverSocket } from "../src/streams.ts";
+import { createStreamPair, streamOverSocket } from "../src/streams.ts";
 
 /**
  * Task 1.19, ADR-0091: the runner's half of the preview tunnel over a real socket — the same shape
@@ -131,4 +131,87 @@ describe("the runner's tunnel over a real socket (task 1.19)", () => {
     expect(answer.bytes).toBe(BODY.length);
     expect(answer.hungUpBy).toBe("api");
   }, 30_000);
+});
+
+describe("what the dev server answered, and for how long it is read", () => {
+  const ask = async (port: number, path: string) => {
+    const tunnel = new HttpTunnel();
+    const { stream_token } = await tunnel.open({
+      workspace_id: crypto.randomUUID(),
+      user_id: crypto.randomUUID(),
+      cap: "test",
+      port,
+      path,
+      method: "GET",
+      headers: [["accept-encoding", "gzip"]],
+    });
+    const { a, b } = createStreamPair();
+    const frames: TunnelFrame[] = [];
+    a.onMessage((raw) => {
+      const frame = decodeTunnelFrame(raw);
+      if (frame) frames.push(frame);
+    });
+    tunnel.attachToken(stream_token, b);
+    return { api: a, frames };
+  };
+  const until = async (done: () => boolean) => {
+    const stop = Date.now() + 5_000;
+    while (!done()) {
+      if (Date.now() > stop) throw new Error("timed out");
+      await Bun.sleep(10);
+    }
+  };
+
+  test("a compressed answer crosses unpacked, and no longer says it is packed", async () => {
+    const packed = Bun.gzipSync(Buffer.from("<h1>hello</h1>"));
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => new Response(packed, { headers: { "content-encoding": "gzip" } }),
+    });
+    try {
+      const { frames } = await ask(server.port ?? 0, "/");
+      await until(() => frames.some((frame) => frame.kind === "end"));
+      const head = frames.find((frame) => frame.kind === "head");
+      const headers = new Headers(head?.kind === "head" ? head.headers : []);
+      expect(headers.get("content-encoding")).toBeNull();
+      expect(headers.get("content-length")).toBeNull();
+      const body = Buffer.concat(frames.flatMap((f) => (f.kind === "bytes" ? [f.data] : [])));
+      expect(body.toString()).toBe("<h1>hello</h1>");
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("an event stream is let go of when the api hangs up", async () => {
+    let reading = 0;
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        reading += 1;
+        request.signal.addEventListener("abort", () => {
+          reading -= 1;
+        });
+        return new Response(
+          new ReadableStream({
+            async pull(controller) {
+              await Bun.sleep(20);
+              controller.enqueue(new TextEncoder().encode("data: tick\n\n"));
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    });
+    try {
+      const { api: stream, frames } = await ask(server.port ?? 0, "/events");
+      await until(() => frames.some((frame) => frame.kind === "bytes"));
+      expect(reading).toBe(1);
+      stream.close();
+      await until(() => reading === 0);
+    } finally {
+      server.stop(true);
+    }
+  });
 });

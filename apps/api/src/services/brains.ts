@@ -28,9 +28,10 @@ import {
 import type { Vault } from "@perch/vault";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
-import { PerchError } from "../errors.ts";
+import { isUniqueViolation, PerchError } from "../errors.ts";
 import {
   type FetchLike,
+  OUTBOUND_WORK,
   type OutboundPolicy,
   outboundFetch,
   PUBLIC_ONLY,
@@ -269,14 +270,18 @@ export class BrainsService {
         });
       }
     }
+    const name = input.name.trim();
     const row = await insertProfile(this.deps.db, {
       workspaceId: input.workspaceId,
-      name: input.name.trim(),
+      name,
       provider: input.provider,
       modelId: input.modelId.trim(),
       credentialId: input.credentialId ?? null,
       defaultFor: null,
       fallbacks: input.fallbacks ?? [],
+    }).catch((error: unknown) => {
+      if (!isUniqueViolation(error, "model_profiles_workspace_name_idx")) throw error;
+      throw PerchError.conflict(`there is already a brain called ${name}`);
     });
     if (input.defaultFor) {
       const promoted = await makeDefault(this.deps.db, input.workspaceId, row.id, input.defaultFor);
@@ -353,6 +358,22 @@ export class BrainsService {
       modelId: profile.modelId,
       baseUrl: credential.baseUrl,
       apiKey: await this.secret(credential),
+      fetch: this.fetchFor(credential),
+    });
+  }
+
+  /**
+   * What makes the requests on this credential. A base URL a member typed is checked on every call
+   * and every redirect, not only when it was saved: its name can move and its server can redirect
+   * (ADR-0173). The operator's own URLs and the providers' defaults use the platform's fetch.
+   */
+  fetchFor(credential: ProviderCredential): FetchLike | undefined {
+    const { provider, baseUrl } = credential;
+    if (!baseUrl || this.operatorConfigured(provider, baseUrl)) return this.deps.fetch;
+    return outboundFetch({
+      policy: this.policy(),
+      transport: this.deps.fetch,
+      ...OUTBOUND_WORK,
     });
   }
 

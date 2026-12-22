@@ -32,7 +32,8 @@ Workspace settings → **Brains**. Two lists:
 A base URL you type is where the api itself sends every call on that credential, so on a team
 instance it has to be a **public address** (ADR-0173): one that is, or resolves to, loopback, a
 private range, link-local or carrier-grade NAT is refused with a `422` when the credential is added,
-and the model list (**Test**) is fetched through the same checks. The provider's own default and a
+and every call made with it — the model list (**Test**), a chat, an embedding — goes through the same
+checks again, redirects included. The provider's own default and a
 `PERCH_OLLAMA_URL` are the operator's, not a member's, and are exempt — so the instance's Ollama
 still works. In laptop mode private addresses are allowed; a team instance whose models live on a
 private network can allow them with `PERCH_OUTBOUND_ALLOW_PRIVATE=on`.

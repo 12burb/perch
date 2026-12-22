@@ -246,7 +246,11 @@ export async function startStandInGitHub(
       }
       if (url.pathname.endsWith("/pulls") && request.method === "GET") {
         if (!authorized) return Response.json({ message: "Bad credentials" }, { status: 401 });
-        return Response.json([...pulls.values()].map(wirePull));
+        // GitHub's own default: descending, except that naming a sort makes it ascending.
+        const query = url.searchParams;
+        const down = (query.get("direction") ?? (query.has("sort") ? "asc" : "desc")) === "desc";
+        const rows = [...pulls.values()].sort((a, b) => a.number - b.number);
+        return Response.json((down ? rows.reverse() : rows).map(wirePull));
       }
       if (url.pathname.endsWith("/pulls") && request.method === "POST") {
         if (auth !== `Bearer ${installationToken}` && auth !== `Bearer ${token}`) {

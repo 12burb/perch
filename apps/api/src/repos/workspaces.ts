@@ -84,6 +84,15 @@ export async function listMembers(db: Db, workspaceId: string): Promise<MemberRo
     .orderBy(memberships.createdAt);
 }
 
+/** Holds the workspace's row until the transaction ends, so changes to who owns it take turns. */
+export async function lockWorkspace(tx: Db, workspaceId: string): Promise<void> {
+  await tx
+    .select({ id: workspaces.id })
+    .from(workspaces)
+    .where(eq(workspaces.id, workspaceId))
+    .for("update");
+}
+
 export async function countOwners(db: Db, workspaceId: string): Promise<number> {
   const [row] = await db
     .select({ n: count() })

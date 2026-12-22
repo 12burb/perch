@@ -274,6 +274,7 @@ describe("connections v2 (task 2.14)", () => {
         subjectType: "bot",
         subjectId: shared.body.id,
         invokedBy: ada.id,
+        channel: null,
       }),
     ).toMatchObject({ ok: true });
     expect(
@@ -282,6 +283,7 @@ describe("connections v2 (task 2.14)", () => {
         subjectType: "bot",
         subjectId: shared.body.id,
         invokedBy: bo.id,
+        channel: null,
       }),
     ).toMatchObject({ ok: false });
     // A bot nobody granted anything is refused whoever asks.
@@ -291,6 +293,7 @@ describe("connections v2 (task 2.14)", () => {
         subjectType: "bot",
         subjectId: mine.body.id,
         invokedBy: ada.id,
+        channel: null,
       }),
     ).toMatchObject({ ok: false });
 

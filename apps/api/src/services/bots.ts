@@ -72,6 +72,7 @@ import {
 } from "../net/outbound.ts";
 import {
   botByHandle,
+  botsAnswering,
   botsByHandles,
   botsByIds,
   botsInChannel,
@@ -118,6 +119,7 @@ import type { LocalMcpService } from "./local-mcp.ts";
 import type { McpGateway } from "./mcp.ts";
 import type { ModelGatewayService } from "./model-gateway.ts";
 import type { PolicyService } from "./policy.ts";
+import type { WebhookTrigger } from "./webhooks.ts";
 
 /** What the rails say about a bot hearing a mention over the Bot API (`mentionRails`). */
 export type MentionRails =
@@ -306,8 +308,8 @@ export function fetchable(raw: string): URL {
     if (a === 192 && b === 168) return true;
     return false;
   })();
-  const privateV6 =
-    host === "::1" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd");
+  // Only an address has a colon in it: `fda.gov` is a name that begins like a private one.
+  const privateV6 = host === "::1" || /^(fe80|f[cd][0-9a-f]{0,2}):/.test(host);
   if (privateName || privateV4 || privateV6) {
     throw PerchError.validation("that address is not reachable from a bot");
   }
@@ -518,11 +520,11 @@ export class BotsService {
         if (event.type !== "interaction.received") return;
         const payload = event.payload as InteractionReceived;
         if (payload.action === TOOL_CALL_ACTION) {
-          this.track(this.decided(payload));
+          this.track(this.decided(payload, event.botId));
           return;
         }
         if (payload.action !== INTERVENE_ACTION) return;
-        this.track(this.intervened(payload.block_id, payload.values.decision ?? ""));
+        this.track(this.intervened(payload, event.botId));
       }),
     ];
     return () => {
@@ -665,6 +667,7 @@ export class BotsService {
         subjectType: "bot",
         subjectId: bot.id,
         invokedBy,
+        channel,
       });
       if (!may.ok) {
         this.deps.log.info(
@@ -829,6 +832,7 @@ export class BotsService {
       subjectType: "bot",
       subjectId: call.botId,
       invokedBy: call.requestedBy,
+      channel,
     });
     if (!may.ok) {
       return await answered(`Not doing ${call.tool}: ${may.reason}`, "error", may.reason);
@@ -849,13 +853,20 @@ export class BotsService {
     }
   }
 
-  /** The card's answer, which arrives on the Bot API seam like every other block's (task 2.5). */
-  private async decided(payload: InteractionReceived): Promise<void> {
+  /**
+   * The card's answer, which arrives on the Bot API seam like every other block's (task 2.5).
+   *
+   * Anybody may post an `approve_deny` block and choose its id, so the id alone says nothing about
+   * whose question it was: only a card the asking bot wrote, in the channel it asked in, counts.
+   */
+  private async decided(payload: InteractionReceived, authorBotId: string | null): Promise<void> {
     const callId = payload.block_id.startsWith(`${TOOL_CALL_ACTION}:`)
       ? payload.block_id.slice(TOOL_CALL_ACTION.length + 1)
       : "";
     const decision = payload.values.decision === "denied" ? "denied" : "approved";
     if (!callId || payload.user.type !== "user") return;
+    const asked = await getBotToolCall(this.deps.db, callId);
+    if (asked?.botId !== authorBotId || asked?.channelId !== payload.channel_id) return;
     await this.decideToolCall({
       callId,
       decision,
@@ -868,16 +879,15 @@ export class BotsService {
    * A provider said something happened, and a bot may have been waiting for it (spec §3.5, §5.3's
    * `webhook` trigger; task 3.4). The card the webhook posted is the message the run answers in,
    * so the bot's reply lands in the thread under it rather than loose in the channel.
+   *
+   * Like a message, it is not waited for: the caller is answering the provider, which hangs up
+   * long before a slow model has finished and calls that a failed delivery.
    */
-  async onWebhook(input: {
-    workspaceId: string;
-    channelId: string;
-    provider: string;
-    event: string | null;
-    messageId: string;
-    payload: Record<string, unknown>;
-    by: ActorContext;
-  }): Promise<void> {
+  onWebhook(input: WebhookTrigger): void {
+    this.track(this.offerWebhook(input));
+  }
+
+  private async offerWebhook(input: WebhookTrigger): Promise<void> {
     const channel = await getChannel(this.deps.db, input.channelId);
     if (!channel || channel.archivedAt) return;
     const message = await getMessage(this.deps.db, input.messageId);
@@ -962,13 +972,19 @@ export class BotsService {
 
   /**
    * Somebody pressed Continue or Stop on the intervene card (spec §5.4). Continue lets the thread
-   * carry on from where it stopped; Stop leaves it as it is, which is what it already was.
+   * carry on from where it stopped; Stop leaves it as it is, which is what it already was. As with
+   * a tool call, only a bot's own card in the thread's own channel is the question.
    */
-  private async intervened(blockId: string, decision: string): Promise<void> {
-    const threadRootId = blockId.startsWith(`${INTERVENE_ACTION}:`)
-      ? blockId.slice(INTERVENE_ACTION.length + 1)
+  private async intervened(
+    payload: InteractionReceived,
+    authorBotId: string | null,
+  ): Promise<void> {
+    const threadRootId = payload.block_id.startsWith(`${INTERVENE_ACTION}:`)
+      ? payload.block_id.slice(INTERVENE_ACTION.length + 1)
       : "";
-    if (!threadRootId || decision !== "approved") return;
+    if (!threadRootId || !authorBotId || payload.values.decision !== "approved") return;
+    const root = await getMessage(this.deps.db, threadRootId);
+    if (root?.channelId !== payload.channel_id) return;
     const facts = await threadFactsOf(this.deps.db, threadRootId);
     const was = typeof facts[BREAKER] === "string" ? facts[BREAKER] : "";
     const values: Record<string, ThreadFactValue> = { [STOPPED]: false, [BREAKER]: "" };
@@ -982,7 +998,7 @@ export class BotsService {
     }
     await upsertThreadFacts(this.deps.db, threadRootId, values, {
       type: "user",
-      id: (await getMessage(this.deps.db, threadRootId))?.authorId ?? threadRootId,
+      id: root.authorId,
     });
   }
 
@@ -1029,7 +1045,10 @@ export class BotsService {
 
   /**
    * Waiting for the bots that were tagged (spec §5.4 "orchestrator collects (wait_for_replies)").
-   * A placeholder is not an answer, and neither is a message from before the wait began.
+   * A placeholder is not an answer, and neither is a message from before the question: a bot's
+   * answer counts from the last time this one tagged it, which is a model call or more before the
+   * wait begins, or from the wait itself when it never did. A reply is written as it streams, so
+   * one whose run is still going is half of one.
    */
   private async replies(
     bot: Bot,
@@ -1053,18 +1072,31 @@ export class BotsService {
           ? Math.min(input.quorum ?? 1, who.length)
           : who.length;
     const deadline = Date.now() + Math.min(input.timeoutMs ?? WAIT_MS, WAIT_MS);
-    const since = new Date();
+    const started = new Date();
     const seen = new Map<string, BotReply>();
     while (Date.now() < deadline && seen.size < need) {
+      // Asked before the messages are read: a run that ends in between has written its last.
+      const answering = await botsAnswering(
+        this.deps.db,
+        who.map((one) => one.id),
+        threadRootId,
+      );
       const rows = await listMessages(this.deps.db, channel.id, bot.ownerId, {
         threadRootId,
         limit: 100,
       });
+      const tags = new Map<string, Message>();
       for (const row of rows) {
-        if (row.authorType !== "bot" || row.createdAt < since) continue;
+        if (row.authorType !== "bot" || row.authorId !== bot.id) continue;
+        for (const handle of mentionsIn(textOf(row.blocks))) tags.set(handle, row);
+      }
+      for (const row of rows) {
+        if (row.authorType !== "bot") continue;
         const author = who.find((one) => one.id === row.authorId);
         const text = textOf(row.blocks).trim();
         if (!author || text === "" || text === PLACEHOLDER) continue;
+        if (answering.has(author.id)) continue;
+        if (row.createdAt < (tags.get(author.handle)?.createdAt ?? started)) continue;
         seen.set(author.handle, { handle: author.handle, text, at: row.createdAt.toISOString() });
       }
       if (seen.size >= need) break;
@@ -1769,7 +1801,8 @@ export class BotsService {
     // A workspace's ceilings narrow a bot's own budget and never widen it (spec §5.7; task 2.11).
     const ceilings = (await this.deps.policy.policyFor({ workspaceId: channel.workspaceId }))
       .budgets;
-    let verdict = withinBudget(capped(bot.budget, ceilings), state);
+    const budget = capped(bot.budget, ceilings);
+    let verdict = withinBudget(budget, state);
     // And the workspace's own ceilings, counted from the ledger rather than from this bot's runs
     // (task 4.2): a bot inside its own budget is still inside the workspace's.
     if (verdict.ok && this.deps.budgets) {
@@ -1813,7 +1846,7 @@ export class BotsService {
         error: verdict.reason,
       });
       // Only a refusal about money is a budget event; a rate limit is not one (spec §7.7).
-      if (bot.budget.dailyUsd !== undefined && state.spentTodayUsd >= bot.budget.dailyUsd) {
+      if (budget.dailyUsd !== undefined && state.spentTodayUsd >= budget.dailyUsd) {
         await this.deps.bus.publish(
           "budget.exceeded",
           {
@@ -1821,7 +1854,7 @@ export class BotsService {
             subjectType: "bot",
             subjectId: bot.id,
             spentUsd: state.spentTodayUsd,
-            limitUsd: bot.budget.dailyUsd,
+            limitUsd: budget.dailyUsd,
           },
           input.by,
         );
@@ -1841,7 +1874,7 @@ export class BotsService {
       },
       async (traced) => {
         try {
-          return await this.answered(bot, channel, input, run, state, traced);
+          return await this.answered(bot, channel, input, run, budgetLeft(budget, state), traced);
         } finally {
           traced.end();
         }
@@ -1855,7 +1888,7 @@ export class BotsService {
     channel: Channel,
     input: RunInput,
     run: BotRun,
-    state: Awaited<ReturnType<typeof spending>>,
+    capUsd: number | null,
     traced: Span,
   ): Promise<RunOutcome> {
     // A code bot is its own answer: the file decides, not a model (spec §5.3; task 3.2).
@@ -1907,7 +1940,7 @@ export class BotsService {
             messages,
             tools,
             allowed,
-            capUsd: budgetLeft(bot.budget, state),
+            capUsd,
             ...(this.options.editEveryMs === undefined
               ? {}
               : { editEveryMs: this.options.editEveryMs }),
@@ -2337,13 +2370,25 @@ function withNote(text: string, stopped: string | undefined): string {
   return stopped ? `${text}\n\n_${stopped}._` : text;
 }
 
+/**
+ * `text` without what `span` matches, looking no further than the last `close`. Past that nothing
+ * can match, but each opening would still be tried against the whole rest of the page: two
+ * megabytes of `<` held the api for minutes.
+ */
+function cut(text: string, span: RegExp, close: RegExp): string {
+  let end = 0;
+  for (const match of text.matchAll(close)) end = match.index + match[0].length;
+  return `${text.slice(0, end).replace(span, " ")}${text.slice(end)}`;
+}
+
 /** A page as something a model can read: no markup, no scripts, and not the whole of it. */
 export function readable(html: string): string {
-  const withoutScripts = html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ");
-  const text = withoutScripts
-    .replace(/<[^>]+>/g, " ")
+  const withoutScripts = cut(
+    cut(html, /<script[\s\S]*?<\/script>/gi, /<\/script>/gi),
+    /<style[\s\S]*?<\/style>/gi,
+    /<\/style>/gi,
+  );
+  const text = cut(withoutScripts, /<[^>]+>/g, />/g)
     .replace(/&nbsp;/g, " ")
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")

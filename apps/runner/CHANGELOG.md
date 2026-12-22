@@ -1,5 +1,142 @@
 # @perch/runner
 
+## 0.2.1
+
+### Patch Changes
+
+- dbaaaa6: Dependencies are declared where they are used and nowhere else: the runner no longer ships
+  `@playwright/mcp` (the command in `PERCH_PLAYWRIGHT_MCP` is the operator's), `@perch/engines` drops
+  three packages it never imported, the api and the repository scripts declare the test doubles and
+  parsers they import, and `packages/ui` pins its peers exactly like everything else (the repository
+  invariant now checks peers). The lockfile is refreshed to the current workspace versions. Renovate
+  sees every pin: the agent CLIs in `deploy/agents.json` and the runner image's Bun, Playwright and
+  Hermes build arguments have regex managers, with OpenCode's SDK and binary, and Playwright's runner
+  and browser build, grouped so each pair moves together. The web app's tests are typechecked with the
+  app. On the wire: `/mcp/{id}` answers 404 for an id of a shape no connection or server has, rather
+  than a database error; the api parses the runner's `git.push`, `git.branch`, `fs.list` and `fs.read`
+  answers with their schemas instead of casting them; a preview tunnel's head frame is checked field by
+  field before a Response is built from it; and the bot SDK turns an answer that is not JSON into a
+  `PerchBotError` carrying the status and the code `bad_response` instead of throwing from its parser.
+- ee862f1: The runner image downloads Bun and uv from their GitHub releases and verifies each against the
+  release's published checksums instead of piping an install script into a shell. The background
+  service's memory of what it woke a phone about is bounded to ten thousand sessions. `bun run test`
+  runs each workspace's tests in its own process, and `bun run gate` runs the whole local gate in
+  CI's order.
+- 59a79de: The merge queue takes only branch names (ADR-0164): `git.merge` validates `branch` and `into` in
+  its schema and again where the runner builds `git rebase` and `git merge`, so a value such as
+  `--exec=…` can never reach git as an option, and the queue's REST route answers a 422 for a branch
+  or base that is not a branch name instead of failing the entry later. A project directory on a
+  detached HEAD is now reported as having no branch to land on.
+- 049baf5: OpenCode sessions run on one server per project directory *and* environment: two people on the
+  same project, or one person switching brains, no longer share the first session's credentials and
+  HOME (ADR-0161).
+- 8606497: Previews of dev servers that compress their answers load again: the proxy passed on the gzip header
+  of a body that was already unpacked, and the browser refused the page. Event streams and long
+  downloads are no longer cut after 30 seconds, and closing a previewed page closes its streams on a
+  laptop runner too.
+- cdd0741: The runner passes everything a caller sends as a value, never an option: search queries and globs
+  go to ripgrep as option values, git is told where its options end before any ref and given `--`
+  before any path, and a branch name is checked against one rule shared with the protocol
+  (`BRANCH_NAME`) so names that read as options or refspecs are refused before git runs. A path is
+  kept inside the project on disk as well as as written (a link that points outside is not
+  followed, and a write never goes through a link), a read takes at most the cap from disk, and a
+  write lands whole or not at all (ADR-0164).
+- 04f719e: The runner's connect token (and, in laptop mode, the master key and session secret) no longer
+  reaches anything the runner starts. Shells and sessions already had every `PERCH_*` variable
+  blanked; now `exec`, a project's dev server and `postCreateCommand`, MCP servers, git (and so a
+  repository's hooks), agent version probes, ripgrep and the screenshot browser start from the same
+  blanked environment, and a test fails on any process the runner starts without it.
+- 28a7a11: A clone or push holding a connection token or the deploy key no longer runs the repository's hooks,
+  no longer asks credential helpers the repository configured, and offers the token to the remote's
+  own host only, over https (or ssh for the deploy key). A push whose effective URL leads somewhere
+  other than where the project was cloned from, or whose repository config sets its own proxy or CA,
+  is refused before git runs.
+- 0302384: Rejecting a hunk in the diff review works again when the patch ends in a blank line or touches a
+  line near a URL with a password in it, and undoing a turn that turned a directory into a file (or
+  the reverse) no longer fails halfway.
+- ed39428: A command that never stops printing no longer fills the runner's memory: output past the limit is
+  read and dropped as it arrives rather than kept until the command ends.
+- aca7e1e: A turn sent to Claude Code or Codex on your own machine may begin with a dash (a pasted list, say)
+  without being taken for a command-line option.
+- 9abb4d0: The runner image moves to Node 24.24.0, whose npm (11.21.3) bundles fixed brace-expansion, undici,
+  ip-address and tar, so the seven accepted findings that ran out on 2026-10-17 are gone rather than
+  re-dated. The api image's build stage takes the same Node. The Claude Agent ACP bridge moves from
+  0.78.0 to 0.90.0, the first release whose pinned zod (4.6.7) clears GHSA-mrhx-c7xc-m3w5; the image
+  and the ACP table's npx pin move together. node-tar 7.5.22 inside that npm has 22 high advisories
+  fixed only in node-tar 8, which no published npm bundles yet; they are accepted in
+  `.trivyignore.yaml`, scoped to npm's own tree, until 2027-01-31 (`docs/security.md`).
+- 33a2a69: The runner image takes Bun and uv from their makers' own images and checks Node's signed checksums
+  against Node's release keys, so every third-party binary in it is verified by signature, not only by
+  a checksum published beside it.
+- fb62a04: A hosted runner no longer runs everything as one user. The runner agent runs as root and every
+  process it starts runs as the member it is for — a uid of their own, stable across restarts, with a
+  home only they can read — or, for version probes and the screenshot browser, as an unprivileged
+  shared uid; git holding a connection token or deploy key runs as an account of its own. What the
+  runner reads and writes for a member it does with that member's file permissions. Projects stay
+  shared: group-writable, setgid, one checkout per workspace. No child can read the runner's connect
+  token out of `/proc` any more; a local runner (`perch runner connect`) makes itself non-dumpable
+  on Linux for the same reason. The nightly project backup leaves out, and logs, files a member made
+  private instead of failing.
+- cb3d21a: Two OpenCode sessions opened at the same moment share one `opencode serve`, rather than leaving a
+  second one running after the runner stops.
+- 4a564a7: An agent that asks for several permissions at once (tools running in parallel) no longer hangs.
+  Only the last request was kept, so answering the first was refused and the round waited forever;
+  they are now asked one after the other, for ACP agents and OpenCode alike. And a Deny is never
+  turned into an agent's Allow when the agent offers no way to say no.
+- d6c9ba0: A devcontainer `postCreateCommand` that never finishes (a dev server, a prompt) is stopped at its
+  ten-minute budget with everything it started, and the setup says so, instead of leaving the project
+  on "setting up" for as long as the command lives. On Windows it runs in `cmd`, as other project
+  commands do, rather than needing `sh`.
+- 340bd28: A push that carries a connection token no longer gives it to a program the repository names. Git
+  pushes to every `pushurl` a remote has and only the first was checked, so a second one on another
+  host made git ask the repository's own `core.askPass` for a password with the token in its
+  environment; a signed push (`push.gpgSign`) ran the repository's `gpg.program` the same way. Every
+  push URL is now checked against the host the project came from, and the askpass and signed pushes
+  are off while git holds a credential.
+- 5885a34: Each person and directory gets a tmux server of its own. On one shared server, tmux started every
+  new session from the environment of whoever had started the server, so a second person's terminal
+  had the first one's `HOME`, `PERCH_USER` and project environment. Reattaching still finds the same
+  session.
+- fef1f63: Previews of a dev server on your own machine work when it compresses its answers (Next.js does by
+  default): the tunnel unpacked the body and still said it was gzip. A closed tab's event stream is
+  let go of on the runner instead of being read for as long as the dev server runs.
+- d5307c9: A screenshot or preflight of a page stuck in a loop fails at its time limit and closes the browser,
+  instead of leaving a headless Chromium running on the runner for good.
+- 5a44b57: A runner no longer gives up on an api that is only down. `perch runner connect` and hosted runners
+  counted every failed reconnect as a refused token, so an api restart or upgrade longer than about
+  seven seconds disconnected the machine for good, with nothing said. After its first registration a
+  runner now stops only when the api answers 401 or 403 to its token, says so, and exits with code 1;
+  a socket dropped in the middle of registering is retried.
+- 1182339: Deleting a project deletes its agents' worktrees too, instead of leaving copies of its code on the
+  runner, and two branches whose names flatten to one directory (`feat/x` and `feat-x`) no longer
+  share a checkout.
+- 5c9ea2d: Saving a file from the editor keeps its permissions: a script that was executable still is.
+- 037ce1b: Dependencies with critical and high advisories are moved to their first fixed versions, so the daily
+  security scan can go green again: better-auth and its passkey plugin 1.7.7, the MCP TypeScript SDK
+  1.32.0, zod 4.6.6, Vite 8.3.7 and simple-git 4.3.0, with root `overrides` holding proxy-addr,
+  body-parser, undici, @grpc/grpc-js, seroval, cross-spawn, shell-quote, launch-editor and
+  source-map-js at fixed versions until the packages that pull them in ask for them. simple-git 4
+  refuses any `GIT_*` variable handed to `.env()` that is not named in `allowEnvironment`, so the
+  runner now names the ones it passes on purpose (the prompt switch and a commit's author and
+  committer) and still never the ones that run a program; `VISUAL` joins the editor variables git
+  never inherits on a runner.
+- 10f1697: A session that works in its own worktree (a board item, a race entrant, a background run) is
+  checkpointed, diffed, reviewed and restored there. All four used to act on the project's own
+  checkout: its diff showed somebody else's changes, and Restore put the checkout's files back in
+  time. A fork of such a session keeps its worktree, and when the worktree has already gone back the
+  diff is the branch's.
+- Updated dependencies [dbaaaa6]
+- Updated dependencies [f53ea1e]
+- Updated dependencies [59a79de]
+- Updated dependencies [c9c5b2b]
+- Updated dependencies [5c84e9e]
+- Updated dependencies [cdd0741]
+- Updated dependencies [bc5da50]
+- Updated dependencies [037ce1b]
+- Updated dependencies [10f1697]
+  - @perch/events@0.2.1
+  - @perch/db@0.2.1
+
 ## 0.2.0
 
 ### Minor Changes

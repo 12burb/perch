@@ -12,6 +12,7 @@ import {
   insertWorkspace,
   listMembers,
   listWorkspacesForUser,
+  lockWorkspace,
   updateMembershipRole,
   updateWorkspace as updateWorkspaceRow,
 } from "../repos/workspaces.ts";
@@ -136,6 +137,27 @@ export function listWorkspaceMembers(db: Db, workspaceId: string) {
   return listMembers(db, workspaceId);
 }
 
+/**
+ * Takes the workspace's row for the length of `change`, which is given up if it would leave nobody
+ * owning the workspace. Counting first is not enough: two owners letting go at the same moment
+ * would each count the other.
+ */
+async function lettingGo<T>(
+  db: Db,
+  input: { workspaceId: string; userId: string },
+  change: (tx: Db) => Promise<T>,
+): Promise<T> {
+  return await db.transaction(async (tx) => {
+    await lockWorkspace(tx, input.workspaceId);
+    const membership = await findMembership(tx, input.workspaceId, input.userId);
+    if (!membership) throw PerchError.notFound("member");
+    if (membership.role === "owner" && (await countOwners(tx, input.workspaceId)) <= 1) {
+      throw PerchError.conflict("a workspace needs at least one owner", { reason: "last_owner" });
+    }
+    return await change(tx);
+  });
+}
+
 /** Changes a member's role. The last owner cannot be demoted (the workspace would be orphaned). */
 export async function changeMemberRole(
   db: Db,
@@ -145,10 +167,9 @@ export async function changeMemberRole(
   const membership = await findMembership(db, input.workspaceId, input.userId);
   if (!membership) throw PerchError.notFound("member");
   if (membership.role === input.role) return membership.role;
-  if (membership.role === "owner" && (await countOwners(db, input.workspaceId)) <= 1) {
-    throw PerchError.conflict("a workspace needs at least one owner", { reason: "last_owner" });
-  }
-  const updated = await updateMembershipRole(db, input.workspaceId, input.userId, input.role);
+  const updated = await lettingGo(db, input, (tx) =>
+    updateMembershipRole(tx, input.workspaceId, input.userId, input.role),
+  );
   if (!updated) throw PerchError.notFound("member");
   await bus.publish(
     "member.role_changed",
@@ -169,12 +190,7 @@ export async function removeMember(
   bus: Bus,
   input: { workspaceId: string; userId: string; by: ActorContext },
 ): Promise<void> {
-  const membership = await findMembership(db, input.workspaceId, input.userId);
-  if (!membership) throw PerchError.notFound("member");
-  if (membership.role === "owner" && (await countOwners(db, input.workspaceId)) <= 1) {
-    throw PerchError.conflict("a workspace needs at least one owner", { reason: "last_owner" });
-  }
-  await deleteMembership(db, input.workspaceId, input.userId);
+  await lettingGo(db, input, (tx) => deleteMembership(tx, input.workspaceId, input.userId));
   await bus.publish(
     "member.removed",
     { workspaceId: input.workspaceId, userId: input.userId },

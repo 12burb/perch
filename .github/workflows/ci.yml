@@ -260,12 +260,23 @@ jobs:
         run: |
           # The launch bar's clock for this leg starts here (task 4.13).
           echo "COMPOSE_STARTED_AT=$(date +%s000)" >> "$GITHUB_ENV"
-          docker compose up -d caddy api postgres
+          docker compose up -d caddy api postgres supervisor
           for i in $(seq 1 60); do
             if curl -fsS http://localhost/api/health >/dev/null; then break; fi
             sleep 3
           done
           curl -fsS http://localhost/api/health
+      # The one service with the Docker socket: until this step it was never started here, and it
+      # could not open the socket on a stock Engine (ADR-0179).
+      - name: The supervisor reaches the Docker Engine
+        working-directory: /tmp/perch
+        run: |
+          for i in $(seq 1 30); do
+            if docker compose logs --no-color supervisor | grep -q "supervisor started"; then exit 0; fi
+            sleep 2
+          done
+          docker compose logs --no-color supervisor
+          exit 1
       - name: The setup wizard, then sign in
         run: bun scripts/compose-smoke.ts http://localhost --since "$COMPOSE_STARTED_AT"
       - name: The restore drill (task 4.4) — back this instance up, restore it into an empty database
@@ -291,7 +302,7 @@ jobs:
           # perch init has not run when an earlier step failed.
           if [ -f /tmp/perch/docker-compose.yml ]; then
             cd /tmp/perch
-            docker compose logs --no-color api caddy | tail -n 200
+            docker compose logs --no-color api caddy supervisor | tail -n 200
             docker compose down -v
           fi
       - name: Trivy (api image and the repository)

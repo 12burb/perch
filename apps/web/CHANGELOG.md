@@ -1,5 +1,139 @@
 # @perch/web
 
+## 0.3.1
+
+### Patch Changes
+
+- 4ddc224: A file attached in a chat with a bot goes into that chat. It used to start a new chat holding only
+  the file.
+- 4bcf0d4: Links into Code mode arrive. "Open session" on a work item, and an unfurled `session:` or
+  `project:`, no longer end on "Project not found"; "Open" on a permission in the Inbox goes to the
+  session that is waiting instead of the list of projects.
+- 486d82c: Code mode is quiet when nothing happens. An open project re-rendered the whole shell without end,
+  keeping a processor core busy (and a laptop's fan on) for as long as the tab was open.
+- a29e947: A draft stays where it was typed. Opening another thread, or another chat with a bot, no longer
+  carries the unsent text along and over that thread's own draft. A chat message Perch could not
+  send goes back in the box instead of disappearing.
+- dbaaaa6: Dependencies are declared where they are used and nowhere else: the runner no longer ships
+  `@playwright/mcp` (the command in `PERCH_PLAYWRIGHT_MCP` is the operator's), `@perch/engines` drops
+  three packages it never imported, the api and the repository scripts declare the test doubles and
+  parsers they import, and `packages/ui` pins its peers exactly like everything else (the repository
+  invariant now checks peers). The lockfile is refreshed to the current workspace versions. Renovate
+  sees every pin: the agent CLIs in `deploy/agents.json` and the runner image's Bun, Playwright and
+  Hermes build arguments have regex managers, with OpenCode's SDK and binary, and Playwright's runner
+  and browser build, grouped so each pair moves together. The web app's tests are typechecked with the
+  app. On the wire: `/mcp/{id}` answers 404 for an id of a shape no connection or server has, rather
+  than a database error; the api parses the runner's `git.push`, `git.branch`, `fs.list` and `fs.read`
+  answers with their schemas instead of casting them; a preview tunnel's head frame is checked field by
+  field before a Response is built from it; and the bot SDK turns an answer that is not JSON into a
+  `PerchBotError` carrying the status and the code `bad_response` instead of throwing from its parser.
+- 3bf54ee: Editing a chat message keeps its line breaks, and pressing Edit on another message opens that
+  message's text rather than what was typed for the last one. A message that holds a file no longer
+  offers an edit that would have replaced the file.
+- 72dac88: Open files show what an agent has just written. A tab kept the text it opened with, and saving
+  from it wrote that old text over the agent's work. The file tree and the Git panel follow as well.
+  Tabs with unsaved changes are never touched.
+- 87fc5c6: Approve and Deny in the Inbox work for a bot asking to use a connection, and an answer that is refused says so instead of doing nothing.
+- ac8c442: The preview's inspector keeps working after the page reloads; before, its button stayed on but selecting did nothing.
+- ed1aa95: Dropped a `biome-ignore` on the Preview pane's shortcut effect that no longer suppressed anything,
+  so `bun run lint` is clean with no warnings.
+- f5d7065: The Markdown preview no longer leaves things out: addresses written out in the text are shown (as
+  links), and a code block inside a list or a quote keeps all of its lines instead of the first.
+- ee862f1: The Preview tab no longer reloads its page every four seconds. The member ticket the ports poll
+  mints for the preview's own origin is taken once, when the pane opens a port, a path or a reload,
+  not on every poll; the page keeps its state and scroll position, and hot reloads are hot.
+- 817c0fb: Connecting an account, adding a model provider or a model, and creating a channel keep what you typed when the server refuses it.
+- 090b090: Messages hold up under concurrency and keep to what the caller can see (ADR-0174). The Later list
+  (`GET /api/workspaces/{ws}/bookmarks`) lists only that workspace's messages in channels you can open
+  now, as a page (`limit`, `before`). A deleted message keeps no edit history and cannot be written
+  back into by a streaming reply or a card; two deletes of one reply take one off its thread's count.
+  Two presses on one interactive block are one answer and one 409; two quick edits keep every version;
+  an edit counts only the mentions it adds. In an archived channel nobody edits and only a moderator
+  deletes. The cards Perch posts about its own work (session, diff, race, deploy, queue, background,
+  preflight, plan, webhook) are refused from people and Bot API bots, a race card draws its race from
+  the api before offering Pick, and a card's "Open" link must stay on this origin. A channel's
+  `project_id` and a webhook's `connection_id` outside the workspace are 404 instead of a 500, a
+  36-character non-uuid unfurl reference is no card instead of a 500, and a stray `%` in a reaction's
+  path is no longer a 500.
+- c9c5b2b: A URL a member supplies — a connection's API base or MCP server, a brain's base URL, a push
+  endpoint — can no longer point the api at its own network: on a team instance it must be a public
+  address (push endpoints: public https), checked when it is entered (a 422 naming the field) and on
+  every request, redirects included, with a deadline and a size cap. Laptop mode, or the new
+  `PERCH_OUTBOUND_ALLOW_PRIVATE=on`, allows private addresses (ADR-0173).
+  
+  Connections: an OAuth sign-in finishes only in a browser signed in as the person who started it,
+  on the provider it was started for, and is recorded as theirs; the workspace's registered app is
+  used only with a provider's own MCP server; MCP discovery ignores metadata for another resource or
+  issuer, or with plain-http endpoints; MCP sign-in connections now refresh, once at a time, without
+  being marked invalid by a refresh another process already made; and disconnecting revokes the
+  tokens at the provider where it names a way to. The GitHub App card makes a real webhook endpoint
+  and shows its URL and one-time secret; `connection-providers` no longer returns a `webhook_url`.
+  
+  Previews reach a member's own runner only through its tunnel, whatever host it reports. A mention is
+  posted without waiting on push services, which get ten seconds per message.
+- b0c2f8d: Code mode keeps what you told it. A long session opens whole (the transcript replay reads page
+  after page until it has caught up), and a permission that arrives while a replay is on its way is
+  no longer missed. Replayed permissions show as answered instead of offering Allow / Deny again;
+  only the one the session is waiting on can be answered. Typing during a save is kept; a turn the
+  api refuses keeps its text and its context chips; a ⌘K prompt action waits until the session is
+  free and then runs, whether the pane was open or not; a run action is typed into an open terminal
+  at once; Reconnect reattaches to the same shell. Switching branches reloads the file tree and the
+  open files; opening a file from the tree keeps the session panel open; "Ask the agent to address
+  it" opens the session it started and says so; switching sessions starts the pane clean.
+  
+  Signing out releases this device's push notifications and, like signing in and signing up, loads
+  the page afresh, so nothing of one person's session is shown to the next one in the same tab.
+  Revoking a share link and removing a relation no longer report "request failed with 204", and an
+  error page from a proxy reads as "request failed with <status>". The file tree says why a listing
+  or a search failed. The Database panel draws tables and rows a hundred at a time. A workspace
+  whose slug starts with "settings" shows its own modes, and a workspace can no longer take a slug
+  that is one of the app's own paths (`settings`, `welcome`, `sign-in`, `api`, ...).
+- 037ce1b: Dependencies with critical and high advisories are moved to their first fixed versions, so the daily
+  security scan can go green again: better-auth and its passkey plugin 1.7.7, the MCP TypeScript SDK
+  1.32.0, zod 4.6.6, Vite 8.3.7 and simple-git 4.3.0, with root `overrides` holding proxy-addr,
+  body-parser, undici, @grpc/grpc-js, seroval, cross-spawn, shell-quote, launch-editor and
+  source-map-js at fixed versions until the packages that pull them in ask for them. simple-git 4
+  refuses any `GIT_*` variable handed to `.env()` that is not named in `allowEnvironment`, so the
+  runner now names the ones it passes on purpose (the prompt switch and a commit's author and
+  committer) and still never the ones that run a program; `VISUAL` joins the editor variables git
+  never inherits on a runner.
+- 961da50: The Sessions list in Code mode's sidebar follows its sessions: "Running" goes away when the round
+  ends, and a session a teammate starts shows up.
+- 6af4616: Signing in returns you to the exact link you followed, including the session or file it points at.
+- 6a651c5: A tab that lost its connection catches up when it comes back. The socket asked for the missed
+  events, and said its person was online, before the api had confirmed the subscription; with a
+  database across the network both were refused or lost, so messages, statuses and boards stayed
+  stale until a reload and nobody was shown online. When the api restarted, or can no longer replay
+  what was missed, everything on screen is read again.
+- 1c1b0cd: The session pane keeps the right transcript when you switch sessions while a replay is still on its
+  way: the old session's rows no longer land in the new one, and the new session's replay is no longer
+  skipped. The channel transcript subscribes to its workspace topic once per channel instead of once
+  per render. The sidebar draws thirty projects and a link to the rest; the Projects table and the
+  members table draw a hundred rows and a page more per ask. Two placeholders and the markdown task
+  checkbox's label go through the message catalog, and a test keeps the next literal out.
+- 8b9eec6: The browser asks before you leave Perch with unsaved files. A reload, a closed tab, or a click on
+  "All projects" in the sidebar used to drop them without a word.
+- 5df20c0: Opening another work item while one is open shows that item's description, estimate and due date.
+  The panel kept the last item's, and saving wrote the last item's description over the new one's.
+- 875bcea: Changing project in Work no longer leaves the board filtered by the last project's cycle, module or view.
+- Updated dependencies [a29e947]
+- Updated dependencies [dbaaaa6]
+- Updated dependencies [96ef352]
+- Updated dependencies [59a79de]
+- Updated dependencies [5123a44]
+- Updated dependencies [090b090]
+- Updated dependencies [c9c5b2b]
+- Updated dependencies [b0c2f8d]
+- Updated dependencies [cdd0741]
+- Updated dependencies [bc5da50]
+- Updated dependencies [037ce1b]
+- Updated dependencies [1c1b0cd]
+- Updated dependencies [10f1697]
+  - @perch/ui@0.2.1
+  - @perch/events@0.2.1
+  - @perch/bots@0.2.1
+  - @perch/api-client@0.1.1
+
 ## 0.3.0
 
 ### Minor Changes

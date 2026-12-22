@@ -138,6 +138,17 @@ export function sameVersion(tag: string, version: string): boolean {
   return tag.replace(/^v/, "") === version.replace(/^v/, "");
 }
 
+/**
+ * Whether a release is older than the version here: a pre-release (`0.4.0-rc.1`) is newer than the
+ * newest full release, which is what the releases API answers with. A build that is not a version
+ * (`dev`) is older than nothing.
+ */
+export function olderThan(tag: string, version: string): boolean {
+  const [release, here] = [tag.replace(/^v/, ""), version.replace(/^v/, "")];
+  const parses = (one: string) => /^\d+\.\d+\.\d+/.test(one);
+  return parses(release) && parses(here) && Bun.semver.order(release, here) < 0;
+}
+
 /** What came of checking who signed the checksums. */
 export type SignatureCheck = "verified" | "no-cosign" | "unsigned";
 
@@ -211,7 +222,7 @@ export async function upgrade(options: {
   arch?: string;
   fetch?: FetchLike;
   releases?: string;
-  /** Upgrade even when the release is the version already installed. */
+  /** Install the release even when it is the version already here, or an older one. */
   force?: boolean;
   /** Refuse an upgrade whose checksums carry no signature this machine can check. */
   requireSignature?: boolean;
@@ -237,7 +248,8 @@ export async function upgrade(options: {
     ...(options.fetch ? { fetch: options.fetch } : {}),
     releases,
   });
-  if (!options.force && sameVersion(release.tag, from)) {
+  // Never back to an older one unasked: its data directory may already be at a newer schema.
+  if (!options.force && (sameVersion(release.tag, from) || olderThan(release.tag, from))) {
     return { from, to: release.tag, path: target, already: true, signature: "unsigned" };
   }
 

@@ -83,6 +83,14 @@ export class BackgroundService {
     if (!channel || channel.workspaceId !== input.project.workspaceId) {
       throw PerchError.notFound("channel");
     }
+    let threadRootId: string | undefined;
+    if (input.threadRootId) {
+      const root = await getMessage(this.db, input.threadRootId);
+      if (!root || root.deletedAt || root.channelId !== channel.id) {
+        throw PerchError.notFound("message");
+      }
+      threadRootId = root.threadRootId ?? root.id;
+    }
 
     const session = await this.deps.sessions.create({
       project: input.project,
@@ -90,7 +98,7 @@ export class BackgroundService {
       by: input.by,
       title: prompt.slice(0, 120),
       channelId: channel.id,
-      threadRootId: input.threadRootId ?? null,
+      threadRootId: threadRootId ?? null,
       // The whole point: it runs to a finish line and lets go of its runner (ADR-0133).
       unattended: true,
       ...(input.engine ? { engine: input.engine } : {}),
@@ -111,7 +119,7 @@ export class BackgroundService {
           turns: 0,
         }),
       ],
-      ...(input.threadRootId ? { threadRootId: input.threadRootId } : {}),
+      ...(threadRootId ? { threadRootId } : {}),
     });
     await updateSession(this.db, session.id, { cardMessageId: card.id });
     await this.deps.bus.publish(
@@ -122,7 +130,7 @@ export class BackgroundService {
         messageId: card.id,
         authorType: "system",
         authorId: input.userId,
-        ...(input.threadRootId ? { threadRootId: input.threadRootId } : {}),
+        ...(threadRootId ? { threadRootId } : {}),
       },
       input.by,
     );

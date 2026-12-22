@@ -171,8 +171,11 @@ export class AgentBotsService {
     ]);
   }
 
-  /** Somebody pressed Approve or Deny on one of those cards. */
-  private async answered(payload: InteractionReceived): Promise<void> {
+  /**
+   * Somebody pressed Approve or Deny on one of those cards. Anybody may post a block with this id,
+   * so only one the session's own bot wrote, in the session's own channel, is the question.
+   */
+  private async answered(payload: InteractionReceived, authorBotId: string | null): Promise<void> {
     const rest = payload.block_id.startsWith(`${SESSION_PERMISSION_ACTION}:`)
       ? payload.block_id.slice(SESSION_PERMISSION_ACTION.length + 1)
       : "";
@@ -181,7 +184,8 @@ export class AgentBotsService {
     const permissionId = at < 0 ? "" : rest.slice(at + 1);
     if (!sessionId || !permissionId || payload.user.type !== "user") return;
     const session = await getSession(this.deps.db, sessionId);
-    if (!session) return;
+    if (!session?.botId || session.botId !== authorBotId) return;
+    if (session.channelId !== payload.channel_id) return;
     await this.deps.sessions.respondPermission(
       session,
       permissionId,
@@ -320,7 +324,7 @@ export class AgentBotsService {
         if (event.type !== "interaction.received") return;
         const payload = event.payload as InteractionReceived;
         if (payload.action !== SESSION_PERMISSION_ACTION) return;
-        this.guard("an answer", () => this.answered(payload));
+        this.guard("an answer", () => this.answered(payload, event.botId));
       }),
     ];
     return () => {

@@ -9,6 +9,7 @@ import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
 import { upsertGrant } from "../src/repos/connections.ts";
 import { type RunningServer, serve } from "../src/server.ts";
+import { mintToolToken } from "../src/services/mcp.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /**
@@ -239,6 +240,16 @@ describe("the MCP gateway (task 1.17)", () => {
   let sessionId = "";
   let userId = "";
 
+  /** A gateway token as Perch mints one for a session. */
+  const sessionToken = async (user = userId, session = sessionId) => ({
+    token: await mintToolToken(booted.env.sessionSecret, {
+      ws,
+      user,
+      session,
+      exp: Date.now() + 60_000,
+    }),
+  });
+
   test("an agent lists issues through the gateway, and the token stays behind", async () => {
     const owner = await signUp("Mo", "mo-mcp@perch.test");
     cookie = owner.cookie;
@@ -340,6 +351,78 @@ describe("the MCP gateway (task 1.17)", () => {
     const rows = await auditRows(cookie, ws);
     const denied = rows.find((row) => row.details.outcome === "denied");
     expect(denied?.details).toMatchObject({ tool: "list_issues", connectionId });
+  }, 30_000);
+
+  test("a tool the grant keeps for a person's yes is not one a session may just call", async () => {
+    const { token } = await sessionToken();
+    await upsertGrant(booted.db.db, {
+      connectionId,
+      subjectType: "session",
+      subjectId: sessionId,
+      allowedTools: null,
+      requiresPermission: ["create_issue"],
+      channels: null,
+      obo: true,
+      grantedBy: userId,
+    });
+    const listed = await rpc(gatewayUrl, token, { method: "tools/list", params: {} });
+    expect(toolNames(listed.json)).toEqual(["list_issues"]);
+    const before = called.length;
+    const refused = await rpc(gatewayUrl, token, {
+      method: "tools/call",
+      params: { name: "create_issue", arguments: { title: "nobody said yes" } },
+    });
+    expect(JSON.stringify(refused.json)).toContain("person's permission");
+    expect(called.length).toBe(before);
+    const rows = await auditRows(cookie, ws);
+    expect(
+      rows.some((row) => row.details.tool === "create_issue" && row.details.outcome === "denied"),
+    ).toBe(true);
+  }, 30_000);
+
+  test("a session's token stops working when its person leaves the workspace", async () => {
+    // A workspace connection, which outlives anybody's membership, granted to Pat's session.
+    const pat = await signUp("Pat", "pat-mcp@perch.test");
+    const patId = ((await call("/api/me", pat.cookie)) as { body: { id: string } }).body.id;
+    const invite = (await call(`/api/workspaces/${ws}/invites`, cookie, {
+      method: "POST",
+      json: { email: "pat-mcp@perch.test", role: "member" },
+    })) as { body: { accept_url: string } };
+    const code = invite.body.accept_url.split("/invite/")[1] ?? "";
+    await call(`/api/invites/${code}/accept`, pat.cookie, { method: "POST" });
+    const shared = (await call(`/api/workspaces/${ws}/connections`, cookie, {
+      method: "POST",
+      json: {
+        kind: "token",
+        provider: "github",
+        owner_type: "workspace",
+        token: PAT,
+        api_base: upstreamUrl,
+        mcp_url: `${upstreamUrl}/mcp`,
+      },
+    })) as { status: number; body: { id: string } };
+    expect(shared.status).toBe(201);
+    const patSession = crypto.randomUUID();
+    await upsertGrant(booted.db.db, {
+      connectionId: shared.body.id,
+      subjectType: "session",
+      subjectId: patSession,
+      allowedTools: null,
+      requiresPermission: null,
+      channels: null,
+      obo: false,
+      grantedBy: userId,
+    });
+    const { token } = await sessionToken(patId, patSession);
+    const url = `${base}/mcp/${shared.body.id}`;
+    const list = { method: "tools/list", params: {} };
+    expect((await rpc(url, token, list)).status).toBe(200);
+
+    const removed = await call(`/api/workspaces/${ws}/members/${patId}`, cookie, {
+      method: "DELETE",
+    });
+    expect(removed.status).toBe(204);
+    expect((await rpc(url, token, list)).status).toBe(401);
   }, 30_000);
 
   test("no token, no gateway", async () => {

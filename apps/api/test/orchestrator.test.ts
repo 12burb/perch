@@ -28,13 +28,18 @@ let channel = "";
 let robin = { cookie: "", id: "" };
 
 /** What each bot does when it is asked: text, or a call to a tool. */
-type Move = { text: string } | { tool: string; args: unknown };
+type Move = { after?: number } & (
+  | { text: string; rest?: string }
+  | { tool: string; args: unknown }
+);
 /** Per handle, the moves in order; the last one repeats once the list runs out. */
 const MOVES = new Map<string, Move[]>();
+/** Every request the model was sent, which is what a bot was told. */
+const asked: string[] = [];
 
 function completion(step: Move): Response {
   const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
+    async start(controller) {
       const send = (payload: unknown) =>
         controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`));
       const head = { id: "1", object: "chat.completion.chunk", created: 1, model: "stub-1" };
@@ -43,6 +48,13 @@ function completion(step: Move): Response {
           ...head,
           choices: [{ index: 0, delta: { content: step.text }, finish_reason: null }],
         });
+        if (step.rest) {
+          await Bun.sleep(1_500);
+          send({
+            ...head,
+            choices: [{ index: 0, delta: { content: step.rest }, finish_reason: null }],
+          });
+        }
       } else {
         send({
           ...head,
@@ -84,10 +96,12 @@ beforeAll(async () => {
       if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "stub-1" }] });
       if (!url.pathname.endsWith("/chat/completions")) return new Response("no", { status: 404 });
       const body = (await request.json()) as { messages: { role: string; content: unknown }[] };
+      asked.push(JSON.stringify(body.messages));
       const system = body.messages.find((one) => one.role === "system");
       const handle = /writing @([a-z0-9_-]+)/.exec(String(system?.content ?? ""))?.[1] ?? "";
       const moves = MOVES.get(handle) ?? [{ text: "Nothing to add." }];
       const step = moves.length > 1 ? (moves.shift() ?? moves[0]) : moves[0];
+      if (step?.after) await Bun.sleep(step.after);
       return completion(step ?? { text: "Nothing to add." });
     },
   });
@@ -288,6 +302,25 @@ describe("orchestrators (task 3.10)", () => {
       mine.filter((row) => (row.blocks[0]?.text ?? "").includes("Here is the issue")),
     ).toHaveLength(1);
   }, 180_000);
+
+  test("an answer that began before the wait is heard, and heard to its end", async () => {
+    await makeBot("wren", "Wren", { tools: ["mention", "wait_for_replies"] });
+    MOVES.set("wren", [
+      { tool: "mention", args: { handle: "julius", text: "what happened this week?" } },
+      // The model takes a moment to decide to wait, and by then Julius is already talking.
+      { tool: "wait_for_replies", args: { handles: ["julius"] }, after: 700 },
+      { text: "Passed on." },
+    ]);
+    MOVES.set("julius", [{ text: "Two launches", rest: " and a merger." }]);
+    asked.length = 0;
+    const started = performance.now();
+    expect((await say("<@wren> ask Julius about the week")).status).toBe(201);
+    await booted.bots.settled();
+    const told = asked.at(-1) ?? "";
+    expect(told).not.toContain("nobody answered in time");
+    expect(told).toContain("@julius: Two launches and a merger.");
+    expect(performance.now() - started).toBeLessThan(20_000);
+  }, 120_000);
 
   test("only an orchestrator may split a job; anybody else is told so", async () => {
     MOVES.set("hopeful", [

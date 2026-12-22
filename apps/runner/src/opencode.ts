@@ -210,6 +210,9 @@ export function serverKey(cwd: string, env: Record<string, string>, external: bo
 /** The OpenCode servers of this runner: one per project directory and environment, started on first use. */
 export class OpenCodeHost {
   private readonly servers = new Map<string, Server>();
+  /** Servers on their way up, so two sessions opened together share one rather than orphan one. */
+  private readonly starting = new Map<string, Promise<Server>>();
+  private closed = false;
 
   private readonly options: OpenCodeOptions;
 
@@ -230,8 +233,19 @@ export class OpenCodeHost {
       user === null ? env : { ...env, "perch:run-as": user },
       Boolean(this.options.baseUrl),
     );
-    const existing = this.servers.get(key);
+    const existing = this.servers.get(key) ?? this.starting.get(key);
     if (existing) return existing;
+    const started = this.start(key, cwd, env, user).finally(() => this.starting.delete(key));
+    this.starting.set(key, started);
+    return started;
+  }
+
+  private async start(
+    key: string,
+    cwd: string,
+    env: Record<string, string>,
+    user: RunAs,
+  ): Promise<Server> {
     let url: string;
     let proc: ChildProcess | null = null;
     if (this.options.baseUrl) {
@@ -249,6 +263,10 @@ export class OpenCodeHost {
       );
       url = started.url;
       proc = started.proc;
+      if (this.closed) {
+        proc.kill();
+        throw new Error("the runner is shutting down");
+      }
       proc.on("exit", () => {
         const current = this.servers.get(key);
         if (current?.proc === proc) {
@@ -299,6 +317,7 @@ export class OpenCodeHost {
   }
 
   closeAll(): void {
+    this.closed = true;
     for (const [key, server] of this.servers) {
       this.servers.delete(key);
       server.events.close();
@@ -417,6 +436,8 @@ const RESPONSES: Record<PermissionAnswer, "once" | "always" | "reject"> = {
 export class OpenCodeSession {
   private turn: Turn | null = null;
   private pending: { id: string; sessionID: string } | null = null;
+  /** Permissions asked while one was already waiting (parallel tools): shown one at a time. */
+  private readonly queued: Permission[] = [];
   private readonly children = new Set<string>();
   /** Files reported so far and their content then, so a cumulative session diff repeats nothing. */
   private readonly known = new Map<string, string>();
@@ -519,6 +540,7 @@ export class OpenCodeSession {
       off();
       this.turn = null;
       this.pending = null;
+      this.queued.length = 0;
     }
   }
 
@@ -563,6 +585,12 @@ export class OpenCodeSession {
         const permission = event.properties;
         if (!this.ownsEvent(permission.sessionID)) return;
         this.onPermission(permission);
+        return;
+      }
+      case "permission.replied": {
+        // Settled on the server (a rejection takes the others with it): nothing left to ask.
+        const at = this.queued.findIndex((one) => one.id === event.properties.permissionID);
+        if (at >= 0) this.queued.splice(at, 1);
         return;
       }
       case "session.error": {
@@ -629,6 +657,10 @@ export class OpenCodeSession {
   }
 
   private onPermission(permission: Permission): void {
+    if (this.pending && this.pending.id !== permission.id) {
+      if (!this.queued.some((one) => one.id === permission.id)) this.queued.push(permission);
+      return;
+    }
     this.pending = { id: permission.id, sessionID: permission.sessionID };
     this.options.emit({
       type: "permission",
@@ -647,12 +679,17 @@ export class OpenCodeSession {
     if (!this.pending || this.pending.id !== permissionId) return false;
     const pending = this.pending;
     this.pending = null;
-    const result = await this.server.client.postSessionIdPermissionsPermissionId({
-      path: { id: pending.sessionID, permissionID: pending.id },
-      body: { response: RESPONSES[answer] },
-    });
-    if (result.error) throw new Error(describeError(result.error));
-    return true;
+    try {
+      const result = await this.server.client.postSessionIdPermissionsPermissionId({
+        path: { id: pending.sessionID, permissionID: pending.id },
+        body: { response: RESPONSES[answer] },
+      });
+      if (result.error) throw new Error(describeError(result.error));
+      return true;
+    } finally {
+      const next = this.queued.shift();
+      if (next && this.turn) this.onPermission(next);
+    }
   }
 
   /** Aborts the running round; the prompt then answers with an aborted message. */

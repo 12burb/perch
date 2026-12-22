@@ -132,6 +132,10 @@ in their inbox — and it runs only once somebody says yes. See
 [Tools from an MCP server](bots.md#tools-from-an-mcp-server). A bot outside Perch calling over the
 Bot API has nobody to ask, so such a tool is refused to it outright.
 
+A grant can also name the **channels** it is for (`channels`, each a name or an id). The bot has
+those tools when it is asked in one of them and nowhere else; the Bot API's `tools.call` names no
+channel, so a grant limited to some does not cover it.
+
 Granting a connection the **workspace** owns, or taking such a grant away, is an admin's call
 (`connections.admin`), like disconnecting it; a member grants only their own connections. Revoking
 a grant names the connection it is on, and finds nothing on any other.

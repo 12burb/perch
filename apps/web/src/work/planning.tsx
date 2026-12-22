@@ -33,6 +33,17 @@ export type WorkSearch = {
   item?: string;
 };
 
+/** Another project's board: everything the URL narrows it by belongs to the project left behind. */
+export function toProject(project: string) {
+  return {
+    project,
+    cycle: undefined,
+    module: undefined,
+    view: undefined,
+    item: undefined,
+  } satisfies { [K in keyof WorkSearch]?: string | undefined };
+}
+
 /** What Work mode is looking at right now, out of the URL. */
 export function useWorkSearch(): WorkSearch {
   return useSearch({ strict: false }) as WorkSearch;
@@ -74,7 +85,7 @@ export function WorkProjectsSection(props: { workspace: MyWorkspace }) {
             key={project.id}
             label={project.name}
             active={here && chosen === project.id}
-            onSelect={() => go({ project: project.id, cycle: undefined, item: undefined })}
+            onSelect={() => go(toProject(project.id))}
           />
         ))
       )}

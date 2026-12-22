@@ -170,10 +170,18 @@ describe("bot plumbing (task 2.6)", () => {
     expect(mentionsIn("morning <@news> and @Robin")).toEqual(["news", "robin"]);
     expect(mentionsIn("an email@example.com is not one")).toEqual([]);
     expect(readable("<p>Hello <b>world</b></p><script>steal()</script>")).toBe("Hello world");
+    expect(readable("<STYLE>p{}</style>1 < 2 <> <b>3</b> <script>left open")).toBe("1 3 left open");
+    // A page nobody would write by accident: read in one go, not one try per bracket.
+    const started = performance.now();
+    for (const piece of ["<", "<script", "<style"]) readable(piece.repeat(200_000 / piece.length));
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   test("a bot cannot be pointed at the network Perch runs on", () => {
     expect(() => fetchable("https://example.test/page")).not.toThrow();
+    // Names that merely begin the way a private IPv6 address does.
+    expect(() => fetchable("https://fda.gov/")).not.toThrow();
+    expect(() => fetchable("https://fcbarcelona.com/")).not.toThrow();
     for (const url of [
       "http://localhost:3000/",
       "http://127.0.0.1/",
@@ -181,6 +189,8 @@ describe("bot plumbing (task 2.6)", () => {
       "http://169.254.169.254/latest/meta-data/",
       "http://192.168.0.5/",
       "http://[::1]/",
+      "http://[fd00::1]/",
+      "http://[fc00::1]/",
       "file:///etc/passwd",
       "not a url",
     ]) {

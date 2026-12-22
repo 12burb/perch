@@ -258,6 +258,7 @@ export class RepoIndexService {
           ),
           ...(credential?.baseUrl ? { baseUrl: credential.baseUrl } : {}),
           ...(apiKey ? { apiKey } : {}),
+          ...(credential ? { fetch: this.deps.brains.fetchFor(credential) } : {}),
         });
         for (let i = 0; i < slice.length; i++) {
           const chunk = slice[i];
@@ -320,6 +321,7 @@ export class RepoIndexService {
         input: [input.query],
         ...(credential?.baseUrl ? { baseUrl: credential.baseUrl } : {}),
         ...(apiKey ? { apiKey } : {}),
+        ...(credential ? { fetch: this.deps.brains.fetchFor(credential) } : {}),
       });
       if (!vector) return [];
       return await searchVector(this.deps.db, {

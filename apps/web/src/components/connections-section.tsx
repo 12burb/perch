@@ -388,8 +388,8 @@ function Connect(props: {
             owner_type: scope,
             ...base,
           },
+      { onSuccess: () => form.reset() },
     );
-    form.reset();
   }
 
   return (

@@ -246,6 +246,9 @@ export function applyElementEdit(code: string, at: ElementAt, edit: ElementEdit)
       return { ok: false, reason: "a class list cannot contain a double quote" };
     }
     if (attribute?.value) {
+      if (edit.className.includes(code[attribute.value.end] ?? "")) {
+        return { ok: false, reason: "a class list cannot contain the quote it is written in" };
+      }
       edits.push({ start: attribute.value.start, end: attribute.value.end, text: edit.className });
     } else if (attribute) {
       return { ok: false, reason: `${attribute.name} here has no value to change` };
@@ -263,8 +266,9 @@ export function applyElementEdit(code: string, at: ElementAt, edit: ElementEdit)
   if (edit.text !== undefined) {
     const span = textSpan(code, tag);
     if ("ok" in span) return span;
-    if (edit.text.includes("<") || edit.text.includes("{")) {
-      return { ok: false, reason: "text cannot contain < or {, which would be markup" };
+    // JSX takes all four for markup: a lone `>` or `}` in the text stops the file compiling.
+    if (/[<>{}]/.test(edit.text)) {
+      return { ok: false, reason: "text cannot contain <, >, { or }, which would be markup" };
     }
     edits.push({ start: span.start, end: span.end, text: edit.text });
     changed.push("text");

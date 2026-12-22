@@ -4,7 +4,7 @@
  * when a preview domain is given) into a directory. Interactive when a TTY is attached and a value
  * is missing; otherwise the flags are required.
  */
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { generateMasterKey } from "@perch/vault";
@@ -23,7 +23,8 @@ Options:
   --dns-token <token>       the provider token (optional; can be added to .env later)
   --telemetry               opt in to the daily anonymous ping (off by default; the wizard asks too)
   --image-tag <tag>         perch image tag to pin (default: this CLI's version)
-  --force                   overwrite files that already exist
+  --force                   overwrite files that already exist; an existing .env keeps its
+                            PERCH_MASTER_KEY and POSTGRES_PASSWORD, and is copied to .env.old
   --yes                     never prompt; fail when a required value is missing
   -h, --help                show this help`;
 
@@ -44,10 +45,30 @@ function randomPassword(): string {
   return Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("base64url");
 }
 
+export type InitSecrets = { masterKey: string; postgresPassword: string };
+
+/**
+ * The two secrets a deployment cannot change its mind about: the vault is sealed with the one, and
+ * the database volume was initialised with the other. A directory that already has them keeps them,
+ * so `--force` refreshes a deployment's files rather than locking it out of its own data.
+ */
+export function initSecrets(dir: string): InitSecrets {
+  const path = join(resolve(dir), ".env");
+  const text = existsSync(path) ? readFileSync(path, "utf8") : "";
+  const existing = (name: string) => {
+    const value = new RegExp(`^${name}=(.*)$`, "m").exec(text)?.[1]?.trim() ?? "";
+    return value.replace(/^(["'])(.*)\1$/, "$2");
+  };
+  return {
+    masterKey: existing("PERCH_MASTER_KEY") || generateMasterKey(),
+    postgresPassword: existing("POSTGRES_PASSWORD") || randomPassword(),
+  };
+}
+
 /** Renders the three files; pure so tests can check the exact output. */
 export function renderInit(
   options: InitOptions,
-  secrets = { masterKey: generateMasterKey(), postgresPassword: randomPassword() },
+  secrets: InitSecrets = initSecrets(options.dir),
 ): InitFiles {
   const url = new URL(options.publicUrl);
   const lines = [
@@ -93,6 +114,8 @@ export function writeInit(options: InitOptions, files: InitFiles): string[] {
     if (existsSync(path) && !options.force) {
       throw new Error(`${path} exists; pass --force to overwrite`);
     }
+    // What else was set in it (mail, sign-in, limits) is the operator's to carry over.
+    if (name === ".env" && existsSync(path)) copyFileSync(path, `${path}.old`);
     writeFileSync(path, content, { mode: name === ".env" ? 0o600 : 0o644 });
     written.push(path);
   }

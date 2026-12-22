@@ -20,6 +20,7 @@ import {
   inboxQuery,
 } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
+import { answerItem, each } from "./answer.ts";
 
 /** The sidebar's four sections, as what each one asks the api for. */
 export const INBOX_FILTERS = ["needs-you", "mentions", "threads", "later"] as const;
@@ -90,48 +91,41 @@ export function InboxMain(props: { filter: InboxFilter; userId: string }) {
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["inbox"] });
 
+  // Whatever came of it, the queue is asked for again: an item somebody else dealt with is gone.
   const resolve = useMutation({
-    mutationFn: async (ids: string[]) => {
-      for (const id of ids) {
+    mutationFn: (ids: string[]) =>
+      each(ids, async (id) => {
         const result = await api.POST("/api/inbox/{id}/resolve", { params: { path: { id } } });
         if (result.error) throw new RequestFailed(result.response.status, result.error);
-      }
-    },
-    onSuccess: invalidate,
+      }),
+    onSettled: invalidate,
   });
 
-  /** A permission item points at the session and the ask: `<session>:<permission>` (task 2.10). */
   const answer = useMutation({
-    mutationFn: async (input: { ids: string[]; decision: "allow" | "deny" }) => {
-      for (const id of input.ids) {
-        const item = items.find((one) => one.id === id);
-        if (!item) continue;
-        const cut = item.ref_id.lastIndexOf(":");
-        const session = item.ref_id.slice(0, cut);
-        const permission = item.ref_id.slice(cut + 1);
-        if (!session || !permission) continue;
-        unwrap(
-          await api.POST("/api/sessions/{s}/permissions/{id}", {
-            params: { path: { s: session, id: permission } },
-            body: { answer: input.decision },
-          }),
-        );
-      }
-    },
-    onSuccess: invalidate,
+    mutationFn: (input: { ids: string[]; decision: "allow" | "deny" }) =>
+      each(
+        items.filter((one) => input.ids.includes(one.id)),
+        (item) => answerItem(api, item, input.decision),
+      ),
+    onSettled: invalidate,
   });
 
   const snooze = useMutation({
-    mutationFn: async (ids: string[]) => {
+    mutationFn: (ids: string[]) => {
       const until = tomorrow().toISOString();
-      for (const id of ids) {
+      return each(ids, async (id) => {
         unwrap(
           await api.POST("/api/inbox/{id}/snooze", { params: { path: { id } }, body: { until } }),
         );
-      }
+      });
     },
-    onSuccess: invalidate,
+    onSettled: invalidate,
   });
+
+  /** One line for the last thing done, so an old refusal does not outlive the next try. */
+  const last = [resolve, answer, snooze].reduce((one, other) =>
+    other.submittedAt > one.submittedAt ? other : one,
+  );
 
   return (
     // The list is the landmark (InboxList labels itself), so this is a plain box around it.
@@ -142,6 +136,11 @@ export function InboxMain(props: { filter: InboxFilter; userId: string }) {
           {t("inbox.waiting", { count: queue.data?.open ?? 0 })}
         </span>
       </header>
+      {last.error ? (
+        <p role="alert" className="px-3 pt-2 text-sm text-danger">
+          {last.error.message}
+        </p>
+      ) : null}
       <div className="min-h-0 flex-1 overflow-auto py-2">
         <InboxList
           rows={items.map(rowOf)}

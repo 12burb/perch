@@ -150,6 +150,19 @@ function frames(stream: RunnerStream): AsyncIterable<TunnelFrame> {
   };
 }
 
+/** Codings `fetch` unpacks by itself, leaving the header that announced them in place. */
+const UNPACKED = /^(x-)?gzip$|^deflate$|^br$|^zstd$/i;
+
+/**
+ * The answer's headers as they fit the bytes sent on: `fetch` has unpacked the body (the api needs it
+ * readable, to put the inspector in a page), so its coding and its packed length no longer hold.
+ */
+function unpackedHeaders(answer: Response): [string, string][] {
+  const headers = [...answer.headers.entries()] as [string, string][];
+  if (!UNPACKED.test(answer.headers.get("content-encoding")?.trim() ?? "")) return headers;
+  return headers.filter(([name]) => !/^content-(encoding|length)$/i.test(name));
+}
+
 /** One plain HTTP round trip: the request's body in, the response's head and body out. */
 async function relayRequest(
   stream: RunnerStream,
@@ -173,21 +186,28 @@ async function relayRequest(
       })
     : undefined;
 
+  // The browser that asked is gone: so is the request. An event stream (every dev server's reload
+  // channel) would otherwise be read here, for nobody, for as long as the dev server runs.
+  const gone = new AbortController();
+  stream.onClose(() => gone.abort());
   const answer = await fetch(url, {
     method: params.method,
     headers,
     ...(body ? { body, duplex: "half" } : {}),
     redirect: "manual",
+    signal: gone.signal,
   } as RequestInit & { duplex?: "half" });
 
   send(stream, {
     kind: "head",
     status: answer.status,
     statusText: answer.statusText,
-    headers: [...answer.headers.entries()],
+    headers: unpackedHeaders(answer),
   });
   if (answer.body) {
     const reader = answer.body.getReader();
+    // Nobody is reading any more: an event stream would otherwise stay open on the dev server.
+    stream.onClose(() => void reader.cancel().catch(() => {}));
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;

@@ -223,6 +223,63 @@ describe("the proxy", () => {
     }
   });
 
+  test("a compressed answer arrives readable: fetch has already unpacked it", async () => {
+    const page = "<!doctype html><title>gz</title>".repeat(50);
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => {
+        const body = Bun.gzipSync(page);
+        return new Response(body, {
+          headers: { "content-encoding": "gzip", "content-length": String(body.byteLength) },
+        });
+      },
+    });
+    try {
+      const answered = await proxyRequest({
+        target: { host: "127.0.0.1", port: server.port as number },
+        path: "/",
+        request: new Request("https://perch.test/", { headers: { "accept-encoding": "gzip" } }),
+      });
+      expect(await answered.clone().text()).toBe(page);
+      expect(answered.headers.get("content-encoding")).toBeNull();
+      expect(answered.headers.get("content-length")).toBeNull();
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("the time limit is for the answer to begin, not for a stream to end", async () => {
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        new Response(
+          new ReadableStream({
+            async start(controller) {
+              for (const line of ["data: one\n\n", "data: two\n\n"]) {
+                controller.enqueue(new TextEncoder().encode(line));
+                await Bun.sleep(400);
+              }
+              controller.close();
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    });
+    try {
+      const answered = await proxyRequest({
+        target: { host: "127.0.0.1", port: server.port as number },
+        path: "/events",
+        request: new Request("https://perch.test/events"),
+        timeoutMs: 300,
+      });
+      expect(await answered.text()).toBe("data: one\n\ndata: two\n\n");
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("nothing listening is a named failure, not a hung request", async () => {
     // Port 1 needs root to bind, so nothing of ours is on it.
     await expect(

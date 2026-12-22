@@ -33,6 +33,8 @@ export type UpstreamOptions = {
   /** Extra headers a provider's MCP server asks for. */
   headers?: Record<string, string>;
   timeoutMs?: number;
+  /** What makes the requests, when the server's URL is one the platform's fetch may not follow. */
+  fetch?: (input: string, init?: RequestInit) => Promise<Response>;
 };
 
 /**
@@ -43,8 +45,12 @@ export async function openUpstream(options: UpstreamOptions): Promise<Client> {
   const headers: Record<string, string> = { ...options.headers };
   if (options.token) headers.authorization = `Bearer ${options.token}`;
   const client = new Client({ name: "perch", version: "1" }, { capabilities: {} });
+  const call = options.fetch;
   const transport = new StreamableHTTPClientTransport(new URL(options.url), {
     requestInit: { headers },
+    ...(call
+      ? { fetch: (input: string | URL, init?: RequestInit) => call(String(input), init) }
+      : {}),
   });
   try {
     await client.connect(transport);

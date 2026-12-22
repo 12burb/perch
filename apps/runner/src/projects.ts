@@ -6,6 +6,7 @@
  * devcontainer.json (JSONC) and runs the devcontainer's postCreateCommand.
  */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { platform } from "node:os";
 import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import {
   JSON_RPC_ERRORS,
@@ -16,6 +17,7 @@ import {
 } from "@perch/events";
 import { simpleGit } from "simple-git";
 import { childEnv } from "./env.ts";
+import { collect, killTree, shell } from "./exec.ts";
 import {
   assertCredentialTransport,
   gitAuth,
@@ -72,11 +74,19 @@ export function scrubUrl(text: string): string {
 
 /**
  * Runs git with an explicit environment, as `user` (a member, nobody, or `CREDENTIALED_GIT` when it
- * holds a credential; ADR-0171); returns its (scrubbed) output, throws on a non-zero exit.
+ * holds a credential; ADR-0171); throws on a non-zero exit. Returns what git said, both streams
+ * scrubbed and trimmed, for a person to read; `raw` returns stdout exactly as git wrote it, for a
+ * caller that reads data out of it (a diff's last blank line and its URLs are part of the diff).
  */
 export async function runGit(
   args: string[],
-  options: { cwd: string; env: Record<string, string>; timeoutMs: number; user: RunAs },
+  options: {
+    cwd: string;
+    env: Record<string, string>;
+    timeoutMs: number;
+    user: RunAs;
+    raw?: boolean;
+  },
 ): Promise<string> {
   // A workspace's repositories are its members' together (ADR-0171): see Isolation.git.
   const safe = isolation() ? ["-c", "safe.directory=*"] : [];
@@ -100,7 +110,7 @@ export async function runGit(
     const detail = scrubUrl(stderr.trim().split("\n").slice(-3).join(" ")) || `exit ${exitCode}`;
     throw new Error(`git ${args.includes("clone") ? "clone" : verb} failed: ${detail}`);
   }
-  return scrubUrl(`${stdout}${stderr}`.trim());
+  return options.raw ? stdout : scrubUrl(`${stdout}${stderr}`.trim());
 }
 
 export function projectsRoot(env: Record<string, string | undefined> = process.env): string {
@@ -109,6 +119,11 @@ export function projectsRoot(env: Record<string, string | undefined> = process.e
 
 export function projectDir(root: string, workspaceId: string, projectId: string): string {
   return join(root, workspaceId, projectId);
+}
+
+/** Where a project's worktrees live: one directory beside the project's own. */
+export function worktreesDir(dir: string): string {
+  return `${dir}.worktrees`;
 }
 
 /**
@@ -198,31 +213,44 @@ function postCreateCommandOf(devcontainer: unknown): string | null {
 
 const OUTPUT_LIMIT = 64 * 1024;
 
+/**
+ * The devcontainer's command, with a budget that covers all of it: on a timeout the whole tree goes,
+ * as `exec`'s does, since a child left holding the pipe would keep the setup waiting on it.
+ */
 export async function runPostCreate(
   dir: string,
   command: string,
   timeoutMs: number,
   user: RunAs = null,
 ): Promise<{ command: string; exitCode: number; output: string }> {
-  const run = asUser(user, ["sh", "-c", command], childEnv(process.env, { CI: "1", PERCH: "1" }));
+  // A devcontainer's command is written for a POSIX shell, on Windows too, where Git brings one.
+  const { argv, group } =
+    platform() === "win32" ? { argv: ["sh", "-c", command], group: false } : shell(command);
+  const run = asUser(user, argv, childEnv(process.env, { CI: "1", PERCH: "1" }));
   const proc = Bun.spawn(run.argv, {
     cwd: dir,
+    stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
     env: run.env,
   });
-  const timer = setTimeout(() => proc.kill(), timeoutMs);
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
+  const out = collect(proc.stdout, OUTPUT_LIMIT);
+  const err = collect(proc.stderr, OUTPUT_LIMIT);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    killTree(proc, group);
+    out.stop();
+    err.stop();
+  }, timeoutMs);
+  const [stdout, stderr, exitCode] = await Promise.all([out.text, err.text, proc.exited]);
   clearTimeout(timer);
   const output = `${stdout}${stderr ? `\n${stderr}` : ""}`;
+  const shown = output.length > OUTPUT_LIMIT ? `${output.slice(0, OUTPUT_LIMIT)}\n…` : output;
   return {
     command,
     exitCode,
-    output: output.length > OUTPUT_LIMIT ? `${output.slice(0, OUTPUT_LIMIT)}\n…` : output,
+    output: timedOut ? `${shown}\n(stopped after ${Math.round(timeoutMs / 1000)} s)` : shown,
   };
 }
 
@@ -254,6 +282,7 @@ export async function setupProject(
   const dir = projectDir(options.root, params.workspace_id, params.project);
   prepareWorkspaceDir(join(options.root, params.workspace_id));
   if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  rmSync(worktreesDir(dir), { recursive: true, force: true });
   // Made here, before anything is put in it: on a hosted runner it is the workspace's, setgid and
   // group-writable, whoever fills it (ADR-0171).
   prepareProjectDir(dir);
@@ -348,6 +377,8 @@ export async function removeProject(
 ): Promise<{ removed: boolean }> {
   const dir = projectDir(options.root, params.workspace_id, params.project);
   if (!existsSync(dir)) return { removed: false };
+  // Its worktrees sit beside it and are its files too: nothing else ever removes them.
+  rmSync(worktreesDir(dir), { recursive: true, force: true });
   rmSync(dir, { recursive: true, force: true });
   return { removed: true };
 }

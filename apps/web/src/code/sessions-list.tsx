@@ -6,11 +6,25 @@
 import "@perch/ui/i18n/code";
 import { Button, Field, Input, SidebarItem, SidebarSection, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useState } from "react";
 import { api, unwrap } from "../lib/api.ts";
 import { modelProfilesQuery, sessionsQuery } from "../lib/queries.ts";
+import { getSocket } from "../lib/ws.ts";
 
 const ENGINES = ["acp", "opencode", "cli-harness"] as const;
+
+/** Refetches the list as its sessions start, wait on somebody and stop, whoever runs them. */
+export function useLiveSessions(workspaceId: string, projectId: string): void {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    const socket = getSocket();
+    socket.subscribe(`ws:${workspaceId}`);
+    return socket.onEvent((envelope) => {
+      if (envelope.topic !== `ws:${workspaceId}` || !envelope.type.startsWith("session.")) return;
+      void queryClient.invalidateQueries({ queryKey: ["sessions", workspaceId, projectId] });
+    });
+  }, [queryClient, workspaceId, projectId]);
+}
 
 export function SessionsSection(props: {
   workspaceId: string;
@@ -18,6 +32,7 @@ export function SessionsSection(props: {
   activeSessionId: string | null;
   onOpen: (sessionId: string) => void;
 }) {
+  useLiveSessions(props.workspaceId, props.projectId);
   const sessions = useQuery(sessionsQuery(props.workspaceId, props.projectId));
   const brains = useQuery(modelProfilesQuery(props.workspaceId));
   const queryClient = useQueryClient();

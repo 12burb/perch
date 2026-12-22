@@ -4,7 +4,7 @@
  */
 import type { Db, InboxItem, InboxKind, InboxStatus, NewInboxItem } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, like, ne, sql } from "drizzle-orm";
 
 const { inboxItems } = schema;
 
@@ -95,7 +95,10 @@ export async function setStatus(
   return row ?? null;
 }
 
-/** Resolves whatever item points at this thing, if one is still open (an answer, a fix, a read). */
+/**
+ * Resolves whatever item points at this thing, if it is not resolved yet (an answer, a fix, a
+ * read). A snoozed one too: it would otherwise wake up for something that is over.
+ */
 export async function resolveRef(
   db: Db,
   input: { kind: InboxKind; refType: string; refId: string; userId?: string | undefined },
@@ -109,6 +112,25 @@ export async function resolveRef(
   return db
     .update(inboxItems)
     .set({ status: "resolved", resolvedAt: new Date(), updatedAt: new Date() })
-    .where(and(...where, eq(inboxItems.status, "open")))
+    .where(and(...where, ne(inboxItems.status, "resolved")))
     .returning();
+}
+
+/** A round that is over waits on nobody, whatever its session had asked for and never heard. */
+export async function resolveSessionPermissions(
+  db: Db,
+  session: { id: string; userId: string },
+): Promise<void> {
+  await db
+    .update(inboxItems)
+    .set({ status: "resolved", resolvedAt: new Date(), updatedAt: new Date() })
+    .where(
+      and(
+        eq(inboxItems.userId, session.userId),
+        eq(inboxItems.kind, "permission"),
+        eq(inboxItems.refType, "session_permission"),
+        like(inboxItems.refId, `${session.id}:%`),
+        ne(inboxItems.status, "resolved"),
+      ),
+    );
 }

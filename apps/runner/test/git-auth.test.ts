@@ -233,6 +233,67 @@ describe.skipIf(!posix)(
       }
     }, 60_000);
 
+    test("a second push URL on another host is refused before git pushes", async () => {
+      const elsewhere = startGitHost("not-this-token");
+      try {
+        for (const url of [host.url, elsewhere.url])
+          Bun.spawnSync(["git", "config", "--add", "remote.origin.pushurl", url], { cwd: dir });
+        const before = host.seen.length;
+        await expect(
+          gitPush(opts(), { ...ctx, auth: { kind: "token", token: TOKEN } }),
+        ).rejects.toThrow(new RegExp(new URL(elsewhere.url).host.replace(/\./g, "\\.")));
+        expect(elsewhere.seen).toEqual([]);
+        expect(host.seen.length).toBe(before);
+      } finally {
+        Bun.spawnSync(["git", "config", "--unset-all", "remote.origin.pushurl"], { cwd: dir });
+        elsewhere.stop();
+      }
+    }, 60_000);
+
+    test("a program the repository names for prompts or signatures never runs with the token", async () => {
+      const program = (name: string, saw: string) => {
+        const path = join(trap, name);
+        writeFileSync(path, `#!/bin/sh\nenv > ${JSON.stringify(saw)}\necho x\n`);
+        chmodSync(path, 0o755);
+        return path;
+      };
+      const git = (cwd: string, ...args: string[]) => {
+        const out = Bun.spawnSync(
+          ["git", "-c", "user.name=T", "-c", "user.email=t@perch.test", ...args],
+          { cwd, stderr: "pipe" },
+        );
+        if (out.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${out.stderr}`);
+      };
+      // The askpass: git asks it wherever no helper answers, here for a host Perch's is not for.
+      const asked = join(trap, "askpass-saw");
+      git(dir, "config", "core.askPass", program("askpass", asked));
+      const auth = gitAuth(
+        { kind: "token", token: TOKEN },
+        undefined,
+        remoteOrigin("http://127.0.0.1:1/other.git") ?? undefined,
+      );
+      await Bun.spawn(
+        ["git", ...auth.config.flatMap((entry) => ["-c", entry]), "ls-remote", host.url],
+        { cwd: dir, env: { ...process.env, ...auth.env }, stdout: "ignore", stderr: "ignore" },
+      ).exited;
+      expect(existsSync(asked)).toBe(false);
+
+      // The signer: a host that takes push certificates has git run the repository's gpg.program.
+      const signed = join(trap, "signer-saw");
+      Bun.spawnSync(["git", "--git-dir", host.bare, "config", "receive.certNonceSeed", "seed"]);
+      git(dir, "config", "push.gpgSign", "true");
+      git(dir, "config", "gpg.format", "openpgp");
+      git(dir, "config", "gpg.program", program("signer", signed));
+      git(dir, "commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "signed push");
+      expect(
+        await gitPush(opts(), { ...ctx, auth: { kind: "token", token: TOKEN } }),
+      ).toMatchObject({ pushed: true });
+      expect(existsSync(signed)).toBe(false);
+      for (const key of ["push.gpgSign", "gpg.format", "gpg.program"])
+        git(dir, "config", "--unset", key);
+      git(dir, "config", "--unset", "core.askPass");
+    }, 60_000);
+
     test("a repository whose own config sets a proxy for the push is refused before git pushes", async () => {
       Bun.spawnSync(["git", "config", "http.proxy", "http://127.0.0.1:9"], { cwd: dir });
       const before = host.seen.length;

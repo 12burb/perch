@@ -36,6 +36,8 @@ import {
   useState,
 } from "react";
 import { editorOwnsCommandKey } from "../code/editor-focus.ts";
+import { useEditorStore } from "../code/editor-store.ts";
+import { useUnsavedGuard } from "../code/unsaved.ts";
 import { authClient } from "../lib/auth-client.ts";
 import { startFresh } from "../lib/fresh-start.ts";
 import { releaseForSignOut } from "../lib/push.ts";
@@ -149,6 +151,7 @@ export function AppShell(props: { me: Me; workspace: MyWorkspace | null; childre
     [stateKey],
   );
   useShellShortcuts(state, onStateChange);
+  useUnsavedGuard();
   const openPalette = useCallback(() => setPaletteOpen(true), []);
   // ⌘K is the palette everywhere except a focused editor with a selection, where it is the inline
   // edit (spec §4 keyboard; task 1.14).
@@ -183,6 +186,8 @@ export function AppShell(props: { me: Me; workspace: MyWorkspace | null; childre
       // query cache (identity, workspaces, channels, inbox), not the editor's buffers, chips or
       // queues. The cache is dropped at once and the sign-in page loads from scratch.
       queryClient.clear();
+      // Signed out is signed out: no "leave this page?" may keep this person's files on screen.
+      useEditorStore.setState({ byProject: {} });
       startFresh("/sign-in", "replace");
     }
   }, [queryClient]);

@@ -187,14 +187,24 @@ export class McpGateway {
     return granted;
   }
 
-  /** The allow-list this caller is held to, or null when the grant did not narrow anything. */
-  async allowListFor(connection: Connection, sessionId: string): Promise<string[] | null> {
+  /**
+   * What this session's grant holds it to: the tools it may see (null when the grant did not narrow
+   * anything), and the ones a person has to say yes to each time. Nobody is there to ask on this
+   * path, so the second list is refused outright, the way the Bot API's `tools.call` refuses it.
+   */
+  async grantFor(
+    connection: Connection,
+    sessionId: string,
+  ): Promise<{ allowList: string[] | null; needsPerson: string[] }> {
     const grants = await listGrants(this.deps.db, connection.id);
     const granted = grants.find(
       (grant) => grant.subjectType === "session" && grant.subjectId === sessionId,
     );
     if (!granted) throw PerchError.forbidden("this session may not use that connection");
-    return granted.allowedTools ?? null;
+    return {
+      allowList: granted.allowedTools ?? null,
+      needsPerson: granted.requiresPermission ?? [],
+    };
   }
 
   /** What the caller may see: the upstream's tools, filtered by the grant (spec §7.5). */
@@ -214,6 +224,8 @@ export class McpGateway {
   async call(input: {
     connection: Connection;
     allowList: string[] | null;
+    /** Tools the grant keeps for a person's yes, where this caller has nobody to ask. */
+    needsPerson?: string[];
     tool: string;
     args: Record<string, unknown>;
     by: ActorContext;
@@ -243,6 +255,13 @@ export class McpGateway {
         tool: input.tool,
       });
     }
+    if (input.needsPerson?.includes(input.tool)) {
+      await audit("denied");
+      throw PerchError.forbidden(`${input.tool} needs a person's permission each time`, {
+        rule: "connection.permission",
+        tool: input.tool,
+      });
+    }
     const client = await this.upstream(input.connection);
     try {
       const result = await client.callTool({ name: input.tool, arguments: input.args });
@@ -264,7 +283,8 @@ export class McpGateway {
     const token = await this.deps.connections.tokenFor(connection);
     // Whatever else this provider asks for on a request, from its manifest (task 3.11): Notion
     // refuses one without `Notion-Version`, and its MCP server is no different from its REST.
-    return openUpstream({ url, token, headers: manifest.headers });
+    const fetch = this.deps.connections.mcpFetch(connection);
+    return openUpstream({ url, token, headers: manifest.headers, ...(fetch ? { fetch } : {}) });
   }
 
   private upstreamError(error: unknown): PerchError {

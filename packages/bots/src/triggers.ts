@@ -264,9 +264,16 @@ export function schedules(spec: BotSpec): BotTrigger[] {
 /** Whether this bot works in this channel at all (spec §5.3 `scope {channels [...]}`). */
 export function inScope(spec: BotSpec, channel: { id: string; name: string | null }): boolean {
   const allowed = spec.scope?.channels ?? [];
-  if (allowed.length === 0) return true;
+  return allowed.length === 0 || namesChannel(allowed, channel);
+}
+
+/** Whether a list of channels, each written as an id, a name or a `#name`, has this one in it. */
+export function namesChannel(
+  entries: readonly string[],
+  channel: { id: string; name: string | null },
+): boolean {
   const name = channel.name?.toLowerCase() ?? "";
-  return allowed.some((entry) => {
+  return entries.some((entry) => {
     const want = entry.replace(/^#/, "").toLowerCase();
     return want === channel.id.toLowerCase() || (name !== "" && want === name);
   });

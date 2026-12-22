@@ -15,6 +15,7 @@ import {
   TUNNEL_HEAD_TIMEOUT_MS,
   type TunnelFrame,
 } from "@perch/events";
+import { asUnpacked } from "@perch/preview";
 import { z } from "zod";
 import { PerchError } from "../errors.ts";
 
@@ -122,6 +123,11 @@ export async function tunnelRequest(
       start(c) {
         controller = c;
       },
+      // The browser left: the runner hears it and lets go of the dev server's answer.
+      cancel() {
+        controller = null;
+        stream.close();
+      },
     });
 
     const onFrame = (frame: TunnelFrame) => {
@@ -134,6 +140,8 @@ export async function tunnelRequest(
           if (STRIPPED.has(name.toLowerCase())) continue;
           headers.append(name, value);
         }
+        // The runner's `fetch` unpacked it, as the api's does on the direct lane.
+        asUnpacked(headers);
         if (!headers.has("cache-control")) headers.set("cache-control", "no-store");
         resolve(
           new Response(frame.status === 204 || frame.status === 304 ? null : body, {

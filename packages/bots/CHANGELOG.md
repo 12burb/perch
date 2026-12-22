@@ -1,5 +1,43 @@
 # @perch/bots
 
+## 0.2.1
+
+### Patch Changes
+
+- 96ef352: A connection grant's `channels` is honoured. It was accepted, stored and shown back, but a bot
+  granted a connection for one channel could use it in every channel it was in.
+- 5123a44: Bot platform fixes from the code review (ADR-0176). A code bot whose tool answers after its run has
+  ended no longer crashes the api, and its 32-call limit holds for calls it never awaits. The bot
+  socket delivers only the bot's own workspace's events, and `users.info` answers only for people in
+  the bot's workspace. Keyword triggers match whole comma-separated phrases instead of every word,
+  and a `regex: true` pattern that could stall the api is refused when it is saved and runs on a time
+  budget. Tool output can no longer close the untrusted wrapper around it. `POST /api/bot/work.create`
+  exists behind `work:write`, and `app_mention` carries the thread's real hop, mode and remaining
+  budget, with outside bots held to the same hop limit and breaker. Hub installs, `bot.yaml` syncs and
+  the Nest follow the Forge's rules: an admin makes shared bots, a bot goes only into a channel its
+  installer can see, and a member's sync or skill install cannot change somebody else's bot. The Nest
+  skips a handle a person already has instead of failing part-way. Pending tool calls from private
+  channels are listed only to their members, and bot replies and deploy cards thread only under a
+  message in their own channel. The demo's bots are installed in #general and #the-nest. The bot SDK
+  reports failing handlers and dropped sockets instead of ending the process, and gains
+  `bot.work.create`.
+- 037ce1b: Dependencies with critical and high advisories are moved to their first fixed versions, so the daily
+  security scan can go green again: better-auth and its passkey plugin 1.7.7, the MCP TypeScript SDK
+  1.32.0, zod 4.6.6, Vite 8.3.7 and simple-git 4.3.0, with root `overrides` holding proxy-addr,
+  body-parser, undici, @grpc/grpc-js, seroval, cross-spawn, shell-quote, launch-editor and
+  source-map-js at fixed versions until the packages that pull them in ask for them. simple-git 4
+  refuses any `GIT_*` variable handed to `.env()` that is not named in `allowEnvironment`, so the
+  runner now names the ones it passes on purpose (the prompt switch and a commit's author and
+  committer) and still never the ones that run a program; `VISUAL` joins the editor variables git
+  never inherits on a runner.
+- Updated dependencies [f53ea1e]
+- Updated dependencies [738b421]
+- Updated dependencies [c9c5b2b]
+- Updated dependencies [5c84e9e]
+- Updated dependencies [037ce1b]
+  - @perch/db@0.2.1
+  - @perch/gateway@0.2.1
+
 ## 0.2.0
 
 ### Minor Changes

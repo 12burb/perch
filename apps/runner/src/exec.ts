@@ -142,8 +142,16 @@ function cap(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}\n… [truncated]` : text;
 }
 
-/** Collects a stream; `stop` abandons it (a killed shell's grandchildren may still hold the pipe). */
-function collect(stream: ReadableStream<Uint8Array>): { text: Promise<string>; stop: () => void } {
+/**
+ * Collects a stream, up to `max` characters and one more to say there was more: the rest is read,
+ * so the command is not blocked on a full pipe, and dropped, so a command that never stops writing
+ * does not fill the runner's memory. `stop` abandons it (a killed shell's grandchildren may still
+ * hold the pipe).
+ */
+export function collect(
+  stream: ReadableStream<Uint8Array>,
+  max: number,
+): { text: Promise<string>; stop: () => void } {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let out = "";
@@ -153,7 +161,9 @@ function collect(stream: ReadableStream<Uint8Array>): { text: Promise<string>; s
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
-        out += decoder.decode(value, { stream: true });
+        if (out.length <= max) {
+          out = (out + decoder.decode(value, { stream: true })).slice(0, max + 1);
+        }
       }
     } catch {
       // cancelled
@@ -203,8 +213,9 @@ export async function exec(
     stderr: "pipe",
     env: run.env,
   });
-  const out = collect(proc.stdout);
-  const err = collect(proc.stderr);
+  const max = options.maxOutputBytes ?? 1024 * 1024;
+  const out = collect(proc.stdout, max);
+  const err = collect(proc.stderr, max);
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
@@ -214,7 +225,6 @@ export async function exec(
   }, params.timeout);
   const [stdout, stderr, exitCode] = await Promise.all([out.text, err.text, proc.exited]);
   clearTimeout(timer);
-  const max = options.maxOutputBytes ?? 1024 * 1024;
   return {
     exitCode: timedOut ? null : exitCode,
     stdout: cap(stdout, max),

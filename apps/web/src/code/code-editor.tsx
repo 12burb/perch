@@ -172,6 +172,24 @@ export type CodeEditorProps = {
   ref?: React.Ref<CodeEditorHandle>;
 };
 
+/** The one stretch that differs, so a file read again keeps the cursor and the scroll in place. */
+export function changed(
+  before: string,
+  after: string,
+): { from: number; to: number; insert: string } {
+  const shorter = Math.min(before.length, after.length);
+  let from = 0;
+  while (from < shorter && before[from] === after[from]) from += 1;
+  let tail = 0;
+  while (
+    tail < shorter - from &&
+    before[before.length - 1 - tail] === after[after.length - 1 - tail]
+  ) {
+    tail += 1;
+  }
+  return { from, to: before.length - tail, insert: after.slice(from, after.length - tail) };
+}
+
 export function CodeEditor(props: CodeEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
@@ -313,9 +331,7 @@ export function CodeEditor(props: CodeEditorProps) {
     const current = view.current;
     if (!current) return;
     const doc = current.state.doc.toString();
-    if (doc !== props.value) {
-      current.dispatch({ changes: { from: 0, to: doc.length, insert: props.value } });
-    }
+    if (doc !== props.value) current.dispatch({ changes: changed(doc, props.value) });
   }, [props.value]);
 
   useEffect(() => {

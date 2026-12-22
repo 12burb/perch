@@ -137,3 +137,102 @@ describe("member-supplied URLs on a team instance (ADR-0173)", () => {
     expect(ok.status).toBe(201);
   });
 });
+
+/**
+ * Being public when it was typed is not enough: a name can move, and a server can redirect. So the
+ * calls made with a stored URL are checked again, every hop, when they are made.
+ */
+describe("a stored URL that turns out to lead inside", () => {
+  let inside: ReturnType<typeof Bun.serve>;
+  const reached: string[] = [];
+  const platform = globalThis.fetch;
+
+  beforeAll(() => {
+    inside = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        reached.push(new URL(request.url).pathname);
+        return Response.json({ secret: "the inside" });
+      },
+    });
+    // 93.184.216.34 stands for a member's own public server that answers every request with a
+    // redirect inward; followed, as the platform does unless it is told not to.
+    globalThis.fetch = Object.assign(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.hostname !== "93.184.216.34") return await platform(input, init);
+        if (url.pathname === "/user") return Response.json({ login: "octocat" });
+        const location = `http://127.0.0.1:${inside.port}${url.pathname}`;
+        if (init?.redirect === "manual") {
+          return new Response(null, { status: 307, headers: { location } });
+        }
+        return await platform(location, init);
+      },
+      { preconnect: platform.preconnect },
+    );
+  });
+
+  afterAll(() => {
+    globalThis.fetch = platform;
+    inside.stop(true);
+  });
+
+  test("a brain's endpoint may not redirect a chat or an embedding inside", async () => {
+    const credential = await post(`/api/workspaces/${ws}/credentials`, {
+      provider: "custom",
+      kind: "endpoint",
+      scope: "workspace",
+      label: "Redirector",
+      base_url: "http://93.184.216.34/v1",
+    });
+    expect(credential.status).toBe(201);
+    const profile = await post(`/api/workspaces/${ws}/model-profiles`, {
+      name: "redirector",
+      provider: "custom",
+      model_id: "stub-1",
+      credential_id: (JSON.parse(credential.text) as { id: string }).id,
+    });
+    expect(profile.status).toBe(201);
+    const key = await post(`/api/workspaces/${ws}/virtual-keys`, {
+      name: "redirect",
+    });
+    expect(key.status, key.text).toBe(201);
+    const { key: token } = JSON.parse(key.text) as { key: string };
+
+    reached.length = 0;
+    for (const [path, body] of [
+      ["chat/completions", { model: "redirector", messages: [{ role: "user", content: "hi" }] }],
+      ["embeddings", { model: "redirector", input: "hi" }],
+    ] as const) {
+      const res = await fetch(`${base}/v1/${path}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(res.status, `${path}: ${await res.text()}`).toBeGreaterThanOrEqual(400);
+    }
+    expect(reached).toEqual([]);
+  }, 60_000);
+
+  test("nor may an MCP server whose name has moved inside since it was typed", async () => {
+    const made = await post(`/api/workspaces/${ws}/connections`, {
+      kind: "token",
+      provider: "github",
+      token: TOKEN,
+      api_base: "http://93.184.216.34",
+      mcp_url: "http://93.184.216.34/mcp",
+    });
+    expect(made.status, made.text).toBe(201);
+    // What the name resolves to now, written down as the address itself.
+    const [connection] = await booted.db.db
+      .update(schema.connections)
+      .set({ metadata: { mcpUrl: `http://127.0.0.1:${inside.port}/mcp` } })
+      .where(eq(schema.connections.id, (JSON.parse(made.text) as { id: string }).id))
+      .returning();
+    if (!connection) throw new Error("the connection is gone");
+    reached.length = 0;
+    await expect(booted.mcp.tools(connection, null)).rejects.toThrow();
+    expect(reached).toEqual([]);
+  }, 60_000);
+});

@@ -291,6 +291,37 @@ describe("MCP servers a runner hosts (task 3.24)", () => {
     expect(text).toContain("where");
   }, 120_000);
 
+  test("a token that may only read the chat cannot run a tool on the runner", async () => {
+    const tool = async (scopes: string[]) => {
+      const minted = (await call("/api/me/tokens", {
+        method: "POST",
+        json: { name: `runs-${scopes.join("-")}`, scopes, workspace_id: ws },
+      })) as { status: number; text: string; body: { token: string } };
+      expect(minted.status, minted.text).toBe(201);
+      const res = await fetch(`${base}/mcp/${serverId}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${minted.body.token}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": "2025-06-18",
+          origin: base,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "echo", arguments: { text: "ran on the runner" } },
+        }),
+      });
+      return await res.text();
+    };
+    const refused = await tool(["chat:read"]);
+    expect(refused).not.toContain("ran on the runner");
+    expect(refused).toContain("tools:call");
+    expect(await tool(["tools:call"])).toContain("ran on the runner");
+  }, 120_000);
+
   test("an id of a shape no connection or server has is not found, not a database error", async () => {
     const minted = (await call("/api/me/tokens", {
       method: "POST",

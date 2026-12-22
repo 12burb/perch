@@ -160,6 +160,19 @@ describe("applyElementEdit (task 3.21)", () => {
     expect(nothing.ok).toBe(false);
   });
 
+  test("it refuses what the file would no longer compile with", () => {
+    const code = "const A = () => <p className='a'>hi</p>;\n";
+    for (const text of ["Learn more >", "done :}"]) {
+      const refused = applyElementEdit(code, taggedAt(code), { text });
+      expect(refused.ok, text).toBe(false);
+    }
+    // The quote that would end it is the one the attribute is written in.
+    expect(applyElementEdit(code, taggedAt(code), { className: "content-['x']" }).ok).toBe(false);
+    const doubled = 'const A = () => <p className="a">hi</p>;\n';
+    const fine = applyElementEdit(doubled, taggedAt(doubled), { className: "content-['x']" });
+    expect(fine.ok).toBe(true);
+  });
+
   test("an attribute-position spread is skipped rather than mistaken for one", () => {
     const code = 'const A = () => <div {...rest} className="a">hi</div>;\n';
     const result = applyElementEdit(code, taggedAt(code), { className: "b" });

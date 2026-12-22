@@ -134,6 +134,13 @@ export class BotApiService {
     return { bot, token, scopes: token.scopes };
   }
 
+  /** Whether a caller let in earlier would still be: a socket outlives the look at its token. */
+  async stillGood(caller: BotCaller): Promise<boolean> {
+    const token = await findBotTokenByHash(this.deps.db, caller.token.tokenHash);
+    if (!token || (token.expiresAt && token.expiresAt.getTime() <= Date.now())) return false;
+    return (await getBot(this.deps.db, token.botId))?.status === "active";
+  }
+
   /** Spec §7.3's scopes: a call the token was not minted for is refused, not silently narrowed. */
   require(caller: BotCaller, scope: BotScope): void {
     if (!caller.scopes.includes(scope)) {
@@ -346,6 +353,7 @@ export class BotApiService {
       subjectType: "bot",
       subjectId: caller.bot.id,
       invokedBy: null,
+      channel: null,
     });
     if (!may.ok) throw PerchError.forbidden(may.reason, { rule: "connection.grant" });
     // A tool the grant says needs a person's permission each time (task 3.6) has nobody to ask on

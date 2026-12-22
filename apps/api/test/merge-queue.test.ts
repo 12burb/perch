@@ -3,11 +3,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { schema } from "@perch/db";
 import { FakeEngine } from "@perch/engines";
 import type { ApiToRunnerMethod, RunnerCallOptions, RunnerCallParams } from "@perch/events";
 import { createInProcessRunner, type InProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
-import { enqueue, getEntry, updateEntry } from "../src/repos/merge.ts";
+import { enqueue, getEntry, listQueue, updateEntry } from "../src/repos/merge.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { MergeQueueService } from "../src/services/merge-queue.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -292,6 +293,29 @@ describe("the merge queue (task 3.15)", () => {
     expect(git(checkout(), "status", "--porcelain").trim()).toBe("");
   }, 300_000);
 
+  test("a queue with a long history still shows what is waiting now", async () => {
+    const [other] = await booted.db.db
+      .insert(schema.projects)
+      .values({ workspaceId: ws, name: "Long history", key: "LONG" })
+      .returning();
+    const quiet = other?.id ?? "";
+    for (let one = 0; one < 205; one++) {
+      const entry = await enqueue(booted.db.db, {
+        workspaceId: ws,
+        projectId: quiet,
+        branch: `perch/${one}`,
+        base: "main",
+      });
+      if (one < 204) await updateEntry(booted.db.db, entry.id, { state: "landed" });
+    }
+    const rows = await listQueue(booted.db.db, quiet);
+    expect(rows).toHaveLength(200);
+    expect(rows.at(-1)).toMatchObject({ branch: "perch/204", state: "waiting" });
+    expect(rows.map((row) => row.position)).toEqual(
+      rows.map((row) => row.position).sort((a, b) => a - b),
+    );
+  }, 60_000);
+
   test("the same branch twice is the place it already had", async () => {
     branchWith("perch/again", "again.txt", "ok\n");
     const first = (await call(`/api/workspaces/${ws}/projects/${project}/merge-queue`, {
@@ -308,6 +332,22 @@ describe("the merge queue (task 3.15)", () => {
     }
     await booted.mergeQueue.settled(120_000);
   }, 180_000);
+  test("checks that print what Postgres refuses still leave their result on the entry", async () => {
+    const entry = await enqueue(booted.db.db, {
+      workspaceId: ws,
+      projectId: project,
+      branch: "perch/binary",
+      base: "main",
+    });
+    const failed = await updateEntry(booted.db.db, entry.id, {
+      state: "failed",
+      detail: "GIF89a\u0000",
+      checks: { command: "sh check.sh", exitCode: 1, output: "GIF89a\u0000 \ude00" },
+    });
+    expect(failed?.detail).toBe("GIF89a\ufffd");
+    expect(failed?.checks?.output).toBe("GIF89a\ufffd \ufffd");
+  });
+
   test("a landing that never finished is failed, not waited on for ever (ADR-0165)", async () => {
     // As an api that restarted mid-land would leave it: claimed forty minutes ago, never moved on.
     const ghost = await enqueue(booted.db.db, {

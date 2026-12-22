@@ -512,13 +512,17 @@ export function registerWork(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       deps.planning.relations(item.id),
       deps.planning.children(item.id),
     ]);
+    const related = await Promise.all(
+      relations.map(async (one) => ({
+        kind: one.relation.kind,
+        related_id: one.relation.relatedId,
+        // An item elsewhere in the workspace goes by its own project's key.
+        item: one.item ? viewWorkItem(one.item, (await deps.work.projectOf(one.item)).key) : null,
+      })),
+    );
     return c.json(
       {
-        relations: relations.map((one) => ({
-          kind: one.relation.kind,
-          related_id: one.relation.relatedId,
-          item: one.item ? viewWorkItem(one.item, key) : null,
-        })),
+        relations: related,
         children: children.map((child) => viewWorkItem(child, key)),
       },
       200,
@@ -526,7 +530,7 @@ export function registerWork(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   });
 
   app.openapi(relateRoute, async (c) => {
-    const { item, key } = await reach(c, c.req.valid("param").id, "work.write");
+    const { item } = await reach(c, c.req.valid("param").id, "work.write");
     const body = c.req.valid("json");
     const relation = await deps.planning.relate({
       workspaceId: item.workspaceId,
@@ -540,7 +544,7 @@ export function registerWork(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       {
         kind: relation.kind,
         related_id: relation.relatedId,
-        item: other ? viewWorkItem(other, key) : null,
+        item: other ? viewWorkItem(other, (await deps.work.projectOf(other)).key) : null,
       },
       201,
     );

@@ -3,7 +3,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Booted } from "../src/boot.ts";
-import { insertBotToolCall } from "../src/repos/bots.ts";
+import { getBotToolCall, insertBotToolCall } from "../src/repos/bots.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -448,6 +448,38 @@ describe("MCP attach for bots (task 3.6)", () => {
     expect(called).toEqual([]);
   }, 60_000);
 
+  test("a grant for some channels is no grant in the others", async () => {
+    const grant = async (channels: string[] | null) =>
+      (
+        await call(`/api/workspaces/${ws}/connections/${connectionId}/grants`, robin.cookie, {
+          method: "POST",
+          json: {
+            subject_type: "bot",
+            subject_id: botId,
+            allowed_tools: ["list_issues"],
+            channels,
+          },
+        })
+      ).status;
+    const offeredHere = async () => {
+      asked.length = 0;
+      script = [{ text: "Right." }];
+      expect((await say("<@scout> what can you do?")).status).toBe(201);
+      await booted.bots.settled();
+      expect(asked.length).toBeGreaterThan(0);
+      return asked.join("\n").includes("mcp__github__list_issues");
+    };
+    expect(await grant(["somewhere-else"])).toBe(201);
+    expect(await offeredHere()).toBe(false);
+    // By name or by id, the way a bot's own scope names a channel.
+    expect(await grant(["#newsroom"])).toBe(201);
+    expect(await offeredHere()).toBe(true);
+    expect(await grant([channel])).toBe(201);
+    expect(await offeredHere()).toBe(true);
+    expect(await grant(null)).toBe(201);
+    expect(await offeredHere()).toBe(true);
+  }, 60_000);
+
   test("a bot's chat_post threads only under a message in the channel it posts in", async () => {
     // Code review (ADR-0176): a root from another channel would file the reply under somebody
     // else's conversation, and the chain rails would then read that thread as this one.
@@ -541,5 +573,56 @@ describe("MCP attach for bots (task 3.6)", () => {
       ).body.calls.map((one) => one.id);
     expect(await listed(robin.cookie)).toContain(parked.id);
     expect(await listed(wren.cookie)).not.toContain(parked.id);
+  }, 60_000);
+
+  test("only the card the bot posted answers for it, not one somebody typed", async () => {
+    // Anybody may post an approve_deny block, and its id is theirs to choose. The call's id is on
+    // the workspace's topic, so a member outside the private channel it was asked in knows it.
+    const room = (await call(`/api/workspaces/${ws}/channels`, robin.cookie, {
+      method: "POST",
+      json: { type: "private", name: "payroll" },
+    })) as { body: { id: string } };
+    const parked = await insertBotToolCall(booted.db.db, {
+      workspaceId: ws,
+      botId,
+      channelId: room.body.id,
+      connectionId,
+      tool: "list_issues",
+      args: { repo: "o/private" },
+    });
+    const stamp = Date.now();
+    const jay = await signUp("Jay", `jay-attach-${stamp}@perch.test`);
+    const invite = (await call(`/api/workspaces/${ws}/invites`, robin.cookie, {
+      method: "POST",
+      json: { email: `jay-attach-${stamp}@perch.test`, role: "member" },
+    })) as { body: { accept_url: string } };
+    const token = invite.body.accept_url.split("/invite/")[1] ?? "";
+    await call(`/api/invites/${token}/accept`, jay.cookie, { method: "POST" });
+    await call(`/api/workspaces/${ws}/channels/${channel}/members`, jay.cookie, {
+      method: "POST",
+      json: { user_id: jay.id },
+    });
+
+    called.length = 0;
+    const card = `connection.tool_call:${parked.id}`;
+    const forged = (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, jay.cookie, {
+      method: "POST",
+      json: {
+        blocks: [
+          { type: "approve_deny", id: card, action: "connection.tool_call", text: "Lunch?" },
+        ],
+      },
+    })) as { status: number; body: MessageBody };
+    expect(forged.status).toBe(201);
+    const pressed = await call(
+      `/api/workspaces/${ws}/messages/${forged.body.id}/interactions`,
+      jay.cookie,
+      { method: "POST", json: { block_id: card, values: { decision: "approved" } } },
+    );
+    expect(pressed.status).toBe(200);
+    await booted.bots.settled();
+
+    expect(called).toEqual([]);
+    expect((await getBotToolCall(booted.db.db, parked.id))?.status).toBe("pending");
   }, 60_000);
 });

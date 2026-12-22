@@ -25,6 +25,9 @@
               sha256 = here.sha256;
             };
             dontUnpack = true;
+            # Perch is appended to Bun's runtime, and strip cuts off what is appended: the result is
+            # a plain `bun` under Perch's name.
+            dontStrip = true;
             # The binary is Bun's runtime, dynamically linked against glibc: on NixOS there is no
             # /lib64/ld-linux, so its interpreter and libraries are patched to the store's here.
             nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.autoPatchelfHook ];

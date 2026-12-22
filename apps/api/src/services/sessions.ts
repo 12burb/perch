@@ -270,6 +270,15 @@ export function unattended(names: readonly string[] | undefined, tool: string): 
   });
 }
 
+/**
+ * Where a session's files are, for the calls that snapshot, diff, patch or restore them: its own
+ * worktree when it has one (task 3.14), the project directory otherwise. Without it a restore on a
+ * worktree session put the project checkout, and whatever somebody was writing there, back in time.
+ */
+function inWorktree(session: CodingSession): { worktree?: string } {
+  return session.worktree ? { worktree: session.worktree } : {};
+}
+
 /** An engine's refusal as the §7.8 error it means to the caller. */
 export function engineFailure(error: unknown): PerchError {
   if (error instanceof PerchError) return error;
@@ -493,6 +502,11 @@ export class SessionService {
     const project = await getProject(this.deps.db, session.workspaceId, session.projectId);
     if (!project) throw PerchError.notFound("project");
     const link = await projectRunnerLink(this.deps, project, userId);
+    // It works where the session it copies worked: the checkpoints it inherits are of that
+    // directory, and restoring one anywhere else would write it over somebody else's files.
+    const worktree = session.worktree
+      ? await this.worktree(link, project, userId, session.worktree)
+      : null;
     const fork = await insertSession(this.deps.db, {
       workspaceId: session.workspaceId,
       projectId: session.projectId,
@@ -509,6 +523,7 @@ export class SessionService {
       title: session.title ? `${session.title} (fork)` : null,
       forkedFromId: session.id,
       turns: session.turns,
+      ...(worktree ? { worktree: worktree.branch, branch: worktree.branch } : {}),
     });
     await copyEvents(this.deps.db, session.id, fork.id);
     // The checkpoints come along: same project, same commits, so the fork can restore its
@@ -670,13 +685,15 @@ export class SessionService {
     // A permission the round was stopped on is moot once it is cancelled (the engine answers it
     // no). Left in place it held an unattended session at `idle` for ever: auto-settle waits for
     // nobody to owe an answer (A-sm-24).
-    const waiting = this.pending.get(session.id);
     this.pending.delete(session.id);
     try {
       await round.engine.cancel(session.id);
     } catch (error) {
-      if (waiting && this.rounds.get(session.id) === round) this.pending.set(session.id, waiting);
-      throw engineFailure(error);
+      // An engine that cannot be told to stop (its runner has gone, or came back without the
+      // session) will not end the round either, and a round parked on a permission has no silence
+      // timer to end it: the session stayed at `needs_you` until the api restarted.
+      this.deps.log.warn({ err: error, sessionId: session.id }, "cancel did not reach the engine");
+      await this.abandon(session, round);
     }
     return { cancelled: true };
   }
@@ -704,6 +721,7 @@ export class SessionService {
       project: session.projectId,
       ref: base.gitRef,
       ...(next ? { to: next.gitRef } : {}),
+      ...inWorktree(session),
     });
     const result = gitDiffResultSchema.parse(raw);
     return { turn, fromTurn: base.turn, toTurn: next?.turn ?? null, files: result.patches };
@@ -753,6 +771,7 @@ export class SessionService {
       project: session.projectId,
       patch,
       reverse: true,
+      ...inWorktree(session),
     });
     const { files } = gitApplyResultSchema.parse(raw);
     await this.deps.bus.publish(
@@ -790,6 +809,7 @@ export class SessionService {
       // The commit itself: a fork's checkpoints were taken under the session it copied, so the
       // runner must not have to find them by a ref named after this session (ADR-0079).
       git_ref: row.gitRef,
+      ...inWorktree(session),
     });
     const { git_ref, files } = sessionRestoreResultSchema.parse(raw);
     await this.record(session, { type: "restore", turn, gitRef: git_ref, userId }, by);
@@ -1051,15 +1071,16 @@ export class SessionService {
    * What must not turn up in this session's transcript (spec §5.7 "never into a model context";
    * task 2.13): the project's own secrets, and everything else that went into the engine's
    * environment — the brain's credential above all (AGENTS.md §1.6: an API key never reaches a
-   * model context, and an agent asked to print its environment would put it in one). Read once
-   * when the engine is made, which is before any event can arrive.
+   * model context, and an agent asked to print its environment would put it in one). Read when
+   * the engine is made, which is before any event can arrive, and again when it has to be made
+   * again: it is then given the environment as it is now, and what it had before still counts.
    */
   private async secretsFor(
     session: CodingSession,
     injected: Record<string, string> = {},
   ): Promise<Redaction[]> {
     const found = this.secrets.get(session.id);
-    if (found) return found;
+    if (found && this.known.has(session.id)) return found;
     const project = await getProject(this.deps.db, session.workspaceId, session.projectId);
     const secrets = project
       ? await secretsOf({ db: this.deps.db, vault: this.deps.vault }, project)
@@ -1068,6 +1089,8 @@ export class SessionService {
     for (const [key, value] of Object.entries(injected)) {
       if (value && !known.has(key)) secrets.push({ key, value });
     }
+    const current = new Set(secrets.map((one) => one.value));
+    secrets.push(...(found ?? []).filter((one) => !current.has(one.value)));
     this.secrets.set(session.id, secrets);
     return secrets;
   }
@@ -1145,6 +1168,7 @@ export class SessionService {
         session_id: session.id,
         turn,
         project: session.projectId,
+        ...inWorktree(session),
       });
       const { git_ref } = sessionCheckpointResultSchema.parse(raw);
       await upsertCheckpoint(this.deps.db, { sessionId: session.id, turn, gitRef: git_ref });
@@ -1285,6 +1309,8 @@ export class SessionService {
             mode,
             ...(reasoning === "auto" ? {} : { reasoning }),
           })) {
+            // Abandoned meanwhile: the session has moved on, and what this round says is not its.
+            if (this.rounds.get(session.id) !== round) return;
             const { seq } = await this.record(session, event);
             traceEvent(round_, tools, event);
             if (event.type === "permission") {
@@ -1372,8 +1398,10 @@ export class SessionService {
           round_.end();
           if (round.timer) clearTimeout(round.timer);
           if (round.giveUp) clearTimeout(round.giveUp);
-          this.rounds.delete(session.id);
-          this.pending.delete(session.id);
+          if (this.rounds.get(session.id) === round) {
+            this.rounds.delete(session.id);
+            this.pending.delete(session.id);
+          }
         }
       },
     );

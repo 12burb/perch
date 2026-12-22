@@ -104,9 +104,21 @@ export function Composer(props: ComposerProps) {
   const suggestions = mention && props.suggest ? props.suggest(mention.query).slice(0, 8) : [];
   const open = suggestions.length > 0;
 
+  // The box moved somewhere else (another thread, another chat) without being remounted: that
+  // place's own draft comes with it, and what was being typed stays where it was typed. Set while
+  // rendering, so the effect below never writes one place's text under another's key.
+  const [place, setPlace] = useState(props.draftKey);
+  if (place !== props.draftKey) {
+    setPlace(props.draftKey);
+    setText(readDraft(props.draftKey));
+    setMention(null);
+  }
+  const latestPlace = useRef(place);
+  latestPlace.current = place;
+
   useEffect(() => {
-    writeDraft(props.draftKey, text);
-  }, [props.draftKey, text]);
+    writeDraft(place, text);
+  }, [place, text]);
 
   /**
    * Where the caret goes once the text it belongs to is on screen. Placed in a layout effect, right
@@ -135,14 +147,17 @@ export function Composer(props: ComposerProps) {
   const send = useCallback(async () => {
     const value = text.trim();
     if (!value || props.disabled) return;
+    const from = place;
     setText("");
     try {
       await props.onSend(value);
     } catch {
       // Refused (the owner says why): what was typed comes back, unless something new is there.
-      setText((current) => (current === "" ? value : current));
+      // It comes back where it was typed, which may no longer be where the box is.
+      if (latestPlace.current === from) setText((current) => (current === "" ? value : current));
+      else if (readDraft(from) === "") writeDraft(from, value);
     }
-  }, [text, props.disabled, props.onSend]);
+  }, [text, place, props.disabled, props.onSend]);
 
   /** Puts the token in place of what was typed, and leaves a space after it. */
   const accept = useCallback(

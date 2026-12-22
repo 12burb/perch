@@ -113,6 +113,8 @@ export function createSupervisor(deps: SupervisorDeps) {
   let ticker: Timer | null = null;
   let volumes: { homes: string; projects: string; network: string | undefined } | null = null;
   const inflight = new Map<string, Promise<EnsureResult>>();
+  /** The containers this supervisor has seen a row for: another instance may share the daemon. */
+  const ours = new Set<string>();
 
   /** Volume and network names: from the environment, else mirrored from this container's own mounts. */
   async function placement() {
@@ -203,7 +205,9 @@ export function createSupervisor(deps: SupervisorDeps) {
     const { token, row } = await mintRunnerToken(db, runner.id);
     const revoked = await revokeOtherRunnerTokens(db, runner.id, row.id);
     const containerId = await docker.create({
-      name: `perch-runner-${runner.id.slice(0, 8)}`,
+      // The end of the id: a UUIDv7 starts with the time, so runners made in the same minute share
+      // its first characters, and Docker refuses the second container of a name.
+      name: `perch-runner-${runner.id.slice(-12)}`,
       image: config.image,
       labels: {
         [RUNNER_LABELS.role]: RUNNER_ROLE,
@@ -221,11 +225,18 @@ export function createSupervisor(deps: SupervisorDeps) {
       network: place.network,
       cmd: config.cmd,
     });
-    await docker.start(containerId);
+    try {
+      await docker.start(containerId);
+    } catch (error) {
+      // Left there it would hold the runner's name, and every later request would be refused it.
+      await docker.remove(containerId).catch(() => {});
+      throw error;
+    }
     // last_seen_at is refreshed with the container: the idle sweep treats an offline runner not
     // seen for idleMinutes as dead, and a runner that was offline for an hour before this start
     // would otherwise lose its brand-new container before it had registered (ADR-0165).
     await updateRunner(db, runner.id, { containerId, idleSince: null, lastSeenAt: new Date() });
+    ours.add(containerId);
     runner = (await findRunnerById(db, runner.id)) ?? runner;
     log.info(
       { runner: runner.id, scope, container: containerId.slice(0, 12), revokedTokens: revoked },
@@ -279,11 +290,33 @@ export function createSupervisor(deps: SupervisorDeps) {
     return stopped;
   }
 
+  /**
+   * Containers whose runner somebody removed (or whose workspace has gone): nothing else stops them
+   * while the supervisor runs, and each holds on to the memory it was given.
+   */
+  async function removeOrphans(): Promise<string[]> {
+    const containers = await docker.listRunners();
+    // One being made is in the list before its row names it; the next tick looks again.
+    if (inflight.size > 0) return [];
+    const rows = await db.select().from(runners).where(eq(runners.kind, "hosted"));
+    const owned = new Set(rows.map((row) => row.containerId));
+    const removed: string[] = [];
+    for (const container of containers) {
+      if (owned.has(container.id) || !ours.has(container.id)) continue;
+      await docker.remove(container.id);
+      ours.delete(container.id);
+      removed.push(container.id);
+    }
+    if (removed.length > 0) log.info({ removed }, "containers of removed runners taken away");
+    return removed;
+  }
+
   /** Rows against containers: forget containers that are gone, remove containers no row owns. */
   async function reconcile(): Promise<{ removed: string[]; forgotten: string[] }> {
     const containers = await docker.listRunners();
     const rows = await db.select().from(runners).where(eq(runners.kind, "hosted"));
     const owned = new Set(rows.map((r) => r.containerId).filter((id): id is string => id !== null));
+    for (const id of owned) ours.add(id);
     const removed: string[] = [];
     for (const container of containers) {
       if (owned.has(container.id)) continue;
@@ -328,7 +361,9 @@ export function createSupervisor(deps: SupervisorDeps) {
       });
       worker.start();
       ticker = setInterval(() => {
-        stopIdle().catch((error: unknown) => log.error({ err: error }, "idle stop failed"));
+        stopIdle()
+          .then(removeOrphans)
+          .catch((error: unknown) => log.error({ err: error }, "idle stop failed"));
       }, config.tickMs ?? 60_000);
       log.info(
         { mode: config.mode, image: config.image, idleMinutes: config.idleMinutes },

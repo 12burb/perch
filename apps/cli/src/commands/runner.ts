@@ -128,7 +128,9 @@ async function runConnect(argv: string[]): Promise<number> {
       policy: runnerPolicy({ execAnywhere: true }),
     },
   });
+  let stopping = false;
   const stop = async () => {
+    stopping = true;
     log("info", "disconnecting");
     await client.close();
     process.exit(0);
@@ -142,7 +144,12 @@ async function runConnect(argv: string[]): Promise<number> {
     log("error", error instanceof Error ? error.message : String(error));
     return 1;
   }
-  // Stay up until stopped; the client reconnects on its own.
-  await new Promise<void>(() => {});
-  return 0;
+  // Stay up until stopped; the client reconnects on its own, and closes by itself only when the
+  // api turns the token away (the machine was removed from the Environments page).
+  await new Promise<void>((resolve) => {
+    client.onStatus((status) => {
+      if (status === "closed" && !stopping) resolve();
+    });
+  });
+  return 1;
 }

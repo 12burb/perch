@@ -25,9 +25,8 @@ const fixture = join(import.meta.dir, "..", "..", "runner", "test", "fixtures", 
 
 const SECRET = "postgres://perch:h8Zq2LmZzQw81Pa@db:5432/perch";
 
-beforeAll(async () => {
-  booted = await bootTestApp({}, { sessions: { silenceMs: 60_000 } });
-  projectsDir = mkdtempSync(join(tmpdir(), "perch-env-"));
+/** A runner with nothing in memory: the first one, or the same machine after a restart. */
+function attachRunner(): void {
   booted.runners.attach(
     createInProcessRunner({
       projectsDir,
@@ -38,6 +37,12 @@ beforeAll(async () => {
       },
     }),
   );
+}
+
+beforeAll(async () => {
+  booted = await bootTestApp({}, { sessions: { silenceMs: 60_000 } });
+  projectsDir = mkdtempSync(join(tmpdir(), "perch-env-"));
+  attachRunner();
   running = serve(booted, { port: 0, hostname: "127.0.0.1" });
   base = running.url;
 }, 60_000);
@@ -174,6 +179,45 @@ describe("a project's environment (task 2.13)", () => {
     expect(said).toContain("[redacted: DATABASE_URL]");
     expect(replay.text).not.toContain(SECRET);
     expect(replay.text).not.toContain("h8Zq2LmZ");
+  }, 60_000);
+
+  test("a secret changed while a session was open is kept out of its transcript too", async () => {
+    const created = (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, {
+      method: "POST",
+      json: { engine: "acp", title: "Outlives a rotation" },
+    })) as { body: SessionBody };
+    const id = created.body.id;
+    const turn = async () => {
+      const sent = await call(`/api/sessions/${id}/turns`, {
+        method: "POST",
+        json: { text: "secret?" },
+      });
+      expect(sent.status, sent.text).toBe(202);
+      const deadline = Date.now() + 30_000;
+      for (;;) {
+        const { status } = ((await call(`/api/sessions/${id}`)) as { body: SessionBody }).body;
+        if (status === "idle" || status === "error") return status;
+        if (Date.now() > deadline) throw new Error(`session stayed ${status}`);
+        await Bun.sleep(50);
+      }
+    };
+    expect(await turn()).toBe("idle");
+    const rotated = "postgres://perch:Rw7NewPass93kd@db:5432/perch";
+    await call(`/api/workspaces/${ws}/projects/${project}/env`, {
+      method: "PUT",
+      json: { vars: [{ key: "DATABASE_URL", value: rotated }] },
+    });
+    // The runner restarts, and the session is opened on it again with the environment as it is now.
+    for (const one of booted.runners.list()) await booted.runners.detach(one.link.id);
+    attachRunner();
+    if ((await turn()) === "error") expect(await turn()).toBe("idle");
+    const replay = await call(`/api/sessions/${id}/events`);
+    expect(replay.text).not.toContain(rotated);
+    expect(replay.text.match(/\[redacted: DATABASE_URL\]/g)?.length).toBeGreaterThanOrEqual(2);
+    await call(`/api/workspaces/${ws}/projects/${project}/env`, {
+      method: "PUT",
+      json: { vars: [{ key: "DATABASE_URL", value: SECRET }] },
+    });
   }, 60_000);
 
   test("a brain's key reaches the engine, and never the transcript (AGENTS.md §1.6)", async () => {

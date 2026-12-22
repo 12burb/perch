@@ -49,7 +49,7 @@ class Perch < Formula
   desc "Self-hosted agentic workspace: IDE, team chat, bots, connections, model gateway"
   homepage "https://github.com/${repo}"
   version "${number}"
-  license "AGPL-3.0-or-later"
+  license "AGPL-3.0-only"
 
   on_macos do
     if Hardware::CPU.arm?
@@ -113,7 +113,7 @@ PackageVersion: "${number}"
 PackageLocale: "en-US"
 Publisher: "Perch"
 PackageName: "Perch"
-License: "AGPL-3.0-or-later"
+License: "AGPL-3.0-only"
 ShortDescription: "Self-hosted agentic workspace: IDE, team chat, bots, connections, model gateway"
 PackageUrl: "https://github.com/${repo}"
 ManifestType: defaultLocale
@@ -133,9 +133,11 @@ pkgrel=1
 pkgdesc="Self-hosted agentic workspace: IDE, team chat, bots, connections, model gateway"
 arch=('x86_64' 'aarch64')
 url="https://github.com/${repo}"
-license=('AGPL-3.0-or-later')
+license=('AGPL-3.0-only')
 provides=('perch')
 conflicts=('perch')
+# Perch is appended to Bun's runtime, and strip cuts off what is appended.
+options=('!strip')
 source_x86_64=("perch-\${pkgver}-x86_64::${url(version, "perch-linux-x64", repo)}")
 source_aarch64=("perch-\${pkgver}-aarch64::${url(version, "perch-linux-arm64", repo)}")
 sha256sums_x86_64=('${need(sums, "perch-linux-x64")}')
@@ -177,6 +179,9 @@ export function flake(version: string, sums: Sums, repo = REPO): string {
               sha256 = here.sha256;
             };
             dontUnpack = true;
+            # Perch is appended to Bun's runtime, and strip cuts off what is appended: the result is
+            # a plain \`bun\` under Perch's name.
+            dontStrip = true;
             # The binary is Bun's runtime, dynamically linked against glibc: on NixOS there is no
             # /lib64/ld-linux, so its interpreter and libraries are patched to the store's here.
             nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.autoPatchelfHook ];

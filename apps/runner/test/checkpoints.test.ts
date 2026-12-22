@@ -265,4 +265,41 @@ describe("checkpoints, diffs, and restores (task 1.13)", () => {
 `;
     await expect(gitApply(opts, { ...ctx, patch: stale })).rejects.toThrow(/does not apply/);
   }, 30_000);
+
+  test("a hunk beside a blank last line, or beside a URL with a password, can still be rejected", async () => {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy() };
+    // The patch's last context line is blank; the other's context holds a credentialed URL.
+    writeFileSync(join(dir, "blank.txt"), "one\n\n");
+    writeFileSync(join(dir, "app.env"), "DB=postgres://app:secret@localhost/app\nLEVEL=1\n");
+    const first = await checkpoint(opts, { ...ctx, session_id: SESSION, turn: 1 });
+    writeFileSync(join(dir, "blank.txt"), "two\n\n");
+    writeFileSync(join(dir, "app.env"), "DB=postgres://app:secret@localhost/app\nLEVEL=2\n");
+    const diff = await gitDiff(opts, { ...ctx, ref: first.git_ref });
+    expect(diff.patches.map((p) => p.path)).toEqual(["app.env", "blank.txt"]);
+    for (const { patch } of diff.patches) {
+      await gitApply(opts, { ...ctx, patch, reverse: true });
+    }
+    expect(readFileSync(join(dir, "blank.txt"), "utf8")).toBe("one\n\n");
+    expect(readFileSync(join(dir, "app.env"), "utf8")).toBe(
+      "DB=postgres://app:secret@localhost/app\nLEVEL=1\n",
+    );
+  }, 30_000);
+
+  test("a restore swaps a file and a directory of the same name back", async () => {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy() };
+    mkdirSync(join(dir, "config"));
+    writeFileSync(join(dir, "config", "a.txt"), "a\n");
+    writeFileSync(join(dir, "routes"), "routes\n");
+    await checkpoint(opts, { ...ctx, session_id: SESSION, turn: 1 });
+    rmSync(join(dir, "config"), { recursive: true });
+    writeFileSync(join(dir, "config"), "one file now\n");
+    rmSync(join(dir, "routes"));
+    mkdirSync(join(dir, "routes"));
+    writeFileSync(join(dir, "routes", "index.txt"), "split up\n");
+    await restore(opts, { ...ctx, session_id: SESSION, turn: 1 });
+    expect(readFileSync(join(dir, "config", "a.txt"), "utf8")).toBe("a\n");
+    expect(readFileSync(join(dir, "routes"), "utf8")).toBe("routes\n");
+  }, 30_000);
 });

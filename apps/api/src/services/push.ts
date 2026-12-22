@@ -30,7 +30,7 @@ import {
 } from "./push-crypto.ts";
 import { getSetting, setSetting } from "./setup.ts";
 
-const { pushSubscriptions } = schema;
+const { instanceSettings, pushSubscriptions } = schema;
 
 const PUBLIC_KEY = "push.vapid_public_key";
 const PRIVATE_KEY = "push.vapid_private_key";
@@ -74,20 +74,34 @@ function endpointRules(deps: PushDeps): OutboundOptions {
  * never leaves this process in the clear.
  */
 export async function vapidKeys(deps: PushDeps): Promise<VapidKeys> {
+  const kept = await keptKeys(deps);
+  if (kept) return kept;
+  const fresh = await generateVapidKeys();
+  const sealed = base64UrlEncode(await deps.vault.encrypt(fresh.privateKey, VAULT_AAD));
+  // Both halves or neither, and the first pair in is the pair: a device subscribed with a key that
+  // another request then replaced would never hear from us again.
+  const ours = await deps.db.db.transaction(async (tx) => {
+    const [first] = await tx
+      .insert(instanceSettings)
+      .values({ key: PUBLIC_KEY, value: fresh.publicKey })
+      .onConflictDoNothing()
+      .returning({ key: instanceSettings.key });
+    if (!first && (await getSetting(tx, PRIVATE_KEY))) return false;
+    await setSetting(tx, PUBLIC_KEY, fresh.publicKey);
+    await setSetting(tx, PRIVATE_KEY, sealed);
+    return true;
+  });
+  return ours ? fresh : ((await keptKeys(deps)) ?? fresh);
+}
+
+async function keptKeys(deps: PushDeps): Promise<VapidKeys | null> {
   const publicKey = await getSetting<string>(deps.db.db, PUBLIC_KEY);
   const sealed = await getSetting<string>(deps.db.db, PRIVATE_KEY);
   if (publicKey && sealed) {
     const privateKey = await deps.vault.decryptString(base64UrlDecode(sealed), VAULT_AAD);
     return { publicKey, privateKey };
   }
-  const fresh = await generateVapidKeys();
-  await setSetting(deps.db.db, PUBLIC_KEY, fresh.publicKey);
-  await setSetting(
-    deps.db.db,
-    PRIVATE_KEY,
-    base64UrlEncode(await deps.vault.encrypt(fresh.privateKey, VAULT_AAD)),
-  );
-  return fresh;
+  return null;
 }
 
 /** The key a browser needs before it can subscribe at all. */

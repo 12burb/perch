@@ -157,8 +157,9 @@ export class ModelGatewayService {
 
   /**
    * The chain to try, in order: the profile itself, then whatever its `fallbacks` name that this
-   * key may also use (ADR-0147). A name that is not on the allow-list is skipped rather than
-   * refused — a chain is a preference, not a promise about somebody else's key.
+   * key may also use (ADR-0147). A name that is not on the allow-list, or whose credential is not
+   * this caller's to spend, is skipped rather than refused — a chain is a preference, not a promise
+   * about somebody else's key.
    */
   async chain(key: ResolvedKey, first: Chosen, userId: string): Promise<Chosen[]> {
     if (first.profile.fallbacks.length === 0) return [first];
@@ -167,7 +168,11 @@ export class ModelGatewayService {
     for (const name of first.profile.fallbacks) {
       const next = pick(profiles, name);
       if (!next || next.id === first.profile.id) continue;
-      chain.push(await this.callable(next, userId));
+      try {
+        chain.push(await this.callable(next, userId));
+      } catch (error) {
+        if (!(error instanceof PerchError)) throw error;
+      }
     }
     return chain;
   }
@@ -247,6 +252,7 @@ export class ModelGatewayService {
       input: input.texts,
       ...(credential ? { apiKey: await this.deps.brains.secretOf(credential) } : {}),
       ...(credential?.baseUrl ? { baseUrl: credential.baseUrl } : {}),
+      ...(credential ? { fetch: this.deps.brains.fetchFor(credential) } : {}),
     });
     return { vectors, profile };
   }

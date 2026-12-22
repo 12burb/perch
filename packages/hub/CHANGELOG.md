@@ -1,5 +1,19 @@
 # @perch/hub
 
+## 0.1.2
+
+### Patch Changes
+
+- Updated dependencies [96ef352]
+- Updated dependencies [738b421]
+- Updated dependencies [5123a44]
+- Updated dependencies [c9c5b2b]
+- Updated dependencies [037ce1b]
+- Updated dependencies [6844583]
+  - @perch/bots@0.2.1
+  - @perch/connect@0.2.1
+  - @perch/templates@0.1.0
+
 ## 0.1.1
 
 ### Patch Changes

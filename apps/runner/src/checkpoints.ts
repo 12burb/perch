@@ -15,7 +15,7 @@ import {
   RunnerRpcError,
   splitPatches,
 } from "@perch/events";
-import type { GitOptions } from "./git.ts";
+import { type GitOptions, worktreePath } from "./git.ts";
 import { asUserFs, type RunAs, userTempDir } from "./identity.ts";
 import { enforce } from "./policy.ts";
 import { cloneEnv, projectDir, runGit } from "./projects.ts";
@@ -33,8 +33,25 @@ export function checkpointRef(sessionId: string, turn: number): string {
   return `${REF_BASE}/${sessionId}/${turn}`;
 }
 
-/** The project's directory, which must be a repository. */
-export function repoDir(root: string, params: { workspace_id: string; project: string }): string {
+/**
+ * The directory a snapshot is of: the project's, or the worktree of the branch it names. It must
+ * be a repository. A session in a worktree never works in the project's own checkout, so a restore
+ * that fell back to it would put somebody else's files back to an earlier moment.
+ */
+export function repoDir(
+  root: string,
+  params: { workspace_id: string; project: string; worktree?: string | undefined },
+): string {
+  if (params.worktree) {
+    const path = worktreePath(root, params.workspace_id, params.project, params.worktree);
+    if (!existsSync(join(path, ".git"))) {
+      throw new RunnerRpcError(
+        JSON_RPC_ERRORS.invalidParams,
+        `worktree ${params.worktree} does not exist`,
+      );
+    }
+    return path;
+  }
   const dir = projectDir(root, params.workspace_id, params.project);
   if (!existsSync(join(dir, ".git"))) {
     throw new RunnerRpcError(
@@ -80,6 +97,7 @@ function git(
     env: cloneEnv(process.env, env),
     timeoutMs: 120_000,
     user,
+    raw: true,
   });
 }
 
@@ -180,6 +198,12 @@ export async function restore(
   const rewritten = changes
     .filter(([status]) => status !== "A" && status !== "D")
     .map(([, path]) => path);
+  // Removed first, and as the member: a file standing where the checkpoint had a directory has to
+  // go before the directory comes back, and a path under a directory someone swapped for a link is
+  // theirs to fail on.
+  asUserFs(user, () => {
+    for (const path of removed) rmSync(join(dir, path), { force: true });
+  });
   const scratch = userTempDir(user, "perch-index-");
   const env = { GIT_INDEX_FILE: join(scratch, "index") };
   try {
@@ -191,16 +215,13 @@ export async function restore(
   } finally {
     removeScratch(user, scratch);
   }
-  // Removed as the member: a path under a directory someone swapped for a link is theirs to fail on.
-  asUserFs(user, () => {
-    for (const path of removed) rmSync(join(dir, path), { force: true });
-  });
   for (const [paths, kind] of [
     [rewritten, "change"],
     [recreated, "create"],
     [removed, "delete"],
   ] as const) {
-    if (paths.length > 0) {
+    // `fs.changed` speaks of the project's own directory; a worktree's files are not those.
+    if (paths.length > 0 && !params.worktree) {
       options.notify?.({ method: "fs.changed", params: { project: params.project, paths, kind } });
     }
   }
@@ -213,14 +234,27 @@ export async function restore(
  */
 export async function diffRange(
   options: Pick<GitOptions, "root">,
-  params: { workspace_id: string; user_id: string; project: string; from: string; to?: string },
+  params: {
+    workspace_id: string;
+    user_id: string;
+    project: string;
+    from: string;
+    to?: string;
+    worktree?: string | undefined;
+  },
 ): Promise<{
   diff: string;
   files: { path: string; additions: number; deletions: number; binary: boolean }[];
   patches: FileDiff[];
 }> {
-  const dir = repoDir(options.root, params);
-  const to = params.to ?? (await snapshotTree(dir, params.user_id));
+  // A worktree goes back when its work is over (task 3.14) and its branch stays: what is left to
+  // compare with then is the branch, read from the project's repository.
+  const gone =
+    params.worktree !== undefined &&
+    !existsSync(worktreePath(options.root, params.workspace_id, params.project, params.worktree));
+  const dir = repoDir(options.root, gone ? { ...params, worktree: undefined } : params);
+  const to =
+    params.to ?? (gone ? `refs/heads/${params.worktree}` : await snapshotTree(dir, params.user_id));
   const diff = await git(dir, params.user_id, [
     "diff",
     "--no-color",
@@ -234,10 +268,9 @@ export async function diffRange(
     params.from,
     to,
   ]);
-  const text = diff.length > 0 ? `${diff}\n` : "";
-  const patches = splitPatches(text);
+  const patches = splitPatches(diff);
   return {
-    diff: text,
+    diff,
     files: patches.map((patch) => ({
       path: patch.path,
       additions: patch.additions,
@@ -279,9 +312,11 @@ export async function gitApply(
   } finally {
     removeScratch(params.user_id, scratch);
   }
-  options.notify?.({
-    method: "fs.changed",
-    params: { project: params.project, paths, kind: "change" },
-  });
+  if (!params.worktree) {
+    options.notify?.({
+      method: "fs.changed",
+      params: { project: params.project, paths, kind: "change" },
+    });
+  }
   return { files: paths };
 }

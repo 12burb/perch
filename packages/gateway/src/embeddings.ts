@@ -35,7 +35,7 @@ export type EmbedRequest = {
   baseUrl?: string | null;
   apiKey?: string | null;
   timeoutMs?: number;
-  fetch?: FetchLike;
+  fetch?: FetchLike | undefined;
 };
 
 /**

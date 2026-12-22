@@ -212,6 +212,33 @@ describe("the ACP adapter (task 1.9)", () => {
     await manager.close(id);
   }, 30_000);
 
+  test("two permissions asked at once are put to the person one after the other", async () => {
+    const id = "0190f2d0-0000-7000-8000-0000000000e9";
+    await newSession(id);
+    const asked = () => eventsOf(id).filter((e) => e.type === "permission");
+    events = [];
+    await manager.send({ ...ctx, session_id: id, turn: { text: "both" } });
+    await until(() => asked().length === 1);
+    await Bun.sleep(100);
+    expect(asked().map((e) => e.type === "permission" && e.tool)).toEqual(["Write one"]);
+    await manager.permission({ ...ctx, session_id: id, permission_id: "p1", answer: "allow" });
+    await until(() => asked().length === 2);
+    await manager.permission({ ...ctx, session_id: id, permission_id: "p2", answer: "deny" });
+    await until(() => eventsOf(id).at(-1)?.type === "done");
+    expect(eventsOf(id).filter((e) => e.type === "text")).toEqual([
+      { type: "text", delta: "once no" },
+    ]);
+
+    // Stopping the round answers the one waiting and the one behind it, and asks nothing more.
+    events = [];
+    await manager.send({ ...ctx, session_id: id, turn: { text: "both" } });
+    await until(() => asked().length === 1);
+    await manager.cancel({ ...ctx, session_id: id });
+    await until(() => eventsOf(id).at(-1)?.type === "done");
+    expect(asked()).toHaveLength(1);
+    await manager.close(id);
+  }, 30_000);
+
   test("the fs capability stays inside the session's directory and the policy", async () => {
     const id = "0190f2d0-0000-7000-8000-0000000000e3";
     await newSession(id);
@@ -290,6 +317,9 @@ describe("the ACP adapter (task 1.9)", () => {
     expect(selectPermissionOption(options, "deny")).toEqual({
       outcome: { outcome: "selected", optionId: "n" },
     });
+    // An agent that offers no way to say no: a denial is never its "allow".
+    const only = [{ kind: "allow_once" as const, name: "Once", optionId: "o" }];
+    expect(selectPermissionOption(only, "deny")).toEqual({ outcome: { outcome: "cancelled" } });
     expect(selectPermissionOption(options, "cancelled")).toEqual({
       outcome: { outcome: "cancelled" },
     });

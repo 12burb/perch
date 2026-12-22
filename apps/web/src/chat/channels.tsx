@@ -271,11 +271,14 @@ export function ChannelsMain(props: { workspaceId: string; workspaceSlug: string
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const data = new FormData(form);
     const name = String(data.get("name") ?? "").trim();
     if (!name) return;
-    create.mutate({ name, topic: String(data.get("topic") ?? "").trim() });
-    event.currentTarget.reset();
+    create.mutate(
+      { name, topic: String(data.get("topic") ?? "").trim() },
+      { onSuccess: () => form.reset() },
+    );
   };
 
   const open = channels.filter((channel) => !channel.archived);

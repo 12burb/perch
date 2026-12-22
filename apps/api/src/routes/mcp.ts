@@ -25,11 +25,17 @@ import { PerchError } from "../errors.ts";
 import { getMcpServer } from "../repos/mcp-servers.ts";
 import { findMembership } from "../repos/workspaces.ts";
 import { verifyToolToken } from "../services/mcp.ts";
-import type { PerchCaller } from "../services/perch-mcp.ts";
+import { allowed, type PerchCaller } from "../services/perch-mcp.ts";
 import { resolveApiToken } from "../services/tokens.ts";
 
 /** Who is calling, once their token has been read. */
-type Caller = { workspaceId: string; userId: string; sessionId: string };
+type Caller = {
+  workspaceId: string;
+  userId: string;
+  sessionId: string;
+  /** Whether it may run a tool: a session's token may, an api token needs the scope for it. */
+  runsTools: boolean;
+};
 
 /** The challenge an MCP client needs in order to know it should go and get a token. */
 function unauthorized(c: Context<AppEnv>, message: string) {
@@ -68,7 +74,12 @@ export function registerMcp(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const caller: Caller | null =
       (await callerOf(header, deps)) ??
       (outside?.workspaceId
-        ? { workspaceId: outside.workspaceId, userId: outside.userId, sessionId: "" }
+        ? {
+            workspaceId: outside.workspaceId,
+            userId: outside.userId,
+            sessionId: "",
+            runsTools: allowed(outside, "tools:call"),
+          }
         : null);
     // MCP clients expect the challenge, so they know to go and get a token.
     if (!caller) return unauthorized(c, "a gateway token is required");
@@ -98,13 +109,13 @@ export function registerMcp(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       connectionId,
     );
     if (!connection) throw PerchError.notFound("connection");
-    const allowList = await deps.mcp.allowListFor(connection, caller.sessionId);
+    const grant = await deps.mcp.grantFor(connection, caller.sessionId);
 
     const by: ActorContext = {
       actor: { type: "user", id: caller.userId },
       meta: { requestId: c.get("requestId") },
     };
-    const server = mcpServerFor(deps, connection, allowList, caller, by);
+    const server = mcpServerFor(deps, connection, grant, caller, by);
     // Stateless: every request stands alone, which is what a proxy in front of someone else's
     // server can honestly promise.
     const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
@@ -120,7 +131,8 @@ export function registerMcp(app: OpenAPIHono<AppEnv>, deps: Deps): void {
 /**
  * A server the runner hosts, as an MCP server of Perch's (task 3.24). There is no allow-list here
  * because there is no grant: a local server carries no credential of anybody's, so what gates it
- * is the workspace it belongs to and the runner's policy on its command (ADR-0142).
+ * is the workspace it belongs to, the runner's policy on its command (ADR-0142), and — for an api
+ * token — the same `tools:call` scope Perch's own `connections.call` asks for.
  */
 function localServerFor(deps: Deps, row: McpServer, caller: Caller, by: ActorContext): Server {
   const server = new Server(
@@ -138,6 +150,12 @@ function localServerFor(deps: Deps, row: McpServer, caller: Caller, by: ActorCon
     };
   });
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    if (!caller.runsTools) {
+      throw PerchError.forbidden(`${request.params.name} needs the tools:call scope`, {
+        rule: "token.scope",
+        scope: "tools:call",
+      });
+    }
     const result = await deps.localMcp.call({
       server: row,
       allowList: null,
@@ -155,7 +173,7 @@ function localServerFor(deps: Deps, row: McpServer, caller: Caller, by: ActorCon
 function mcpServerFor(
   deps: Deps,
   connection: Connection,
-  allowList: string[] | null,
+  grant: { allowList: string[] | null; needsPerson: string[] },
   caller: Caller,
   by: ActorContext,
 ): Server {
@@ -164,20 +182,22 @@ function mcpServerFor(
     { capabilities: { tools: {} } },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => {
-    const tools = await deps.mcp.tools(connection, allowList);
+    const tools = await deps.mcp.tools(connection, grant.allowList);
     return {
-      tools: tools.map((tool) => ({
-        name: tool.name,
-        ...(tool.description ? { description: tool.description } : {}),
-        // The upstream's own schema, passed through: Perch does not get to reinterpret it.
-        inputSchema: (tool.inputSchema ?? { type: "object" }) as { type: "object" },
-      })),
+      tools: tools
+        .filter((tool) => !grant.needsPerson.includes(tool.name))
+        .map((tool) => ({
+          name: tool.name,
+          ...(tool.description ? { description: tool.description } : {}),
+          // The upstream's own schema, passed through: Perch does not get to reinterpret it.
+          inputSchema: (tool.inputSchema ?? { type: "object" }) as { type: "object" },
+        })),
     };
   });
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const result = await deps.mcp.call({
       connection,
-      allowList,
+      ...grant,
       tool: request.params.name,
       args: request.params.arguments ?? {},
       by,
@@ -247,5 +267,13 @@ async function callerOf(header: string | undefined, deps: Deps): Promise<Caller 
   if (!token) return null;
   const claims = await verifyToolToken(deps.env.sessionSecret, token);
   if (!claims) return null;
-  return { workspaceId: claims.ws, userId: claims.user, sessionId: claims.session };
+  // It lasts twelve hours and speaks for a person; somebody removed from the workspace is refused
+  // here for the same reason their api token is.
+  if (!(await findMembership(deps.db.db, claims.ws, claims.user))) return null;
+  return {
+    workspaceId: claims.ws,
+    userId: claims.user,
+    sessionId: claims.session,
+    runsTools: true,
+  };
 }

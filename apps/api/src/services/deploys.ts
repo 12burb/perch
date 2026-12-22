@@ -214,7 +214,8 @@ export class DeployService {
     }
     const slug = repoSlug(project.repoUrl);
     if (!slug) throw PerchError.validation(`${project.repoUrl} is not a repository URL`);
-    const ref = branch?.trim() || project.head || project.defaultBranch;
+    // `project.head` is the commit the project was cloned at, so it is never what to deploy now.
+    const ref = branch?.trim() || project.defaultBranch;
     const body = {
       name: project.key,
       project: project.key,
@@ -310,7 +311,7 @@ export class DeployService {
       deployment,
       provider: input.connection.provider,
       projectName: input.project.name,
-      branch: input.branch?.trim() || input.project.head || input.project.defaultBranch,
+      branch: input.branch?.trim() || input.project.defaultBranch,
     });
     const message = await insertMessage(this.deps.db.db, {
       workspaceId: input.project.workspaceId,

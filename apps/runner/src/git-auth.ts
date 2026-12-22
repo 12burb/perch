@@ -10,9 +10,9 @@
  *   sent the token to someone else's host.
  *
  * So a credentialed git run carries its own configuration on the command line, which git reads
- * last: hooks off, every configured helper dropped, Perch's helper answering for the remote's own
+ * last: hooks off, every configured helper, askpass and signer dropped, Perch's helper answering for the remote's own
  * scheme and host only, TLS verification on, and no transport but the one the remote uses. Before a
- * push, the effective push URL (`git remote get-url --push`, rewrites applied) must be https (plain
+ * push, every effective push URL (`git remote get-url --push --all`, rewrites applied) must be https (plain
  * http only on this machine) or ssh, on the host the project was cloned from; a repository whose
  * own config reroutes or re-trusts the transport (a proxy, a CA, `sslVerify`) is refused.
  */
@@ -153,6 +153,10 @@ export function gitAuth(
     "core.fsmonitor=false",
     // Every helper the repository or anyone else configured is dropped before Perch's is added.
     "credential.helper=",
+    // Nor any other program the repository can name, each of which would inherit the credential:
+    // the prompt git falls back to for a host no helper answers for, and a signed push's signer.
+    "core.askPass=",
+    "push.gpgSign=false",
     "http.sslVerify=true",
     // No transport but the remote's own: an insteadOf rewrite to `ext::` or `file://` goes nowhere.
     "protocol.allow=never",

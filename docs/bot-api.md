@@ -143,6 +143,8 @@ and its scopes — `await bot.connect()` resolves on it, so nothing said afterwa
 Every frame is `{ type, ts, payload }`. There is no subscribe operation: a bot's subscription **is**
 its installs. Adding one would be a second permission system disagreeing with the first. Nothing
 from another workspace ever reaches it: a bot's token names one bot, and that bot one workspace.
+Revoking the token, letting it expire, or switching the bot off ends what an open socket hears: it
+is closed with `1008` in place of the next event.
 
 The socket is the one transport. Spec §7.3 also names an HMAC-signed webhook; it is not built
 (ADR-0176), so a bot that cannot hold a socket open polls the endpoints above instead.

@@ -1,5 +1,196 @@
 # @perch/cli
 
+## 0.3.1
+
+### Patch Changes
+
+- cc9db85: The Docker Compose quickstart in the README now says to set `POSTGRES_PASSWORD` as well, and the
+  compose file refuses to start with a clear message when it is empty, instead of leaving postgres
+  exiting on start and the api waiting on it. `perch init` already writes a generated password, so
+  deployments it made are unaffected.
+- 2f4ee8e: `perch --version` (and `-v`, and `perch version`) says the version the binary was built as, instead
+  of "unknown command" — which is what the first thing anyone types at a freshly downloaded executable
+  used to get. `perch doctor` no longer reports the web app missing from a binary that has it embedded
+  and is serving it: it says how many files it is carrying.
+- 1935c72: Homebrew works now, without waiting for a tap repository: `Formula/perch.rb` lives in this
+  repository, so `brew tap 12burb/perch https://github.com/12burb/perch && brew install
+  12burb/perch/perch` installs the signed release binary. The release workflow refreshes it — and
+  `flake.nix` — on the default branch, and a test holds the two to the same version and the same
+  checksums so one cannot be updated without the other.
+- 0e5b7fc: `perch init --force` keeps an existing deployment's `PERCH_MASTER_KEY` and `POSTGRES_PASSWORD` and
+  leaves the old file as `.env.old`. It used to write new ones over them, after which no stored
+  credential could be decrypted and the api could not sign in to its own database.
+- e5f4596: `nix run github:12burb/perch` works: there is a `flake.nix` at the root of the repository now,
+  generated from the newest release's own checksums and refreshed by the release workflow. The install
+  docs also say which of the other package-manager lanes actually work today — Homebrew, winget, the
+  AUR and npm all ship a generated manifest each release, but none of them is published to its
+  registry yet, and `docs/install.md` no longer reads as though they are.
+- bdeab5b: `nix run github:12burb/perch` starts Perch rather than a bare Bun: nix stripped the downloaded
+  binary, which cuts Perch off the runtime it is appended to. The AUR package's recipe is told not to
+  strip either, and the package manifests name the license the repository is under, AGPL-3.0-only.
+- 80a86a5: Laptop mode recovers from a damaged copy of its database extensions in the temporary directory,
+  instead of failing every start until somebody deletes it, and a new release never picks up an older
+  one's copy.
+- 4e04102: `perch upgrade` refuses to run from the npm package or a checkout instead of replacing the Bun
+  binary it is running on, and says how to upgrade that install; the npm bundle carries the version
+  it was built as, so `npx perch-dev version` answers and `perch upgrade --check` compares against
+  it; `perch init` pins images to the compiled version first. In the release: npm publish runs
+  before the flake and formula refresh (which rebases and retries), the docs site's deploy is
+  started explicitly (a release made with `GITHUB_TOKEN` starts no workflow by itself), and the
+  flake patches the binary's ELF interpreter so `nix run` works on NixOS too.
+- 005c474: A `perch restore` that fails on a damaged backup leaves a fresh data directory fresh, rather than
+  with a half-loaded database that `perch dev` would open and a second restore would refuse to
+  replace.
+- 7b12adc: The request edge is stricter (ADR-0172).
+  
+  - An api token keeps its scopes and workspace binding on every route. It can no longer mint
+    tokens, which takes a signed-in session. A bound token lists only its own workspace and sees only
+    that workspace's inbox. Account-wide and instance-wide changes (profile, tokens, new workspaces,
+    the admin pages) take a session or an unbound `admin` token.
+  - A write or WebSocket upgrade authenticated by the session cookie must come from Perch's own
+    origin. A same-site preview page can no longer act as the person viewing it. A JSON route that
+    gets a body of another media type answers 415 in the usual error shape instead of 500.
+  - Requests addressed to a host name the instance does not answer to are refused, which protects
+    laptop and private-network instances from DNS rebinding. Extra names go in `PERCH_ALLOWED_HOSTS`.
+  - `X-Forwarded-For` is believed only from trusted proxies (`PERCH_TRUSTED_PROXIES`; loopback
+    always, `caddy` in the compose file). Audit addresses and sign-in rate limits can no longer be
+    spoofed.
+  - First-run setup is claimed atomically: of two concurrent wizards, one wins and the other gets 409.
+  - A workspace can no longer remove the instance's shared runner.
+  - Invite and password-reset mail is sent over `PERCH_SMTP_URL` (with `PERCH_SMTP_FROM`). The
+    links, which carry tokens, are never logged, and neither is a token in a request path.
+  - Log redaction now works at any depth and on camelCase names. `PERCH_LOG_PRETTY=on` works in the
+    published image and the compiled binary instead of crashing it.
+- 5c84e9e: Backups, the job queue and the laptop data directory no longer lose data quietly (ADR-0175).
+  
+  - Only one Perch opens a laptop data directory at a time: `perch dev`, `perch demo` and the desktop
+    app hold `~/.perch/perch.lock`, and `perch backup`, `perch restore` and `perch doctor` refuse (doctor
+    reports who holds it) instead of opening a database another process is writing.
+  - `perch backup` writes the same format a team instance does, so a laptop backup restores into the
+    compose stack and a team backup restores with `perch restore`. The vault key is left out unless
+    `--include-key` or `PERCH_BACKUP_INCLUDE_KEY=on` asks for it; the manifest records its
+    fingerprint, and backup directories are readable by their owner only.
+  - A backup records the schema its rows came from: a backup from a newer Perch is refused, and an
+    older one is loaded at its own schema and migrated forward so data migrations apply. The team
+    `restore` command now runs before the api boots, into a database nothing has migrated yet.
+  - Bot schedules come back with a restore. Large tables are dumped by key instead of by offset, a
+    full disk ends a backup with its error instead of hanging it, and a failure to prune an old backup
+    no longer deletes the new one.
+  - A nightly job that fails every retry runs again the next night, a night missed while the instance
+    was off runs when it comes back, and a database blip no longer ends the worker process.
+  - A workspace or project has exactly one policy document, even when two saves race; duplicates
+    left by earlier races are removed (the newest is kept).
+  - A reindex drops the chunks of files deleted since the last one.
+  - A closing laptop database waits at most five seconds for a wedged query.
+- fb62a04: A hosted runner no longer runs everything as one user. The runner agent runs as root and every
+  process it starts runs as the member it is for — a uid of their own, stable across restarts, with a
+  home only they can read — or, for version probes and the screenshot browser, as an unprivileged
+  shared uid; git holding a connection token or deploy key runs as an account of its own. What the
+  runner reads and writes for a member it does with that member's file permissions. Projects stay
+  shared: group-writable, setgid, one checkout per workspace. No child can read the runner's connect
+  token out of `/proc` any more; a local runner (`perch runner connect`) makes itself non-dumpable
+  on Linux for the same reason. The nightly project backup leaves out, and logs, files a member made
+  private instead of failing.
+- 5a44b57: A runner no longer gives up on an api that is only down. `perch runner connect` and hosted runners
+  counted every failed reconnect as a refused token, so an api restart or upgrade longer than about
+  seven seconds disconnected the machine for good, with nothing said. After its first registration a
+  runner now stops only when the api answers 401 or 403 to its token, says so, and exits with code 1;
+  a socket dropped in the middle of registering is retried.
+- 674fbe1: Team mode's supervisor can open the Docker socket on a stock Docker Engine, so hosted runners
+  start. It ran as uid 1000 against a socket only root and the docker group may open, exited with
+  EACCES and restarted for ever; the compose service now joins the socket's own group when it starts
+  (ADR-0179). An existing deployment has to take the new `supervisor` section of
+  deploy/docker-compose.yml.
+- 4d0e31b: `perch upgrade` no longer replaces a pre-release with the older full release: it says the version
+  here is newer, and `--force` still installs the other.
+- Updated dependencies [049baf5]
+- Updated dependencies [df2dafa]
+- Updated dependencies [cf9ecaa]
+- Updated dependencies [fd294ac]
+- Updated dependencies [08720c8]
+- Updated dependencies [48c689b]
+- Updated dependencies [f402b41]
+- Updated dependencies [b768931]
+- Updated dependencies [d15e39f]
+- Updated dependencies [418ce44]
+- Updated dependencies [6697e88]
+- Updated dependencies [2972146]
+- Updated dependencies [dbaaaa6]
+- Updated dependencies [5ee0528]
+- Updated dependencies [ed1aa95]
+- Updated dependencies [ca74722]
+- Updated dependencies [f2cb58e]
+- Updated dependencies [e0d4c59]
+- Updated dependencies [55cf53c]
+- Updated dependencies [6c53ebb]
+- Updated dependencies [96ef352]
+- Updated dependencies [00816e3]
+- Updated dependencies [3d1a584]
+- Updated dependencies [ee862f1]
+- Updated dependencies [172856b]
+- Updated dependencies [f53ea1e]
+- Updated dependencies [c3b5050]
+- Updated dependencies [050558e]
+- Updated dependencies [59a79de]
+- Updated dependencies [a17ac21]
+- Updated dependencies [049baf5]
+- Updated dependencies [ba44eb8]
+- Updated dependencies [738b421]
+- Updated dependencies [8606497]
+- Updated dependencies [39f51d4]
+- Updated dependencies [8929a4d]
+- Updated dependencies [80790a7]
+- Updated dependencies [0a11b5f]
+- Updated dependencies [def50c0]
+- Updated dependencies [7b12adc]
+- Updated dependencies [5123a44]
+- Updated dependencies [090b090]
+- Updated dependencies [c9c5b2b]
+- Updated dependencies [5c84e9e]
+- Updated dependencies [9a1b3b0]
+- Updated dependencies [b0c2f8d]
+- Updated dependencies [cdd0741]
+- Updated dependencies [bc5da50]
+- Updated dependencies [04f719e]
+- Updated dependencies [4a385b5]
+- Updated dependencies [28a7a11]
+- Updated dependencies [0302384]
+- Updated dependencies [ed39428]
+- Updated dependencies [aca7e1e]
+- Updated dependencies [9abb4d0]
+- Updated dependencies [33a2a69]
+- Updated dependencies [fb62a04]
+- Updated dependencies [cb3d21a]
+- Updated dependencies [0674d62]
+- Updated dependencies [4a564a7]
+- Updated dependencies [d6c9ba0]
+- Updated dependencies [340bd28]
+- Updated dependencies [5885a34]
+- Updated dependencies [fef1f63]
+- Updated dependencies [d5307c9]
+- Updated dependencies [5a44b57]
+- Updated dependencies [1182339]
+- Updated dependencies [5c9ea2d]
+- Updated dependencies [037ce1b]
+- Updated dependencies [5697f7d]
+- Updated dependencies [d8eda79]
+- Updated dependencies [f6ce907]
+- Updated dependencies [674fbe1]
+- Updated dependencies [6189531]
+- Updated dependencies [76d99c0]
+- Updated dependencies [1afe1a7]
+- Updated dependencies [8744c83]
+- Updated dependencies [2bde2d5]
+- Updated dependencies [711eca3]
+- Updated dependencies [6844583]
+- Updated dependencies [10f1697]
+- Updated dependencies [bad6387]
+- Updated dependencies [b227e63]
+  - @perch/api@0.3.1
+  - @perch/runner@0.2.1
+  - @perch/db@0.2.1
+  - @perch/connect@0.2.1
+
 ## 0.3.0
 
 ### Minor Changes

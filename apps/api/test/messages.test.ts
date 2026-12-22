@@ -440,6 +440,13 @@ describe("messages (task 2.2)", () => {
     expect(told.filter((id) => id === first.body.id)).toHaveLength(1);
   });
 
+  test("a message with a NUL or half an emoji in it is posted, not a 500", async () => {
+    const posted = await say(wren.cookie, "cut here \ud83d and \u0000 there");
+    expect(posted.status).toBe(201);
+    const stored = await getMessage(booted.db.db, posted.body.id);
+    expect(stored?.blocks[0]).toMatchObject({ text: "cut here \ufffd and \ufffd there" });
+  });
+
   test("two edits from one stale copy keep every version (X-data-26)", async () => {
     const deps = { db: booted.db, bus: booted.bus };
     const room = await getChannel(booted.db.db, channel);

@@ -1,6 +1,6 @@
 {
   "name": "@perch/runner",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Runner agent: PTY, engines, fs, git, ports, preview tunnel (spec §3.2, §7.6).",
   "license": "AGPL-3.0-only",
