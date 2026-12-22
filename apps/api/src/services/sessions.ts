@@ -1071,15 +1071,16 @@ export class SessionService {
    * What must not turn up in this session's transcript (spec §5.7 "never into a model context";
    * task 2.13): the project's own secrets, and everything else that went into the engine's
    * environment — the brain's credential above all (AGENTS.md §1.6: an API key never reaches a
-   * model context, and an agent asked to print its environment would put it in one). Read once
-   * when the engine is made, which is before any event can arrive.
+   * model context, and an agent asked to print its environment would put it in one). Read when
+   * the engine is made, which is before any event can arrive, and again when it has to be made
+   * again: it is then given the environment as it is now, and what it had before still counts.
    */
   private async secretsFor(
     session: CodingSession,
     injected: Record<string, string> = {},
   ): Promise<Redaction[]> {
     const found = this.secrets.get(session.id);
-    if (found) return found;
+    if (found && this.known.has(session.id)) return found;
     const project = await getProject(this.deps.db, session.workspaceId, session.projectId);
     const secrets = project
       ? await secretsOf({ db: this.deps.db, vault: this.deps.vault }, project)
@@ -1088,6 +1089,8 @@ export class SessionService {
     for (const [key, value] of Object.entries(injected)) {
       if (value && !known.has(key)) secrets.push({ key, value });
     }
+    const current = new Set(secrets.map((one) => one.value));
+    secrets.push(...(found ?? []).filter((one) => !current.has(one.value)));
     this.secrets.set(session.id, secrets);
     return secrets;
   }
