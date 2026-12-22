@@ -186,8 +186,14 @@ export function checkLinks(all: Page[], root = ROOT): LinkProblem[] {
   return problems;
 }
 
-/** The markdown a page ships with: links between docs become routes, the rest go to GitHub. */
-export function rewrite(page: Page, all: Page[]): string {
+/**
+ * The markdown a page ships with: links between docs become routes, the rest go to GitHub.
+ *
+ * `base` is the path the site lives under (`/perch/` on a GitHub project page). Astro puts it on
+ * the sidebar's links but leaves a link written in Markdown alone, so it goes on here.
+ */
+export function rewrite(page: Page, all: Page[], base = "/"): string {
+  const prefix = base.replace(/\/+$/, "");
   const byFile = new Map(all.map((one) => [one.file, one]));
   return page.markdown.replace(
     /\]\(([^)\s]+)(\s+"[^"]*")?\)/g,
@@ -201,8 +207,9 @@ export function rewrite(page: Page, all: Page[]): string {
         return `](${REPO_BLOB}/${outside}${suffix}${title})`;
       }
       const target = byFile.get(resolved);
-      if (!target) return `](${resolved}${suffix}${title})`;
-      return `](${target.route}${suffix}${title})`;
+      // A folder or a file kept beside the docs: the site does not carry it, GitHub does.
+      if (!target) return `](${REPO_BLOB}/docs/${resolved}${suffix}${title})`;
+      return `](${prefix}${target.route}${suffix}${title})`;
     },
   );
 }
@@ -239,13 +246,17 @@ function frontmatter(page: Page): string {
 }
 
 /** Writes the content collection and the sidebar; returns what it wrote. */
-export function sync(all: Page[], site = SITE): { files: number; groups: number } {
+export function sync(
+  all: Page[],
+  site = SITE,
+  base = process.env.PERCH_DOCS_BASE ?? "/",
+): { files: number; groups: number } {
   const content = join(site, "src", "content", "docs");
   rmSync(content, { recursive: true, force: true });
   for (const page of all) {
     const out = join(content, page.slugPath);
     mkdirSync(dirname(out), { recursive: true });
-    const body = rewrite(page, all).replace(/^#\s+.+\n+/, "");
+    const body = rewrite(page, all, base).replace(/^#\s+.+\n+/, "");
     writeFileSync(out, `${frontmatter(page)}\n${body}`);
   }
   const groups = sidebar(all);
