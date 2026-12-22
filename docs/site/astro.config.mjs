@@ -19,7 +19,7 @@ export default defineConfig({
     starlight({
       title: version ? `Perch ${version}` : "Perch",
       description:
-        "Perch: a self-hosted agentic workspace. IDE, team chat, bots, connections, model gateway.",
+        "Perch is an open-source, self-hosted AI coding workspace: a web IDE, team chat and AI coding agents on your own server, with the models you choose.",
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/12burb/perch" }],
       editLink: { baseUrl: "https://github.com/12burb/perch/edit/main/docs/" },
       sidebar,
