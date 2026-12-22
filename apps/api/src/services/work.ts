@@ -378,6 +378,10 @@ export class WorkService {
     if (item.intakeStatus !== "pending") {
       throw PerchError.validation("that item is not waiting in intake");
     }
+    if (verdict.cycleId) {
+      const cycle = await getCycle(this.db, verdict.cycleId);
+      if (!cycle || cycle.projectId !== item.projectId) throw PerchError.notFound("cycle");
+    }
     const accepted = verdict.decision === "accept";
     const updated = await updateWorkItem(this.db, item.id, {
       intakeStatus: accepted ? "accepted" : "declined",
