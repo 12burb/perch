@@ -76,6 +76,22 @@ describe("links (task 4.7)", () => {
     expect(index && rewrite(index, all)).toContain("[rfc](/rfcs/0001/)");
   });
 
+  test("a site under a path keeps its links under that path", () => {
+    const all = corpus(files);
+    const deploy = all.find((page) => page.file === "deploy.md");
+    const written = deploy && rewrite(deploy, all, "/perch/");
+    expect(written).toContain("[index](/perch/#docs)");
+    expect(written).toContain("[runners](/perch/runners/)");
+  });
+
+  test("a folder kept beside the docs goes to GitHub, which has it", () => {
+    const all = corpus({ "README.md": "# Docs\n\nThe [pictures](./screenshots/0.12/).\n" });
+    const index = all[0];
+    expect(index && rewrite(index, all)).toContain(
+      `[pictures](${REPO_BLOB}/docs/screenshots/0.12/)`,
+    );
+  });
+
   test("a page that is not there, and an anchor that is not there, are both found", () => {
     const all = corpus({
       ...files,

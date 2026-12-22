@@ -49,17 +49,13 @@ without the `v`: the tag is created at the chosen ref when it does not exist. Be
 ## The docs site (`docs.yml`)
 
 CI builds the site on every push and every release attaches it as a tarball; publishing it to a URL
-is `docs.yml`, which the release workflow starts once the release is out (a release made with the
-workflow's own `GITHUB_TOKEN` starts no workflow by itself, so `release: published` alone would never
-fire) and which also runs by hand (Actions → Docs site → Run workflow).
+is `docs.yml`. It runs on every push to `main` that changes the docs, by hand (Actions → Docs site → Run
+workflow), and from the release workflow once the release is out (a release made with the workflow's own
+`GITHUB_TOKEN` starts no workflow by itself, so `release: published` alone would never fire).
 
-It needs two repository settings and no secret:
-
-1. **Settings → Pages → Source: GitHub Actions**
-2. **Settings → Variables → Actions → `DOCS_PAGES` = `on`**
-
-Until `DOCS_PAGES` is `on` the job is skipped rather than failed, so a release does not go red over
-a site nobody has turned on. `DOCS_SITE` and `DOCS_BASE` override the URL when it is not
+It needs one repository setting and no secret: **Settings → Pages → Source: GitHub Actions**. Until then
+its first job finds Pages off and the publishing job is skipped rather than failed, so neither a push nor
+a release goes red over a site nobody has turned on. `DOCS_SITE` and `DOCS_BASE` override the URL when it is not
 `https://<owner>.github.io/<repo>/`.
 
 Verify an image: `cosign verify ghcr.io/12burb/perch-api:<version> --certificate-identity-regexp 'github.com/12burb/perch' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.

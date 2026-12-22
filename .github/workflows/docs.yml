@@ -3,14 +3,20 @@ name: Docs site
 # The docs site (task 4.7) is built on every push by CI and attached to every release as a
 # tarball — and until now it was hosted nowhere, so there was no URL where anyone could read it.
 #
-# This publishes it to GitHub Pages. It does nothing until the repository is set up for it, which
-# is two settings and no secret:
-#   1. Settings → Pages → Build and deployment → Source: **GitHub Actions**
-#   2. Settings → Variables → Actions → new repository variable `DOCS_PAGES` = `on`
-# Until `DOCS_PAGES` is `on` the job is skipped rather than failed, so a release does not go red
-# over a site nobody has enabled yet.
+# This publishes it to GitHub Pages: on every push to main that changes the docs, on every release,
+# and by hand. It does nothing until one setting is made, and needs no secret:
+#   Settings → Pages → Build and deployment → Source: **GitHub Actions**
+# Until then the first job says so and the second is skipped rather than failed, so neither a push
+# nor a release goes red over a site nobody has enabled yet.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "!docs/screenshots/**"
+      - "scripts/docs-site.ts"
+      - ".github/workflows/docs.yml"
   release:
     types: [published]
 
@@ -22,11 +28,37 @@ permissions:
   contents: read
 
 jobs:
+  pages:
+    name: Is Pages on?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pages: read
+    outputs:
+      source: ${{ steps.ask.outputs.source }}
+    steps:
+      - id: ask
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        # A repository without Pages answers 404, which is an answer here. Anything else is an error.
+        run: |
+          if source=$(gh api "repos/$REPO/pages" --jq .build_type 2>err); then
+            echo "source=$source" >> "$GITHUB_OUTPUT"
+          elif grep -q "HTTP 404" err; then
+            source=off
+          else
+            cat err >&2
+            exit 1
+          fi
+          if [ "$source" != workflow ]; then
+            echo "Not published: set Settings → Pages → Source to **GitHub Actions**, then run this again." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   deploy:
     name: Build and publish to Pages
-    # `workflow_dispatch` runs it anyway, so the first deploy can be driven by hand the moment
-    # Pages is enabled, before the variable is set.
-    if: ${{ vars.DOCS_PAGES == 'on' || github.event_name == 'workflow_dispatch' }}
+    needs: pages
+    if: ${{ needs.pages.outputs.source == 'workflow' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
