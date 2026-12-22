@@ -173,12 +173,19 @@ async function relayRequest(
       })
     : undefined;
 
+  // The browser that asked is gone: so is the request. An event stream (every dev server's reload
+  // channel) would otherwise be read here, for nobody, for as long as the dev server runs.
+  const gone = new AbortController();
+  stream.onClose(() => gone.abort());
   const answer = await fetch(url, {
     method: params.method,
     headers,
     ...(body ? { body, duplex: "half" } : {}),
     redirect: "manual",
-  } as RequestInit & { duplex?: "half" });
+    signal: gone.signal,
+    // The bytes as they came: the headers that travel with them say how they are encoded.
+    decompress: false,
+  } as RequestInit & { duplex?: "half"; decompress?: boolean });
 
   send(stream, {
     kind: "head",

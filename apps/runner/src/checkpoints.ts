@@ -97,6 +97,7 @@ function git(
     env: cloneEnv(process.env, env),
     timeoutMs: 120_000,
     user,
+    raw: true,
   });
 }
 
@@ -197,6 +198,12 @@ export async function restore(
   const rewritten = changes
     .filter(([status]) => status !== "A" && status !== "D")
     .map(([, path]) => path);
+  // Removed first, and as the member: a file standing where the checkpoint had a directory has to
+  // go before the directory comes back, and a path under a directory someone swapped for a link is
+  // theirs to fail on.
+  asUserFs(user, () => {
+    for (const path of removed) rmSync(join(dir, path), { force: true });
+  });
   const scratch = userTempDir(user, "perch-index-");
   const env = { GIT_INDEX_FILE: join(scratch, "index") };
   try {
@@ -208,10 +215,6 @@ export async function restore(
   } finally {
     removeScratch(user, scratch);
   }
-  // Removed as the member: a path under a directory someone swapped for a link is theirs to fail on.
-  asUserFs(user, () => {
-    for (const path of removed) rmSync(join(dir, path), { force: true });
-  });
   for (const [paths, kind] of [
     [rewritten, "change"],
     [recreated, "create"],
@@ -265,10 +268,9 @@ export async function diffRange(
     params.from,
     to,
   ]);
-  const text = diff.length > 0 ? `${diff}\n` : "";
-  const patches = splitPatches(text);
+  const patches = splitPatches(diff);
   return {
-    diff: text,
+    diff,
     files: patches.map((patch) => ({
       path: patch.path,
       additions: patch.additions,

@@ -10,6 +10,7 @@
  */
 import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   type Dirent,
   existsSync,
@@ -218,13 +219,16 @@ function readAtMost(path: string, max: number): Buffer {
 /**
  * Whole or not at all: written beside the target and renamed over it, so a runner killed mid-write
  * (an idle stop, a SIGTERM) or a reader racing the write (a dev server's watcher, an agent) never
- * sees a truncated file. Where the rename is refused (a file held open on Windows) the write goes
+ * sees a truncated file. The file keeps its permissions: a script edited here is still executable.
+ * Where the rename is refused (a file held open on Windows) the write goes
  * straight to the target, which is what it always did.
  */
 function writeAtomically(target: string, bytes: Buffer): void {
   const temporary = join(dirname(target), `.${basename(target)}.perch-${randomUUID().slice(0, 8)}`);
+  const existing = statSync(target, { throwIfNoEntry: false });
   writeFileSync(temporary, bytes);
   try {
+    if (existing) chmodSync(temporary, existing.mode & 0o777);
     renameSync(temporary, target);
   } catch {
     try {

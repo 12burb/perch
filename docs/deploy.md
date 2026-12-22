@@ -21,6 +21,10 @@ perch init --dir ./perch --public-url https://perch.example.com
 | `docker-compose.yml` | the pinned compose file from `deploy/` |
 | `Caddyfile` | `{$PERCH_PUBLIC_URL}` → `api:3000`, plus the `*.{$PERCH_PREVIEW_DOMAIN}` wildcard block when a preview domain was given |
 
+`--force` writes over files that are there, to take a newer compose file, say. The existing `.env`'s
+`PERCH_MASTER_KEY` and `POSTGRES_PASSWORD` are kept, since the vault and the database are locked with
+them, and the old file is left as `.env.old` for whatever else was set in it.
+
 Every variable is documented in [`../.env.example`](../.env.example). `DATABASE_URL` is derived by compose
 from `POSTGRES_PASSWORD`; set it explicitly to use an external Postgres (16+ with `vector` and `citext`).
 
@@ -45,6 +49,11 @@ through its own mounts of the two volumes, so its user (uid 1000) must be able t
 roots; the image makes that so for new volumes, and a volume created by an older release that is
 owned by root is fixed once with
 `docker run --rm -v perch_runner_homes:/v -v perch_projects:/w alpine chown 1000:1000 /v /w`.
+It starts as root only to add the Docker socket's own group to that user, so no docker group id has
+to be looked up. `docker compose logs supervisor` says `supervisor started` once it has reached the
+Engine; a deployment written by `perch init` before this has to take the new `supervisor` section of
+[`docker-compose.yml`](../deploy/docker-compose.yml), or it restarts with `EACCES` and no runner
+ever starts.
 
 DNS must point the public hostname at the host; Caddy obtains the certificate automatically. With a
 preview domain, `*.<domain>` needs a wildcard DNS record and the DNS-challenge token (`CADDY_DNS_PROVIDER`,

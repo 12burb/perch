@@ -15,6 +15,7 @@ import {
   runPostCreate,
   scrubUrl,
   setupProject,
+  worktreesDir,
   writeProjectFile,
 } from "../src/projects.ts";
 
@@ -286,5 +287,30 @@ describe("projects on a runner", () => {
     expect(methods).toEqual(
       expect.arrayContaining(["ports.list", "project.setup", "project.remove", "fs.write"]),
     );
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "a postCreateCommand past its budget is stopped with everything it started",
+    async () => {
+      const dir = tmp("perch-post-create-");
+      const started = performance.now();
+      // Two commands, so the shell stays the parent and its child holds the output pipe.
+      const result = await runPostCreate(dir, "echo begun; sleep 20; echo late", 500);
+      expect(performance.now() - started).toBeLessThan(10_000);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.output).toContain("begun");
+      expect(result.output).toContain("stopped after");
+    },
+    30_000,
+  );
+
+  test("removing a project removes its worktrees too", async () => {
+    const root = tmp("perch-projects-");
+    await setupProject({ root }, { ...ctx, source: { kind: "empty" } });
+    const worktrees = worktreesDir(projectDir(root, WS, PROJECT));
+    mkdirSync(join(worktrees, "perch-one"), { recursive: true });
+    writeFileSync(join(worktrees, "perch-one", "code.ts"), "export {};\n");
+    await removeProject({ root }, ctx);
+    expect(existsSync(worktrees)).toBe(false);
   });
 });

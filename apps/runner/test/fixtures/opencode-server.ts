@@ -20,6 +20,7 @@ type Session = {
   diffs: FileDiff[];
   aborted: boolean;
   pending: { id: string; resolve: (response: string) => void } | null;
+  waiting: Map<string, (response: string) => void>;
 };
 
 export type FakeOpenCode = {
@@ -187,6 +188,27 @@ export function startFakeOpenCode(): FakeOpenCode {
         await edit(answer !== "reject");
         break;
       }
+      // Two tools at once, each asking before the other was answered.
+      case "both": {
+        const ask = (id: string) =>
+          new Promise<string>((resolve) => {
+            session.waiting.set(id, resolve);
+            emit({
+              type: "permission.updated",
+              properties: {
+                id,
+                type: "edit",
+                sessionID: session.id,
+                messageID,
+                title: `Write ${id}`,
+                metadata: {},
+                time: { created: Date.now() },
+              },
+            });
+          });
+        await say((await Promise.all([ask("perm-a"), ask("perm-b")])).join(" "));
+        break;
+      }
       case "slow":
         for (let i = 0; i < 100 && !session.aborted; i++) {
           await say(`tick ${i} `);
@@ -272,7 +294,14 @@ export function startFakeOpenCode(): FakeOpenCode {
       if (request.method === "POST" && url.pathname === "/session") {
         const body = (await request.json().catch(() => ({}))) as { title?: string };
         const id = `oc_${++counter}`;
-        sessions.set(id, { id, directory, diffs: [], aborted: false, pending: null });
+        sessions.set(id, {
+          id,
+          directory,
+          diffs: [],
+          aborted: false,
+          pending: null,
+          waiting: new Map(),
+        });
         return Response.json({
           id,
           projectID: "proj",
@@ -303,6 +332,12 @@ export function startFakeOpenCode(): FakeOpenCode {
             permissionID: segments[3],
             response: body.response,
           });
+          const waiting = session.waiting.get(segments[3]);
+          if (waiting) {
+            session.waiting.delete(segments[3]);
+            waiting(body.response);
+            return Response.json(true);
+          }
           if (session.pending?.id === segments[3]) {
             session.pending.resolve(body.response);
             session.pending = null;

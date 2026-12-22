@@ -169,6 +169,8 @@ describe("the cli-harness adapter (task 1.11)", () => {
     expect(first[4]).toEqual({ type: "text", delta: "Codex says: fresh list the files" });
     expect(first[5]).toEqual({ type: "usage", input: 12, output: 5, costUsd: 0 });
     const firstArgv = argvLines().at(-1) ?? [];
+    // The prompt is never where an option could be: "- fix it" is a list, not a flag.
+    expect(firstArgv.at(-2)).toBe("--");
     expect(firstArgv.slice(0, 2)).toEqual(["exec", "--json"]);
     expect(firstArgv).toContain("workspace-write");
     expect(firstArgv).not.toContain("resume");
@@ -232,6 +234,7 @@ describe("the cli-harness adapter (task 1.11)", () => {
     expect(argv.indexOf("--resume")).toBeGreaterThan(0);
     expect(argv[argv.indexOf("--resume") + 1]).toMatch(/^sess_/);
     expect(argv).toContain("stream-json");
+    expect(argv.at(-2)).toBe("--");
     await manager.close(id);
   }, 30_000);
 

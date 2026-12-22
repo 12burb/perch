@@ -7450,3 +7450,27 @@ reserves the web app's top-level route names and the server's own prefixes as wo
 (`RESERVED_SLUGS`: an explicit one is a 422, one derived from a name gets a suffix). Existing
 workspaces with such a slug keep it; renaming one away is the owner's choice. The accessibility
 sweep audits Code mode's Projects page too.
+
+## ADR-0179: The supervisor joins the Docker socket's group when it starts
+
+**Status:** accepted · **Task:** second audit, deployment · **Spec:** §1.6, §3.1, §8, ADR-0067, ADR-0171
+
+**Context.** The api image runs as uid 1000 and so did the compose file's `supervisor`, but a stock
+Docker Engine's socket is `root:docker`, mode 0660. The supervisor's first call, a ping, answered
+`EACCES`, the process exited, and compose restarted it for ever: a team instance signed people in
+and never started a runner. Nothing saw it, because the compose smoke starts `caddy`, `api` and
+`postgres` only, and the supervisor's own Docker test runs as the CI user, who can open the socket.
+
+**Decision.** The compose service starts as root and its entrypoint does one thing: `setpriv` to uid
+and gid 1000 with the group the mounted socket has (`stat -c %g`) as the only supplementary one, then
+the api image's usual command. The docker gid differs from host to host (999, 998, 0 on Docker
+Desktop), so a number in the file or a variable to fill in would be a step every operator has to get
+right. Perch's own code still runs as uid 1000, which is what the volume directories and the backups
+are owned by (ADR-0171); only the supervisor has the group, so the api's side of §1.6 is unchanged.
+The group is root on the host in all but name, as it always was for whoever holds the socket.
+`Dockerfile.api` runs `setpriv --version` so an image without it fails to build, and the compose
+smoke now starts the supervisor and waits for it to reach the Engine.
+
+**Rejected.** Running the supervisor as root: what it writes to the volumes and the backups would be
+root's, and the api, uid 1000, prunes those backups. `group_add` with a `DOCKER_GID` variable: right
+only when somebody looked it up.

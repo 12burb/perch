@@ -284,4 +284,17 @@ describe("landing a branch (task 3.15)", () => {
     // Every git call here spawns a process; thirty seconds is what the rest of this file asks for,
     // and Windows CI needs it (the default five ran out at 5219 ms on run 35147885279).
   }, 30_000);
+
+  test("two branches whose names flatten to one directory never share a checkout", async () => {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy() };
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    await gitCommit(opts, { ...ctx, message: "first", author });
+    const slash = await worktreeCreate(opts, { ...ctx, branch: "feat/x" });
+    // Asking again for the same branch is still asking where it is.
+    expect(await worktreeCreate(opts, { ...ctx, branch: "feat/x" })).toEqual(slash);
+    await expect(worktreeCreate(opts, { ...ctx, branch: "feat-x" })).rejects.toThrow(
+      /already holds the branch feat\/x/,
+    );
+  }, 30_000);
 });

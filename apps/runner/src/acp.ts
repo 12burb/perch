@@ -248,8 +248,10 @@ export function selectPermissionOption(
     const option = options.find((o) => o.kind === kind);
     if (option) return { outcome: { outcome: "selected", optionId: option.optionId } };
   }
+  // Nothing of the kind asked for. A denial is then a cancellation: the agent's first option could
+  // well be "allow", and a person who said no must never be read as having said yes.
   const first = options[0];
-  if (!first) return { outcome: { outcome: "cancelled" } };
+  if (!first || answer === "deny") return { outcome: { outcome: "cancelled" } };
   return { outcome: { outcome: "selected", optionId: first.optionId } };
 }
 
@@ -293,8 +295,12 @@ export class AcpSession {
   /** The reasoning value already set on the agent, so a repeat turn does not ask again. */
   private currentThought: string | null = null;
   private pending: PendingPermission | null = null;
+  /** The permission being asked and those behind it: a person sees one at a time. */
+  private asking: Promise<unknown> = Promise.resolve();
   private permissionCounter = 0;
   private turning = false;
+  /** The round was asked to stop: what is still in line to be asked is not. */
+  private cancelling = false;
   private closed = false;
   private usage: { input: number; output: number } = { input: 0, output: 0 };
   private cost = 0;
@@ -467,6 +473,7 @@ export class AcpSession {
     }
     if (this.turning) throw new Error("a round is already running");
     this.turning = true;
+    this.cancelling = false;
     try {
       if (mode) await this.ensureMode(mode);
       // An agent that refuses the option still answers the turn; the level is a preference.
@@ -593,12 +600,27 @@ export class AcpSession {
     });
   }
 
-  private async onPermission(
+  /**
+   * An agent running tools in parallel asks for several permissions at once, and the api (like the
+   * person) holds one at a time: each waits its turn, so none is left unanswered.
+   */
+  private onPermission(
+    params: acp.RequestPermissionRequest,
+  ): Promise<acp.RequestPermissionResponse> {
+    const answer = this.asking.then(() => this.askPermission(params));
+    this.asking = answer.catch(() => undefined);
+    return answer;
+  }
+
+  private async askPermission(
     params: acp.RequestPermissionRequest,
   ): Promise<acp.RequestPermissionResponse> {
     // The tool_call notification before this request is still in the update queue: let the
     // round's loop emit it first so the transcript keeps the agent's order.
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    if (!this.turning || this.cancelling || this.closed) {
+      return { outcome: { outcome: "cancelled" } };
+    }
     const id = `p${++this.permissionCounter}`;
     const call = params.toolCall;
     const known = call.toolCallId ? this.tools.get(call.toolCallId) : undefined;
@@ -628,6 +650,7 @@ export class AcpSession {
   /** Asks the agent to stop the round; a waiting permission counts as cancelled. */
   async cancel(): Promise<boolean> {
     if (!this.turning || this.closed) return false;
+    this.cancelling = true;
     if (this.pending) {
       const pending = this.pending;
       this.pending = null;

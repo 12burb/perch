@@ -144,6 +144,22 @@ describe("the OpenCode adapter (task 1.10)", () => {
     await manager.close(id);
   }, 30_000);
 
+  test("two permissions asked at once are put to the person one after the other", async () => {
+    const id = "0190f2d0-0000-7000-8000-0000000000f9";
+    await open(id);
+    const asked = () => eventsOf(id).flatMap((e) => (e.type === "permission" ? [e.id] : []));
+    events = [];
+    await manager.send({ ...ctx, session_id: id, turn: { text: "both" } });
+    await until(() => asked().length === 1);
+    await Bun.sleep(100);
+    expect(asked()).toEqual(["perm-a"]);
+    await manager.permission({ ...ctx, session_id: id, permission_id: "perm-a", answer: "allow" });
+    await until(() => asked().length === 2);
+    await manager.permission({ ...ctx, session_id: id, permission_id: "perm-b", answer: "deny" });
+    await until(() => ended(id));
+    expect(eventsOf(id)[2]).toEqual({ type: "text", delta: "once reject" });
+  }, 30_000);
+
   test("permissions: allow lands the edit, deny does not; a model picks the provider", async () => {
     const id = "0190f2d0-0000-7000-8000-0000000000f2";
     await open(id, { model: { provider: "openai", modelId: "gpt-5" } });
@@ -332,3 +348,65 @@ describe.skipIf(!opencodeBinary())("the OpenCode adapter with the real binary", 
     }
   }, 180_000);
 });
+
+/** Two sessions opened in the same moment, against a stand-in `opencode serve` that is really spawned. */
+test.skipIf(process.platform === "win32")(
+  "sessions opened together share one server, and closing leaves none behind",
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "perch-opencode-race-"));
+    const binary = join(dir, "opencode.ts");
+    const pids = join(dir, "pids");
+    writeFileSync(
+      binary,
+      `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(pids)}, process.pid + "\\n");
+const port = Number(process.argv.find((arg) => arg.startsWith("--port="))?.slice(7));
+let n = 0;
+Bun.serve({
+  port,
+  hostname: "127.0.0.1",
+  idleTimeout: 0,
+  fetch: (request) =>
+    new URL(request.url).pathname === "/event"
+      ? new Response(new ReadableStream({}), { headers: { "content-type": "text/event-stream" } })
+      : Response.json({ id: "oc_" + ++n }),
+});
+console.log("opencode server listening on http://127.0.0.1:" + port);
+`,
+      { mode: 0o755 },
+    );
+    const host = new OpenCodeHost({ binary });
+    const session = (sessionId: string) => ({
+      sessionId,
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? "" },
+      user: null,
+      mode: "build" as const,
+      emit: () => {},
+    });
+    const running = () =>
+      readFileSync(pids, "utf8")
+        .trim()
+        .split("\n")
+        .map(Number)
+        .filter((pid) => {
+          try {
+            process.kill(pid, 0);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+    try {
+      await Promise.all([host.open(session("one")), host.open(session("two"))]);
+      expect(running()).toHaveLength(1);
+      host.closeAll();
+      await until(() => running().length === 0);
+    } finally {
+      for (const pid of running()) process.kill(pid);
+      removeTree(dir);
+    }
+  },
+  30_000,
+);

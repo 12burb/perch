@@ -3,7 +3,7 @@ class Perch < Formula
   desc "Self-hosted agentic workspace: IDE, team chat, bots, connections, model gateway"
   homepage "https://github.com/12burb/perch"
   version "0.3.0"
-  license "AGPL-3.0-or-later"
+  license "AGPL-3.0-only"
 
   on_macos do
     if Hardware::CPU.arm?

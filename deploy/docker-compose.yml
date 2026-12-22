@@ -57,6 +57,17 @@ services:
   supervisor:
     image: ghcr.io/12burb/perch-api:${PERCH_IMAGE_TAG:-latest}
     restart: unless-stopped
+    # The Docker socket is root:docker 0660 on a stock Engine, and no image can know the host's docker
+    # gid. So this container starts as root and, before anything of Perch's runs, becomes the image's
+    # own user (uid 1000) with the socket's group added. The api never has that group (ADR-0179).
+    user: "0:0"
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        exec setpriv --reuid=1000 --regid=1000 --groups="$$(stat -c %g /var/run/docker.sock)"
+        -- bun apps/api/src/index.ts "$$@"
+      - perch
     command: ["supervisor"]
     env_file: .env
     environment:

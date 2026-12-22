@@ -111,14 +111,14 @@ how to upgrade that install instead.
 ```sh
 perch upgrade            # replace this binary with the newest release
 perch upgrade --check    # say what the newest release is and stop
-perch upgrade --force    # reinstall the version already here
+perch upgrade --force    # reinstall the version already here, or go back from a pre-release
 perch upgrade --require-signature
 ```
 
 `perch upgrade` replaces **the binary that is running it**, in place: the new one is staged beside
 it, the running one is renamed to `perch.old`, the new one is moved into its place, and the old one
 is removed. If anything fails at the last step the old binary goes back, so a failed upgrade leaves
-a working Perch. (The rename is also what makes this work on Windows, where a running executable
+a working Perch. A pre-release newer than the newest release is left alone unless you pass `--force`. (The rename is also what makes this work on Windows, where a running executable
 cannot be overwritten but can be moved.)
 
 An upgrade never touches `~/.perch`, so your data, projects and workspaces survive it. Stop

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderInit, writeInit } from "../src/commands/init.ts";
@@ -89,6 +89,18 @@ describe("perch init (task 0.13)", () => {
       const env = readFileSync(join(dir, ".env"), "utf8");
       expect(env).toContain("PERCH_IMAGE_TAG=0.1.0");
       expect(env).toMatch(/PERCH_MASTER_KEY=[A-Za-z0-9+/=]{40,}/);
+      // Again with --force, as somebody refreshing the compose file would: the new settings are
+      // in, and the two secrets the existing data depends on are the ones it had.
+      const again = ["init", "--yes", "--dir", dir, "--public-url", "https://perch.example.com"];
+      writeFileSync(join(dir, ".env"), `${env}PERCH_SMTP_URL=smtp://mail.example.com\n`);
+      expect(await main([...again, "--image-tag", "0.2.0", "--force"])).toBe(0);
+      const refreshed = readFileSync(join(dir, ".env"), "utf8");
+      expect(refreshed).toContain("PERCH_IMAGE_TAG=0.2.0");
+      for (const name of ["PERCH_MASTER_KEY", "POSTGRES_PASSWORD"]) {
+        const line = new RegExp(`^${name}=.+$`, "m");
+        expect(line.exec(refreshed)?.[0], name).toBe(line.exec(env)?.[0] ?? "missing");
+      }
+      expect(readFileSync(join(dir, ".env.old"), "utf8")).toContain("PERCH_SMTP_URL=");
       expect(await main(["nope"])).toBe(2);
       expect(await main([])).toBe(0);
     } finally {

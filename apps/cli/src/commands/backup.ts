@@ -286,7 +286,9 @@ export async function restoreBackup(
         }
       }
     } catch (error) {
-      if (target !== layout.pglite) rmSync(target, { recursive: true, force: true });
+      // Whichever directory it was: where there was no database before, a half-loaded one left
+      // here is what `perch dev` would open next.
+      rmSync(target, { recursive: true, force: true });
       throw error;
     }
     if (target !== layout.pglite) {
