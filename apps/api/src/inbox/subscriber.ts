@@ -13,7 +13,7 @@ import { eq } from "drizzle-orm";
 import type { Logger } from "../logging.ts";
 import { getBot } from "../repos/bots.ts";
 import { findMember, getChannel } from "../repos/channels.ts";
-import { addItem, resolveRef } from "../repos/inbox.ts";
+import { addItem, resolveRef, resolveSessionPermissions } from "../repos/inbox.ts";
 import { getMessage, usersByHandle } from "../repos/messages.ts";
 import { getSession } from "../repos/sessions.ts";
 import { mentionedHandles } from "../services/messages.ts";
@@ -112,6 +112,15 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
           refType: "session_permission",
           refId: `${sessionId}:${permissionId}`,
         });
+      }),
+    ),
+    // And so is a round that ended without its answer: stopped, failed, or cut off.
+    deps.bus.subscribe("session.status", (event) =>
+      guard("a round ending", async () => {
+        const { sessionId, status } = event.payload;
+        if (status !== "idle" && status !== "ended" && status !== "error") return;
+        const session = await getSession(db, sessionId);
+        if (session) await resolveSessionPermissions(db, session);
       }),
     ),
     // A bot wants to use a connection a person has to say yes to (spec §3.5 "requires_permission
