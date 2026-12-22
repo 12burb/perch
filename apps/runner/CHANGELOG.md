@@ -4,6 +4,8 @@
 
 ### Patch Changes
 
+- An agent that dies before its session opens is reported with the last lines it wrote, so a missing
+  package or a bad key is readable in the session's error. Credentials it was handed are redacted.
 - dbaaaa6: Dependencies are declared where they are used and nowhere else: the runner no longer ships
   `@playwright/mcp` (the command in `PERCH_PLAYWRIGHT_MCP` is the operator's), `@perch/engines` drops
   three packages it never imported, the api and the repository scripts declare the test doubles and

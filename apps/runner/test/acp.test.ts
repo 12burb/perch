@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineEvent, RunnerNotification } from "@perch/events";
-import { pickMode, resolveAgentLaunch, selectPermissionOption } from "../src/acp.ts";
+import { lastWordsOf, pickMode, resolveAgentLaunch, selectPermissionOption } from "../src/acp.ts";
 import { worktreePath } from "../src/git.ts";
 import { runnerPolicy } from "../src/policy.ts";
 import { projectDir } from "../src/projects.ts";
@@ -25,6 +25,11 @@ const ctx = { workspace_id: WS, user_id: USER, cap: "test" } as const;
 const fixture = join(import.meta.dir, "fixtures", "acp-agent.ts");
 const agents = {
   fake: { name: "Fake Agent", command: process.execPath, args: [fixture] },
+  broken: {
+    name: "Broken",
+    command: process.execPath,
+    args: ["-e", "console.error('the ACP package is not installed'); process.exit(3)"],
+  },
   ghost: { name: "Ghost", command: "definitely-not-installed-anywhere-xyz" },
 };
 
@@ -256,6 +261,28 @@ describe("the ACP adapter (task 1.9)", () => {
     await manager.close(id);
   }, 30_000);
 
+  test("an agent that dies on start is reported with what it said", async () => {
+    await expect(
+      newSession("0190f2d0-0000-7000-8000-0000000000e9", { agent: "broken" }),
+    ).rejects.toThrow(/session.*It said:\nthe ACP package is not installed/s);
+  });
+
+  test("an agent's last words carry no credential, and only the end of a long story", () => {
+    const env = { OPENAI_API_KEY: "sk-secret-value", HOME: "/home/someone" };
+    expect(
+      lastWordsOf(
+        ["", "bad key sk-secret-value", "from https://me:pw@host/x", "in /home/someone"],
+        env,
+      ),
+    ).toBe("bad key [redacted: OPENAI_API_KEY]\nfrom https://***@host/x\nin /home/someone");
+    const long = lastWordsOf(
+      Array.from({ length: 50 }, (_, i) => `line ${i} ${"x".repeat(200)}`),
+      {},
+    );
+    expect(long.length).toBe(600);
+    expect(long).toContain("line 49");
+  });
+
   test("unknown engines and agents, absent binaries, and missing projects are refused", async () => {
     await expect(
       newSession("0190f2d0-0000-7000-8000-0000000000e4", { engine: "cli-harness" }),
@@ -273,7 +300,7 @@ describe("the ACP adapter (task 1.9)", () => {
         project: "0190f2d0-0000-7000-8000-0000000000ff",
       }),
     ).rejects.toThrow(/not on this runner/);
-    expect(manager.availableAgents()).toEqual(["fake"]);
+    expect(manager.availableAgents()).toEqual(["fake", "broken"]);
     // No agent named means the runner's default, whatever brain the model names (ADR-0081).
     const id = "0190f2d0-0000-7000-8000-0000000000e8";
     const created = await newSession(id, { model: { provider: "openai", modelId: "gpt-5" } });
