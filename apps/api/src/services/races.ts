@@ -37,7 +37,7 @@ import { MergeQueueService } from "./merge-queue.ts";
 import { projectRunnerLink } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
 import type { SessionService } from "./sessions.ts";
-import { identifierOf, releaseWorktrees } from "./work.ts";
+import { branchOf, identifierOf, releaseWorktrees } from "./work.ts";
 
 export type RaceDeps = {
   db: DbHandle;
@@ -111,11 +111,14 @@ export class RaceService {
       ...(input.workItem?.threadRootId ? { threadRootId: input.workItem.threadRootId } : {}),
     });
 
+    // The end of the id, not its start: a UUIDv7 starts with the time, so two races begun in the
+    // same minute would share their branches and worktrees. An item's races carry it too: a second
+    // race would work on the first one's branches, and git takes no `perch/key-1/engine` beside the
+    // `perch/key-1` the item's own session works on.
+    const own = race.id.slice(-8);
     const stem = input.workItem
-      ? `perch/${input.project.key.toLowerCase()}-${input.workItem.number}`
-      : // The end of the id, not its start: a UUIDv7 starts with the time, so two races begun in
-        // the same minute would share their branches and worktrees.
-        `perch/race-${race.id.slice(-8)}`;
+      ? `${branchOf(input.project.key, input.workItem.number)}-${own}`
+      : `perch/race-${own}`;
     // Every entrant's row goes in before any of them is asked anything, because a round can
     // finish inside `sendTurn` — a fast engine, a cached answer — and two things go wrong if it
     // does. An entrant with no row yet cannot be found when its session ends, so it never

@@ -415,8 +415,10 @@ describe("race mode (task 3.16)", () => {
     const item = (await call(`/api/workspaces/${ws}/projects/${project}/work-items`, {
       method: "POST",
       json: { title: "a header", thread_root_id: root.id },
-    })) as { status: number; text: string; body: { id: string } };
+    })) as { status: number; text: string; body: { id: string; identifier: string } };
     expect(item.status, item.text).toBe(201);
+    // The item was started before, so its own branch is there: git takes no branch below another.
+    git(checkout(), "branch", `perch/${item.body.identifier.toLowerCase()}`);
     const started = (await call(`/api/workspaces/${ws}/projects/${project}/races`, {
       method: "POST",
       json: {
@@ -430,12 +432,32 @@ describe("race mode (task 3.16)", () => {
       const now = await listEntrants(booted.db.db, started.body.id);
       return now.every((one) => one.state !== "running");
     });
+    expect((await listEntrants(booted.db.db, started.body.id)).map((one) => one.detail)).toEqual([
+      null,
+      null,
+    ]);
+    // Racing the same item again starts afresh, not on top of what the last race's losers wrote.
+    const again = (await call(`/api/workspaces/${ws}/projects/${project}/races`, {
+      method: "POST",
+      json: {
+        prompt: "add a header, shorter",
+        work_item_id: item.body.id,
+        runners: [{ engine: "plain" }, { engine: "quick" }],
+      },
+    })) as { status: number; text: string; body: Race };
+    expect(again.status, again.text).toBe(201);
+    const before = new Set(started.body.entrants.map((one) => one.branch));
+    expect(again.body.entrants.filter((one) => before.has(one.branch))).toEqual([]);
+    await until(async () => {
+      const now = await listEntrants(booted.db.db, again.body.id);
+      return now.every((one) => one.state !== "running");
+    });
     const cards = (
       await booted.db.db
         .select()
         .from(schema.messages)
         .where(eq(schema.messages.channelId, channel.id))
     ).filter((one) => one.blocks[0]?.type === "race_card");
-    expect(cards).toHaveLength(1);
+    expect(cards).toHaveLength(2);
   }, 120_000);
 });
