@@ -1,0 +1,44 @@
+# The Perch demo as one container: gate.ts on the public port asks for the access code, and starts
+# the real Perch (laptop mode, sample data) behind it. The code is the DEMO_CODE setting, never here.
+ARG BUN_VERSION=1.3.11
+ARG NODE_VERSION=24.24.0
+
+FROM node:${NODE_VERSION}-bookworm-slim AS node
+
+FROM oven/bun:${BUN_VERSION} AS bun
+
+# Debian with git, ssh and ps already in it, so nothing is fetched from a package mirror.
+FROM buildpack-deps:bookworm-scm AS base
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+RUN ln -s bun /usr/local/bin/bunx && useradd --uid 1000 --create-home --shell /bin/bash bun
+
+FROM base AS build
+# The commit of github.com/12burb/perch the demo runs. Change it to update the demo.
+ARG PERCH_COMMIT=f506048fa1c6ed0a06792c3c76cbaf1c926db2a4
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+WORKDIR /src
+RUN git init -q . \
+ && git fetch -q --depth 1 https://github.com/12burb/perch.git ${PERCH_COMMIT} \
+ && git checkout -q FETCH_HEAD
+# From here on it is deploy/Dockerfile.api's recipe, with the CLI in place of the API alone.
+RUN bun install --frozen-lockfile --ignore-scripts
+RUN bun run --filter @perch/web build
+RUN mkdir -p /prod \
+ && find apps packages connectors templates spikes scripts -name package.json -not -path '*/node_modules/*' -exec cp --parents {} /prod/ \; \
+ && cp package.json bun.lock tsconfig.base.json LICENSE /prod/ \
+ && tar cf - --exclude=node_modules apps/api apps/cli apps/runner packages connectors templates apps/web/dist | tar xf - -C /prod \
+ && cd /prod \
+ && bun install --frozen-lockfile --ignore-scripts --production --omit=peer --filter @perch/cli
+
+FROM base
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=build /prod ./
+COPY gate.ts pages.ts client.js model.ts /gate/
+COPY boot.ts apps/api/demo/
+COPY agent.ts apps/runner/demo/
+# The gate runs as root so that Perch, and anybody in its terminals, cannot read the code from it:
+# it starts Perch as the image's `bun` user with a clean environment.
+ENV DEMO_BOOT=/app/apps/api/demo/boot.ts
+EXPOSE 80
+CMD ["bun", "/gate/gate.ts"]
