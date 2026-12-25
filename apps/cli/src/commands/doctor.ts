@@ -4,6 +4,7 @@
  */
 import { accessSync, constants, existsSync, mkdirSync, statSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { loadPatternEngine, testPattern } from "@perch/bots/sandbox";
 import { createDb } from "@perch/db";
 import { DataDirInUse, type LockHolder, lockDataDir } from "../data-lock.ts";
 import { CONTAINER_PORT, dataDirFrom, laptopLayout, webDistDir } from "../paths.ts";
@@ -128,6 +129,17 @@ export async function collectChecks(options: {
       : (await portFree(options.port, options.host))
         ? "free"
         : "in use (pass --port to perch dev)",
+  });
+
+  // Code bots and pattern triggers run in a wasm engine that a build can leave behind; asking it
+  // something is what says it is here.
+  await loadPatternEngine();
+  const sandbox = testPattern("^perch", "Perch", 1_000) === true;
+  checks.push({
+    name: "bot sandbox",
+    ok: sandbox,
+    required: false,
+    detail: sandbox ? "runs" : "did not start: code bots and pattern triggers will not run",
   });
 
   // A compiled binary carries the web app inside it (ADR-0060), so there is no directory to find

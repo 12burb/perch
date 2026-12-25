@@ -97,6 +97,7 @@ only the packages it declares.
 | `simple-git` | 4.3.0 | apps/runner | git; v4 refuses a `GIT_*` variable in `.env()` unless it is named in `allowEnvironment` (`asUserGit` in `apps/runner/src/identity.ts`) |
 | `chokidar` | 5.0.0 | apps/runner | file watching |
 | `quickjs-emscripten` | 0.32.0 | packages/bots | WASM sandbox for code bots |
+| `@jitl/quickjs-wasmfile-release-sync` | 0.32.0 | packages/bots | the wasm that package runs, named here so it is embedded in the compiled binary; the two versions move together |
 | `arctic` | 3.7.0 | packages/connect | plain OAuth2 providers from manifests |
 | `openapi-fetch` | 0.17.0 | packages/api-client | the generated TypeScript SDK's runtime (ADR-0022) |
 | `openapi-typescript` | 7.13.0 | packages/api-client (dev) | generates the SDK types from `/api/openapi.json` |

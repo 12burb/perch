@@ -18,7 +18,7 @@
     },
     "apps/api": {
       "name": "@perch/api",
-      "version": "0.3.1",
+      "version": "0.4.0",
       "dependencies": {
         "@better-auth/passkey": "1.7.32",
         "@electric-sql/pglite": "0.5.8",
@@ -65,7 +65,7 @@
     },
     "apps/cli": {
       "name": "@perch/cli",
-      "version": "0.3.1",
+      "version": "0.4.0",
       "bin": {
         "perch": "./src/index.ts",
       },
@@ -73,6 +73,7 @@
         "@electric-sql/pglite": "0.5.8",
         "@electric-sql/pglite-pgvector": "0.0.9",
         "@perch/api": "workspace:*",
+        "@perch/bots": "workspace:*",
         "@perch/connect": "workspace:*",
         "@perch/db": "workspace:*",
         "@perch/runner": "workspace:*",
@@ -84,7 +85,7 @@
     },
     "apps/desktop": {
       "name": "@perch/desktop",
-      "version": "0.1.3",
+      "version": "0.1.4",
       "bin": {
         "perch-desktop": "./src/index.ts",
       },
@@ -113,7 +114,7 @@
     },
     "apps/web": {
       "name": "@perch/web",
-      "version": "0.3.1",
+      "version": "0.4.0",
       "dependencies": {
         "@better-auth/passkey": "1.7.32",
         "@codemirror/commands": "6.11.0",
@@ -184,6 +185,7 @@
       "name": "@perch/bots",
       "version": "0.2.1",
       "dependencies": {
+        "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
         "@perch/db": "workspace:*",
         "@perch/gateway": "workspace:*",
         "ai": "7.0.99",

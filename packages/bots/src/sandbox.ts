@@ -11,13 +11,13 @@
  * the CPU slice, a memory limit, and host tools as QuickJS promises settled from the host with
  * `executePendingJobs()`, which is what makes `await perch.chat.post(…)` work inside bot code.
  */
-import {
-  getQuickJS,
-  type QuickJSContext,
-  type QuickJSDeferredPromise,
-  type QuickJSHandle,
-  type QuickJSRuntime,
+import type {
+  QuickJSContext,
+  QuickJSDeferredPromise,
+  QuickJSHandle,
+  QuickJSRuntime,
 } from "quickjs-emscripten";
+import { quickJS } from "./quickjs.ts";
 
 /** What one run may take (spec §9.3: "a 200 ms CPU budget"). */
 export type CodeBotLimits = {
@@ -119,7 +119,7 @@ async function open(input: {
   deadlineAt: number;
   slice: { until: number };
 }): Promise<Sandbox> {
-  const QuickJS = await getQuickJS();
+  const QuickJS = await quickJS();
   const runtime = QuickJS.newRuntime();
   runtime.setMemoryLimit(input.limits.memoryBytes);
   runtime.setMaxStackSize(input.limits.stackBytes);
@@ -324,7 +324,7 @@ let patternLoading: Promise<void> | null = null;
 
 /** Builds the pattern runtime; safe to call any number of times. */
 export function loadPatternEngine(): Promise<void> {
-  patternLoading ??= getQuickJS()
+  patternLoading ??= quickJS()
     .then((QuickJS) => {
       const runtime = QuickJS.newRuntime();
       runtime.setMemoryLimit(8 * 1024 * 1024);
