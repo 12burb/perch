@@ -95,6 +95,8 @@ export type BootOptions = {
   app?: AppOptions;
   /** Embedded PGlite runtime files (the compiled perch binary). */
   pglite?: PgliteRuntime;
+  /** Where a process on this machine finds this instance, when it runs its agents here (laptop mode). */
+  localUrl?: string;
   /** Heartbeat and timeout tuning for the runner control channel (tests). */
   runnerChannel?: RunnerChannelOptions;
   /** Engines sessions can open on (task 1.8): tests pass the fake; adapters register with their tasks. */
@@ -188,6 +190,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     connections,
     secret: env.sessionSecret,
     publicUrl: env.publicUrl,
+    ...(options.localUrl ? { localUrl: options.localUrl } : {}),
   });
   // The MCP servers a runner hosts itself (task 3.24): no credential, so no vault and no grant —
   // the project's runner spawns the command and the api speaks MCP down the stream.

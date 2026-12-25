@@ -104,6 +104,8 @@ if (!preview.includes("<title>Bun API</title>"))
 const probe = [
   'echo "uid"=$(id -u) "home"=$HOME "data"=[$PERCH_DATA_DIR] "port"=[$PORT] "node_env"=[$NODE_ENV]',
   'for c in codex claude gemini opencode hermes git rg tmux uv node bun; do command -v $c >/dev/null || echo "missing"-$c; done',
+  // Where ssh-keygen puts a key: the account's home, not HOME, and in the volume.
+  'echo "account"=$(getent passwd 1000 | cut -d: -f6)',
   'echo "container"-$((40 + 2))',
 ].join("; ");
 const said = await new Promise<string>((resolve, reject) => {
@@ -125,11 +127,30 @@ const said = await new Promise<string>((resolve, reject) => {
     resolve(output);
   };
 });
-for (const expected of ["uid=1000", "home=/data/homes/", "data=[]", "port=[]", "node_env=[]"]) {
+for (const expected of [
+  "uid=1000",
+  "home=/data/homes/",
+  "data=[]",
+  "port=[]",
+  "node_env=[]",
+  "account=/data/home",
+]) {
   if (!said.includes(expected)) throw new Error(`the shell did not say ${expected}: ${said}`);
 }
 const missing = said.match(/missing-\w+/g);
 if (missing) throw new Error(`the shell has no ${missing.join(", ")}`);
+
+// Guessing a password stops being answered: others may be able to reach this one (ADR-0195).
+let refused = 0;
+for (let guess = 0; guess < 6; guess += 1) {
+  const res = await fetch(`${base}/api/auth/sign-in/email`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: base },
+    body: JSON.stringify({ email: admin.email, password: `not the password ${guess}` }),
+  });
+  if (res.status === 429) refused += 1;
+}
+if (refused === 0) throw new Error("six wrong passwords in a row were all answered");
 
 console.log(
   "container smoke: the wizard, sign-in, the web app, a project, its preview and a shell in it",

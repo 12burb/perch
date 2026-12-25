@@ -99,6 +99,11 @@ async function bootLaptop(
     env,
     app: { webDist, ...(embedded ? { webAssets } : {}) },
     pglite: await pgliteRuntime(),
+    // The public URL can be a port or a proxy that means nothing on this machine. (A host that is
+    // one address of its own is not listened to on 127.0.0.1.)
+    ...(requestedPort !== 0 && ["127.0.0.1", "0.0.0.0", "localhost"].includes(host)
+      ? { localUrl: `http://127.0.0.1:${requestedPort}` }
+      : {}),
   });
   const runner = createInProcessRunner({ projectsDir: join(layout.dataDir, "projects") });
   let running: ReturnType<typeof serve>;

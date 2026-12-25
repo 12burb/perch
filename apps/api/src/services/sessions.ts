@@ -61,7 +61,7 @@ import {
   upsertCheckpoint,
 } from "../repos/sessions.ts";
 import { findWorkspaceById } from "../repos/workspaces.ts";
-import type { RunnerRegistry } from "../runners/registry.ts";
+import { isInProcess, type RunnerRegistry } from "../runners/registry.ts";
 import { ids, tracer } from "../telemetry/tracing.ts";
 import type { BrainsService } from "./brains.ts";
 import type { McpGateway } from "./mcp.ts";
@@ -992,12 +992,16 @@ export class SessionService {
    * The MCP servers this session may reach (spec §7.5; task 1.17). A failure here costs the session
    * its tools, not its turn: an agent that cannot list a provider's issues is still an agent.
    */
-  private async mcpServers(session: CodingSession): Promise<{ mcpServers?: SessionMcpServer[] }> {
+  private async mcpServers(
+    session: CodingSession,
+    link: RunnerLink,
+  ): Promise<{ mcpServers?: SessionMcpServer[] }> {
     try {
       const servers = await this.deps.mcp.serversFor({
         workspaceId: session.workspaceId,
         userId: session.userId,
         sessionId: session.id,
+        local: isInProcess(link),
       });
       const all = [...servers, ...(await this.eyes(session))];
       return all.length > 0 ? { mcpServers: all } : {};
@@ -1212,7 +1216,7 @@ export class SessionService {
           ...(session.worktree ? { worktree: session.worktree } : {}),
           ...injected,
           // Tools, without tokens: each server is Perch's gateway, each bearer Perch's own.
-          ...(await this.mcpServers(session)),
+          ...(await this.mcpServers(session, link)),
         });
         if (created.engineSessionId && created.engineSessionId !== session.engineSessionId) {
           await updateSession(this.deps.db, session.id, {

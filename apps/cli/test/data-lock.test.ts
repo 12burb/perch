@@ -133,7 +133,10 @@ describe.skipIf(process.platform !== "linux")("the kernel's lock behind it", () 
     // The two shapes a pid takes there: one that is not running here, and this process's own.
     for (const pid of [await goneProcessId(), process.pid]) {
       asIfFromAnotherContainer(pid);
-      expect(() => lockDataDir(dataDir, "perch backup")).toThrow(/perch dev, pid \d+ on elsewhere/);
+      // Known, not guessed: nothing is said about removing a file.
+      expect(() => lockDataDir(dataDir, "perch backup")).toThrow(
+        /perch dev, pid \d+ on elsewhere\); stop it first, or pass --data-dir$/,
+      );
     }
   });
 
@@ -155,6 +158,32 @@ describe.skipIf(process.platform !== "linux")("the kernel's lock behind it", () 
     `);
     await proc.exited;
     lockDataDir(dataDir, "perch dev").release();
+  });
+
+  test("in the image, a Perch outside it that could not ask the kernel is believed", async () => {
+    // macOS and Windows have no such lock, and a release from before it never took one: what the
+    // container sees is a file, and a pid of the machine around it that is nobody's in here.
+    process.env.PERCH_CONTAINER_IMAGE = "ghcr.io/12burb/perch";
+    try {
+      const pid = await goneProcessId();
+      for (const host of [{}, { host: "a-laptop" }]) {
+        writeFileSync(
+          lockFile(dataDir),
+          JSON.stringify({ pid, startedAt: "", command: "perch dev", ...host }),
+        );
+        expect(() => lockDataDir(dataDir, "perch dev")).toThrow(
+          `if it is not running any more, remove ${lockFile(dataDir)}`,
+        );
+      }
+      // Its own leftover, on a volume that does no locks, is still one.
+      writeFileSync(
+        lockFile(dataDir),
+        JSON.stringify({ pid, startedAt: "", command: "perch dev", host: hostname() }),
+      );
+      lockDataDir(dataDir, "perch dev").release();
+    } finally {
+      delete process.env.PERCH_CONTAINER_IMAGE;
+    }
   });
 
   test("a Perch from before the kernel lock, running here, still holds the directory", () => {

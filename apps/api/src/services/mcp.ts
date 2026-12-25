@@ -113,6 +113,8 @@ export type McpDeps = {
   /** Signs the tokens a session carries to the gateway. */
   secret: string;
   publicUrl: string;
+  /** Perch as a process on this machine reaches it, for an agent of the in-process runner. */
+  localUrl?: string;
 };
 
 export class McpGateway {
@@ -127,7 +129,10 @@ export class McpGateway {
     workspaceId: string;
     userId: string;
     sessionId: string;
+    /** The agent runs on this machine, where the public URL may be a port or a proxy it cannot use. */
+    local?: boolean;
   }): Promise<SessionMcpServer[]> {
+    const base = (input.local && this.deps.localUrl) || this.deps.publicUrl;
     const rows = await this.deps.connections.connections(input.workspaceId, input.userId);
     const servers: SessionMcpServer[] = [];
     for (const row of rows) {
@@ -140,7 +145,7 @@ export class McpGateway {
       if (!granted) continue;
       servers.push({
         name: row.provider,
-        url: `${this.deps.publicUrl.replace(/\/+$/, "")}/mcp/${row.id}`,
+        url: `${base.replace(/\/+$/, "")}/mcp/${row.id}`,
         token: await mintToolToken(this.deps.secret, {
           ws: input.workspaceId,
           user: input.userId,

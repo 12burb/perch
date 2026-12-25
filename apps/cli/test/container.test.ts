@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { STACKS } from "@perch/templates";
-import { CONTAINER_PORT, containerArgv, dataDirProblem } from "../src/container.ts";
+import { containerArgv, dataDirProblem } from "../src/container.ts";
 import { lockDataDir, lockFile } from "../src/data-lock.ts";
+import { CONTAINER_PORT } from "../src/paths.ts";
 
 /**
  * The one-container image's entrypoint (ADR-0195): what follows the image's name becomes a perch
@@ -46,10 +47,11 @@ describe("what follows the image's name", () => {
   });
 
   test("the demo is served the same way", () => {
-    // perch demo takes no --public-url.
     expect(containerArgv(["demo", "--no-project"], { PERCH_PUBLIC_URL: "http://x" })).toEqual([
       "demo",
       ...serving,
+      "--public-url",
+      "http://x",
       "--no-project",
     ]);
   });
@@ -69,6 +71,13 @@ describe("the data volume", () => {
   test("one this user can write is fine, made if it is not there", () => {
     expect(dataDirProblem(join(dataDir, "new"))).toBeNull();
     expect(existsSync(join(dataDir, "new"))).toBe(true);
+  });
+
+  test.skipIf(process.platform === "win32")("one of its own is nobody else's to read", () => {
+    // What `mkdir` and the chown the docs give leave behind: the database, open to the whole machine.
+    chmodSync(dataDir, 0o755);
+    expect(dataDirProblem(dataDir)).toBeNull();
+    expect(statSync(dataDir).mode & 0o777).toBe(0o700);
   });
 
   // Root can write anywhere, and Windows has no mode bits to take away.

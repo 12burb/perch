@@ -41,6 +41,11 @@ describe("the Dockerfiles", () => {
     expect(runner).not.toContain("astral-sh/uv/releases/download");
   });
 
+  test("Node is root's, not the uid that packed its tarball, which is the image's own user", () => {
+    const runner = dockerfiles.find((file) => file.name === "Dockerfile.runner")?.text ?? "";
+    expect(runner).toMatch(/tar --no-same-owner -xJf "node-v/);
+  });
+
   test("the runner image runs its agent as root and every member as a uid of their own (ADR-0171)", () => {
     const runner = [...runnerStages()]
       .filter(([name]) => name !== "one")
@@ -83,21 +88,29 @@ describe("Perch in one container (ADR-0195)", () => {
   test("it is the runner's own toolchain, and downloads nothing itself", () => {
     expect(one).toStartWith("FROM tools AS one\n");
     expect(stages.get("full")).toStartWith("FROM tools AS full\n");
-    expect(stages.get("laptop")).toStartWith("FROM base AS laptop\n");
+    expect(stages.get("laptop")).toContain("COPY --from=base /opt/node/bin/node ");
     expect(`${one}${stages.get("laptop")}`).not.toContain("https://");
   });
 
   test("it runs as uid 1000, and Perch's own code is root's", () => {
     expect(one).toMatch(/^USER perch$/m);
     expect(one).toContain("COPY --from=laptop /prod /opt/perch\n");
+    // Its data, and nothing else, is given to that user.
+    for (const line of one.match(/chown .*/g) ?? [])
+      expect(line).toMatch(/^chown perch:perch( \/data\S*)+/);
+    // Nothing kept in the volume is read before Perch's own code is running.
+    expect(one).toMatch(/^WORKDIR \/opt\/perch$/m);
+    expect(
+      one.match(/bun --no-env-file --config=\/dev\/null|"--no-env-file", "--config=\/dev\/null"/g),
+    ).toHaveLength(2);
     // The runner's isolation is for a root agent; and only the supervisor sees the Docker socket.
     expect(one).not.toContain("PERCH_RUNNER_ISOLATION");
     expect(one).not.toContain("docker.sock");
   });
 
   test("its port and its health check are where the entrypoint has Perch listen", () => {
-    const entrypoint = readFileSync(join(root, "apps", "cli", "src", "container.ts"), "utf8");
-    const port = /CONTAINER_PORT = (\d+);/.exec(entrypoint)?.[1];
+    const paths = readFileSync(join(root, "apps", "cli", "src", "paths.ts"), "utf8");
+    const port = /CONTAINER_PORT = (\d+);/.exec(paths)?.[1];
     expect(one).toContain(`EXPOSE ${port}\n`);
     expect(one).toContain(`http://127.0.0.1:${port}/api/health`);
   });

@@ -7503,14 +7503,27 @@ the question was what to put around it.
   running, and between two containers on one volume that says nothing: a one-off
   `docker run … backup` opened the live database beside `perch dev`. On Linux `flock(2)` on
   `perch.flock` now comes first, through `bun:ffi` as `identity.ts` does. It holds across pid
-  namespaces and goes with its holder. The pid rule stays for macOS, Windows, musl, filesystems
-  without locks, and an older Perch on the same machine. An older Perch in another container is not
-  seen; there was no image of one.
+  namespaces and goes with its holder. The pid rule stays for macOS, Windows, musl, filesystems without
+  locks, and an older Perch on the same machine. Where neither can tell, between the image and a Perch
+  on the machine around it that has no such lock, the lock file is believed, and the message names it:
+  after a crash, removing it is the operator's to do.
 - **A stop during the first boot waits for it.** `perch dev` listened for signals only once it was up,
   so `docker stop` right after `docker run` left half a database.
 - **The whole image is scanned.** CI had only ever scanned the runner's `agents` layer. Behind it,
   Hermes pins PyJWT, certifi and Pillow below their fixed versions; `uv --override` installs the
-  fixed ones in both images. better-auth moves to 1.7.32 for CVE-2026-141323, in a plugin Perch does
+  fixed ones in both images. Node's files were uid 1000's, as its tarball packs them, and first on PATH,
+  in front of everything the runner image's root agent starts; they are root's now.
+- **Nothing in the volume runs as Perch.** Bun reads `bunfig.toml` and `.env` where it starts, so it
+  starts in `/opt/perch` and is told to read neither. Starting in `/data` had a second fault: when its
+  user could not read it, Bun gave the process no environment at all, and Perch came up healthy with
+  its data in the container.
+- **Agents are sent to Perch's own port.** The gateway URL a session gets was the public one, which
+  inside the container is another port, or a proxy. For the in-process runner it is 127.0.0.1's.
+- **Sign-in is limited in the image.** better-auth limits it by `NODE_ENV`, which the image leaves
+  unset, so `PERCH_CONTAINER_IMAGE` turns it on.
+- **ssh keys last.** ssh goes by the account's home, not `HOME`, so that home is `/data/home`. Members'
+  own homes are not added to its configuration: Perch's deploy-key git would then offer their keys too.
+- **better-auth** moves to 1.7.32 for CVE-2026-141323, in a plugin Perch does
   not use.
 
 **Rejected.** A small image without the CLIs: the first session would fail. Building on the published

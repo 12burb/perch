@@ -86,6 +86,15 @@
     },
     {
       "customType": "regex",
+      "description": "What Hermes is installed with instead of its own pins, for their advisories (ADR-0195)",
+      "managerFilePatterns": ["/^deploy/Dockerfile\\.runner$/"],
+      "matchStrings": [
+        "'(?<depName>PyJWT|certifi|Pillow)(?:\\[crypto\\])?==(?<currentValue>[0-9.]+)'"
+      ],
+      "datasourceTemplate": "pypi"
+    },
+    {
+      "customType": "regex",
       "description": "uv comes out of Astral's image in the runner Dockerfile (ADR-0170)",
       "managerFilePatterns": ["/^deploy/Dockerfile\\.runner$/"],
       "matchStrings": ["ARG UV_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"],

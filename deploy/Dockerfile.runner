@@ -37,7 +37,8 @@ RUN mkdir -p /prod \
  && cp package.json bun.lock tsconfig.base.json /prod/ \
  && tar cf - --exclude=node_modules apps/runner packages | tar xf - -C /prod \
  && cd /prod \
- && bun install --frozen-lockfile --ignore-scripts --production --omit=peer --filter @perch/runner
+ && bun install --frozen-lockfile --ignore-scripts --production --omit=peer --filter @perch/runner \
+ && chmod -R go-w /prod
 
 FROM ubuntu:${UBUNTU_VERSION} AS base
 ARG NODE_VERSION=24.24.0
@@ -71,7 +72,7 @@ RUN set -eux; \
     curl -fsSL -o node-keys.kbx "https://raw.githubusercontent.com/nodejs/release-keys/${NODE_KEYS_COMMIT}/gpg-only-active-keys/pubring.kbx"; \
     gpgv --keyring /tmp/node-keys.kbx --output SHASUMS256.txt SHASUMS256.txt.asc; \
     grep " node-v${NODE_VERSION}-linux-${arch}.tar.xz\$" SHASUMS256.txt | sha256sum -c -; \
-    mkdir -p /opt/node && tar -xJf "node-v${NODE_VERSION}-linux-${arch}.tar.xz" -C /opt/node --strip-components=1; \
+    mkdir -p /opt/node && tar --no-same-owner -xJf "node-v${NODE_VERSION}-linux-${arch}.tar.xz" -C /opt/node --strip-components=1; \
     rm -f "node-v${NODE_VERSION}-linux-${arch}.tar.xz" SHASUMS256.txt SHASUMS256.txt.asc node-keys.kbx; \
     node --version
 
@@ -122,7 +123,8 @@ RUN set -eux; \
     /opt/hermes/venv/bin/hermes --version; \
     test -x /opt/hermes/venv/bin/hermes; \
     ln -s /opt/hermes/venv/bin/hermes /usr/local/bin/hermes; \
-    if [ -x /opt/hermes/venv/bin/hermes-acp ]; then ln -s /opt/hermes/venv/bin/hermes-acp /usr/local/bin/hermes-acp; fi
+    if [ -x /opt/hermes/venv/bin/hermes-acp ]; then ln -s /opt/hermes/venv/bin/hermes-acp /usr/local/bin/hermes-acp; fi; \
+    chmod -R go-w /opt/hermes
 
 # Ubuntu 24.04 ships a stock "ubuntu" account on uid/gid 1000; the image's `perch` account takes that
 # id instead. uid 1000 is who a child that is nobody's runs as, and group 1000 is the group every
@@ -133,9 +135,11 @@ RUN (getent passwd ubuntu >/dev/null && userdel -r ubuntu) || true \
     && mkdir -p /data/homes /data/projects
 
 # Laptop mode's runtime tree: the perch CLI, the api and the runner it runs in one process, and the
-# web build, production dependencies only (the recipe of the api image, ADR-0062). On `base`, so
-# Vite runs under the Node that was verified there (ADR-0037).
-FROM base AS laptop
+# web build, production dependencies only (the recipe of the api image, ADR-0062). Vite runs under
+# the Node verified in `base` (ADR-0037). Not built on `base`: `docker history` of an image reports
+# this stage's steps in place of the ones it shares a parent with.
+FROM oven/bun:${BUN_VERSION} AS laptop
+COPY --from=base /opt/node/bin/node /usr/local/bin/node
 WORKDIR /app
 COPY package.json bun.lock turbo.json tsconfig.base.json biome.json ./
 COPY apps ./apps
@@ -153,7 +157,8 @@ RUN mkdir -p /prod \
  && cp package.json bun.lock tsconfig.base.json /prod/ \
  && tar cf - --exclude=node_modules apps/cli apps/api apps/runner apps/web/dist packages connectors templates deploy | tar xf - -C /prod \
  && cd /prod \
- && bun install --frozen-lockfile --ignore-scripts --production --omit=peer --filter @perch/cli
+ && bun install --frozen-lockfile --ignore-scripts --production --omit=peer --filter @perch/cli \
+ && chmod -R go-w /prod
 
 # Perch in one container (ADR-0195): `perch dev` as uid 1000, everything it keeps in /data. One
 # person's Perch, or a few who trust each other: every member's shell is this same user, which is
@@ -171,12 +176,20 @@ COPY --from=laptop /prod /opt/perch
 COPY deploy/agents.json /opt/perch/agents.json
 # `docker exec perch perch doctor`. Asking its version here loads every module it has, so a file
 # missing from the tree fails the build rather than somebody's first start.
-RUN printf '#!/bin/sh\nexec bun /opt/perch/apps/cli/src/index.ts "$@"\n' > /usr/local/bin/perch \
+#
+# Bun reads a bunfig.toml and a .env from the directory it starts in, so neither this nor the
+# entrypoint does: whatever a terminal leaves in /data would run as Perch at the next start.
+#
+# The account's home is on the volume. ssh and ssh-keygen take it from /etc/passwd and not from
+# HOME, so a key made in a terminal would otherwise go with the container.
+RUN printf '#!/bin/sh\nexec bun --no-env-file --config=/dev/null /opt/perch/apps/cli/src/index.ts "$@"\n' > /usr/local/bin/perch \
  && chmod 755 /usr/local/bin/perch \
  && perch --version \
  && test -f /opt/perch/apps/web/dist/index.html \
- && chown perch:perch /data /data/homes /data/projects \
- && chmod 700 /data
+ && usermod --home /data/home perch \
+ && mkdir /data/home \
+ && chown perch:perch /data /data/home /data/homes /data/projects \
+ && chmod 700 /data /data/home
 # No NODE_ENV, PORT or HOST: a project's own commands inherit this environment, and those would
 # leave out its devDependencies and move its dev server off the port its project names.
 ENV PERCH_VERSION=${PERCH_VERSION} \
@@ -188,13 +201,13 @@ ENV PERCH_VERSION=${PERCH_VERSION} \
     BUN_INSTALL_CACHE_DIR=/data/cache/bun \
     SHELL=/bin/bash
 USER perch
-WORKDIR /data
+WORKDIR /opt/perch
 VOLUME ["/data"]
 EXPOSE 7372
 # /api/health answers 200 while something is wrong and says what in its body.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 \
   CMD curl -fsS --noproxy '*' http://127.0.0.1:7372/api/health | jq -e '.status == "ok" and .checks.runners > 0' >/dev/null
-ENTRYPOINT ["tini", "--", "bun", "/opt/perch/apps/cli/src/container.ts"]
+ENTRYPOINT ["tini", "--", "bun", "--no-env-file", "--config=/dev/null", "/opt/perch/apps/cli/src/container.ts"]
 
 # The runner image. Last, so it stays what a build without a target makes.
 FROM tools AS full

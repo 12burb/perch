@@ -50,6 +50,7 @@ export function createAuth(options: CreateAuthOptions) {
     session: {
       cookieCache: { enabled: true, maxAge: 5 * 60 },
     },
+    ...(env.authRateLimit ? { rateLimit: { enabled: true } } : {}),
     databaseHooks: {
       user: {
         create: {

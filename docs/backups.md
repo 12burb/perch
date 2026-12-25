@@ -71,7 +71,8 @@ check refuse (doctor reports) rather than opening a database another process has
 second process open the same files, and whichever closes last overwrites the other's work (ADR-0175).
 A lock left by a process that is gone is taken over. On Linux the kernel holds the lock, so it also
 stands between two [containers](docker.md#your-data) on one volume, which cannot see each other's
-processes (ADR-0195).
+processes (ADR-0195). Between a container and a Perch on the Mac or PC around it there is no such lock:
+whichever comes second refuses, and says which file to remove if the first is gone.
 
 That directory holds both copies of the database: `pglite.tar.gz`, which is this data directory
 byte for byte, and `database.jsonl.gz`, which restores anywhere.

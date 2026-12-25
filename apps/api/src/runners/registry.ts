@@ -23,6 +23,11 @@ export type RegisteredRunner = {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Laptop mode's own runner, in this process: it has no row, so its id is not a row's uuid. */
+export function isInProcess(link: RunnerLink): boolean {
+  return !UUID.test(link.id);
+}
+
 /**
  * Every runner RPC is a span (spec §5.7 "OTel traces and cost per task"; task 3.22). It is wrapped
  * here rather than in `runnerCall` because "every RPC" has to mean every one: a project's setup and

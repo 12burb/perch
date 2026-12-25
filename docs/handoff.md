@@ -4,7 +4,7 @@ Where the last session left the repository, what bit it, and what is next. Writt
 picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.md` and before
 `TASKS.md`; end your own session by updating it. Keep it short: the reasoning lives in the ADRs.
 
-## Where things stand (2026-12-22)
+## Where things stand (2026-12-25)
 
 - **v0.3.1 is the current release** and every task in `TASKS.md` is checked. Verify CI before trusting any
   line here:
@@ -23,12 +23,15 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   socket). It worked from the code and not from the private plan, so some of the remaining batches'
   findings are already fixed: check each against `main` before writing it. A team deployment made
   before v0.3.1 has to take the new `supervisor` section of `deploy/docker-compose.yml`.
-- **The plan for those batches is private.** It lists unfixed security findings in released
-  versions, so it must never be committed to this public repository. The maintainer holds it as
-  `.review/perch-review-plan.md`. `.review/` is gitignored, so put the file there in your checkout.
-  If it is missing, ask the maintainer for it; do not re-run the review. The file carries the
-  working rules for each batch and the owner-side list, which goes to the maintainer only once
-  every batch has landed.
+- **The plan for those batches is lost.** It listed unfixed security findings, so it was never
+  committed, and the maintainer's copy and the session's are both gone (2026-12-24). What is left is
+  the batch names above. To go on, review those areas again against `main`, where some of it is fixed
+  already, and keep the new findings in `.review/`, which is gitignored: out of this public repository
+  until each fix has landed.
+- **Perch in one container** (D.2, ADR-0195): `deploy/Dockerfile.runner --target one`, published as
+  `ghcr.io/12burb/perch` from the next release on. After that release, check that the package is public.
+- **The scheduled scans are off.** GitHub disabled `security.yml` and `codeql.yml` after sixty days
+  without a commit; the last scan ran on 2026-11-30. The maintainer turns them on again under Actions.
 - **CI on 96fe577 had two red checks, fixed forward on 2026-09-30.** The Windows desktop smoke
   still read a `path` field that the request log no longer writes (ADR-0172 logs the route pattern
   instead). The daily image scan found brace-expansion and undici advisories in the npm that ships
@@ -77,6 +80,11 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 
 ## What bit us, so it does not bite you
 
+- Bun gives a process no environment at all when it cannot read the directory it starts in, and reads
+  `bunfig.toml` and `.env` from there when it can. In a container, never start it in a volume.
+- A pid read from a file means nothing across containers. What two containers share is the filesystem,
+  so the lock has to be the kernel's (ADR-0195).
+- A test container on `--network host` holds the port the tests think is free. Publish on another one.
 - `git stash` is shared by every worktree of a repository. Two agents stashing in parallel
   worktrees picked up each other's work. Set work aside by committing it on your own branch.
 - An agent running inside a Workflow must never be sent a message: the message resumes a second,
@@ -150,3 +158,7 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 - **2026-09-30.** Two red checks on 96fe577 were fixed forward: the Windows desktop smoke
   (route, not path) and npm-in-Node advisories (dated exceptions). The remaining plan was written
   out privately for the maintainer so that the work can continue from their own machine.
+- **2026-12-24/25.** Perch in one container, from a question to CI: three designs, one judged spec cut
+  down to the image and the lock it needs, then a review whose findings were reproduced before they
+  were fixed. better-auth went to 1.7.32 and Hermes to fixed PyJWT, certifi and Pillow, because the
+  whole image is scanned now and not only its CLIs.

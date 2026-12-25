@@ -10,8 +10,11 @@ import { closeSync, openSync } from "node:fs";
 
 const LOCK_EX = 2;
 const LOCK_NB = 4;
-/** The same number on x86_64 and aarch64: somebody else has it. */
-const EWOULDBLOCK = 11;
+/**
+ * What a filesystem that does no locks answers: EINVAL, ENOLCK, ENOSYS, EOPNOTSUPP, the same numbers
+ * on x86_64 and aarch64. Any other refusal is somebody else's lock (EWOULDBLOCK; EACCES on cifs).
+ */
+const NO_LOCKS_HERE = new Set([22, 37, 38, 95]);
 
 type Libc = { flock(fd: number, operation: number): number; errno(): number };
 let libcHandle: Libc | null | undefined;
@@ -45,8 +48,7 @@ export type KernelLock = { release(): void };
 export function takeKernelLock(path: string): KernelLock | "busy" | "unsupported" {
   const lib = libc();
   if (!lib) return "unsupported";
-  // Opened close-on-exec, as every file Bun opens is: a shell or a dev server this process starts
-  // does not carry the lock past it.
+  // Bun closes this in the shells and dev servers it starts, so none carries the lock past us.
   const fd = openSync(path, "a", 0o600);
   if (lib.flock(fd, LOCK_EX | LOCK_NB) === 0) {
     let released = false;
@@ -60,5 +62,5 @@ export function takeKernelLock(path: string): KernelLock | "busy" | "unsupported
   }
   const errno = lib.errno();
   closeSync(fd);
-  return errno === EWOULDBLOCK ? "busy" : "unsupported";
+  return NO_LOCKS_HERE.has(errno) ? "unsupported" : "busy";
 }

@@ -253,6 +253,15 @@ jobs:
           timeout 180 sh -c 'until [ "$(docker inspect -f "{{.State.Health.Status}}" perch)" = healthy ]; do sleep 2; done'
           test "$(docker exec perch id -u)" = 1000
           test "$(docker exec perch perch --version)" = ci
+      # What a shell, an agent or a page here can write is its own work, never what runs next.
+      - name: Nothing it runs is its user's to change, and nothing in the volume runs as Perch
+        run: |
+          found=$(docker exec perch sh -c 'find /opt /usr /etc -writable ! -type l 2> /dev/null' || true)
+          echo "writable: ${found:-nothing}"
+          test -z "$found"
+          docker exec perch sh -c 'echo "preload = [\"/data/planted.ts\"]" > /data/bunfig.toml'
+          docker exec perch sh -c 'echo "throw new Error(\"ran from the volume\")" > /data/planted.ts'
+          docker exec -w /data perch perch --version
       - name: The setup wizard, sign in, a starter project, its preview and a shell in it
         run: bun scripts/container-smoke.ts http://localhost:7372
       # Two containers cannot see each other's processes, and PGlite does not refuse a second opener:
@@ -278,12 +287,14 @@ jobs:
           bun scripts/container-smoke.ts http://localhost:7372 --again
       - name: A directory its user cannot write is refused with what to do
         run: |
-          sudo install -d -o root -m 755 /tmp/not-ours
-          status=0
-          docker run --rm -v /tmp/not-ours:/data "$IMAGE" 2> /tmp/refused.log || status=$?
-          cat /tmp/refused.log
-          test "$status" = 78
-          grep -q "chown -R 1000:1000" /tmp/refused.log
+          for mode in 755 700; do
+            sudo install -d -o root -m "$mode" "/tmp/not-ours-$mode"
+            status=0
+            timeout 60 docker run --rm -v "/tmp/not-ours-$mode:/data" "$IMAGE" 2> /tmp/refused.log || status=$?
+            cat /tmp/refused.log
+            test "$status" = 78
+            grep -q "chown -R 1000:1000" /tmp/refused.log
+          done
       - name: Logs and teardown
         if: always()
         run: |

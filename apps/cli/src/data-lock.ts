@@ -16,7 +16,8 @@
  * serves one). Where the kernel cannot be asked, and for a Perch from before it was, that file
  * decides: it is a leftover, and taken over, only when its pid is no longer running — or when it is
  * this process's own pid and this process never took it, which is how a container that always
- * starts as pid 1 finds the lock its crashed predecessor left.
+ * starts as pid 1 finds the lock its crashed predecessor left. A pid from the other side of a
+ * container's wall says nothing either way, so that holder is believed.
  */
 import {
   closeSync,
@@ -71,9 +72,15 @@ export class DataDirInUse extends Error {
   constructor(
     readonly dataDir: string,
     readonly holder: LockHolder,
+    /** Whether the kernel said so; otherwise it is the lock file's word. */
+    certain = false,
   ) {
+    const unsure =
+      !certain && pidMeansNothing(holder)
+        ? ` (if it is not running any more, remove ${lockFile(dataDir)})`
+        : "";
     super(
-      `${dataDir} is in use by another Perch (${describeHolder(holder)}); stop it first, or pass --data-dir`,
+      `${dataDir} is in use by another Perch (${describeHolder(holder)}); stop it first${unsure}, or pass --data-dir`,
     );
     this.name = "DataDirInUse";
   }
@@ -116,10 +123,21 @@ function kernelLockFile(dataDir: string): string {
   return join(dataDir, "perch.flock");
 }
 
+/**
+ * Whether the holder may be on the other side of a container's wall, where its pid is not one of
+ * ours: this is the one-container image, looking at a Perch on the machine around it that cannot
+ * ask the kernel (macOS, Windows, a release from before it was asked); or this is that Perch,
+ * looking at one that could.
+ */
+function pidMeansNothing(holder: LockHolder): boolean {
+  if (holder.host === hostname()) return false;
+  return holder.kernel === true || Boolean(process.env.PERCH_CONTAINER_IMAGE);
+}
+
 /** Who perch.lock says holds the directory, judged by whether that pid is running here. */
 function holderByPid(path: string): LockHolder | null {
   const holder = readHolder(path);
-  if (!holder) return null;
+  if (!holder || pidMeansNothing(holder)) return holder;
   if (holder.pid === process.pid) return held.has(path) ? holder : null;
   return running(holder.pid) ? holder : null;
 }
@@ -145,7 +163,7 @@ export function lockDataDir(dataDir: string, command: string): DataDirLock {
   mkdirSync(dataDir, { recursive: true });
   const path = lockFile(dataDir);
   const taken = takeKernelLock(kernelLockFile(dataDir));
-  if (taken === "busy") throw new DataDirInUse(dataDir, holderByKernel(path));
+  if (taken === "busy") throw new DataDirInUse(dataDir, holderByKernel(path), true);
   const kernel = taken === "unsupported" ? null : taken;
   const holder: LockHolder = {
     pid: process.pid,

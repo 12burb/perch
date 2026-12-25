@@ -9,7 +9,7 @@ import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
 import { upsertGrant } from "../src/repos/connections.ts";
 import { type RunningServer, serve } from "../src/server.ts";
-import { mintToolToken } from "../src/services/mcp.ts";
+import { McpGateway, mintToolToken } from "../src/services/mcp.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /**
@@ -312,6 +312,26 @@ describe("the MCP gateway (task 1.17)", () => {
     // tool call can carry.
     expect(JSON.stringify(rows)).not.toContain(PAT);
   }, 90_000);
+
+  test("an agent on this machine is sent to Perch's own port, and one elsewhere to the public URL", async () => {
+    // The public URL can be another port (docker -p) or a proxy that asks who is there: neither is
+    // any use to an agent running beside the api.
+    const gateway = new McpGateway({
+      db: booted.db.db,
+      bus: booted.bus,
+      log: booted.log,
+      connections: booted.connections,
+      secret: booted.env.sessionSecret,
+      publicUrl: "https://perch.example.com",
+      localUrl: "http://127.0.0.1:7372",
+    });
+    const urls = async (local: boolean) =>
+      (await gateway.serversFor({ workspaceId: ws, userId, sessionId, local })).map((server) =>
+        "url" in server ? server.url : "",
+      );
+    expect(await urls(true)).toEqual([`http://127.0.0.1:7372/mcp/${connectionId}`]);
+    expect(await urls(false)).toEqual([`https://perch.example.com/mcp/${connectionId}`]);
+  });
 
   test("a grant's allow-list decides what the session may call, and a refusal is audited", async () => {
     // Both tools, while the grant names none.

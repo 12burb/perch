@@ -11,6 +11,12 @@ export function dataDirFrom(flag: string | undefined): string {
   return resolve(expandHome(flag ?? process.env.PERCH_DATA_DIR ?? "~/.perch"));
 }
 
+/**
+ * Where Perch listens in the one-container image (ADR-0195). Not `perch dev`'s 3000: a project's dev
+ * server runs in there too, and 3000 is what most of them want ("PERC" on a phone's keys).
+ */
+export const CONTAINER_PORT = 7372;
+
 export function laptopLayout(dataDir: string) {
   return {
     dataDir,

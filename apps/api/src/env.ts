@@ -76,6 +76,8 @@ const rawEnvSchema = z.object({
   PERCH_FLAGS: z.string().optional(),
   /** Where a local Ollama is, when it is not on the default port (task 1.15). */
   PERCH_OLLAMA_URL: z.string().optional(),
+  /** Set by the one-container image (ADR-0195), never by hand. */
+  PERCH_CONTAINER_IMAGE: z.string().optional(),
   /** Where a bot's web_search goes (task 2.6): a Brave-shaped endpoint, and the key it takes. */
   PERCH_SEARCH_URL: z.string().optional(),
   PERCH_SEARCH_KEY: z.string().optional(),
@@ -164,6 +166,8 @@ export type Env = {
   commit: string | undefined;
   port: number;
   host: string;
+  /** Limits sign-in and sign-up per address even where NODE_ENV is not production. */
+  authRateLimit: boolean;
 };
 
 export class EnvError extends Error {
@@ -297,6 +301,8 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     commit: raw.PERCH_COMMIT,
     port: raw.PORT,
     host: raw.HOST,
+    // better-auth goes by NODE_ENV, which the one-container image leaves unset (ADR-0195).
+    authRateLimit: Boolean(raw.PERCH_CONTAINER_IMAGE),
   };
 }
 

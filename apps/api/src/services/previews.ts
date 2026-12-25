@@ -35,7 +35,7 @@ import {
   revokeShare as revokeShareRow,
 } from "../repos/previews.ts";
 import { findWorkspaceById, findWorkspaceBySlug } from "../repos/workspaces.ts";
-import type { RegisteredRunner, RunnerRegistry } from "../runners/registry.ts";
+import { isInProcess, type RegisteredRunner, type RunnerRegistry } from "../runners/registry.ts";
 import { envFor } from "./project-env.ts";
 import { projectRunnerLink } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
@@ -278,8 +278,7 @@ export class PreviewService {
 function trustedHostOf(runner: RegisteredRunner): string | undefined {
   const host = runner.link.info.preview_host;
   if (!host) return undefined;
-  const inProcess = !UUID.test(runner.link.id);
-  return inProcess || runner.link.info.kind === "hosted" ? host : undefined;
+  return isInProcess(runner.link) || runner.link.info.kind === "hosted" ? host : undefined;
 }
 
 /** The dev server port the project's own config names (spec §5.1 `preview.port`). */

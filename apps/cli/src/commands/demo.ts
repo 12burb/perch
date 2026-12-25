@@ -32,6 +32,7 @@ Options:
   --port <n>          port to listen on (default: PORT or 3000)
   --host <addr>       address to bind (default: 127.0.0.1)
   --data-dir <path>   where PGlite, files, and the master key live (default: ~/.perch-demo)
+  --public-url <url>  PERCH_PUBLIC_URL when it differs from http://<host>:<port>
   --email <address>   the admin account to create on a fresh instance
   --password <text>   its password (default: one generated and printed here)
   --workspace <name>  the workspace to create on a fresh instance (default: Demo)
@@ -55,6 +56,7 @@ export async function runDemo(argv: string[]): Promise<number> {
       port: { type: "string" },
       host: { type: "string" },
       "data-dir": { type: "string" },
+      "public-url": { type: "string" },
       email: { type: "string" },
       password: { type: "string" },
       workspace: { type: "string" },
@@ -78,6 +80,7 @@ export async function runDemo(argv: string[]): Promise<number> {
     dataDir: values["data-dir"] ?? process.env.PERCH_DATA_DIR ?? "~/.perch-demo",
     port,
     host: values.host,
+    publicUrl: values["public-url"],
     logLevel: values["log-level"] ?? "warn",
   });
   const booted = laptop.booted;

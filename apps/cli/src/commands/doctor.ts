@@ -5,8 +5,8 @@
 import { accessSync, constants, existsSync, mkdirSync, statSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { createDb } from "@perch/db";
-import { DataDirInUse, lockDataDir } from "../data-lock.ts";
-import { dataDirFrom, laptopLayout, webDistDir } from "../paths.ts";
+import { DataDirInUse, type LockHolder, lockDataDir } from "../data-lock.ts";
+import { CONTAINER_PORT, dataDirFrom, laptopLayout, webDistDir } from "../paths.ts";
 import { pgliteRuntime } from "../pglite-runtime.ts";
 import { webAssets } from "../web-assets.gen.ts";
 
@@ -53,6 +53,7 @@ export async function collectChecks(options: {
     detail: `${Bun.version} (need ≥ ${MIN_BUN})`,
   });
 
+  let holder: LockHolder | null = null;
   let dataOk = true;
   let dataDetail = layout.dataDir;
   try {
@@ -83,6 +84,7 @@ export async function collectChecks(options: {
         await handle.close();
       }
     } catch (error) {
+      if (error instanceof DataDirInUse) holder = error.holder;
       checks.push(
         error instanceof DataDirInUse
           ? {
@@ -112,13 +114,20 @@ export async function collectChecks(options: {
       : "not generated yet (perch dev creates it on first run)",
   });
 
+  // The port of the Perch the database check just met is not a problem to report.
+  const ownPort =
+    holder !== null &&
+    (process.env.PERCH_CONTAINER_IMAGE !== undefined ||
+      holder.url?.endsWith(`:${options.port}`) === true);
   checks.push({
     name: `port ${options.port}`,
-    ok: await portFree(options.port, options.host),
+    ok: ownPort || (await portFree(options.port, options.host)),
     required: false,
-    detail: (await portFree(options.port, options.host))
-      ? "free"
-      : "in use (pass --port to perch dev)",
+    detail: ownPort
+      ? "in use by the Perch that is running"
+      : (await portFree(options.port, options.host))
+        ? "free"
+        : "in use (pass --port to perch dev)",
   });
 
   // A compiled binary carries the web app inside it (ADR-0060), so there is no directory to find
@@ -174,7 +183,10 @@ export async function runDoctor(argv: string[]): Promise<number> {
   }
   const checks = await collectChecks({
     dataDir: dataDirFrom(values["data-dir"]),
-    port: Number(values.port ?? process.env.PORT ?? 3000),
+    port: Number(
+      values.port ??
+        (process.env.PERCH_CONTAINER_IMAGE ? CONTAINER_PORT : (process.env.PORT ?? 3000)),
+    ),
     host: values.host ?? "127.0.0.1",
   });
   console.log(values.json ? JSON.stringify({ checks }, null, 2) : formatChecks(checks));

@@ -39,7 +39,8 @@ ripgrep, Node, Bun and uv.
 
 ## Settings
 
-Give them with `-e`. The ones in [`.env.example`](../.env.example) work here too.
+Give them with `-e`. So do the others in [`.env.example`](../.env.example), except those for what the
+container has inside it: the database, the files directory, the runner, `PORT` and `HOST`.
 
 | Setting | When you need it |
 |---|---|
@@ -51,7 +52,8 @@ What follows the image's name is for `perch dev` (`… ghcr.io/12burb/perch --lo
 a perch command of its own (`… ghcr.io/12burb/perch --version`). In a running container it is
 `docker exec perch perch doctor`.
 
-Perch listens on 7372 in here rather than 3000, which your projects' own dev servers get to use.
+Perch listens on 7372 in here rather than 3000, which your projects' own dev servers get to use. To
+open it on another port, change the first number in `-p` as above, not Perch's own.
 
 ## Your models
 
@@ -64,27 +66,31 @@ address (`OLLAMA_HOST=172.17.0.1`). For another server on this machine, such as 
 `host.docker.internal` where you would write `localhost`: `http://host.docker.internal:1234/v1`.
 
 To use a subscription you already have, sign in with its own CLI in Perch's terminal. The login is
-kept in your home, `/data/homes/<you>`.
+kept in your home, `/data/homes/<you>`. A sign-in that ends on a `localhost` page cannot get back into
+the container, so use the CLI's way for a machine without a browser: `codex login --device-auth`.
 
 ## Your data
 
 All of it is in `/data`: the database, files, projects, homes, and `master.key`, which unlocks your
-saved credentials.
+saved credentials. ssh keys go in `/data/home/.ssh`, where `ssh-keygen` puts them.
 
 A named volume needs nothing done to it. A directory of yours (`-v /srv/perch:/data`) has to belong
-to uid 1000, and Perch says so when it does not: `sudo chown -R 1000:1000 /srv/perch`.
+to uid 1000, and Perch says so when it does not: `sudo chown -R 1000:1000 /srv/perch`. It then closes
+the directory to everybody else on the machine.
 
-One Perch at a time uses a volume. A second container on it is told which one has it and stops,
-because two at once would overwrite each other's work.
+One Perch at a time uses a volume, because two would overwrite each other's work. A second container
+on it says which one has it and exits. With `--restart` it keeps trying, and takes over when the first
+one stops, so remove the one you did not mean.
 
 ## Back up, and upgrade
 
 Stop it first. The backup lands in the volume, so copy it out:
 
 ```sh
-docker stop perch
-docker run --rm -v perch-data:/data ghcr.io/12burb/perch backup /data/backups/today
-docker cp perch:/data/backups/today ./perch-backup
+day=$(date +%F-%H%M)
+docker stop perch &&
+docker run --rm -v perch-data:/data ghcr.io/12burb/perch backup /data/backups/$day &&
+docker cp perch:/data/backups/$day ./perch-backup-$day &&
 docker cp perch:/data/master.key ./perch-master.key   # keep this one somewhere safe
 docker start perch
 ```
@@ -111,8 +117,10 @@ docker stop perch && docker rm perch
   `master.key` and the others' homes. That is the trade for one container, and why a team should use
   [compose](deploy.md).
 - **From elsewhere.** Put a reverse proxy with TLS in front (`reverse_proxy 127.0.0.1:7372` in Caddy),
-  one that asks who is there if the address is public, and set
-  `PERCH_PUBLIC_URL=https://perch.example.com`.
+  one that asks who is there if the address is public. Set
+  `-e PERCH_PUBLIC_URL=https://perch.example.com`, and `-e PERCH_TRUSTED_PROXIES=172.17.0.1`, which is
+  how a proxy on this machine looks from inside the container (`docker network inspect bridge`).
+  Without the second, everybody has the proxy's address in the audit log and shares one sign-in limit.
 
 Perch runs as uid 1000 in the container, never root, and works with
 `--cap-drop ALL --security-opt no-new-privileges`, which is how CI runs it. Never give it the Docker
@@ -123,6 +131,6 @@ socket.
 | You see | Do |
 |---|---|
 | `/data cannot be written by uid 1000` | `chown` the directory, as [above](#your-data). |
-| `/data is in use by another Perch` | `docker ps --filter volume=perch-data` names the other one. |
+| `/data is in use by another Perch` | `docker ps --filter volume=perch-data` names the other one; `docker rm -f` it if you did not mean it. |
 | Signing in or setting up fails after a change of address | Set `PERCH_PUBLIC_URL` to exactly what the browser shows. |
 | Anything else | `docker logs perch`, then `docker exec perch perch doctor`. |
