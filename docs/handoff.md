@@ -6,8 +6,9 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 
 ## Where things stand (2026-12-25)
 
-- **v0.3.1 is the current release** and every task in `TASKS.md` is checked. Verify CI before trusting any
-  line here:
+- **v0.4.0 is the current release**, and every task in `TASKS.md` is checked. (v0.3.1 was versioned and
+  never published: the Release workflow has to be run. v0.4.0 carries both.) Verify CI before trusting
+  any line here:
   `curl -s https://api.github.com/repos/12burb/perch/commits/main/check-runs | jq '.check_runs[] | [.name, .conclusion]'`.
 - **The code review is two-fifths landed.** The 2026-09-24 review produced 366 findings, and
   adversarial checks confirmed them. They were merged into 22 batches in three waves, where each
@@ -29,7 +30,7 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   already, and keep the new findings in `.review/`, which is gitignored: out of this public repository
   until each fix has landed.
 - **Perch in one container** (D.2, ADR-0195): `deploy/Dockerfile.runner --target one`, published as
-  `ghcr.io/12burb/perch` from the next release on. After that release, check that the package is public.
+  `ghcr.io/12burb/perch` since v0.4.0. CI starts and uses it on x64 and arm64.
 - **The scheduled scans are off.** GitHub disabled `security.yml` and `codeql.yml` after sixty days
   without a commit; the last scan ran on 2026-11-30. The maintainer turns them on again under Actions.
 - **CI on 96fe577 had two red checks, fixed forward on 2026-09-30.** The Windows desktop smoke

@@ -28,7 +28,7 @@ permits it, kept personal and never proxied. The server is AGPL-3.0; the SDKs, U
 connector manifests, and templates are MIT (see [License](#license) and [`PLEDGE.md`](PLEDGE.md);
 [RFC-0001](docs/rfcs/0001-no-paid-plans.md) adds the no-paid-plans promise to the pledge).
 
-> Status: public beta, v0.3.1. Phases 0–4 of [`TASKS.md`](TASKS.md) have landed — the IDE, chat,
+> Status: public beta, v0.4.0. Phases 0–4 of [`TASKS.md`](TASKS.md) have landed — the IDE, chat,
 > bots, connections, the model gateway, the Hub, and the install lanes below.
 
 ## 60-second install
@@ -93,9 +93,8 @@ docker run -d --name perch -p 127.0.0.1:7372:7372 -v perch-data:/data ghcr.io/12
 ```
 
 Then open <http://localhost:7372>. The whole of laptop mode in one container, with the agent CLIs in
-it and your data in one volume. The image comes with the first release after v0.3.1; until then, build
-it from a checkout with `docker build -f deploy/Dockerfile.runner --target one -t perch .` Settings, your
-own models, backups and upgrades: [`docs/docker.md`](docs/docker.md).
+it and your data in one volume. Settings, your own models, backups and upgrades:
+[`docs/docker.md`](docs/docker.md).
 
 ### Desktop app (laptop mode in a window)
 
