@@ -233,6 +233,14 @@ export async function upgrade(options: {
 }): Promise<UpgradeResult> {
   const say = options.log ?? (() => {});
   const call = options.fetch ?? fetch;
+  const image = process.env.PERCH_CONTAINER_IMAGE;
+  if (options.target === undefined && image) {
+    throw new UpgradeError(
+      `this Perch is the ${image} container image, which is replaced rather than upgraded: ` +
+        `\`docker pull ${image}\`, remove this container, and run it again with the same volume. ` +
+        "Everything in /data stays (docs/docker.md).",
+    );
+  }
   if (options.target === undefined && !isDownloadedBinary()) {
     throw new UpgradeError(
       "perch upgrade replaces a downloaded perch binary; this is Perch running on Bun. " +

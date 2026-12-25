@@ -10,6 +10,7 @@ AI coding agents on your own server.
 | [`spec/KICKOFF.md`](spec/KICKOFF.md) | Kickoff prompts for agent sessions |
 | [`dependencies.md`](dependencies.md) | Resolved and pinned package versions (task 0.3) |
 | [`install.md`](install.md) | Installing Perch: the one-liners, what is checked before anything is written, package managers, `perch upgrade` |
+| [`docker.md`](docker.md) | Perch in one container: `docker run`, your models, your data, upgrades, who can get in |
 | [`deploy.md`](deploy.md) | Team mode with docker compose: `perch init`, the images, the setup wizard |
 | [`ci.md`](ci.md) | The pull-request pipeline, the release workflow, the perf budgets |
 | [`backups.md`](backups.md) | Backups: what one is, the schedule, the vault key, restoring into an empty instance, and the drill CI runs |

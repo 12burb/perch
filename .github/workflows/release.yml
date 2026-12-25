@@ -20,7 +20,6 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/perch
 
 jobs:
   meta:
@@ -194,19 +193,30 @@ jobs:
       contents: read
       packages: write
       id-token: write # cosign keyless
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.repository }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - image: api
+            repository: perch-api
             dockerfile: deploy/Dockerfile.api
             context: .
           - image: runner
+            repository: perch-runner
             dockerfile: deploy/Dockerfile.runner
             context: .
           - image: caddy
+            repository: perch-caddy
             dockerfile: deploy/Dockerfile.caddy
             context: deploy
+          # Perch in one container (ADR-0195), out of the runner's own Dockerfile.
+          - image: one
+            repository: perch
+            dockerfile: deploy/Dockerfile.runner
+            target: one
+            context: .
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-qemu-action@v4
@@ -219,7 +229,7 @@ jobs:
       - id: tags
         uses: docker/metadata-action@v6
         with:
-          images: ${{ env.IMAGE_PREFIX }}-${{ matrix.image }}
+          images: ${{ env.IMAGE }}
           tags: |
             type=raw,value=${{ needs.meta.outputs.version }}
             type=raw,value=${{ needs.meta.outputs.major_minor }},enable=${{ needs.meta.outputs.prerelease == 'false' }}
@@ -229,6 +239,7 @@ jobs:
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
+          target: ${{ matrix.target }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.tags.outputs.tags }}
@@ -240,16 +251,16 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
       - uses: sigstore/cosign-installer@v4.1.2
       - name: Sign the image (keyless, Sigstore)
-        run: cosign sign --yes "${{ env.IMAGE_PREFIX }}-${{ matrix.image }}@${{ steps.build.outputs.digest }}"
+        run: cosign sign --yes "${{ env.IMAGE }}@${{ steps.build.outputs.digest }}"
       - name: SBOM (SPDX)
         uses: anchore/sbom-action@v0.24.2
         with:
-          image: ${{ env.IMAGE_PREFIX }}-${{ matrix.image }}@${{ steps.build.outputs.digest }}
+          image: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
           format: spdx-json
           output-file: sbom-${{ matrix.image }}.spdx.json
           upload-artifact: false
       - name: Attest the SBOM
-        run: cosign attest --yes --type spdxjson --predicate sbom-${{ matrix.image }}.spdx.json "${{ env.IMAGE_PREFIX }}-${{ matrix.image }}@${{ steps.build.outputs.digest }}"
+        run: cosign attest --yes --type spdxjson --predicate sbom-${{ matrix.image }}.spdx.json "${{ env.IMAGE }}@${{ steps.build.outputs.digest }}"
       - uses: actions/upload-artifact@v7
         with:
           name: sbom-${{ matrix.image }}
@@ -368,7 +379,7 @@ jobs:
             echo "### What v${{ needs.meta.outputs.version }} published"
             echo ""
             echo "- GitHub release: binaries, desktop apps, SBOMs, \`SHA256SUMS\` + signature"
-            echo "- Images: \`ghcr.io/${{ github.repository_owner }}/perch-{api,runner,caddy}\`, signed"
+            echo "- Images: \`ghcr.io/${{ github.repository_owner }}/perch-{api,runner,caddy}\`, and Perch in one container, \`ghcr.io/${{ github.repository_owner }}/perch\`, signed"
             if [ -n "$NPM_TOKEN" ] && [ "$NPM_PUBLISH" = on ]; then
               echo "- npm: \`perch-dev\`, \`perch-bot-sdk\`"
             else

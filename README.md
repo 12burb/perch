@@ -86,6 +86,17 @@ Binaries ship for Linux (x64, arm64), macOS (Apple silicon, Intel), and Windows 
 `%USERPROFILE%\.perch` on Windows. CI runs the laptop smoke (`perch dev`, doctor, backup, restore, and
 the compiled binary) on Linux, macOS, and Windows on every push.
 
+### One container (Docker)
+
+```sh
+docker run -d --name perch -p 127.0.0.1:7372:7372 -v perch-data:/data ghcr.io/12burb/perch
+```
+
+Then open <http://localhost:7372>. The whole of laptop mode in one container, with the agent CLIs in
+it and your data in one volume. The image comes with the first release after v0.3.1; until then, build
+it from a checkout with `docker build -f deploy/Dockerfile.runner --target one -t perch .` Settings, your
+own models, backups and upgrades: [`docs/docker.md`](docs/docker.md).
+
 ### Desktop app (laptop mode in a window)
 
 `perch-desktop` runs the same laptop mode in a native window: no browser tab, no terminal. Download

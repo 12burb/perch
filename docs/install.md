@@ -31,6 +31,8 @@ PGlite in `~/.perch` (`%USERPROFILE%\.perch` on Windows) and prints a URL.
 | `PERCH_REPO` | install from a fork |
 | `PERCH_RELEASES_API`, `PERCH_DOWNLOAD_BASE` | a mirror, or a stand-in release server in a test |
 
+Would rather not install anything? [One `docker run`](docker.md) is the same Perch in a container.
+
 ## What is checked before anything is written
 
 Nothing is installed that the release did not vouch for. The installers and `perch upgrade` do the
@@ -106,7 +108,8 @@ than opening it a second time.
 
 `perch upgrade` replaces a downloaded `perch` binary and nothing else: run from the npm package
 (`npx perch-dev`) or from a checkout it refuses, since the running program there is Bun, and says
-how to upgrade that install instead.
+how to upgrade that install instead. In [the one-container image](docker.md#back-up-and-upgrade) it
+says to pull a newer one.
 
 ```sh
 perch upgrade            # replace this binary with the newest release

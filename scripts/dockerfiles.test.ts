@@ -42,7 +42,10 @@ describe("the Dockerfiles", () => {
   });
 
   test("the runner image runs its agent as root and every member as a uid of their own (ADR-0171)", () => {
-    const runner = dockerfiles.find((file) => file.name === "Dockerfile.runner")?.text ?? "";
+    const runner = [...runnerStages()]
+      .filter(([name]) => name !== "one")
+      .map(([, text]) => text)
+      .join("\n");
     // No USER line: the agent is root so that nothing it starts is.
     expect(runner).not.toMatch(/^USER /m);
     expect(runner).toContain("ENV PERCH_RUNNER_ISOLATION=users");
@@ -52,6 +55,68 @@ describe("the Dockerfiles", () => {
     // What the root agent runs is root's: nothing a member or a page runs as uid 1000 can change it.
     expect(runner).not.toMatch(/--chown=perch/);
     expect(runner).not.toMatch(/chown -R perch/);
+  });
+});
+
+/** Dockerfile.runner's stages by name, in order. */
+function runnerStages(): Map<string, string> {
+  const text = dockerfiles.find((file) => file.name === "Dockerfile.runner")?.text ?? "";
+  return new Map(
+    text
+      .split(/^(?=FROM )/m)
+      .slice(1)
+      .map((stage) => [/^FROM \S+ AS (\S+)/.exec(stage)?.[1] ?? "", stage]),
+  );
+}
+
+describe("Perch in one container (ADR-0195)", () => {
+  const stages = runnerStages();
+  const one = stages.get("one") ?? "";
+
+  test("a build that names no target is still the runner image", () => {
+    expect([...stages.keys()].at(-1)).toBe("full");
+    expect(stages.get("full")).toContain(
+      'ENTRYPOINT ["bun", "/opt/perch/apps/runner/src/main.ts"]',
+    );
+  });
+
+  test("it is the runner's own toolchain, and downloads nothing itself", () => {
+    expect(one).toStartWith("FROM tools AS one\n");
+    expect(stages.get("full")).toStartWith("FROM tools AS full\n");
+    expect(stages.get("laptop")).toStartWith("FROM base AS laptop\n");
+    expect(`${one}${stages.get("laptop")}`).not.toContain("https://");
+  });
+
+  test("it runs as uid 1000, and Perch's own code is root's", () => {
+    expect(one).toMatch(/^USER perch$/m);
+    expect(one).toContain("COPY --from=laptop /prod /opt/perch\n");
+    // The runner's isolation is for a root agent; and only the supervisor sees the Docker socket.
+    expect(one).not.toContain("PERCH_RUNNER_ISOLATION");
+    expect(one).not.toContain("docker.sock");
+  });
+
+  test("its port and its health check are where the entrypoint has Perch listen", () => {
+    const entrypoint = readFileSync(join(root, "apps", "cli", "src", "container.ts"), "utf8");
+    const port = /CONTAINER_PORT = (\d+);/.exec(entrypoint)?.[1];
+    expect(one).toContain(`EXPOSE ${port}\n`);
+    expect(one).toContain(`http://127.0.0.1:${port}/api/health`);
+  });
+
+  test("it sets nothing a project's own commands would trip on", () => {
+    // They inherit this environment, less PERCH_* (ADR-0160).
+    const env = /^ENV (?:.*\\\n)*.*$/m.exec(one)?.[0] ?? "";
+    expect(env).toContain("PERCH_DATA_DIR=/data");
+    expect(env).not.toMatch(/(^|\s)(NODE_ENV|PORT|HOST)=/);
+  });
+
+  test("it carries every file `perch init` imports", () => {
+    const init = readFileSync(join(root, "apps", "cli", "src", "commands", "init.ts"), "utf8");
+    const files = [...init.matchAll(/from "(?:\.\.\/)+(deploy\/[^"]+)"/g)].map(
+      (one) => one[1] ?? "",
+    );
+    expect(files.length).toBeGreaterThan(0);
+    const copied = /^COPY (deploy\/.*) \.\/deploy\/$/m.exec(stages.get("laptop") ?? "")?.[1] ?? "";
+    expect(copied.split(" ").sort()).toEqual(files.sort());
   });
 });
 

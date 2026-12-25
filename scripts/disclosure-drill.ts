@@ -147,8 +147,10 @@ export const STEPS: DrillStep[] = [
       const ci = read(repo, ".github/workflows/ci.yml");
       const images = [...ci.matchAll(/image-ref:\s*(\S+)/g)].map((one) => one[1] ?? "");
       must(
-        images.some((one) => one.includes("api")) && images.some((one) => one.includes("runner")),
-        `CI scans ${images.join(", ") || "no images"}; it must scan both the api and the runner`,
+        images.some((one) => one.includes("api")) &&
+          images.some((one) => one.includes("runner")) &&
+          images.some((one) => /\/perch:/.test(one)),
+        `CI scans ${images.join(", ") || "no images"}; it must scan the api, the runner and the one-container image`,
         "",
       );
       return `CI scans ${images.length} images: ${images.join(", ")}`;

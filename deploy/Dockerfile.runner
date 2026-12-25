@@ -3,6 +3,10 @@
 # the four official agent CLIs pinned by deploy/agents.json (task 4.6), Playwright's Chromium,
 # Hermes Agent (task 3.8), and the runner agent (apps/runner, task 1.1) as the entrypoint.
 #
+# The same toolchain makes a second image, ghcr.io/12burb/perch (ADR-0195): a whole Perch in one
+# container, laptop mode on top of the tools. That one is `--target one`; the runner is the last
+# stage, and so what a build that names no target gets.
+#
 # The CLIs are their own stage (`agents`), so CI can build and check just that layer — the four
 # report their versions — without the Chromium download and the Hermes checkout behind it.
 # Homes live at /data/homes/<user>; projects at /data/projects/<workspace>/<project>. The agent runs as
@@ -93,7 +97,8 @@ RUN set -eux; \
     rm -rf /root/.npm; \
     for command in $(jq -r '.agents[].command' /opt/perch/agents.json); do command -v "${command}"; done
 
-FROM agents AS full
+# What both images carry beyond the CLIs: Chromium, Hermes, and the `perch` account.
+FROM agents AS tools
 ARG PLAYWRIGHT_VERSION=1.62.1
 ARG HERMES_VERSION=v2026.9.14
 
@@ -104,10 +109,17 @@ RUN npx --yes "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium &&
 # the PyPI package is deprecated upstream — into a venv of its own, with the `[acp]` extra, which is
 # what puts `hermes` and `hermes-acp` on PATH. Every provider credential it ever uses comes from the
 # person's own home volume at run time (~/.hermes), never from this image (spec §3.6 Lane B).
+#
+# Hermes pins every dependency exactly, so an advisory against one waits for its next release. The
+# overrides are the ones this tag pins below their fixed versions (ADR-0195); a tag that has moved
+# past them needs none.
 RUN set -eux; \
     git clone --depth 1 --branch "${HERMES_VERSION}" https://github.com/NousResearch/hermes-agent.git /opt/hermes/src; \
     uv venv /opt/hermes/venv --python 3.12; \
-    uv pip install --python /opt/hermes/venv/bin/python -e "/opt/hermes/src[acp]"; \
+    printf '%s\n' 'PyJWT[crypto]==2.14.0' 'certifi==2026.10.18' 'Pillow==13.0.0' > /tmp/hermes-overrides.txt; \
+    uv pip install --python /opt/hermes/venv/bin/python --override /tmp/hermes-overrides.txt -e "/opt/hermes/src[acp]"; \
+    rm /tmp/hermes-overrides.txt; \
+    /opt/hermes/venv/bin/hermes --version; \
     test -x /opt/hermes/venv/bin/hermes; \
     ln -s /opt/hermes/venv/bin/hermes /usr/local/bin/hermes; \
     if [ -x /opt/hermes/venv/bin/hermes-acp ]; then ln -s /opt/hermes/venv/bin/hermes-acp /usr/local/bin/hermes-acp; fi
@@ -119,6 +131,73 @@ RUN (getent passwd ubuntu >/dev/null && userdel -r ubuntu) || true \
     && (getent group ubuntu >/dev/null && groupdel ubuntu) || true \
     && groupadd --gid 1000 perch && useradd --uid 1000 --gid perch --create-home --shell /bin/bash perch \
     && mkdir -p /data/homes /data/projects
+
+# Laptop mode's runtime tree: the perch CLI, the api and the runner it runs in one process, and the
+# web build, production dependencies only (the recipe of the api image, ADR-0062). On `base`, so
+# Vite runs under the Node that was verified there (ADR-0037).
+FROM base AS laptop
+WORKDIR /app
+COPY package.json bun.lock turbo.json tsconfig.base.json biome.json ./
+COPY apps ./apps
+COPY packages ./packages
+COPY connectors ./connectors
+COPY templates ./templates
+COPY spikes ./spikes
+COPY scripts ./scripts
+# `perch init` carries these as text, and every perch command loads it.
+COPY deploy/Caddyfile deploy/Caddyfile.preview deploy/docker-compose.yml ./deploy/
+RUN bun install --frozen-lockfile --ignore-scripts
+RUN bun run --filter @perch/web build
+RUN mkdir -p /prod \
+ && find apps packages connectors templates spikes scripts -name package.json -not -path '*/node_modules/*' -exec cp --parents {} /prod/ \; \
+ && cp package.json bun.lock tsconfig.base.json /prod/ \
+ && tar cf - --exclude=node_modules apps/cli apps/api apps/runner apps/web/dist packages connectors templates deploy | tar xf - -C /prod \
+ && cd /prod \
+ && bun install --frozen-lockfile --ignore-scripts --production --omit=peer --filter @perch/cli
+
+# Perch in one container (ADR-0195): `perch dev` as uid 1000, everything it keeps in /data. One
+# person's Perch, or a few who trust each other: every member's shell is this same user, which is
+# why the runner image below, and not this one, is what team mode starts.
+FROM tools AS one
+ARG PERCH_VERSION=0.0.0
+ARG PERCH_COMMIT=
+# PID 1 has to pass docker stop's signal on and reap what a terminal leaves behind (a dev server
+# whose shell has gone); tini does both.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tini \
+ && rm -rf /var/lib/apt/lists/*
+# Root's, so nothing a terminal, an agent or a page runs can change what Perch runs next.
+COPY --from=laptop /prod /opt/perch
+COPY deploy/agents.json /opt/perch/agents.json
+# `docker exec perch perch doctor`. Asking its version here loads every module it has, so a file
+# missing from the tree fails the build rather than somebody's first start.
+RUN printf '#!/bin/sh\nexec bun /opt/perch/apps/cli/src/index.ts "$@"\n' > /usr/local/bin/perch \
+ && chmod 755 /usr/local/bin/perch \
+ && perch --version \
+ && test -f /opt/perch/apps/web/dist/index.html \
+ && chown perch:perch /data /data/homes /data/projects \
+ && chmod 700 /data
+# No NODE_ENV, PORT or HOST: a project's own commands inherit this environment, and those would
+# leave out its devDependencies and move its dev server off the port its project names.
+ENV PERCH_VERSION=${PERCH_VERSION} \
+    PERCH_COMMIT=${PERCH_COMMIT} \
+    PERCH_CONTAINER_IMAGE=ghcr.io/12burb/perch \
+    PERCH_DATA_DIR=/data \
+    PERCH_HOMES_DIR=/data/homes \
+    PERCH_OLLAMA_URL=http://host.docker.internal:11434/v1 \
+    BUN_INSTALL_CACHE_DIR=/data/cache/bun \
+    SHELL=/bin/bash
+USER perch
+WORKDIR /data
+VOLUME ["/data"]
+EXPOSE 7372
+# /api/health answers 200 while something is wrong and says what in its body.
+HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 \
+  CMD curl -fsS --noproxy '*' http://127.0.0.1:7372/api/health | jq -e '.status == "ok" and .checks.runners > 0' >/dev/null
+ENTRYPOINT ["tini", "--", "bun", "/opt/perch/apps/cli/src/container.ts"]
+
+# The runner image. Last, so it stays what a build without a target makes.
+FROM tools AS full
 # The agent's code, the browsers and Hermes are root's: the agent runs as root, and nothing a member
 # or a page can run may change what it runs next.
 COPY --from=agent /prod /opt/perch

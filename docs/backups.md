@@ -69,7 +69,9 @@ One Perch runs on a data directory at a time: `perch dev`, `perch demo` and the 
 `~/.perch/perch.lock` while they run, and `perch backup`, `perch restore` and `perch doctor`'s database
 check refuse (doctor reports) rather than opening a database another process has open — PGlite lets a
 second process open the same files, and whichever closes last overwrites the other's work (ADR-0175).
-A lock left by a process that is gone is taken over.
+A lock left by a process that is gone is taken over. On Linux the kernel holds the lock, so it also
+stands between two [containers](docker.md#your-data) on one volume, which cannot see each other's
+processes (ADR-0195).
 
 That directory holds both copies of the database: `pglite.tar.gz`, which is this data directory
 byte for byte, and `database.jsonl.gz`, which restores anywhere.

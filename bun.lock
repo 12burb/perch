@@ -78,6 +78,9 @@
         "@perch/runner": "workspace:*",
         "@perch/vault": "workspace:*",
       },
+      "devDependencies": {
+        "@perch/templates": "workspace:*",
+      },
     },
     "apps/desktop": {
       "name": "@perch/desktop",

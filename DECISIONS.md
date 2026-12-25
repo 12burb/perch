@@ -7474,3 +7474,50 @@ smoke now starts the supervisor and waits for it to reach the Engine.
 **Rejected.** Running the supervisor as root: what it writes to the volumes and the backups would be
 root's, and the api, uid 1000, prunes those backups. `group_add` with a `DOCKER_GID` variable: right
 only when somebody looked it up.
+
+## ADR-0195: Perch in one container is laptop mode on the runner's toolchain
+
+**Status:** accepted; amends ADR-0175 · **Task:** D.2 · **Spec:** §1.6, §2, §3.1, §8, ADR-0062, ADR-0170, ADR-0171
+
+**Context.** The maintainer asked for Perch in a docker instance. Docker meant the four-container team
+deployment; there was nothing to `docker run`. Laptop mode is already everything in one process, so
+the question was what to put around it.
+
+**Decision.**
+
+- **One more target in `deploy/Dockerfile.runner`**, `one`, published as `ghcr.io/12burb/perch`. A
+  coding session needs the agent CLIs, git, tmux and a browser, which is the runner image, and a
+  second Dockerfile would verify the same downloads a second time (ADR-0170). What both images carry
+  is now the `tools` stage. The runner stays the last stage, so a build that names no target is
+  still the runner. The price is size: 1.5 GB to download.
+- **uid 1000 under tini, Perch's code root's, one volume.** The runner's per-member uids (ADR-0171)
+  need a root agent, and here the api, the vault and the agent are one process, so there is no
+  boundary to draw between members: the image is for one person or a few who trust each other, and
+  `docs/docker.md` says so. The Docker socket is never part of it.
+- **`apps/cli/src/container.ts` is the entrypoint**: what follows the image's name is `perch dev`'s
+  flags or a perch command, and `PERCH_PUBLIC_URL` becomes the flag `perch dev` reads. The image
+  sets no `NODE_ENV`, `PORT` or `HOST`, which a project's own commands would inherit.
+- **Port 7372, not 3000.** Two of the four starter stacks serve on 3000. With Perch there, Start found
+  the port answering, started nothing, and the preview showed Perch.
+- **The kernel decides who has a data directory.** ADR-0175's lock asks whether the holder's pid is
+  running, and between two containers on one volume that says nothing: a one-off
+  `docker run … backup` opened the live database beside `perch dev`. On Linux `flock(2)` on
+  `perch.flock` now comes first, through `bun:ffi` as `identity.ts` does. It holds across pid
+  namespaces and goes with its holder. The pid rule stays for macOS, Windows, musl, filesystems
+  without locks, and an older Perch on the same machine. An older Perch in another container is not
+  seen; there was no image of one.
+- **A stop during the first boot waits for it.** `perch dev` listened for signals only once it was up,
+  so `docker stop` right after `docker run` left half a database.
+- **The whole image is scanned.** CI had only ever scanned the runner's `agents` layer. Behind it,
+  Hermes pins PyJWT, certifi and Pillow below their fixed versions; `uv --override` installs the
+  fixed ones in both images. better-auth moves to 1.7.32 for CVE-2026-141323, in a plugin Perch does
+  not use.
+
+**Rejected.** A small image without the CLIs: the first session would fail. Building on the published
+runner image: a release would depend on the one before it. A heartbeat in the lock file: a killed
+Perch would keep the volume for as long as the heartbeat is believed.
+
+**Not done.** Signing up is open to whoever can reach the page, as in team mode, and in this image an
+account is a shell beside `master.key`. The documented command publishes the port on 127.0.0.1 only.
+A setup code and invite-only sign-ups for a Perch that listens wider are the next step if people run
+it that way.

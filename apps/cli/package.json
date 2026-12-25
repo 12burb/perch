@@ -24,5 +24,8 @@
     "@perch/db": "workspace:*",
     "@perch/runner": "workspace:*",
     "@perch/vault": "workspace:*"
+  },
+  "devDependencies": {
+    "@perch/templates": "workspace:*"
   }
 }

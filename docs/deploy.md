@@ -5,6 +5,8 @@ Spec §3.1 and §8. Four containers by default: `caddy` (TLS, reverse proxy, Web
 socket; creates runner containers on demand from Phase 1), and `postgres` (`pgvector/pgvector`).
 Profiles: `local` adds Ollama, `tunnel` adds cloudflared.
 
+Just you, or a few people who trust each other? [One container](docker.md) is less to look after.
+
 ## 1. Write the deployment
 
 ```sh
@@ -132,6 +134,7 @@ macOS, and Windows.
 |---|---|---|
 | `ghcr.io/12burb/perch-api` | `deploy/Dockerfile.api` | `oven/bun:1.3.11` (build, with Node 24.24.0 for Vite) → `oven/bun:1.3.11-slim` |
 | `ghcr.io/12burb/perch-runner` | `deploy/Dockerfile.runner` (repo root context) | `ubuntu:24.04` + Bun 1.3.11, Node 24.24.0, uv 0.12.13, Playwright 1.62.1 Chromium, the runner agent at `/opt/perch` |
+| `ghcr.io/12burb/perch` | `deploy/Dockerfile.runner --target one` | the runner image's toolchain with laptop mode on top, for [one container](docker.md); compose does not use it (ADR-0195) |
 | `ghcr.io/12burb/perch-caddy` | `deploy/Dockerfile.caddy` | `caddy:2.11.4` (+ `caddy-dns/<provider>`) |
 | postgres | upstream | `pgvector/pgvector:0.8.6-pg16` |
 | ollama, cloudflared | upstream | `ollama/ollama:0.34.0`, `cloudflare/cloudflared:2026.9.1` |

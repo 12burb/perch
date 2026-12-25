@@ -54,6 +54,10 @@ jobs:
           - name: runner
             dockerfile: deploy/Dockerfile.runner
             target: agents
+          # Perch in one container: that layer and all that is behind it, with the api on top.
+          - name: one
+            dockerfile: deploy/Dockerfile.runner
+            target: one
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4

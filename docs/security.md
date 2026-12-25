@@ -9,7 +9,7 @@ and the drill that keeps the reporting path from rusting (task 4.9).
 | When | What | Where |
 |---|---|---|
 | Every push | The repository's lockfiles (`bun.lock`, `docs/site/bun.lock`) | `ci.yml` → Trivy `fs` |
-| Every push | The api image, and the runner image's agents layer | `ci.yml` → Trivy image |
+| Every push | The api image, the runner image's agents layer, and the one-container image, which is that layer with Chromium, Hermes and the api | `ci.yml` → Trivy image |
 | Every push | Perch's own code, on a pull request | Biome, `tsc`, the route-authorization invariant (`docs/audit.md`) |
 | Daily | The same lockfiles, and the images this commit builds | `security.yml` |
 | Weekly | Perch's own code, deeply | `codeql.yml` (CodeQL, `security-and-quality`) |
@@ -41,7 +41,8 @@ Each release carries:
 - `sbom-perch-<version>.spdx.json` — an **SPDX SBOM of the source tree the binaries were built
   from**. It is listed in `SHA256SUMS`, so the one signature covers it: a tampered SBOM fails the
   same check a tampered binary does.
-- `sbom-api.spdx.json` and `sbom-runner.spdx.json` — an SBOM per image, also attached to the image
+- `sbom-api.spdx.json`, `sbom-runner.spdx.json`, `sbom-caddy.spdx.json` and `sbom-one.spdx.json` (the
+  one-container image) — an SBOM per image, also attached to the image
   itself as a cosign attestation (`cosign verify-attestation --type spdxjson`).
 - The images, signed with cosign keyless at their digest.
 
