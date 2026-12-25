@@ -81,6 +81,14 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 
 ## What bit us, so it does not bite you
 
+- A version bump is not a release. `chore(release)` only names it; `release.yml` has to be run with the
+  version (Actions → Release, or `gh api … /dispatches`). v0.3.1 was missed that way.
+- What works from source can be missing from the compiled binary: a package that reads a file from beside
+  its own code finds nothing there. Import the file `with { type: "file" }` and have `perch doctor` ask
+  for it, as `packages/bots/src/quickjs.ts` does.
+- Do not build arm64 under QEMU: downloads time out at random (ADR-0195).
+- The preview's inspector does nothing at phone size in Chromium 159, on code that passes in the pinned
+  151 (`e2e/inspector.e2e.ts`, mobile). Not looked into yet; until it is, run the gate with the pinned one.
 - Bun gives a process no environment at all when it cannot read the directory it starts in, and reads
   `bunfig.toml` and `.env` from there when it can. In a container, never start it in a volume.
 - A pid read from a file means nothing across containers. What two containers share is the filesystem,
@@ -163,3 +171,5 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   down to the image and the lock it needs, then a review whose findings were reproduced before they
   were fixed. better-auth went to 1.7.32 and Hermes to fixed PyJWT, certifi and Pillow, because the
   whole image is scanned now and not only its CLIs.
+  Published as v0.4.0 the same night, at the third try, and checked signed out: the image, the installer,
+  and an upgrade from v0.3.0.
