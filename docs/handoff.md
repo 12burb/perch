@@ -117,6 +117,29 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   `changeset version`, run `bun install` and commit the lock, or the next audit finds it stale.
 - Playwright in a sandbox: `PLAYWRIGHT_CHROMIUM_EXECUTABLE` names the browser; the gate script
   finds the newest one under `/opt/pw-browsers` when the variable is unset.
+- **`e2e/inspector.e2e.ts` fails in the `mobile` project on Chromium 159 and later, and the inspector
+  is not what is broken.** Chromium's device emulation is. From 159 on,
+  `Emulation.setDeviceMetricsOverride` with a scale factor other than 1 gives an iframe that runs in
+  its own process the wrong size: its box divided by the factor. The preview is such an iframe,
+  because Perch's own pages send `Origin-Agent-Cluster: ?1`.
+  - What the test sees at the Pixel 7's 2.625: a 374×438 box holds a page that thinks it is 142×167.
+    `cta.click()` goes to (54, 298), and pointerdown, mousedown and click all land on Perch's own
+    `<iframe>` element. The previewed page gets no event at all, so there is nothing for the client
+    to miss. (The pane's rounded, clipped box is part of it: in a plain box the size is as wrong, but
+    the click still arrives.)
+  - A real phone has its scale factor instead of emulating one. Chrome 159 started with
+    `--force-device-scale-factor=2.625` in a 390×844 window, with no override, passes the unmodified
+    spec. A raw touch there gives the page pointerdown, touchstart and click at (46, 90), and the
+    pane its selection. This was Chrome on Linux, not a phone in the hand.
+  - It is not Playwright's either. Chrome driven over a bare WebSocket does the same: 151 and 153 to
+    158 are right; 159, 160, 161 and 162.0.8237.0 are wrong. Playwright 1.63.0, 1.66.1 and
+    1.67.0-alpha-2026-12-24 change nothing, so the pin stays at 1.62.1, whose Chromium is 151.
+  - A Playwright that brings Chromium 159 or later (1.66.1 brings 161) turns this spec red in CI.
+    Before taking that bump, see whether Chromium has fixed it: `innerWidth` in the preview should be
+    the iframe's width.
+  - Where the sandbox's browser is that new, run the gate on the pinned one:
+    `export PLAYWRIGHT_BROWSERS_PATH="$HOME/pw" PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=`, then
+    `bunx playwright install chromium`, then `bun run gate`.
 - The Preview tab reloaded its page every four seconds (ADR-0169): each ports poll minted a fresh
   member ticket, the ticket was on the iframe's URL, and a new URL is a navigation. It showed
   only as the preview e2e spec failing under load; its trace (one document, a new HMR socket
@@ -162,3 +185,6 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   down to the image and the lock it needs, then a review whose findings were reproduced before they
   were fixed. better-auth went to 1.7.32 and Hermes to fixed PyJWT, certifi and Pillow, because the
   whole image is scanned now and not only its CLIs.
+- **2026-12-25.** Why the inspector spec fails on a phone's viewport in Chromium 159: the browser's
+  device emulation, not the inspector and not Playwright. No code and no pin changed; the evidence is
+  under "What bit us".
