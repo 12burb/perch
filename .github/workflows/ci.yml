@@ -298,9 +298,10 @@ jobs:
       - name: Logs and teardown
         if: always()
         run: |
-          docker logs perch 2>&1 | tail -n 200
-          docker rm -f perch
-          docker volume rm perch-data
+          # There is no container when an earlier step failed.
+          docker logs perch 2>&1 | tail -n 200 || true
+          docker rm -f perch || true
+          docker volume rm perch-data || true
       - name: Trivy (the one-container image)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
