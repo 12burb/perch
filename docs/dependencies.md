@@ -62,8 +62,8 @@ only the packages it declares.
 | `hono` | 4.13.7 | apps/api | `Bun.serve` with native WebSockets |
 | `@hono/zod-openapi` | 1.6.3 | apps/api | OpenAPI document (peer `zod ^4`) |
 | `zod` | 4.6.6 | every package with a boundary | Zod 4 everywhere (Hono, AI SDK, better-auth all accept ^4) |
-| `better-auth` | 1.7.7 | apps/api, apps/web (client) | email + password, generic OIDC, Drizzle adapter; `better-auth/react` client |
-| `@better-auth/passkey` | 1.7.7 | apps/api, apps/web (client) | passkeys moved out of core in better-auth 1.7 |
+| `better-auth` | 1.7.32 | apps/api, apps/web (client) | email + password, generic OIDC, Drizzle adapter; `better-auth/react` client |
+| `@better-auth/passkey` | 1.7.32 | apps/api, apps/web (client) | passkeys moved out of core in better-auth 1.7 |
 | `drizzle-orm` | 0.45.2 | apps/api, packages/db, packages/jobs | one `Db` type over both drivers |
 | `drizzle-kit` | 0.31.10 | packages/db (dev) | the stable line; 1.0 is still an RC (ADR-0024) |
 | `postgres` | 3.4.9 | apps/api, packages/db | postgres.js, team mode |
@@ -169,6 +169,8 @@ install and out of both images (task 4.7, ADR-0153).
 | `@agentclientprotocol/codex-acp` | `1.12.0` | `deploy/agents.json`, and the ACP table's npx pin |
 | `@agentclientprotocol/claude-agent-acp` | `0.90.0` | `deploy/agents.json`, and the ACP table's npx pin |
 | Hermes Agent | `v2026.9.14` (git tag; package version `0.21.3`, extra `[acp]`, Python 3.12) | `deploy/Dockerfile.runner`, `HERMES_VERSION` in `apps/runner/src/hermes.ts` |
+| Hermes' overrides | `PyJWT` 2.14.0, `certifi` 2026.10.18, `Pillow` 13.0.0: the fixed versions of what that tag pins lower (ADR-0195). Drop each once the tag moves past it | `deploy/Dockerfile.runner`, `tools` |
+| tini | Ubuntu 24.04's own package, unpinned as `git` and `tmux` are | `deploy/Dockerfile.runner`, `one` |
 | `caddy` | `2.11.4`, `2.11.4-builder` | `deploy/Dockerfile.caddy` |
 | `pgvector/pgvector` | `0.8.6-pg16` | `deploy/docker-compose.yml` |
 | `ollama/ollama` | `0.34.0` (profile `local`) | `deploy/docker-compose.yml` |

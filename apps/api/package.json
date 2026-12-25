@@ -28,7 +28,7 @@
     "openapi:export": "bun scripts/export-openapi.ts"
   },
   "dependencies": {
-    "@better-auth/passkey": "1.7.7",
+    "@better-auth/passkey": "1.7.32",
     "@electric-sql/pglite": "0.5.8",
     "@hono/zod-openapi": "1.6.3",
     "@modelcontextprotocol/sdk": "1.32.0",
@@ -51,7 +51,7 @@
     "@perch/repo": "workspace:*",
     "@perch/templates": "workspace:*",
     "@perch/vault": "workspace:*",
-    "better-auth": "1.7.7",
+    "better-auth": "1.7.32",
     "dockerode": "5.0.1",
     "drizzle-orm": "0.45.2",
     "hono": "4.13.7",
