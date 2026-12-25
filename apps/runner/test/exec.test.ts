@@ -164,9 +164,12 @@ describe("exec (task 1.5)", () => {
     async () => {
       const before = process.memoryUsage().rss;
       let peak = before;
+      // What is held, not what was dropped and is waiting to be collected: on a busy machine the
+      // second alone has been twice the limit below.
       const watch = setInterval(() => {
+        Bun.gc(true);
         peak = Math.max(peak, process.memoryUsage().rss);
-      }, 20);
+      }, 50);
       const flood = await exec(
         { root, policy: runnerPolicy(), maxOutputBytes: 1024 },
         {
@@ -180,7 +183,7 @@ describe("exec (task 1.5)", () => {
       expect(flood.timedOut).toBe(true);
       expect(flood.stdout).toEndWith("… [truncated]");
       expect(flood.stdout.length).toBeLessThan(1_100);
-      // It was over a gigabyte a second; what is left is the pipe's own chunks passing through.
+      // It held over a gigabyte a second; what is left is the pipe's own chunks passing through.
       expect(peak - before).toBeLessThan(400 * 1_048_576);
     },
     20_000,
