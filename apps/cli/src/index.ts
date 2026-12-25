@@ -14,6 +14,7 @@ import { runDoctor } from "./commands/doctor.ts";
 import { runInit } from "./commands/init.ts";
 import { runRunner } from "./commands/runner.ts";
 import { runUpgrade } from "./commands/upgrade.ts";
+import { DataDirInUse } from "./data-lock.ts";
 import { currentVersion } from "./upgrade.ts";
 
 export const packageName = "@perch/cli";
@@ -35,6 +36,9 @@ Commands:
 
 Run "perch <command> --help" for the options of a command.`;
 
+/** sysexits' EX_TEMPFAIL: nothing is wrong with the command, and it works once the other one stops. */
+const EXIT_IN_USE = 75;
+
 /** node:util's parseArgs says what is wrong with an option by throwing: that is a usage error. */
 function isUsageError(error: unknown): error is Error {
   return (
@@ -47,6 +51,10 @@ export async function main(argv: string[]): Promise<number> {
   try {
     return await dispatch(argv);
   } catch (error) {
+    if (error instanceof DataDirInUse) {
+      console.error(`perch: ${error.message}`);
+      return EXIT_IN_USE;
+    }
     if (!isUsageError(error)) throw error;
     console.error(`${error.message}\n\nRun "perch ${argv[0]} --help" for its options.`);
     return 2;

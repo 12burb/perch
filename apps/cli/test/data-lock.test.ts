@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { DataDirInUse, lockDataDir, lockFile } from "../src/data-lock.ts";
+import { DataDirInUse, describeHolder, lockDataDir, lockFile } from "../src/data-lock.ts";
 
 /**
  * One Perch per data directory (ADR-0175). PGlite lets a second process open the same files, and
@@ -73,9 +73,98 @@ describe("the data directory lock", () => {
     lock.release();
   });
 
+  test("the refusal names the machine or container the holder runs in, when it is another one", () => {
+    const holder = { pid: 7, startedAt: "", command: "perch dev", url: "http://localhost:3000" };
+    expect(describeHolder({ ...holder, host: "other" })).toBe(
+      "perch dev, pid 7 on other, at http://localhost:3000",
+    );
+    expect(describeHolder({ ...holder, host: hostname() })).toBe(
+      "perch dev, pid 7, at http://localhost:3000",
+    );
+  });
+
   test("an unreadable lock file is treated as a leftover", () => {
     writeFileSync(lockFile(dataDir), "not json");
     const lock = lockDataDir(dataDir, "perch dev");
     lock.release();
+  });
+});
+
+/**
+ * Two containers on one volume see each other's lock file and not each other's processes, so a pid
+ * says nothing there (ADR-0195). The kernel's lock does: it is held by the open file, whichever pid
+ * namespace that file was opened in, and it goes when the holder does.
+ */
+describe.skipIf(process.platform !== "linux")("the kernel's lock behind it", () => {
+  const running: Array<ReturnType<typeof Bun.spawn>> = [];
+
+  afterEach(async () => {
+    for (const proc of running.splice(0)) {
+      proc.kill("SIGKILL");
+      await proc.exited;
+    }
+  });
+
+  /** Another Perch, holding the directory until it is killed (or, with `then`, until that ends). */
+  async function holder(then = "await Bun.sleep(60_000);") {
+    const source = `
+      import { lockDataDir } from ${JSON.stringify(join(import.meta.dir, "..", "src", "data-lock.ts"))};
+      lockDataDir(${JSON.stringify(dataDir)}, "perch dev");
+      console.log("locked");
+      ${then}
+    `;
+    const proc = Bun.spawn([process.execPath, "-e", source], { stdout: "pipe", stderr: "inherit" });
+    running.push(proc);
+    const reader = proc.stdout.getReader();
+    const { value } = await reader.read();
+    reader.releaseLock();
+    expect(new TextDecoder().decode(value)).toContain("locked");
+    return proc;
+  }
+
+  /** What the lock file says when its holder is in another container: a pid that means nothing here. */
+  function asIfFromAnotherContainer(pid: number): void {
+    const written = JSON.parse(readFileSync(lockFile(dataDir), "utf8")) as Record<string, unknown>;
+    writeFileSync(lockFile(dataDir), JSON.stringify({ ...written, pid, host: "elsewhere" }));
+  }
+
+  test("a holder in another container is refused, whatever pid its lock file names", async () => {
+    await holder();
+    // The two shapes a pid takes there: one that is not running here, and this process's own.
+    for (const pid of [await goneProcessId(), process.pid]) {
+      asIfFromAnotherContainer(pid);
+      expect(() => lockDataDir(dataDir, "perch backup")).toThrow(/perch dev, pid \d+ on elsewhere/);
+    }
+  });
+
+  test("a holder that was killed leaves the directory free, even when its pid is in use here", async () => {
+    const proc = await holder();
+    // The next container can give the pid the dead one had to something else that is running.
+    asIfFromAnotherContainer(process.ppid);
+    proc.kill("SIGKILL");
+    await proc.exited;
+    lockDataDir(dataDir, "perch dev").release();
+  });
+
+  test("a child the holder started does not keep the lock", async () => {
+    const proc = await holder(`
+      const child = Bun.spawn(["sleep", "10"], { stdio: ["ignore", "ignore", "ignore"] });
+      child.unref();
+      console.log("child " + child.pid);
+      process.exit(0);
+    `);
+    await proc.exited;
+    lockDataDir(dataDir, "perch dev").release();
+  });
+
+  test("a Perch from before the kernel lock, running here, still holds the directory", () => {
+    writeFileSync(
+      lockFile(dataDir),
+      JSON.stringify({ pid: process.ppid, startedAt: new Date().toISOString(), command: "old" }),
+    );
+    expect(() => lockDataDir(dataDir, "perch dev")).toThrow(DataDirInUse);
+    // The refused attempt let go of the kernel's lock.
+    rmSync(lockFile(dataDir));
+    lockDataDir(dataDir, "perch dev").release();
   });
 });

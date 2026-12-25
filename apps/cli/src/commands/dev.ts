@@ -41,6 +41,12 @@ export async function runDev(argv: string[]): Promise<number> {
     console.error(`bad port: ${values.port}`);
     return 2;
   }
+  // Listened for from before the boot: a stop that arrives while the first one is still making the
+  // database (docker stop right after docker run) waits for it, rather than leaving half of one.
+  const signalled = new Promise<void>((resolve) => {
+    process.once("SIGINT", () => resolve());
+    process.once("SIGTERM", () => resolve());
+  });
   const laptop = await startLaptop({
     dataDir: values["data-dir"],
     port,
@@ -52,13 +58,7 @@ export async function runDev(argv: string[]): Promise<number> {
   console.log(
     `perch dev: ${laptop.url}\n  data: ${laptop.dataDir}\n  runner: ${laptop.runnerName}`,
   );
-  await new Promise<void>((resolve) => {
-    const stop = async () => {
-      await laptop.stop();
-      resolve();
-    };
-    process.once("SIGINT", () => void stop());
-    process.once("SIGTERM", () => void stop());
-  });
+  await signalled;
+  await laptop.stop();
   return 0;
 }
