@@ -7523,6 +7523,11 @@ the question was what to put around it.
   unset, so `PERCH_CONTAINER_IMAGE` turns it on.
 - **ssh keys last.** ssh goes by the account's home, not `HOME`, so that home is `/data/home`. Members'
   own homes are not added to its configuration: Perch's deploy-key git would then offer their keys too.
+- **The release builds each architecture on its own kind of machine.** It built arm64 under QEMU, where
+  Node took so long over a TLS handshake that Playwright's servers hung up: twice in the first release
+  with this image, which holds the same step the runner had been getting through by retries. Each
+  build is pushed by digest, and a second job joins the two, names, signs and attests them once all
+  the builds have succeeded, so a failed release leaves no names behind.
 - **better-auth** moves to 1.7.32 for CVE-2026-141323, in a plugin Perch does
   not use.
 

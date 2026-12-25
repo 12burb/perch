@@ -233,9 +233,14 @@ jobs:
           trivyignores: .trivyignore.yaml
 
   one-container:
-    name: One container (docker run → wizard → a project, its preview and a shell)
-    runs-on: ubuntu-latest
+    name: One container on ${{ matrix.os }} (docker run → wizard → a project, its preview and a shell)
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # The release builds arm64 under emulation and runs none of it; here it is started and used.
+        os: [ubuntu-latest, ubuntu-24.04-arm]
     env:
       IMAGE: ghcr.io/12burb/perch:ci
     steps:

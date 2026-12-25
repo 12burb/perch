@@ -20,9 +20,8 @@ docker run -d --name perch --restart unless-stopped --stop-timeout 30 \
 Open <http://localhost:7372> and finish the setup wizard, which makes your account. Do it now rather
 than later: the wizard belongs to whoever opens it first.
 
-> The image is published from the first release after v0.3.1. Until then, or to run what is on
-> `main`, build it from a checkout and use `perch` as the image's name:
-> `docker build -f deploy/Dockerfile.runner --target one -t perch .`
+> Published with every release since v0.4.0. To run what is on `main` instead, build it from a checkout
+> and use `perch` as the image's name: `docker build -f deploy/Dockerfile.runner --target one -t perch .`
 
 What the flags are for:
 

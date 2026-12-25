@@ -6,8 +6,9 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 
 ## Where things stand (2026-12-25)
 
-- **v0.3.1 is the current release** and every task in `TASKS.md` is checked. Verify CI before trusting any
-  line here:
+- **v0.4.0 is the current release**, and every task in `TASKS.md` is checked. (v0.3.1 was versioned and
+  never published: the Release workflow has to be run. v0.4.0 carries both.) Verify CI before trusting
+  any line here:
   `curl -s https://api.github.com/repos/12burb/perch/commits/main/check-runs | jq '.check_runs[] | [.name, .conclusion]'`.
 - **The code review is two-fifths landed.** The 2026-09-24 review produced 366 findings, and
   adversarial checks confirmed them. They were merged into 22 batches in three waves, where each
@@ -29,7 +30,7 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   already, and keep the new findings in `.review/`, which is gitignored: out of this public repository
   until each fix has landed.
 - **Perch in one container** (D.2, ADR-0195): `deploy/Dockerfile.runner --target one`, published as
-  `ghcr.io/12burb/perch` from the next release on. After that release, check that the package is public.
+  `ghcr.io/12burb/perch` since v0.4.0. CI starts and uses it on x64 and arm64.
 - **The scheduled scans are off.** GitHub disabled `security.yml` and `codeql.yml` after sixty days
   without a commit; the last scan ran on 2026-11-30. The maintainer turns them on again under Actions.
 - **CI on 96fe577 had two red checks, fixed forward on 2026-09-30.** The Windows desktop smoke
@@ -80,6 +81,12 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 
 ## What bit us, so it does not bite you
 
+- A version bump is not a release. `chore(release)` only names it; `release.yml` has to be run with the
+  version (Actions → Release, or `gh api … /dispatches`). v0.3.1 was missed that way.
+- What works from source can be missing from the compiled binary: a package that reads a file from beside
+  its own code finds nothing there. Import the file `with { type: "file" }` and have `perch doctor` ask
+  for it, as `packages/bots/src/quickjs.ts` does.
+- Do not build arm64 under QEMU: downloads time out at random (ADR-0195).
 - Bun gives a process no environment at all when it cannot read the directory it starts in, and reads
   `bunfig.toml` and `.env` from there when it can. In a container, never start it in a volume.
 - A pid read from a file means nothing across containers. What two containers share is the filesystem,
@@ -185,6 +192,8 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   down to the image and the lock it needs, then a review whose findings were reproduced before they
   were fixed. better-auth went to 1.7.32 and Hermes to fixed PyJWT, certifi and Pillow, because the
   whole image is scanned now and not only its CLIs.
+  Published as v0.4.0 the same night, at the third try, and checked signed out: the image, the installer,
+  and an upgrade from v0.3.0.
 - **2026-12-25.** Why the inspector spec fails on a phone's viewport in Chromium 159: the browser's
   device emulation, not the inspector and not Playwright. No code and no pin changed; the evidence is
   under "What bit us".

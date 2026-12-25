@@ -184,20 +184,23 @@ jobs:
             dist/desktop/Perch-*.app.zip
             dist/desktop/SHA256SUMS-desktop-*
 
-  images:
-    name: Image ${{ matrix.image }}
+  # Each architecture on a machine of its own kind (ADR-0195). Under QEMU a TLS handshake took long
+  # enough for a download's server to hang up on it, and arm64 was built where nothing had run it.
+  image-builds:
+    name: Build ${{ matrix.image }} for ${{ matrix.arch }}
     needs: meta
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
-      id-token: write # cosign keyless
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.repository }}
     strategy:
       fail-fast: false
       matrix:
+        image: [api, runner, caddy, one]
+        arch: [amd64, arm64]
         include:
           - image: api
             repository: perch-api
@@ -219,7 +222,71 @@ jobs:
             context: .
     steps:
       - uses: actions/checkout@v7
-      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: labels
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+      # Pushed without a name: nobody can pull it until `images` has both and gives them one.
+      - id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          target: ${{ matrix.target }}
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          labels: ${{ steps.labels.outputs.labels }}
+          build-args: |
+            PERCH_VERSION=${{ needs.meta.outputs.version }}
+            PERCH_COMMIT=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
+      - name: The digest, for the job that names it
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: mkdir -p digests && touch "digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digest-${{ matrix.image }}-${{ matrix.arch }}
+          path: digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  images:
+    name: Image ${{ matrix.image }}
+    needs: [meta, image-builds]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # cosign keyless
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.repository }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            repository: perch-api
+          - image: runner
+            repository: perch-runner
+          - image: caddy
+            repository: perch-caddy
+          - image: one
+            repository: perch
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: digest-${{ matrix.image }}-*
+          merge-multiple: true
+          path: digests
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
@@ -235,20 +302,19 @@ jobs:
             type=raw,value=${{ needs.meta.outputs.major_minor }},enable=${{ needs.meta.outputs.prerelease == 'false' }}
             type=raw,value=latest,enable=${{ needs.meta.outputs.prerelease == 'false' }}
       - id: build
-        uses: docker/build-push-action@v7
-        with:
-          context: ${{ matrix.context }}
-          file: ${{ matrix.dockerfile }}
-          target: ${{ matrix.target }}
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.tags.outputs.tags }}
-          labels: ${{ steps.tags.outputs.labels }}
-          build-args: |
-            PERCH_VERSION=${{ needs.meta.outputs.version }}
-            PERCH_COMMIT=${{ github.sha }}
-          cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+        name: One image of the two, and its names
+        env:
+          TAGS: ${{ steps.tags.outputs.tags }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$(ls digests | wc -l)" = 2
+          names=(); while read -r tag; do names+=(--tag "$tag"); done <<< "$TAGS"
+          parts=(); for digest in digests/*; do parts+=("$IMAGE@sha256:$(basename "$digest")"); done
+          docker buildx imagetools create "${names[@]}" "${parts[@]}"
+          docker buildx imagetools inspect "$IMAGE:$VERSION" | tee /tmp/image.txt
+          grep -q linux/amd64 /tmp/image.txt && grep -q linux/arm64 /tmp/image.txt
+          echo "digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}')" >> "$GITHUB_OUTPUT"
       - uses: sigstore/cosign-installer@v4.1.2
       - name: Sign the image (keyless, Sigstore)
         run: cosign sign --yes "${{ env.IMAGE }}@${{ steps.build.outputs.digest }}"

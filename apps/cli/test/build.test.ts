@@ -80,6 +80,8 @@ describe.skipIf(!hasWebBuild)("perch binary (task 0.15)", () => {
       const said = doctor.stdout.toString();
       expect(said, said).toContain("embedded in this binary");
       expect(said, said).not.toContain("web build missing");
+      // Nor left behind: what code bots and pattern triggers run in.
+      expect(said, said).toMatch(/^ok\s+bot sandbox\s+runs$/m);
 
       const proc = Bun.spawn(
         [binary, "dev", "--port", "0", "--data-dir", dataDir, "--log-level", "warn"],
