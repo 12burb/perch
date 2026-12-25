@@ -10,25 +10,17 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   never published: the Release workflow has to be run. v0.4.0 carries both.) Verify CI before trusting
   any line here:
   `curl -s https://api.github.com/repos/12burb/perch/commits/main/check-runs | jq '.check_runs[] | [.name, .conclusion]'`.
-- **The code review is two-fifths landed.** The 2026-09-24 review produced 366 findings, and
-  adversarial checks confirmed them. They were merged into 22 batches in three waves, where each
-  wave's batches own disjoint files. Wave 1 (7 batches, 96 fixes, one finding refuted) and the
-  runner isolation work landed at 96fe577: ADR-0170 (verified image downloads) through ADR-0178.
-  **15 batches remain**: wave 2 (bots-runtime, model-and-mcp-gateway, policy-git-ship,
-  realtime-membership, sessions-engines, preview-inspector, webhooks-and-spec-endpoints, web-chat,
-  ci-release) and wave 3 (runner-ops, runner-trust-api, events-cards-background, deploy-config,
-  web-work-settings, cli-laptop). Their ADR numbers are reserved in that order, ADR-0180 to
-  ADR-0194.
-- **A second audit landed before v0.3.1** (pull request 5): 78 fixes across the api, sessions, the
-  runner, the CLI, deployment and the web app, with ADR-0179 (how the supervisor reaches the Docker
-  socket). It worked from the code and not from the private plan, so some of the remaining batches'
-  findings are already fixed: check each against `main` before writing it. A team deployment made
-  before v0.3.1 has to take the new `supervisor` section of `deploy/docker-compose.yml`.
-- **The plan for those batches is lost.** It listed unfixed security findings, so it was never
-  committed, and the maintainer's copy and the session's are both gone (2026-12-24). What is left is
-  the batch names above. To go on, review those areas again against `main`, where some of it is fixed
-  already, and keep the new findings in `.review/`, which is gitignored: out of this public repository
-  until each fix has landed.
+- **A new code review replaces the old one.** The 2026-09-24 review's first wave landed at 96fe577
+  (ADR-0170 to ADR-0178), and a second audit landed before v0.3.1 (pull request 5, ADR-0179). The plan
+  for the rest was private and is lost, so on 2026-12-25 everything was reviewed again at v0.4.0, in 15
+  areas, and every finding was checked by a second reviewer. The new list is private too: it is in
+  `.review/perch-review-plan.md`, which is gitignored, and the maintainer has a copy. **Ask the
+  maintainer for it if `.review/` is empty.** It gives the order to work in, and for each finding the
+  evidence, the fix and a test. Nothing from it goes into this public repository before its fix does,
+  counts and descriptions of open findings included. ADR-0180 to ADR-0194 are unused: the old plan
+  had reserved them.
+- A team deployment made before v0.3.1 has to take the new `supervisor` section of
+  `deploy/docker-compose.yml`.
 - **Perch in one container** (D.2, ADR-0195): `deploy/Dockerfile.runner --target one`, published as
   `ghcr.io/12burb/perch` since v0.4.0. CI starts and uses it on x64 and arm64.
 - **The scheduled scans are off.** GitHub disabled `security.yml` and `codeql.yml` after sixty days
@@ -157,8 +149,8 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 
 ## Open items, in order
 
-1. **The review's remaining 15 batches**: wave 2, then wave 3, following the private plan (see
-   above). Integrate each wave on one branch, run the full gate, and push it to `main` once.
+1. **The new review's findings**, in the order the private list gives (see above). Integrate each step
+   on one branch, run the full gate, and push it to `main` once.
 2. **Unit-test memory.** Watch the check job. If PGlite runs out of memory again inside the api
    workspace's own process, split that run further (by directory) or close what its tests open.
 3. **Renovate's regex managers** (`deploy/agents.json`, the Dockerfile's `BUN_VERSION`,
@@ -197,3 +189,4 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 - **2026-12-25.** Why the inspector spec fails on a phone's viewport in Chromium 159: the browser's
   device emulation, not the inspector and not Playwright. No code and no pin changed; the evidence is
   under "What bit us".
+- **2026-12-25.** The code was reviewed again at v0.4.0, to replace the lost plan. Nothing was fixed yet.
