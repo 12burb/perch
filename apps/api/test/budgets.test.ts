@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type BotRun, schema } from "@perch/db";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { BudgetsService } from "../src/services/budgets.ts";
@@ -407,6 +407,26 @@ describe("budgets and the ledger (task 4.2)", () => {
       await check(new BudgetsService({ db, bus, log }));
       expect(heard).toHaveLength(1);
 
+      // Nor does it put off the next one: a day after it was said, it is said again.
+      const again = new BudgetsService({ db, bus, log });
+      const [last] = await db.db
+        .select()
+        .from(schema.auditLog)
+        .where(eq(schema.auditLog.action, "budget.warning"))
+        .orderBy(desc(schema.auditLog.ts))
+        .limit(1);
+      const day = 86_400_000;
+      const after = (ms: number) => new Date((last?.ts.getTime() ?? 0) + ms);
+      const spent = eq(schema.usageEvents.workspaceId, ws);
+      await db.db
+        .update(schema.usageEvents)
+        .set({ ts: after(2_000) })
+        .where(spent);
+      await check(again, after(day - 1_000));
+      expect(heard).toHaveLength(1);
+      await check(again, after(day + 1_000));
+      expect(heard.splice(1)).toEqual(["budget.warning 0.05"]);
+
       // A new limit is a new budget to be warned about, and then to be stopped by.
       await setBudget({ subject_type: "workspace", limit_usd: 0.04, period: "day", warn_at: 0.1 });
       await check();
@@ -438,6 +458,56 @@ describe("budgets and the ledger (task 4.2)", () => {
       for (const stop of stops) stop();
       await dropBudgets();
     }
+  }, 60_000);
+
+  test("a bot at the cap in its own spec says so in the room every time, and on the bus once", async () => {
+    const heard: number[] = [];
+    const stop = booted.bus.subscribe("budget.exceeded", (event) => {
+      if (event.payload.subjectId === botId) heard.push(event.payload.limitUsd);
+    });
+    const cap = (dailyUsd: number) =>
+      call(`/api/workspaces/${ws}/bots/${botId}`, {
+        method: "PATCH",
+        json: { budget: { dailyUsd } },
+      });
+    try {
+      expect((await cap(0.002)).status).toBe(200);
+      for (const text of ["one", "two", "three"]) {
+        const { run, said } = await ask(text);
+        expect(run.status).toBe("refused");
+        expect(said).toBe("this bot has spent its budget for today");
+      }
+      expect(heard).toEqual([0.002]);
+      // Another cap is another line to have reached.
+      await cap(0.003);
+      await ask("four");
+      expect(heard).toEqual([0.002, 0.003]);
+    } finally {
+      stop();
+      await call(`/api/workspaces/${ws}/bots/${botId}`, { method: "PATCH", json: { budget: {} } });
+    }
+  }, 60_000);
+
+  test("what a bot spent stays on its owner's budget when the bot is deleted", async () => {
+    await dropBudgets();
+    const mine = { subject_type: "user", subject_id: me, limit_usd: 1, period: "total" };
+    const { spent_usd: before } = await setBudget(mine);
+    expect(before).toBeGreaterThan(0);
+    const total = async () =>
+      (await call(`/api/workspaces/${ws}/usage?group_by=actor`)).body as {
+        total_usd: number;
+        slices: { key: string }[];
+      };
+    const { total_usd } = await total();
+    expect((await call(`/api/workspaces/${ws}/bots/${botId}`, { method: "DELETE" })).status).toBe(
+      204,
+    );
+    expect((await setBudget(mine)).spent_usd).toBe(before);
+    const after = await total();
+    expect(after.total_usd).toBe(total_usd);
+    // Nobody is called by an id that means nothing any more.
+    expect(after.slices.map((one) => one.key)).toEqual([me]);
+    await dropBudgets();
   }, 60_000);
 
   test("the total is the whole of it, however many slices there are", async () => {

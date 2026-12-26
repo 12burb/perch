@@ -158,7 +158,7 @@ export type BotsDeps = {
   /** What an agent bot opens a session with (spec §5.3 "Agent bots"; task 3.7). */
   agents?: AgentSessions | undefined;
   /** The workspace's ceilings, above this bot's own (task 4.2). */
-  budgets?: Pick<BudgetsService, "check"> | undefined;
+  budgets?: Pick<BudgetsService, "check" | "capReached"> | undefined;
   /** The ledger every model call is written to, so one query answers what a workspace spent. */
   usage?: Pick<ModelGatewayService, "record"> | undefined;
   /** What a bot's `http_fetch` may reach (ADR-0173); public addresses only when unset. */
@@ -1938,15 +1938,15 @@ export class BotsService {
       });
       // Only a refusal about money is a budget event; a rate limit is not one (spec §7.7).
       if (budget.dailyUsd !== undefined && state.spentTodayUsd >= budget.dailyUsd) {
-        await this.deps.bus.publish(
-          "budget.exceeded",
+        await this.deps.budgets?.capReached(
           {
             workspaceId: channel.workspaceId,
             subjectType: "bot",
             subjectId: bot.id,
-            spentUsd: state.spentTodayUsd,
             limitUsd: budget.dailyUsd,
+            since: day,
           },
+          state.spentTodayUsd,
           input.by,
         );
       }

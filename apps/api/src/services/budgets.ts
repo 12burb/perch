@@ -15,9 +15,10 @@ import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import {
-  budgetEventSince,
   budgetFor,
+  type Ceiling,
   deleteBudget,
+  lastBudgetEvent,
   listBudgets,
   setBudget,
 } from "../repos/budgets.ts";
@@ -52,12 +53,20 @@ function windowStart(period: BudgetPeriod, now: Date): Date | null {
   return null;
 }
 
+/** A budget as a line to be told about: since its window began, or since it was last changed. */
+function ceilingOf(budget: Budget, now: Date): Ceiling {
+  const { workspaceId, subjectType, subjectId, updatedAt } = budget;
+  const began = windowStart(budget.period, now);
+  const since = began && began > updatedAt ? began : updatedAt;
+  return { workspaceId, subjectType, subjectId, limitUsd: Number(budget.limitUsd), since };
+}
+
 function nameOf(subject: Subject): string {
   return subject.type === "workspace" ? "this workspace" : `this ${subject.type}`;
 }
 
 export class BudgetsService {
-  /** When each budget's warning and stop were last said, by event and budget. */
+  /** When each ceiling's warning and stop were last said, by event and ceiling. */
   private readonly said = new Map<string, Date>();
 
   constructor(private readonly deps: BudgetsDeps) {}
@@ -150,7 +159,7 @@ export class BudgetsService {
       if (!budget) continue;
       const limitUsd = Number(budget.limitUsd);
       if (spentUsd >= limitUsd) {
-        await this.sayOnce("budget.exceeded", budget, spentUsd, by, now);
+        await this.sayOnce("budget.exceeded", ceilingOf(budget, now), spentUsd, by, now);
         return {
           ok: false,
           reason: `${nameOf(subject)} has spent its budget ($${limitUsd.toFixed(2)})`,
@@ -162,7 +171,7 @@ export class BudgetsService {
       // A warning is about the next call being close, not about this one being refused.
       const warnAt = Number(budget.warnAt);
       if (warnAt > 0 && spentUsd >= limitUsd * warnAt) {
-        await this.sayOnce("budget.warning", budget, spentUsd, by, now);
+        await this.sayOnce("budget.warning", ceilingOf(budget, now), spentUsd, by, now);
       }
       if (remainingUsd !== null) {
         tightest = tightest === null ? remainingUsd : Math.min(tightest, remainingUsd);
@@ -170,36 +179,43 @@ export class BudgetsService {
     }
     return { ok: true, remainingUsd: tightest };
   }
+
   /**
-   * Says it on the bus unless it has been said since the window began and since the budget was last
-   * changed. Every call past the line asks, and only the first is news.
+   * A bot that has reached the daily cap in its own spec. That is a ceiling with no row in `budgets`,
+   * counted from the bot's runs (ADR-0148), and it is said like any other: once for its day.
+   */
+  async capReached(cap: Ceiling, spentUsd: number, by: ActorContext): Promise<void> {
+    await this.sayOnce("budget.exceeded", cap, spentUsd, by, new Date());
+  }
+
+  /**
+   * Says it on the bus unless it has been said since the ceiling began to count. Every call past the
+   * line asks, and only the first is news.
    */
   private async sayOnce(
     event: "budget.warning" | "budget.exceeded",
-    budget: Budget,
+    ceiling: Ceiling,
     spentUsd: number,
     by: ActorContext,
     now: Date,
   ): Promise<void> {
-    const key = `${event} ${budget.id}`;
-    const began = windowStart(budget.period, now);
-    const since = began && began > budget.updatedAt ? began : budget.updatedAt;
+    const { since, ...names } = ceiling;
+    const { workspaceId, subjectType, subjectId, limitUsd } = names;
+    const key = [event, workspaceId, subjectType, subjectId, limitUsd].join(" ");
     const last = this.said.get(key);
     if (last && last >= since) return;
     // Taken before anything is waited for, so that calls that arrive together do not all say it.
     this.said.set(key, now);
     try {
-      if (await budgetEventSince(this.db, event, budget, since)) return;
+      const before = await lastBudgetEvent(this.db, event, ceiling);
+      if (before) {
+        this.said.set(key, before);
+        return;
+      }
       await this.deps.bus.publish(
         event,
-        {
-          workspaceId: budget.workspaceId,
-          subjectType: budget.subjectType,
-          subjectId: budget.subjectId,
-          spentUsd: Math.round(spentUsd * 1e6) / 1e6,
-          limitUsd: Number(budget.limitUsd),
-        },
-        { ...by, topics: [`ws:${budget.workspaceId}`] },
+        { ...names, spentUsd: Math.round(spentUsd * 1e6) / 1e6 },
+        { ...by, topics: [`ws:${workspaceId}`] },
       );
     } catch (error) {
       this.said.delete(key);
