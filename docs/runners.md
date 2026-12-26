@@ -204,8 +204,8 @@ runner as `preview.port_detected` (spec §5.6).
 
 Each entry also says where the port is bound (`address`) and whose it is (`owner`): the project
 (`{workspace_id, project}`) whose dev server Perch started there or whose directory the process runs in,
-`null` for anything else on the machine, and nothing where the runner cannot tell — on Windows, and for a
-process it may not look at. Previews go by it, and so does the runner itself in `http.open` and
+`null` for anything else on the machine, and nothing where the runner cannot tell — on Windows, for a
+process it may not look at, and for a container's port, which its engine holds (Docker's proxy, say). Previews go by it, and so does the runner itself in `http.open` and
 `preview.screenshot`: a port that is no project's of the workspace is refused (ADR-0209).
 
 ## Shells and stream sockets (task 1.7)

@@ -8094,7 +8094,9 @@ ever waiting: what a slow browser had not taken was in the api's memory, all of 
   is bound to and its owner: the project whose dev server Perch started there (that process or one below
   it), else the one in whose directory, or worktree, the process or one above it runs; `null` for anything
   else; and nothing where it cannot tell. That is Windows, a process of another user's, and one in a
-  container, which the container engine holds: those are let through as before. The api lists, opens,
+  container, which the container engine holds: those are let through as before. On a hosted runner a
+  member's process is looked at as that member (ADR-0171), because root in a container may not, and there
+  every dev server is a member's. The api lists, opens,
   shares and photographs what is the project's, a workspace's address opens any of its projects', and the
   runner asks the same of itself in `http.open`, since its table is newer than the api's. Perch's own
   listeners are nobody's in laptop mode, and an engine's own server is nobody's page.
@@ -8133,7 +8135,8 @@ they were a redirect away. Letting previews of ports outside any project stay on
 whatever is on the machine cannot tell somebody which of it is theirs.
 
 **Evidence.** `packages/preview/test/preview.test.ts`, `packages/events/test/http-tunnel.test.ts`,
-`apps/runner/test/ports.test.ts`, `apps/runner/test/http-tunnel.test.ts`, `apps/api/test/preview.test.ts`,
+`apps/runner/test/ports.test.ts`, `apps/runner/test/identity.test.ts`,
+`apps/runner/test/http-tunnel.test.ts`, `apps/api/test/preview.test.ts`,
 `apps/api/test/preview-origin.test.ts`, `apps/api/test/preview-reach.test.ts`,
 `apps/api/test/preview-tunnel.test.ts`, `apps/api/test/templates.test.ts`. With a browser that reads the
 beginning of a 200 MB answer and stops, a dev server had handed over about 6 MB, most of it in the

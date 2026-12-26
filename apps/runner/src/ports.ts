@@ -5,7 +5,7 @@
  */
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { platform } from "node:os";
-import { relative, sep } from "node:path";
+import { basename, relative, sep } from "node:path";
 import {
   isLoopbackAddress,
   JSON_RPC_ERRORS,
@@ -16,12 +16,12 @@ import {
   RunnerRpcError,
 } from "@perch/events";
 import { childEnv } from "./env.ts";
-import { asUser } from "./identity.ts";
+import { asProcessFs, asUser } from "./identity.ts";
 import { realish } from "./paths.ts";
 
 export type { ListeningPort } from "@perch/events";
 
-/** inode → pid for processes whose /proc/<pid>/fd is readable (the runner's own user). */
+/** inode → pid for processes whose /proc/<pid>/fd is readable: the runner's own user's, and members'. */
 function socketOwners(): Map<string, number> {
   const owners = new Map<string, number>();
   let pids: string[];
@@ -31,20 +31,20 @@ function socketOwners(): Map<string, number> {
     return owners;
   }
   for (const pid of pids) {
-    let fds: string[];
     try {
-      fds = readdirSync(`/proc/${pid}/fd`);
+      asProcessFs(pid, () => {
+        for (const fd of readdirSync(`/proc/${pid}/fd`)) {
+          try {
+            const target = readlinkSync(`/proc/${pid}/fd/${fd}`);
+            const match = /^socket:\[(\d+)\]$/.exec(target);
+            if (match?.[1]) owners.set(match[1], Number(pid));
+          } catch {
+            // closed meanwhile
+          }
+        }
+      });
     } catch {
-      continue;
-    }
-    for (const fd of fds) {
-      try {
-        const target = readlinkSync(`/proc/${pid}/fd/${fd}`);
-        const match = /^socket:\[(\d+)\]$/.exec(target);
-        if (match?.[1]) owners.set(match[1], Number(pid));
-      } catch {
-        // gone or unreadable
-      }
+      // gone or unreadable
     }
   }
   return owners;
@@ -198,12 +198,14 @@ export async function listPorts(): Promise<ListeningPort[]> {
 type Processes = {
   cwd(pid: number): string | undefined;
   parent(pid: number): number | undefined;
+  /** What it was started as, without its directory. */
+  name(pid: number): string | undefined;
 };
 
 const linuxProcesses: Processes = {
   cwd(pid) {
     try {
-      return readlinkSync(`/proc/${pid}/cwd`);
+      return asProcessFs(pid, () => readlinkSync(`/proc/${pid}/cwd`));
     } catch {
       return undefined;
     }
@@ -217,16 +219,23 @@ const linuxProcesses: Processes = {
       return undefined;
     }
   },
+  name(pid) {
+    try {
+      return readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+    } catch {
+      return undefined;
+    }
+  },
 };
 
-/** `ps -axo pid=,ppid=`: whose child each process is. */
-export function parseParents(text: string): Map<number, number> {
-  const parents = new Map<number, number>();
+/** `ps -axo pid=,ppid=,comm=`: whose child each process is, and what it was started as. */
+export function parseProcesses(text: string): Map<number, { parent: number; name: string }> {
+  const processes = new Map<number, { parent: number; name: string }>();
   for (const line of text.split("\n")) {
-    const [pid, parent] = line.trim().split(/\s+/).map(Number);
-    if (pid && parent) parents.set(pid, parent);
+    const [, pid, parent, path = ""] = /^\s*(\d+)\s+(\d+)\s*(.*)$/.exec(line) ?? [];
+    if (pid) processes.set(Number(pid), { parent: Number(parent), name: basename(path.trim()) });
   }
-  return parents;
+  return processes;
 }
 
 /** `lsof -d cwd -F pn`: the directory each process is in. */
@@ -240,18 +249,18 @@ export function parseCwds(text: string): Map<number, string> {
   return cwds;
 }
 
-/** macOS has no /proc: both questions are asked once, about these processes and all above them. */
+/** macOS has no /proc: all of it is asked once, about these processes and all above them. */
 function darwinProcesses(pids: number[]): Processes {
   // `lsof` fails when one of them has gone meanwhile, and says what it knows of the others all the same.
   const said = (argv: string[]) => {
     const run = asUser(null, argv, childEnv());
     return Bun.spawnSync(run.argv, { env: run.env, stderr: "ignore" }).stdout.toString();
   };
-  const parents = parseParents(said(["ps", "-axo", "pid=,ppid="]));
-  const asked = new Set<number>();
-  for (const pid of pids) for (const one of lineage(pid, (at) => parents.get(at))) asked.add(one);
+  const processes = parseProcesses(said(["ps", "-axo", "pid=,ppid=,comm="]));
+  const parent = (pid: number) => processes.get(pid)?.parent;
+  const asked = new Set(pids.flatMap((pid) => lineage(pid, parent)));
   const cwds = parseCwds(said(["lsof", "-a", "-d", "cwd", "-p", [...asked].join(","), "-F", "pn"]));
-  return { cwd: (pid) => cwds.get(pid), parent: (pid) => parents.get(pid) };
+  return { cwd: (pid) => cwds.get(pid), parent, name: (pid) => processes.get(pid)?.name };
 }
 
 /** A process and everything above it, as far as this one or the first of the machine. */
@@ -263,6 +272,13 @@ function lineage(pid: number, parent: (pid: number) => number | undefined): numb
   }
   return out;
 }
+
+/**
+ * What listens on a machine for a dev server in a container: Docker's and Podman's proxies, and what
+ * runs the containers on a Mac. Such a port is the engine's whichever project the container is of.
+ */
+const CONTAINER_ENGINE =
+  /^(docker-proxy|com\.docker\..*|rootlesskit|rootlessport|slirp4netns|pasta(\.avx2)?|gvproxy|limactl|orbstack.*)$/i;
 
 const UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 /** `<workspace>/<project>`, or the directory its worktrees are in, and whatever is below. */
@@ -284,8 +300,11 @@ export type PortTableOptions = {
  * one that does.
  */
 export class PortTable {
-  /** Told once and good for as long as the process has the port, since looking takes a while. */
-  #owners = new Map<string, PortOwner | null>();
+  /**
+   * Told once and good for as long as the process has the port, since looking takes a while; that the
+   * machine does not say as well.
+   */
+  #owners = new Map<string, PortOwner | null | undefined>();
   #last: { at: number; ports: ListeningPort[] } | undefined;
 
   constructor(private readonly options: PortTableOptions) {}
@@ -328,7 +347,7 @@ export class PortTable {
     const root = realish(this.options.root);
     const started = this.options.started?.() ?? new Map<number, PortOwner>();
     const engines = new Set(this.options.engines?.() ?? []);
-    const owners = new Map<string, PortOwner | null>();
+    const owners = new Map<string, PortOwner | null | undefined>();
     const unknown = ports.flatMap(({ pid, port }) =>
       pid === undefined || this.#owners.has(`${pid}:${port}`) ? [] : [pid],
     );
@@ -347,9 +366,8 @@ export class PortTable {
         : this.#owners.has(key)
           ? this.#owners.get(key)
           : processes && ownerOf(one.pid, processes, started, root);
-      if (owner === undefined) return one;
       owners.set(key, owner);
-      return { ...one, owner };
+      return owner === undefined ? one : { ...one, owner };
     });
     this.#owners = owners;
     return out;
@@ -373,8 +391,10 @@ function ownerOf(
       PROJECT_DIR.exec(cwd ? relative(root, cwd).split(sep).join("/") : "") ?? [];
     if (workspace && project) return { workspace_id: workspace, project };
   }
-  // Somebody else's process, which this machine says nothing about.
-  return processes.cwd(pid) === undefined ? undefined : null;
+  // Somebody else's process, which this machine says nothing about, or one that speaks for another.
+  const unsaid =
+    processes.cwd(pid) === undefined || CONTAINER_ENGINE.test(processes.name(pid) ?? "");
+  return unsaid ? undefined : null;
 }
 
 function key(ports: ListeningPort[]): string {

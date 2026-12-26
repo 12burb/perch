@@ -11,7 +11,7 @@ import {
   parseCwds,
   parseLsof,
   parseNetstat,
-  parseParents,
+  parseProcesses,
   parseProcNetTcp,
   watchPorts,
 } from "../src/ports.ts";
@@ -104,10 +104,14 @@ Active Connections
   });
 
   test("what macOS says of a process and its directory", () => {
-    expect(parseParents("    1     0\n  200     1\n  345   200\n")).toEqual(
+    const engine = "/Applications/Docker.app/Contents/MacOS/com.docker.backend";
+    expect(
+      parseProcesses(`    1     0 /sbin/launchd\n  200     1 ${engine}\n  345   200 (node)\n`),
+    ).toEqual(
       new Map([
-        [200, 1],
-        [345, 200],
+        [1, { parent: 0, name: "launchd" }],
+        [200, { parent: 1, name: "com.docker.backend" }],
+        [345, { parent: 200, name: "(node)" }],
       ]),
     );
     expect(parseCwds("p200\nfcwd\nn/Users/wren/projects/a b\np345\nfcwd\nn/\n")).toEqual(
@@ -183,9 +187,9 @@ describe.skipIf(process.platform === "win32")("whose a port is (ADR-0209)", () =
   }
 
   /** A dev server in this directory, and the port it took. */
-  async function serveIn(cwd: string): Promise<number> {
+  async function serveIn(cwd: string, program = process.execPath): Promise<number> {
     mkdirSync(cwd, { recursive: true });
-    const proc = Bun.spawn([process.execPath, FIXTURE, "--listen"], { cwd, stdout: "pipe" });
+    const proc = Bun.spawn([program, FIXTURE, "--listen"], { cwd, stdout: "pipe" });
     cleanup.push(() => {
       proc.kill();
       return proc.exited;
@@ -236,6 +240,23 @@ describe.skipIf(process.platform === "win32")("whose a port is (ADR-0209)", () =
     expect(await table.find(engines[0] ?? 0)).toMatchObject({ owner: null });
     // A port nothing is on is nothing to refuse: whoever asks finds out by dialling it.
     expect(await table.forPreview({ port: 1, workspace_id: WORKSPACE })).toBeUndefined();
+  }, 30_000);
+
+  test("a container's port is held by its engine, which does not say whose it is", async () => {
+    const { root, project } = projects();
+    const table = new PortTable({ root });
+    for (const name of ["docker-proxy", "com.docker.backend"]) {
+      const engine = join(root, name);
+      symlinkSync(process.execPath, engine);
+      const port = await serveIn(tmpdir(), engine);
+      for (const found of [await table.find(port), await table.forPreview({ port, ...mine })]) {
+        expect(found, name).toMatchObject({ port });
+        expect(typeof found?.pid, name).toBe("number");
+        expect(found, name).not.toHaveProperty("owner");
+      }
+      // Unless it was started for one container, where that project is.
+      expect(await table.find(await serveIn(project, engine)), name).toMatchObject({ owner: mine });
+    }
   }, 30_000);
 
   test("what Start started is the project's, wherever it went from there", async () => {
