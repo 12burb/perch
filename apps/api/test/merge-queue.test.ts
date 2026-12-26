@@ -871,6 +871,8 @@ describe("the merge queue (task 3.15)", () => {
     branchWith("perch/shared", "shared.txt", "ok\n");
     const robin = ((await call("/api/me")) as { body: { id: string } }).body.id;
     const dir = worktree("perch/shared");
+    // In no worktree when it is queued, so the one the checks run in is the queue's own.
+    git(checkout(), "worktree", "remove", dir);
     await withChecks("sleep 2 && sh check.sh", async () => {
       asked.length = 0;
       const entry = await enqueued({ branch: "perch/shared" });
