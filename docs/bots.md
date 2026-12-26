@@ -282,7 +282,8 @@ already spent — and says so under its answer; the next one is refused.
 
 A run that fails half-way or that somebody stops is paid for as well: the steps it had taken by then are
 on its row and in the workspace's ledger ([`brains.md`](brains.md#the-ledger)), and it is never logged as
-an answer. What a bot spends counts against its owner's budget and the workspace's too.
+an answer. What it had written stays in the message, which says under it that the answer was cut off or
+stopped. What a bot spends counts against its owner's budget and the workspace's too.
 
 ## What a turn looks like
 

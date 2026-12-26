@@ -3897,7 +3897,7 @@ problem. The guard is PGlite's because the bug is.
 
 ## ADR-0110: An index nobody has to pay for, and context that rides beside the turn
 
-- Status: accepted
+- Status: accepted; amended by ADR-0206 (embedding is in the ledger and stops with a budget)
 - Date: 2026-09-15
 - Task: 2.17
 
@@ -6927,7 +6927,7 @@ token as far as it can.
 
 ## ADR-0172: The request edge — tokens keep their scopes everywhere, cookies come from Perch's own pages, and nothing secret is logged
 
-**Status:** accepted; amended by ADR-0197 (path-mode previews no longer share Perch's origin) · **Task:** code review, batch api-edge-auth · **Spec:** §1.6, §6 (`api_tokens`), §7.1, §7.2, §7.8, §8, §9.1; amends ADR-0162, extends ADR-0045, ADR-0046, ADR-0057
+**Status:** accepted; amended by ADR-0197 (path-mode previews no longer share Perch's origin) and ADR-0206 (what an error quotes of a conversation) · **Task:** code review, batch api-edge-auth · **Spec:** §1.6, §6 (`api_tokens`), §7.1, §7.2, §7.8, §8, §9.1; amends ADR-0162, extends ADR-0045, ADR-0046, ADR-0057
 
 The review found the HTTP and WebSocket edge trusting more than it should in eleven places. This
 records what each check now is, and the few choices the spec did not make.
@@ -7031,8 +7031,8 @@ recorded as the proxy. Scripts that used a narrow or bound token for account-wid
 
 ## ADR-0173: One checked door for member-supplied URLs, OAuth bound to its starter, and previews only where the api can vouch
 
-**Status:** accepted · **Task:** code review, batch connections-outbound · **Spec:** §3.5, §5.2,
-§5.6, §7.1, §7.6, §8, AGENTS.md §1.6
+**Status:** accepted; amended by ADR-0206 (which headers a redirect drops) · **Task:** code review, batch
+connections-outbound · **Spec:** §3.5, §5.2, §5.6, §7.1, §7.6, §8, AGENTS.md §1.6
 
 The review found the api fetching URLs members typed with nothing between them and the api's own
 network (a connection's `api_base` and `mcp_url` and everything discovery finds from one, a brain's
@@ -8088,7 +8088,9 @@ the ones somebody stopped because of what they cost.
   share. It throws on an error event, on a stream that ends without its provider having said that the
   answer is over, and when its caller stops it, and it can say at any point what has been used. On `/v1`
   a stream that broke ends with an error and has neither `finish_reason` nor `[DONE]`, because either is
-  how a client tells that it has everything.
+  how a client tells that it has everything. In a room, what a bot had written stays and says under itself
+  that it was cut off or stopped; the run is an error. An answer that is not streamed is held to the same:
+  one its provider ended with an error goes to the next brain, not to the caller.
 - **A streamed request walks the chain until the first words arrive.** The response waits for them, which
   is what makes a `502`, and `Perch-Provider`, true. After that a failure is the caller's to see:
   starting again at another provider would put two beginnings in one answer.
@@ -8097,9 +8099,12 @@ the ones somebody stopped because of what they cost.
   workspace's credentials. What a key cannot use is left out where models are looked up, so a list names
   only brains that answer and an id finds the brain that can. A key for nobody who is here, or for a
   brain that is not, is refused when it is minted, while somebody is there to read why.
-- **A person's budget counts their bots**, for a bot's key on `/v1` too.
+- **A person's budget counts their bots**, for a bot's key on `/v1` too. A bot that is deleted leaves what
+  it spent to its owner: its rows in the ledger become theirs, in the transaction that deletes it, because
+  the bot's id is then nobody's and a budget must not be emptied by deleting what filled it.
 - **A budget speaks once.** `budget.warning` and `budget.exceeded` go out the first time in a budget's
-  window, and again when it is changed. The process remembers, and the audit log does across a restart.
+  window, and again when it is changed. A bot's daily cap in its own spec is said the same way, once a day.
+  The process remembers, and the audit log does across a restart.
 - **A model on the workspace's own hardware is free by its provider, not by its name**, and cached input is
   charged at the provider's rate for it.
 - **`/v1` refuses what it would have to leave out** when the answer would be a different one: parts that
@@ -8107,14 +8112,16 @@ the ones somebody stopped because of what they cost.
   whose Responses API has none.
 - **A log line about a failed call has the reason and not the conversation.** The AI SDK's errors carry
   the request, the answer and what was parsed of it. Those fields are replaced in every error that is
-  logged, and the SDK no longer prints an error of its own beside the log.
+  logged, and so is their text where a message quotes it, as the one about an answer that could not be
+  read does. The SDK no longer prints an error of its own beside the log.
 - **A redirect to another origin drops every header that is named like a secret**, by the rule the log is
   kept clean by, since providers name theirs as they like.
 
 **Rejected.** Reading a broken stream on for the count that may still come: most providers send none
 then, and the caller would wait for it. Starting over at the next brain after some of the answer was
-sent. Revoking the keys admins have minted for others: they keep working for everything but the personal
-credentials, which nobody was told they had.
+sent. Taking half an answer out of the room when it breaks: people were already reading it. Revoking the
+keys admins have minted for others: they keep working for everything but the personal credentials, which
+nobody was told they had.
 
 **Spec deviations.** §7.4 lists five headers; `Perch-Usage` is a sixth. `estimated` is additive to
 §7.7's `usage.recorded`, and `truncated` to §7.1's usage answer.
@@ -8122,8 +8129,8 @@ credentials, which nobody was told they had.
 **Not done.**
 
 - The ledger's rows do not say which are estimates, and neither does the Spending screen: that takes a
-  column, `usage_events.estimated`. What a deleted bot had spent leaves its owner's budget, which takes
-  `usage_events.owner_id`.
+  column, `usage_events.estimated`.
+- What a run spends after its bot was deleted under it is in the workspace's total and on nobody's budget.
 - Images and JSON mode through `/v1`, and tools, as before.
 - A run cut off by a restart of the api is ended by the next boot (ADR-0177) with nothing recorded for
   it, because what it had used was in the process.
@@ -8132,6 +8139,7 @@ credentials, which nobody was told they had.
 
 **Evidence.** `apps/api/test/gateway-v1.test.ts`, `apps/api/test/budgets.test.ts`,
 `apps/api/test/agents.test.ts`, `apps/api/test/repo-index.test.ts`, `apps/api/test/logging.test.ts`,
-`apps/api/test/outbound.test.ts`, `packages/bots/test/runtime.test.ts` and
-`packages/gateway/test/catalog.test.ts`. The stand-in providers there report the usage of a stream only
+`apps/api/test/outbound.test.ts`, `apps/web/test/usage-section.test.tsx`,
+`packages/bots/test/runtime.test.ts`, `packages/gateway/test/catalog.test.ts` and
+`packages/gateway/test/embeddings.test.ts`. The stand-in providers there report the usage of a stream only
 when the request asks for it, as the real ones do.

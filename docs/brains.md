@@ -221,11 +221,13 @@ DELETE /api/workspaces/{ws}/budgets/{id}
 `period` is `day`, `month` or `total`, counted from the ledger. `warn_at` is the fraction worth a
 word before the limit is reached — 0.8 by default. `budget.warning` goes out on the bus when the spend
 crosses it, and `budget.exceeded` when a call is refused: once each for a budget and its window, however
-many calls come after, and again when the budget is changed.
+many calls come after, and again when the budget is changed. A bot that reaches the daily cap in its own
+spec says so in the room each time it is asked, and on the bus once a day.
 
 Every ceiling above a spender applies, and the tightest one wins: a bot inside its own budget is
 still inside its owner's, and both are inside the workspace's. So a person's budget counts what their
-bots spend as well as what they spend themselves. What a budget stops is the **next** call, not the one
+bots spend as well as what they spend themselves, and goes on counting it when a bot is deleted: what it
+spent is its owner's in the ledger from then on. What a budget stops is the **next** call, not the one
 in flight:
 
 - a `/v1` request gets `402 budget_exceeded` before any provider is called;
@@ -237,8 +239,8 @@ workspace's `policy.yaml` can cap that; those narrow a bot and never widen it.
 
 ## What it cost, on one screen
 
-**Settings → Spending** draws the ledger: what the workspace has spent, grouped by model, by
-provider, by who, or by day, with the budgets and where each one stands underneath. The same
+**Settings → Spending** draws the ledger: what the workspace has spent in the last 30 days, grouped by
+model, by provider, by who, or by day, with the budgets and where each one stands underneath. The same
 question over REST:
 
 ```
@@ -255,6 +257,5 @@ Per-brain parameters (temperature and the rest) and tool policy have columns in 
 nothing reading them. `/v1` does not run tools for a caller — a request with `tools` is answered as
 if it had none, and so are the settings it does not know, such as `seed`. Images, JSON mode and several
 answers at once are refused by name. An estimate is marked in the answer and on the bus, but not in the
-ledger or on the Spending screen. What a deleted bot had spent stays in the workspace's total and no
-longer counts against its owner's budget. Coding sessions do not write to the ledger yet: an engine runs on the provider's own
+ledger or on the Spending screen. Coding sessions do not write to the ledger yet: an engine runs on the provider's own
 credential and reports its own usage, which task 4.10's reliability work folds in.
