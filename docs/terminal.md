@@ -40,7 +40,8 @@ browser ──ws /api/workspaces/{ws}/projects/{p}/terminal──▶ api ──J
 ```
 
 1. The api authorizes `projects.update` on the project, picks its runner (`projectRunnerLink`, 409
-   when the project is not ready or its runner is offline), and calls `pty.open {cols, rows, cwd,
+   when the project is not ready, or its runner is somebody's machine that is offline; a hosted one that
+   has been stopped is started first), and calls `pty.open {cols, rows, cwd,
    user, pty_id?}` (the cwd is `<workspace>/<project>` under the runner's projects root).
 2. The runner answers `{stream_token, pty_id, reattached}` and opens a data socket at
    `/api/runner/stream/{stream_token}` with its connect token as the bearer; the api pairs it with

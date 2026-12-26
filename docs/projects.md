@@ -140,14 +140,27 @@ run does not hold a runner open for a conversation nobody is having.
 | Laptop mode (`perch dev`, the desktop app) | `<data dir>/projects` (`~/.perch/projects`) |
 | Your own machine (`perch runner connect`) | `~/.perch/projects`, or `PERCH_PROJECTS_DIR` |
 
-Deleting a project (`DELETE …/projects/{p}`) removes the row and, best effort, the directory on the
-runner that holds it.
+Deleting a project (`DELETE …/projects/{p}`) removes the row and the directory, with its worktrees, on the
+runner that holds it. When that runner is away the removal is written down and carried out when it is
+next there; a hosted runner is started for it (ADR-0205). A directory on somebody's own machine is removed
+only when they delete the project themselves: their machine does nothing for anybody else.
 
 ## Which runner
 
-The api picks a connected runner the member may use: the workspace's own hosted runner first, then
-the shared or in-process one, then the member's own machines (a local runner serves only its owner).
-With none connected it asks the supervisor for one (`supervisor.ensure`) and waits up to two
-minutes before marking the project `error` ("no runner is available"). A clone with a credential of
-the workspace's (its connection, its deploy key) leaves the member's own machines out: the
-workspace's credentials are not given to one person's computer (ADR-0200).
+A new project goes to the workspace's runner: its own hosted one first, then the shared or in-process
+one. With none connected the api asks the supervisor for one (`supervisor.ensure`) and waits, and the
+project's `status_message` says what for. It is marked `error` ("no runner is available") after two
+minutes with nothing new; while the runner image is being downloaded it goes on waiting.
+
+`runner_id` on the three create routes puts it on a machine of your own instead, **Runs on** in the form
+(ADR-0205). Only you can open it there, and only while the machine is connected; the project list says
+which projects are on one. The machine has to be online, and a clone with a credential of the
+workspace's (its connection, its deploy key) is refused: those are not given to one person's computer
+(ADR-0200).
+
+From then on the project is on that runner and no other. A hosted runner that has been stopped is
+started by whatever needs it ([runners](runners.md#the-supervisor-hosted-runners)). When the project is
+on somebody's machine and that is away, every call is a 409 that names it (`details.reason:
+"runner_offline"`), and nothing is done anywhere else. A machine that is removed from the workspace takes
+its projects' files with it, and they say that; a hosted runner that is removed is made again on the
+same volume, where its projects are found.

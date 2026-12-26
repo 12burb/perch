@@ -11,21 +11,34 @@ one outbound WebSocket, so the api never needs to reach into a runner's network.
    minted for its runner row (`runner_tokens`: sha256 hash, expiry, revocation). A wrong, expired, or
    revoked token gets the §7.8 `forbidden` body with `details.reason = "runner_token_invalid"` and no
    socket.
-2. Its first message is a JSON-RPC 2.0 request, `runner.register {name, kind, capabilities, versions}`,
-   within 5 s. The api checks the kind against the row, validates the capabilities, marks the row
-   online, publishes `runner.registered` and `runner.online`, and answers
-   `{runner_id, cap_secret, heartbeat_ms}`.
-3. From then on the runner sends notifications (`runner.heartbeat {load, sessions}` every
-   `heartbeat_ms`, later `ports.changed`, `session.event`, `pty.data`, …) and the api sends requests
+2. Its first message is a JSON-RPC 2.0 request, `runner.register {name, kind, capabilities, versions,
+   instance}`, within 5 s. The api checks the kind against the row, validates the capabilities, marks
+   the row online, renews the token for a month, publishes `runner.registered` and `runner.online`, and
+   answers `{runner_id, cap_secret, heartbeat_ms, api_time_ms}`. `instance` is made up by the process
+   when it starts; a runner that sends none gets no `api_time_ms`, which an older one would refuse.
+3. From then on the runner sends notifications (`runner.heartbeat {load, sessions, activity}` every
+   `heartbeat_ms`, `ports.changed`, `session.event`, `pty.data`, …) and the api sends requests
    (`ports.list`, `fs.*`, `git.*`, `pty.*`, `session.*`, `exec`, …). Three missed heartbeats, or a
    closed socket, mark the runner offline (`runner.offline`) and detach it from the registry.
+
+A heartbeat says what is going on (ADR-0205): `sessions` are the ids open on the runner, and `activity` is
+`{terminals, servers, calls}`: shells the runner holds and tmux sessions something is still running
+in, ports something listens on, and calls being answered. A runner that had nothing and gets a call
+sends one at once.
+
+A connect token is for one machine. When a registration comes from another `instance` than the one that
+is connected, the newer one is served and the older socket is closed with code 4409; that runner
+stops, and says which machine took its place. The same process on a new socket is the ordinary
+reconnect.
 
 ### Capability tokens
 
 Every api → runner request carries `workspace_id`, `user_id`, and `cap`: an HMAC-SHA256 token over
 `{ws, user, method, exp}` minted with the connection's `cap_secret`, good for 60 s. The runner verifies
 the signature, the expiry, and that the claims name the request's workspace, user, and method before
-any handler runs; a failure is JSON-RPC error `-32001`. A local or remote runner additionally refuses
+any handler runs; a failure is JSON-RPC error `-32001`, with the check that failed in its message. The
+minute is the api's: a runner goes by `api_time_ms` and the time that has passed since, not by its
+own clock, which may be off. A local or remote runner additionally refuses
 requests for any user other than its owner unless a `grant` is attached (`-32003`). Unknown or
 not-yet-implemented methods are `-32601`; bad params `-32602`.
 
@@ -48,16 +61,37 @@ The supervisor (task 1.2) mints the token, starts the container with these varia
 refused upgrade (401 or 403) three times in a row ends the process with exit code 1 so the supervisor
 sees it; an api that is only down is waited for.
 
+The agent is not an init. The supervisor has Docker put one in front of it (`Init`), which reaps what
+the members' processes leave behind; started by hand, give `docker run` its `--init`.
+
 ## The supervisor (hosted runners)
 
 The `supervisor` entrypoint of the api image (`docker compose` service `supervisor`, the only service
 that mounts the Docker socket) runs the hosted runners:
 
-- **On demand.** The api enqueues `supervisor.ensure {workspaceId}` (jobs queue); the supervisor creates
-  one container per workspace from `PERCH_RUNNER_IMAGE` with the limits of `PERCH_RUNNER_LIMITS`
-  (`cpus=2,memory=4g,pids=512`), a fresh connect token, and the labels `dev.perch.role=runner`,
-  `dev.perch.workspace=<id>`, `dev.perch.runner=<runner id>`. A workspace whose container is already
-  running gets nothing new.
+- **On demand.** Whatever needs a workspace's runner that is not there asks for it (ADR-0205): opening a
+  file, a turn, a terminal, a preview, a job. The api enqueues one `supervisor.ensure {workspaceId}`
+  (jobs queue) however many are waiting, publishes `runner.starting`, and the calls wait: up to a
+  minute and a half, after which the answer is a 409 that says how far the start is (`details.state`:
+  `starting`, `pulling`, `failed`). The project's page says the same while it waits. The supervisor
+  creates one container per workspace from `PERCH_RUNNER_IMAGE` with the limits of
+  `PERCH_RUNNER_LIMITS` (`cpus=2,memory=4g,pids=512`) and a fresh connect token. A workspace whose
+  container is already running gets nothing new, unless its runner has not come back for 45 seconds:
+  then the container is replaced.
+- **Whose a container is.** Its labels are `dev.perch.role=runner`, `dev.perch.instance`,
+  `dev.perch.workspace=<id>` and `dev.perch.runner=<runner id>`; the instance is the id in
+  `instance_settings` and the name of the projects volume, and a short form of it is in the container's
+  name. The supervisor stops, removes and hands out containers of its own instance only, so several
+  deployments can share a Docker host, one restored from another's backup included: they need compose
+  project names, and so volumes, of their own. A container from before the label belongs to the
+  instance that has a row for the runner it names; others are listed in the log and left alone.
+- **The image.** The supervisor fetches it when it starts, so that the first project does not have to
+  wait for the download. A version tag or a digest is fetched when it is not there; any other name
+  (`latest`) is asked for at every start, and what is there serves when the registry cannot be reached.
+  A project that is created during a download waits for its end, and says so.
+- **Upgrades.** A container made from another build of the image than the configured name leads to now is
+  replaced once nothing has gone on in it for two minutes, or when it is asked for while it is idle and
+  not connected. One with work in it goes on until that has ended.
 - **One workspace's files.** The container mounts only its own workspace's directory of each volume:
   `<workspace>/` of the homes volume at `/data/homes`, and `<workspace>/` of the projects volume at
   `/data/projects/<workspace>` — the paths the runner always used, so nothing inside it moved. The
@@ -76,23 +110,31 @@ that mounts the Docker socket) runs the hosted runners:
   without a workspace, which every workspace may use. It mounts the whole of both volumes, so every
   workspace's projects are in one container: it is for one team, not for tenants who must not see each
   other ([security](security.md#runners-what-is-kept-apart)).
-- **Idle stop.** The api records `idle_since` on every heartbeat that carries no sessions; after
-  `PERCH_RUNNER_IDLE_MINUTES` (30) the supervisor stops and removes the container and the next request
-  starts a new one. A container whose runner has been offline for as long (a crashed agent) is removed
-  the same way.
-- **Reconcile.** At start, containers no runner row owns are removed and rows pointing at containers
-  that no longer exist are cleared.
+- **Idle stop.** The api records `idle_since` when a heartbeat says that nothing is going on: no session
+  open (the agent closes one nobody has used for half an hour), no terminal, no server on a port, no
+  call in flight. After `PERCH_RUNNER_IDLE_MINUTES` (30) of that the supervisor stops and removes the
+  container, and whatever needs it next starts a new one. A dev server or a job left running in a
+  terminal keeps it up for as long as it runs. A runner that had work when it was last heard of keeps
+  its container for a day: it may be the api that is away.
+- **One thing at a time.** Starting and stopping a workspace's container take turns, so a runner that is
+  asked for while it is being stopped is there afterwards. A container that cannot be stopped is logged
+  and tried again a minute later, and one that somebody removed is forgotten; neither holds up the rest.
+- **Reconcile.** At start, containers of this instance that no runner row names are removed, and rows
+  pointing at containers that no longer exist are cleared.
+- **Health.** The supervisor serves nothing. It touches `/tmp/perch-supervisor-alive` after every look at
+  the containers that went well, once a minute, and compose's health check fails when that is five
+  minutes old.
 
 | Variable (supervisor) | Meaning |
 |---|---|
 | `PERCH_RUNNER_MODE` | `docker` (default in team mode), `shared`, or `inprocess` (laptop mode; no supervisor) |
 | `PERCH_RUNNER_IMAGE` | the runner image (`ghcr.io/12burb/perch-runner:<tag>`) |
 | `PERCH_RUNNER_LIMITS` | `cpus=<n>,memory=<size>,pids=<n>` |
-| `PERCH_RUNNER_IDLE_MINUTES` | minutes without sessions before a container is stopped |
+| `PERCH_RUNNER_IDLE_MINUTES` | minutes with nothing going on before a container is stopped |
 | `PERCH_RUNNER_API_URL` | what runner containers reach the api at (`http://api:3000` in compose; the public URL when unset) |
 | `PERCH_RUNNER_HOMES_VOLUME`, `PERCH_RUNNER_PROJECTS_VOLUME`, `PERCH_RUNNER_NETWORK` | override the volume and network names; by default the supervisor mirrors its own `/data/homes` and `/data/projects` mounts and its first network |
 
-Design notes: ADR-0067.
+Design notes: ADR-0067, ADR-0205.
 
 ## Your own machine (local and remote runners)
 
@@ -106,7 +148,17 @@ perch runner connect https://perch.example.com --token prt_… --name "Laptop"
 The machine appears in the list within seconds and flips to Online; it runs your sessions, terminals,
 and previews, and refuses requests for anyone else unless a grant is attached (spec §3.2, §7.6). Your
 subscriptions, keys, and code stay on the machine. `--kind remote` marks a box you own elsewhere; the
-command reconnects on its own when the api restarts. Remove the machine from the page to revoke its
+command reconnects on its own when the api restarts. New projects go to the workspace's runner; to put one
+on your machine, choose it under **Runs on** when you create the project ([projects](projects.md#which-runner)).
+
+The token is good for a month from the last time the machine was connected: it is renewed when the
+machine connects, and once a day while it stays connected (ADR-0205). For a machine that is away, the page
+says on which day its token ends. After that the command says so and stops, and the machine has to be
+removed and connected again, which makes it a new one: projects whose files are on it do not follow.
+The token is for one machine, too. Run on a second one, the command there takes over and the first one
+stops with the other's name; connect each machine from the page.
+
+Remove the machine from the page to revoke its
 token; a connected one is disconnected at once. Leaving the workspace, or being removed from it, does
 the same for every machine you had connected there; the ones you connected elsewhere stay (ADR-0199). The `perch` binary is on the release page; on a machine
 with Bun, `bun apps/runner/src/main.ts` with `PERCH_API_URL` and `PERCH_RUNNER_TOKEN` does the same.
@@ -126,7 +178,7 @@ On the api side every connected runner is a `RunnerLink` in the `RunnerRegistry`
 and awaits the runner's answer; `link.onNotification` delivers heartbeats and events. Laptop mode
 attaches the in-process runner through the same interface without a socket.
 
-Design notes: ADR-0066.
+Design notes: ADR-0066, ADR-0205.
 
 ## Projects on a runner
 

@@ -63,6 +63,16 @@ Engine; a deployment written by `perch init` before this has to take the new `su
 [`docker-compose.yml`](../deploy/docker-compose.yml), or it restarts with `EACCES` and no runner
 ever starts.
 
+The supervisor fetches the runner image when it starts, 1.5 GB to download; a project created before that
+is done waits for it and says so. `docker compose up -d --wait` returns once the api, the supervisor and
+postgres are well. A separate `worker` container (the api image with `command: ["worker"]`) serves
+nothing either: give it `healthcheck: { disable: true }`, or the image's own check, which asks the api, calls
+it unhealthy.
+
+A second Perch on the same Docker host, a staging one say, needs a compose project name of its own (`docker
+compose -p perch-staging`, or `name:` in its file), its own ports and its own `.env`. The two leave
+each other's runner containers alone, also when one started from a copy of the other's database.
+
 DNS must point the public hostname at the host; Caddy obtains the certificate automatically. Ports 80,
 443 and 8443 have to be open to the people who use it: 8443 is where
 [previews](previews.md#path-modes-address) are, on the same hostname and certificate. With a preview
@@ -82,11 +92,12 @@ the others for that address, and an invite never gives more than its sender coul
 
 ## Upgrades, backups, previews
 
-- Upgrade: change `PERCH_IMAGE_TAG` in `.env`, `docker compose pull && docker compose up -d`. The runner is
-  not a compose service, so compose does not pull it: `docker pull ghcr.io/12burb/perch-runner:<tag>`, then
-  `docker stop $(docker ps -q --filter label=dev.perch.role=runner)` once nobody is in a session, and the next thing that
-  needs a runner starts the new one. Until then the old runner keeps working, except for a push through a
-  connection, which it refuses because it cannot be held to the connection's host (ADR-0200). Migrations run
+- Upgrade: change `PERCH_IMAGE_TAG` in `.env` (or leave it on `latest`), `docker compose pull && docker
+  compose up -d`. The runner is not a compose service, so compose does not pull it: the supervisor does,
+  when it starts, and replaces each workspace's container once nothing is going on in it (ADR-0205). Until
+  then the old runner keeps working, except for a push through a connection, which it refuses because it
+  cannot be held to the connection's host (ADR-0200). `docker compose logs supervisor` says `runner image
+  fetched`; without a route to the registry, `docker load` or `docker pull` the image yourself. Migrations run
   on boot under an advisory lock (ADR-0039). On `SIGTERM` the api stops taking requests first, gives
   the ones already running up to five seconds, then stops its jobs worker and closes. The api that
   starts next settles what the restart cut off: a project setup is failed, a coding session or bot
@@ -94,8 +105,11 @@ the others for that address, and an invite never gives more than its sender coul
   picks up where it was within a minute (ADR-0165, ADR-0177). Only the `api` entrypoint does this:
   the `supervisor`, a separate `worker`, and `backup`/`restore` boot beside a running api and leave
   its work alone.
-- Coming from v0.4.0 or earlier: pull the runner image with the api's. An older runner cannot end a
-  leaver's tmux sessions, only the terminals they have open. Then look at **Settings → Pending
+- Coming from v0.4.0 or earlier: take the new `docker-compose.yml` (`perch init --force --dir .
+  --public-url https://<your host>`), whose supervisor has a health check of its own; with the old one it is
+  listed as unhealthy, and works. A runner container from before the upgrade says that nothing is going
+  on in it, whatever is, so it is replaced within minutes: upgrade while nobody is in a session. Until
+  then it cannot end a leaver's tmux sessions, only the terminals they have open. Then look at **Settings → Pending
   invites** once: invites from before the upgrade do not say who sent them.
 - Backups: set `PERCH_BACKUP_DIR=/data/backups` (the compose file already mounts the volume for the
   api and the supervisor) and a nightly one is taken at `PERCH_BACKUP_CRON`, keeping
