@@ -33,6 +33,13 @@ export function isSecretKey(key: string): boolean {
   return LISTED.has(normalized) || SECRET_SUFFIXES.some((suffix) => normalized.endsWith(suffix));
 }
 
+/**
+ * What an error carries of a conversation: the AI SDK's keep the whole request, the answer and what was
+ * parsed of it. A failed call to a model is logged on every failure, and a room's messages are not
+ * the log's to have (ADR-0206). The message, the status and the address stay.
+ */
+const BODIES = new Set(["requestBodyValues", "responseBody", "data", "text", "value"]);
+
 function isPlainObject(value: object): boolean {
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
@@ -40,25 +47,31 @@ function isPlainObject(value: object): boolean {
 
 /**
  * A copy of `value` with every secret-named field replaced, however deep. Errors are serialized
- * first (so what an error carries — a request config with its headers — is walked too); values
- * with their own JSON form (dates, buffers, URLs) are left to it. The input is never changed.
+ * first (so what an error carries — a request config with its headers — is walked too), and lose the
+ * bodies they carry as well; values with their own JSON form (dates, buffers, URLs) are left to it.
+ * The input is never changed.
  */
-export function scrubSecrets(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
+export function scrubSecrets(value: unknown): unknown {
+  return scrub(value, 0, new WeakSet<object>(), false);
+}
+
+function scrub(value: unknown, depth: number, seen: WeakSet<object>, inError: boolean): unknown {
   if (value === null || typeof value !== "object") return value;
   if (seen.has(value)) return "[circular]";
   if (depth > MAX_DEPTH) return "[truncated]";
   if (value instanceof Error) {
-    return scrubSecrets(pino.stdSerializers.err(value), depth, seen);
+    return scrub(pino.stdSerializers.err(value), depth, seen, true);
   }
   seen.add(value);
   try {
-    if (Array.isArray(value)) return value.map((item) => scrubSecrets(item, depth + 1, seen));
+    if (Array.isArray(value)) return value.map((item) => scrub(item, depth + 1, seen, inError));
     if (!isPlainObject(value) && typeof (value as { toJSON?: unknown }).toJSON === "function") {
       return value;
     }
     const out: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
-      out[key] = isSecretKey(key) ? CENSOR : scrubSecrets(item, depth + 1, seen);
+      const left = isSecretKey(key) || (inError && BODIES.has(key) && item !== undefined);
+      out[key] = left ? CENSOR : scrub(item, depth + 1, seen, inError);
     }
     return out;
   } finally {

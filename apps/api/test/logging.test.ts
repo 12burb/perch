@@ -1,5 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { Writable } from "node:stream";
+import { complete, modelFor, streamCompletion } from "@perch/gateway";
 import { Hono } from "hono";
 import type { AppEnv } from "../src/context.ts";
 import { createLogger, isSecretKey, requestLogger, scrubSecrets } from "../src/logging.ts";
@@ -100,6 +101,70 @@ describe("createLogger redacts secrets by key name at any depth (§1.6)", () => 
     log.info({ token: "pretty-token" }, "pretty line");
     expect(out.lines()).toContain("pretty line");
     expect(out.lines()).not.toContain("pretty-token");
+  });
+});
+
+describe("a model call that failed says what went wrong, and not what was asked", () => {
+  const PROMPT = "the salaries are in the attached sheet";
+  const refused = () => {
+    throw new Error("unused");
+  };
+
+  /** A provider that answers a call with a 400 of its own, quoting what it was sent. */
+  async function failed(run: (model: ReturnType<typeof modelFor>) => Promise<unknown>) {
+    const model = modelFor({
+      provider: "custom",
+      modelId: "stub-1",
+      baseUrl: "https://models.example.com/v1",
+      apiKey: "sk-in-the-header",
+      fetch: async (_url, init) =>
+        Response.json(
+          { error: { message: "that did not parse", type: "invalid", input: String(init?.body) } },
+          { status: 400 },
+        ),
+    });
+    return await run(model).then(refused, (error: unknown) => error);
+  }
+
+  test("neither the prompt nor what the provider quoted of it reaches the line", async () => {
+    const messages = [{ role: "user" as const, content: PROMPT }];
+    const printed = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const whole = await failed((model) => complete({ model, messages }));
+      const live = await failed(async (model) => {
+        for await (const _ of streamCompletion({ model, messages }).textStream) refused();
+      });
+      for (const error of [
+        whole,
+        live,
+        // As it arrives when it was tried again, and when somebody put it inside another.
+        Object.assign(new Error("Failed after 3 attempts"), { errors: [whole], lastError: live }),
+        new Error("the run failed", { cause: whole }),
+      ]) {
+        const out = capture();
+        const log = createLogger({ level: "info", destination: out.stream });
+        log.warn({ err: error, model: "stub-1" }, "a model in the chain would not answer");
+        log.warn({ failure: { of: error } }, "and one that is not called err");
+        expect(out.lines()).not.toContain(PROMPT);
+        expect(out.lines()).not.toContain("sk-in-the-header");
+        expect(out.lines()).toContain("that did not parse");
+      }
+      // Nor is it printed beside the log, where nothing is redacted.
+      expect(printed).not.toHaveBeenCalled();
+    } finally {
+      printed.mockRestore();
+    }
+  });
+
+  test("the status and the address stay, which is what somebody looking needs", async () => {
+    const messages = [{ role: "user" as const, content: PROMPT }];
+    const out = capture();
+    const error = await failed((model) => complete({ model, messages }));
+    createLogger({ level: "info", destination: out.stream }).warn({ err: error }, "no");
+    expect(JSON.parse(out.lines()).err).toMatchObject({
+      statusCode: 400,
+      url: "https://models.example.com/v1/chat/completions",
+    });
   });
 });
 
