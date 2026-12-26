@@ -405,7 +405,7 @@ describe("agent bots (task 3.7)", () => {
     if (!link) throw new Error("no runner attached");
     const real = link.call;
     link.call = async (method, params, options) => {
-      if (method !== "worktree.commit") return await real(method, params, options);
+      if (method !== "git.commit_branch") return await real(method, params, options);
       throw new RunnerRpcError(JSON_RPC_ERRORS.methodNotFound, `unknown method ${method}`);
     };
     try {

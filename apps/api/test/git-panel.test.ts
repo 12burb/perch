@@ -272,6 +272,11 @@ describe("the git panel's routes (task 1.20)", () => {
       expect(refused.status, path).toBe(451);
       expect(JSON.stringify(refused.body)).toContain("keys/staged.txt");
     }
+    // However large it is: whoever ticks it means it.
+    writeFileSync(join(dir, "large.txt"), `${"a line of it\n".repeat(60_000)}${planted}\n`);
+    const large = await commit({ message: "chore: a dump", paths: ["large.txt"] });
+    expect(large.status).toBe(451);
+    rmSync(join(dir, "large.txt"));
     expect(git("log", "-1", "--format=%s")).toBe("docs: a third line");
     git("rm", "-q", "--cached", "keys/staged.txt");
     rmSync(join(dir, "keys"), { recursive: true });

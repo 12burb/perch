@@ -17,10 +17,10 @@
 import type { Project } from "@perch/db";
 import {
   fsReadResultSchema,
+  gitCommitBranchResultSchema,
   gitDiffResultSchema,
   gitStatusResultSchema,
   type RunnerLink,
-  worktreeCommitResultSchema,
 } from "@perch/events";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
@@ -139,23 +139,23 @@ export async function commitWork(
     files: change.files.length,
     additions: total("additions"),
     deletions: total("deletions"),
-    commit: await commitWorktree(input, base),
+    commit: await commitBranch(input, base),
     refused: null,
   };
 }
 
-async function commitWorktree(
+async function commitBranch(
   input: WorkInput,
   base: { workspace_id: string; user_id: string; project: string },
 ): Promise<string | null> {
   try {
-    const raw = await runnerCall(input.link, "worktree.commit", {
+    const raw = await runnerCall(input.link, "git.commit_branch", {
       ...base,
       branch: input.branch,
       message: input.message,
       author: input.author,
     });
-    return worktreeCommitResultSchema.parse(raw).commit;
+    return gitCommitBranchResultSchema.parse(raw).commit;
   } catch (error) {
     if (!(error instanceof PerchError) || error.details?.reason !== "method_not_found") throw error;
     throw PerchError.conflict(
@@ -289,16 +289,17 @@ export async function ship(deps: ShipDeps, input: ShipInput): Promise<Shipped> {
   }
 }
 
-/** A file big enough that reading it to look for a key is not worth the wait. */
+/** When a commit takes everything: a new file big enough that reading it is not worth the wait. */
 const SCAN_MAX_BYTES = 512 * 1024;
-/** How many new files one commit may bring before the scan stops reading them one by one. */
+/** And how many new files it may bring before the scan stops reading them one by one. */
 const SCAN_MAX_FILES = 200;
 
 /**
  * Everything a commit is about to take, as one diff to read (task 2.12). `git diff` knows about
  * files git already knows about; a file the agent has just written is untracked, so its content is
  * added as if the whole thing were new — which, to history, it is. So is one that is staged in a
- * repository with no commit to compare it with.
+ * repository with no commit to compare it with. Files somebody named are all read, up to what the
+ * runner gives of one (2 MB).
  */
 export async function wholeChange(
   link: RunnerLink,
@@ -308,11 +309,12 @@ export async function wholeChange(
   const tracked = gitDiffResultSchema.parse(await runnerCall(link, "git.diff", base));
   const status = gitStatusResultSchema.parse(await runnerCall(link, "git.status", base));
   const taken = takes(input.paths);
+  const named = (input.paths?.length ?? 0) > 0;
   const diffed = new Set(tracked.files.map((file) => file.path));
   const fresh = status.files
     .filter((file) => file.index === "?" || (file.index === "A" && !diffed.has(file.path)))
     .filter((file) => taken(file.path))
-    .slice(0, SCAN_MAX_FILES);
+    .slice(0, named ? undefined : SCAN_MAX_FILES);
   const parts = [tracked.diff];
   for (const file of fresh) {
     try {
@@ -320,7 +322,7 @@ export async function wholeChange(
         await runnerCall(link, "fs.read", { ...base, path: file.path }),
       );
       // A binary file has nothing to read, and a huge one is not worth the wait.
-      if (read.encoding !== "utf8" || read.size > SCAN_MAX_BYTES) continue;
+      if (read.encoding !== "utf8" || (!named && read.size > SCAN_MAX_BYTES)) continue;
       const body = read.content
         .split(/\r?\n/)
         .map((line) => `+${line}`)

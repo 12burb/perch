@@ -41,14 +41,16 @@ const SPEC_API_TO_RUNNER =
 
 /**
  * Methods beyond the spec's list, each with an ADR: project.setup / project.remove (ADR-0069),
- * git.apply (ADR-0079), preview.screenshot (ADR-0108), pty.end (ADR-0199), worktree.commit
- * (ADR-0203).
+ * git.apply (ADR-0079), git.commit_branch (ADR-0203), preview.screenshot (ADR-0108), pty.end
+ * (ADR-0199).
  */
 const ADDITIVE_API_TO_RUNNER = [
   "project.setup",
   "project.remove",
   "project.config",
   "git.apply",
+  // What a session left in its worktree, put on its branch (ADR-0203).
+  "git.commit_branch",
   // The merge queue's one new method: rebase and fast-forward as one operation, because two of
   // them racing from the api side is what a queue exists to prevent (task 3.15, ADR-0131).
   "git.merge",
@@ -60,8 +62,6 @@ const ADDITIVE_API_TO_RUNNER = [
   "preview.status",
   // Everything one person has open in a workspace's terminals, when they leave it (ADR-0199).
   "pty.end",
-  // What a session left in its worktree, put on its branch (ADR-0203).
-  "worktree.commit",
 ];
 /**
  * Events beyond the spec's catalog, each with an ADR: session.turn / session.status (ADR-0074),

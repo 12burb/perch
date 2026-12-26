@@ -737,7 +737,7 @@ describe("a session on a hosted runner (ADR-0196)", () => {
     const worked = calls.slice(from).filter((one) => /^(exec$|git\.|worktree\.)/.test(one.method));
     expect(worked.map((one) => one.method)).toContain("exec");
     expect(worked.map((one) => one.method)).toContain("worktree.create");
-    expect(worked.map((one) => one.method)).toContain("worktree.commit");
+    expect(worked.map((one) => one.method)).toContain("git.commit_branch");
     expect(worked.map((one) => one.method)).not.toContain("git.commit");
     expect([...new Set(worked.map((one) => one.params.user_id))]).toEqual([bot]);
   }, 90_000);

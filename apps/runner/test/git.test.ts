@@ -14,11 +14,11 @@ import { join } from "node:path";
 import {
   gitBranch,
   gitCommit,
+  gitCommitBranch,
   gitDiff,
   gitMerge,
   gitPush,
   gitStatus,
-  worktreeCommit,
   worktreeCreate,
   worktreeRemove,
 } from "../src/git.ts";
@@ -227,7 +227,7 @@ describe("what a session left in its worktree (ADR-0203)", () => {
 
   test("is committed on its branch, and the project's own directory is left alone", async () => {
     const { dir, opts, branch, path } = await working();
-    const commit = () => worktreeCommit(opts, { ...ctx, branch, message: "a fix", author });
+    const commit = () => gitCommitBranch(opts, { ...ctx, branch, message: "a fix", author });
     expect(await commit()).toEqual({ commit: null });
     writeFileSync(join(path, "a.txt"), "two\n");
     writeFileSync(join(path, "new.txt"), "new\n");
@@ -250,7 +250,7 @@ describe("what a session left in its worktree (ADR-0203)", () => {
 
   test("is not committed anywhere else, nor with a conflict in it", async () => {
     const { opts, branch, path } = await working();
-    const commit = (name: string) => worktreeCommit(opts, { ...ctx, branch: name, message: "x" });
+    const commit = (name: string) => gitCommitBranch(opts, { ...ctx, branch: name, message: "x" });
     await expect(commit("dawn/none")).rejects.toThrow(/worktree dawn\/none does not exist/);
 
     // The agent moved its directory to a branch of its own choosing.
@@ -276,7 +276,7 @@ describe("what a session left in its worktree (ADR-0203)", () => {
     expect(tip.files.map((one) => one.path)).toEqual(["later.txt", "new.txt"]);
     const parted = await gitDiff(opts, { ...against, merge_base: true });
     expect(parted.files).toEqual([{ path: "new.txt", additions: 1, deletions: 0, binary: false }]);
-    await worktreeCommit(opts, { ...ctx, branch, message: "new", author });
+    await gitCommitBranch(opts, { ...ctx, branch, message: "new", author });
     expect(await gitDiff(opts, { ...against, merge_base: true })).toEqual(parted);
 
     await expect(gitDiff(opts, { ...against, merge_base: true, max_bytes: 20 })).rejects.toThrow(

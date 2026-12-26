@@ -8081,7 +8081,7 @@ gates at one of its four doors.
   bot. One exception, and it ships nothing: a repository without a commit has no branch to start one from, so
   there the bot writes where a work item's agent does (ADR-0130), and the card leaves the commit to a person.
   A session opened before this is treated the same.
-- **`worktree.commit` is a method of its own** (additive to §7.6). A `worktree` field on `git.commit` would be
+- **`git.commit_branch` is a method of its own** (additive to §7.6): everything in a branch's worktree, committed on that branch. A `worktree` field on `git.commit` would be
   dropped in silence by a runner from before it, and that runner would then commit the shared directory. An
   unknown method is refused, and the api says to update the runner. It is refused too when the agent moved the
   worktree to another branch, which could be anybody's, or left a conflict in it. `git.status` takes a
@@ -8131,4 +8131,5 @@ place, and it needs the policy package in the runner's image. Asking the engines
 - A branch starts from the project's default branch as the runner has it. Nothing fetches first.
 - An idle session of a bot keeps its directory until it ends, its bot is deleted, or the project is removed. While it
   does, git will not check that branch out in the project's own directory.
-- The Git panel's scan still skips new files above 512 KB, and new files after the first 200.
+- A commit of everything in the Git panel still skips new files above 512 KB, and new files after the first 200,
+  when it looks for secrets. Ticked ones are all read, each up to 2 MB.

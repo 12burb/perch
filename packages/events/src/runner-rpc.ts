@@ -243,6 +243,18 @@ export const apiToRunnerParams = {
     /** Additive (ADR-0070): the committer identity; the api passes the member's. */
     author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
   }),
+  /**
+   * Everything a branch's worktree holds, committed on that branch (ADR-0203). A method of its own
+   * rather than a `worktree` on `git.commit`: a runner from before it would drop the field and
+   * commit the project's own directory, and this one it refuses.
+   */
+  "git.commit_branch": z.object({
+    ...ctx,
+    project: z.uuid(),
+    branch: branchName,
+    message: z.string().min(1),
+    author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
+  }),
   "git.push": z.object({
     ...ctx,
     project: z.uuid(),
@@ -333,18 +345,6 @@ export const apiToRunnerParams = {
     base: z.string().optional(),
   }),
   "worktree.remove": z.object({ ...ctx, project: z.uuid(), branch: branchName }),
-  /**
-   * Everything a branch's worktree holds, committed on that branch (ADR-0203). A method of its own
-   * rather than a `worktree` on `git.commit`: a runner from before it would drop the field and
-   * commit the project's own directory, and this one it refuses.
-   */
-  "worktree.commit": z.object({
-    ...ctx,
-    project: z.uuid(),
-    branch: branchName,
-    message: z.string().min(1),
-    author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
-  }),
   "ports.list": z.object({ ...ctx }),
   "http.open": z.object({
     ...ctx,
@@ -576,6 +576,8 @@ export const gitCommitResultSchema = z
     }),
   })
   .strict();
+/** The commit it made, or null when there was nothing left to commit. */
+export const gitCommitBranchResultSchema = z.object({ commit: z.string().nullable() }).strict();
 export const gitPushResultSchema = z
   .object({ pushed: z.literal(true), remote: z.string(), branch: z.string(), output: z.string() })
   .strict();
@@ -590,8 +592,6 @@ export const worktreeCreateResultSchema = z
   .object({ path: z.string(), branch: z.string() })
   .strict();
 export const worktreeRemoveResultSchema = z.object({ removed: z.boolean() }).strict();
-/** The commit it made, or null when there was nothing left to commit. */
-export const worktreeCommitResultSchema = z.object({ commit: z.string().nullable() }).strict();
 
 /** What landing a branch did, or why it could not (task 3.15). */
 export const gitMergeResultSchema = z

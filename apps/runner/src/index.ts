@@ -55,10 +55,10 @@ export {
   type GitOptions,
   gitBranch,
   gitCommit,
+  gitCommitBranch,
   gitDiff,
   gitPush,
   gitStatus,
-  worktreeCommit,
   worktreeCreate,
   worktreeRemove,
 } from "./git.ts";

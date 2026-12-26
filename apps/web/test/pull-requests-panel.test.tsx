@@ -17,6 +17,11 @@ afterEach(() => {
 
 const NONE = "No open pull requests.";
 
+/** Lets what was asked be answered and drawn, for as long as a busy machine takes over it. */
+async function until(check: () => boolean): Promise<void> {
+  for (let i = 0; i < 300 && !check(); i++) await act(async () => Bun.sleep(10));
+}
+
 async function opened(answer: Record<string, unknown>, status: number) {
   const client = new QueryClient({
     defaultOptions: { queries: { staleTime: 60_000, retry: false } },
@@ -41,7 +46,7 @@ async function opened(answer: Record<string, unknown>, status: number) {
   // Not said while nobody knows yet, either.
   expect(page.text()).not.toContain(NONE);
   answered();
-  await act(async () => Bun.sleep(10));
+  await until(() => !page.text().includes("Loading"));
   return page;
 }
 
@@ -99,22 +104,21 @@ test("the button says what came of the answer: pushed, or why not", async () => 
       <PullRequestsPanel workspaceId="w" projectId="p" />
     </QueryClientProvider>,
   );
-  const settled = () => act(async () => Bun.sleep(10));
   const button = (text: string) => page.all("button").find((one) => one.textContent.includes(text));
   const answer = () =>
     page.all("span").find((one) => one.getAttribute("data-testid") === "pr-answer");
   /** The session as the pane beside it hears of it. */
-  const now = async (next: typeof session) => {
+  const now = async (next: { status: string; status_message: string }) => {
     session = next;
     await act(async () => client.invalidateQueries({ queryKey: ["session", "s1"] }));
-    await settled();
+    await until(() => answer()?.textContent === next.status_message);
   };
   await fire(page.all("select")[0], "onChange", { target: { value: "c" } });
-  await settled();
+  await until(() => button("An answer") !== undefined);
   await fire(button("An answer"), "onClick");
-  await settled();
+  await until(() => button("Ask the agent") !== undefined);
   await fire(button("Ask the agent"), "onClick");
-  await settled();
+  await until(() => answer() !== undefined);
   expect(answer()?.getAttribute("role")).toBe("status");
   expect(answer()?.textContent).toContain("pushed there when it is done");
 

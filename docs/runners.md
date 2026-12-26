@@ -183,11 +183,11 @@ each one resolves paths inside the project directory and goes through the policy
 | `session.checkpoint` | `{session_id, turn, project}` | `{git_ref}`; snapshots the working tree as a parentless commit under `refs/perch/checkpoints/<session>/<turn>` (ADR-0079). Line-ending conversion is off in this lane, so a snapshot and a restore do not rewrite a file's endings |
 | `session.restore` | `{session_id, turn, project, git_ref?}` | `{git_ref, files}`; rewrites what differs from that checkpoint and deletes what did not exist then. `git_ref` names the commit (a fork's checkpoints live under the session it copied); without it the session's own ref is resolved |
 | `git.commit` | `{project, message, paths?, author?}` | `{commit, branch, summary}`; all changes when `paths` is omitted, and with them those files alone, whatever else is staged |
+| `git.commit_branch` | `{project, branch, message, author?}` | `{commit}`; everything in the branch's worktree, committed on that branch, or null when there is nothing to commit. Refused when the worktree is on another branch, or has a conflict. A method of its own, so that a runner from before it refuses rather than commits the project's directory (ADR-0203) |
 | `git.push` | `{project, branch?, auth?}` | `{pushed, remote, branch, output}`; `auth` as for a clone (token or ssh key), or `{kind: "connection", token, username?, origins}`: a connection's token and the origins (`https://github.com`) it may be shown to |
 | `git.branch` | `{project, name?, create?}` | `{current, branches, created?}`; switches or creates when `name` is given |
 | `worktree.create` | `{project, branch, base?}` | `{path, branch}` at `<project>.worktrees/<branch>`; one that is there already is answered when git lists it as this project's, and refused otherwise |
 | `worktree.remove` | `{project, branch}` | `{removed}` |
-| `worktree.commit` | `{project, branch, message, author?}` | `{commit}`; everything in the branch's worktree, committed on that branch, or null when there is nothing to commit. Refused when the worktree is on another branch, or has a conflict. A method of its own, so that a runner from before it refuses rather than commits the project's directory (ADR-0203) |
 | `ports.list` | | `{ports: [{port, pid?}]}` (Linux: /proc/net/tcp; macOS: lsof; Windows: netstat) |
 | `exec` | `{command, cwd, timeout}` | `{exitCode, stdout, stderr, timedOut, durationMs}` (1 MiB caps; the process tree is killed at the budget) |
 
