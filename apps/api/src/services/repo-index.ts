@@ -327,13 +327,7 @@ export class RepoIndexService {
     const profile = await this.embeddingProfile(input.project.workspaceId);
     if (!profile || !(await this.mayRead(input.project, profile))) return [];
     try {
-      const credential = profile.credentialId
-        ? await this.deps.brains.credentialFor(
-            input.project.workspaceId,
-            input.userId,
-            profile.credentialId,
-          )
-        : null;
+      const credential = await this.deps.brains.credentialOf(profile, input.userId);
       const apiKey = credential ? await this.deps.brains.secretOf(credential) : null;
       const [vector] = await embed({
         provider: credential?.provider ?? profile.provider,

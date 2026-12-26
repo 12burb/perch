@@ -264,13 +264,7 @@ export class ModelGatewayService {
         detail: `${input.name} is not a model this key may use`,
       });
     }
-    const credential = profile.credentialId
-      ? await this.deps.brains.credentialFor(
-          input.key.workspaceId,
-          input.userId,
-          profile.credentialId,
-        )
-      : null;
+    const credential = await this.deps.brains.credentialOf(profile, input.userId);
     const vectors = await embed({
       provider: profile.provider,
       model: profile.modelId,
