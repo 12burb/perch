@@ -120,9 +120,11 @@ A preview is gated (spec §5.6). A member of the workspace is let in; anyone els
 its own Perch's session cookie does not reach a preview, so the Preview tab hands the frame a
 **ticket** — a short-lived token, good for one member, one workspace and one port, that becomes a
 cookie for that preview, expires within the quarter hour, and ends with the session or api token it was
-made for. On another port of Perch's own host the
-session cookie does arrive, because cookies do not know about ports. There it lets a member see a
-preview and does nothing else.
+made for. The tab hands over a newer one for as long as it is open, so a preview you are watching goes on
+and one whose tab you closed does not. A preview in a browser tab of its own is let in for the quarter
+hour, and longer while the Preview tab is open if both are under one domain. On another port of Perch's
+own host the session cookie does arrive, because cookies do not know about ports. There it lets a member
+see a preview and does nothing else.
 
 What is open through a preview ends with what let it in. Sockets and event streams close when somebody
 signs out, when the api token they came with is revoked or runs out, and when a share link expires or is

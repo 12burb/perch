@@ -19,6 +19,7 @@ import { inspectorClient } from "@perch/inspector";
 import {
   INSPECTOR_PATH,
   type PreviewTarget,
+  type PreviewTicket,
   PreviewUnreachable,
   type ProxyTarget,
   parsePreviewHost,
@@ -27,6 +28,7 @@ import {
   SHARE_COOKIE,
   SHARE_QUERY,
   TICKET_COOKIE,
+  TICKET_PATH,
   TICKET_QUERY,
   upstreamWebSocketUrl,
   verifyPreviewTicket,
@@ -190,16 +192,24 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
   });
 
   /**
-   * Resolves the workspace, checks the caller, and finds the port. Shared by both doors, because
-   * the only difference between them is how the URL spells the workspace and the port.
+   * Resolves the workspace and checks the caller. Shared by both doors, because the only difference
+   * between them is how the URL spells the workspace and the port.
    */
-  async function resolve(c: Context<AppEnv>, target: PreviewTarget): Promise<Resolved> {
+  async function enter(
+    c: Context<AppEnv>,
+    target: PreviewTarget,
+  ): Promise<{ workspace: Workspace; admission: Admission }> {
     const workspace = await deps.previews.workspaceOf(target.workspace);
     if (!workspace) throw PerchError.notFound("preview");
     const admission = await admitted(c, deps, workspace, target.port);
     if (!admission) {
       throw PerchError.forbidden("this preview is not yours to open", { port: target.port });
     }
+    return { workspace, admission };
+  }
+
+  /** Finds the port for somebody who is let in. */
+  function resolve(target: PreviewTarget, workspace: Workspace, admission: Admission): Resolved {
     const { by } = admission;
     const reach = deps.previews.reach(workspace.id, target.port);
     const out: Resolved = {
@@ -219,7 +229,8 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
       by,
       inspectable: admission.member,
     };
-    if (target.mode === "path") out.prefix = `/p/${target.workspace}/${target.port}`;
+    const prefix = prefixOf(target);
+    if (prefix) out.prefix = prefix;
     if (admission.keepShare) out.keepShare = admission.keepShare;
     return out;
   }
@@ -274,12 +285,35 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
     return { path: prefix, secure, crossSite, partitioned: crossSite };
   }
 
+  /**
+   * The share token or the ticket arrived on the URL; from here on it is a cookie, so the dev
+   * server's own links work without it trailing through every address bar. The response is the
+   * proxy's own, so the cookie is set on it rather than on the context.
+   */
+  function remember(
+    answer: Response,
+    c: Context<AppEnv>,
+    keep: KeepShare | undefined,
+    prefix: string | undefined,
+  ): void {
+    if (keep) answer.headers.append("set-cookie", previewCookie(keep, cookieReach(c, prefix)));
+  }
+
   /** One preview request: a socket upgrade, or a proxied round trip. */
   return async (c, next, target) => {
-    const found = await resolve(c, target);
+    const { workspace, admission } = await enter(c, target);
+    const asked = target.path.split("?")[0];
+    // A Preview tab that is still open, with a newer ticket (ADR-0197). Whether the runner is there
+    // just now has nothing to do with it.
+    if (asked === TICKET_PATH) {
+      const answer = new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+      remember(answer, c, admission.keepShare, prefixOf(target));
+      return answer;
+    }
+    const found = resolve(target, workspace, admission);
     // The inspector's own script, on the preview's origin so nothing about it is cross-origin. It
     // is served from here rather than from the dev server, which has never heard of it.
-    if (found.path.split("?")[0] === INSPECTOR_PATH) {
+    if (asked === INSPECTOR_PATH) {
       if (!found.inspectable) throw PerchError.forbidden("a shared preview carries no inspector");
       const nonce = new URL(c.req.url).searchParams.get("nonce") ?? "";
       return new Response(inspectorClient(nonce, new URL(deps.env.publicUrl).origin), {
@@ -308,15 +342,7 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
             scriptUrl: `${found.prefix ?? ""}${INSPECTOR_PATH}`,
           })
         : live;
-      // The share token arrived on the URL; from here on it is a cookie, so the dev server's own
-      // links work without it trailing through every address bar. The response is the proxy's own,
-      // so the cookie is set on it rather than on the context.
-      if (found.keepShare) {
-        answer.headers.append(
-          "set-cookie",
-          previewCookie(found.keepShare, cookieReach(c, found.prefix)),
-        );
-      }
+      remember(answer, c, found.keepShare, found.prefix);
       return answer;
     } catch (error) {
       if (error instanceof PreviewUnreachable) {
@@ -412,6 +438,11 @@ const LEAVING_WORKER = `self.addEventListener("install", () => self.skipWaiting(
 self.addEventListener("activate", (event) => event.waitUntil(self.registration.unregister()));
 `;
 
+/** In path mode, what the dev server's own paths are under. */
+function prefixOf(target: PreviewTarget): string | undefined {
+  return target.mode === "path" ? `/p/${target.workspace}/${target.port}` : undefined;
+}
+
 /** A socket being opened: HMR's, or the app's own. */
 function isUpgrade(c: Context<AppEnv>): boolean {
   return c.req.header("upgrade")?.toLowerCase() === "websocket";
@@ -459,24 +490,30 @@ async function admitted(
 
   // A member's ticket (ADR-0084): the preview has an origin of its own — which is the point — and on
   // a host of its own Perch's session cookie does not reach it, so the tab that opened the preview
-  // brought a short-lived ticket of its own.
-  const ticketed = url.searchParams.get(TICKET_QUERY) ?? "";
-  const ticket = ticketed || getCookie(c, TICKET_COOKIE) || "";
-  if (ticket) {
-    const claims = await verifyPreviewTicket(deps.env.sessionSecret, ticket);
-    if (claims && claims.ws === workspace.id && claims.port === port) {
-      const mintedFor = credentialOf(claims);
-      const membership = await findMembership(deps.db.db, workspace.id, claims.user);
-      if (membership && (await deps.credentials.alive(mintedFor))) {
-        return {
-          by: { workspaceId: workspace.id, userId: claims.user, credential: mintedFor },
-          member: true,
-          ...(ticketed
-            ? { keepShare: { name: TICKET_COOKIE, token: ticket, expiresAt: new Date(claims.exp) } }
-            : {}),
-        };
-      }
-    }
+  // brought a short-lived ticket of its own. The one that lasts longer goes first: a page that
+  // reloads itself still has the one it was opened with on its address, and by then the tab may have
+  // handed over a newer one, which is not to be replaced by it.
+  const tickets: { token: string; brought: boolean; claims: PreviewTicket }[] = [];
+  for (const [token, brought] of [
+    [url.searchParams.get(TICKET_QUERY), true],
+    [getCookie(c, TICKET_COOKIE), false],
+  ] as const) {
+    const claims = token ? await verifyPreviewTicket(deps.env.sessionSecret, token) : null;
+    if (!token || claims?.ws !== workspace.id || claims.port !== port) continue;
+    tickets.push({ token, brought, claims });
+  }
+  tickets.sort((a, b) => b.claims.exp - a.claims.exp);
+  for (const { token, brought, claims } of tickets) {
+    const mintedFor = credentialOf(claims);
+    const membership = await findMembership(deps.db.db, workspace.id, claims.user);
+    if (!membership || !(await deps.credentials.alive(mintedFor))) continue;
+    return {
+      by: { workspaceId: workspace.id, userId: claims.user, credential: mintedFor },
+      member: true,
+      ...(brought
+        ? { keepShare: { name: TICKET_COOKIE, token, expiresAt: new Date(claims.exp) } }
+        : {}),
+    };
   }
 
   const fromQuery = url.searchParams.get(SHARE_QUERY) ?? "";

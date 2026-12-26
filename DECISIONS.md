@@ -7661,6 +7661,13 @@ was opened, so a share outlived its maker's membership and a socket outlived any
   look and does nothing more. In path mode the ticket's and the share's cookies have the preview's path,
   so two previews keep out of each other's way. On a hostname of its own over https they are
   `SameSite=None; Secure; Partitioned`, because two names under a tunnel provider's domain are two sites.
+- **An open Preview tab renews the ticket; nothing else does.** On another hostname than Perch's, which is
+  a `PERCH_PREVIEW_URL` of its own as well as every preview domain, a ticket is all a member has, and it
+  lasts a quarter of an hour. The tab hands over a newer one every five minutes, behind another window
+  too, at `/__perch/ticket` on the preview's origin, which sets the cookie and asks no dev server. The
+  page under preview has none to bring, so access ends once the tab is closed and the last ticket runs
+  out, and sooner with the session or the membership. Of the ticket on the address and the one in the cookie
+  the longer-lasting counts, because a page that reloads itself brings the one it was opened with.
 - **What was opened ends with what let it in.** Sockets, and answers of no stated length such as event
   streams, are kept by whose right opened them and closed on `member.removed` and
   `preview.share_revoked`. They also close when a share's time is up, and when the session or api token
@@ -7701,8 +7708,10 @@ break. Trying the listener's port before the boot, to know it earlier: something
 between.
 
 **Evidence.** `apps/api/test/preview-origin.test.ts`, `apps/api/test/preview-listener.test.ts`,
-`apps/api/test/preview-rights.test.ts`, `packages/preview/test/preview.test.ts`, and in a browser `e2e/preview-origin.e2e.ts`, at a desktop and
-a phone viewport. The shipped `Caddyfile` was run with Caddy 2.11.4 over TLS in front of `perch dev`.
+`apps/api/test/preview-rights.test.ts`, `packages/preview/test/preview.test.ts`,
+`apps/web/test/preview-pane.test.tsx`, and in a browser `e2e/preview-origin.e2e.ts` and
+`e2e/preview.e2e.ts`, at a desktop and a phone viewport. The shipped `Caddyfile` was run with Caddy
+2.11.4 over TLS in front of `perch dev`.
 
 ## ADR-0198: A bot acts for the person who asked, a card asks nothing, and a socket reads what its token may
 

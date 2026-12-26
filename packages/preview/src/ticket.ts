@@ -23,7 +23,10 @@ export type PreviewTicket = {
   exp: number;
 };
 
-/** Long enough to open a preview and reload it a few times; short enough to be worthless later. */
+/**
+ * Long enough to open a preview and reload it a few times; short enough to be worthless later. A
+ * Preview tab that stays open hands over a newer one at TICKET_PATH before this is up.
+ */
 export const TICKET_MS = 15 * 60 * 1000;
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -90,6 +93,9 @@ export async function verifyPreviewTicket(
     return null;
   }
 }
+
+/** Where a tab hands over a newer ticket, on the preview's own origin. No dev server is asked. */
+export const TICKET_PATH = "/__perch/ticket";
 
 /** The query parameter a member's preview URL carries once, before it becomes a cookie. */
 export const TICKET_QUERY = "perch_preview";

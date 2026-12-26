@@ -41,6 +41,11 @@ function originOf(url: string): { origin: string; port: string } {
   }
 }
 
+/** Whether a preview is on another host than Perch, where Perch's session cookie does not reach it. */
+function onAnotherHost(url: string): boolean {
+  return URL.canParse(url) && new URL(url).hostname !== window.location.hostname;
+}
+
 /** The path part of a preview URL, which is what the address bar edits. */
 function pathOf(url: string): string {
   try {
@@ -82,6 +87,47 @@ function withTicket(url: string, ticket: string): string {
   } catch {
     return url;
   }
+}
+
+/** How often an open tab hands over a newer ticket; one lasts a quarter of an hour (ADR-0197). */
+const RENEW_MS = 5 * 60_000;
+
+/**
+ * Keeps a member let in for as long as the tab is open. On another host than Perch's only the ticket's
+ * cookie lets them in, and nothing there makes that last longer by itself: the tab brings a newer one,
+ * so once it is closed the last one runs out. It goes on in the background, because a page under
+ * preview is changed from another window.
+ */
+function useAdmission(props: {
+  workspaceId: string;
+  projectId: string;
+  port: number;
+  base: string;
+}) {
+  const queryClient = useQueryClient();
+  const { workspaceId, projectId, port, base } = props;
+  useQuery({
+    queryKey: ["preview-admission", workspaceId, projectId, base],
+    queryFn: async () => {
+      const { ports } = await queryClient.fetchQuery(previewsQuery(workspaceId, projectId));
+      const ticket = ports.find((one) => one.port === port)?.ticket;
+      if (ticket) {
+        // Another origin, so there is no answer to read; what counts is the cookie that comes back.
+        await fetch(withTicket(withPath(base, "/__perch/ticket"), ticket), {
+          mode: "no-cors",
+          credentials: "include",
+          cache: "no-store",
+          signal: AbortSignal.timeout(8_000),
+        });
+      }
+      return Date.now();
+    },
+    enabled: onAnotherHost(base),
+    staleTime: 60_000,
+    refetchInterval: (query) => (query.state.status === "error" ? 15_000 : RENEW_MS),
+    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: true,
+  });
 }
 
 /**
@@ -246,6 +292,7 @@ export function PreviewPane(props: {
   const base = chosen?.url ?? "";
   const { origin, port: originPort } = originOf(base);
   const reach = useQuery(previewReachQuery(origin));
+  useAdmission({ ...props, port: chosen?.port ?? 0, base });
   // The ticket rides on the iframe's URL once and becomes a cookie on the preview's own origin,
   // where Perch's session cookie does not reach (ADR-0084). Every poll of the ports mints a fresh
   // one, and a fresh ticket is not a reason to navigate: the URL is fixed when the pane opens a
@@ -456,7 +503,7 @@ export function PreviewPane(props: {
         {src ? (
           <a
             className="rounded-md px-2 py-1 text-sm underline underline-offset-2"
-            href={src}
+            href={withTicket(src, ticket.current)}
             target="_blank"
             rel="noreferrer"
           >

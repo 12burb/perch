@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mintPreviewTicket, type PreviewTicket } from "@perch/preview";
 import { type PreviewWorld, startPreviewWorld, until } from "./fixtures/preview-world.ts";
 
 /**
@@ -139,6 +140,13 @@ describe("getting in without Perch's cookie", () => {
     return (await world.list()).ports.find((one) => one.port === devPort)?.ticket ?? "";
   }
 
+  /** The same ticket with this much of its life left. */
+  async function aged(left: number): Promise<string> {
+    const [body = ""] = (await ticket()).split(".");
+    const claims = JSON.parse(Buffer.from(body, "base64url").toString()) as PreviewTicket;
+    return mintPreviewTicket(booted.env.sessionSecret, { ...claims, exp: Date.now() + left });
+  }
+
   test("the tab's ticket is let in once and kept for that preview alone", async () => {
     const at = `/p/${ws}/${devPort}`;
     const opened = await fetch(`${previews}${at}/?perch_preview=${await ticket()}`);
@@ -159,6 +167,40 @@ describe("getting in without Perch's cookie", () => {
     const me = await fetch(`${base}/api/me`, { headers: { cookie: jar } });
     expect(me.status).toBe(403);
     expect((await fetch(`${previews}${at}/`)).status).toBe(403);
+  });
+
+  test("a tab that stays open hands over a newer ticket, and the dev server is not asked", async () => {
+    const at = `/p/${ws}/${devPort}`;
+    const newest = await ticket();
+    const before = world.asked.length;
+    const renewed = await fetch(`${previews}${at}/__perch/ticket?perch_preview=${newest}`);
+    expect(renewed.status).toBe(204);
+    expect(renewed.headers.getSetCookie().join()).toStartWith(
+      `perch_preview_ticket=${newest}; Path=${at};`,
+    );
+    // It lets nobody in who was not: no ticket, or one that is over.
+    expect((await fetch(`${previews}${at}/__perch/ticket`)).status).toBe(403);
+    const over = await fetch(`${previews}${at}/__perch/ticket?perch_preview=${await aged(-1)}`);
+    expect(over.status).toBe(403);
+    expect(world.asked.slice(before)).toEqual([]);
+  });
+
+  test("a page that reloads itself is let in by the newer of its two tickets, and keeps it", async () => {
+    const at = `${previews}/p/${ws}/${devPort}`;
+    const cookie = `perch_preview_ticket=${await ticket()}`;
+    // Its address still has the ticket it was opened with: over by now, or nearly.
+    for (const left of [-1, 60_000]) {
+      const again = await fetch(`${at}/?perch_preview=${await aged(left)}`, {
+        headers: { cookie },
+      });
+      expect(again.status, `${left} ms left`).toBe(200);
+      expect(again.headers.getSetCookie()).toEqual([]);
+    }
+    // The other way round it is the tab that opened it anew.
+    const old = `perch_preview_ticket=${await aged(60_000)}`;
+    const newest = await ticket();
+    const opened = await fetch(`${at}/?perch_preview=${newest}`, { headers: { cookie: old } });
+    expect(opened.headers.getSetCookie().join()).toContain(newest);
   });
 
   test("on a hostname of its own, behind TLS, the ticket survives the frame", async () => {
