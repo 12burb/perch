@@ -16,6 +16,7 @@ import { PerchError } from "../errors.ts";
 import {
   deleteRunner,
   findRunnerById,
+  extendRunnerToken,
   findRunnerTokenByHash,
   insertRunner,
   insertRunnerToken,
@@ -33,6 +34,8 @@ export const RUNNER_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export function createRunner(
   db: Db,
+/** How often the token of a machine that stays connected is renewed. */
+export const RUNNER_TOKEN_RENEW_MS = 24 * 60 * 60 * 1000;
   input: {
     workspaceId: string | null;
     kind: Runner["kind"];
@@ -83,18 +86,36 @@ export async function mayServe(db: Db, runner: Runner | null): Promise<boolean> 
 /**
  * The runner a connect token belongs to; null for an unknown, revoked, or expired token, and for a
  * machine whose owner has left the workspace.
+/**
+ * What a connect token opens: the runner it belongs to and the token itself, or why nothing. Only a
+ * token that has run out is told apart from one that was never any good: whoever has it had the
+ * machine, and has to know what to do about it.
+ */
+export async function runnerCredential(
+  db: Db,
+  token: string,
+  now: Date = new Date(),
+): Promise<{ runner: Runner; token: RunnerToken } | "invalid" | "expired"> {
+  if (!token.startsWith(RUNNER_TOKEN_PREFIX)) return "invalid";
+  const found = await findRunnerTokenByHash(db, hashToken(token));
+  if (!found || found.token.revokedAt) return "invalid";
+  if (!(await mayServe(db, found.runner))) return "invalid";
+  return found.token.expiresAt.getTime() <= now.getTime() ? "expired" : found;
+}
+
  */
 export async function authenticateRunnerToken(
   db: Db,
   token: string,
   now: Date = new Date(),
 ): Promise<Runner | null> {
-  if (!token.startsWith(RUNNER_TOKEN_PREFIX)) return null;
-  const found = await findRunnerTokenByHash(db, hashToken(token));
-  if (!found) return null;
-  if (found.token.revokedAt) return null;
-  if (found.token.expiresAt.getTime() <= now.getTime()) return null;
-  return (await mayServe(db, found.runner)) ? found.runner : null;
+  const found = await runnerCredential(db, token, now);
+  return typeof found === "string" ? null : found.runner;
+}
+
+/** A machine that is in use keeps its token: a month more, from now. */
+export function renewRunnerToken(db: Db, tokenId: string): Promise<void> {
+  return extendRunnerToken(db, tokenId, new Date(Date.now() + RUNNER_TOKEN_TTL_MS));
 }
 
 export { requestRunner } from "../supervisor/queue.ts";

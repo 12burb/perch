@@ -11,7 +11,7 @@
  * `end` finishes every shell they have in it, tmux and all (ADR-0199).
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { platform } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { RunnerRequestParams, RunnerStream } from "@perch/events";
@@ -126,6 +126,38 @@ const TERMINAL_QUERIES =
 
 export function stripTerminalQueries(text: string): string {
   return text.replace(TERMINAL_QUERIES, "");
+}
+
+/**
+ * How many tmux servers have work in them: something started from a shell that is still running,
+ * whether or not anybody has the terminal open (ADR-0205). A shell at its prompt is not work.
+ */
+export function tmuxServersAtWork(proc = "/proc"): number {
+  const children = new Map<number, number[]>();
+  const servers: number[] = [];
+  let pids: string[];
+  try {
+    pids = readdirSync(proc).filter((name) => /^\d+$/.test(name));
+  } catch {
+    // No /proc here: a hosted runner is a Linux container, and nothing else is stopped for idling.
+    return 0;
+  }
+  for (const pid of pids) {
+    let stat: string;
+    try {
+      stat = readFileSync(join(proc, pid, "stat"), "utf8");
+    } catch {
+      continue;
+    }
+    // `pid (name) state ppid …`, and a name may have brackets and spaces of its own.
+    const end = stat.lastIndexOf(")");
+    const parent = Number(stat.slice(end + 2).split(" ")[1]);
+    if (stat.slice(stat.indexOf("(") + 1, end) === "tmux: server") servers.push(Number(pid));
+    children.set(parent, [...(children.get(parent) ?? []), Number(pid)]);
+  }
+  return servers.filter((server) =>
+    (children.get(server) ?? []).some((shell) => (children.get(shell) ?? []).length > 0),
+  ).length;
 }
 
 /**

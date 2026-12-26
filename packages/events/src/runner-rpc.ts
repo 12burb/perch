@@ -40,10 +40,27 @@ export const runnerToApiParams = {
      * NAT stays silent and gets the tunnel of task 1.19 instead. Additive to §7.6 (ADR-0084).
      */
     preview_host: z.string().min(1).optional(),
+    /**
+     * Which process this is, made up when it started: the same one again after a dropped socket, or
+     * another machine with the same token. Additive to §7.6 (ADR-0205).
+     */
+    instance: z.string().min(1).max(64).optional(),
   }),
   "runner.heartbeat": z.object({
     load: z.object({ cpu: z.number().min(0), memoryMb: z.number().nonnegative() }).partial(),
     sessions: z.array(z.uuid()),
+    /**
+     * What is going on besides the sessions: terminals, servers listening on a port, and calls
+     * being answered. A hosted runner's container is stopped only when all of it is nothing.
+     * Additive to §7.6 (ADR-0205); a runner from before it says nothing here.
+     */
+    activity: z
+      .object({
+        terminals: z.number().int().nonnegative(),
+        servers: z.number().int().nonnegative(),
+        calls: z.number().int().nonnegative(),
+      })
+      .optional(),
   }),
   "ports.changed": z.object({
     ports: z.array(
@@ -392,18 +409,28 @@ export const apiToRunnerParams = {
   }),
 } as const;
 
-/** The api's answer to `runner.register` (a JSON-RPC request, the first message on the socket). */
-export const runnerRegisterResultSchema = z
-  .object({
-    runner_id: z.uuid(),
-    /** The per-connection secret the api mints capability tokens with (runner-cap.ts). */
-    cap_secret: z.string().min(1),
-    heartbeat_ms: z.number().int().positive(),
-    /** The user a local or remote runner serves; null for hosted runners. */
-    owner_user_id: z.uuid().nullable(),
-  })
-  .strict();
+/**
+ * The api's answer to `runner.register` (a JSON-RPC request, the first message on the socket). A
+ * runner from before ADR-0205 refuses an answer with a field it does not know, so whatever is added
+ * here is sent only to one that says its `instance`.
+ */
+export const runnerRegisterResultSchema = z.object({
+  runner_id: z.uuid(),
+  /** The per-connection secret the api mints capability tokens with (runner-cap.ts). */
+  cap_secret: z.string().min(1),
+  heartbeat_ms: z.number().int().positive(),
+  /** The user a local or remote runner serves; null for hosted runners. */
+  owner_user_id: z.uuid().nullable(),
+  /** The api's clock, ms since the epoch: what the runner holds capability tokens' expiry to. */
+  api_time_ms: z.number().int().positive().optional(),
+});
 export type RunnerRegisterResult = z.infer<typeof runnerRegisterResultSchema>;
+
+/**
+ * The close code of a control socket whose place another machine has taken, with the same connect
+ * token (ADR-0205). Whoever gets it stops; anything else is a connection to open again.
+ */
+export const RUNNER_REPLACED_CLOSE = 4409;
 
 /** Heartbeat period the api asks for; three missed heartbeats close the connection. */
 export const RUNNER_HEARTBEAT_MS = 15_000;

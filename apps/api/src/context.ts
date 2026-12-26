@@ -1,6 +1,6 @@
 import type { BotEvents } from "@perch/bots";
 import type { Bus } from "@perch/bus";
-import type { ApiTokenScopes, DbHandle, Runner, User } from "@perch/db";
+import type { ApiTokenScopes, DbHandle, Runner, RunnerToken, User } from "@perch/db";
 import type { EngineRegistry } from "@perch/engines";
 import type { Queue } from "@perch/jobs";
 import type { Vault } from "@perch/vault";
@@ -57,6 +57,8 @@ export type AppVariables = {
   tokenWorkspaceId?: string;
   /** The runner a connect token resolved to (the /api/runner upgrade only). */
   runner?: Runner;
+  /** That token itself: a runner that uses it is one to renew it for (ADR-0205). */
+  runnerToken?: RunnerToken;
 };
 
 export type AppEnv = { Variables: AppVariables };

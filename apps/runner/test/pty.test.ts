@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunnerNotification, RunnerStream } from "@perch/events";
@@ -9,6 +9,7 @@ import {
   shellEnv,
   stripTerminalQueries,
   tmux,
+  tmuxServersAtWork,
   tmuxSessionName,
 } from "../src/pty.ts";
 import { createStreamPair } from "../src/streams.ts";
@@ -239,6 +240,32 @@ describe("shells on a runner (task 1.7)", () => {
     },
     60_000,
   );
+
+  test("work left running in a tmux session counts, and a shell at its prompt does not (ADR-0205)", () => {
+    const proc = mkdtempSync(join(tmpdir(), "perch-proc-"));
+    const process = (pid: number, name: string, parent: number) => {
+      mkdirSync(join(proc, String(pid)));
+      writeFileSync(join(proc, String(pid), "stat"), `${pid} (${name}) S ${parent} ${pid} 0 0`);
+    };
+    try {
+      expect(tmuxServersAtWork(proc)).toBe(0);
+      process(1, "docker-init", 0);
+      process(7, "bun", 1);
+      // Somebody's session with only its shell, and a build outside any session.
+      process(20, "tmux: server", 1);
+      process(21, "bash", 20);
+      process(30, "make (all)", 7);
+      expect(tmuxServersAtWork(proc)).toBe(0);
+      // One with a command that was still running when its tab was closed.
+      process(40, "tmux: server", 1);
+      process(41, "bash", 40);
+      process(42, "python3", 41);
+      expect(tmuxServersAtWork(proc)).toBe(1);
+      expect(tmuxServersAtWork(join(proc, "nowhere"))).toBe(0);
+    } finally {
+      removeTree(proc);
+    }
+  });
 
   test.skipIf(!tmux())(
     "the tmux session behind a shell ends with it, even one no runner remembers (ADR-0199)",

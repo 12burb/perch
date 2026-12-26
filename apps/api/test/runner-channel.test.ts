@@ -14,6 +14,7 @@ import {
   callBudget,
   createRunner,
   mintRunnerToken,
+  RUNNER_TOKEN_TTL_MS,
   revokeRunnerToken,
   runnerCall,
 } from "../src/services/runners.ts";
@@ -33,7 +34,14 @@ const events: BusEvent[] = [];
 beforeAll(async () => {
   booted = await bootTestApp(
     {},
-    { runnerChannel: { heartbeatMs: 100, registerTimeoutMs: 1_000, requestTimeoutMs: 2_000 } },
+    {
+      runnerChannel: {
+        heartbeatMs: 100,
+        registerTimeoutMs: 1_000,
+        requestTimeoutMs: 2_000,
+        renewEveryMs: 300,
+      },
+    },
   );
   booted.bus.subscribe("*", (event) => {
     if (event.type.startsWith("runner.")) events.push(event);
@@ -332,4 +340,159 @@ describe("runner control channel (task 1.1)", () => {
     expect(result.reason).toContain("runner.register expected");
     expect((await runnerRow(runner.id)).status).toBe("offline");
   });
+
+  test("what is going on in a runner keeps it from being idle, and a session is named (ADR-0205)", async () => {
+    const runner = await createRunner(booted.db.db, { workspaceId, kind: "hosted", name: "busy" });
+    const { token } = await mintRunnerToken(booted.db.db, runner.id);
+    const root = mkdtempSync(join(tmpdir(), "perch-busy-"));
+    const fixture = join(import.meta.dir, "..", "..", "runner", "test", "fixtures", "acp-agent.ts");
+    const client = connectRunner({
+      apiUrl: running.url,
+      token,
+      name: "busy",
+      kind: "hosted",
+      reconnect: false,
+      portsIntervalMs: 0,
+      handlerOptions: {
+        projects: { root },
+        sessions: {
+          agents: { fake: { name: "Fake", command: process.execPath, args: [fixture] } },
+          defaultAgent: "fake",
+          // The runner's own word on when a session is over: two seconds after its last round.
+          idleMs: 2_000,
+        },
+      },
+    });
+    const idleSince = async () => (await runnerRow(runner.id)).idleSince;
+    const untilIdle = async (idle: boolean) => {
+      const deadline = Date.now() + 10_000;
+      while (((await idleSince()) !== null) !== idle) {
+        if (Date.now() > deadline) throw new Error(`never ${idle ? "idle" : "busy"}`);
+        await Bun.sleep(20);
+      }
+    };
+    try {
+      await client.registered();
+      await untilIdle(true);
+      const link = booted.runners.get(runner.id)?.link;
+      if (!link) throw new Error("no link");
+      const user_id = (await booted.db.db.select().from(schema.users).limit(1))[0]?.id ?? "";
+      const project = Bun.randomUUIDv7();
+      mkdirSync(join(root, workspaceId, project), { recursive: true });
+      const asked = { workspace_id: workspaceId, user_id };
+
+      const session_id = Bun.randomUUIDv7();
+      await runnerCall(
+        link,
+        "session.create",
+        {
+          ...asked,
+          session_id,
+          project,
+          engine: "acp",
+          model: { provider: "engine", modelId: "default" },
+          mode: "build",
+        },
+        { timeoutMs: 20_000 },
+      );
+      await until(() => booted.runners.get(runner.id)?.sessions[0] === session_id, 5_000);
+      await untilIdle(false);
+      // It is closed when nobody has used it for long enough, and then there is nothing.
+      await untilIdle(true);
+      expect(booted.runners.get(runner.id)?.sessions).toEqual([]);
+
+      // A dev server is no session, and as much of a reason to leave the runner alone.
+      await link.call("preview.start", { ...asked, project, command: "sleep 60" });
+      await untilIdle(false);
+      await link.call("preview.stop", { ...asked, project });
+      await untilIdle(true);
+    } finally {
+      await client.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  async function tokenRow(id: string) {
+    const [row] = await booted.db.db
+      .select()
+      .from(schema.runnerTokens)
+      .where(eq(schema.runnerTokens.id, id));
+    if (!row) throw new Error("token row missing");
+    return row;
+  }
+
+  test("a machine that is in use keeps its token: renewed when it connects, and while it stays (ADR-0205)", async () => {
+    const day = 24 * 60 * 60_000;
+    const runner = await createRunner(booted.db.db, { workspaceId, kind: "remote", name: "box" });
+    const minted = await mintRunnerToken(booted.db.db, runner.id, { ttlMs: day });
+    const left = async () => (await tokenRow(minted.row.id)).expiresAt.getTime() - Date.now();
+    const machine = () =>
+      connectRunner({
+        apiUrl: running.url,
+        token: minted.token,
+        name: "box",
+        kind: "remote",
+        portsIntervalMs: 0,
+        reconnect: false,
+      });
+    const client = machine();
+    await client.registered();
+    expect(await left()).toBeGreaterThan(RUNNER_TOKEN_TTL_MS - 60_000);
+
+    // Connected for four weeks, the api not restarted once: its heartbeats renew it.
+    const almost = new Date(Date.now() + 2 * day);
+    await booted.db.db
+      .update(schema.runnerTokens)
+      .set({ expiresAt: almost })
+      .where(eq(schema.runnerTokens.id, minted.row.id));
+    const deadline = Date.now() + 5_000;
+    while ((await left()) < 3 * day && Date.now() < deadline) await Bun.sleep(50);
+    expect(await left()).toBeGreaterThan(RUNNER_TOKEN_TTL_MS - 60_000);
+
+    // Away for longer than that it ends, and whoever starts it is told what happened.
+    await client.close();
+    await booted.db.db
+      .update(schema.runnerTokens)
+      .set({ expiresAt: new Date(Date.now() - 1_000) })
+      .where(eq(schema.runnerTokens.id, minted.row.id));
+    await expect(machine().registered()).rejects.toThrow(/not connected for a month/);
+    // Nothing brings back one that was revoked.
+    await booted.db.db
+      .update(schema.runnerTokens)
+      .set({ expiresAt: new Date(Date.now() + day) })
+      .where(eq(schema.runnerTokens.id, minted.row.id));
+    await revokeRunnerToken(booted.db.db, runner.id, minted.row.id);
+    await expect(machine().registered()).rejects.toThrow(/valid runner connect token/);
+  }, 30_000);
+
+  test("two machines with one connect token: the first is told, and stops (ADR-0205)", async () => {
+    const runner = await createRunner(booted.db.db, { workspaceId, kind: "local", name: "desk" });
+    const { token } = await mintRunnerToken(booted.db.db, runner.id);
+    events.length = 0;
+    const said: string[] = [];
+    const machine = (name: string) =>
+      connectRunner({
+        apiUrl: running.url,
+        token,
+        name,
+        kind: "local",
+        portsIntervalMs: 0,
+        reconnect: { minMs: 20, maxMs: 50 },
+        log: (level, message, fields) =>
+          said.push(`${name}: ${level} ${message} ${JSON.stringify(fields ?? {})}`),
+      });
+    const desk = machine("desk");
+    await desk.registered();
+    const laptop = machine("laptop");
+    await laptop.registered();
+    await until(() => desk.status === "closed", 3_000);
+    await Bun.sleep(1_000);
+    expect(events.filter((event) => event.type === "runner.registered")).toHaveLength(2);
+    expect(laptop.status).toBe("online");
+    expect(booted.runners.get(runner.id)?.link.info.name).toBe("laptop");
+    expect(said.filter((line) => line.startsWith("desk: error")).join()).toContain(
+      'another machine connected with this token (\\"laptop\\")',
+    );
+    await laptop.close();
+  }, 20_000);
 });

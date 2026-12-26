@@ -198,6 +198,11 @@ export class PreviewManager {
     return { ...view, running: false, pid: null };
   }
 
+  /** How many dev servers are running, whether or not their port is open yet. */
+  get size(): number {
+    return [...this.running.values()].filter((entry) => entry.exitCode === null).length;
+  }
+
   status(params: RunnerRequestParams<"preview.status">): Promise<PreviewProcess> {
     return this.view(params.project, false);
   }

@@ -1,5 +1,5 @@
 import { type Db, type Runner, type RunnerCapabilities, type RunnerToken, schema } from "@perch/db";
-import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 
 const { runners, runnerTokens } = schema;
 
@@ -30,6 +30,21 @@ export async function insertRunner(
 
 export async function findRunnerById(db: Db, id: string): Promise<Runner | null> {
   const [row] = await db.select().from(runners).where(eq(runners.id, id)).limit(1);
+  return row ?? null;
+}
+
+/** The row of the runner the supervisor keeps for a workspace, or of the shared one (null). */
+export async function findHostedRunner(db: Db, workspaceId: string | null): Promise<Runner | null> {
+  const [row] = await db
+    .select()
+    .from(runners)
+    .where(
+      and(
+        eq(runners.kind, "hosted"),
+        workspaceId === null ? isNull(runners.workspaceId) : eq(runners.workspaceId, workspaceId),
+      ),
+    )
+    .limit(1);
   return row ?? null;
 }
 
@@ -87,21 +102,26 @@ export async function updateRunner(
     .where(eq(runners.id, id));
 }
 
-/** A heartbeat: the runner is idle from now on when it carries no sessions, busy otherwise. */
-export async function recordHeartbeat(
-  db: Db,
-  id: string,
-  sessions: number,
-  at: Date,
-): Promise<void> {
+/**
+ * A runner's container is gone, unless its row names another by now: that one is somebody's new one,
+ * and forgetting it would lose it.
+ */
+export async function releaseContainer(db: Db, id: string, containerId: string): Promise<void> {
+  await db
+    .update(runners)
+    .set({ containerId: null, status: "offline", idleSince: null, updatedAt: new Date() })
+    .where(and(eq(runners.id, id), eq(runners.containerId, containerId)));
+}
+
+/** A heartbeat: the runner is idle from now on when nothing is going on in it, busy otherwise. */
+export async function recordHeartbeat(db: Db, id: string, busy: boolean, at: Date): Promise<void> {
   await db
     .update(runners)
     .set({
       lastSeenAt: at,
-      idleSince:
-        sessions > 0
-          ? null
-          : sql`coalesce(${runners.idleSince}, ${sql.param(at, runners.idleSince)})`,
+      idleSince: busy
+        ? null
+        : sql`coalesce(${runners.idleSince}, ${sql.param(at, runners.idleSince)})`,
       updatedAt: at,
     })
     .where(eq(runners.id, id));
@@ -152,6 +172,47 @@ export async function revokeOtherRunnerTokens(
     )
     .returning({ id: runnerTokens.id });
   return rows.length;
+}
+
+/** Puts a live token's end off; one that was revoked, or has ended, stays as it is. */
+export async function extendRunnerToken(db: Db, id: string, expiresAt: Date): Promise<void> {
+  const now = new Date();
+  await db
+    .update(runnerTokens)
+    .set({ expiresAt, updatedAt: now })
+    .where(
+      and(
+        eq(runnerTokens.id, id),
+        isNull(runnerTokens.revokedAt),
+        gt(runnerTokens.expiresAt, now),
+        lt(runnerTokens.expiresAt, expiresAt),
+      ),
+    );
+}
+
+/** When the last live token of each of these runners ends. */
+export async function tokenEndsOf(
+  db: Db,
+  runnerIds: readonly string[],
+): Promise<Map<string, Date>> {
+  if (runnerIds.length === 0) return new Map();
+  const rows = await db
+    .select({ runnerId: runnerTokens.runnerId, expiresAt: runnerTokens.expiresAt })
+    .from(runnerTokens)
+    .where(and(inArray(runnerTokens.runnerId, [...runnerIds]), isNull(runnerTokens.revokedAt)))
+    .orderBy(runnerTokens.expiresAt);
+  return new Map(rows.map((row) => [row.runnerId, row.expiresAt]));
+}
+
+/**
+ * At boot, before any runner can register: none is connected, whatever its row says. An api that was
+ * killed had no time to write that down (ADR-0205).
+ */
+export async function markRunnersOffline(db: Db): Promise<void> {
+  await db
+    .update(runners)
+    .set({ status: "offline", updatedAt: new Date() })
+    .where(eq(runners.status, "online"));
 }
 
 export async function revokeRunnerToken(db: Db, runnerId: string, id: string): Promise<boolean> {
