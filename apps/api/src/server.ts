@@ -21,9 +21,10 @@ function isTaken(error: unknown): boolean {
 }
 
 /**
- * The preview listener. In laptop mode a port nobody chose gives way to a free one, because a second
- * Perch on a machine is ordinary and the addresses follow. One that was chosen does not, and neither
- * does the one behind a PERCH_PREVIEW_URL, which would go on leading to whatever has the port now.
+ * The preview listener. A port nobody chose gives way to a free one: a second Perch on a machine is
+ * ordinary, and in laptop mode the addresses follow, while a team instance without a PERCH_PREVIEW_URL
+ * gives out none. One that was chosen does not, and neither does the one behind a PERCH_PREVIEW_URL,
+ * which would go on leading to whatever has the port now.
  */
 function listenForPreviews(
   booted: Booted,
@@ -44,7 +45,7 @@ function listenForPreviews(
     return open(port);
   } catch (error) {
     if (!isTaken(error)) throw error;
-    if (env.previewPortNamed || env.previewUrl || env.mode !== "laptop") {
+    if (env.previewPortNamed || env.previewUrl) {
       throw new Error(
         `port ${port}, which previews are served on, is taken: free it, or name another with PERCH_PREVIEW_PORT`,
         { cause: error },

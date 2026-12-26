@@ -7637,10 +7637,12 @@ was opened, so a share outlived its maker's membership and a socket outlived any
 - **Perch's own listener serves no path preview.** Opening an old address redirects to the new one, so
   links already sent out work; anything but a navigation is refused. The update check of a service worker
   that an earlier preview left on Perch's origin is answered with one that unregisters itself.
-- **`PERCH_PREVIEW_PORT`** is 7373 in every mode, and the desktop app uses its own port plus one. In
-  laptop mode a port nobody named gives way to a free one with a warning. A named one that is taken is
-  an error, and so is the default one behind a `PERCH_PREVIEW_URL`, which would otherwise go on leading
-  to whatever has the port. The container names its port, since a free one is not published.
+- **`PERCH_PREVIEW_PORT`** is 7373 in every mode, and the desktop app uses its own port plus one. A port
+  nobody named gives way to a free one with a warning: in laptop mode the addresses follow, and a team
+  instance without a `PERCH_PREVIEW_URL` gives out none that could lead to the wrong program. A named
+  one that is taken is an error, and so is the default one behind a `PERCH_PREVIEW_URL`, which would
+  otherwise go on leading to whatever has the port. The container names its port, since a free one is not
+  published. `perch doctor` tells the two apart as the start does.
 - **`PERCH_PREVIEW_URL`** is the origin browsers use. Laptop mode works it out from the public URL and
   the port. A team instance has no default in code, because only its operator knows what stands in
   front: compose gives it the public host on 8443, both Caddyfiles serve that, and `perch init` writes

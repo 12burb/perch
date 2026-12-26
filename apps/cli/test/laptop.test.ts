@@ -17,8 +17,9 @@ import { createDb, schema } from "@perch/db";
 import { generateMasterKey } from "@perch/vault";
 import { within } from "../../../scripts/launch-bar.ts";
 import { createBackup, restoreBackup } from "../src/commands/backup.ts";
-import { collectChecks, formatChecks } from "../src/commands/doctor.ts";
+import { type Check, collectChecks, formatChecks } from "../src/commands/doctor.ts";
 import { DataDirInUse, lockDataDir, lockFile } from "../src/data-lock.ts";
+import { main } from "../src/index.ts";
 import { startLaptop } from "../src/laptop.ts";
 import { laptopLayout } from "../src/paths.ts";
 import { webAssets } from "../src/web-assets.gen.ts";
@@ -203,6 +204,35 @@ describe("laptop mode (task 0.14)", () => {
     expect(formatChecks(checks)).toContain("ok    bun");
     expect(checks.map((c) => c.name)).toContain("port 7373 (previews)");
     expect(checks.filter((c) => c.required && !c.ok)).toEqual([]);
+  }, 60_000);
+
+  test("doctor says what becomes of a taken preview port: a free one, or no start when it was named", async () => {
+    const other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("mine") });
+    const taken = other.port as number;
+    const about = (checks: Check[]) => checks.find((c) => c.name === `port ${taken} (previews)`);
+    const before = process.env.PERCH_PREVIEW_PORT;
+    const log = console.log;
+    try {
+      const at = { dataDir, port: 0, host: "127.0.0.1", previewPort: taken };
+      const free = about(await collectChecks(at));
+      expect(free).toMatchObject({ ok: false, required: false });
+      expect(free?.detail).toContain("a free port instead");
+
+      // `perch dev` refuses to start here, so doctor does not call it well.
+      const said: string[] = [];
+      console.log = (line: string) => said.push(line);
+      process.env.PERCH_PREVIEW_PORT = String(taken);
+      expect(await main(["doctor", "--json", "--data-dir", dataDir, "--port", "0"])).toBe(1);
+      const named = about((JSON.parse(said.join("")) as { checks: Check[] }).checks);
+      expect(named).toMatchObject({ ok: false, required: true });
+      expect(named?.detail).toContain("PERCH_PREVIEW_PORT");
+      expect(named?.detail).not.toContain("a free port instead");
+    } finally {
+      console.log = log;
+      if (before === undefined) delete process.env.PERCH_PREVIEW_PORT;
+      else process.env.PERCH_PREVIEW_PORT = before;
+      other.stop(true);
+    }
   }, 60_000);
 
   test("doctor does not claim the web app is missing from a binary that carries it", async () => {
