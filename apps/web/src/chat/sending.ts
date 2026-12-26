@@ -54,9 +54,7 @@ export function openOutbox(userId: string): () => void {
   const seen = () => {
     if (document.visibilityState === "visible") back();
   };
-  const elsewhere = (event: StorageEvent) => {
-    if (event.newValue === null) outbox.forgotten(event.key);
-  };
+  const elsewhere = (event: StorageEvent) => outbox.elsewhere(event.key, event.newValue);
   window.addEventListener("online", back);
   window.addEventListener("storage", elsewhere);
   document.addEventListener("visibilitychange", seen);

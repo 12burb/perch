@@ -112,6 +112,12 @@ export function became(row: MessageRow, unsent: Unsent): boolean {
   );
 }
 
+/**
+ * What a proxy says for a Perch that is not there, while it is upgraded or started again. Nobody has
+ * looked at the message, so it is as if there had been no answer.
+ */
+const NOBODY_THERE = [502, 503, 504];
+
 /** An answer about the message itself. Anything else says only that it may not have arrived. */
 function refusal(error: unknown): RequestFailed | null {
   if (!(error instanceof RequestFailed)) return null;
@@ -153,10 +159,13 @@ export class Outbox {
 
   say(input: SayInput): string {
     const clientId = input.clientId ?? newClientId(this.now());
+    // The chat it was meant for may have begun since: an upload takes its time.
+    const threadRootId = input.threadRootId ?? (input.chat ? this.rootOf(input.chat) : null);
     const message: Unsent = {
       ...input,
       clientId,
-      chat: input.threadRootId ? null : input.chat,
+      threadRootId,
+      chat: threadRootId ? null : input.chat,
       at: this.now(),
       state: "waiting",
       stuck: false,
@@ -201,9 +210,21 @@ export class Outbox {
     for (const channel of new Set(this.mine().map((one) => one.channelId))) this.release(channel);
   }
 
-  /** Another tab of this browser has sent it, or thrown it away. */
-  forgotten(storageKey: string | null): void {
-    if (storageKey?.startsWith(PREFIX)) this.drop(storageKey.slice(PREFIX.length));
+  /**
+   * Another tab of this browser has sent a message or thrown it away, and storage has nothing of it
+   * any more; or it has begun the chat that one of the messages here belongs to.
+   */
+  elsewhere(storageKey: string | null, value: string | null): void {
+    if (!storageKey?.startsWith(PREFIX)) return;
+    if (value === null) {
+      this.drop(storageKey.slice(PREFIX.length));
+      return;
+    }
+    const root = parsed(value)?.threadRootId;
+    const known = this.entries.find((one) => PREFIX + one.clientId === storageKey);
+    if (!root || !known?.chat || known.state === "sent") return;
+    this.roots.set(known.chat, root);
+    this.set(known.clientId, { threadRootId: root, chat: null });
   }
 
   /** The message a new chat began with, once it has one. */
@@ -255,7 +276,7 @@ export class Outbox {
           this.failures.delete(channelId);
         } catch (error) {
           const failures = (this.failures.get(channelId) ?? 0) + 1;
-          const answered = error instanceof RequestFailed;
+          const answered = error instanceof RequestFailed && !NOBODY_THERE.includes(error.status);
           if (refusal(error) || (answered && failures >= TRIES)) {
             this.failures.delete(channelId);
             this.set(clientId, {

@@ -172,6 +172,22 @@ test("a refusal keeps the text and says why, and holds nobody else up", async ()
   expect(outbox.snapshot().at(-1)).toMatchObject({ state: "refused", reason: "internal error" });
 });
 
+test("a Perch that is restarting behind its proxy has not answered", async () => {
+  const api = new FakeApi();
+  const outbox = new Outbox({ post: api.post, storage: null, retryMs: 60_000 });
+  outbox.open("dana");
+  api.outcomes = Array.from({ length: 9 }, (_, i) => new RequestFailed(502 + (i % 3), "down"));
+  outbox.say(said("during an upgrade"));
+  for (let i = 0; i < 8; i += 1) {
+    await Bun.sleep(5);
+    outbox.tryHeld();
+  }
+  await Bun.sleep(5);
+  expect(standing(outbox)).toEqual(["during an upgrade: held"]);
+  outbox.connected();
+  await until(() => api.stored.length === 1);
+});
+
 test("everything said before a new chat has begun belongs to that one chat", async () => {
   const api = new FakeApi();
   const outbox = new Outbox({ post: api.post, storage: null, retryMs: 60_000 });
@@ -190,6 +206,50 @@ test("everything said before a new chat has begun belongs to that one chat", asy
     { text: "hello", root: null },
     { text: "and another thing", root },
   ]);
+});
+
+test("what is ready only once its chat has begun joins it", async () => {
+  // An attachment is a message when its upload has finished, and names the chat it was meant for.
+  const api = new FakeApi();
+  const outbox = new Outbox({ post: api.post, storage: null });
+  outbox.open("dana");
+  const chat = newClientId();
+  outbox.say(said("the words", { chat }));
+  await until(() => outbox.rootOf(chat) !== null);
+  outbox.say(said("the file", { chat }));
+  await until(() => api.stored.length === 2);
+  expect(api.stored[1]).toEqual({ text: "the file", root: outbox.rootOf(chat) });
+});
+
+test("a chat that began in another tab is the one its other messages join here", async () => {
+  const storage = new MemoryStorage();
+  const there = new FakeApi();
+  const here = new FakeApi();
+  there.outcomes = ["offline"];
+  here.outcomes = ["offline"];
+  const other = new Outbox({ post: there.post, storage, retryMs: 60_000 });
+  other.open("dana");
+  const chat = newClientId();
+  other.say(said("hello", { chat }));
+  other.say(said("and another thing", { chat }));
+  await Bun.sleep(5);
+  const outbox = new Outbox({ post: here.post, storage, retryMs: 60_000 });
+  outbox.open("dana");
+  await Bun.sleep(5);
+  const [hello, another] = outbox.snapshot();
+
+  // The other tab gets through with the first one only, and this one hears of it from storage.
+  there.outcomes = ["ok", "offline"];
+  other.connected();
+  await until(() => there.stored.length === 1 && other.snapshot().at(-1)?.state === "held");
+  for (const one of [hello, another]) {
+    const key = `perch.outbox.${one?.clientId}`;
+    outbox.elsewhere(key, storage.getItem(key));
+  }
+  outbox.connected();
+  await until(() => here.stored.length === 1);
+  expect(here.stored).toEqual([{ text: "and another thing", root: other.rootOf(chat) }]);
+  expect(other.rootOf(chat)).not.toBeNull();
 });
 
 test("a chat whose first message is thrown away begins with the next one", async () => {
@@ -212,7 +272,7 @@ test("another tab that sent it takes it off this one's list", () => {
   const outbox = new Outbox({ post: () => new Promise(() => {}), storage: null });
   outbox.open("dana");
   const id = outbox.say(said("sent over there"));
-  outbox.forgotten(`perch.outbox.${id}`);
+  outbox.elsewhere(`perch.outbox.${id}`, null);
   expect(outbox.snapshot()).toEqual([]);
 });
 
