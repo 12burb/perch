@@ -93,6 +93,10 @@ When it cannot be committed (something looks like a credential, a hook says no, 
 stays where it is and the item says so: the card and the panel give the reason and the directory, which
 a terminal reaches from the project's own (`cd ../<project>.worktrees/perch-key-123`), and the API has it
 as `uncommitted: {branch, path, reason, detail}`. Put it right there, or hand the item to an agent again.
+Two reasons need more than a commit. **More than 4 MB** of changes is usually something that was installed
+or built: name it in `.gitignore`. And **a git repository inside the worktree** (some generators make one)
+would be committed as a pointer and not as files: delete its `.git` if the files are the project's, or push
+it somewhere if it is a project of its own.
 
 Closing an item gives the directory back. The **branch stays**: a checkout is a place to work, not
 the work, and a branch with commits on it is still there when somebody wants it. What is in the
@@ -100,8 +104,9 @@ directory and on no branch is committed first, as above, and a directory whose w
 **is kept**, with the item still saying where. Once that is put right, move the item out of **Done** and
 back, and the directory goes. An agent still at work is **stopped first** — its round is cancelled — and
 the directory goes once that round has ended, never from under it (ADR-0177); nor from under the
-project's checks while the branch is landing. Files that `.gitignore` names are nobody's work and go with
-the directory.
+project's checks while the branch is landing, nor from somebody the item was handed to meanwhile. An
+agent that is stopped while the project's tests run is not sent back to fix them. Files that
+`.gitignore` names are nobody's work and go with the directory.
 
 A project that is not yet a repository — an empty one with no commit to branch from — has no worktree to
 give, and the session works in the project directory instead rather than refusing to start. Nothing is
@@ -132,7 +137,8 @@ shell, not whoever's branch happened to start the queue moving:
 2. **It has to be finished, and still wanted.** Only what is committed lands, so a branch whose checkout
    has uncommitted work fails and names the files, before the checks could pass on them. (If your checks
    leave files behind, put those in `.gitignore`.) A branch whose agent is in the middle of a round fails
-   too. One whose item was **cancelled** is taken out, and that is asked again once the checks have run.
+   too; one whose agent has given up on the tests and waits for you does not. One whose item was
+   **cancelled** is taken out, and that is asked again once the checks have run.
 3. **The project's checks**, run in the branch's own worktree — the first of `check`, `test`, `ci`
    or `verify` in `.perch/project.json`'s `run` map. A project that names none has no checks, and
    its branches land on git alone. A project that names one holds every branch to it: a branch the

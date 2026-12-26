@@ -151,6 +151,7 @@ const LONG_CALLS: Partial<Record<ApiToRunnerMethod, number>> = {
   "worktree.create": 600_000 + CALL_GRACE_MS,
   "worktree.status": 600_000 + CALL_GRACE_MS,
   "worktree.commit": 600_000 + CALL_GRACE_MS,
+  "worktree.remove": 600_000 + CALL_GRACE_MS,
   "session.checkpoint": 120_000 + CALL_GRACE_MS,
   "session.restore": 120_000 + CALL_GRACE_MS,
 };

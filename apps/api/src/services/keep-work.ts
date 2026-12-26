@@ -42,6 +42,24 @@ export function worktreeFrom(projectId: string, branch: string): string {
   return `../${projectId}.worktrees/${branch.replace(/[^A-Za-z0-9._-]+/g, "-")}`;
 }
 
+function leftIn(
+  projectId: string,
+  branch: string,
+  reason: WorkItemUncommitted["reason"],
+  detail: string,
+): KeptWork {
+  return { kind: "left", branch, path: worktreeFrom(projectId, branch), reason, detail };
+}
+
+/**
+ * Work that stays because of an error: the runner looked and something is in the way (conflicts
+ * nobody has resolved, commits on no branch), or nobody could look, and nothing is known.
+ */
+export function leftBy(error: unknown, projectId: string, branch: string): KeptWork {
+  const answered = error instanceof PerchError && error.code === "validation";
+  return leftIn(projectId, branch, answered ? "refused" : "runner", said(error));
+}
+
 export async function keepWork(
   deps: KeepWorkDeps,
   input: { session: CodingSession; project: Project; link: RunnerLink },
@@ -55,22 +73,15 @@ export async function keepWork(
     project: project.id,
     branch,
   };
-  const left = (reason: WorkItemUncommitted["reason"], detail: string): KeptWork => ({
-    kind: "left",
-    branch,
-    path: worktreeFrom(project.id, branch),
-    reason,
-    detail,
-  });
+  const left = (reason: WorkItemUncommitted["reason"], detail: string) =>
+    leftIn(project.id, branch, reason, detail);
   let status: ReturnType<typeof worktreeStatusResultSchema.parse>;
   try {
     status = worktreeStatusResultSchema.parse(
       await runnerCall(link, "worktree.status", { ...base, diff: true }),
     );
   } catch (error) {
-    // It looked, and there is something in the way of a commit: conflicts nobody has resolved.
-    const answered = error instanceof PerchError && error.code === "validation";
-    return left(answered ? "refused" : "runner", said(error));
+    return leftBy(error, project.id, branch);
   }
   // Only the branch's own directory: somebody looking at the branch in the project's has their own
   // changes there, and they are theirs to commit.

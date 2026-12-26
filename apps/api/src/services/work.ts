@@ -11,6 +11,7 @@
  * `in_review` — with the pull request on it if there is one — rather than to `done`, because
  * nobody but a person says a thing is finished.
  */
+import { isDeepStrictEqual } from "node:util";
 import type { Bus } from "@perch/bus";
 import type {
   CodingSession,
@@ -130,13 +131,24 @@ export function branchOf(projectKey: string, number: number): string {
   return `perch/${projectKey.toLowerCase()}-${number}`;
 }
 
-/** A session with a round going: running, or stopped on a permission it is waiting to hear about. */
+/** A session that is not over: a round going, or stopped to ask somebody something. */
 function working(sessions: SessionService, session: CodingSession, ended?: string): boolean {
   // The session whose end is being handled has said so on the bus already; its round is on its
   // way out of the map, and waiting for that would wait on nothing.
   if (session.id === ended) return false;
+  return atWork(sessions, session) || session.status === "needs_you";
+}
+
+/**
+ * Whether an agent will go on by itself in a session's directory: a round going, what it wrote being
+ * committed, or a permission it waits to hear about. Not when the testing loop has given up on it
+ * and says so in the message: then what is there is what it will be, until a person says otherwise.
+ */
+export function atWork(sessions: SessionService, session: CodingSession): boolean {
   return (
-    sessions.running(session.id) || session.status === "running" || session.status === "needs_you"
+    sessions.running(session.id) ||
+    session.status === "running" ||
+    (session.status === "needs_you" && session.statusMessage === null)
   );
 }
 
@@ -148,8 +160,9 @@ function working(sessions: SessionService, session: CodingSession, ended?: strin
  * with a round still going is not touched: that round is cancelled, and the worktree goes when the
  * last round in it reaches the bus as `ended` or `error` — the board's and the races'
  * `session.status` subscribers call this again then, naming the session that just `ended`. (Every
- * session opened for an item or a race is unattended, so a cancelled round settles to `ended`.) A
- * session that works in the project's own directory has none to give back, and is stopped the same.
+ * session opened for an item or a race is unattended, so a cancelled round settles to `ended`; one
+ * the testing loop gave up on has no round, and is ended here.) A session that works in the project's
+ * own directory has none to give back, and is stopped the same.
  */
 export async function releaseWorktrees(
   sessions: SessionService,
@@ -159,9 +172,12 @@ export async function releaseWorktrees(
 ): Promise<void> {
   const stop = async (going: CodingSession[]) => {
     for (const one of going) {
-      await sessions.cancel(one).catch((error: unknown) => {
+      try {
+        const { cancelled } = await sessions.cancel(one);
+        if (!cancelled) await sessions.finish(one);
+      } catch (error) {
         log.warn({ err: error, sessionId: one.id }, "a round could not be cancelled");
-      });
+      }
     }
   };
   await stop(rows.filter((one) => !one.worktree && working(sessions, one, options.ended)));
@@ -502,7 +518,8 @@ export class WorkService {
       // Another worktree of the item's, a race entrant's say: what is left in that one still is.
       return;
     }
-    if (JSON.stringify(next) === JSON.stringify(item.uncommitted)) return;
+    // Field by field: what comes back from the column has them in an order of its own.
+    if (isDeepStrictEqual(next, item.uncommitted)) return;
     const updated = await updateWorkItem(this.db, item.id, { uncommitted: next });
     if (updated) await this.changed(updated, ["uncommitted"], SYSTEM);
   }
@@ -529,7 +546,7 @@ export class WorkService {
         if (before.status !== "error" || working(this.deps.sessions, before)) throw TAKEN();
       }
       const started = await this.startClaimed(item, input);
-      if (before?.status === "error") await this.deps.sessions.replaced(before);
+      if (before?.status === "error") await this.deps.sessions.finish(before);
       return started;
     } finally {
       this.starting.delete(item.id);
@@ -573,11 +590,14 @@ export class WorkService {
     }
     // The item is taken only if it still points at no session, or at the one that is over: the update
     // is the claim, so a start that loaded the item before another one finished cannot take it too.
-    const updated = await claimWorkItem(this.db, item.id, session.id, item.sessionId);
+    // Nor does it take one that somebody has closed while its worktree was being made.
+    const updated = await claimWorkItem(this.db, item.id, session.id, item);
     if (!updated) {
-      // Another session got there first. This one never had a turn; it ends rather than idling,
-      // and it shares the item's worktree, so nothing is dropped.
+      // This one never had a turn; it ends rather than idling, and it shares the item's worktree, so
+      // nothing is dropped unless the item is closed.
       await this.deps.sessions.settle(session);
+      const now = await getWorkItem(this.db, item.id);
+      if (now && over(now.state)) throw PerchError.conflict("this item has been closed");
       throw TAKEN();
     }
     await this.moved(updated, item.state, "running", input.by);

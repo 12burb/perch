@@ -8084,15 +8084,27 @@ directory people have open. And the turn it promised the agent went to a session
   commits, and a finding is one `policy.violation`. The runner answers with the tree a commit would have
   and its diff, and commits only that tree, so what is written between the look and the commit is not
   committed unread. The tree comes from a copy of the worktree's own index: a file staged past
-  `.gitignore` would be committed, so it is read. The project's own git hooks run.
+  `.gitignore` would be committed, so it is read. The project's own git hooks run. A change of more than
+  4 MB is refused: the answer is one message on the runner's socket, which closes on one of 16 MB with
+  everybody's terminals on it, and an agent that installed its dependencies where no `.gitignore` names
+  them has more than that.
 - **What cannot be committed stays, and the item says so.** `work_items.uncommitted` (migration 0042) has
   the branch, the directory, a reason (`secret`, `refused`, `runner`) and the detail. The next look that finds
   the work on a branch clears it. It is a column and not a message, because most items have no thread.
 - **Nothing gives a worktree back without looking first.** `dropWorktree` is the one door, for items and
   for races, and it calls `keepWork`. Behind it the runner refuses `worktree.remove` while something there
   is uncommitted, or committed where no branch, tag or remote has it, unless the call says `discard`. Only
-  the queue says that, of a directory it has just made itself. A directory whose branch is landing is not
-  given back until the landing is over.
+  the queue says that, of a directory it has just made itself and nobody has been given since. A directory
+  whose branch is landing is not given back until the landing is over.
+- **A repository inside the worktree is looked into.** Git commits which commit of it is checked out and
+  nothing of what is in it, and then calls the worktree clean. One that an agent made there, or worked in
+  without pushing, is refused by name; a submodule or a clone as its remote has it is not in the way.
+- **One thing at a time in each worktree**: a look, a removal, and a session being opened in it. An item
+  that is opened again and handed on while its directory is going gets it once it is gone, made anew.
+- **Closing an item stops its agent for good.** A round that is stopped while the project's tests run is not
+  sent their failure as its next turn. A session with no round to end it is ended: one that is still being
+  started, and one the testing loop had given up on, which the queue does not take for an agent at work. A
+  start that read the item before it was closed does not take it.
 - **Two new runner methods, not a `worktree` field on `git.status` and `git.commit`.** A runner from
   before the field would drop it and commit the project's own directory, which is other people's. It answers
   that it has no such method, the item says that the runner is to be updated, and nothing is removed.
@@ -8122,7 +8134,8 @@ directory people have open. And the turn it promised the agent went to a session
   session that was between rounds as interrupted, since what was about to send its next turn is gone.
 - **Whoever moves an item says so.** `WorkService.moveTo` publishes what every other move does, for the queue
   and for `race.decided`, and closing or removing a cycle or a module publishes `work_item.updated` for each
-  item that was in it.
+  item that was in it. An agent that fails while it is asking leaves its item in **Needs you**, so the board
+  listens for the session's own word too.
 
 **Rejected.** Telling the agent to commit: a prompt is a request, and the ones that forget are the point.
 Committing only when the item closes: by then the queue has run the checks on files that would not land.

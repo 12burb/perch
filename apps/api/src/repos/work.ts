@@ -13,7 +13,19 @@ import type {
   WorkItemType,
 } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, asc, desc, eq, ilike, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  ilike,
+  inArray,
+  isNull,
+  notInArray,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import { isUniqueViolation } from "../errors.ts";
 
 const { workItems } = schema;
@@ -247,16 +259,17 @@ export async function updateWorkItem(
 
 /**
  * Points an item at the session doing it — only if no session is doing it already, or the one it
- * points at is `was`, which the caller has seen is over. The condition is the claim: of two starts
- * at once, one update finds the column as it was and the other finds nothing to change, however
- * their reads interleaved (X-data-18). An item somebody is at work on is not finished, so the day it
- * was finished goes.
+ * points at is the one in `was`, the item as the caller read it, who has seen that one is over. The
+ * condition is the claim: of two starts at once, one update finds the column as it was and the other
+ * finds nothing to change, however their reads interleaved (X-data-18). Nor does an item that has been
+ * closed since come back. An item somebody is at work on is not finished, so the day it was finished
+ * goes.
  */
 export async function claimWorkItem(
   db: Db,
   id: string,
   sessionId: string,
-  was: string | null = null,
+  was?: Pick<WorkItem, "sessionId" | "state">,
 ): Promise<WorkItem | null> {
   const [row] = await db
     .update(workItems)
@@ -264,9 +277,12 @@ export async function claimWorkItem(
     .where(
       and(
         eq(workItems.id, id),
-        was === null
-          ? isNull(workItems.sessionId)
-          : or(isNull(workItems.sessionId), eq(workItems.sessionId, was)),
+        was?.sessionId
+          ? or(isNull(workItems.sessionId), eq(workItems.sessionId, was.sessionId))
+          : isNull(workItems.sessionId),
+        was
+          ? or(eq(workItems.state, was.state), notInArray(workItems.state, ["done", "cancelled"]))
+          : undefined,
       ),
     )
     .returning();

@@ -63,12 +63,12 @@ import {
 } from "../repos/merge.ts";
 import { insertMessage, updateMessageBlocks } from "../repos/messages.ts";
 import { findProject } from "../repos/projects.ts";
-import { getSession, openIn, workingIn } from "../repos/sessions.ts";
+import { getSession, sessionsIn } from "../repos/sessions.ts";
 import { getWorkItem } from "../repos/work.ts";
 import { projectRunnerLink } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
 import type { SessionService } from "./sessions.ts";
-import { identifierOf, type WorkService } from "./work.ts";
+import { atWork, identifierOf, type WorkService } from "./work.ts";
 
 export type MergeQueueDeps = {
   db: DbHandle;
@@ -466,7 +466,8 @@ export class MergeQueueService {
       await this.takenOut(out ?? entry, by);
       return false;
     }
-    if (await workingIn(this.db, entry.projectId, entry.branch)) {
+    const there = await sessionsIn(this.db, entry.projectId, entry.branch);
+    if (there.some((one) => atWork(this.deps.sessions, one))) {
       await this.failed(
         entry,
         "runner",
@@ -537,11 +538,14 @@ export class MergeQueueService {
    * The worktree the queue made to run the checks in, given back: git checks a branch out once, so
    * while it stands nobody can open the branch in the project's directory. All that is in it beside
    * the branch is what the checks left there. Unless an agent has been given it meanwhile, which the
-   * one that was just asked to fix the branch has.
+   * one that was just asked to fix the branch has: then what is there may be that agent's, also when
+   * it has finished by now.
    */
   private async giveBack(entry: MergeQueueEntry, link: RunnerLink, userId: string): Promise<void> {
     try {
-      if (await openIn(this.db, entry.projectId, entry.branch)) return;
+      const since = entry.startedAt ?? entry.createdAt;
+      const given = await sessionsIn(this.db, entry.projectId, entry.branch, since);
+      if (given.length > 0) return;
       await runnerCall(link, "worktree.remove", {
         workspace_id: entry.workspaceId,
         user_id: userId,

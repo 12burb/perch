@@ -73,6 +73,17 @@ const broken = new FakeEngine({
   script: () => [{ type: "error", message: "sign in first" }],
 });
 
+/** An agent that takes its time to start, as a program does: `started` is called to let it. */
+let started: () => void = () => {};
+const slow = new (class extends FakeEngine {
+  override async createSession(params: Parameters<FakeEngine["createSession"]>[0]) {
+    await new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    return super.createSession(params);
+  }
+})({ id: "slow", script: () => [{ type: "done" }] });
+
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, {
     cwd,
@@ -90,7 +101,7 @@ function git(cwd: string, ...args: string[]): string {
 beforeAll(async () => {
   booted = await bootTestApp(
     {},
-    { engines: [fake, hold, writer, broken], sessions: { silenceMs: 60_000 } },
+    { engines: [fake, hold, writer, broken, slow], sessions: { silenceMs: 60_000 } },
   );
   projectsDir = mkdtempSync(join(tmpdir(), "perch-worktrees-"));
   booted.runners.attach(createInProcessRunner({ projectsDir, portsIntervalMs: 0 }));
@@ -438,6 +449,10 @@ describe("a worktree per task (task 3.14)", () => {
     const stop = booted.bus.subscribe("policy.violation", (event) => {
       violations.push(event.payload.rule);
     });
+    let told = 0;
+    const stopItems = booted.bus.subscribe("work_item.updated", (event) => {
+      if (event.payload.changes?.includes("uncommitted")) told += 1;
+    });
     const planted = `AKIA${"IOSFODNN7QQWERTY"}`;
     const one = await handed("Read the bucket", "writer", `bucket.ts\nconst k = "${planted}";\n`);
     await reaches(one.id, "in_review");
@@ -457,6 +472,9 @@ describe("a worktree per task (task 3.14)", () => {
     await moveTo(one.id, "done");
     expect(readFileSync(join(one.dir, "bucket.ts"), "utf8")).toContain(planted);
     expect((await itemNow(one.id)).uncommitted?.reason).toBe("secret");
+    // It was said once: looking again and finding the same is no news to the board or the bots.
+    expect(told).toBe(1);
+    stopItems();
 
     // Put right where it is, and closed again: committed, given back, nothing left to say.
     writeFileSync(join(one.dir, "bucket.ts"), "const k = process.env.KEY;\n");
@@ -465,6 +483,51 @@ describe("a worktree per task (task 3.14)", () => {
     await until(() => !existsSync(one.dir));
     expect(git(checkout(), "show", `${one.branch}:bucket.ts`)).toContain("process.env.KEY");
     expect((await itemNow(one.id)).uncommitted).toBeNull();
+  }, 60_000);
+
+  test("closing an item twice at once takes its directory once, and says nothing untrue of it", async () => {
+    const one = await handed("Sweep the floor", "writer", "floor.txt\nclean");
+    await reaches(one.id, "in_review");
+    const session = await booted.sessions.get(one.sessionId);
+    if (!session) throw new Error("no session");
+    writeFileSync(join(one.dir, "floor.txt"), "cleaner\n");
+    const drop = () => booted.sessions.dropWorktree(session, session.userId);
+    expect((await Promise.all([drop(), drop(), drop()])).filter(Boolean)).toHaveLength(1);
+    expect(existsSync(one.dir)).toBe(false);
+    expect(git(checkout(), "show", `${one.branch}:floor.txt`)).toBe("cleaner\n");
+    expect((await itemNow(one.id)).uncommitted).toBeNull();
+  }, 60_000);
+
+  test("a directory on its way out is not taken from under whoever has the item now", async () => {
+    const one = await handed("Paint the door", "writer", "door.txt\nred");
+    await reaches(one.id, "in_review");
+    const old = await booted.sessions.get(one.sessionId);
+    if (!old) throw new Error("no session");
+    // The next start comes while the directory is being looked through, before it is removed.
+    const [, again] = await Promise.all([
+      booted.sessions.dropWorktree(old, old.userId),
+      startOn(one.id, "hold", "note.txt"),
+    ]);
+    expect(again.status, again.text).toBe(201);
+    await reaches(one.id, "needs_you");
+    expect(git(one.dir, "rev-parse", "--abbrev-ref", "HEAD").trim()).toBe(one.branch);
+    expect(readFileSync(join(one.dir, "door.txt"), "utf8")).toBe("red");
+    await moveTo(one.id, "cancelled");
+    await until(() => !existsSync(one.dir));
+  }, 60_000);
+
+  test("commits an agent left on no branch keep the directory, and the item says it is those", async () => {
+    const one = await handed("Tidy the shed", "writer", "shed.txt\ntidy");
+    await reaches(one.id, "in_review");
+    git(one.dir, "checkout", "-q", "--detach");
+    writeFileSync(join(one.dir, "shed.txt"), "tidier\n");
+    git(one.dir, "commit", "-qam", "adrift");
+    await moveTo(one.id, "done");
+    expect(readFileSync(join(one.dir, "shed.txt"), "utf8")).toBe("tidier\n");
+    expect((await itemNow(one.id)).uncommitted).toMatchObject({
+      reason: "refused",
+      detail: "the worktree has commits that are on no branch",
+    });
   }, 60_000);
 
   test("a merge an agent left in the middle is said, and left for somebody to finish", async () => {
@@ -499,6 +562,40 @@ describe("a worktree per task (task 3.14)", () => {
     const again = await startOn(one.id, "writer", "menu.txt\nsoup");
     expect(again.status, again.text).toBe(201);
     await reaches(one.id, "in_review");
+  }, 60_000);
+
+  test("an item closed while its agent is being started has none", async () => {
+    const item = (await call(`/api/workspaces/${ws}/projects/${project}/work-items`, {
+      method: "POST",
+      json: { title: "Never mind" },
+    })) as { body: Item };
+    started = () => {};
+    const waits = started;
+    const start = startOn(item.body.id, "slow", "go");
+    await until(() => started !== waits);
+    const sessionId = (await itemNow(item.body.id)).session_id ?? "";
+    await moveTo(item.body.id, "cancelled");
+    started();
+    // Whoever pressed start is told, and the session never has a round.
+    expect((await start).status).toBe(409);
+    expect((await booted.sessions.get(sessionId))?.status).toBe("ended");
+    expect(booted.sessions.running(sessionId)).toBe(false);
+    expect(slow.rounds(sessionId)).toBe(0);
+    const dir = join(`${checkout()}.worktrees`, `perch-${item.body.identifier.toLowerCase()}`);
+    await until(() => !existsSync(dir));
+    expect(await itemNow(item.body.id)).toMatchObject({ state: "cancelled", session_id: null });
+
+    // Nor when it is closed earlier than that, while the start has read it and makes its worktree.
+    await moveTo(item.body.id, "backlog");
+    const read = await booted.work.item(item.body.id);
+    if (!read?.createdBy) throw new Error("no item");
+    await moveTo(item.body.id, "done");
+    const by = { actor: { type: "user" as const, id: read.createdBy }, meta: {} };
+    await expect(
+      booted.work.startSession(read, { userId: read.createdBy, engine: "writer", by }),
+    ).rejects.toThrow("this item has been closed");
+    expect(await itemNow(item.body.id)).toMatchObject({ state: "done", session_id: null });
+    await until(() => !existsSync(dir));
   }, 60_000);
 
   test("an item whose agent failed can be handed to another one", async () => {

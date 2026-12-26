@@ -867,6 +867,34 @@ describe("the merge queue (task 3.15)", () => {
     expect(worktrees()).toBe(before);
   }, 120_000);
 
+  test("what an agent did in a branch's directory while the checks ran is not thrown away with it", async () => {
+    branchWith("perch/shared", "shared.txt", "ok\n");
+    const robin = ((await call("/api/me")) as { body: { id: string } }).body.id;
+    const dir = worktree("perch/shared");
+    await withChecks("sleep 2 && sh check.sh", async () => {
+      asked.length = 0;
+      const entry = await enqueued({ branch: "perch/shared" });
+      await until(() => asked.some((one) => one.method === "exec"));
+      // An agent is given the branch, writes something, and is over before the checks are.
+      const row = await findProject(booted.db.db, ws, project);
+      if (!row) throw new Error("no project");
+      const session = await booted.sessions.create({
+        project: row,
+        userId: robin,
+        engine: "fake",
+        worktree: "perch/shared",
+        by: { actor: { type: "user", id: robin }, meta: {} },
+      });
+      writeFileSync(join(dir, "idea.md"), "only here\n");
+      await booted.sessions.settle(session);
+      const ended = await over(entry.id);
+      expect(ended.state, ended.detail ?? "").toBe("landed");
+    });
+    await booted.mergeQueue.settled(60_000);
+    expect(readFileSync(join(dir, "idea.md"), "utf8")).toBe("only here\n");
+    git(checkout(), "worktree", "remove", "--force", dir);
+  }, 120_000);
+
   test("another project's item is not there to queue, and is not moved", async () => {
     const other = (await call(`/api/workspaces/${ws}/projects`, {
       method: "POST",
