@@ -247,6 +247,9 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     },
     options.sessions ?? {},
   );
+  // The project's own lint, test and build, and a look at each of its routes, in front of every push
+  // Perch makes (task 3.21).
+  const preflight = new PreflightService({ log, registry: runners });
   // A mention that opens a coding session (spec §5.3 "Agent bots"; task 3.7). It is its own
   // service because it belongs to neither side: the bots service asks it for a session, the
   // session's own events come back on the bus, and the thread hears about both.
@@ -257,6 +260,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     sessions,
     connections,
     policy,
+    preflight,
     log,
     runners: { db: db.db, registry: runners },
   });
@@ -356,8 +360,6 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   const agents = new AgentsService({ db, bus, log, sessions, bots });
   // The connection's pull requests, and the session that answers a review (task 3.20).
   const pullRequests = new PullRequestsService({ connections, log, sessions });
-  // The project's own lint, test and build, and a look at each of its routes (task 3.21).
-  const preflight = new PreflightService({ log });
   // Perch's own MCP server (task 3.12): the same services the REST handlers use, behind an api
   // token's scopes.
   const perchMcp = new PerchMcpService({

@@ -14,6 +14,7 @@ import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import type { ConnectionsService, GitCredential } from "./connections.ts";
 import type { PolicyService } from "./policy.ts";
+import type { PreflightResult, PreflightService } from "./preflight.ts";
 import { runnerCall } from "./runners.ts";
 import type { SessionService } from "./sessions.ts";
 
@@ -232,10 +233,11 @@ export async function openPullRequest(
   deps: {
     connections: ConnectionsService;
     policy: Pick<PolicyService, "enforce">;
+    preflight: Pick<PreflightService, "gate">;
     fetch?: FetchLike;
   },
   input: OpenPullRequestInput,
-): Promise<PullRequest> {
+): Promise<PullRequest & { preflight: PreflightResult | null }> {
   const { project, link, userId } = input;
   const { repoUrl, connection } = await repositoryOf(deps.connections, input);
   // On a member's own machine the push goes out on that machine's git sign-in, and the token stays
@@ -246,9 +248,11 @@ export async function openPullRequest(
   const token = credential?.token ?? (await deps.connections.repositoryToken(connection, repoUrl));
 
   const branch = await pushableBranch(deps, { ...input, branch: input.head });
+  const preflight = await deps.preflight.gate({ project, link, userId, branch });
   // Push first: a pull request for a branch the remote has never seen is not a pull request.
   const pushed = await pushBranch({ project, link, userId, branch, credential });
-  return createPullRequest(deps, { ...input, head: pushed.branch, token });
+  const opened = await createPullRequest(deps, { ...input, head: pushed.branch, token });
+  return { ...opened, preflight };
 }
 
 /**

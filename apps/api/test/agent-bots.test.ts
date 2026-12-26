@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JSON_RPC_ERRORS, RunnerRpcError } from "@perch/events";
@@ -441,6 +441,79 @@ describe("agent bots (task 3.7)", () => {
     untouched();
     rmSync(join(checkout(), "notes.txt"));
   }, 120_000);
+
+  test("a project that blocks a push on preflight blocks every way to push, on the branch's files", async () => {
+    const at = `/api/workspaces/${ws}/projects/${projectId}`;
+    const configure = async (preview: Record<string, unknown>) => {
+      mkdirSync(join(checkout(), ".perch"), { recursive: true });
+      // Red where the bot wrote its notes, and green in the project's own directory.
+      const config = { run: { test: "test ! -f notes.txt" }, preview };
+      writeFileSync(join(checkout(), ".perch", "project.json"), JSON.stringify(config));
+      const reloaded = await call(`${at}/config/reload`, owner.cookie, { method: "POST" });
+      expect(reloaded.status, reloaded.text).toBe(200);
+    };
+    const push = (branch: string) =>
+      call(`${at}/git/push`, owner.cookie, {
+        method: "POST",
+        json: { branch, connection_id: connectionId },
+      }) as Promise<{ status: number; text: string; body: { preflight?: { passed: boolean } } }>;
+    const open = (head: string) =>
+      call(`${at}/pull-request`, owner.cookie, {
+        method: "POST",
+        json: { head, connection_id: connectionId, title: "A change" },
+      }) as Promise<{ status: number; text: string; body: { preflight?: { passed: boolean } } }>;
+    const remote = (branch: string) => git(github.bare, "branch", "--list", branch);
+    try {
+      await configure({ preflight: "block" });
+      const { diff } = await askFor("<@dawn> edit the notes behind a preflight");
+      const { branch, dir } = await workOf(diff.sessionId);
+      expect(diff.summary).toBe(`Done. 1 file on ${branch}.`);
+      expect(diff.text).toContain("not pushed: preflight found something");
+      expect(diff.text).toContain("test: test ! -f notes.txt");
+      expect(diff.prNumber).toBeUndefined();
+      expect(git(dir, "status", "--porcelain")).toBe("");
+      for (const refused of [await push(branch), await open(branch)]) {
+        expect(refused.status, refused.text).toBe(409);
+        expect(refused.text).toContain('"ok":false');
+      }
+      expect(remote(branch)).toBe("");
+
+      // Nothing to judge it by is not a pass, and a branch that is green goes.
+      git(checkout(), "branch", "loose");
+      const loose = await push("loose");
+      expect(loose.status, loose.text).toBe(409);
+      expect(loose.text).toContain("checked out nowhere");
+      git(checkout(), "checkout", "-q", "-b", "green");
+      git(
+        checkout(),
+        "-c",
+        "user.name=R",
+        "-c",
+        "user.email=r@x",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "x",
+      );
+      const green = await open("green");
+      expect(green.status, green.text).toBe(201);
+      expect(green.body.preflight).toMatchObject({ passed: true });
+      git(checkout(), "checkout", "-q", "main");
+
+      // `warn` pushes and says what it found; the preview shows other files than the branch's.
+      await configure({ preflight: "warn", routes: ["/"], port: 1 });
+      const warned = await push(branch);
+      expect(warned.status, warned.text).toBe(200);
+      expect(warned.body.preflight).toMatchObject({ passed: false });
+      expect(warned.text).toContain("not looked at");
+      const told = await askFor("<@dawn> edit the notes with a warning");
+      expect(told.diff.prNumber).toBeGreaterThan(0);
+      expect(told.diff.text).toContain("test: test ! -f notes.txt");
+    } finally {
+      rmSync(join(checkout(), ".perch"), { recursive: true });
+      await call(`${at}/config/reload`, owner.cookie, { method: "POST" });
+    }
+  }, 180_000);
 
   test("a session's directory goes with the session, once its work is on the branch", async () => {
     const bots: Record<string, string> = {};

@@ -28,6 +28,7 @@ import { findWorkspaceById } from "../repos/workspaces.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import type { ConnectionsService } from "./connections.ts";
 import type { PolicyService } from "./policy.ts";
+import type { PreflightService } from "./preflight.ts";
 import { getProject, projectRunnerLink } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
 import { runsAs } from "./session-owner.ts";
@@ -52,6 +53,7 @@ export type AgentBotsDeps = {
   >;
   connections: ConnectionsService;
   policy: PolicyService;
+  preflight: PreflightService;
   log: Logger;
   /** The runner a project is on, and the reader the secret scan uses (task 2.12). */
   runners: { db: Db; registry: RunnerRegistry };
@@ -329,6 +331,7 @@ export class AgentBotsService {
       const shipped = await ship(
         {
           policy: this.deps.policy,
+          preflight: this.deps.preflight,
           connections: this.deps.connections,
           log: this.deps.log,
         },

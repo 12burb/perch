@@ -134,7 +134,9 @@ and an agent offered tools that cannot work is an agent that will try them.
 }
 ```
 
-With `preflight` set, a push runs two halves first.
+With `preflight` set, a push runs two halves first. So does everything else that pushes: **Open PR**, an
+[agent bot](bots.md#agent-bots) shipping its work, and the answer to a
+[review](git.md#ask-the-agent-to-address-it).
 
 1. **The project's own commands** — `lint`, `test` and `build`, whichever it has, fast ones first.
    That is what CI would have told you in ten minutes' time.
@@ -145,6 +147,11 @@ With `preflight` set, a push runs two halves first.
 A request the *browser* made on its own — `/favicon.ico`, an Apple touch icon — is not the page's
 failure, and a project with no favicon yet is every project on its first afternoon. Those are
 skipped; everything the page asked for counts.
+
+The branch that is pushed is judged by its own files. When it is not the one the project has checked out,
+its commands run in its worktree; a branch that is checked out nowhere fails, because there is nothing to
+run them on. The preview serves the project's own directory, so the routes are looked at only for the
+branch that is checked out there; for one in a worktree the checklist says that they were not.
 
 `block` refuses the push with the checklist (`409`); `warn` pushes and returns it anyway; absent is
 off, because a suite and a browser on every push is a choice a project makes rather than one it
@@ -158,5 +165,5 @@ Run it on its own any time. With a channel it posts the **checklist card** — a
 checked, the reason for each failure, and the picture taken of each route, because a visual smoke
 whose evidence you cannot see is a claim.
 
-A route's verdict needs the project's preview to actually be serving; without it, preflight says so
-rather than quietly passing a check it did not run.
+A route's verdict needs the project's preview to actually be serving; without it, preflight fails that
+row and says so rather than quietly passing a check it did not run.
