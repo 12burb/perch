@@ -99,3 +99,12 @@ test("an endpoint may have a key, and a brain whose credential was removed says 
   });
   await page.unmount();
 });
+
+test("a form that was taken is emptied at once, not over what is typed while the list loads", async () => {
+  // The list is read again, and does not come back before the form is asked about.
+  const get = spyOn(api, "GET").mockReturnValue(new Promise(() => {}) as never);
+  const brains = <BrainsSection workspaceId="w" canAdmin />;
+  expect(await emptied(brains, 0)).toEqual([false, true]);
+  expect(get).toHaveBeenCalled();
+  get.mockRestore();
+});

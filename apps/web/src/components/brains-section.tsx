@@ -198,9 +198,10 @@ function AddCredential(props: {
           body,
         }),
       ),
-    onSuccess: async () => {
+    // Not waited for: the form is emptied after this, and by then somebody may be typing the next.
+    onSuccess: () => {
       setError(null);
-      await queryClient.invalidateQueries({ queryKey: ["workspace", props.workspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ["workspace", props.workspaceId] });
     },
     onError: (err) => setError(message(err)),
   });
