@@ -101,7 +101,10 @@ perch doctor      # Bun, the data directory, the database, the port, the web app
 
 Perch takes its settings from flags and from the environment, never from the folder it is started
 in: a `.env` or a `bunfig.toml` there is the project's, and neither is read. To start Perch with a
-file of settings of your own, load it in the shell (`set -a; . ./perch.env; set +a; perch dev`).
+file of settings of your own, load it in the shell (`set -a; . ./perch.env; set +a; perch dev`). Up to
+v0.4.0 a `.env` there was read, so `perch dev`, `doctor`, `backup` and the others that go by those
+settings say when it names a `PERCH_*` one that they were not given. A data directory that seems to have
+come up empty is usually that: the old one is still where the file says.
 
 `perch doctor` is the first thing to run when something is wrong: it says what it found and what to
 do about it, and it never needs an instance to be running. When one is (`perch dev`, the desktop app),

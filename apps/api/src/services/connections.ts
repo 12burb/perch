@@ -50,7 +50,14 @@ import type {
   GrantSubject,
   OauthClient,
 } from "@perch/db";
-import { originText, type RemoteOrigin, remoteOrigin, sameHost, sameOrigin } from "@perch/events";
+import {
+  hostnameOf,
+  originText,
+  type RemoteOrigin,
+  remoteOrigin,
+  sameHost,
+  sameOrigin,
+} from "@perch/events";
 import type { Vault } from "@perch/vault";
 import type { Logger } from "pino";
 import { z } from "zod";
@@ -908,8 +915,14 @@ export class ConnectionsService {
     }
     if (!origins.some((one) => same(one, at))) {
       const own = origins.map(originText);
+      // `github.com-work` is as good a host as any other to Perch: only the ssh config it is in says
+      // that it is GitHub.
+      const alias =
+        at.scheme === "ssh"
+          ? `. If ${hostnameOf(at)} is a name from an ssh config, Perch cannot know which host it stands for: use the repository's https address (a project's is changed in its Git panel)`
+          : "";
       throw PerchError.validation(
-        `this ${name} connection is for ${own.join(", ")}, and the repository is on ${originText(at)}; its token is not sent there`,
+        `this ${name} connection is for ${own.join(", ")}, and the repository is on ${originText(at)}; its token is not sent there${alias}`,
         { provider: row.provider, connection_is_for: own, repository_is_on: originText(at) },
       );
     }
@@ -920,14 +933,15 @@ export class ConnectionsService {
    * Whether git may be given this connection's token for the repository at `repoUrl`: over the
    * connection's own scheme, on its own host and port. Throws a 422 that says why not; no token is
    * minted to find out, so a route can ask before it makes anything.
+   *
+   * A clone goes to `repoUrl` itself, so an ssh one is refused. A push goes to the checkout's
+   * remote, which may well be the https one of a repository the project knows by its ssh address:
+   * the right host is enough here, and the runner holds the push to the connection's origins.
    */
-  assertGitCredential(row: Connection, repoUrl: string): void {
-    const at = remoteOrigin(repoUrl);
-    if (at?.scheme !== "ssh") {
-      this.repositoryAt(row, repoUrl, sameOrigin);
-      return;
-    }
-    this.repositoryAt(row, repoUrl, sameHost);
+  assertGitCredential(row: Connection, repoUrl: string, use: "clone" | "push"): void {
+    const ssh = remoteOrigin(repoUrl)?.scheme === "ssh";
+    this.repositoryAt(row, repoUrl, ssh ? sameHost : sameOrigin);
+    if (!ssh || use === "push") return;
     throw PerchError.validation(
       `a connection's token goes over https, and this repository's URL is an ssh one; use its https URL, or the workspace's deploy key`,
       { field: "repo_url" },
@@ -955,9 +969,10 @@ export class ConnectionsService {
     row: Connection,
     repoUrl: string | null,
     runnerId: string,
+    use: "clone" | "push",
   ): Promise<GitCredential> {
     const origins = this.gitOrigins(row);
-    if (repoUrl !== null || origins.length === 0) this.assertGitCredential(row, repoUrl ?? "");
+    if (repoUrl !== null || origins.length === 0) this.assertGitCredential(row, repoUrl ?? "", use);
     if (!(await this.mayHold(row, runnerId))) {
       throw PerchError.forbidden(
         "this project is on a member's own machine, and this connection's token is not given to it; use a connection of your own, or none to push with that machine's git sign-in",

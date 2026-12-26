@@ -15,6 +15,7 @@ import { runInit } from "./commands/init.ts";
 import { runRunner } from "./commands/runner.ts";
 import { runUpgrade } from "./commands/upgrade.ts";
 import { DataDirInUse } from "./data-lock.ts";
+import { noteUnreadDotenv } from "./dotenv.ts";
 import { currentVersion } from "./upgrade.ts";
 
 export const packageName = "@perch/cli";
@@ -61,8 +62,14 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
+/** The commands that work on what PERCH_* names: the data directory, the ports, a runner's projects. */
+const READS_SETTINGS = new Set(["dev", "demo", "doctor", "backup", "restore", "runner"]);
+
 async function dispatch(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
+  if (READS_SETTINGS.has(command ?? "") && !rest.some((one) => one === "--help" || one === "-h")) {
+    noteUnreadDotenv();
+  }
   switch (command) {
     case "dev":
       return runDev(rest);

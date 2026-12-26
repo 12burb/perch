@@ -47,6 +47,18 @@ repositories. What the project's `repo_url` says makes no difference to where th
 push goes to whatever the checkout's `origin` is, and the runner checks that too, just before it
 pushes.
 
+**https and ssh addresses.** A token goes over https, so a clone on a connection needs the
+repository's https address. After that the two are one repository: a project whose address is the ssh
+one (cloned with the deploy key, say) can be pushed and have pull requests opened on a connection, as
+long as `origin` in the checkout is the https one. When it is not, the refusal says so; in the
+project's terminal, `git remote set-url origin https://github.com/you/nest.git` changes it.
+
+A host name that only an ssh config knows, such as `git@github.com-work:you/nest.git`, is refused:
+Perch cannot tell which host it stands for. Give the project the repository's https address instead,
+with **Change address** in the [Git panel](./git.md#the-repositorys-address). To push such a project
+on a connection as well, clone it again from that address: the runner sends a credential only to the
+host it cloned from.
+
 **A machine a member connected** (`perch runner connect`) is another host as well: what it is sent
 is its owner's to read. It is given the token of its owner's own connections. A clone on the
 workspace's connection, or with the workspace's deploy key, runs on the workspace's runner instead,
@@ -294,8 +306,10 @@ This is the manifest harness. It parses the file, then exercises what it claims:
 by its own webhook scheme must verify, the same delivery with one byte changed must not, and
 somebody else's secret must not. It also says when a lane does not add up — an `mcp_oauth` lane with
 no MCP server, a paste lane with no `test_path`, a provider that signs nothing at all. Errors mean
-Perch would not work with the file and exit 1; warnings mean somebody should look. Every connector
-in this repo is put through it in CI.
+Perch would not work with the file and exit 1; warnings mean somebody should look. A note says what a
+connection made with it is no use for: a manifest without `git_hosts` is not one for git, which is right
+for most providers and wrong for a GitLab or a Gitea of your own. Every connector in this repo is put
+through it in CI.
 
 ### What a manifest can say
 
@@ -314,8 +328,9 @@ Beyond the obvious fields:
 | `account_field` | where the test call's answer says who the connection speaks as; a dotted path, for a provider that wraps it — Cloudflare's `result.id`, X's `data.username` |
 
 `api_base` and `mcp_url` can be overridden per connection, which is how a self-hosted Sentry or
-GitLab uses the same manifest as the hosted one. An `api_base` of a connection's own also says where
-its repositories are, in place of `git_hosts`.
+GitLab uses the same manifest as the hosted one. For a connector that has `git_hosts`, an `api_base` of a
+connection's own also says where its repositories are, in place of those hosts. It does not make a git
+host of a connector that has none.
 
 ## Inbound webhooks
 

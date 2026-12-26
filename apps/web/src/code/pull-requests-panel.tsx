@@ -116,30 +116,41 @@ export function PullRequestsPanel(props: {
       {!connectionId ? (
         <p className="text-sm text-fg-subtle">{t("pr.pickConnection")}</p>
       ) : open === null ? (
-        <ul aria-label={t("pr.title")} className="flex flex-col gap-1">
-          {(list.data?.pull_requests ?? []).length === 0 ? (
-            <li className="text-sm text-fg-subtle">{t("pr.none")}</li>
-          ) : (
-            (list.data?.pull_requests ?? []).map((row) => (
-              <li key={row.number}>
-                <button
-                  type="button"
-                  data-testid="pr-row"
-                  className="flex w-full flex-col gap-0.5 rounded px-2 py-1 text-left hover:bg-surface-2"
-                  onClick={() => setOpen(row.number)}
-                >
-                  <span className="truncate text-sm">
-                    #{row.number} {row.title}
-                  </span>
-                  <span className="text-xs text-fg-subtle">
-                    {row.head.branch} → {row.base.branch} · {row.author}
-                    {row.draft ? ` · ${t("pr.draft")}` : ""}
-                  </span>
-                </button>
-              </li>
-            ))
-          )}
-        </ul>
+        <>
+          {list.isPending ? <p className="text-sm text-fg-muted">{t("common.loading")}</p> : null}
+          {/* A refusal is not an empty list: without this it read as nothing to review. */}
+          {list.isError ? (
+            <p role="alert" className="break-words text-sm text-danger">
+              {said(list.error)}
+            </p>
+          ) : null}
+          {list.data ? (
+            <ul aria-label={t("pr.title")} className="flex flex-col gap-1">
+              {list.data.pull_requests.length === 0 ? (
+                <li className="text-sm text-fg-subtle">{t("pr.none")}</li>
+              ) : (
+                list.data.pull_requests.map((row) => (
+                  <li key={row.number}>
+                    <button
+                      type="button"
+                      data-testid="pr-row"
+                      className="flex w-full flex-col gap-0.5 rounded px-2 py-1 text-left hover:bg-surface-2"
+                      onClick={() => setOpen(row.number)}
+                    >
+                      <span className="truncate text-sm">
+                        #{row.number} {row.title}
+                      </span>
+                      <span className="text-xs text-fg-subtle">
+                        {row.head.branch} → {row.base.branch} · {row.author}
+                        {row.draft ? ` · ${t("pr.draft")}` : ""}
+                      </span>
+                    </button>
+                  </li>
+                ))
+              )}
+            </ul>
+          ) : null}
+        </>
       ) : (
         <div className="flex flex-col gap-2">
           <Button

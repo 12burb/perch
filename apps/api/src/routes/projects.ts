@@ -422,11 +422,11 @@ export function projectDeps(deps: Deps): ProjectDeps {
     connectionGit: {
       check: async (input) => {
         const row = await usable(input);
-        deps.connections.assertGitCredential(row, input.repoUrl);
+        deps.connections.assertGitCredential(row, input.repoUrl, "clone");
         return { own: row.ownerId === input.userId };
       },
       credential: async (input) =>
-        deps.connections.gitCredential(await usable(input), input.repoUrl, input.runnerId),
+        deps.connections.gitCredential(await usable(input), input.repoUrl, input.runnerId, "clone"),
     },
   };
 }

@@ -98,6 +98,31 @@ test_path: /me
     expect(report.findings[0]).toMatchObject({ level: "warning", field: "webhook_signature" });
   });
 
+  test("a manifest that names no git hosts is said to be none for git (ADR-0200)", async () => {
+    // From before connections were held to their hosts: it clones nothing now, and the file is
+    // otherwise as good as it was. Most providers have no repositories, so it is not a warning.
+    const gitea = (rest: string) => `
+id: gitea
+name: Gitea
+summary: A forge of somebody's own.
+auth: [token]
+api_base: https://git.example.com/api/v1
+test_path: /user
+${rest}`;
+    const without = await checkManifest(gitea(""));
+    expect(without.ok).toBe(true);
+    expect(without.findings.map((one) => one.field)).toEqual(["webhook_signature"]);
+    expect(without.notes.map((one) => one.field)).toEqual(["git_hosts"]);
+    const lines = reportLines(without);
+    expect(lines.at(-1)).toMatch(/^note {2}gitea: git_hosts — .*cannot clone, push/);
+
+    const withHosts = await checkManifest(gitea("git_hosts: [git.example.com]"));
+    expect(withHosts.notes).toEqual([]);
+    expect(reportLines(withHosts).join("\n")).not.toContain("git_hosts");
+    // A file that is not a manifest has one thing wrong with it, and that is enough.
+    expect((await checkManifest("id: x")).notes).toEqual([]);
+  });
+
   test("a manifest that claims to sign but does not is caught", async () => {
     const report = await checkManifest(`
 id: sloppy

@@ -45,6 +45,18 @@ export function isLoopback(origin: RemoteOrigin): boolean {
   return name === "localhost" || name === "::1" || /^127\.\d+\.\d+\.\d+$/.test(name);
 }
 
+/** What to do about a connection's push that would go over ssh; nothing to add for any other. */
+function overSshAdvice(origins: string[], origin: RemoteOrigin): string {
+  if (origin.scheme !== "ssh") return "";
+  const own = origins.find((one) => {
+    const at = remoteOrigin(one);
+    return at !== null && sameHost(at, origin);
+  });
+  return own
+    ? `. It goes over https: give origin the repository's https address (git remote set-url origin ${own}/OWNER/REPO.git) and push again, or push without a connection`
+    : `. If ${hostnameOf(origin)} is a name from an ssh config, Perch cannot know which host it stands for: push without a connection, or clone the project again from the repository's https address`;
+}
+
 /**
  * The transport a credential may travel over: a token over https (plain http only to this
  * machine), a deploy key over ssh.
@@ -62,7 +74,7 @@ export function assertCredentialTransport(
   if (auth.kind === "connection" && !auth.origins.includes(originText(origin))) {
     throw new RunnerRpcError(
       JSON_RPC_ERRORS.invalidParams,
-      `this connection is for ${auth.origins.join(", ")}, and this repository's origin is on ${originText(origin)}; its token is not sent there`,
+      `this connection is for ${auth.origins.join(", ")}, and this repository's origin is on ${originText(origin)}; its token is not sent there${overSshAdvice(auth.origins, origin)}`,
     );
   }
   if (auth.kind !== "ssh") {

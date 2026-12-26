@@ -670,6 +670,79 @@ describe("a connection's token goes only to the host the connection is for", () 
     expect(went.status, went.text).toBe(200);
   }, 120_000);
 
+  test("a project known by its ssh address is pushed over https, and one behind an ssh alias is told why not", async () => {
+    // The shape a clone with the deploy key leaves once somebody pointed `origin` at https: the
+    // project says ssh, and git really pushes to the connection's own host.
+    const project = await projectWith({
+      name: "By ssh",
+      repo_url: originUrl,
+      auth: { kind: "connection", connection_id: connection },
+    });
+    git(project, "checkout", "-q", "-b", "perch/by-ssh");
+    git(
+      project,
+      "-c",
+      "user.name=M",
+      "-c",
+      "user.email=m@perch.test",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "x",
+    );
+    const at = `/api/workspaces/${ws}/projects/${project}`;
+    const open = () =>
+      call(`${at}/pull-request`, member.cookie, {
+        method: "POST",
+        json: { connection_id: connection, title: "A change" },
+      });
+    const list = () => call(`${at}/pull-requests?connection_id=${connection}`, member.cookie);
+    const { hostname } = new URL(githubUrl);
+    const sshUrl = `git@${hostname}:git/o/r.git`;
+    expect((await patch(project, sshUrl)).status).toBe(200);
+    const pushed = await push(project);
+    expect(pushed.status, pushed.text).toBe(200);
+    const opened = await open();
+    expect(opened.status, opened.text).toBe(201);
+    expect((await list()).status).toBe(200);
+
+    // A clone goes to the address itself, so that one still has to be the https one.
+    const cloned = await call(`/api/workspaces/${ws}/projects/clone`, member.cookie, {
+      method: "POST",
+      json: {
+        name: "Ssh clone",
+        repo_url: sshUrl,
+        auth: { kind: "connection", connection_id: connection },
+      },
+    });
+    expect(cloned.status, cloned.text).toBe(422);
+    expect(cloned.text).toContain("use its https URL");
+
+    // A name out of somebody's ssh config, or another host: Perch cannot tell them apart.
+    for (const unknown of ["git@github.com-work:o/r.git", "ssh://git@git.example.com/o/r.git"]) {
+      expect((await patch(project, unknown)).status).toBe(200);
+      for (const refused of [await push(project), await open(), await list()]) {
+        expect(refused.status, refused.text).toBe(422);
+        expect(refused.text).toContain("this GitHub connection is for");
+        expect(refused.text).toContain("ssh config");
+        expect(refused.text).toContain("https address");
+      }
+    }
+    expect((await patch(project, originUrl)).status).toBe(200);
+    expect((await list()).status).toBe(200);
+
+    // What git really pushes to is the runner's to check, whatever the project's address says.
+    git(project, "remote", "set-url", "origin", sshUrl);
+    const overSsh = await push(project);
+    expect(overSsh.status, overSsh.text).toBe(422);
+    expect(overSsh.text).toContain("git remote set-url origin");
+    git(project, "remote", "set-url", "origin", elsewhere.repoUrl);
+    expect((await patch(project, sshUrl)).status).toBe(200);
+    expect((await push(project)).status).toBe(422);
+    expect((await open()).status).toBe(422);
+    expect(leaked()).toEqual([]);
+  }, 60_000);
+
   test("opening and reading pull requests asks the same question", async () => {
     const theirs = await projectWith({
       name: "Read",

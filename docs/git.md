@@ -42,6 +42,16 @@ for a repository somewhere else is refused with both hosts named, whatever the p
 Without a connection, Push still works for a remote that needs no credential, and Open PR is
 disabled with a line saying why.
 
+### The repository's address
+
+The panel shows where the project says its repository is, and **Change address** changes it, for
+everybody who may work in the project (`PATCH /api/workspaces/{ws}/projects/{p}` with `repo_url`). Pull
+requests and deploys go by this address, and a connection has to be for the host in it. It can be an
+https address with no user name or token in it, or an ssh one; with a connection, prefer the https one.
+
+It does not change where a push goes. That is the checkout's own remote, which `git remote set-url
+origin …` changes in the terminal.
+
 ## All four at once (task 3.7)
 
 An agent bot has nobody to press four buttons for it, so when its session finishes the same four
@@ -57,8 +67,8 @@ committed on its branch, and the card says why it was not pushed.
 
 The drawer's **Pull requests** tab is the connection's, not Perch's: it reads them live, because
 Perch keeps no copy of a pull request and a copy would be a second answer that goes stale the moment
-somebody comments in the provider's own UI. Pick a connection and it lists what is open; open one
-and you get the three things a reviewer's decision is actually made of.
+somebody comments in the provider's own UI. Pick a connection and it lists what is open, or says why it
+could not; open one and you get the three things a reviewer's decision is actually made of.
 
 ```
 GET  /api/workspaces/{ws}/projects/{p}/pull-requests?connection_id=…

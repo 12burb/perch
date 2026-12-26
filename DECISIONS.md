@@ -7927,6 +7927,15 @@ program is started in. ADR-0171 had written the first one down as the api's to d
 - **One helper, before the mint.** `ConnectionsService.gitCredential` serves clones, pushes, Open PR and
   an agent bot's shipping, `repositoryToken` the calls about pull requests. A wrong host, or a provider
   with no `git_hosts`, is a 422 naming both sides. A clone gets it before there is a project.
+  `perch connectors check` notes a manifest that names none: a note, not a warning, as most providers host
+  no repositories.
+- **A clone goes to the project's address, and a push does not.** So a clone wants the https one, and for a
+  push or Open PR the project may be known by its ssh address, as after a clone with the deploy key: the right
+  host is enough, and the runner looks at the URL git really pushes to. A name out of somebody's ssh config
+  (`github.com-work`) is a host like any other to Perch, and stays refused; the message says so.
+- **The address can be changed where it is shown**, in the Git panel, by everybody who may update the project
+  (`projects.update`, as `PATCH …/projects/{p}` has it). It moves no push: that is still the checkout's
+  remote, and the form says so.
 - **The runner holds the push to it.** A push reaches the checkout's remote, which a member changes in
   a terminal. `git.push` takes `auth: {kind: "connection", token, origins}` (additive to §7.6) and every
   push URL has to be on one of the origins, which ends ADR-0171's trust on first use. It is a kind of
@@ -7974,7 +7983,10 @@ a second layer it sees what the text does not say, such as a view that calls a f
 **The binaries read nothing where they are started.** A program from `bun build --compile` runs the
 current folder's `bunfig.toml` preload and loads its `.env`. ADR-0195 turned both off in the image;
 `scripts/compile-flags.ts` does it for `perch` and `perch-desktop`, and names `tsconfig.json` and
-`package.json`, which are off by default. Running from a checkout still reads `.env`.
+`package.json`, which are off by default. Running from a checkout still reads `.env`. Whoever had
+`PERCH_DATA_DIR` in one gets an empty Perch in `~/.perch`, so the commands that go by such settings say on
+stderr which `PERCH_*` names the file has that they were not given (`apps/cli/src/dotenv.ts`): names only,
+never a value, and only from a plain file.
 
 **Rejected.** Comparing with `project.repoUrl` alone: it is not where a push goes. An `origins` field on the
 existing `token` kind: an older runner would push without looking. A capability flag for it: the
