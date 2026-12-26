@@ -132,6 +132,8 @@ async function pane(options: {
 
 /** The socket goes while there is still a document for it to stop listening to. */
 async function leave(page: Awaited<ReturnType<typeof pane>>): Promise<void> {
+  // What was asked for comes back while there is a page to come back to.
+  await settled(client);
   resetSocket();
   await page.unmount();
 }

@@ -346,7 +346,7 @@ describe.skipIf(!rootOnLinux)(
         path: "src/app.ts",
         content: "export const a = 2;\n",
       });
-      expect(again).toEqual({ bytes: 20 });
+      expect(again).toEqual({ bytes: 20, version: expect.any(String) });
       const second = await services.handlers["git.commit"]?.({
         ...ctx,
         user_id: ALICE,
