@@ -40,5 +40,14 @@ replaced by `[redacted: NAME]` — in text, in a tool's arguments, in its output
 So an agent that prints `$DATABASE_URL` says so in a way anybody can read without learning anything,
 and the transcript that is replayed to a model later carries the name rather than the value.
 
+An agent's reply arrives a few characters at a time, so a value is usually spread over several
+events. The end of a reply that could still turn out to be one is held back until the next piece
+settles it; everything before it goes out at once. When something other than text follows, or the
+round ends, what was held is written down first (ADR-0196).
+
+The same goes for the rest of what a session was handed: the key behind its brain and the token it
+reaches Perch's own MCP gateway with. The reason a round failed is cleaned too, because it is also
+shown on a card, in a notification and over the Bot API.
+
 Values shorter than six characters are left alone: redacting every `on` in a transcript would help
 nobody.

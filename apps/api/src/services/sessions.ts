@@ -39,7 +39,7 @@ import {
   worktreeRemoveResultSchema,
 } from "@perch/events";
 import { proposedCode } from "@perch/events/code-blocks";
-import { type Redaction, redactDeep } from "@perch/policy";
+import { type Redaction, redact, redactDeep, redactStream } from "@perch/policy";
 import type { Vault } from "@perch/vault";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
@@ -358,6 +358,8 @@ export class SessionService {
   private readonly known = new Set<string>();
   /** What must not turn up in each session's transcript (task 2.13). */
   private readonly secrets = new Map<string, Redaction[]>();
+  /** The end of a reply that could still turn out to be one of those (ADR-0196). */
+  private readonly held = new Map<string, string>();
   private readonly silenceMs: number;
   private readonly inlineMs: number;
 
@@ -919,9 +921,14 @@ export class SessionService {
       this.armInline(running, round);
       const options = { mode: running.mode, userId: input.userId };
       for await (const event of engine.send(session.id, { text: prompt }, options)) {
+        if (event.type === "text") {
+          await this.hear(running, event.delta);
+          text += event.delta;
+          this.armInline(running, round);
+          continue;
+        }
         await this.record(running, event);
-        if (event.type === "text") text += event.delta;
-        else if (event.type === "permission") {
+        if (event.type === "permission") {
           // Nobody is watching this round, and the edit belongs in the buffer, not on disk.
           await engine.respondPermission(session.id, event.id, "deny", input.userId);
         } else if (event.type === "usage" && event.costUsd > 0) {
@@ -936,6 +943,8 @@ export class SessionService {
       if (round.cancelled) {
         throw new PerchError("upstream_failed", "the agent did not answer in time");
       }
+      // An engine that stopped without saying `done` has said all it is going to.
+      await this.letGo(running);
     } catch (error) {
       // The runner reconnected and forgot the session. The inline lane is long-lived, so without
       // this it would stay broken forever; the next ⌘K re-opens it, as a pane round does.
@@ -1276,8 +1285,15 @@ export class SessionService {
     // The credential goes into the engine's environment and nowhere else (AGENTS.md §1.6) — and
     // so it is on the list of what the transcript may not carry, before the engine can say a word.
     const injected = await this.engineEnv(session, as);
-    await this.secretsFor(session, injected.env ?? {});
+    const secrets = await this.secretsFor(session, injected.env ?? {});
     if (!this.known.has(session.id)) {
+      // Tools, without tokens: each server is Perch's gateway, each bearer Perch's own. Whoever
+      // reads one in the transcript could act through this session's connections, so the bearers
+      // are on the same list.
+      const tools = await this.mcpServers(session, link);
+      for (const server of tools.mcpServers ?? []) {
+        if ("token" in server) secrets.push({ key: "PERCH_GATEWAY_TOKEN", value: server.token });
+      }
       try {
         const created = await engine.createSession({
           sessionId: session.id,
@@ -1294,8 +1310,7 @@ export class SessionService {
           // Its own checkout, when it has one (task 3.14).
           ...(session.worktree ? { worktree: session.worktree } : {}),
           ...injected,
-          // Tools, without tokens: each server is Perch's gateway, each bearer Perch's own.
-          ...(await this.mcpServers(session, link)),
+          ...tools,
         });
         if (created.engineSessionId && created.engineSessionId !== session.engineSessionId) {
           await updateSession(this.deps.db, session.id, {
@@ -1395,8 +1410,14 @@ export class SessionService {
           })) {
             // Abandoned meanwhile: the session has moved on, and what this round says is not its.
             if (this.rounds.get(session.id) !== round) return;
-            const { seq } = await this.record(session, event);
-            traceEvent(round_, tools, event);
+            if (event.type === "text") {
+              await this.hear(session, event.delta);
+              this.armSilence(session, round);
+              continue;
+            }
+            const { seq, event: written } = await this.record(session, event);
+            // A trace is exported, so it gets what the transcript got.
+            traceEvent(round_, tools, written);
             if (event.type === "permission") {
               if (unattended(background.unattended, event.tool)) {
                 // Answered by the project's own policy, and the transcript says so rather than
@@ -1501,7 +1522,9 @@ export class SessionService {
   ): Promise<CodingSession> {
     const updated = await updateSession(this.deps.db, session.id, {
       status,
-      statusMessage: message,
+      // Read by the card in a channel, a notification and the Bot API: no more of a secret in it
+      // than in the transcript.
+      statusMessage: message === null ? null : redact(message, this.secrets.get(session.id) ?? []),
       ...(status === "ended" ? { endedAt: new Date() } : {}),
     });
     if (status === "ended") {
@@ -1509,6 +1532,7 @@ export class SessionService {
       // secret values) and any permission nobody answered are let go of.
       this.known.delete(session.id);
       this.secrets.delete(session.id);
+      this.held.delete(session.id);
       this.pending.delete(session.id);
     }
     await this.deps.bus.publish(
@@ -1519,15 +1543,49 @@ export class SessionService {
     return updated ?? session;
   }
 
-  /** Persists an event at the next seq and republishes it (spec §3.3). */
-  private async record(
+  /**
+   * A piece of what the agent is saying. A value split over two pieces is in neither, so the end of
+   * the text that could still be the start of one waits for the next piece (ADR-0196).
+   */
+  private async hear(session: CodingSession, delta: string): Promise<void> {
+    const secrets = this.secrets.get(session.id) ?? [];
+    const { text, held } = redactStream(this.held.get(session.id) ?? "", delta, secrets);
+    if (held) this.held.set(session.id, held);
+    else this.held.delete(session.id);
+    if (text) await this.store(session, { type: "text", delta: text });
+  }
+
+  /** What was waiting for a next piece, now that something else came instead. */
+  private async letGo(session: CodingSession): Promise<void> {
+    const held = this.held.get(session.id);
+    if (!held) return;
+    this.held.delete(session.id);
+    const text = redact(held, this.secrets.get(session.id) ?? []);
+    await this.store(session, { type: "text", delta: text });
+  }
+
+  /**
+   * Everything a session records except the agent's own words, which arrive in pieces and go
+   * through `hear`: those come first when some are still waiting, so the order is what was said.
+   */
+  private async record<E extends Exclude<SessionEvent, { type: "text" }>>(
     session: CodingSession,
-    raw: SessionEvent,
+    raw: E,
     by?: ActorContext,
-  ): Promise<{ seq: number; ts: Date }> {
+  ): Promise<{ seq: number; ts: Date; event: E }> {
+    await this.letGo(session);
     // A project's own secrets never land in the record: what is written says which name it was
     // (task 2.13). The engine still runs with the real values; only the transcript is cleaned.
     const event = redactDeep(raw, this.secrets.get(session.id) ?? []);
+    return { ...(await this.store(session, event, by)), event };
+  }
+
+  /** Persists an event at the next seq and republishes it (spec §3.3). */
+  private async store(
+    session: CodingSession,
+    event: SessionEvent,
+    by?: ActorContext,
+  ): Promise<{ seq: number; ts: Date }> {
     const stored = await appendEvent(this.deps.db, session.id, event);
     const base = { workspaceId: session.workspaceId, sessionId: session.id, seq: stored.seq };
     const wide = { ...(by ?? {}), topics: this.wide(session) };
