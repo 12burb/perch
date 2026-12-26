@@ -18,6 +18,8 @@ New projects go to the workspace's runner. To put one on a machine you connected
 its files are on: when that is somebody's machine and it is away, Perch says which machine, and does
 nothing anywhere else. Deleting a project whose runner is away removes its files when that runner is back.
 
+A round that a restart of Perch interrupted is stopped on its runner too, rather than going on unseen.
+
 A machine you connected with `perch runner connect` keeps its token for as long as you use it, and the
 Environments page names the day it ends while the machine is away. A token is for one machine: run the
 command on a second one, and the first stops and says so. A machine whose clock is off works.

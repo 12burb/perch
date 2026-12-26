@@ -101,10 +101,10 @@ the others for that address, and an invite never gives more than its sender coul
   on boot under an advisory lock (ADR-0039). On `SIGTERM` the api stops taking requests first, gives
   the ones already running up to five seconds, then stops its jobs worker and closes. The api that
   starts next settles what the restart cut off: a project setup is failed, a coding session or bot
-  reply that was mid-flight is marked as an error ("interrupted by a restart"), and the merge queue
-  picks up where it was within a minute (ADR-0165, ADR-0177). Only the `api` entrypoint does this:
-  the `supervisor`, a separate `worker`, and `backup`/`restore` boot beside a running api and leave
-  its work alone.
+  reply that was mid-flight is marked as an error ("interrupted by a restart") and stopped on its runner,
+  and the merge queue picks up where it was within a minute (ADR-0165, ADR-0177, ADR-0205). Only the
+  `api` entrypoint does this: the `supervisor`, a separate `worker`, and `backup`/`restore` boot beside
+  a running api and leave its work alone.
 - Coming from v0.4.0 or earlier: take the new `docker-compose.yml` (`perch init --force --dir .
   --public-url https://<your host>`), whose supervisor has a health check of its own; with the old one it is
   listed as unhealthy, and works. A runner container from before the upgrade says that nothing is going
