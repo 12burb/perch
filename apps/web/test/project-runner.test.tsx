@@ -13,7 +13,7 @@ import {
   templatesQuery,
 } from "../src/lib/queries.ts";
 import { resetSocket } from "../src/lib/ws.ts";
-import { fire, mount } from "./mini-dom.ts";
+import { fire, type MiniElement, mount } from "./mini-dom.ts";
 
 /** Where a project is, and what is said while that is not there (ADR-0205). */
 
@@ -110,6 +110,40 @@ test("a new project goes to the workspace's runner unless one of the person's ow
   ]);
   await page.unmount();
 });
+
+test("an upload waits for its project, says what for, and is not lost with one answer on the way", async () => {
+  const page = await shown(
+    clientWith([]),
+    <NewProjectSection workspaceId="w" canRotateKey={false} />,
+  );
+  const labelled = page.all("label").find((one) => one.textContent === "Upload files");
+  await fire(labelled?.childNodes[0] as MiniElement | undefined, "onChange");
+  // The last thing the form asks for.
+  const picker = page.all("input").at(-1);
+  await fire(picker, "onChange", { currentTarget: { files: [new File(["x"], "notes.txt")] } });
+  const answer = (status: number, body: Record<string, unknown>) =>
+    ({
+      ...(status < 400 ? { data: { id: "p", ...body } } : { error: body }),
+      response: new Response(null, { status }),
+    }) as never;
+  const waiting = "downloading the runner image";
+  get.mockResolvedValueOnce(answer(200, { status: "pending", status_message: waiting }));
+  // The network goes for a moment, and a proxy answers for an api that is restarting.
+  get.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  get.mockResolvedValueOnce(answer(502, {}));
+  get.mockResolvedValue(answer(200, { status: "ready", status_message: null }));
+  post.mockResolvedValue(answer(201, {}));
+  globalThis.FormData = Held as unknown as typeof FormData;
+  await fire(page.all("form")[0], "onSubmit", { currentTarget: { reset: () => {} } });
+  globalThis.FormData = real.form;
+  await act(async () => Bun.sleep(100));
+  expect(page.text()).toContain(waiting);
+  const sent = () => post.mock.calls.map((call) => String(call[0]).split("/").at(-1));
+  const deadline = Date.now() + 5_000;
+  while (sent().length < 2 && Date.now() < deadline) await act(async () => Bun.sleep(50));
+  expect(sent()).toEqual(["projects", "files"]);
+  await page.unmount();
+}, 20_000);
 
 test("the list says which projects are on somebody's own machine", async () => {
   const client = clientWith([

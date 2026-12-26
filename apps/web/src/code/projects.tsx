@@ -251,25 +251,37 @@ function DeployKeyCard(props: { workspaceId: string; canRotate: boolean }) {
   );
 }
 
+/** How many answers in a row may be lost, half a second apart, before the wait is given up. */
+const LOST_ANSWERS = 60;
+
 /**
  * Until the project's setup has ended, one way or the other. How long that may take is the api's to
  * say, and it does end it: a first project waits for the runner image (ADR-0205). `onWait` hears
- * what it is waiting for.
+ * what it is waiting for. A wait that long outlives a network that goes for a moment: only the api's own
+ * word that there is no such project, or a silence, ends it.
  */
 async function waitUntilReady(
   workspaceId: string,
   projectId: string,
   onWait: (message: string | null) => void,
 ): Promise<ProjectRow> {
+  let lost = 0;
   for (;;) {
-    const project = unwrap(
-      await api.GET("/api/workspaces/{ws}/projects/{project}", {
-        params: { path: { ws: workspaceId, project: projectId } },
-      }),
-    );
-    if (project.status === "ready") return project;
-    if (project.status === "error") throw new Error(project.status_message ?? t("common.error"));
-    onWait(project.status_message);
+    let project: ProjectRow | null = null;
+    try {
+      project = unwrap(
+        await api.GET("/api/workspaces/{ws}/projects/{project}", {
+          params: { path: { ws: workspaceId, project: projectId } },
+        }),
+      );
+      lost = 0;
+    } catch (error) {
+      const refused = error instanceof RequestFailed && error.status < 500;
+      if (refused || ++lost > LOST_ANSWERS) throw error;
+    }
+    if (project?.status === "ready") return project;
+    if (project?.status === "error") throw new Error(project.status_message ?? t("common.error"));
+    if (project) onWait(project.status_message);
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
 }
