@@ -101,6 +101,66 @@ describe("git methods (task 1.5)", () => {
     await expect(gitBranch(opts, { ...ctx, name: "nope" })).rejects.toThrow();
   }, 30_000);
 
+  test("a commit of named files holds those files, whatever else is staged", async () => {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy() };
+    const inHead = () => git(dir, "show", "--name-status", "--format=", "HEAD").split("\n").sort();
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    writeFileSync(join(dir, "b.txt"), "two\n");
+    // Before there is a first commit, too.
+    git(dir, "add", "b.txt");
+    await gitCommit(opts, { ...ctx, message: "first", author, paths: ["a.txt"] });
+    expect(inHead()).toEqual(["A\ta.txt"]);
+    expect(git(dir, "status", "--porcelain")).toBe("A  b.txt");
+
+    writeFileSync(join(dir, "a.txt"), "one\nmore\n");
+    writeFileSync(join(dir, "c.txt"), "new\n");
+    const second = await gitCommit(opts, {
+      ...ctx,
+      message: "second",
+      author,
+      paths: ["a.txt", "c.txt"],
+    });
+    expect(second.summary.changes).toBe(2);
+    expect(inHead()).toEqual(["A\tc.txt", "M\ta.txt"]);
+    expect(git(dir, "status", "--porcelain")).toBe("A  b.txt");
+
+    // One that is gone is a change like another, and a staged rename is one row with two names.
+    unlinkSync(join(dir, "c.txt"));
+    git(dir, "mv", "a.txt", "renamed.txt");
+    await gitCommit(opts, { ...ctx, message: "third", author, paths: ["c.txt", "renamed.txt"] });
+    expect(inHead()).toEqual(["D\tc.txt", "R100\ta.txt\trenamed.txt"]);
+    expect(git(dir, "status", "--porcelain")).toBe("A  b.txt");
+
+    // A name is a name and not a pattern.
+    writeFileSync(join(dir, "d.txt"), "d\n");
+    await expect(
+      gitCommit(opts, { ...ctx, message: "all of them", author, paths: ["*.txt"] }),
+    ).rejects.toThrow();
+    expect(git(dir, "log", "-1", "--format=%s")).toBe("third");
+  }, 30_000);
+
+  test("during a merge git commits only the whole, and the answer says so", async () => {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy() };
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    await gitCommit(opts, { ...ctx, message: "first", author });
+    await gitBranch(opts, { ...ctx, name: "other", create: true });
+    writeFileSync(join(dir, "a.txt"), "theirs\n");
+    await gitCommit(opts, { ...ctx, message: "theirs", author });
+    await gitBranch(opts, { ...ctx, name: "main" });
+    writeFileSync(join(dir, "a.txt"), "ours\n");
+    await gitCommit(opts, { ...ctx, message: "ours", author });
+    expect(Bun.spawnSync(["git", "merge", "other"], { cwd: dir }).exitCode).not.toBe(0);
+    writeFileSync(join(dir, "a.txt"), "both\n");
+    await expect(
+      gitCommit(opts, { ...ctx, message: "settled", author, paths: ["a.txt"] }),
+    ).rejects.toThrow(/merge is under way.*commit everything/);
+    const whole = await gitCommit(opts, { ...ctx, message: "settled", author });
+    expect(whole.commit).not.toBe("");
+    expect(git(dir, "rev-list", "--count", "HEAD")).toBe("4");
+  }, 30_000);
+
   test("worktrees live beside the project and go away cleanly", async () => {
     const { root, dir } = await project();
     const opts = { root, policy: runnerPolicy() };

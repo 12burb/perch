@@ -9,7 +9,10 @@ small: what changed, what to include, a message, and the two buttons that get it
 Every file git reports as changed, with what kind of change it is. Tick the ones this commit is
 about; tick nothing and the commit takes everything. That is the whole of "staging" here — Perch
 does not keep an index of its own, it passes the paths to `git commit`, so what you see is what
-lands.
+lands. What somebody else staged in the meantime, an agent or a person at the terminal, stays
+staged and out of your commit. Everything the commit takes is read for secrets first, and nothing
+is committed when something is found ([policy](./policy.md)). While a merge is under way git commits
+only the whole of it, and the panel says so.
 
 ## The message
 

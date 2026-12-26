@@ -13,7 +13,7 @@ import {
   RunnerRpcError,
   splitPatches,
 } from "@perch/events";
-import { type SimpleGit, simpleGit } from "simple-git";
+import { type CommitResult, type SimpleGit, simpleGit } from "simple-git";
 import { diffRange } from "./checkpoints.ts";
 import {
   assertPushRemote,
@@ -147,12 +147,14 @@ export async function gitCommit(options: GitOptions, params: RunnerRequestParams
     paths: params.paths ?? [],
   });
   const git = gitAt(dir, params.user_id, identity(params.author ?? undefined));
-  // `--` first: a path is a path, never an option (`--force` would stage what .gitignore hides,
-  // past the secrets scan that only sees what git status shows; ADR-0164).
-  if (params.paths && params.paths.length > 0) await git.add(["--", ...params.paths]);
-  else await git.add(["-A", "--", "."]);
-  const result = await git.commit(params.message);
+  const result = params.paths?.length
+    ? await commitOnly(git, params.message, params.paths)
+    : await commitAll(git, params.message);
   if (!result.commit) throw new Error("nothing to commit");
+  return committed(result);
+}
+
+function committed(result: CommitResult) {
   return {
     commit: result.commit,
     branch: result.branch,
@@ -162,6 +164,38 @@ export async function gitCommit(options: GitOptions, params: RunnerRequestParams
       deletions: result.summary.deletions,
     },
   };
+}
+
+async function commitAll(git: SimpleGit, message: string): Promise<CommitResult> {
+  await git.add(["-A", "--", "."]);
+  return git.commit(message);
+}
+
+/**
+ * These files and no others (ADR-0087): somebody else's `git add`, an agent's as often as not, stays
+ * staged and out of this commit. A path is a path, never an option (`--force` would stage what
+ * .gitignore hides, past the secrets scan that only sees what git status shows; ADR-0164) and never
+ * a pattern, which would take files nobody named.
+ */
+async function commitOnly(
+  git: SimpleGit,
+  message: string,
+  paths: readonly string[],
+): Promise<CommitResult> {
+  const literal = (path: string) => `:(literal)${path}`;
+  // `git status` tells a staged rename as one row under the new name; the old one goes with it.
+  const from = (await git.status()).renamed.filter((one) => paths.includes(one.to));
+  await git.add(["--", ...paths.map(literal)]);
+  const only = [...paths, ...from.map((one) => one.from)].map(literal);
+  try {
+    return await git.commit(message, ["--only", "--", ...only]);
+  } catch (error) {
+    const going = /partial commit during a ([\w-]+)/.exec(String(error))?.[1];
+    if (!going) throw error;
+    throw new Error(
+      `a ${going} is under way, and git commits one only as a whole: commit everything, or finish it in the terminal`,
+    );
+  }
 }
 
 /**

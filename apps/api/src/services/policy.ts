@@ -6,6 +6,7 @@
  * refusal into the two things a refusal has to be: an error the caller can read (451, spec §7.8)
  * and a `policy.violation` on the bus, which is what makes the card and the audit line.
  */
+import { posix } from "node:path";
 import type { Bus } from "@perch/bus";
 import type { Db, Project } from "@perch/db";
 import {
@@ -161,8 +162,8 @@ export class PolicyService {
       ignorePaths: [...DEFAULT_IGNORED_PATHS, ...(policy.secrets?.ignorePaths ?? [])],
     });
     const allowed = new Set(policy.secrets?.allowRules ?? []);
-    const wanted = paths && paths.length > 0 ? new Set(paths) : null;
-    return found.filter((one) => !allowed.has(one.rule) && (!wanted || wanted.has(one.path)));
+    const taken = takes(paths);
+    return found.filter((one) => !allowed.has(one.rule) && taken(one.path));
   }
 
   private async cached(key: string, read: () => Promise<Policy>): Promise<Policy> {
@@ -172,6 +173,18 @@ export class PolicyService {
     this.cache.set(key, { at: Date.now(), policy });
     return policy;
   }
+}
+
+/**
+ * Which files a commit of these paths takes, as git reads them: the file itself, or everything in
+ * the folder a path names, however it was spelled. None named is all of them.
+ */
+export function takes(paths?: readonly string[] | undefined): (file: string) => boolean {
+  if (!paths || paths.length === 0) return () => true;
+  const named = paths.map((path) => posix.normalize(path).replace(/\/$/, ""));
+  const files = new Set(named);
+  return (file) =>
+    files.has(file) || named.some((one) => one === "." || file.startsWith(`${one}/`));
 }
 
 /** A document that will not parse is no policy at all: a broken file never opens the gates. */

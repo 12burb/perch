@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInProcessRunner } from "@perch/runner";
@@ -244,6 +244,60 @@ describe("the git panel's routes (task 1.20)", () => {
     })) as { status: number };
     expect(through.status).toBe(201);
   }, 120_000);
+
+  test("a commit of ticked files takes nothing else that is staged, and reads what it takes", async () => {
+    const planted = `AKIA${"IOSFODNN7QQWERTY"}`;
+    const dir = join(projectsDir, ws, project);
+    const git = (...args: string[]) => {
+      const out = Bun.spawnSync(["git", ...args], { cwd: dir });
+      expect(out.exitCode, out.stderr.toString()).toBe(0);
+      return out.stdout.toString().trim();
+    };
+    const commit = (json: unknown) =>
+      call(`/api/workspaces/${ws}/projects/${project}/git/commit`, { method: "POST", json });
+    // An agent, or a person in the terminal, staged this earlier.
+    mkdirSync(join(dir, "keys"), { recursive: true });
+    writeFileSync(join(dir, "keys", "staged.txt"), `${planted}\n`);
+    git("add", "keys/staged.txt");
+    writeFileSync(join(dir, "notes.md"), "# Notes\n\nthe third line\n");
+
+    const ticked = await commit({ message: "docs: a third line", paths: ["notes.md"] });
+    expect(ticked.status, JSON.stringify(ticked.body)).toBe(201);
+    expect(git("show", "--name-only", "--format=", "HEAD")).toBe("notes.md");
+    expect(git("diff", "--cached", "--name-only")).toBe("keys/staged.txt");
+
+    // The folder it is in names it as well as its own path does, however either is written.
+    for (const path of ["keys/staged.txt", "keys", "keys/", "./keys", "."]) {
+      const refused = await commit({ message: "chore: keys", paths: [path] });
+      expect(refused.status, path).toBe(451);
+      expect(JSON.stringify(refused.body)).toContain("keys/staged.txt");
+    }
+    expect(git("log", "-1", "--format=%s")).toBe("docs: a third line");
+    git("rm", "-q", "--cached", "keys/staged.txt");
+    rmSync(join(dir, "keys"), { recursive: true });
+  }, 60_000);
+
+  test("what is staged before the first commit is read as well", async () => {
+    const made = (await call(`/api/workspaces/${ws}/projects`, {
+      method: "POST",
+      json: { name: "Unborn" },
+    })) as { body: { id: string } };
+    const unborn = made.body.id;
+    const at = `/api/workspaces/${ws}/projects/${unborn}`;
+    const deadline = Date.now() + 30_000;
+    while (((await call(at)) as { body: { status: string } }).body.status !== "ready") {
+      if (Date.now() > deadline) throw new Error("the project was never ready");
+      await Bun.sleep(50);
+    }
+    const dir = join(projectsDir, ws, unborn);
+    writeFileSync(join(dir, "first.ts"), `export const key = "AKIA${"IOSFODNN7QQWERTY"}";\n`);
+    expect(Bun.spawnSync(["git", "add", "first.ts"], { cwd: dir }).exitCode).toBe(0);
+    for (const json of [{ message: "first" }, { message: "first", paths: ["first.ts"] }]) {
+      const refused = await call(`${at}/git/commit`, { method: "POST", json });
+      expect(refused.status).toBe(451);
+      expect(JSON.stringify(refused.body)).toContain("first.ts");
+    }
+  }, 60_000);
 
   test("only the chosen files are described", () => {
     const diff = [

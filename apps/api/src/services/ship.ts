@@ -25,7 +25,7 @@ import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import type { ConnectionsService, GitCredential } from "./connections.ts";
-import type { PolicyService } from "./policy.ts";
+import { type PolicyService, takes } from "./policy.ts";
 import { openPullRequest, type PullRequest, pushBranch, pushCredential } from "./pull-requests.ts";
 import { runnerCall } from "./runners.ts";
 
@@ -210,7 +210,8 @@ const SCAN_MAX_FILES = 200;
 /**
  * Everything a commit is about to take, as one diff to read (task 2.12). `git diff` knows about
  * files git already knows about; a file the agent has just written is untracked, so its content is
- * added as if the whole thing were new — which, to history, it is.
+ * added as if the whole thing were new — which, to history, it is. So is one that is staged in a
+ * repository with no commit to compare it with.
  */
 export async function wholeChange(
   link: RunnerLink,
@@ -219,9 +220,11 @@ export async function wholeChange(
   const base = { workspace_id: input.ws, user_id: input.userId, project: input.projectId };
   const tracked = gitDiffResultSchema.parse(await runnerCall(link, "git.diff", base));
   const status = gitStatusResultSchema.parse(await runnerCall(link, "git.status", base));
-  const wanted = input.paths && input.paths.length > 0 ? new Set(input.paths) : null;
+  const taken = takes(input.paths);
+  const diffed = new Set(tracked.files.map((file) => file.path));
   const fresh = status.files
-    .filter((file) => file.index === "?" && (!wanted || wanted.has(file.path)))
+    .filter((file) => file.index === "?" || (file.index === "A" && !diffed.has(file.path)))
+    .filter((file) => taken(file.path))
     .slice(0, SCAN_MAX_FILES);
   const parts = [tracked.diff];
   for (const file of fresh) {
