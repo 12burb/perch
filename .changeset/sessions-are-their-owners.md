@@ -16,7 +16,8 @@ it thinks are the owner's, and on somebody else's session the pane says whose it
 An agent bot on a hosted runner now runs as itself: it needs a brain with a workspace key, uses the
 workspace connections it was granted, and pushes with a workspace connection. The brain in an agent
 bot's settings is now the one its sessions run on; until now it was ignored for the default for code. On its owner's own
-machine only the owner answers its permission prompts, and the card in the thread says so.
+machine only the owner answers its permission prompts, and the card in the thread says so. Deleting a
+bot now ends the sessions it had open; fork one to go on with it.
 
 A project variable that would decide where a model provider is, how an agent CLI is set up, how
 programs reach the network or what they load as they start (`OPENAI_BASE_URL`, `HTTPS_PROXY`,

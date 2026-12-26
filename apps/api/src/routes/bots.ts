@@ -759,7 +759,7 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   app.openapi(deleteRoute, async (c) => {
     const { ws, bot: id } = c.req.valid("param");
     await authorize(c, deps, "bots.write", { type: "workspace", id: ws });
-    await deps.bots.remove(await mine(c, ws, id));
+    await deps.bots.remove(await mine(c, ws, id), actorOf(c));
     return c.body(null, 204);
   });
 

@@ -390,6 +390,11 @@ Anybody in the thread can ask an agent bot for something, so what it can reach i
 A session an outside bot opens with `sessions.open` follows the same rules, except that it has no
 thread, so its prompts are always the owner's to answer.
 
+**Deleting a bot ends its sessions**, on either kind of runner, whether it is deleted by hand or because
+its directory is gone from the repository. A round that was running is stopped. What was said stays
+readable, and forking one goes on with it as yourself. Without this a session would be left with nobody
+on it but the bot's owner, and go on as them.
+
 The session's pane and the inbox stay the owner's on either kind of runner. A subscription signed in
 to a CLI belongs to the person who signed in, so an agent bot on a hosted runner needs a brain with a
 workspace key and, to push, a workspace connection. The brain is the bot's own **Brain** setting

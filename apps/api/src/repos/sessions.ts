@@ -138,6 +138,23 @@ export async function updateSession(
   return row ?? null;
 }
 
+/**
+ * The same, for a session that has not ended: ending is the last thing that happens to one, and a
+ * round that was already on its way must not bring it back (ADR-0196). Null when it has.
+ */
+export async function updateLiveSession(
+  db: Db,
+  id: string,
+  patch: SessionPatch,
+): Promise<CodingSession | null> {
+  const [row] = await db
+    .update(codingSessions)
+    .set(patch)
+    .where(and(eq(codingSessions.id, id), ne(codingSessions.status, "ended")))
+    .returning();
+  return row ?? null;
+}
+
 /** Adds a round's cost to the session's total. */
 export async function addCost(db: Db, id: string, costUsd: number): Promise<void> {
   await db

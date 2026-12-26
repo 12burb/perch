@@ -765,4 +765,75 @@ describe("a session on a hosted runner (ADR-0196)", () => {
     );
     await spec(undefined);
   }, 90_000);
+
+  test("a bot's sessions end with the bot: none of them carries on as its owner", async () => {
+    // Everything that worked for the bot was the bot's: its uid, its home, its connections. Without
+    // it the row would name nobody but Ann, and what the thread asked for would go on in her home.
+    await updateProject(booted.db.db, project, {
+      config: { run: { test: "true" }, background: { testLoop: { attempts: 1 } } },
+    });
+    const brain = (await booted.brains.profiles(ws)).find((one) => one.name === "Team");
+    if (!brain) throw new Error("no brain");
+    await booted.brains.setDefault(ws, brain.id, "code");
+    const room = await buildRoom(ws);
+    const idle = await mention(ws, room, bob, "hello");
+    await untilDone(bob, idle.sessionId);
+    await untilStatus(ann, idle.sessionId, "idle");
+    const waiting = await mention(ws, room, bob, "edit the notes");
+    await untilStatus(ann, waiting.sessionId, "needs_you");
+    const permission = await permissionOf(ann, waiting.sessionId);
+
+    const onItsWay = await booted.sessions.get(idle.sessionId);
+    if (!onItsWay) throw new Error("no session");
+
+    const from = calls.length;
+    const gone = await call(`/api/workspaces/${ws}/bots/${bot}`, ann.cookie, { method: "DELETE" });
+    expect(gone.status).toBe(204);
+    for (const { sessionId } of [idle, waiting]) {
+      const row = await untilStatus(ann, sessionId, "ended");
+      expect(row.status_message).toContain("was deleted");
+      // What was said stays, and says how it ended.
+      const last = (await events(bob, sessionId)).at(-1)?.event as { message?: string };
+      expect(last.message).toContain("Fork it to go on");
+    }
+    // The agent was told to stop, and nothing it still had to say brings its session back.
+    expect(calls.slice(from).map((one) => one.method)).toContain("session.cancel");
+    await Bun.sleep(300);
+    expect(
+      (await call<SessionBody>(`/api/sessions/${waiting.sessionId}`, ann.cookie)).body.status,
+    ).toBe("ended");
+
+    const answered = await call(
+      `/api/sessions/${waiting.sessionId}/permissions/${permission}`,
+      ann.cookie,
+      { json: { answer: "allow" } },
+    );
+    expect(answered.status).toBe(404);
+    const turn = await call<Refused>(`/api/sessions/${idle.sessionId}/turns`, ann.cookie, {
+      json: { text: "home?" },
+    });
+    expect(turn.status).toBe(409);
+    expect(turn.body.error.message).toContain("fork it");
+    // Nor one that had read the session while it was still going.
+    await expect(
+      booted.sessions.sendTurn(
+        onItsWay,
+        ann.id,
+        { text: "home?" },
+        {
+          by: { actor: { type: "user", id: ann.id }, meta: {} },
+        },
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    expect((await booted.sessions.get(idle.sessionId))?.status).toBe("ended");
+    // Nothing was done for it as Ann: no turn, and none of the agent's own tests in her home.
+    expect(calls.slice(from).filter((one) => one.params.user_id === ann.id)).toEqual([]);
+
+    // Hers to go on with, as herself and knowing it.
+    const forked = await call<SessionBody>(`/api/sessions/${idle.sessionId}/fork`, ann.cookie, {
+      method: "POST",
+    });
+    expect(forked.status).toBe(201);
+    expect(forked.body.user_id).toBe(ann.id);
+  }, 90_000);
 });

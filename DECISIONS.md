@@ -7576,6 +7576,11 @@ and nowhere else.
   allows it, else the spec's, else the workspace's default for code. Its tests,
   its commit and its push run as it does. Because an answer there acts with nobody's logins, anybody
   who may write in the thread may still give it. The same goes for a session opened over the Bot API.
+- **A bot's sessions end when it is deleted.** The delete takes the bot off their rows, which left the owner's name
+  alone on them: the next round, the testing loop's included, would have run the thread's request in the owner's
+  home. They are ended in the transaction that deletes the bot, wherever it ran, the round is stopped, and the
+  transcript says why; forking is how somebody goes on as themselves. `ended` is final for every session: a turn or a
+  round that was on its way does not bring one back.
 - **On its owner's own machine it runs as the owner**, since that runner serves nobody else, and only the
   owner answers its prompts, in the thread as in the pane. An `approve_deny` block may say `only: {id, name}`;
   it is checked where a block is answered, before the card says it was. The in-process runner of

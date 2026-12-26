@@ -68,7 +68,9 @@ branch back); they go as the owner. The merge queue does that only for a branch 
 queued: anybody else's failed branch is on its card and on the board, and the owner decides.
 
 A session an agent bot opened is prompted by whoever is in the thread, so whom it runs as is a
-question of its own: see [agent bots](bots.md#whom-it-runs-as).
+question of its own: see [agent bots](bots.md#whom-it-runs-as). It ends when its bot is deleted.
+
+An ended session stays ended. A turn sent to one is a `409`; fork it to go on.
 
 ## `@codebase` (task 2.17)
 

@@ -39,7 +39,10 @@ export type AgentBotsDeps = {
   db: Db;
   bus: Bus;
   botEvents: BotEvents;
-  sessions: Pick<SessionService, "create" | "sendTurn" | "respondPermission" | "get" | "waitsFor">;
+  sessions: Pick<
+    SessionService,
+    "create" | "sendTurn" | "respondPermission" | "get" | "waitsFor" | "wasEnded"
+  >;
   connections: ConnectionsService;
   policy: PolicyService;
   log: Logger;
@@ -115,6 +118,11 @@ export class AgentBotsService {
       status: session.status,
       url: await this.sessionUrl(project, session.id),
     };
+  }
+
+  /** The sessions of a bot that was just deleted, which ended with it. */
+  async ended(sessions: readonly CodingSession[], why: string, by: ActorContext): Promise<void> {
+    for (const session of sessions) await this.deps.sessions.wasEnded(session, why, by);
   }
 
   /** Where a person opens it: the project in Code mode with this session in the panel (§4). */

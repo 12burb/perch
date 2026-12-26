@@ -59,6 +59,7 @@ import {
   listCheckpoints,
   listEvents,
   listSessions,
+  updateLiveSession,
   updateSession,
   upsertCheckpoint,
 } from "../repos/sessions.ts";
@@ -110,6 +111,9 @@ export const ENGINE_DEFAULT_MODEL: ModelRef = { provider: "engine", modelId: "de
 
 /** Engines whose agent is never told a model: without a key from the brain it is on its own login. */
 const CHOOSES_ITS_OWN: ReadonlySet<string> = new Set(["acp", "cli-harness"]);
+
+/** What a turn on a session that is over is told. */
+const ENDED = () => PerchError.conflict("the session has ended; fork it to go on");
 
 /** A model as the policy names it. */
 const refOf = (model: ModelRef) => `${model.provider}/${model.modelId}`;
@@ -594,7 +598,7 @@ export class SessionService {
     },
   ): Promise<{ seq: number; session: CodingSession }> {
     requireSessionOwner(session, userId);
-    if (session.status === "ended") throw PerchError.conflict("the session has ended");
+    if (session.status === "ended") throw ENDED();
     // The slot is claimed before the first await: two turns arriving together both used to pass
     // this check, start two rounds, and leave the survivor untracked (ADR-0165).
     if (this.rounds.has(session.id) || this.starting.has(session.id)) {
@@ -607,6 +611,8 @@ export class SessionService {
     let round: Round;
     const mode = options.mode ?? session.mode;
     try {
+      // As it is now: whoever holds this row may have read it before the session ended.
+      if ((await this.get(session.id))?.status === "ended") throw ENDED();
       // Asked on every turn: a rule written since the session was opened holds for it too. A
       // refusal leaves the session as it was, so the turn can be sent again once it is allowed.
       await this.allowTurn(session, options.by);
@@ -632,9 +638,22 @@ export class SessionService {
         options.by,
       ));
       await updateSession(this.deps.db, session.id, { turns: session.turns + 1 });
-      updated = await this.setStatus(session, "running", null, options.by);
+      // On the books before the status says so: whatever ends the session from here on finds a round
+      // to stop, and this finds that it did (`wasEnded`).
       round = { engine, userId, timer: null, giveUp: null, cancelled: false };
       this.rounds.set(session.id, round);
+      try {
+        updated = await this.setStatus(session, "running", null, options.by);
+      } catch (error) {
+        this.rounds.delete(session.id);
+        throw error;
+      }
+      if (this.rounds.get(session.id) !== round) updated = (await this.get(session.id)) ?? updated;
+      if (updated.status === "ended") {
+        this.rounds.delete(session.id);
+        this.forget(session.id);
+        throw ENDED();
+      }
     } finally {
       this.starting.delete(session.id);
     }
@@ -755,6 +774,31 @@ export class SessionService {
       await this.abandon(session, round);
     }
     return { cancelled: true };
+  }
+
+  /**
+   * A session whose row was ended from outside its own rounds, because the bot it was for is gone
+   * (`deleteBot`, ADR-0196). The round it may be in is off the books before its engine is told to
+   * stop, so nothing it still says is the session's; then the transcript says why, and everybody
+   * watching hears that it ended.
+   */
+  async wasEnded(session: CodingSession, why: string, by: ActorContext): Promise<void> {
+    const round = this.rounds.get(session.id);
+    this.rounds.delete(session.id);
+    if (round) {
+      round.cancelled = true;
+      if (round.timer) clearTimeout(round.timer);
+      if (round.giveUp) clearTimeout(round.giveUp);
+      await round.engine.cancel(session.id).catch((error: unknown) => {
+        this.deps.log.warn(
+          { err: error, sessionId: session.id },
+          "cancel did not reach the engine",
+        );
+      });
+    }
+    await this.record(session, { type: "error", message: why }, by);
+    this.forget(session.id);
+    await this.announce(session, "ended", by);
   }
 
   checkpoints(session: CodingSession): Promise<SessionCheckpoint[]> {
@@ -1529,6 +1573,7 @@ export class SessionService {
               continue;
             }
             const { seq, event: written } = await this.record(session, event);
+            if (this.rounds.get(session.id) !== round) return;
             // A trace is exported, so it gets what the transcript got.
             traceEvent(round_, tools, written);
             if (event.type === "permission") {
@@ -1565,6 +1610,8 @@ export class SessionService {
               break;
             }
           }
+          // Ended from outside meanwhile, and its engine fell silent without a word: the same.
+          if (this.rounds.get(session.id) !== round) return;
           if (!ended) {
             await this.record(session, { type: "done" });
             await this.setStatus(session, "idle");
@@ -1603,6 +1650,7 @@ export class SessionService {
           if (error instanceof EngineError && error.code === "unknown_session") {
             this.known.delete(session.id);
           }
+          if (this.rounds.get(session.id) !== round) return;
           try {
             await this.record(session, { type: "error", message });
             await this.setStatus(session, "error", message);
@@ -1633,27 +1681,42 @@ export class SessionService {
     message: string | null = null,
     by?: ActorContext,
   ): Promise<CodingSession> {
-    const updated = await updateSession(this.deps.db, session.id, {
+    // Only while it is still going: an ended session is not brought back by a round, or a turn, that
+    // was on its way when it ended.
+    const updated = await updateLiveSession(this.deps.db, session.id, {
       status,
       // Read by the card in a channel, a notification and the Bot API: no more of a secret in it
       // than in the transcript.
       statusMessage: message === null ? null : redact(message, this.secrets.get(session.id) ?? []),
       ...(status === "ended" ? { endedAt: new Date() } : {}),
     });
-    if (status === "ended") {
-      // Nothing more will arrive for it: its engine handle, its redaction list (which holds the
-      // secret values) and any permission nobody answered are let go of.
-      this.known.delete(session.id);
-      this.secrets.delete(session.id);
-      this.held.delete(session.id);
-      this.pending.delete(session.id);
-    }
+    if (!updated) return (await getSession(this.deps.db, session.id)) ?? session;
+    if (status === "ended") this.forget(session.id);
+    await this.announce(session, status, by);
+    return updated;
+  }
+
+  /**
+   * Nothing more will arrive for it: its engine handle, its redaction list (which holds the secret
+   * values) and any permission nobody answered are let go of.
+   */
+  private forget(sessionId: string): void {
+    this.known.delete(sessionId);
+    this.secrets.delete(sessionId);
+    this.held.delete(sessionId);
+    this.pending.delete(sessionId);
+  }
+
+  private async announce(
+    session: CodingSession,
+    status: SessionStatus,
+    by?: ActorContext,
+  ): Promise<void> {
     await this.deps.bus.publish(
       "session.status",
       { workspaceId: session.workspaceId, sessionId: session.id, status },
       { ...(by ?? {}), topics: this.wide(session) },
     );
-    return updated ?? session;
   }
 
   /**
@@ -1686,10 +1749,12 @@ export class SessionService {
     raw: E,
     by?: ActorContext,
   ): Promise<{ seq: number; ts: Date; event: E }> {
+    // Taken before anything is waited for: the list goes when the session ends.
+    const secrets = this.secrets.get(session.id) ?? [];
     await this.letGo(session);
     // A project's own secrets never land in the record: what is written says which name it was
     // (task 2.13). The engine still runs with the real values; only the transcript is cleaned.
-    const event = redactDeep(raw, this.secrets.get(session.id) ?? []);
+    const event = redactDeep(raw, secrets);
     return { ...(await this.store(session, event, by)), event };
   }
 

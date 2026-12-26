@@ -53,6 +53,7 @@ import type {
   BotToolCall,
   ChainMode,
   Channel,
+  CodingSession,
   Connection,
   Db,
   Message,
@@ -184,6 +185,8 @@ export type AgentSessions = {
     /** The brain the bot was given; without one, the workspace's default for code. */
     modelProfileId?: string;
   }): Promise<{ sessionId: string; project: string; status: string; url: string }>;
+  /** Lets go of sessions that were ended with their bot: their rounds, and everybody watching. */
+  ended(sessions: readonly CodingSession[], why: string, by: ActorContext): Promise<void>;
 };
 
 export type BotsOptions = {
@@ -1582,9 +1585,12 @@ export class BotsService {
     return updated;
   }
 
-  async remove(bot: Bot): Promise<void> {
+  /** Deletes a bot, whoever asks: its own page, or a repository its directory is gone from. */
+  async remove(bot: Bot, by: ActorContext): Promise<void> {
     await this.reschedule({ ...bot, status: "disabled" });
-    await deleteBot(this.deps.db, bot.id);
+    const why = `@${bot.handle}, the bot this session was for, was deleted. Fork it to go on yourself.`;
+    const sessions = await deleteBot(this.deps.db, bot.id, why);
+    await this.deps.agents?.ended(sessions, why, by);
   }
 
   /** Putting a bot in a channel makes it a member of it: it reads and writes as itself. */
