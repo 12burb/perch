@@ -296,6 +296,97 @@ describe("landing a branch (task 3.15)", () => {
     // and Windows CI needs it (the default five ran out at 5219 ms on run 35147885279).
   }, 30_000);
 
+  /** A branch with one committed file on it, in no worktree: what somebody made in the Git panel. */
+  function branchWith(dir: string, branch: string, file: string, body: string): void {
+    const was = git(dir, "rev-parse", "--abbrev-ref", "HEAD");
+    git(dir, "checkout", "-q", "-b", branch, "main");
+    writeFileSync(join(dir, file), body);
+    git(dir, "add", file);
+    git(dir, "-c", "user.name=T", "-c", "user.email=t@perch.test", "commit", "-qm", file);
+    git(dir, "checkout", "-q", was);
+  }
+
+  test("the project directory stays on the branch somebody is working on, and the base moves", async () => {
+    const { dir, opts } = await repoWithTwoBranches();
+    git(dir, "checkout", "-q", "-b", "robins", "main");
+    writeFileSync(join(dir, "draft.txt"), "half a thought\n");
+    // The first is a fast-forward and the second has to be replayed; neither happens here.
+    for (const branch of ["perch/one", "perch/two"]) {
+      const landed = await gitMerge(opts, { ...ctx, branch, into: "main" });
+      expect(landed).toEqual({ merged: true, head: git(dir, "rev-parse", "main") });
+    }
+    expect(git(dir, "ls-tree", "--name-only", "main").split("\n")).toEqual([
+      "base.txt",
+      "one.txt",
+      "two.txt",
+    ]);
+    expect(git(dir, "rev-parse", "--abbrev-ref", "HEAD")).toBe("robins");
+    expect(existsSync(join(dir, "one.txt"))).toBe(false);
+    expect(readFileSync(join(dir, "draft.txt"), "utf8")).toBe("half a thought\n");
+    // The branch that was replayed is what landed, in the ref and in its own worktree.
+    expect(git(dir, "rev-parse", "perch/two")).toBe(git(dir, "rev-parse", "main"));
+    const own = join(`${dir}.worktrees`, "perch-two");
+    expect(existsSync(join(own, "one.txt"))).toBe(true);
+    expect(git(own, "status", "--porcelain")).toBe("");
+  }, 30_000);
+
+  test("an uncommitted edit in the project directory is not the branch's conflict", async () => {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy() };
+    writeFileSync(join(dir, "README.md"), "# the site\n");
+    await gitCommit(opts, { ...ctx, message: "first", author });
+    for (const name of ["one", "two", "three"]) branchWith(dir, name, `${name}.txt`, `${name}\n`);
+    writeFileSync(join(dir, "README.md"), "# the site, as I would have it\n");
+    for (const branch of ["one", "two"]) {
+      expect(await gitMerge(opts, { ...ctx, branch, into: "main" })).toMatchObject({
+        merged: true,
+      });
+    }
+    // The directory is on the base, so it has what landed, and the edit is as it was.
+    expect(readFileSync(join(dir, "two.txt"), "utf8")).toBe("two\n");
+    expect(git(dir, "status", "--porcelain")).toBe("M README.md");
+    expect(readFileSync(join(dir, "README.md"), "utf8")).toContain("as I would have it");
+    // Where it was replayed is gone again.
+    expect(git(dir, "worktree", "list").split("\n")).toHaveLength(1);
+
+    // A file of theirs where the branch brings one: git leaves it alone, and so nothing lands. That
+    // is not two sides disagreeing, and the agent that wrote the branch could do nothing about it.
+    writeFileSync(join(dir, "three.txt"), "mine\n");
+    const before = git(dir, "rev-parse", "main");
+    const refused = await gitMerge(opts, { ...ctx, branch: "three", into: "main" });
+    expect(refused).toMatchObject({ merged: false, conflict: false });
+    expect(refused.reason).toContain("three.txt");
+    expect(refused.reason).toContain("project directory");
+    expect(git(dir, "rev-parse", "main")).toBe(before);
+    expect(readFileSync(join(dir, "three.txt"), "utf8")).toBe("mine\n");
+  }, 30_000);
+
+  test("a branch with nothing of its own says so, and does not count as landed", async () => {
+    const { dir, opts } = await repoWithTwoBranches();
+    git(dir, "branch", "empty", "main");
+    const refused = await gitMerge(opts, { ...ctx, branch: "empty", into: "main" });
+    expect(refused).toMatchObject({ merged: false, conflict: false });
+    expect(refused.reason).toMatch(/nothing to land/);
+    // And the second time the same branch comes round.
+    expect((await gitMerge(opts, { ...ctx, branch: "perch/one", into: "main" })).merged).toBe(true);
+    expect((await gitMerge(opts, { ...ctx, branch: "perch/one", into: "main" })).merged).toBe(
+      false,
+    );
+  }, 30_000);
+
+  test("a branch checked out in the project directory lands without the directory moving", async () => {
+    const { dir, opts } = await repoWithTwoBranches();
+    branchWith(dir, "mine", "mine.txt", "mine\n");
+    expect((await gitMerge(opts, { ...ctx, branch: "perch/one", into: "main" })).merged).toBe(true);
+    git(dir, "checkout", "-q", "mine");
+    const at = git(dir, "rev-parse", "HEAD");
+    expect((await gitMerge(opts, { ...ctx, branch: "mine", into: "main" })).merged).toBe(true);
+    expect(git(dir, "ls-tree", "--name-only", "main").split("\n")).toContain("mine.txt");
+    expect(git(dir, "rev-parse", "--abbrev-ref", "HEAD")).toBe("mine");
+    expect(git(dir, "rev-parse", "HEAD")).toBe(at);
+    expect(git(dir, "status", "--porcelain")).toBe("");
+  }, 30_000);
+
   test("two branches whose names flatten to one directory never share a checkout", async () => {
     const { root, dir } = await project();
     const opts = { root, policy: runnerPolicy() };

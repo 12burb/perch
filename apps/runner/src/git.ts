@@ -4,10 +4,12 @@
  * pushes (credentials the same way a clone gets them: helper or key file, never argv). Every write
  * goes through the policy hook.
  */
+import { randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, rmSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import {
   BRANCH_NAME,
+  type GitMergeResult,
   JSON_RPC_ERRORS,
   type RunnerRequestParams,
   RunnerRpcError,
@@ -578,64 +580,137 @@ export async function worktreeRemove(
   return { removed: true };
 }
 
-/** The directory a branch is checked out in, when one of this project's worktrees has it. */
-async function worktreeFor(git: SimpleGit, branch: string): Promise<string | null> {
-  return (await listWorktrees(git)).find((one) => one.branch === branch)?.path ?? null;
+/** What a rebase came to: the commit the branch would be at, or why there is none. */
+type Replayed = { head: string } | { conflict: boolean; reason: string };
+
+/**
+ * A branch replayed onto another, in a worktree made for that and removed again. Never where
+ * somebody works: git rebases a checkout, and the project's own directory is the one people have
+ * open, while a branch's own worktree has whatever its checks left there.
+ */
+async function replay(
+  params: RunnerRequestParams<"git.merge">,
+  input: { dir: string; tip: string; into: string },
+): Promise<Replayed> {
+  const git = gitAt(input.dir, params.user_id, identity());
+  const beside = worktreesDir(input.dir);
+  prepareWorktreesDir(beside);
+  const remove = async (path: string) => {
+    try {
+      await git.raw(["worktree", "remove", "--force", path]);
+    } catch {
+      asUserFs(params.user_id, () => rmSync(path, { recursive: true, force: true }));
+      await git.raw(["worktree", "prune"]);
+    }
+  };
+  // A dot in front, which no branch name has, so no branch's own directory is ever in the way.
+  const landing = ".landing-";
+  for (const one of await listWorktrees(git)) {
+    // Left by a runner that stopped half-way: a project lands one branch at a time.
+    if (basename(one.path).startsWith(landing)) await remove(one.path).catch(() => undefined);
+  }
+  const path = join(beside, `${landing}${randomBytes(4).toString("hex")}`);
+  try {
+    await git.raw(["worktree", "add", "--detach", path, input.tip]);
+    const there = gitAt(path, params.user_id, identity());
+    try {
+      await there.raw(["rebase", input.into]);
+    } catch (error) {
+      // Two sides that disagree leave files with both of them in. Anything else git refused is
+      // not for whoever wrote the branch to resolve.
+      const disputed = await plain(path, params.user_id, [
+        "diff",
+        "--name-only",
+        "--diff-filter=U",
+      ]).catch(() => "");
+      await there.raw(["rebase", "--abort"]).catch(() => undefined);
+      return {
+        conflict: disputed.trim() !== "",
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+    return { head: (await there.revparse(["HEAD"])).trim() };
+  } finally {
+    await remove(path).catch(() => undefined);
+  }
 }
 
 /**
  * Land a branch on another one (spec §5.7 "merge queue with rebase, conflict detection"; task
- * 3.15, ADR-0131).
+ * 3.15, ADR-0131, ADR-0202).
  *
  * Rebase then fast-forward, both here, because a queue landing two branches has to do this as one
- * operation or the second one is racing the first. The rebase runs in the branch's own worktree
- * when it has one — git will not rebase a branch that is checked out somewhere else, and after
- * task 3.14 it usually is.
+ * operation or the second one is racing the first. The rebase has a directory of its own, and the
+ * base moves without anybody's checkout being switched: the project's directory follows only when it
+ * is on the base, by git's own fast-forward, which leaves what is not committed there as it is and
+ * refuses when that is in the way.
  *
  * A conflict is not an error: it is the answer, and the queue turns it into something the agent is
- * asked to fix.
+ * asked to fix. Nor is a branch with nothing to land, which is not said to have landed.
  */
-export async function gitMerge(options: GitOptions, params: RunnerRequestParams<"git.merge">) {
-  // Both names reach `git rebase` and `git merge` as bare arguments: `--exec=…` there is a
-  // command run past the policy, so they are names here or nothing (ADR-0164).
+export async function gitMerge(
+  options: GitOptions,
+  params: RunnerRequestParams<"git.merge">,
+): Promise<GitMergeResult> {
+  // Both names reach git as bare arguments: `--exec=…` there is a command run past the policy, so
+  // they are names here or nothing (ADR-0164).
   assertBranchName(params.branch);
   if (params.into !== undefined) assertBranchName(params.into);
   const dir = dirOf(options, params);
   const git = gitAt(dir, params.user_id, identity());
   enforce(options.policy, { kind: "git.branch", project: params.project, branch: params.branch });
+  const refused = (reason: string, conflict = false) => ({ merged: false, conflict, reason });
   const into = params.into ?? (await git.revparse(["--abbrev-ref", "HEAD"])).trim();
-  if (!into || into === "HEAD")
-    return { merged: false, reason: "no branch to land on (detached HEAD)" };
+  if (!into || into === "HEAD") return refused("no branch to land on (detached HEAD)");
   assertBranchName(into);
-  if (params.branch === into) return { merged: false, reason: "a branch cannot land on itself" };
+  if (params.branch === into) return refused("a branch cannot land on itself");
 
-  if (params.rebase !== false) {
-    const where = (await worktreeFor(git, params.branch)) ?? dir;
-    const rebase = gitAt(where, params.user_id, identity());
-    const onSpot = where === dir;
-    try {
-      // In the project directory the branch is not checked out, so say which one to rebase.
-      await rebase.raw(onSpot ? ["rebase", into, params.branch] : ["rebase", into]);
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      await rebase.raw(["rebase", "--abort"]).catch(() => undefined);
-      // Put the project directory back on `into` if the on-the-spot rebase left it detached.
-      if (onSpot) await git.raw(["checkout", into]).catch(() => undefined);
-      return { merged: false, conflict: true, reason };
-    }
-    if (onSpot) await git.raw(["checkout", into]).catch(() => undefined);
+  const tip = (await git.revparse(["--verify", `refs/heads/${params.branch}^{commit}`])).trim();
+  const base = (await git.revparse(["--verify", `refs/heads/${into}^{commit}`])).trim();
+  const own = (await git.raw(["rev-list", "--count", `${base}..${tip}`])).trim();
+  const nothing = `nothing to land: every commit on \`${params.branch}\` is on \`${into}\` already`;
+  if (own === "0") return refused(nothing);
+
+  let head = tip;
+  const shared = await git.raw(["merge-base", base, tip]).catch(() => "");
+  if (shared.trim() !== base) {
+    if (params.rebase === false) return refused(`\`${params.branch}\` is behind \`${into}\``);
+    const replayed = await replay(params, { dir, tip, into });
+    if ("reason" in replayed) return refused(replayed.reason, replayed.conflict);
+    head = replayed.head;
+    if (head === base) return refused(nothing);
   }
 
+  const worktrees = await listWorktrees(git);
+  const holding = (branch: string) =>
+    worktrees.find((one) => one.branch === branch && existsSync(one.path))?.path ?? null;
+  const move = (branch: string, to: string, from: string) =>
+    git.raw(["update-ref", "-m", `land ${params.branch}`, `refs/heads/${branch}`, to, from]);
+  const baseAt = holding(into);
   try {
-    const head = await git.revparse(["--abbrev-ref", "HEAD"]);
-    if (head.trim() !== into) await git.raw(["checkout", into]);
-    await git.raw(["merge", "--ff-only", params.branch]);
+    if (baseAt) await gitAt(baseAt, params.user_id, identity()).raw(["merge", "--ff-only", head]);
+    else await move(into, head, base);
   } catch (error) {
-    return {
-      merged: false,
-      conflict: true,
-      reason: error instanceof Error ? error.message : String(error),
-    };
+    const said = error instanceof Error ? error.message.trim() : String(error);
+    if (!baseAt) return refused(said);
+    const where = samePath(baseAt, dir) ? "the project directory" : baseAt;
+    return refused(
+      `\`${into}\` is checked out in ${where}, and what is not committed there is in the way: ${said}`,
+    );
   }
-  return { merged: true, head: (await git.revparse(["HEAD"])).trim() };
+
+  // The branch is what landed, so that a second look at it finds nothing left to land. Not in the
+  // project's directory: whoever has it checked out there goes on where they are.
+  if (head !== tip) {
+    const branchAt = holding(params.branch);
+    try {
+      if (!branchAt) await move(params.branch, head, tip);
+      else if (!samePath(branchAt, dir)) {
+        await gitAt(branchAt, params.user_id, identity()).raw(["reset", "--keep", head]);
+      }
+    } catch {
+      // It has landed either way; the branch stays as it was written.
+    }
+  }
+  return { merged: true, head };
 }
