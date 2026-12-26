@@ -194,18 +194,16 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
 
   /**
    * Resolves the workspace and checks the caller. Shared by both doors, because the only difference
-   * between them is how the URL spells the workspace and the port.
+   * between them is how the URL spells the workspace and the port. Somebody who is not let in is told
+   * the same whether there is such a workspace or not.
    */
   async function enter(
     c: Context<AppEnv>,
     target: PreviewTarget,
-  ): Promise<{ workspace: Workspace; admission: Admission }> {
+  ): Promise<{ workspace: Workspace; admission: Admission | { signIn: string } }> {
     const workspace = await deps.previews.workspaceOf(target.workspace);
-    if (!workspace) throw PerchError.notFound("preview");
-    const admission = await admitted(c, deps, workspace, target.port);
-    if (!admission) {
-      throw PerchError.forbidden("this preview is not yours to open", { port: target.port });
-    }
+    const admission = workspace && (await admitted(c, deps, workspace, target.port));
+    if (!workspace || !admission) throw PerchError.notFound("preview");
     return { workspace, admission };
   }
 
@@ -303,6 +301,10 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
   /** One preview request: a socket upgrade, or a proxied round trip. */
   return async (c, next, target) => {
     const { workspace, admission } = await enter(c, target);
+    if ("signIn" in admission) {
+      c.header("cache-control", "no-store");
+      return c.redirect(admission.signIn, 302);
+    }
     const asked = target.path.split("?")[0];
     // A Preview tab that is still open, with a newer ticket (ADR-0197). Whether the runner is there
     // just now has nothing to do with it.
@@ -470,14 +472,15 @@ type Admission = {
 /**
  * Whether this caller may open this port: a member of the workspace, or the holder of a live share
  * for that port. A share arrives on the query string once and becomes a cookie, so the dev server's
- * own links keep working without the token trailing through every URL.
+ * own links keep working without the token trailing through every URL. One that is for members sends a
+ * browser that is not known to be one's to sign in, which is on Perch's own address.
  */
 async function admitted(
   c: Context<AppEnv>,
   deps: Deps,
   workspace: Workspace,
   port: number,
-): Promise<Admission | null> {
+): Promise<Admission | { signIn: string } | null> {
   const user = c.get("user");
   const credential = c.get("credential");
   // An api token gets in as its owner only with the read scope and, if bound, in its own workspace.
@@ -521,8 +524,20 @@ async function admitted(
 
   const fromQuery = url.searchParams.get(SHARE_QUERY) ?? "";
   const token = fromQuery || getCookie(c, SHARE_COOKIE) || "";
-  const share = await deps.previews.shareFor(token, { workspaceId: workspace.id, port });
-  if (!share) return null;
+  const known = await deps.previews.shareFor(token, { workspaceId: workspace.id, port });
+  if (!known) return null;
+  // Whoever has a link of this workspace's knows that there is one, and may know what became of it.
+  if (!known.opens) {
+    throw PerchError.forbidden("this link does not open this preview, or no longer does", { port });
+  }
+  const { share } = known;
+  if (!share.public) {
+    if (!isNavigation(c)) {
+      throw PerchError.forbidden("this link is for members of its workspace", { port });
+    }
+    const { origin } = new URL(deps.env.publicUrl);
+    return { signIn: `${origin}/api/preview-shares/${share.id}/open` };
+  }
   return {
     // A shared preview acts for whoever shared it: that is whose runner it is.
     by: { workspaceId: workspace.id, userId: share.createdBy, share },

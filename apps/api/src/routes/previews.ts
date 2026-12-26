@@ -109,8 +109,10 @@ const listRoute = createRoute({
 const shareBody = z
   .object({
     path: z.string().max(2048).optional(),
-    /** A link anyone with it may open, rather than one only signed-in members may. */
-    public: z.boolean().default(false),
+    public: z.boolean().default(false).openapi({
+      description:
+        "A link anyone who has it may open. Left out, it is one for the workspace's members, who are asked to sign in first.",
+    }),
     expires_in_hours: z.number().int().min(1).max(720).optional(),
   })
   .openapi("PreviewShareCreate");
@@ -185,6 +187,22 @@ const createShareRoute = createRoute({
       content: { "application/json": { schema: createdShareSchema } },
     },
     ...errorResponses(403, 404, 409),
+  },
+});
+
+/**
+ * Where a link for members only sends a browser that is not known to be one: Perch's own address,
+ * where the session is, and from there back to the preview with a ticket (ADR-0209).
+ */
+const openShareRoute = createRoute({
+  method: "get",
+  path: "/api/preview-shares/{id}/open",
+  tags: ["previews"],
+  summary: "Open a share link that is for the workspace's members, in a browser",
+  request: { params: shareParam },
+  responses: {
+    302: { description: "To the preview, or to sign in first" },
+    ...errorResponses(404, 409),
   },
 });
 
@@ -636,6 +654,22 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       by: actorOf(c),
     });
     return c.json({ ...toShare(created.share), url: created.url }, 201);
+  });
+
+  app.openapi(openShareRoute, async (c) => {
+    const { id } = c.req.valid("param");
+    c.header("cache-control", "no-store");
+    const credential = c.get("credential");
+    if (!credential) {
+      const back = encodeURIComponent(`/api/preview-shares/${id}/open`);
+      return c.redirect(`${new URL(deps.env.publicUrl).origin}/sign-in?redirect=${back}`, 302);
+    }
+    const share = await getShare(deps.db.db, id);
+    if (!share) throw PerchError.notFound("preview share");
+    await authorize(c, deps, "previews.read", { type: "workspace", id: share.workspaceId });
+    const address = await deps.previews.openShare(share, currentUser(c).id, credential);
+    if (!address) throw PerchError.notFound("preview share");
+    return c.redirect(address, 302);
   });
 
   app.openapi(revokeRoute, async (c) => {

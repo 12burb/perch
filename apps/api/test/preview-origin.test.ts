@@ -163,10 +163,10 @@ describe("getting in without Perch's cookie", () => {
     expect(next.status).toBe(200);
     // It is a ticket for one port, and nothing at all to Perch.
     const other = await fetch(`${previews}/p/${ws}/${devPort + 1}/`, { headers: { cookie: jar } });
-    expect(other.status).toBe(403);
+    expect(other.status).toBe(404);
     const me = await fetch(`${base}/api/me`, { headers: { cookie: jar } });
     expect(me.status).toBe(403);
-    expect((await fetch(`${previews}${at}/`)).status).toBe(403);
+    expect((await fetch(`${previews}${at}/`)).status).toBe(404);
   });
 
   test("a tab that stays open hands over a newer ticket, and the dev server is not asked", async () => {
@@ -179,9 +179,9 @@ describe("getting in without Perch's cookie", () => {
       `perch_preview_ticket=${newest}; Path=${at};`,
     );
     // It lets nobody in who was not: no ticket, or one that is over.
-    expect((await fetch(`${previews}${at}/__perch/ticket`)).status).toBe(403);
+    expect((await fetch(`${previews}${at}/__perch/ticket`)).status).toBe(404);
     const over = await fetch(`${previews}${at}/__perch/ticket?perch_preview=${await aged(-1)}`);
-    expect(over.status).toBe(403);
+    expect(over.status).toBe(404);
     expect(world.asked.slice(before)).toEqual([]);
   });
 

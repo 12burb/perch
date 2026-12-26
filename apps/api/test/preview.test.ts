@@ -2,7 +2,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { schema } from "@perch/db";
 import { createInProcessRunner } from "@perch/runner";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -292,16 +294,24 @@ describe("the preview proxy (task 1.18)", () => {
       `perch_preview_ticket=${found?.ticket}; Path=/; HttpOnly;`,
     );
 
-    // Signed out is not a member.
-    const anonymous = await fetch(`${previews}/p/${ws}/${devPort}/`);
-    expect(anonymous.status).toBe(403);
-
-    // Somebody else's session is not a membership either.
+    // Signed out is not a member, and somebody else's session is not a membership either. Neither is
+    // told whether there is such a workspace: it answers as one that nobody has.
     const stranger = await signUp("Stranger", "stranger-preview@perch.test");
-    const refused = await fetch(`${previews}/p/${ws}/${devPort}/`, {
-      headers: { cookie: stranger.cookie },
-    });
-    expect(refused.status).toBe(403);
+    const says = async (address: string, host?: string) =>
+      Promise.all(
+        ["", stranger.cookie].map(async (as) => {
+          const headers = { cookie: as, ...(host ? { host } : {}) };
+          const res = await fetch(address, { headers });
+          const { error } = (await res.json()) as { error: unknown };
+          return { status: res.status, error };
+        }),
+      );
+    const nobodys = await says(`${previews}/p/no-such-nest/${devPort}/`);
+    expect(nobodys.map((one) => one.status)).toEqual([404, 404]);
+    expect(await says(`${previews}/p/${ws}/${devPort}/`)).toEqual(nobodys);
+    expect(await says(`${previews}/p/${slug}/${devPort}/`)).toEqual(nobodys);
+    expect(await says(`${base}/`, `${devPort}--${slug}.${DOMAIN}`)).toEqual(nobodys);
+    expect(await says(`${base}/`, `${devPort}--no-such-nest.${DOMAIN}`)).toEqual(nobodys);
 
     // The proxy reaches only what a runner is serving (spec §5.6) — never the database.
     const forbiddenPort = await fetch(`${previews}/p/${ws}/5432/`, { headers: { cookie } });
@@ -375,5 +385,55 @@ describe("the preview proxy (task 1.18)", () => {
     // Revoking twice is a conflict, not a second revocation.
     const again = await call(`/api/preview-shares/${shareId}`, cookie, { method: "DELETE" });
     expect(again.status).toBe(409);
+  }, 30_000);
+
+  test("a link nobody said is public is for members, who sign in to Perch first", async () => {
+    const made = (await call(
+      `/api/workspaces/${ws}/projects/${project}/previews/${devPort}/share`,
+      cookie,
+      { method: "POST", json: { path: "/about" } },
+    )) as { body: { id: string; url: string; public: boolean } };
+    expect(made.body.public).toBe(false);
+    const token = new URL(made.body.url).searchParams.get("perch_share");
+    const host = `${devPort}--${slug}.${DOMAIN}`;
+    const open = (headers: Record<string, string> = {}) =>
+      fetch(`${base}/about?perch_share=${token}`, {
+        headers: { host, ...headers },
+        redirect: "manual",
+      });
+    // Whoever has it is sent to Perch's own address, which is where the session is.
+    const sent = await open({ "sec-fetch-mode": "navigate" });
+    expect(sent.status).toBe(302);
+    const at = `/api/preview-shares/${made.body.id}/open`;
+    expect(sent.headers.get("location")).toBe(`${base}${at}`);
+    expect(sent.headers.getSetCookie()).toEqual([]);
+    expect((await open({ "sec-fetch-mode": "cors" })).status).toBe(403);
+
+    const asks = (as: string) =>
+      fetch(`${base}${at}`, { headers: { cookie: as }, redirect: "manual" });
+    expect((await asks("")).headers.get("location")).toBe(
+      `${base}/sign-in?redirect=${encodeURIComponent(at)}`,
+    );
+    const stranger = await signUp("Passer-by", "passer-by-preview@perch.test");
+    expect((await asks(stranger.cookie)).status).toBe(404);
+    // A member goes back to the preview, with a ticket of their own and to the page that was shared.
+    const back = new URL((await asks(cookie)).headers.get("location") ?? "");
+    expect([back.host, back.pathname]).toEqual([`${host}:${new URL(base).port}`, "/about"]);
+    const there = await fetch(`${base}${back.pathname}${back.search}`, { headers: { host } });
+    expect(there.status).toBe(200);
+
+    // Over is over, there as well; and it is gone from the list.
+    const listed = async () => {
+      const res = await call(`/api/workspaces/${ws}/projects/${project}/previews`, cookie);
+      return (res.body as { shares: { id: string }[] }).shares.map((one) => one.id);
+    };
+    expect(await listed()).toContain(made.body.id);
+    await booted.db.db
+      .update(schema.previewShares)
+      .set({ expiresAt: new Date(Date.now() - 1_000) })
+      .where(eq(schema.previewShares.id, made.body.id));
+    expect(await listed()).not.toContain(made.body.id);
+    expect((await asks(cookie)).status).toBe(404);
+    expect((await open()).status).toBe(403);
   }, 30_000);
 });

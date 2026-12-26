@@ -26,6 +26,7 @@ import {
   shareAllows,
   shareUrl,
   TICKET_MS,
+  TICKET_QUERY,
 } from "@perch/preview";
 import type { Vault } from "@perch/vault";
 import type { ActorContext } from "../auth/authorize.ts";
@@ -324,32 +325,40 @@ export class PreviewService {
   }
 
   /**
-   * The share a token opens, if it may open anything here (spec §5.6: expiring, revocable). It opens
-   * the preview as the member who made it, so it opens nothing once they are not one.
+   * The share of this workspace a token belongs to, and whether it opens this preview now (spec §5.6:
+   * expiring, revocable). It opens the preview as the member who made it, so it opens nothing once
+   * they are not one. Null for a token that is none of this workspace's: whoever has it is a stranger.
    */
   async shareFor(
     token: string,
     request: { workspaceId: string; port: number },
-  ): Promise<PreviewShare | null> {
+  ): Promise<{ share: PreviewShare; opens: boolean } | null> {
     if (!token) return null;
     const share = await findShareByHash(this.deps.db, await hashShareToken(token));
-    if (!share) return null;
-    const verdict = shareAllows(
-      {
-        workspaceId: share.workspaceId,
-        projectId: share.projectId,
-        runnerId: share.runnerId ?? "",
-        port: share.port,
-        path: share.path,
-        public: share.public,
-        expiresAt: share.expiresAt,
-        revokedAt: share.revokedAt,
-      },
-      request,
-    );
-    if (!verdict.ok) return null;
+    if (!share || share.workspaceId !== request.workspaceId) return null;
+    const verdict = shareAllows({ ...share, runnerId: share.runnerId ?? "" }, request);
     const maker = await findMembership(this.deps.db, share.workspaceId, share.createdBy);
-    return maker ? share : null;
+    return { share, opens: verdict.ok && maker !== null };
+  }
+
+  /**
+   * Where a link that is only for members sends one: to the preview, with a ticket of their own. Null
+   * when the link is over.
+   */
+  async openShare(
+    share: PreviewShare,
+    userId: string,
+    credential: Credential,
+  ): Promise<string | null> {
+    const { workspaceId, port, path } = share;
+    const live = shareAllows({ ...share, runnerId: share.runnerId ?? "" }, { workspaceId, port });
+    const workspace = live.ok ? await findWorkspaceById(this.deps.db, workspaceId) : null;
+    if (!workspace) return null;
+    const address = this.urlFor(workspace, port, path);
+    if (!address) throw previewsOff();
+    const url = new URL(address);
+    url.searchParams.set(TICKET_QUERY, await this.ticket(workspaceId, userId, port, credential));
+    return url.toString();
   }
 
   async shares(workspace: Workspace, project: Project): Promise<PreviewShare[]> {

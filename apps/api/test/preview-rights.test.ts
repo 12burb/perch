@@ -136,10 +136,10 @@ describe("what let it in ends", () => {
     await owner.open();
     await owner.leave();
     // The cookie reads as signed in for a few minutes more; what lets anything in is the row.
-    expect(await upgrades({ cookie: kai.cookie })).toBe(403);
-    expect(await answers({ cookie: kai.cookie })).toBe(403);
-    expect(await upgrades({}, query)).toBe(403);
-    expect(await answers({}, query)).toBe(403);
+    expect(await upgrades({ cookie: kai.cookie })).toBe(404);
+    expect(await answers({ cookie: kai.cookie })).toBe(404);
+    expect(await upgrades({}, query)).toBe(404);
+    expect(await answers({}, query)).toBe(404);
     // A share is a way in of its own, whoever else the browser says it was.
     const link = await world.share(world.cookie);
     const guest = await openAll({ cookie: kai.cookie }, `?perch_share=${link.token}`);
@@ -169,7 +169,7 @@ describe("what let it in ends", () => {
     // The same person's session is another credential.
     await bySession.open();
     await bySession.leave();
-    expect(await upgrades({}, query)).toBe(403);
+    expect(await upgrades({}, query)).toBe(404);
   }, 30_000);
 
   test("a token that runs out ends what its ticket opened, on the hour and not a minute later", async () => {
