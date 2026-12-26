@@ -12,6 +12,8 @@ export type OpenFile = {
   content: string;
   /** What the server last gave or accepted; dirty = content !== original. */
   original: string;
+  /** Which version of the file `original` is, for the save to name; null when nobody said. */
+  version: string | null;
   encoding: "utf8" | "base64";
   size: number;
   truncated: boolean;
@@ -23,6 +25,11 @@ export type OpenFile = {
   revealLine: number | null;
 };
 
+/** A file as the api reads it. */
+type FileRead = Pick<OpenFile, "content" | "encoding" | "size" | "truncated"> & {
+  version?: string;
+};
+
 type ProjectEditor = { files: OpenFile[]; active: string | null };
 
 type EditorState = {
@@ -30,30 +37,21 @@ type EditorState = {
   open: (project: string, path: string, options?: { line?: number }) => void;
   close: (project: string, path: string) => void;
   select: (project: string, path: string) => void;
-  loaded: (
-    project: string,
-    path: string,
-    file: Pick<OpenFile, "content" | "encoding" | "size" | "truncated">,
-  ) => void;
+  loaded: (project: string, path: string, file: FileRead) => void;
   failed: (project: string, path: string, error: string) => void;
   edit: (project: string, path: string, content: string) => void;
   /** Something other than the buffer wrote the file (Apply): the buffer becomes what was written. */
-  saved: (project: string, path: string, content: string) => void;
+  saved: (project: string, path: string, content: string, version?: string) => void;
   /**
    * The buffer's own save answered: what was sent is now on disk. The buffer is left alone, since
    * the person may have typed on while the write was on its way; that typing stays, and dirty.
    */
-  markSaved: (project: string, path: string, savedContent: string) => void;
+  markSaved: (project: string, path: string, savedContent: string, version?: string) => void;
   /**
    * The file was read again because it may have changed on disk: a buffer that still holds
    * `expected`, unedited, becomes what is there now. Anything else is somebody's typing, or newer.
    */
-  refreshed: (
-    project: string,
-    path: string,
-    expected: string,
-    file: Pick<OpenFile, "content" | "encoding" | "size" | "truncated">,
-  ) => void;
+  refreshed: (project: string, path: string, expected: string, file: FileRead) => void;
   setPreview: (project: string, path: string, preview: boolean) => void;
   revealed: (project: string, path: string) => void;
   /** Marks open files as stale after the disk changed underneath them (a restore, a rejected hunk); the pane fetches them again. */
@@ -84,6 +82,13 @@ function update(
   };
 }
 
+/** What was read, as what an open file holds from then on. */
+const read = (file: FileRead) => ({
+  ...file,
+  original: file.content,
+  version: file.version ?? null,
+});
+
 export const useEditorStore = create<EditorState>((set) => ({
   byProject: {},
   open: (project, path, options) =>
@@ -92,7 +97,10 @@ export const useEditorStore = create<EditorState>((set) => ({
       const existing = editor.files.find((file) => file.path === path);
       const files = existing
         ? editor.files.map((file) =>
-            file.path === path ? { ...file, revealLine: options?.line ?? file.revealLine } : file,
+            // A line is in the source: the rendered page has none to show.
+            file.path === path && options?.line
+              ? { ...file, preview: false, revealLine: options.line }
+              : file,
           )
         : [
             ...editor.files,
@@ -100,12 +108,13 @@ export const useEditorStore = create<EditorState>((set) => ({
               path,
               content: "",
               original: "",
+              version: null,
               encoding: "utf8" as const,
               size: 0,
               truncated: false,
               loaded: false,
               error: null,
-              preview: isMarkdown(path),
+              preview: isMarkdown(path) && !options?.line,
               revealLine: options?.line ?? null,
             },
           ];
@@ -133,8 +142,7 @@ export const useEditorStore = create<EditorState>((set) => ({
     set((state) =>
       update(state, project, path, (open) => ({
         ...open,
-        ...file,
-        original: file.content,
+        ...read(file),
         loaded: true,
         error: null,
       })),
@@ -143,20 +151,31 @@ export const useEditorStore = create<EditorState>((set) => ({
     set((state) => update(state, project, path, (open) => ({ ...open, loaded: true, error }))),
   edit: (project, path, content) =>
     set((state) => update(state, project, path, (open) => ({ ...open, content }))),
-  saved: (project, path, content) =>
+  saved: (project, path, content, version) =>
     set((state) =>
-      update(state, project, path, (open) => ({ ...open, original: content, content })),
+      update(state, project, path, (open) => ({
+        ...open,
+        original: content,
+        content,
+        version: version ?? null,
+      })),
     ),
-  markSaved: (project, path, savedContent) =>
-    set((state) => update(state, project, path, (open) => ({ ...open, original: savedContent }))),
+  markSaved: (project, path, savedContent, version) =>
+    set((state) =>
+      update(state, project, path, (open) => ({
+        ...open,
+        original: savedContent,
+        version: version ?? null,
+      })),
+    ),
   refreshed: (project, path, expected, file) =>
     set((state) =>
       update(state, project, path, (open) =>
         open.loaded &&
         open.original === expected &&
         open.content === expected &&
-        file.content !== expected
-          ? { ...open, ...file, original: file.content }
+        (file.content !== expected || file.version !== open.version)
+          ? { ...open, ...read(file) }
           : open,
       ),
     ),

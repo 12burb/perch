@@ -3,15 +3,18 @@ import { Button, EditorGroup, type EditorTab, Input, t } from "@perch/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
-import { fsKey, fsReadQuery } from "../lib/queries.ts";
+import { type FsFile, fsKey, fsReadQuery } from "../lib/queries.ts";
 import { CodeEditor, type CodeEditorHandle } from "./code-editor.tsx";
+import { ConflictDialog } from "./conflict-dialog.tsx";
+import { onDisk } from "./disk-refresh.ts";
 import { editorFor, isMarkdown, type OpenFile, useEditorStore } from "./editor-store.ts";
 import { Markdown } from "./markdown.tsx";
 
 /**
  * The editor for one project (task 1.6): tabs from the store, each file loaded through the api on
  * first open, edited in CodeMirror, saved with ⌘S or the Save button; markdown toggles between
- * source and preview; images and other binaries preview or explain themselves.
+ * source and preview; images and other binaries preview or explain themselves. A save names the
+ * version it was made from, and one that would write over somebody else's change asks (ADR-0207).
  *
  * ⌘K on a selection asks the project's agent to rewrite it (task 1.14): the instruction goes in a
  * bar above the editor, the proposal lands in the buffer with the diff in place, and Accept keeps
@@ -65,12 +68,19 @@ function message(err: unknown): string {
       : t("common.error");
 }
 
+/** The file as the store has it now, whatever the pane was last drawn with. */
+function openFile(projectId: string, path: string): OpenFile | undefined {
+  return editorFor(useEditorStore.getState(), projectId).files.find((file) => file.path === path);
+}
+
 export function EditorPane(props: { workspaceId: string; projectId: string }) {
   const queryClient = useQueryClient();
   const editor = useEditorStore((state) => editorFor(state, props.projectId));
   const { close, select, loaded, failed, edit, markSaved, setPreview, revealed } = useEditorStore();
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** A save that was refused because the file had changed, until somebody says which one stays. */
+  const [conflict, setConflict] = useState<{ path: string; now: FsFile | null } | null>(null);
   const editorRef = useRef<CodeEditorHandle>(null);
   const [inline, setInline] = useState<InlineEdit | null>(null);
   const [instruction, setInstruction] = useState("");
@@ -88,33 +98,59 @@ export function EditorPane(props: { workspaceId: string; projectId: string }) {
   }, [editor.files, failed, loaded, props.projectId, props.workspaceId, queryClient]);
 
   const save = useMutation({
-    mutationFn: async (file: OpenFile) => {
-      unwrap(
+    // One after the other: a second ⌘S goes by the version the first one made.
+    scope: { id: `save:${props.projectId}` },
+    mutationFn: async (wanted: { path: string; over?: FsFile | null }) => {
+      const file = openFile(props.projectId, wanted.path);
+      if (!file?.loaded || file.truncated || file.content === file.original) return null;
+      // Over what was opened, or over what its person has just been shown; null is "over nothing".
+      const base = wanted.over === undefined ? file : wanted.over;
+      const match = base === null ? null : (base.version ?? undefined);
+      const written = unwrap(
         await api.PUT("/api/workspaces/{ws}/projects/{project}/fs/write", {
           params: { path: { ws: props.workspaceId, project: props.projectId } },
-          body: { path: file.path, content: file.content, encoding: file.encoding },
+          body: {
+            path: file.path,
+            content: file.content,
+            encoding: file.encoding,
+            ...(match === undefined ? {} : { if_match: match }),
+          },
         }),
       );
-      return file;
+      return { path: file.path, content: file.content, version: written.version };
     },
-    onSuccess: (file) => {
+    onSuccess: (saved) => {
+      if (!saved) return;
       // What was sent is on disk; anything typed since stays in the buffer, still dirty.
-      markSaved(props.projectId, file.path, file.content);
+      markSaved(props.projectId, saved.path, saved.content, saved.version);
       setError(null);
       setNotice(t("editor.saved"));
       void queryClient.invalidateQueries({
-        queryKey: [...fsKey(props.workspaceId, props.projectId), "read", file.path],
+        queryKey: [...fsKey(props.workspaceId, props.projectId), "read", saved.path],
       });
     },
-    onError: (err) => setError(message(err)),
+    onError: async (err, wanted) => {
+      if (!(err instanceof RequestFailed) || err.details?.reason !== "file_changed") {
+        setError(message(err));
+        return;
+      }
+      try {
+        const now = await onDisk(queryClient, props.workspaceId, props.projectId, wanted.path);
+        const mine = openFile(props.projectId, wanted.path);
+        if (!mine) return;
+        // The same text got there some other way: a save whose answer was lost, for one.
+        if (now?.content === mine.content && now.encoding === mine.encoding) {
+          loaded(props.projectId, wanted.path, now);
+        } else setConflict({ path: wanted.path, now });
+      } catch (failure) {
+        setError(message(failure));
+      }
+    },
   });
 
   const onSave = useCallback(() => {
-    const current = useEditorStore.getState();
-    const file = editorFor(current, props.projectId).files.find(
-      (f) => f.path === editorFor(current, props.projectId).active,
-    );
-    if (file?.loaded && file.content !== file.original) save.mutate(file);
+    const path = editorFor(useEditorStore.getState(), props.projectId).active;
+    if (path) save.mutate({ path });
   }, [props.projectId, save]);
 
   useEffect(() => {
@@ -221,9 +257,7 @@ export function EditorPane(props: { workspaceId: string; projectId: string }) {
     // Reject first, then ask: putting the original back may be exactly what makes the file clean,
     // and there is nothing to warn about losing then.
     if (path === editor.active) dropProposal();
-    const file = editorFor(useEditorStore.getState(), props.projectId).files.find(
-      (f) => f.path === path,
-    );
+    const file = openFile(props.projectId, path);
     if (file && file.content !== file.original && !window.confirm(t("editor.discardConfirm")))
       return;
     close(props.projectId, path);
@@ -232,6 +266,7 @@ export function EditorPane(props: { workspaceId: string; projectId: string }) {
   const dirty = active ? active.content !== active.original : false;
   const markdown = active ? isMarkdown(active.path) : false;
   const image = active ? imageType(active.path) : null;
+  const refused = conflict ? openFile(props.projectId, conflict.path) : undefined;
 
   return (
     <EditorGroup
@@ -273,7 +308,7 @@ export function EditorPane(props: { workspaceId: string; projectId: string }) {
             <Button
               size="sm"
               variant="primary"
-              disabled={!dirty || save.isPending || !active.loaded}
+              disabled={!dirty || save.isPending || !active.loaded || active.truncated}
               onClick={onSave}
             >
               {t("editor.save")}
@@ -282,6 +317,23 @@ export function EditorPane(props: { workspaceId: string; projectId: string }) {
         ) : null
       }
     >
+      {conflict && refused ? (
+        <ConflictDialog
+          path={conflict.path}
+          mine={refused.content}
+          now={conflict.now}
+          onKeepMine={() => {
+            setConflict(null);
+            save.mutate({ path: conflict.path, over: conflict.now });
+          }}
+          onTakeOther={() => {
+            setConflict(null);
+            if (conflict.now) loaded(props.projectId, conflict.path, conflict.now);
+            else close(props.projectId, conflict.path);
+          }}
+          onClose={() => setConflict(null)}
+        />
+      ) : null}
       {active ? (
         !active.loaded ? (
           <p className="p-3 text-sm text-fg-muted" role="status">

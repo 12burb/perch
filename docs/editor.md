@@ -17,14 +17,34 @@ and save from the browser or the desktop app, on any runner the project lives on
 - **CodeMirror 6** with the language picked from the filename (~40 languages, loaded on demand),
   line numbers, folding, bracket matching, multiple selections and rectangular selection,
   search/replace (⌘F / ⌘⌥F), history. ⌘S or the Save button writes the file back through the api
-  (`PUT …/fs/write`); a file over 2 MiB opens read-only with a notice. Typing on while a save is on
-  its way is kept: the save marks what it sent as saved, and the tab stays dirty with the rest.
+  (`PUT …/fs/write`). Typing on while a save is on its way is kept: the save marks what it sent as
+  saved, and the tab stays dirty with the rest.
+- A file over 2 MiB opens **read-only** with a notice and shows its first 2 MiB. The focus reaches it
+  like any other, so ⌘F and the keys that move about work in it, and nothing can be typed or saved.
 - **Markdown** opens in preview (rendered from the @lezer/markdown tree straight into React: no HTML
   pass-through, so a README cannot script the app; CommonMark plus GFM tables, strikethrough, task
   lists) with a Source / Preview toggle.
 - **Images** (png, jpg, gif, webp, bmp, ico, avif, svg) preview; other binary files say so.
 - Closing a tab with unsaved changes asks first. Tabs live in memory for the session; the files
   live on the runner.
+
+## A file is saved as it was opened
+
+Opening a file is no change to it. Its line endings stay: a line nobody touched keeps the one it had,
+also in a file that mixes them, and a new line gets the one most of the file has. So do a UTF-8
+byte-order mark, which the editor does not show, and a missing or present newline at the end.
+
+## When something else writes the file
+
+An open tab without unsaved changes follows the file: after an agent's round, somebody else's save, a
+restore or a rejected hunk, and when you come back to the project from another page. One with unsaved
+changes is left alone.
+
+A save names the version of the file it was made from. When the file has changed since, by an agent,
+another person, or a command in the terminal that told nobody, **nothing is written** and Perch asks:
+keep yours, take the other one, or see the difference first. Closing the question decides nothing; the
+tab keeps your changes and the next save asks again. Taking the other one can be undone with ⌘Z. A
+file that is gone can be written again, or its tab closed.
 
 ## The api behind it
 
