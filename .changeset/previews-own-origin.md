@@ -19,10 +19,11 @@ instance without a preview domain shows no previews and says why. `perch dev` an
 nothing. If a tunnel or proxy leads to your Perch, give previews a hostname of their own in
 `PERCH_PREVIEW_URL` (docs/previews.md).
 
-Also: the Preview tab says when your browser cannot reach previews, and which port to open. A share link
-stops working when the person who made it leaves the workspace. Whatever is still open through a preview
-is closed when what let it in ends: a sign-out, a revoked api token, a link that expires or is revoked, a
-member who is removed.
+Also: the Preview tab says when your browser cannot reach previews, and which port or name to look at. A
+preview on a hostname of its own stays open for as long as its tab does. A share link stops working when
+the person who made it leaves the workspace. Whatever is still open through a preview is closed when what
+let it in ends: a sign-out, a revoked api token, a link that expires or is revoked, a member who is
+removed.
 
 In laptop mode a page on port 5173 is no longer taken for Perch's own. Only `bun run dev` trusts it, for
 Perch's own web dev server.

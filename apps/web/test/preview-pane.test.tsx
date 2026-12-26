@@ -9,7 +9,7 @@ import {
 import { act } from "react";
 import { PreviewPane } from "../src/code/preview-pane.tsx";
 import { api } from "../src/lib/api.ts";
-import { type Mounted, mount } from "./mini-dom.ts";
+import { fire, type Mounted, mount } from "./mini-dom.ts";
 
 /**
  * The Preview tab and the origin previews run on (ADR-0197), which is never the page's own: how a
@@ -110,6 +110,7 @@ async function open(at: string): Promise<Mounted> {
 }
 
 const frameOf = (pane: Mounted) => pane.all("iframe")[0];
+const framed = (pane: Mounted) => frameOf(pane) !== undefined;
 const srcOf = (pane: Mounted) => new URL(frameOf(pane)?.getAttribute("src") ?? "about:blank");
 const handedOver = () => asked.filter((one) => one.url.pathname.endsWith("/__perch/ticket"));
 
@@ -141,7 +142,7 @@ test("on a hostname of its own, a member stays let in for as long as the tab is 
     const tickets = handed.map((one) => one.url.searchParams.get("perch_preview"));
     expect(new Set(tickets).size).toBe(tickets.length);
     // The page itself is left alone.
-    expect(frameOf(pane)).toBe(frame);
+    expect(frameOf(pane) === frame).toBe(true);
     expect(srcOf(pane).href).toBe(src);
 
     // And no longer than that: nothing goes on once the tab is closed.
@@ -155,7 +156,7 @@ test("on a hostname of its own, a member stays let in for as long as the tab is 
 test("on Perch's own host the session does that, and there is nothing to hand over", async () => {
   const pane = await open("http://perch.test:7373/p/w/5173/");
   await pass(TICKET_MS);
-  expect(frameOf(pane)).toBeDefined();
+  expect(framed(pane)).toBe(true);
   expect(handedOver()).toEqual([]);
   await pane.unmount();
 });
@@ -167,4 +168,76 @@ test("the way out to a tab of its own has a ticket that still opens it", async (
   const ticket = new URL(link?.getAttribute("href") ?? "").searchParams.get("perch_preview");
   expect(ticket).toBe(`ticket-${minted}`);
   await pane.unmount();
+});
+
+/** The network goes away and comes back, as it does when a laptop wakes. */
+async function blink(): Promise<void> {
+  await act(async () => {
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+    await Bun.sleep(1);
+  });
+}
+
+test("a preview that is showing is not taken away for a moment without a network", async () => {
+  const pane = await open("https://previews.example.dev/p/w/5173/");
+  const frame = frameOf(pane);
+  expect(framed(pane)).toBe(true);
+  reachable = false;
+  await blink();
+  await pass(MINUTE);
+  reachable = true;
+  await pass(MINUTE);
+  // The same element: whatever was typed or open in the page is still there.
+  expect(frameOf(pane) === frame).toBe(true);
+  expect(pane.text()).not.toContain("cannot reach");
+
+  // Whoever reloads asks for the page again, and is told when it is not there.
+  reachable = false;
+  await fire(
+    pane.all("button").find((one) => one.getAttribute("aria-label") === "Reload"),
+    "onClick",
+  );
+  await pass(1_000);
+  expect(framed(pane)).toBe(false);
+  expect(pane.text()).toContain("cannot reach");
+  await pane.unmount();
+});
+
+test("a preview that comes within reach is opened with a ticket that is still good", async () => {
+  reachable = false;
+  const pane = await open("https://previews.example.dev/p/w/5173/");
+  expect(framed(pane)).toBe(false);
+  await pass(2 * TICKET_MS);
+  reachable = true;
+  // The next look is within seconds: whoever publishes the port is looking at this tab.
+  await pass(10_000);
+  const mintedBy = Number(srcOf(pane).searchParams.get("perch_preview")?.replace("ticket-", ""));
+  expect(mintedBy).toBeGreaterThan(minted - 5);
+  await pane.unmount();
+});
+
+test("what to look at is the port on Perch's own host, and the name on another", async () => {
+  reachable = false;
+  const hintAt = async (at: string) => {
+    const pane = await open(at);
+    const alert = pane.all("div").find((one) => one.getAttribute("role") === "alert");
+    const [says, hint] = alert?.childNodes.map((node) => node.textContent) ?? [];
+    expect(says).toContain(new URL(at).origin);
+    await pane.unmount();
+    return hint;
+  };
+  const beside = await hintAt("https://perch.test:7373/p/w/5173/");
+  expect(beside).toContain("port 7373 is published");
+  // The port is Perch's and speaks plain http, which a proxy's https address does not lead to.
+  expect(beside).toContain("PERCH_PREVIEW_URL");
+  for (const at of [
+    "https://previews.example.dev/p/w/5173/",
+    "http://5173--nest.previews.perch.test:3000/",
+  ]) {
+    const named = await hintAt(at);
+    expect(named).toContain(new URL(at).hostname);
+    expect(named).toContain("DNS");
+    expect(named).not.toMatch(/port|443|3000/);
+  }
 });

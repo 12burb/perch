@@ -7677,9 +7677,11 @@ was opened, so a share outlived its maker's membership and a socket outlived any
   socket, because the door cannot tell which answer will be a stream until the dev server gives it; that
   is one indexed read beside the ones it already makes. A share needs its maker to be a member, on use
   and in the list; it is not revoked, so it works again if they come back before it expires.
-- **The Preview tab says when it cannot reach the origin**, and names the port: a container started with
-  only its first port published is the ordinary case. It asks for anything at that origin and takes any
-  answer for yes.
+- **The Preview tab says when it cannot reach the origin**, and what to look at: the port when previews
+  are on Perch's own host, since a container started with only its first port published is the ordinary
+  case, and the name, with its DNS and its certificate, when they are on another. It asks for anything at
+  that origin and takes any answer for yes. A yes stands until somebody reloads the preview, so that one
+  failed request does not take a page away with what was typed in it.
 - **The inspector** already named the pane's origin to the page. The pane now also checks that a message
   comes from the preview's.
 

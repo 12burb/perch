@@ -775,6 +775,10 @@ export function previewsQuery(workspaceId: string, projectId: string) {
  * another host than Perch's, so Perch being here says nothing about it: a container started without
  * its second port published has a Preview tab and no previews. Any answer will do, and `no-cors`
  * lets one count without its being ours to read.
+ *
+ * It decides whether there is a frame to show, and a yes stands until somebody reloads the preview: a
+ * frame that is showing has the page's state in it, which is not to be lost to one request that
+ * failed while a laptop's network was coming back.
  */
 export function previewReachQuery(origin: string) {
   return queryOptions({
@@ -793,6 +797,7 @@ export function previewReachQuery(origin: string) {
       }
     },
     enabled: origin !== "",
+    staleTime: (query) => (query.state.data === false ? 0 : Number.POSITIVE_INFINITY),
     // Asked again while the answer is no: whoever publishes the port is looking at this tab.
     refetchInterval: (query) => (query.state.data === false ? 5_000 : false),
   });

@@ -67,8 +67,11 @@ from another site, and the Preview tab is one. A proxy of your own
 has to pass the `Host` header on with its port (nginx: `proxy_set_header Host $http_host;`), and must
 never lead a path of Perch's own address to 7373: Perch refuses what arrives that way.
 
-**When your browser cannot reach that address**, the Preview tab says so and names the port, instead of
-showing an empty frame. The usual reason is a container started without its second port published.
+**When your browser cannot reach that address**, the Preview tab says so and what to look at, instead of
+showing an empty frame. On Perch's own host that is the port, and the usual reason is a container started
+without its second port published, or a proxy that serves https for Perch and does not know of the second
+port. On another host it is the name: it has to be in DNS and, over https, have a certificate, and for a
+preview domain both are wildcards.
 
 Links from before this, on Perch's own address, still work: opening one sends you on to where the
 preview is now.

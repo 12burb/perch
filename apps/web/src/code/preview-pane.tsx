@@ -31,19 +31,22 @@ function message(error: unknown): string {
   return error instanceof RequestFailed ? error.message : t("common.error");
 }
 
-/** The origin a preview is on, and the port a firewall or a `docker run -p` knows it by. */
-function originOf(url: string): { origin: string; port: string } {
+/**
+ * The origin a preview is on, the port a firewall or a `docker run -p` knows it by, and whether it is
+ * on another host than Perch, where Perch's session cookie does not reach it.
+ */
+function originOf(url: string): { origin: string; port: string; host: string; elsewhere: boolean } {
   try {
-    const { origin, port, protocol } = new URL(url);
-    return { origin, port: port || (protocol === "https:" ? "443" : "80") };
+    const { origin, port, protocol, hostname } = new URL(url);
+    return {
+      origin,
+      port: port || (protocol === "https:" ? "443" : "80"),
+      host: hostname,
+      elsewhere: hostname !== window.location.hostname,
+    };
   } catch {
-    return { origin: "", port: "" };
+    return { origin: "", port: "", host: "", elsewhere: false };
   }
-}
-
-/** Whether a preview is on another host than Perch, where Perch's session cookie does not reach it. */
-function onAnotherHost(url: string): boolean {
-  return URL.canParse(url) && new URL(url).hostname !== window.location.hostname;
 }
 
 /** The path part of a preview URL, which is what the address bar edits. */
@@ -122,7 +125,7 @@ function useAdmission(props: {
       }
       return Date.now();
     },
-    enabled: onAnotherHost(base),
+    enabled: originOf(base).elsewhere,
     staleTime: 60_000,
     refetchInterval: (query) => (query.state.status === "error" ? 15_000 : RENEW_MS),
     refetchIntervalInBackground: true,
@@ -290,20 +293,21 @@ export function PreviewPane(props: {
   });
   // Null from an instance that has no address for previews; the tab says so rather than guess one.
   const base = chosen?.url ?? "";
-  const { origin, port: originPort } = originOf(base);
+  const { origin, port: originPort, host, elsewhere } = originOf(base);
   const reach = useQuery(previewReachQuery(origin));
+  const outOfReach = reach.data === false;
   useAdmission({ ...props, port: chosen?.port ?? 0, base });
   // The ticket rides on the iframe's URL once and becomes a cookie on the preview's own origin,
   // where Perch's session cookie does not reach (ADR-0084). Every poll of the ports mints a fresh
   // one, and a fresh ticket is not a reason to navigate: the URL is fixed when the pane opens a
-  // port, a path or a reload, and holds until the next of those (ADR-0169).
+  // port, a path or a reload, or can show one after all, and holds until the next of those (ADR-0169).
   const ticket = useRef(chosen?.ticket ?? "");
   ticket.current = chosen?.ticket ?? "";
   const hasTicket = ticket.current !== "";
   // biome-ignore lint/correctness/useExhaustiveDependencies: the ticket is read through a ref on purpose, see above
   const src = useMemo(
     () => (base ? withTicket(withPath(base, path), ticket.current) : ""),
-    [base, path, nonce, hasTicket],
+    [base, path, nonce, hasTicket, outOfReach],
   );
 
   // A new port starts at the path the project's config named.
@@ -526,10 +530,14 @@ export function PreviewPane(props: {
           <p role="alert" className="p-4 text-sm text-danger">
             {t("preview.noAddress")}
           </p>
-        ) : reach.data === false ? (
+        ) : outOfReach ? (
           <div role="alert" className="flex flex-col items-start gap-2 p-4 text-sm">
             <p className="font-medium text-danger">{t("preview.outOfReach", { origin })}</p>
-            <p className="text-fg-muted">{t("preview.outOfReachHint", { port: originPort })}</p>
+            <p className="text-fg-muted">
+              {elsewhere
+                ? t("preview.outOfReachNameHint", { host })
+                : t("preview.outOfReachHint", { port: originPort })}
+            </p>
             <Button
               size="sm"
               variant="secondary"
