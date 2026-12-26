@@ -124,7 +124,10 @@ export async function deleteProfile(db: Db, id: string): Promise<boolean> {
   return rows.length > 0;
 }
 
-/** Hands the title to one profile: only one per workspace may be the default for a kind. */
+/**
+ * Hands the title to one profile: only one per workspace may be the default for a kind. One that is
+ * not here (any more) gets null, and whoever had the title keeps it.
+ */
 export async function makeDefault(
   db: Db,
   workspaceId: string,
@@ -132,6 +135,13 @@ export async function makeDefault(
   defaultFor: ProfileDefault,
 ): Promise<ModelProfile | null> {
   return db.transaction(async (tx) => {
+    const here = and(eq(modelProfiles.id, id), eq(modelProfiles.workspaceId, workspaceId));
+    const [taker] = await tx
+      .select({ id: modelProfiles.id })
+      .from(modelProfiles)
+      .where(here)
+      .for("update");
+    if (!taker) return null;
     await tx
       .update(modelProfiles)
       .set({ defaultFor: null, updatedAt: new Date() })
@@ -141,7 +151,7 @@ export async function makeDefault(
     const [row] = await tx
       .update(modelProfiles)
       .set({ defaultFor, updatedAt: new Date() })
-      .where(and(eq(modelProfiles.id, id), eq(modelProfiles.workspaceId, workspaceId)))
+      .where(here)
       .returning();
     return row ?? null;
   });

@@ -253,6 +253,46 @@ describe("brains (task 1.15)", () => {
     expect(JSON.stringify(opened[0]?.env)).not.toContain(KEY);
   }, 60_000);
 
+  test("making a brain that is gone the default leaves the title where it was", async () => {
+    const owner = await signUp("Lin", "lin-brains@perch.test");
+    const nest = async (name: string) =>
+      (
+        (await call("/api/workspaces", owner.cookie, { method: "POST", json: { name } })) as {
+          body: { id: string };
+        }
+      ).body.id;
+    const [ws, other] = [await nest("Default Nest"), await nest("Other Nest")];
+    const add = async (where: string, name: string, more = {}) =>
+      (
+        (await call(`/api/workspaces/${where}/model-profiles`, owner.cookie, {
+          method: "POST",
+          json: { name, provider: "ollama", model_id: "llama-test", ...more },
+        })) as { body: Profile }
+      ).body.id;
+    await add(ws, "Ours", { default_for: "code" });
+    const theirs = await add(other, "Theirs");
+    const second = await add(ws, "Second");
+    const promote = async (id: string) =>
+      (
+        await call(`/api/workspaces/${ws}/model-profiles/${id}/default`, owner.cookie, {
+          method: "POST",
+          json: { for: "code" },
+        })
+      ).status;
+    const holder = async () =>
+      (
+        (await call(`/api/workspaces/${ws}/model-profiles`, owner.cookie)) as {
+          body: { profiles: Profile[] };
+        }
+      ).body.profiles.find((one) => one.default_for === "code")?.name;
+    for (const id of [crypto.randomUUID(), theirs]) {
+      expect(await promote(id)).toBe(404);
+      expect(await holder()).toBe("Ours");
+    }
+    expect(await promote(second)).toBe(200);
+    expect(await holder()).toBe("Second");
+  }, 60_000);
+
   test("a wrong key is marked invalid; a stranger sees nothing; a member cannot share one", async () => {
     const owner = await signUp("Cal", "cal-brains@perch.test");
     const member = await signUp("Mo", "mo-brains@perch.test");
