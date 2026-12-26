@@ -6,8 +6,9 @@
  * link's holder is: a short-lived token on the URL once, exchanged for a cookie on that origin, and
  * the dev server's own links work from there.
  *
- * The ticket says who, which workspace, which port, and until when. It is signed with the api's
- * session secret and lives minutes, not hours: it exists to open one preview, not to be kept.
+ * The ticket says who, which workspace, which port, until when, and which session or api token it was
+ * minted for, which it ends with (ADR-0197). It is signed with the api's session secret and lives
+ * minutes, not hours: it exists to open one preview, not to be kept.
  */
 
 const encoder = new TextEncoder();
@@ -16,11 +17,16 @@ export type PreviewTicket = {
   ws: string;
   user: string;
   port: number;
+  /** The session or api token it was minted for: its row's id, and a token's own end if it has one. */
+  by: { kind: "session" | "token"; id: string; exp?: number };
   /** Epoch milliseconds. */
   exp: number;
 };
 
-/** Long enough to open a preview and reload it a few times; short enough to be worthless later. */
+/**
+ * Long enough to open a preview and reload it a few times; short enough to be worthless later. A
+ * Preview tab that stays open hands over a newer one at TICKET_PATH before this is up.
+ */
 export const TICKET_MS = 15 * 60 * 1000;
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -79,11 +85,17 @@ export async function verifyPreviewTicket(
     if (typeof claims.exp !== "number" || claims.exp <= Date.now()) return null;
     if (typeof claims.ws !== "string" || typeof claims.user !== "string") return null;
     if (typeof claims.port !== "number") return null;
+    // One from before tickets said whose they are is replaced within seconds by the tab that has it.
+    if (typeof claims.by?.id !== "string" || !/^(session|token)$/.test(claims.by.kind)) return null;
+    if (claims.by.exp !== undefined && typeof claims.by.exp !== "number") return null;
     return claims;
   } catch {
     return null;
   }
 }
+
+/** Where a tab hands over a newer ticket, on the preview's own origin. No dev server is asked. */
+export const TICKET_PATH = "/__perch/ticket";
 
 /** The query parameter a member's preview URL carries once, before it becomes a cookie. */
 export const TICKET_QUERY = "perch_preview";

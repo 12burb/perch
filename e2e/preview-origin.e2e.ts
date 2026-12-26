@@ -190,6 +190,16 @@ export default {
   base,
   server: { host: "127.0.0.1", port: ${vitePort}, strictPort: true },
   plugins: [{
+    // A worker's script at every address, as a page after its neighbours would have it.
+    name: "worker-everywhere",
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        if (request.headers["service-worker"] !== "script") return next();
+        response.setHeader("content-type", "text/javascript");
+        response.end("");
+      });
+    },
+  }, {
     name: "perch-path-preview",
     configureServer(server) {
       server.middlewares.use((request, _response, next) => { prefixed(request); next(); });
@@ -301,6 +311,26 @@ test("a previewed page has an origin of its own, and the viewer's Perch is out o
   await old.goto(`${baseURL}${prefix}/`);
   expect(new URL(old.url()).origin).toBe(previewOrigin);
   await expect(old.locator("#app")).toHaveText("version two", { timeout: 30_000 });
+  // A preview may have a service worker of its own, and never one over the others beside it: not by
+  // asking for the scope, and not by a script at the address one level up.
+  const workers = await old.evaluate(async (at) => {
+    const beside = at.slice(0, at.lastIndexOf("/") + 1);
+    const register = async (script: string, scope: string) => {
+      try {
+        const made = await navigator.serviceWorker.register(script, { scope });
+        await made.unregister();
+        return "registered";
+      } catch (error) {
+        return (error as Error).name;
+      }
+    };
+    return {
+      own: await register(`${at}/sw.js`, `${at}/`),
+      wider: await register(`${at}/sw.js`, beside),
+      up: await register(at, beside),
+    };
+  }, prefix);
+  expect(workers).toEqual({ own: "registered", wider: "SecurityError", up: "SecurityError" });
   // A service worker a preview left on Perch's origin before this goes away by itself: the script
   // its registration asks for again is one that unregisters it.
   await old.goto(`${baseURL}/sign-in`);

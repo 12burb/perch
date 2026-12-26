@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderInit, writeInit } from "../src/commands/init.ts";
@@ -124,6 +133,162 @@ describe("perch init (task 0.13)", () => {
       expect(await main([])).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  });
+});
+
+/**
+ * A deployment is upgraded from its own directory, which is where every other command of it is run.
+ * Its two secrets open the data it already has, so they are kept or the command stops: a new pair
+ * would lock the deployment out of its own database and vault.
+ */
+describe("perch init in a directory that is a deployment", () => {
+  const url = ["--public-url", "https://perch.example.com"];
+  const secretsOf = (text: string) =>
+    ["PERCH_MASTER_KEY", "POSTGRES_PASSWORD"].map(
+      (name) => new RegExp(`^${name}=.+$`, "m").exec(text)?.[0] ?? `no ${name}`,
+    );
+
+  /** Runs the command somewhere, and gives its exit code and all it said. */
+  async function init(cwd: string, ...args: string[]): Promise<{ code: number; said: string }> {
+    const said: string[] = [];
+    const { log, error } = console;
+    const from = process.cwd();
+    console.log = (line: string) => said.push(line);
+    console.error = (line: string) => said.push(line);
+    process.chdir(cwd);
+    try {
+      return { code: await main(["init", "--yes", ...args]), said: said.join("\n") };
+    } finally {
+      process.chdir(from);
+      Object.assign(console, { log, error });
+    }
+  }
+
+  /** A deployment as `perch init` first writes one, in the `perch` of a directory of its own. */
+  async function deployed(work: (home: string, dir: string, env: string) => Promise<void>) {
+    const home = mkdtempSync(join(tmpdir(), "perch-init-home-"));
+    try {
+      expect((await init(home, ...url, "--image-tag", "0.1.0")).code).toBe(0);
+      const dir = join(home, "perch");
+      await work(home, dir, readFileSync(join(dir, ".env"), "utf8"));
+    } finally {
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }
+
+  test("it works on that deployment, from inside or from beside, and the secrets stay", async () => {
+    await deployed(async (home, dir, env) => {
+      const asked = await init(dir, ...url);
+      expect(asked.code).toBe(1);
+      expect(asked.said).toContain("--force");
+      expect(readFileSync(join(dir, ".env"), "utf8")).toBe(env);
+
+      for (const [cwd, tag, next] of [
+        [dir, "0.2.0", "next: docker compose up -d"],
+        [home, "0.3.0", "next: cd ./perch && docker compose up -d"],
+      ] as const) {
+        const done = await init(cwd, "--force", ...url, "--image-tag", tag);
+        expect(done.code).toBe(0);
+        expect(done.said).toContain(next);
+        const refreshed = readFileSync(join(dir, ".env"), "utf8");
+        expect(refreshed).toContain(`PERCH_IMAGE_TAG=${tag}`);
+        expect(secretsOf(refreshed)).toEqual(secretsOf(env));
+        expect(readdirSync(home)).toEqual(["perch"]);
+        expect(existsSync(join(dir, "perch"))).toBe(false);
+      }
+    });
+  });
+
+  test("a second one is not written from inside the first, not by name either", async () => {
+    await deployed(async (_home, dir) => {
+      for (const to of ["./perch", "../other"]) {
+        const refused = await init(dir, "--force", "--dir", to, ...url);
+        expect(refused.code, to).toBe(2);
+        expect(refused.said).toContain("without --dir");
+        expect(existsSync(join(dir, to))).toBe(false);
+      }
+    });
+  });
+
+  test("a secret it cannot find is not made up: nothing is written, and it says which", async () => {
+    await deployed(async (_home, dir, env) => {
+      const path = join(dir, ".env");
+      for (const [name, text] of [
+        ["POSTGRES_PASSWORD", env.replace(/^POSTGRES_PASSWORD=.*\n/m, "")],
+        ["POSTGRES_PASSWORD", env.replace(/^POSTGRES_PASSWORD=.*$/m, 'POSTGRES_PASSWORD=""')],
+        ["PERCH_MASTER_KEY", env.replace(/^PERCH_MASTER_KEY=/m, "# PERCH_MASTER_KEY=")],
+      ] as const) {
+        writeFileSync(path, text);
+        const refused = await init(dir, "--force", ...url);
+        expect(refused.code).toBe(1);
+        expect(refused.said).toContain(name);
+        expect(readFileSync(path, "utf8")).toBe(text);
+      }
+      // The whole file gone, and the deployment's others still there.
+      rmSync(path);
+      const refused = await init(dir, "--force", ...url);
+      expect(refused.code).toBe(1);
+      expect(refused.said).toContain("PERCH_MASTER_KEY");
+      expect(readdirSync(dir).sort()).toEqual(["Caddyfile", "docker-compose.yml"]);
+    });
+  });
+
+  test("a secret somebody wrote by hand is kept as it is written, quotes and all", async () => {
+    await deployed(async (_home, dir, env) => {
+      const path = join(dir, ".env");
+      // Compose reads a $ inside single quotes as itself, and without them as a variable.
+      const own = "POSTGRES_PASSWORD='pa$$word # 1'";
+      const [key] = secretsOf(env);
+      const text = env.replace(/^POSTGRES_PASSWORD=.*$/m, () => `POSTGRES_PASSWORD=older\n${own}`);
+      writeFileSync(path, text.replace(/^PERCH_MASTER_KEY=/m, "export PERCH_MASTER_KEY="));
+      expect((await init(dir, "--force", ...url)).code).toBe(0);
+      expect(secretsOf(readFileSync(path, "utf8"))).toEqual([key ?? "", own]);
+    });
+  });
+
+  test("nothing is written when one of the files is in the way", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "perch-init-half-"));
+    try {
+      writeFileSync(join(dir, "Caddyfile"), "mine\n");
+      expect((await init(dir, "--dir", ".", ...url)).code).toBe(1);
+      expect(readdirSync(dir)).toEqual(["Caddyfile"]);
+      // A compose file of something else is no deployment of Perch's.
+      mkdirSync(join(dir, "elsewhere"));
+      writeFileSync(join(dir, "elsewhere", "docker-compose.yml"), "services: {}\n");
+      expect((await init(join(dir, "elsewhere"), ...url)).code).toBe(0);
+      expect(existsSync(join(dir, "elsewhere", "perch", ".env"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  });
+
+  test("an address that is not one stops it, with nothing written", async () => {
+    const home = mkdtempSync(join(tmpdir(), "perch-init-address-"));
+    try {
+      for (const [flag, value] of [
+        ["--preview-url", "perch.example.com:8443"],
+        ["--preview-url", "https://perch.example.com:8443/previews"],
+        ["--preview-url", "ftp://perch.example.com:8443"],
+        ["--public-url", "perch.example.com:443"],
+      ] as const) {
+        const refused = await init(home, ...url, flag, value);
+        expect(refused.code, value).toBe(2);
+        expect(refused.said).toContain(value);
+        expect(refused.said).toContain(flag);
+      }
+      expect(readdirSync(home)).toEqual([]);
+
+      // One that is, on a port the compose file does not open: that is said.
+      const usual = await init(home, "--dir", "usual", ...url);
+      expect(usual.said).not.toContain("publish");
+      const other = await init(home, "--dir", "a", ...url, "--preview-url", `${url[1]}:9443`);
+      expect(other.code).toBe(0);
+      expect(other.said).toContain("9443:9443");
+      const own = await init(home, "--dir", "b", "--public-url", "http://perch.lan:8080");
+      expect(own.said).toContain("8080:8080");
+    } finally {
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   });
 });

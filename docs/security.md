@@ -206,7 +206,8 @@ known to whoever has seen it, so after somebody leaves on bad terms, do these by
 
 A socket lasts no longer than what opened it. Signing out, signing out everywhere, and revoking an api
 token close the sockets they had opened at once; a session or token that ends some other way is found
-before the socket's next request is acted on, and within a minute in any case.
+before the socket's next request is acted on, and within a minute in any case. What is open through a
+preview closes the same way, and also when the share link it was opened with runs out.
 
 ## Previews: what is kept apart
 

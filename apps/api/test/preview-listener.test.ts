@@ -143,6 +143,23 @@ describe("the port", () => {
     }
   }, 60_000);
 
+  test("nor does a team instance that serves no path previews stop for a port it has no use for", async () => {
+    const other = neighbour();
+    try {
+      for (const source of [LAPTOP, { ...LAPTOP, PERCH_PREVIEW_DOMAIN: "preview.example.com" }]) {
+        const at = await start(source, { previewPort: other.port }, { mode: "team" });
+        expect((await fetch(`${at.url}/api/health`)).status).toBe(200);
+        // No address leads to the port, so none leads to whatever has it.
+        expect(at.previewUrl).toBeUndefined();
+        await at.stop();
+        running = null;
+        booted = null;
+      }
+    } finally {
+      other.stop();
+    }
+  }, 60_000);
+
   test("one that was chosen, or stands behind an address, does not: the start fails and says why", async () => {
     const other = neighbour();
     try {
@@ -154,10 +171,15 @@ describe("the port", () => {
           source: { ...LAPTOP, PERCH_PREVIEW_URL: "https://previews.example.dev" },
           options: { previewPort: other.port },
         },
+        {
+          source: { ...LAPTOP, PERCH_PREVIEW_URL: "https://previews.example.dev" },
+          options: { previewPort: other.port },
+          change: { mode: "team" as const },
+        },
       ]) {
-        await expect(start(chosen.source, { port: main.port, ...chosen.options })).rejects.toThrow(
-          `port ${other.port}, which previews are served on, is taken`,
-        );
+        await expect(
+          start(chosen.source, { port: main.port, ...chosen.options }, chosen.change),
+        ).rejects.toThrow(`port ${other.port}, which previews are served on, is taken`);
         // Perch's own port is let go of again, for the start that follows.
         const again = Bun.serve({
           port: main.port,

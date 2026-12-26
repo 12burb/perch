@@ -52,7 +52,8 @@ Browsers have to reach it as well as Perch itself.
 Two settings change that:
 
 - `PERCH_PREVIEW_PORT` is the port Perch listens on for them (`--preview-port`). One you name has to be
-  free: Perch does not start otherwise.
+  free, and so has the default one behind a `PERCH_PREVIEW_URL`: Perch does not start otherwise, and
+  `perch doctor` says so beforehand.
 - `PERCH_PREVIEW_URL` is the address browsers find that port at (`--preview-url`): a scheme, a host and
   a port. It must differ from `PERCH_PUBLIC_URL` in its host or its port, and Perch does not start when
   it does not. A team instance with neither this nor `PERCH_PREVIEW_DOMAIN` serves no previews, and the
@@ -67,8 +68,11 @@ from another site, and the Preview tab is one. A proxy of your own
 has to pass the `Host` header on with its port (nginx: `proxy_set_header Host $http_host;`), and must
 never lead a path of Perch's own address to 7373: Perch refuses what arrives that way.
 
-**When your browser cannot reach that address**, the Preview tab says so and names the port, instead of
-showing an empty frame. The usual reason is a container started without its second port published.
+**When your browser cannot reach that address**, the Preview tab says so and what to look at, instead of
+showing an empty frame. On Perch's own host that is the port, and the usual reason is a container started
+without its second port published, or a proxy that serves https for Perch and does not know of the second
+port. On another host it is the name: it has to be in DNS and, over https, have a certificate, and for a
+preview domain both are wildcards.
 
 Links from before this, on Perch's own address, still work: opening one sends you on to where the
 preview is now.
@@ -119,12 +123,17 @@ Caddyfile with the wildcard block and the DNS challenge when you give it a previ
 A preview is gated (spec §5.6). A member of the workspace is let in; anyone else is not. On a host of
 its own Perch's session cookie does not reach a preview, so the Preview tab hands the frame a
 **ticket** — a short-lived token, good for one member, one workspace and one port, that becomes a
-cookie for that preview and expires within the quarter hour. On another port of Perch's own host the
-session cookie does arrive, because cookies do not know about ports. There it lets a member see a
-preview and does nothing else.
+cookie for that preview, expires within the quarter hour, and ends with the session or api token it was
+made for. The tab hands over a newer one for as long as it is open, so a preview you are watching goes on
+and one whose tab you closed does not. A preview in a browser tab of its own is let in for the quarter
+hour, and longer while the Preview tab is open if both are under one domain. On another port of Perch's
+own host the session cookie does arrive, because cookies do not know about ports. There it lets a member
+see a preview and does nothing else.
 
-Somebody removed from the workspace is let out as well as kept out: their open preview sockets and
-event streams close, and so do those opened through a link they made.
+What is open through a preview ends with what let it in. Sockets and event streams close when somebody
+signs out, when the api token they came with is revoked or runs out, and when a share link expires or is
+revoked. When somebody is removed from the workspace theirs close, and so do those opened through a link
+they made.
 
 A dev server's own answers stay with its preview: a cookie by a name Perch uses is dropped, a cookie
 is kept to the host it came from, and nothing it sends can clear the site's cookies or put a service
@@ -138,7 +147,8 @@ and their neighbours: a preview is a dev server, not a tunnel to the database.
 
 **Share** mints a link anyone can open, for one port, until it expires — an hour, a day, thirty days
 at most. The link is shown once, because Perch keeps only a hash of it. **Revoke** ends it
-immediately, for everyone holding it and for whatever they still have open through it. A link opens the
+immediately. Either way it ends for everyone holding it, and for whatever they still have open through
+it. A link opens the
 preview as the person who made it, so it also ends when they leave the workspace.
 
 A shared preview is the dev server's page and nothing else: no inspector is injected, ever (§5.6).

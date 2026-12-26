@@ -571,13 +571,15 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const ports = deps.previews.ports(workspace, project);
     const shares = await deps.previews.shares(workspace, project);
     const userId = currentUser(c).id;
+    const credential = c.get("credential");
+    if (!credential) throw PerchError.forbidden("authentication required");
     const withTickets = await Promise.all(
       ports.map(async (port) => ({
         port: port.port,
         url: port.url,
         runner_id: port.runnerId,
         configured: port.configured,
-        ticket: port.runnerId ? await deps.previews.ticket(ws, userId, port.port) : "",
+        ticket: port.runnerId ? await deps.previews.ticket(ws, userId, port.port, credential) : "",
       })),
     );
     return c.json(

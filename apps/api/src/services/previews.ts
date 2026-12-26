@@ -19,6 +19,7 @@ import {
   mintPreviewTicket,
   mintShareToken,
   type PreviewTarget,
+  type PreviewTicket,
   previewUrl,
   SHARE_DEFAULT_MS,
   SHARE_MAX_MS,
@@ -28,6 +29,7 @@ import {
 } from "@perch/preview";
 import type { Vault } from "@perch/vault";
 import type { ActorContext } from "../auth/authorize.ts";
+import { type Credential, type CredentialWatch, LONGEST_TIMER_MS } from "../auth/credential.ts";
 import { PerchError } from "../errors.ts";
 import {
   findShareByHash,
@@ -52,6 +54,8 @@ export type PreviewDeps = {
   previewOrigin?: string | undefined;
   /** Signs the tickets a member's browser carries onto a preview origin (ADR-0084). */
   secret: string;
+  /** Says when the session or api token a preview was opened with ends (ADR-0199). */
+  credentials: CredentialWatch;
 };
 
 /** A port Perch can put in front of a browser. */
@@ -78,8 +82,22 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Ports a dev server never means, and Perch should never put a browser in front of. */
 const NEVER = new Set([22, 25, 445, 3306, 5432, 6379, 11434, 27017]);
 
-/** Whose right a preview was opened with: a member's own, or their share's. */
-export type OpenedBy = { workspaceId: string; userId: string; shareId?: string };
+/**
+ * Whose right a preview was opened with, and what let it in: a member's session or api token, itself
+ * or through a ticket, or a share of theirs.
+ */
+export type OpenedBy = {
+  workspaceId: string;
+  userId: string;
+  credential?: Credential;
+  share?: { id: string; expiresAt: Date };
+};
+
+/** The session or api token a ticket was minted for. */
+export function credentialOf({ by }: PreviewTicket): Credential {
+  if (by.kind === "session") return { kind: "session", id: by.id };
+  return { kind: "token", id: by.id, expiresAt: by.exp === undefined ? null : new Date(by.exp) };
+}
 
 /** What a path preview is refused with where nobody has said which origin it may run on. */
 export function previewsOff(): PerchError {
@@ -104,7 +122,7 @@ export class PreviewService {
       this.#end((by) => by.workspaceId === payload.workspaceId && by.userId === payload.userId),
     );
     deps.bus.subscribe("preview.share_revoked", ({ payload }) =>
-      this.#end((by) => by.shareId === payload.shareId),
+      this.#end((by) => by.share?.id === payload.shareId),
     );
   }
 
@@ -124,25 +142,47 @@ export class PreviewService {
   }
 
   /**
-   * Keeps hold of something that stays open, to end it with the right it was opened by. Returns how
-   * to let go of it. That right is asked about once more, for a removal that landed in between.
+   * Keeps hold of something that stays open, to end it with what let it in: the membership, the
+   * session or api token, the share or the share's hour. Returns how to let go of it. All of that is
+   * asked about once more, for an end that landed in between.
    */
   hold(by: OpenedBy, end: () => void): () => void {
-    this.#open.set(by, end);
-    this.#stillAllowed(by).then(
-      (allowed) => {
-        if (!allowed && this.#open.has(by)) end();
-      },
-      // The database could not say; the event for a removal still ends it.
-      () => {},
-    );
-    return () => this.#open.delete(by);
+    const until = by.share?.expiresAt.getTime();
+    let runsOut: Timer | undefined;
+    const over = () => {
+      if (!this.#open.has(by)) return;
+      letGo();
+      end();
+    };
+    const credential = by.credential && this.deps.credentials.hold(by.credential, over);
+    const letGo = () => {
+      this.#open.delete(by);
+      credential?.release();
+      clearTimeout(runsOut);
+    };
+    // A share may last longer than a timer can wait.
+    const wait = (left: number) => {
+      runsOut = setTimeout(
+        () => (until && Date.now() < until ? wait(until - Date.now()) : over()),
+        Math.min(Math.max(0, left), LONGEST_TIMER_MS),
+      );
+      runsOut.unref?.();
+    };
+    this.#open.set(by, over);
+    if (until) wait(until - Date.now());
+    // The database could not say: the event, the timer and the minute's look still end it.
+    const unknown = () => {};
+    this.#stillAllowed(by).then((allowed) => {
+      if (!allowed) over();
+    }, unknown);
+    credential?.good().catch(unknown);
+    return letGo;
   }
 
   async #stillAllowed(by: OpenedBy): Promise<boolean> {
     if (!(await findMembership(this.deps.db, by.workspaceId, by.userId))) return false;
-    if (!by.shareId) return true;
-    return (await getShare(this.deps.db, by.shareId))?.revokedAt === null;
+    if (!by.share) return true;
+    return (await getShare(this.deps.db, by.share.id))?.revokedAt === null;
   }
 
   /**
@@ -213,13 +253,22 @@ export class PreviewService {
 
   /**
    * A member's way in (ADR-0084). In wildcard mode the preview is an origin of its own, so Perch's
-   * session cookie does not reach it; this ticket does, once, and becomes a cookie there.
+   * session cookie does not reach it; this ticket does, once, and becomes a cookie there. It is worth
+   * what the session or api token that asked for it is.
    */
-  ticket(workspaceId: string, userId: string, port: number): Promise<string> {
+  ticket(
+    workspaceId: string,
+    userId: string,
+    port: number,
+    credential: Credential,
+  ): Promise<string> {
+    const { kind, id } = credential;
+    const ends = credential.kind === "token" ? credential.expiresAt : null;
     return mintPreviewTicket(this.deps.secret, {
       ws: workspaceId,
       user: userId,
       port,
+      by: { kind, id, ...(ends ? { exp: ends.getTime() } : {}) },
       exp: Date.now() + TICKET_MS,
     });
   }

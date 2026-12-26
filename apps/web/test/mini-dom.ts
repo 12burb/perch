@@ -144,7 +144,12 @@ export const miniWindow = {
   event: undefined,
   document: miniDocument,
   HTMLIFrameElement: class {},
-  location: { protocol: "http:", host: "perch.test", origin: "http://perch.test" },
+  location: {
+    protocol: "http:",
+    host: "perch.test",
+    hostname: "perch.test",
+    origin: "http://perch.test",
+  },
   matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   addEventListener() {},
   removeEventListener() {},

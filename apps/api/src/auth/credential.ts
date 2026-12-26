@@ -41,7 +41,7 @@ type Holder = { credential: Credential; end: () => void };
 
 const EVERY_MS = 60_000;
 /** The longest a timer can wait; a token that ends later than this is the minute's look to find. */
-const LONGEST_TIMER_MS = 2 ** 31 - 1;
+export const LONGEST_TIMER_MS = 2 ** 31 - 1;
 
 const keyOf = (credential: Pick<Credential, "kind" | "id">) =>
   `${credential.kind}:${credential.id}`;

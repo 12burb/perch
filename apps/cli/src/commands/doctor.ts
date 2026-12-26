@@ -46,6 +46,8 @@ export async function collectChecks(options: {
   host: string;
   /** Where previews go (ADR-0197). */
   previewPort?: number;
+  /** Somebody chose that port, or an address that leads to it: then Perch starts on it or not at all. */
+  previewPortNamed?: boolean;
 }): Promise<Check[]> {
   const checks: Check[] = [];
   const layout = laptopLayout(options.dataDir);
@@ -139,12 +141,14 @@ export async function collectChecks(options: {
   checks.push({
     name: `port ${previewPort} (previews)`,
     ok: ownPort || previewsFree,
-    required: false,
+    required: options.previewPortNamed ?? false,
     detail: ownPort
       ? "for the Perch that is running"
       : previewsFree
         ? "free"
-        : "in use: previews go to a free port instead (--preview-port chooses one)",
+        : options.previewPortNamed
+          ? "in use: free it, or name another with PERCH_PREVIEW_PORT"
+          : "in use: previews go to a free port instead (--preview-port chooses one)",
   });
 
   // Code bots and pattern triggers run in a wasm engine that a build can leave behind; asking it
@@ -217,6 +221,12 @@ export async function runDoctor(argv: string[]): Promise<number> {
     ),
     host: values.host ?? "127.0.0.1",
     previewPort: Number(process.env.PERCH_PREVIEW_PORT || DEFAULT_PREVIEW_PORT),
+    // The one-container image names it whatever the environment says (container.ts).
+    previewPortNamed: Boolean(
+      process.env.PERCH_PREVIEW_PORT ||
+        process.env.PERCH_PREVIEW_URL ||
+        process.env.PERCH_CONTAINER_IMAGE,
+    ),
   });
   console.log(values.json ? JSON.stringify({ checks }, null, 2) : formatChecks(checks));
   return checks.some((c) => c.required && !c.ok) ? 1 : 0;

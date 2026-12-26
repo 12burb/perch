@@ -228,7 +228,7 @@ describe("the preview proxy (task 1.18)", () => {
 
   test("the listing shows the port, and only members may open it", async () => {
     // ports.changed has to have caught up for the port to be listed.
-    let ports: { port: number; url: string; configured: boolean }[] = [];
+    let ports: { port: number; url: string; configured: boolean; ticket: string }[] = [];
     const deadline = Date.now() + 10_000;
     while (Date.now() < deadline) {
       const res = (await call(`/api/workspaces/${ws}/projects/${project}/previews`, cookie)) as {
@@ -242,6 +242,15 @@ describe("the preview proxy (task 1.18)", () => {
     expect(found).toBeDefined();
     // Perch answers preview hostnames on its own listener, so its port comes along.
     expect(found?.url).toBe(`http://${devPort}--${slug}.${DOMAIN}:${new URL(base).port}/`);
+
+    // A hostname each means a ticket each: the tab hands over a newer one there while it is open.
+    const renewed = await fetch(`${base}/__perch/ticket?perch_preview=${found?.ticket}`, {
+      headers: { host: `${devPort}--${slug}.${DOMAIN}` },
+    });
+    expect(renewed.status).toBe(204);
+    expect(renewed.headers.getSetCookie().join()).toStartWith(
+      `perch_preview_ticket=${found?.ticket}; Path=/; HttpOnly;`,
+    );
 
     // Signed out is not a member.
     const anonymous = await fetch(`${previews}/p/${ws}/${devPort}/`);

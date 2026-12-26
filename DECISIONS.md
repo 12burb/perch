@@ -7661,34 +7661,59 @@ was opened, so a share outlived its maker's membership and a socket outlived any
 - **Perch's own listener serves no path preview.** Opening an old address redirects to the new one, so
   links already sent out work; anything but a navigation is refused. The update check of a service worker
   that an earlier preview left on Perch's origin is answered with one that unregisters itself.
-- **`PERCH_PREVIEW_PORT`** is 7373 in every mode, and the desktop app uses its own port plus one. In
-  laptop mode a port nobody named gives way to a free one with a warning. A named one that is taken is
-  an error, and so is the default one behind a `PERCH_PREVIEW_URL`, which would otherwise go on leading
-  to whatever has the port. The container names its port, since a free one is not published.
+- **`PERCH_PREVIEW_PORT`** is 7373 in every mode, and the desktop app uses its own port plus one. A port
+  nobody named gives way to a free one with a warning: in laptop mode the addresses follow, and a team
+  instance without a `PERCH_PREVIEW_URL` gives out none that could lead to the wrong program. A named
+  one that is taken is an error, and so is the default one behind a `PERCH_PREVIEW_URL`, which would
+  otherwise go on leading to whatever has the port. The container names its port, since a free one is not
+  published. `perch doctor` tells the two apart as the start does.
 - **`PERCH_PREVIEW_URL`** is the origin browsers use. Laptop mode works it out from the public URL and
   the port. A team instance has no default in code, because only its operator knows what stands in
   front: compose gives it the public host on 8443, both Caddyfiles serve that, and `perch init` writes
   it. With neither it nor a preview domain, previews are refused on both listeners with the setting's
   name, and the listing's `url` is null.
+- **Taking the new files cannot cost a deployment its data.** Every compose deployment without a preview
+  domain runs `perch init --force` for this once, and it is run where the deployment is. There the
+  command is about that deployment and not about a `./perch` inside it: the compose file fixes its
+  project's name, so on one host a second set of files takes over the first one's containers and volumes.
+  The two secrets are written back as they were written, and a deployment whose `.env` lacks one is left
+  alone, with nothing written. An address the api would refuse is refused here too.
 - **It cannot be Perch's origin by mistake.** The same origin in both settings stops the start, and so
   does the port of Perch's own web dev server in laptop mode. `previewUrl` makes no such
   address. The preview listener refuses a request whose Host is Perch's own, which is what a proxy that
   leads `/p/` there would send; the price is that a proxy has to keep the port in `Host`.
 - **What a dev server answers stays with its preview**, on both lanes: no `Set-Cookie` by a name Perch
-  uses, no `Domain`, no `Clear-Site-Data`, and in path mode no `Service-Worker-Allowed`. Cookies and
-  authorization still never go upstream. Redirects through the tunnel are moved under the prefix, as
-  they were on the direct lane.
+  uses, no `Domain`, no `Clear-Site-Data`, and in path mode no `Service-Worker-Allowed`. In path mode
+  nothing is served at `/p/<workspace>/<port>` either, only under it: that address is in the directory
+  which the workspace's previews share, and how far a service worker reaches goes by the directory its
+  script is in. It is a 308 to the same address with the slash, and a browser takes no worker from a
+  redirect. Cookies and authorization still never go upstream. Redirects through the tunnel are moved
+  under the prefix, as they were on the direct lane.
 - **Admission** is the ticket, a share, or Perch's session cookie where it arrives, which lets a member
   look and does nothing more. In path mode the ticket's and the share's cookies have the preview's path,
   so two previews keep out of each other's way. On a hostname of its own over https they are
   `SameSite=None; Secure; Partitioned`, because two names under a tunnel provider's domain are two sites.
-- **What was opened ends with the right to it.** Sockets, and answers of no stated length such as event
+- **An open Preview tab renews the ticket; nothing else does.** On another hostname than Perch's, which is
+  a `PERCH_PREVIEW_URL` of its own as well as every preview domain, a ticket is all a member has, and it
+  lasts a quarter of an hour. The tab hands over a newer one every five minutes, behind another window
+  too, at `/__perch/ticket` on the preview's origin, which sets the cookie and asks no dev server. The
+  page under preview has none to bring, so access ends once the tab is closed and the last ticket runs
+  out, and sooner with the session or the membership. Of the ticket on the address and the one in the cookie
+  the longer-lasting counts, because a page that reloads itself brings the one it was opened with.
+- **What was opened ends with what let it in.** Sockets, and answers of no stated length such as event
   streams, are kept by whose right opened them and closed on `member.removed` and
-  `preview.share_revoked`. A share needs its maker to be a member, on use and in the list; it is not
-  revoked, so it works again if they come back before it expires.
-- **The Preview tab says when it cannot reach the origin**, and names the port: a container started with
-  only its first port published is the ordinary case. It asks for anything at that origin and takes any
-  answer for yes.
+  `preview.share_revoked`. They also close when a share's time is up, and when the session or api token
+  that opened them ends, through the `CredentialWatch` that Perch's own sockets use (ADR-0199). A ticket
+  carries the session or token it was minted for, and is worth what that is: a sign-out ends the ticket
+  and what it opened. A preview asks for the credential's own row on every request, not only for a
+  socket, because the door cannot tell which answer will be a stream until the dev server gives it; that
+  is one indexed read beside the ones it already makes. A share needs its maker to be a member, on use
+  and in the list; it is not revoked, so it works again if they come back before it expires.
+- **The Preview tab says when it cannot reach the origin**, and what to look at: the port when previews
+  are on Perch's own host, since a container started with only its first port published is the ordinary
+  case, and the name, with its DNS and its certificate, when they are on another. It asks for anything at
+  that origin and takes any answer for yes. A yes stands until somebody reloads the preview, so that one
+  failed request does not take a page away with what was typed in it.
 - **The inspector** already named the pane's origin to the page. The pane now also checks that a message
   comes from the preview's.
 
@@ -7717,8 +7742,10 @@ break. Trying the listener's port before the boot, to know it earlier: something
 between.
 
 **Evidence.** `apps/api/test/preview-origin.test.ts`, `apps/api/test/preview-listener.test.ts`,
-`packages/preview/test/preview.test.ts`, and in a browser `e2e/preview-origin.e2e.ts`, at a desktop and
-a phone viewport. The shipped `Caddyfile` was run with Caddy 2.11.4 over TLS in front of `perch dev`.
+`apps/api/test/preview-rights.test.ts`, `packages/preview/test/preview.test.ts`,
+`apps/web/test/preview-pane.test.tsx`, `apps/cli/test/init.test.ts`, and in a browser
+`e2e/preview-origin.e2e.ts` and `e2e/preview.e2e.ts`, at a desktop and a phone viewport. The shipped
+`Caddyfile` was run with Caddy 2.11.4 over TLS in front of `perch dev`.
 
 ## ADR-0198: A bot acts for the person who asked, a card asks nothing, and a socket reads what its token may
 
@@ -7865,6 +7892,7 @@ nothing closed it when the session or token that let it in was over.
   key goes through, because one left out of the middle of a line leaves the shell another command to
   run, and the next look that answers still closes the terminal. The watch is in the process and not on
   the bus: sessions and tokens belong to no workspace, and the minute's look covers a second process.
+  What a preview keeps open holds on in the same way (ADR-0197).
 - **Checked on both sides of a wait.** Where an answer from the database or a runner stands between
   letting somebody in and being on the list that a removal looks through, the question is asked again
   once on the list: subscribing, opening a terminal, registering a runner.

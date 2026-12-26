@@ -158,3 +158,48 @@ test("a dev server runs in the Preview tab, hot-reloads, and shares by link", as
     .analyze();
   expect(scan.violations).toEqual([]);
 });
+
+test("a member's open preview goes on past its ticket, and ends with the session", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  // The tab's own clock, so that a quarter of an hour does not have to be waited for.
+  await page.clock.install();
+  await signUp(page, "Preview Watcher", uniqueEmail("preview-long"));
+  const slug = await createWorkspace(page, "Long Preview Nest");
+  await page.goto(`/${slug}/code`);
+  await page.getByLabel("Project name").fill("Site");
+  await page.getByRole("button", { name: "Create project" }).click();
+  const row = page.getByTestId("project-row").filter({ hasText: "Site" });
+  await expect(row.getByTestId("project-status")).toHaveText("Ready", { timeout: 90_000 });
+  await page.goto(`/${slug}/code/site?view=preview&port=${VITE_PORT}`);
+  const app = page.frameLocator("iframe").locator("#app");
+  await expect(app).toHaveText(/^version (one|two)$/, { timeout: 60_000 });
+
+  // What the page asks for by itself, on its own hostname: its data, the next module of a hot reload.
+  const host = `${VITE_PORT}--${slug}.${DOMAIN}`;
+  const frame = page.frames().find((one) => one.url().includes(host));
+  const asks = () => frame?.evaluate(async () => (await fetch("/src/message.js")).status);
+  expect(await asks()).toBe(200);
+  // A quarter of an hour on, the browser has dropped the cookie the first ticket became…
+  const ticket = { name: "perch_preview_ticket", domain: host };
+  await page.context().clearCookies(ticket);
+  expect(await asks()).toBe(403);
+  // …and by then the tab has long handed over a newer one, with the page left as it was.
+  await frame?.evaluate(() => Reflect.set(window, "untouched", true));
+  await page.clock.fastForward("05:00");
+  await expect.poll(asks, { timeout: 20_000 }).toBe(200);
+  expect(await frame?.evaluate(() => Reflect.get(window, "untouched"))).toBe(true);
+
+  // Signed out elsewhere, there is no newer one, and the one it has is worth nothing.
+  const out = await page.evaluate(async () => {
+    const res = await fetch("/api/auth/sign-out", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    return res.status;
+  });
+  expect(out).toBe(200);
+  expect(await asks()).toBe(403);
+});
