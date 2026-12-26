@@ -369,6 +369,7 @@ While it works, everything a person would have to answer comes to them where the
 - **The end.** When the turn finishes, what the agent left behind is put on a branch of its own,
   read for secrets (the same gate a person's commit goes through), committed, pushed, and opened as
   a pull request. The thread gets a **diff card**: what changed, Open in IDE, and the pull request.
+  A turn that failed gets one too, with the reason and the way into the session.
 
 Nothing is silently skipped. A project with no repository, a workspace with no connection to push
 with, or a change with something that looks like a credential in it all stop where they stop, and

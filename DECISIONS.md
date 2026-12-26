@@ -7613,8 +7613,8 @@ and nowhere else.
   an agent that is never told its model is on the brain only through the brain's key, so without one (no brain, a
   brain without a credential, an endpoint that takes no key) it is asked about as `engine/default` too, and the
   brain's name on a list does not vouch for that. That refusal is met by people who never wrote a policy, so it says
-  what `engine/default` is and what to do. An
-  embedding model reads a project's whole source, so it is held to the same rule; the index is built without it.
+  what `engine/default` is and what to do. An embedding model reads a project's whole source, so it is held to the
+  same rule; the index is built without it.
 
 **Rejected.** Letting an owner share the driving of a session: it would lend out a uid, a home and
 every login in it, for which nobody has asked. A uid per sender inside one session: an engine is one process.
@@ -7760,7 +7760,10 @@ and not on the socket.
   `untrusted()`, and the session an agent bot opens for one gets the same wrapping, with a line that says
   what it is. That makes ADR-0119's last sentence true. A card puts nothing in a person's inbox or on
   their phone either. A tool's answer, which a bot posts into the thread as it came once somebody approves
-  the call, was a second way in: handles and keywords inside an `<untrusted>` span are not heard.
+  the call, was a second way in, and so was the reason a call failed: both go inside an `<untrusted>` span,
+  where handles and keywords are not heard. A bot's own cards are the third: the permission it asks for and how
+  its session ended are Perch's sentences around an agent's words, so of what a bot posts only its `text` blocks name
+  anybody.
 - **The Bot API has a `system` actor**, `{type: "system", name: "Perch"}`. It has no id. The row's author
   id is the admin who made the endpoint, or whoever started the race, and neither said what is on the card.
   `conversations.history` answers `author_id: null` for the same reason.
@@ -7887,8 +7890,8 @@ program is started in. ADR-0171 had written the first one down as the api's to d
   the machine's git sign-in while the token stays in the api.
 - **An agent bot's guess** takes a connection that is for the repository's host and whose token the runner
   may hold, so on its owner's machine a connection of the owner's goes before a workspace one somebody else
-  made. A provider's name in its spec is a guess of the same kind. "The only one" counts among git providers. That last one is never for the host by then: it is what lets the card say
-  which host it is for.
+  made. A provider's name in its spec is a guess of the same kind. "The only one" counts among git
+  providers, and is never for the host by then: it is what lets the card say which host it is for.
 
 **The database panel calls only functions that read.** The rule was the first word and a list of words
 that write, and a `select` runs whatever it calls. `read-only-sql.ts` takes a statement apart as

@@ -121,7 +121,7 @@ import { visibleTo } from "./channels.ts";
 import type { ConnectionsService } from "./connections.ts";
 import type { LocalMcpService } from "./local-mcp.ts";
 import type { McpGateway } from "./mcp.ts";
-import { requireWriteable } from "./messages.ts";
+import { requireWriteable, spokenBlocks } from "./messages.ts";
 import type { ModelGatewayService } from "./model-gateway.ts";
 import type { PolicyService } from "./policy.ts";
 import type { WebhookTrigger } from "./webhooks.ts";
@@ -607,7 +607,7 @@ export class BotsService {
     if (!message || message.deletedAt) return;
     const channel = await getChannel(this.deps.db, payload.channelId);
     if (!channel || channel.archivedAt) return;
-    const text = withoutUntrusted(textOf(message.blocks));
+    const text = withoutUntrusted(textOf(spokenBlocks(message)));
     const event: TriggerEvent = {
       kind: "message",
       channelId: channel.id,
@@ -909,7 +909,9 @@ export class BotsService {
       return await answered(wrapResult(connection.provider, call.tool, result), "done");
     } catch (error) {
       const said = error instanceof Error ? error.message : String(error);
-      return await answered(`${call.tool} failed: ${said}`, "error", said);
+      // As much the provider's words as an answer is.
+      const why = untrusted(`${connection.provider}/${call.tool}`, said);
+      return await answered(`${call.tool} failed:\n${why}`, "error", said);
     }
   }
 
@@ -1362,7 +1364,7 @@ export class BotsService {
       fromId: message.authorId,
       toBotId: bot.id,
     } as const;
-    const text = withoutUntrusted(textOf(message.blocks));
+    const text = withoutUntrusted(textOf(spokenBlocks(message)));
     const native =
       bot.status === "active" &&
       inScope(bot.spec, { id: channel.id, name: channel.name }) &&
@@ -1842,7 +1844,8 @@ export class BotsService {
     const said = typeof result.returned === "string" ? result.returned.trim() : "";
     if (said && !input.quiet) await this.say(bot, channel, input.message, said, input.askedBy);
     if (result.error && !input.quiet) {
-      const why = `That did not run: ${result.error}`;
+      // A handler's error can quote whatever it had fetched.
+      const why = `That did not run:\n${untrusted("code", result.error)}`;
       await this.say(bot, channel, input.message, why, input.askedBy);
     }
     if (result.logs.length > 0) {

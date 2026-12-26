@@ -51,6 +51,7 @@ import { findMembership } from "../repos/workspaces.ts";
 import { type BotsService, mentionsIn } from "./bots.ts";
 import type { ConnectionsService } from "./connections.ts";
 import type { McpGateway } from "./mcp.ts";
+import { spokenBlocks } from "./messages.ts";
 import { getProject } from "./projects.ts";
 import type { SessionService } from "./sessions.ts";
 import { hashToken } from "./tokens.ts";
@@ -451,8 +452,9 @@ export class BotApiService {
     const author = await this.actorOf(payload.authorType, payload.authorId);
     const text = textOf(message.blocks);
     // The native runtime's own parser, so a handle it hears is one an outside bot hears too — and
-    // one it does not, in a card Perch posted or a tool's answer, is not (ADR-0198).
-    const said = new Set(payload.authorType === "system" ? [] : mentionsIn(withoutUntrusted(text)));
+    // one it does not, in a card or a tool's answer, is not (ADR-0198).
+    const spoken = withoutUntrusted(textOf(spokenBlocks(message)));
+    const said = new Set(payload.authorType === "system" ? [] : mentionsIn(spoken));
     const base: MessageCreated = {
       workspace_id: channel.workspaceId,
       channel_id: channel.id,

@@ -28,7 +28,7 @@ import { findWorkspaceById } from "../repos/workspaces.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import type { ConnectionsService } from "./connections.ts";
 import type { PolicyService } from "./policy.ts";
-import { projectRunnerLink } from "./projects.ts";
+import { getProject, projectRunnerLink } from "./projects.ts";
 import { runsAs } from "./session-owner.ts";
 import type { SessionService } from "./sessions.ts";
 import { branchName, ship } from "./ship.ts";
@@ -322,11 +322,21 @@ export class AgentBotsService {
     return chosen ? { connectionId: chosen.id } : {};
   }
 
-  /** What went wrong, said where it was asked rather than only in the session. */
+  /** What went wrong, said where it was asked rather than only in the session, with the way to it. */
   private async failed(sessionId: string, message: string): Promise<void> {
     const where = await this.inThread(sessionId);
     if (!where) return;
-    await this.post(where, [{ type: "text", text: `That did not work out: ${message}` }]);
+    const { workspaceId, projectId } = where.session;
+    const project = await getProject(this.deps.db, workspaceId, projectId);
+    await this.post(where, [
+      {
+        type: "diff_card",
+        sessionId,
+        summary: "That did not work out.",
+        text: message,
+        ...(project ? { url: await this.sessionUrl(project, sessionId) } : {}),
+      },
+    ]);
   }
 
   private guard(what: string, run: () => Promise<void>): void {
