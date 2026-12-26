@@ -41,6 +41,7 @@ import { authenticate } from "../auth/middleware.ts";
 import { tokenAllows } from "../auth/token-gate.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { mayStayQuiet } from "../idle.ts";
 import { findMembership } from "../repos/workspaces.ts";
 import {
   type TunnelSocket,
@@ -325,6 +326,8 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
       resolved.set(c.req.raw, found);
       return upgrade(c, next) as Promise<Response | undefined>;
     }
+    // The dev server answers when it is ready, and an event stream when it has something to say.
+    mayStayQuiet(c);
     try {
       const proxied = found.tunnel
         ? await tunnelRequest(found.tunnel, c.req.raw, found.path, found.prefix)

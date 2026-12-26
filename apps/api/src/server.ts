@@ -2,6 +2,7 @@ import type { Server } from "bun";
 import type { BunWebSocketData } from "hono/bun";
 import type { Booted } from "./boot.ts";
 import { previewOriginOf, WEB_DEV_PORT } from "./env.ts";
+import { IDLE_TIMEOUT_S } from "./idle.ts";
 
 export type RunningServer = {
   server: Server<BunWebSocketData>;
@@ -36,6 +37,7 @@ function listenForPreviews(
     Bun.serve({
       port: at,
       hostname,
+      idleTimeout: IDLE_TIMEOUT_S,
       fetch: booted.previewApp.fetch,
       websocket: booted.ws.websocket,
     });
@@ -79,6 +81,7 @@ export function serve(
   const server = Bun.serve({
     port,
     hostname,
+    idleTimeout: IDLE_TIMEOUT_S,
     fetch: booted.app.fetch,
     websocket: booted.ws.websocket,
   });

@@ -29,6 +29,8 @@ let devPort = 0;
 
 const DOMAIN = "preview.perch.test";
 const PAGE = "<!doctype html><title>dev</title><h1>hello from the dev server</h1>";
+/** Longer than Bun leaves a quiet connection alone by itself, which is ten seconds and up to four more. */
+const QUIET_MS = 15_000;
 
 beforeAll(async () => {
   // A dev server: a page, an HMR socket, a redirect home.
@@ -44,6 +46,26 @@ beforeAll(async () => {
       }
       if (url.pathname === "/go") {
         return new Response(null, { status: 302, headers: { location: "/landed" } });
+      }
+      if (url.pathname === "/slow") {
+        // A first page that has to be compiled.
+        server.timeout(request, 0);
+        return Bun.sleep(QUIET_MS).then(() => new Response("compiled"));
+      }
+      if (url.pathname === "/news") {
+        // An event stream with little to say, and nothing to say it with in between.
+        server.timeout(request, 0);
+        return new Response(
+          new ReadableStream({
+            async start(controller) {
+              controller.enqueue("data: one\n\n");
+              await Bun.sleep(QUIET_MS);
+              controller.enqueue("data: two\n\n");
+              controller.close();
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
       }
       if (url.pathname === "/whoami") {
         return Response.json({
@@ -225,6 +247,24 @@ describe("the preview proxy (task 1.18)", () => {
     expect(await firstFrame(byHost, "wildcard-mode hmr")).toBe('{"type":"connected"}');
     byHost.close();
   }, 60_000);
+
+  test("a page that takes its time and a stream with nothing to say are not cut off", async () => {
+    const byHost = { cookie, host: `${devPort}--${slug}.${DOMAIN}` };
+    const answers = await Promise.all(
+      [
+        fetch(`${previews}/p/${ws}/${devPort}/slow`, { headers: { cookie } }),
+        fetch(`${base}/slow`, { headers: byHost }),
+        fetch(`${previews}/p/${ws}/${devPort}/news`, { headers: { cookie } }),
+        fetch(`${base}/news`, { headers: byHost }),
+      ].map(async (asked) => (await asked).text()),
+    );
+    expect(answers).toEqual([
+      "compiled",
+      "compiled",
+      "data: one\n\ndata: two\n\n",
+      "data: one\n\ndata: two\n\n",
+    ]);
+  }, 40_000);
 
   test("the listing shows the port, and only members may open it", async () => {
     // ports.changed has to have caught up for the port to be listed.

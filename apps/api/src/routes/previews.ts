@@ -13,6 +13,7 @@ import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { mayStayQuiet } from "../idle.ts";
 import { insertMessage } from "../repos/messages.ts";
 import { getShare } from "../repos/previews.ts";
 import { findWorkspaceById } from "../repos/workspaces.ts";
@@ -376,6 +377,8 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const user = currentUser(c);
     const project = await getProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
+    // Each of the project's own commands has ten minutes.
+    mayStayQuiet(c);
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
     const port = project.config.preview?.port;
     const up = port
