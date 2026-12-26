@@ -325,3 +325,40 @@ test("a rendered page looks like one, and its links stay in the project", async 
   );
   expect(await page.evaluate(() => "stillHere" in window)).toBe(true);
 });
+
+test("a project's panes hold what is that project's, also when the browser jumps from one to another", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const at = await projectWith(page, "Jumper", { "README.md": Buffer.from("# Site\n") });
+  await page.evaluate(
+    async (projects) => {
+      const res = await fetch(projects, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Other", key: "other" }),
+      });
+      const made = await res.json();
+      for (let i = 0; i < 300; i += 1) {
+        if ((await (await fetch(`${projects}/${made.id}`)).json()).status === "ready") break;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    },
+    at.base.slice(0, at.base.lastIndexOf("/")),
+  );
+  await page.goto(`/${at.slug}/code`);
+  await page.getByRole("link", { name: "Open Site" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Site" })).toBeVisible();
+  await page.getByRole("main").getByRole("link", { name: "All projects" }).click();
+  await page.getByRole("link", { name: "Open Other" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Other" })).toBeVisible();
+  await page.getByRole("button", { name: "Toggle drawer" }).click();
+  await page.getByRole("tab", { name: "Git" }).click();
+  const message = page.getByRole("textbox", { name: "Commit message" });
+  await message.fill("about the other one");
+
+  // Two pages at once, as a long press on Back does: no page in between takes the panes away.
+  await page.evaluate(() => history.go(-2));
+  await expect(page.getByRole("heading", { level: 1, name: "Site" })).toBeVisible();
+  await expect(message).toHaveValue("");
+});

@@ -261,7 +261,8 @@ function ProjectCode() {
   }, [sessionId, mobile, shell]);
 
   // The drawer holds the terminal and the Git panel (⌘J); the shell keeps running on the runner
-  // while it is closed.
+  // while it is closed. What a panel holds (ticked files, a message, a review) belongs to the project
+  // it was made in, so those are keyed by it; the terminal changes projects by itself.
   useEffect(() => {
     if (!workspaceId || !projectId) return;
     setDrawer(
@@ -290,7 +291,7 @@ function ProjectCode() {
               <Suspense
                 fallback={<p className="p-2 text-sm text-fg-muted">{t("common.loading")}</p>}
               >
-                <GitPanel workspaceId={workspaceId} projectId={projectId} />
+                <GitPanel key={projectId} workspaceId={workspaceId} projectId={projectId} />
               </Suspense>
             ),
           },
@@ -302,6 +303,7 @@ function ProjectCode() {
                 fallback={<p className="p-2 text-sm text-fg-muted">{t("common.loading")}</p>}
               >
                 <PullRequestsPanel
+                  key={projectId}
                   workspaceId={workspaceId}
                   projectId={projectId}
                   onOpenSession={openSession}
@@ -316,7 +318,7 @@ function ProjectCode() {
               <Suspense
                 fallback={<p className="p-2 text-sm text-fg-muted">{t("common.loading")}</p>}
               >
-                <DeployPanel workspaceId={workspaceId} projectId={projectId} />
+                <DeployPanel key={projectId} workspaceId={workspaceId} projectId={projectId} />
               </Suspense>
             ),
           },
@@ -339,6 +341,7 @@ function ProjectCode() {
                 fallback={<p className="p-2 text-sm text-fg-muted">{t("common.loading")}</p>}
               >
                 <CodebasePanel
+                  key={projectId}
                   workspaceId={workspaceId}
                   projectId={projectId}
                   onOpenPath={openInEditor}
@@ -393,7 +396,8 @@ function ProjectCode() {
             </Suspense>
           </div>
         ) : (
-          <EditorPane workspaceId={workspace.id} projectId={project.id} />
+          // Keyed as the panels are: a save on its way, or the question it ended in, is its project's.
+          <EditorPane key={project.id} workspaceId={workspace.id} projectId={project.id} />
         )
       ) : (
         <EmptyState

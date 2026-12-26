@@ -17,8 +17,9 @@ switching branches ask before they throw away something you typed and have not s
 drafted `AGENTS.md` asks before it replaces the one the project has.
 
 **A file is saved as it was opened.** One with Windows line endings is no longer marked changed when
-you open it, nor rewritten line by line when you save it, and a byte-order mark stays. A large file in
-any language opens as text, and you can reach and search a read-only one with the keyboard.
+you open it, nor rewritten line by line when you save it or apply a code block to it, and a byte-order
+mark stays. A large file in any language opens as text, and you can reach and search a read-only one
+with the keyboard.
 
 **Markdown previews look like a page**, with headings, lists, tables and links you can see. A link to
 another file of the project opens it in the editor in place of loading a page that is not there; links by
@@ -31,7 +32,8 @@ Also:
 - The Git panel no longer commits every changed file when the one you ticked has no changes any more, or
   after **Select none**.
 - What you write about one pull request is not in the box of the next one.
-- **Upload files** takes a whole folder. An upload that is refused says which file, and one with a
+- What you ticked, wrote or were saving in one project stays there when the browser jumps to another.
+- **Upload files** takes a whole folder, also a large one. An upload that is refused says which file, and one with a
   `.git` in it is refused before anything is written.
 
 For scripts: `fs/read` answers with a `version`, and `fs/write` takes it as `if_match` and answers `409`
