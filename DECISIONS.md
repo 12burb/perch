@@ -7874,7 +7874,8 @@ program is started in. ADR-0171 had written the first one down as the api's to d
   a terminal. `git.push` takes `auth: {kind: "connection", token, origins}` (additive to §7.6) and every
   push URL has to be on one of the origins, which ends ADR-0171's trust on first use. It is a kind of
   its own because a field would be dropped in silence by a runner from before it; an unknown kind is
-  refused, and the api says the runner is out of date.
+  refused, and the api says the runner is out of date: a 409, `runner_outdated`. The API document lists
+  it and the 422 for pushing and for Open PR.
 - **One reading of a URL on both ends** (`packages/events/src/git-remote.ts`). Case, the default port and
   the root dot make no difference; what two programs could take for two hosts is read as none.
 - **A member's own machine is another host.** Any member may connect one, and what it is sent is its

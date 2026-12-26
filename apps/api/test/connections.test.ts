@@ -690,6 +690,66 @@ describe("a connection's token goes only to the host the connection is for", () 
     expect(leaked()).toEqual([]);
   }, 60_000);
 
+  test("the API document lists every answer a push and Open PR refuse with", async () => {
+    const document = (await call("/api/openapi.json", member.cookie)) as {
+      body: { paths: Record<string, Record<string, { responses: Record<string, unknown> }>> };
+    };
+    const at = "/api/workspaces/{ws}/projects/{project}";
+    const listed = (route: string) =>
+      Object.keys(document.body.paths[`${at}/${route}`]?.post?.responses ?? {});
+    const open = (project: string) =>
+      call(`/api/workspaces/${ws}/projects/${project}/pull-request`, member.cookie, {
+        method: "POST",
+        json: { connection_id: connection, title: "A change" },
+      });
+    const refusals = async (project: string, status: number, reason: string) => {
+      for (const [route, answer] of [
+        ["git/push", await push(project)],
+        ["pull-request", await open(project)],
+      ] as const) {
+        expect(answer.status, answer.text).toBe(status);
+        expect(answer.text).toContain(reason);
+        expect(listed(route)).toContain(String(status));
+      }
+    };
+
+    // A repository on another host than the connection is for.
+    const theirs = await projectWith({
+      name: "Listed elsewhere",
+      repo_url: elsewhere.repoUrl,
+      auth: { kind: "token", token: elsewhere.token },
+    });
+    await refusals(theirs, 422, "127.0.0.1");
+
+    // A runner from before a connection's token came with its host.
+    const ours = await projectWith({
+      name: "Listed",
+      repo_url: originUrl,
+      auth: { kind: "connection", connection_id: connection },
+    });
+    const link = booted.runners.list().find((one) => one.workspaceId === null)?.link;
+    if (!link) throw new Error("no runner attached");
+    const real = link.call;
+    link.call = async (method, params, options) => {
+      if (method !== "git.push") return await real(method, params, options);
+      throw new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, "invalid params for git.push");
+    };
+    try {
+      await refusals(ours, 409, "runner_outdated");
+    } finally {
+      link.call = real;
+    }
+
+    // And a branch the workspace protects.
+    const policy = (yaml: string) =>
+      call(`/api/workspaces/${ws}/projects/${ours}/policy`, owner.cookie, {
+        method: "PUT",
+        json: { yaml },
+      });
+    expect((await policy('version: 1\ngit:\n  protectedBranches: ["*"]\n')).status).toBe(200);
+    await refusals(ours, 451, "git.protectedBranches");
+  }, 90_000);
+
   test("a member's own machine is another host: only their own connection's token goes there", async () => {
     // `perch runner connect` by the member. What it is sent is theirs to read, so it is written
     // down here before the runner's own code sees any of it.

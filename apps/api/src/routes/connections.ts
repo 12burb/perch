@@ -409,7 +409,7 @@ const pullRequestRoute = createRoute({
         },
       },
     },
-    ...errorResponses(403, 404, 422, 502),
+    ...errorResponses(403, 404, 409, 422, 451, 502),
   },
 });
 
