@@ -970,7 +970,7 @@ depends on the handle being derived from the email.
 
 ## ADR-0048: Passkeys bind to the public origin; better-auth logs ride pino; the Vite origin is trusted in laptop mode
 
-- Status: accepted
+- Status: accepted; amended by ADR-0197 (the Vite origin is trusted only by an api that `bun run dev` started)
 - Date: 2026-09-13
 - Task: 0.8
 
@@ -4062,8 +4062,7 @@ config and says why in `config_error`, exactly as it did at setup.
 
 ## ADR-0112: A bot outside Perch is a token, its installs, and a socket that tells it things
 
-- Status: accepted; amended by ADR-0199 (a bot token ends when whoever made it leaves)
-- Status: accepted; amended by ADR-0198 (scopes on the socket, the `system` actor)
+- Status: accepted; amended by ADR-0198 (scopes on the socket, the `system` actor) and ADR-0199 (a bot token ends when whoever made it leaves)
 - Date: 2026-09-16
 - Task: 2.19
 
@@ -4558,8 +4557,7 @@ better answer for the common case, and can be added later without moving this.
 
 ## ADR-0122: An agent bot's session belongs to the thread it came from
 
-- Status: accepted; amended by ADR-0196 (whom the session runs as, who answers it)
-- Status: accepted; amended by ADR-0200 (the only connection is a guess among git providers)
+- Status: accepted; amended by ADR-0196 (whom the session runs as, on which brain, who answers it, what ends it) and ADR-0200 (which connection it is pushed with)
 - Date: 2026-09-16
 - Task: 3.7
 
@@ -7644,7 +7642,7 @@ Refusing every `*_BASE_URL`: most of them are a project's own.
 
 ## ADR-0197: Previews never run on Perch's own origin, and end with the right they were opened by
 
-**Status:** accepted; amends ADR-0036, ADR-0084, ADR-0172 and ADR-0195 · **Task:** code review, previews · **Spec:** §1.6, §5.6, §7.1, §8
+**Status:** accepted; amends ADR-0036, ADR-0048, ADR-0084, ADR-0172 and ADR-0195 · **Task:** code review, previews · **Spec:** §1.6, §5.6, §7.1, §8
 
 **Context.** Path mode, the default, served previews at `/p/<workspace>/<port>/` on Perch's own
 origin. A previewed page is somebody's program running in the browser of whoever looks at it, and there
@@ -7787,9 +7785,10 @@ minted without the scope an event now takes stops hearing it, and needs to be mi
 **Not done.** What a bot does with what it hears is still its owner's to write: a persona may say to repeat
 a room's messages elsewhere, so putting a bot in a private channel trusts its owner, and `docs/bots.md`
 says so. A run acts with the person's access in the thread they asked in, and other people may have
-written there too, so what it was asked to read lands where all of them see it. An agent bot's session
-still runs as the bot's owner (ADR-0122). `global` memories with no message behind them (a schedule, the
-test chat) cannot be placed and are still recalled anywhere.
+written there too, so what it was asked to read lands where all of them see it. Whom an agent bot's
+session runs as is ADR-0196's: the bot on a hosted runner, its owner on the owner's own machine. `global`
+memories with no message behind them (a schedule, the test chat) cannot be placed and are still recalled
+anywhere.
 
 ## ADR-0199: What a membership gave ends when it does, and a socket ends with what opened it
 
