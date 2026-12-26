@@ -8062,3 +8062,92 @@ at the time limit are as they were.
 **Evidence.** `apps/runner/test/exec.test.ts`: memory under a flood, everything else having its turn, and
 output arriving whole with no descriptor left open. Under the same flood on one machine: 4 MB held in
 place of about 20, and 6 to 14 ms between turns in place of 50 to 100.
+
+## ADR-0202: What an agent wrote is on its branch before anything is taken away, and only what is there lands
+
+**Status:** accepted; amends ADR-0130, ADR-0131, ADR-0177 and ADR-0196 · **Task:** code review, work queue · **Spec:** §1.6, §4, §5.7, §6 (`work_items`, `merge_queue_entries`), §7.1, §7.6, §7.7
+
+**Context.** ADR-0130 gives an item's worktree back when the item closes, because "a checkout is a place
+to work, not the work". That holds for what is committed, and an agent edits files and stops: nothing asks
+it to commit, and nobody else could, since the Git panel works in the project's own directory. So Done
+on a card removed the only copy. The merge queue ran the checks on those files and then landed the
+branch, which had none of them, and said so was landed. It landed by checking the base out in the
+directory people have open. And the turn it promised the agent went to a session that had always ended.
+
+**Decision.**
+
+- **A round's end commits what the round wrote**, for the sessions of a work item, however the round
+  ended: in the item's worktree, on the branch that is checked out there, as the session's owner, with the
+  session's title as the message. Before the project's tests run, so that what they leave behind is not
+  in it, and before the session says it has ended, which is what moves the card and measures a race.
+- **Through the gate shipping has.** `keepWork` (`apps/api/src/services/keep-work.ts`) scans before it
+  commits, and a finding is one `policy.violation`. The runner answers with the tree a commit would have
+  and its diff, and commits only that tree, so what is written between the look and the commit is not
+  committed unread. The tree comes from a copy of the worktree's own index: a file staged past
+  `.gitignore` would be committed, so it is read. The project's own git hooks run.
+- **What cannot be committed stays, and the item says so.** `work_items.uncommitted` (migration 0042) has
+  the branch, the directory, a reason (`secret`, `refused`, `runner`) and the detail. The next look that finds
+  the work on a branch clears it. It is a column and not a message, because most items have no thread.
+- **Nothing gives a worktree back without looking first.** `dropWorktree` is the one door, for items and
+  for races, and it calls `keepWork`. Behind it the runner refuses `worktree.remove` while something there
+  is uncommitted, or committed where no branch, tag or remote has it, unless the call says `discard`. Only
+  the queue says that, of a directory it has just made itself. A directory whose branch is landing is not
+  given back until the landing is over.
+- **Two new runner methods, not a `worktree` field on `git.status` and `git.commit`.** A runner from
+  before the field would drop it and commit the project's own directory, which is other people's. It answers
+  that it has no such method, the item says that the runner is to be updated, and nothing is removed.
+- **A landing has a directory of its own.** The rebase runs in a worktree made for it and removed again,
+  and only when the base has moved. Then the base moves: with `git merge --ff-only` where it is checked
+  out, else by its ref. The project's directory is never switched. A branch is moved to what landed, in
+  its own worktree too, but not under somebody who has it open in the project's directory.
+- **A project directory on the base follows, with uncommitted edits in it too.** The rule was going to be
+  "only when it is clean". But a base that moves under a directory that stays makes `git status` there
+  show the landed work as deleted, and the next `git commit -a` would take it out again; and not landing
+  at all while somebody has one line they have not committed is the fault this started from. Git's fast-forward leaves edits in
+  other files alone and refuses when they are in the way. Then nothing lands, and the entry names the files.
+- **`conflict` means that the two sides disagree**: git left unmerged files. Every other refusal is `runner`,
+  which no agent is asked about.
+- **An entry with nothing to land fails and says so**, and one with uncommitted work in the branch's
+  checkout fails before the checks and names the files. So does one whose agent has a round going; the
+  item stays where that agent has it. One whose item was cancelled ends as `cancelled`, and that is
+  asked again after the checks, which may have taken a quarter of an hour.
+- **`DELETE …/merge-queue/{entry}`** takes a waiting branch out, and `merge.cancelled` is additive to §7.7.
+  A partial unique index gives a branch one place in the queue; the migration takes spare ones out first.
+- **Asking the agent is a new session when the old one has ended**, which is every session of an item: on
+  the same item, branch and engine, told what broke and what the item is. The rule that only the owner
+  queueing it asks for that stands (ADR-0196). `queue_card` says `asked`, and the entry's `session_id`
+  becomes the session that was asked.
+- **An item lets go of a session that is over**: when the item is closed too, and when the session failed
+  and somebody hands the item to an agent again, which ends the failed one. A restart marks an unattended
+  session that was between rounds as interrupted, since what was about to send its next turn is gone.
+- **Whoever moves an item says so.** `WorkService.moveTo` publishes what every other move does, for the queue
+  and for `race.decided`, and closing or removing a cycle or a module publishes `work_item.updated` for each
+  item that was in it.
+
+**Rejected.** Telling the agent to commit: a prompt is a request, and the ones that forget are the point.
+Committing only when the item closes: by then the queue has run the checks on files that would not land.
+`git stash` for what cannot be committed: it is out of sight in a list all worktrees share. Keeping a
+branch waiting while its agent works: a queue that waits on one agent is what ADR-0131 set out to avoid.
+Running the checks in the landing's own directory: it has none of the dependencies the agent installed.
+
+**What is left.**
+
+- A check, or a test of the testing loop, that leaves files `.gitignore` does not name makes the worktree
+  dirty, and the branch is refused the next time it is queued. Perch cannot tell those from somebody's work.
+- A session in the project's own directory (a repository with no commit yet) has nothing committed for
+  it. Other people's changes are in that directory.
+- What `.gitignore` names goes with the directory, as it does for `git worktree remove`.
+- A worktree that was kept goes when its item is next closed; there is no button that discards it.
+- An api that stops while the checks of a branch queued by name are running leaves the worktree it made for
+  them. `git worktree remove` in the project's terminal takes it away.
+- The queue has no screen of its own. Its card is in the item's thread, and `DELETE` is for the API.
+
+**Spec deviations.** `worktree.status`, `worktree.commit` and `discard` on `worktree.remove` are additive to
+§7.6, `merge.cancelled` to §7.7, `uncommitted` to §6.
+
+**Evidence.** `apps/runner/test/git.test.ts` (landing, and what is in a worktree and nowhere else) and
+`identity.test.ts` (one member commits and removes what another left), `apps/api/test/worktrees.test.ts`,
+`apps/api/test/merge-queue.test.ts`, `apps/api/test/work.test.ts`, `apps/api/test/planning.test.ts`,
+`apps/api/test/restart.test.ts`, `packages/db/test/merge-queue-unique.test.ts`,
+`apps/web/test/item-panel.test.tsx`. On Postgres 16, one branch queued by two presses at once had two
+places in 18 of 20 tries without the index, and in none of 20 with it.

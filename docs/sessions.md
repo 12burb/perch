@@ -66,7 +66,8 @@ person only, fork or not.
 
 Perch sends turns of its own into a session (the testing loop, the merge queue handing a failed
 branch back); they go as the owner. The merge queue does that only for a branch the session's owner
-queued: anybody else's failed branch is on its card and on the board, and the owner decides.
+queued: anybody else's failed branch is on its card and on the board, and the owner decides. When the
+session that wrote the branch has ended, it opens another one of the owner's for the same work item.
 
 The lists say "Needs you" to the owner of a session that waits, and "Waiting" to everybody else.
 
