@@ -1181,6 +1181,12 @@
               "null"
             ]
           },
+          "token_expires_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "created_at": {
             "type": "string"
           }
@@ -1199,6 +1205,7 @@
           "platform",
           "arch",
           "last_seen_at",
+          "token_expires_at",
           "created_at"
         ]
       },
@@ -12149,6 +12156,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 200
+                  },
+                  "runner_id": {
+                    "type": "string",
+                    "format": "uuid"
                   }
                 },
                 "required": [
@@ -12261,6 +12272,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 200
+                  },
+                  "runner_id": {
+                    "type": "string",
+                    "format": "uuid"
                   }
                 },
                 "required": [
@@ -12436,6 +12451,10 @@
                         ]
                       }
                     ]
+                  },
+                  "runner_id": {
+                    "type": "string",
+                    "format": "uuid"
                   }
                 },
                 "required": [
@@ -12656,7 +12675,7 @@
         "tags": [
           "projects"
         ],
-        "summary": "Delete a project and its directory on the runner",
+        "summary": "Delete a project and its directory, now or when the runner it is on is next there",
         "security": [
           {
             "session": []

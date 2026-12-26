@@ -6,6 +6,7 @@
 import type { Bus } from "@perch/bus";
 import type { RunnerLink } from "@perch/events";
 import { ids, span } from "../telemetry/tracing.ts";
+import type { HostedRunners } from "./hosted.ts";
 
 export type ListeningPort = { port: number; pid?: number };
 
@@ -85,7 +86,11 @@ type Entry = RegisteredRunner & { raw: RunnerLink; unsubscribe: () => void };
 export class RunnerRegistry {
   private readonly runners = new Map<string, Entry>();
 
-  constructor(private readonly bus: Bus) {}
+  /** `hosted`: how to get a runner that is not here, on an instance with a supervisor to ask. */
+  constructor(
+    private readonly bus: Bus,
+    readonly hosted?: HostedRunners,
+  ) {}
 
   attach(raw: RunnerLink, options: { workspaceId?: string | null } = {}): RegisteredRunner {
     // A runner that registers again while its previous socket lingers replaces it: the old link
@@ -167,7 +172,7 @@ export class RunnerRegistry {
     for (const id of [...this.runners.keys()]) await this.detach(id);
   }
 
-  /** Kept for symmetry with the WS server: runner.* bus events arrive with the supervisor (1.2). */
+  /** Where what happens to runners, and to what is on them, is said. */
   get events(): Bus {
     return this.bus;
   }

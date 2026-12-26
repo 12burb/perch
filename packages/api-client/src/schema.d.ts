@@ -1826,6 +1826,8 @@ export type paths = {
                         /** @enum {string} */
                         source?: "empty" | "upload";
                         default_branch?: string;
+                        /** Format: uuid */
+                        runner_id?: string;
                     };
                 };
             };
@@ -1909,6 +1911,8 @@ export type paths = {
                         key?: string;
                         template: string;
                         default_branch?: string;
+                        /** Format: uuid */
+                        runner_id?: string;
                     };
                 };
             };
@@ -2006,6 +2010,8 @@ export type paths = {
                             /** Format: uuid */
                             connection_id: string;
                         };
+                        /** Format: uuid */
+                        runner_id?: string;
                     };
                 };
             };
@@ -2114,7 +2120,7 @@ export type paths = {
         };
         put?: never;
         post?: never;
-        /** Delete a project and its directory on the runner */
+        /** Delete a project and its directory, now or when the runner it is on is next there */
         delete: {
             parameters: {
                 query?: never;
@@ -15446,6 +15452,7 @@ export type components = {
             platform: string | null;
             arch: string | null;
             last_seen_at: string | null;
+            token_expires_at: string | null;
             created_at: string;
         };
         Project: {

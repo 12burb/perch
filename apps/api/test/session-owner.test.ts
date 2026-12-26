@@ -162,7 +162,8 @@ async function nest(input: {
 
   const project = (
     await call<{ id: string }>(`/api/workspaces/${ws}/projects`, ann.cookie, {
-      json: { name: "Aviary" },
+      // Somebody's own machine is theirs to choose (ADR-0205).
+      json: { name: "Aviary", ...(input.kind === "local" ? { runner_id: runner.id } : {}) },
     })
   ).body.id;
   const deadline = Date.now() + 30_000;

@@ -1,12 +1,12 @@
 /**
  * Projects (spec §5.1, task 1.4, ADR-0069): a row in the workspace and a directory on a runner. The
- * row is created at once; the directory is set up asynchronously on a runner the workspace may use
- * (or one the supervisor is asked to start), and the row's status follows: pending → setting_up →
- * ready | error, each step a project.updated event. Clone credentials pass straight through to the
+ * row is created at once; the directory is set up asynchronously on the workspace's runner (or one the
+ * supervisor is asked to start), or on a machine of the member's own when they chose it, and the row's
+ * status follows: pending → setting_up → ready | error, each step a project.updated event. Clone credentials pass straight through to the
  * runner over the control channel: a token is never stored, the deploy key is decrypted only here.
  */
 import type { Bus } from "@perch/bus";
-import { type Db, type Project, projectConfigSchema, projects } from "@perch/db";
+import { type Db, type Project, projectConfigSchema, projects, type Runner } from "@perch/db";
 import {
   type ProjectConfigResult,
   type ProjectSetupResult,
@@ -31,10 +31,12 @@ import {
   listProjects as listRows,
   updateProject,
 } from "../repos/projects.ts";
-import { findRunnerByLink } from "../repos/runners.ts";
-import type { RunnerRegistry } from "../runners/registry.ts";
-import { requestRunner } from "../supervisor/queue.ts";
+import { oweRemoval } from "../repos/removals.ts";
+import { findRunnerById, findRunnerByLink } from "../repos/runners.ts";
+import type { StartState } from "../runners/hosted.ts";
+import { isInProcess, type RunnerRegistry } from "../runners/registry.ts";
 import { decryptDeployKey } from "./deploy-keys.ts";
+import { removeDirectory } from "./removals.ts";
 import { callBudget, runnerCall } from "./runners.ts";
 import { slugify } from "./workspaces.ts";
 
@@ -86,6 +88,8 @@ export type CreateProjectInput = {
   name: string;
   key?: string;
   source: ProjectSourceInput;
+  /** A machine of this member's own to put it on; without one it goes to the workspace's runner. */
+  runnerId?: string;
   /** The member creating it; local runners serve only their owner. */
   userId: string;
   by: ActorContext;
@@ -96,8 +100,10 @@ export type SetupOptions = {
   runnerWaitMs?: number;
 };
 
-/** How long a project waits for a runner before it is marked failed. */
+/** How long a project waits for a runner with nothing new of it, before it is marked failed. */
 export const RUNNER_WAIT_MS = 120_000;
+/** How long a call waits for the runner it needs: a start, and a second one when the first is stuck. */
+export const RUNNER_CALL_WAIT_MS = 90_000;
 
 export const PROJECT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
@@ -216,6 +222,7 @@ export async function createProject(
     });
     workspaceOnly = checked?.own === false;
   }
+  const machine = await chosenMachine(deps, input, workspaceOnly);
   if (source.kind === "template" && !stackById(source.templateId)) {
     throw PerchError.validation(`no such template: ${source.templateId}`, { field: "template" });
   }
@@ -241,7 +248,7 @@ export async function createProject(
   );
   const setup = runSetup(deps, project, source, input.userId, input.by, {
     ...options,
-    workspaceOnly,
+    machine,
   }).catch((error: unknown) => {
     deps.log.error({ err: error, projectId: project.id }, "project setup crashed");
     return project;
@@ -249,56 +256,64 @@ export async function createProject(
   return { project, setup };
 }
 
-type Candidate = { link: RunnerLink; workspaceId: string | null };
-
 /**
- * Connected runners this member may use: hosted ones, the shared one, and their own machines —
- * unless the work is `workspaceOnly`, a clone with a credential that is the workspace's.
+ * The connected runners a new project may go to without anybody choosing: the workspace's own hosted one
+ * first, then the shared one, or the one in this process. Somebody's own machine is not among them,
+ * not even for them: their colleagues could open nothing on it, and it is away whenever it sleeps
+ * (ADR-0205).
  */
-async function usableRunners(
+async function workspaceRunners(
   deps: Pick<ProjectDeps, "db" | "registry">,
   workspaceId: string,
-  userId: string,
-  options: { workspaceOnly?: boolean } = {},
-): Promise<Candidate[]> {
-  const out: Candidate[] = [];
+): Promise<RunnerLink[]> {
+  const out: { link: RunnerLink; own: boolean }[] = [];
   for (const entry of deps.registry.forWorkspace(workspaceId)) {
     const row = await findRunnerByLink(deps.db, entry.link.id);
-    const owner = row?.ownerUserId ?? null;
-    if (owner !== null && (options.workspaceOnly || owner !== userId)) continue;
-    out.push({ link: entry.link, workspaceId: entry.workspaceId });
+    if (row?.ownerUserId) continue;
+    out.push({ link: entry.link, own: entry.workspaceId !== null });
   }
-  // The workspace's own hosted runner first, then the shared or in-process one.
-  return out.sort((a, b) => Number(b.workspaceId !== null) - Number(a.workspaceId !== null));
+  return out.sort((a, b) => Number(b.own) - Number(a.own)).map((one) => one.link);
 }
 
-async function acquireRunner(
-  deps: ProjectDeps,
-  workspaceId: string,
-  userId: string,
-  options: { waitMs: number; workspaceOnly: boolean },
-): Promise<RunnerLink | null> {
-  const now = await usableRunners(deps, workspaceId, userId, options);
-  if (now[0]) return now[0].link;
-  // Ask the supervisor for one and wait for it to come online.
-  const online = new Promise<void>((resolve) => {
-    const unsubscribe = deps.bus.subscribe("runner.online", (event) => {
-      const ws = event.payload.workspaceId;
-      if (ws === null || ws === workspaceId) {
-        unsubscribe();
-        resolve();
-      }
+/**
+ * The machine somebody chose for a new project, when it is one of their own; null for the workspace's
+ * runner, which is what they get by choosing nothing.
+ */
+async function chosenMachine(
+  deps: Pick<ProjectDeps, "db" | "registry">,
+  input: Pick<CreateProjectInput, "workspaceId" | "userId" | "runnerId">,
+  workspaceOnly: boolean,
+): Promise<Runner | null> {
+  if (!input.runnerId) return null;
+  const row = await findRunnerById(deps.db, input.runnerId);
+  if (!row || (row.workspaceId !== null && row.workspaceId !== input.workspaceId)) {
+    throw PerchError.notFound("runner");
+  }
+  if (row.ownerUserId === null) return null;
+  // It serves its owner and nobody else.
+  if (row.ownerUserId !== input.userId) throw PerchError.notFound("runner");
+  if (workspaceOnly) {
+    throw PerchError.validation(
+      "the workspace's credentials are not given to a member's own machine; clone with a connection of your own, or without one to use your machine's git sign-in",
+      { field: "runner_id" },
+    );
+  }
+  if (!deps.registry.get(row.id)) {
+    throw PerchError.conflict(`${row.name} is offline; connect it, or choose another runner`, {
+      reason: "runner_offline",
+      runner_id: row.id,
     });
-    setTimeout(() => {
-      unsubscribe();
-      resolve();
-    }, options.waitMs).unref?.();
-  });
-  await requestRunner(deps.queue, workspaceId);
-  await online;
-  const later = await usableRunners(deps, workspaceId, userId, options);
-  return later[0]?.link ?? null;
+  }
+  return row;
 }
+
+/** What a project's row says while its runner is on the way. */
+const WAITING: Record<StartState, string> = {
+  starting: "starting the workspace's runner",
+  pulling:
+    "downloading the runner image; this happens once for each release, and can take several minutes",
+  failed: "the workspace's runner did not start; trying again",
+};
 
 /**
  * Setup runs in this process only (pending → setting_up → ready | error, ADR-0069): a restart in
@@ -516,7 +531,7 @@ async function runSetup(
   source: ProjectSourceInput,
   userId: string,
   by: ActorContext,
-  options: SetupOptions & { workspaceOnly: boolean },
+  options: SetupOptions & { machine: Runner | null },
 ): Promise<Project> {
   const publish = (changes: string[]) =>
     deps.bus.publish(
@@ -532,20 +547,36 @@ async function runSetup(
     await publish(["status"]);
     return row;
   };
-  const link = await acquireRunner(deps, project.workspaceId, userId, {
-    waitMs: options.runnerWaitMs ?? RUNNER_WAIT_MS,
-    workspaceOnly: options.workspaceOnly,
-  });
+  const { machine } = options;
+  const look = async () =>
+    (machine
+      ? deps.registry.get(machine.id)?.link
+      : (await workspaceRunners(deps, project.workspaceId))[0]) ?? null;
+  let state: StartState | null = null;
+  const link =
+    machine || !deps.registry.hosted
+      ? await look()
+      : await deps.registry.hosted.until(project.workspaceId, look, {
+          waitMs: options.runnerWaitMs ?? RUNNER_WAIT_MS,
+          throughDownload: true,
+          onState: async (now) => {
+            state = now;
+            await updateProject(deps.db, project.id, { statusMessage: WAITING[now] });
+            await publish(["status"]);
+          },
+        });
   if (!link) {
+    if (machine) return fail(`${machine.name} went offline; create the project again`);
     return fail(
-      options.workspaceOnly
-        ? "no runner of the workspace's is available, and its credentials are not given to a member's own machine; clone with a connection of your own, or without one to use your machine's git sign-in"
-        : "no runner is available for this workspace",
+      state === "failed"
+        ? "no runner is available for this workspace: the one it has did not start, and the supervisor's log says why"
+        : "no runner is available for this workspace; a machine of your own has to be chosen when the project is created",
     );
   }
   const runnerRow = await findRunnerByLink(deps.db, link.id);
   await updateProject(deps.db, project.id, {
     status: "setting_up",
+    statusMessage: null,
     runnerId: runnerRow?.id ?? null,
   });
   await publish(["status", "runner_id"]);
@@ -591,23 +622,119 @@ export function validateProjectPath(path: string): string {
   return normalized;
 }
 
+/** Whether a runner has a project's directory: null when it could not say. */
+async function holds(link: RunnerLink, project: Project, userId: string): Promise<boolean | null> {
+  try {
+    const raw = await link.call("fs.stat", {
+      workspace_id: project.workspaceId,
+      user_id: userId,
+      project: project.id,
+      path: ".",
+    });
+    return (raw as { exists?: unknown } | null)?.exists === true;
+  } catch (error) {
+    // The refusal every file method gives for a project it does not have.
+    const said = error instanceof Error ? error.message : "";
+    return said.includes("does not exist on this runner") ? false : null;
+  }
+}
+
 /**
- * The link to call for a project's files (task 1.6): its runner when connected, else one the member
- * may use (the in-process runner has no row). A project still being set up is a conflict.
+ * The connected runner a project's files are on, or null while it is not connected. A project is bound
+ * to its runner (ADR-0205): no other is asked to do anything, only, where the row cannot say which it
+ * is, whether it has the directory. That is a project whose runner was removed and made again, or from
+ * before a change of PERCH_RUNNER_MODE: the volumes are the same ones.
+ */
+async function runnerOf(
+  deps: Pick<ProjectDeps, "db" | "registry">,
+  project: Project,
+  userId: string,
+): Promise<RunnerLink | null> {
+  const { registry } = deps;
+  if (project.runnerId) {
+    const live = registry.get(project.runnerId);
+    if (live) return live.link;
+    const row = await findRunnerById(deps.db, project.runnerId);
+    if (row && (row.kind !== "hosted" || !registry.hosted || registry.hosted.isCurrent(row))) {
+      return null;
+    }
+  }
+  for (const link of await workspaceRunners(deps, project.workspaceId)) {
+    const row = await findRunnerByLink(deps.db, link.id);
+    // The runner in this process has no row, so a project on it names none.
+    if (!row) return link;
+    const has = await holds(link, project, userId);
+    if (has === null) continue;
+    if (!has) {
+      throw PerchError.conflict(
+        "this project's files were on a machine that is no longer in the workspace",
+        { reason: "runner_removed" },
+      );
+    }
+    await updateProject(deps.db, project.id, { runnerId: row.id });
+    await registry.events.publish(
+      "project.updated",
+      { workspaceId: project.workspaceId, projectId: project.id, changes: ["runner_id"] },
+      { actor: { type: "system" } },
+    );
+    return link;
+  }
+  return null;
+}
+
+export type RunnerLinkOptions = {
+  /** False for whoever only wants to know what is there: a runner that is not is not started. */
+  start?: boolean;
+  waitMs?: number;
+};
+
+/**
+ * The link to call for a project's files (task 1.6): the runner they are on, and no other. A hosted
+ * one that has been stopped is started for whoever needs it, and waited for (ADR-0205); anybody's own
+ * machine is there or it is not. A project still being set up is a conflict.
  */
 export async function projectRunnerLink(
   deps: Pick<ProjectDeps, "db" | "registry">,
   project: Project,
   userId: string,
+  options: RunnerLinkOptions = {},
 ): Promise<RunnerLink> {
   if (project.status !== "ready") {
     throw PerchError.conflict("the project is not ready yet", { status: project.status });
   }
-  const live = project.runnerId ? deps.registry.get(project.runnerId) : undefined;
-  const link = live?.link ?? (await usableRunners(deps, project.workspaceId, userId))[0]?.link;
-  if (!link) throw PerchError.conflict("the project's runner is offline");
-  return link;
+  const look = () => runnerOf(deps, project, userId);
+  const here = await look();
+  if (here) return here;
+  const row = project.runnerId ? await findRunnerById(deps.db, project.runnerId) : null;
+  const { hosted } = deps.registry;
+  const machine = row && row.kind !== "hosted" ? row : null;
+  if (machine || !hosted || options.start === false) {
+    throw PerchError.conflict(
+      machine
+        ? `the project's runner is offline: its files are on ${machine.name}, and nothing can be done with them until that machine is connected`
+        : "the project's runner is offline",
+      { reason: "runner_offline", ...(row ? { runner_id: row.id } : {}) },
+    );
+  }
+  let state: StartState = "starting";
+  const started = await hosted.until(project.workspaceId, look, {
+    waitMs: options.waitMs ?? RUNNER_CALL_WAIT_MS,
+    onState: (now) => {
+      state = now;
+    },
+  });
+  if (started) return started;
+  throw PerchError.conflict(STILL_AWAY[state], { reason: "runner_starting", state });
 }
+
+/** What somebody is told whose call has waited for as long as one can. */
+const STILL_AWAY: Record<StartState, string> = {
+  starting:
+    "the project's runner is offline, and is still being started; try again in a moment. If it stays so, the supervisor's log says why",
+  pulling:
+    "the project's runner is offline: its image is being downloaded, which happens once for each release and can take several minutes; try again when that is done",
+  failed: "the project's runner is offline and could not be started; the supervisor's log says why",
+};
 
 /** Writes uploaded files into a ready project on its runner. */
 export async function uploadProjectFiles(
@@ -639,34 +766,36 @@ export async function uploadProjectFiles(
   return { written };
 }
 
-/** Removes the row and, best effort, the directory on its runner. */
+/**
+ * Removes the row and the directory on the project's runner. When that runner is away, what it has to
+ * remove is written down with the row's removal, and it is asked for it when it is next there
+ * (services/removals.ts); a hosted one is started for that. No other runner is asked (ADR-0205).
+ */
 export async function deleteProject(
   deps: ProjectDeps,
   project: Project,
   userId: string,
   by: ActorContext,
 ): Promise<boolean> {
-  // The project's runner, else any the member may use (the in-process runner has no row).
-  const live = project.runnerId ? deps.registry.get(project.runnerId) : undefined;
-  const link = live?.link ?? (await usableRunners(deps, project.workspaceId, userId))[0]?.link;
-  if (link) {
-    try {
-      await link.call("project.remove", {
-        workspace_id: project.workspaceId,
-        user_id: userId,
-        project: project.id,
-      });
-    } catch (error) {
-      deps.log.warn({ err: error, projectId: project.id }, "project.remove on the runner failed");
-    }
+  const doomed = { workspaceId: project.workspaceId, projectId: project.id, userId };
+  // Where nobody has it any more there is nothing to remove.
+  const link = await runnerOf(deps, project, userId).catch(() => null);
+  const gone = link ? await removeDirectory(deps, link, doomed) : false;
+  const runnerId = project.runnerId ?? (link && !isInProcess(link) ? link.id : null);
+  const removed = await deps.db.transaction(async (tx) => {
+    if (!(await deleteRow(tx, project.workspaceId, project.id))) return false;
+    if (!gone && runnerId) await oweRemoval(tx, runnerId, doomed);
+    return true;
+  });
+  if (!removed) return false;
+  if (!gone && runnerId && !link) {
+    const row = await findRunnerById(deps.db, runnerId);
+    if (row?.kind === "hosted") await deps.registry.hosted?.ask(project.workspaceId);
   }
-  const removed = await deleteRow(deps.db, project.workspaceId, project.id);
-  if (removed) {
-    await deps.bus.publish(
-      "project.deleted",
-      { workspaceId: project.workspaceId, projectId: project.id },
-      by,
-    );
-  }
-  return removed;
+  await deps.bus.publish(
+    "project.deleted",
+    { workspaceId: project.workspaceId, projectId: project.id },
+    by,
+  );
+  return true;
 }

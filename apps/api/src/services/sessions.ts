@@ -70,7 +70,7 @@ import type { BrainsService } from "./brains.ts";
 import type { McpGateway } from "./mcp.ts";
 import type { PolicyService } from "./policy.ts";
 import { envBesideCredentials, secretsOf } from "./project-env.ts";
-import { getProject, projectRunnerLink } from "./projects.ts";
+import { getProject, projectRunnerLink, type RunnerLinkOptions } from "./projects.ts";
 import { runnerCall, runnerError } from "./runners.ts";
 import { requireSessionOwner, runsAs } from "./session-owner.ts";
 
@@ -711,7 +711,7 @@ export class SessionService {
   async waitsFor(session: CodingSession): Promise<string | null> {
     if (!session.botId || !session.channelId) return session.userId;
     try {
-      const { link } = await this.linkFor(session, session.userId);
+      const { link } = await this.linkFor(session, session.userId, { start: false });
       return runsAs(session, link) === session.userId ? session.userId : null;
     } catch {
       return session.userId;
@@ -1398,10 +1398,11 @@ export class SessionService {
   private async linkFor(
     session: CodingSession,
     userId: string,
+    options: RunnerLinkOptions = {},
   ): Promise<{ project: Project; link: RunnerLink }> {
     const project = await getProject(this.deps.db, session.workspaceId, session.projectId);
     if (!project) throw PerchError.notFound("project");
-    return { project, link: await projectRunnerLink(this.deps, project, userId) };
+    return { project, link: await projectRunnerLink(this.deps, project, userId, options) };
   }
 
   /**

@@ -60,10 +60,15 @@ async function workspace(cookie: string, name: string): Promise<string> {
   return created.body.id;
 }
 
-async function readyProject(cookie: string, ws: string, name: string): Promise<string> {
+async function readyProject(
+  cookie: string,
+  ws: string,
+  name: string,
+  runnerId?: string,
+): Promise<string> {
   const created = (await call(`/api/workspaces/${ws}/projects`, cookie, {
     method: "POST",
-    json: { name },
+    json: { name, ...(runnerId ? { runner_id: runnerId } : {}) },
   })) as { body: { id: string } };
   const id = created.body.id;
   const deadline = Date.now() + 20_000;
@@ -271,7 +276,7 @@ describe("project terminal (task 1.7)", () => {
     const connected = (await call(`/api/workspaces/${ws}/runners/connect`, owner.cookie, {
       method: "POST",
       json: { name: "Laptop" },
-    })) as { body: { token: string } };
+    })) as { body: { token: string; runner: { id: string } } };
     const projectsDir = mkdtempSync(join(tmpdir(), "perch-term-local-"));
     dirs.push(projectsDir);
     const agent = connectRunner({
@@ -284,8 +289,10 @@ describe("project terminal (task 1.7)", () => {
     });
     try {
       await agent.registered();
-      // The workspace's own runner wins over the shared in-process one: the project lands there.
-      const project = await readyProject(owner.cookie, ws, "Remote shell");
+      // Chosen: a project goes to the workspace's runner, here the shared in-process one, otherwise.
+      const machine = connected.body.runner.id;
+      const project = await readyProject(owner.cookie, ws, "Remote shell", machine);
+      expect(existsSync(join(projectsDir, ws, project))).toBe(true);
       const term = terminal(terminalUrl(ws, project), owner.cookie);
       await term.opened;
       const open = await term.openFrame();

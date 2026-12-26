@@ -64,7 +64,7 @@ const ADDITIVE_API_TO_RUNNER = [
  * Events beyond the spec's catalog, each with an ADR: session.turn / session.status (ADR-0074),
  * deploy.started (ADR-0106), bot.permission_requested / bot.permission_answered (ADR-0121),
  * merge.* (ADR-0131), race.* (ADR-0132), agent.stopped (ADR-0136), cycle.* / module.* / view.*
- * (ADR-0144), invite.* (ADR-0199).
+ * (ADR-0144), invite.* (ADR-0199), runner.starting (ADR-0205).
  */
 const ADDITIVE_BUS_EVENTS = [
   "session.turn",
@@ -96,6 +96,8 @@ const ADDITIVE_BUS_EVENTS = [
   // An invite made and withdrawn, so the audit log says who did (ADR-0199).
   "invite.created",
   "invite.cancelled",
+  // A hosted runner is being started because somebody needs it (ADR-0205).
+  "runner.starting",
 ];
 
 describe("bus event catalog (spec §7.7)", () => {
