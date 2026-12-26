@@ -174,7 +174,7 @@ each one resolves paths inside the project directory and goes through the policy
 |---|---|---|
 | `fs.list` | `{project, path}` | `{entries: [{name, type: file\|dir\|symlink\|other, size, mtime}]}`, directories first |
 | `fs.read` | `{project, path, version?}` | `{content, encoding: utf8\|base64, size, truncated, version?}` (binary → base64; 2 MiB cap, and a cap that falls inside a character leaves that character out). `version` is a hash of the bytes, given when it is asked for and the whole file was read |
-| `fs.write` | `{project, path, content, encoding?, if_match?}` | `{bytes, version}`; emits `fs.changed {project, paths, kind}`. With `if_match` (a version, or `null` for no file yet) the write is refused with `conflict` (-32409) when the file is anything else by now (ADR-0207) |
+| `fs.write` | `{project, path, content, encoding?, if_match?}` | `{bytes, version?}`; emits `fs.changed {project, paths, kind}`. With `if_match` (a version, or `null` for no file yet) the write is refused with `conflict` (-32409) when the file is anything else by now (ADR-0207) |
 | `fs.stat` | `{project, path}` | `{exists, type?, size?, mtime?}` |
 | `fs.search` | `{project, query, glob?, limit?, regex?, ignoreCase?}` | `{matches: [{path, line, column, text}], truncated, tookMs, engine}` |
 | `git.status` | `{project}` | `{branch, tracking, ahead, behind, clean, files: [{path, index, workingTree}]}` |

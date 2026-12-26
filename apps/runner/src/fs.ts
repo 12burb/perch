@@ -203,8 +203,9 @@ function bytesToWrite(target: string, params: RunnerRequestParams<"fs.write">): 
 export async function fsWrite(
   options: FsOptions,
   params: RunnerRequestParams<"fs.write">,
-): Promise<{ bytes: number; version: string }> {
+): Promise<{ bytes: number; version?: string }> {
   const dir = dirOf(options, params);
+  const max = options.maxReadBytes ?? MAX_READ_BYTES;
   // As the member: the file is theirs, the shared group's, group-writable (ADR-0171).
   const { relPath, existed, bytes } = asUserFs(params.user_id, () => {
     // Never through a symlink: a link committed in a repository or made from a shell could point
@@ -214,7 +215,6 @@ export async function fsWrite(
     enforce(options.policy, { kind: "fs.write", project: params.project, path: rel });
     const there = existsSync(target);
     if (params.if_match !== undefined) {
-      const max = options.maxReadBytes ?? MAX_READ_BYTES;
       const now = there ? readRegularFile(target, { maxBytes: max, name: params.path }) : null;
       // One too large for a version is not the file anybody was given a version of.
       const same =
@@ -232,7 +232,8 @@ export async function fsWrite(
     method: "fs.changed",
     params: { project: params.project, paths: [relPath], kind: existed ? "change" : "create" },
   });
-  return { bytes: bytes.length, version: versionOf(bytes) };
+  // One that is too large for a version has none here either: every save naming it would be refused.
+  return { bytes: bytes.length, ...(bytes.length > max ? {} : { version: versionOf(bytes) }) };
 }
 
 export async function fsStat(

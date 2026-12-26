@@ -351,6 +351,10 @@ describe("a file is saved as it was opened", () => {
     expect(readFileSync(path, "utf8")).toBe("mine 2\n");
     const again = fsWrite(options(), { ...at, content: "mine 3\n", if_match: null });
     await expect(again).rejects.toMatchObject({ code: JSON_RPC_ERRORS.conflict });
+    // Text that grew past what a read hands over has no version either way: naming the one a write
+    // gave would refuse every save after it, with nobody else about.
+    const large = { ...options(), maxReadBytes: 32 };
+    expect(await fsWrite(large, { ...at, content: "x".repeat(33) })).toEqual({ bytes: 33 });
     // Nobody who asks for nothing is held up.
     await fsWrite(options(), { ...at, content: "whatever\n" });
     expect(readFileSync(path, "utf8")).toBe("whatever\n");

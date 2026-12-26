@@ -515,7 +515,7 @@ export const fsReadResultSchema = z
   .strict();
 export const fsWriteResultSchema = z.object({
   bytes: z.number().int().nonnegative(),
-  /** What the file is now; absent from a runner older than ADR-0207. */
+  /** What the file is now; absent for one larger than a read, and from a runner older than ADR-0207. */
   version: z.string().optional(),
 });
 export const fsStatResultSchema = z
