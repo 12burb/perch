@@ -76,6 +76,27 @@ async function readEnd(
   return rereadOver(known(), { rows: read, older: more, newer: false, root });
 }
 
+/**
+ * Reads on from a part of a conversation for as far as the page had it already, so that what was
+ * said and changed there since is in it too, and a page that was at the end still is.
+ */
+async function readOn(
+  source: Source,
+  known: () => MessageWindow | undefined,
+  part: MessageWindow,
+): Promise<MessageWindow> {
+  const until = known()?.rows.at(-1)?.id ?? "";
+  let { rows, newer } = part;
+  for (let page = 1; page < REREAD_PAGES && newer; page += 1) {
+    const last = rows.at(-1)?.id;
+    if (!last || last >= until) break;
+    const further = (await source({ after: last, limit: MOST })).rows;
+    rows = [...rows, ...further];
+    newer = further.length === MOST;
+  }
+  return rereadOver(known(), { ...part, rows, newer });
+}
+
 /** A thread from its beginning: the message it answers, and the first replies to it. */
 async function readStart(
   source: Source,
@@ -84,7 +105,7 @@ async function readStart(
   self: () => Promise<MessageRow[]>,
 ): Promise<MessageWindow> {
   const [[root], { rows }] = await Promise.all([self(), source({ after: rootId, limit: PAGE })]);
-  return rereadOver(known(), { rows, older: false, newer: rows.length === PAGE, root });
+  return readOn(source, known, { rows, older: false, newer: rows.length === PAGE, root });
 }
 
 /** A conversation around one message of it, which `self` reads. */
@@ -100,7 +121,7 @@ async function readAround(
     self(),
     source({ after: id, limit: half }),
   ]);
-  return rereadOver(known(), {
+  return readOn(source, known, {
     rows: [...before.rows, ...own.filter((row) => row.id === id), ...after.rows],
     older: before.rows.length === half,
     newer: after.rows.length === half,

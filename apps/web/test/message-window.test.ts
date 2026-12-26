@@ -43,6 +43,14 @@ test("reading the end again keeps what was read further back, unless there is a 
   ]);
 });
 
+test("a part that was read again says there may be more after what the page had", () => {
+  // The page had read on to the end from here; what has been said since is only known to exist.
+  const known: MessageWindow = { rows: run(1, 9), older: true, newer: false };
+  const over = rereadOver(known, { rows: run(3, 5), older: true, newer: true });
+  expect(ids(over)).toEqual(ids(end(run(1, 9))));
+  expect(over.newer).toBe(true);
+});
+
 test("a message an event named lands where it belongs, and nowhere else", () => {
   const window = end(run(5, 7));
   expect(ids(withRows(window, [row("008")]))).toEqual(["005", "006", "007", "008"]);

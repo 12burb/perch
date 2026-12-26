@@ -60,7 +60,8 @@ export function rereadOver(known: MessageWindow | undefined, fresh: MessageWindo
     ...fresh,
     rows: together(known.rows, fresh.rows),
     older: knownFirst < first ? known.older : fresh.older,
-    newer: knownLast > last ? known.newer : fresh.newer,
+    // More after this reading may be what the page has, and may be what was said since.
+    newer: fresh.newer || (knownLast > last && known.newer),
   };
 }
 
