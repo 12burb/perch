@@ -481,10 +481,33 @@ export function applySetupResult(project: Project, result: ProjectSetupResult) {
 }
 
 /**
+ * The port a project made from a stack gets: the stack's own, or the next one that no other project of
+ * the workspace names and nothing on the machine has. Two of them could not run side by side
+ * otherwise, and in laptop mode Perch itself is on the first (ADR-0209).
+ */
+async function stackPort(
+  deps: Pick<ProjectDeps, "db" | "registry">,
+  project: Project,
+  first: number,
+  link: RunnerLink,
+): Promise<number> {
+  const neighbours = await listRows(deps.db, project.workspaceId);
+  const taken = new Set([
+    ...neighbours.map((one) => (one.id === project.id ? undefined : one.config?.preview?.port)),
+    ...(deps.registry.get(link.id)?.ports.map((one) => one.port) ?? []),
+  ]);
+  for (let port = first; port < first + 100; port += 1) {
+    if (!taken.has(port) && !deps.registry.isOwnPort(link, port)) return port;
+  }
+  return first;
+}
+
+/**
  * Writes a starter stack into a checkout that was just set up, and reads back the
  * `.perch/project.json` it brought (task 4.8).
  */
 async function writeStack(
+  deps: Pick<ProjectDeps, "db" | "registry">,
   project: Project,
   templateId: string,
   link: RunnerLink,
@@ -492,7 +515,7 @@ async function writeStack(
 ): Promise<ProjectConfigResult> {
   const stack = stackById(templateId);
   if (!stack) throw new Error(`no such template: ${templateId}`);
-  for (const file of stackFiles(stack)) {
+  for (const file of stackFiles(stack, await stackPort(deps, project, stack.port, link))) {
     await link.call("fs.write", {
       workspace_id: project.workspaceId,
       user_id: userId,
@@ -567,7 +590,7 @@ async function runSetup(
     // files are there and Perch knows the run commands, or the Preview tab opens on nothing.
     const settled =
       source.kind === "template"
-        ? { ...result, ...(await writeStack(project, source.templateId, link, userId)) }
+        ? { ...result, ...(await writeStack(deps, project, source.templateId, link, userId)) }
         : result;
     const row = await updateProject(deps.db, project.id, applySetupResult(project, settled));
     await publish(["status", "head", "config"]);
