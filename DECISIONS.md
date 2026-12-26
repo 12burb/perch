@@ -2481,7 +2481,7 @@ should point a connection at `https://api.githubcopilot.com/mcp/` and confirm be
 
 ## ADR-0084: Previews are a proxy with two doors, and a ticket to get through either
 
-- Status: accepted; amended by ADR-0197 (path mode has an origin of its own; Vite needs more than one line there)
+- Status: accepted; amended by ADR-0197 (path mode has an origin of its own; Vite needs more than one line there) and ADR-0209 (the app's own cookies and authorization go upstream, redirects and framing)
 - Date: 2026-09-15
 - Task: 1.18
 
@@ -2592,7 +2592,7 @@ fragment, and the perf audit is what enforces it.
 
 ## ADR-0086: The preview tunnel is framed text over the runner's own stream
 
-- Status: accepted
+- Status: accepted; amended by ADR-0209 (whose port it is, the app's own cookies and authorization, bodies at the pace they are taken)
 - Date: 2026-09-15
 - Task: 1.19
 
@@ -6105,7 +6105,7 @@ docs deploy that fails must never fail a release.
 
 ## ADR-0154: Starter stacks are files in the build, a dev server is the runner's to hold, and the demo is the real thing
 
-- **Status:** accepted
+- **Status:** accepted; amended by ADR-0209 (Start refuses a port that is taken, and a starter's port is the first free one)
 - **Date:** 2026-09-17
 - **Task:** 4.8 (one-click templates, starter stacks and a demo workspace)
 - **Spec:** §5.1, §5.6, §7.6, §10's Phase 4 line
@@ -7030,7 +7030,7 @@ recorded as the proxy. Scripts that used a narrow or bound token for account-wid
 
 ## ADR-0173: One checked door for member-supplied URLs, OAuth bound to its starter, and previews only where the api can vouch
 
-**Status:** accepted · **Task:** code review, batch connections-outbound · **Spec:** §3.5, §5.2,
+**Status:** accepted; amended by ADR-0209 (a port bound to loopback goes through the runner) · **Task:** code review, batch connections-outbound · **Spec:** §3.5, §5.2,
 §5.6, §7.1, §7.6, §8, AGENTS.md §1.6
 
 The review found the api fetching URLs members typed with nothing between them and the api's own
@@ -7645,7 +7645,7 @@ Refusing every `*_BASE_URL`: most of them are a project's own.
 
 ## ADR-0197: Previews never run on Perch's own origin, and end with the right they were opened by
 
-**Status:** accepted; amends ADR-0036, ADR-0048, ADR-0084, ADR-0172 and ADR-0195 · **Task:** code review, previews · **Spec:** §1.6, §5.6, §7.1, §8
+**Status:** accepted; amends ADR-0036, ADR-0048, ADR-0084, ADR-0172 and ADR-0195; amended by ADR-0209 · **Task:** code review, previews · **Spec:** §1.6, §5.6, §7.1, §8
 
 **Context.** Path mode, the default, served previews at `/p/<workspace>/<port>/` on Perch's own
 origin. A previewed page is somebody's program running in the browser of whoever looks at it, and there
@@ -8062,3 +8062,79 @@ at the time limit are as they were.
 **Evidence.** `apps/runner/test/exec.test.ts`: memory under a flood, everything else having its turn, and
 output arriving whole with no descriptor left open. Under the same flood on one machine: 4 MB held in
 place of about 20, and 6 to 14 ms between turns in place of 50 to 100.
+
+## ADR-0209: A preview shows its own project, sends the app what is the app's, and goes at the browser's pace
+
+**Status:** accepted; amends ADR-0084, ADR-0086, ADR-0154, ADR-0173 and ADR-0197 · **Task:** code review, previews · **Spec:** §1.6, §5.1, §5.6, §7.1, §7.6
+
+**Context.** Previews have an origin of their own since ADR-0197, and three rules from before that did not
+fit any more. No cookie and no `Authorization` went to the dev server, because they might have been
+Perch's; so no app that signs people in worked inside a preview. Any process on a project's port counted
+as the project's, so a second project showed the first one's app, and the demo project on port 3000 showed
+Perch. And the proxy was thin because `fetch` and `Response` stream, which in Bun 1.3.11 they do without
+ever waiting: what a slow browser had not taken was in the api's memory, all of it.
+
+**Decision.**
+
+- **What is the app's goes both ways, and what is Perch's stays.** Every cookie goes up but those by a name
+  Perch uses, and every `Authorization` but one of Perch's own tokens. The ticket and the share token come
+  off the query and the `Referer`. A bearer that is not Perch's says nothing about who is looking, so the
+  viewer's session beside it still counts, on preview addresses only. In path mode a `Set-Cookie` path is
+  moved under the preview's prefix.
+- **The dev server is asked as `127.0.0.1:<port>` on both lanes**, wherever the api dials it, and told the
+  browser's address in `X-Forwarded-Proto` and `X-Forwarded-Host`. These come from a proxy that
+  `PERCH_TRUSTED_PROXIES` trusts, and an address Perch itself gives out as https is https. A redirect to
+  any of the dev server's own names is one on the preview. `Strict-Transport-Security` is dropped: it is
+  for every port of the host and, if it says so, the names under it, for as long as a year.
+- **For a member, a page that refuses frames may be framed by Perch.** `X-Frame-Options` goes, and
+  `frame-ancestors` gains Perch's origin next to whatever it allowed. The Preview tab is a frame, and
+  Rails, Django and Helmet refuse one by default. A share is left as it is.
+- **A preview hostname is the preview's before it is anything of Perch's**, `/api/auth` included.
+- **The runner says whose a port is.** `ports.changed`, and `ports.list` when asked, carry the address a port
+  is bound to and its owner: the project whose dev server Perch started there (that process or one below
+  it), else the one in whose directory, or worktree, the process or one above it runs; `null` for anything
+  else; and nothing where it cannot tell. That is Windows, a process of another user's, and one in a
+  container, which the container engine holds: those are let through as before. The api lists, opens,
+  shares and photographs what is the project's, a workspace's address opens any of its projects', and the
+  runner asks the same of itself in `http.open`, since its table is newer than the api's. Perch's own
+  listeners are nobody's in laptop mode, and an engine's own server is nobody's page.
+- **Start refuses a port that is taken** and says by what. A project made from a starter gets the first port
+  from the starter's own that no project of the workspace names and nothing on the machine has.
+- **A port goes to the runner that has it, for the person who asks.** A connected machine serves its owner
+  alone, so it is in nobody else's list. A hosted runner's port that is bound to loopback is reached through
+  the runner, as every laptop's is.
+- **A share is for the project it was made from**, and one that is not `public` is for members: a browser that
+  is not known to be one's is sent to `GET /api/preview-shares/{id}/open` on Perch's address, which has the
+  session or asks for it, and goes back with a ticket. The API always said that is what `public` means.
+- **Somebody who is not let in gets the 404 of a workspace that does not exist.** Whoever holds a link of
+  that workspace's is told that it is over.
+- **Bodies go at the pace of whoever takes them.** The api and the runner ask dev servers over a socket of
+  their own (`packages/preview/src/ask.ts`), read only when there is somebody to read for. On a stream each
+  side acknowledges what has been taken, and no more than 2 MB is on the way; `http.open` and its answer
+  name that window, so either side may be older. The limit of 30 seconds counts from the last of the
+  request that was sent, and a request that is let in may then be quiet for as long as it likes.
+- **Bun's server does not say when a browser is slow**, and on Linux the kernel does: after each megabyte the
+  api reads how much of the connection is undelivered, from `/proc/net/tcp`, and waits while it is full
+  (`apps/api/src/outflow.ts`). To stop a socket Bun is reading, the kernel is told to hold less than one of
+  Bun's reads. Both can go once the pinned Bun waits by itself, which 1.4 was seen to do.
+
+**What is left.** Bun takes an upload off the browser without waiting too, and nothing says how to stop it:
+one is held in memory as far as the dev server is behind, up to the 128 MB Bun allows a request. On macOS
+and Windows the part of an answer a browser has not taken is in memory, as it was. A browser sends every
+cookie it has for a host, and Perch cannot tell the app's from other software's there; a domain of their own
+settles that (`docs/security.md`). An app that uses better-auth needs a cookie prefix of its own in a
+preview, and one with `__Host-` cookies a preview domain. macOS's side of whose a port is was run against
+Linux's `ps` and `lsof`, and not yet on a Mac.
+
+**Rejected.** Raising the pinned Bun for this: every image, the lockfile and the binaries go with it, and it
+is a change of its own. Renaming the app's cookies in path mode so that each says whose it is: a page's
+script reads them by name. Refusing `public: false` with a 422: the API promises members-only links, and
+they were a redirect away. Letting previews of ports outside any project stay on a laptop: a tab that shows
+whatever is on the machine cannot tell somebody which of it is theirs.
+
+**Evidence.** `packages/preview/test/preview.test.ts`, `packages/events/test/http-tunnel.test.ts`,
+`apps/runner/test/ports.test.ts`, `apps/runner/test/http-tunnel.test.ts`, `apps/api/test/preview.test.ts`,
+`apps/api/test/preview-origin.test.ts`, `apps/api/test/preview-reach.test.ts`,
+`apps/api/test/preview-tunnel.test.ts`, `apps/api/test/templates.test.ts`. With a browser that reads the
+beginning of a 200 MB answer and stops, a dev server had handed over about 6 MB, most of it in the
+kernel's buffers, where it had been all 200.

@@ -13,6 +13,10 @@ port rather than an empty directory (task 4.8, spec §10's Phase 4 line).
 | `python-api` | FastAPI on uv, with a health route and one endpoint. | 8000 | `uv run uvicorn main:app --reload --port 8000` |
 | `static-site` | One HTML page, one stylesheet, and a Bun server to hand them out. | 8080 | `bun serve.ts` |
 
+The port is the first one tried. When another project of the workspace names it, or something on the
+runner has it, Perch itself in laptop mode included, the project gets the next free one, written into its
+files. So two projects from one stack run side by side.
+
 They live in `templates/src/stacks.ts` as TypeScript — typechecked with everything else, in the
 binary you downloaded, with no packaging step between this repository and your project. Every
 dependency in them is pinned exactly, and a test asserts it.
@@ -67,6 +71,9 @@ The answer waits for the port to answer (up to 45 seconds) and then says what ha
 ```
 
 - `started` is false when it was already running — pressing Start twice is one dev server, not two.
+- A port that something else has is a 409 that says what: Perch itself, another project, or another
+  program and its pid. Start never shows one project's app as another's (ADR-0209). On Windows, and for a
+  process the runner may not look at, Perch cannot tell, and takes what is on the port for the project's.
 - `serving` is whether the port answers, asked of the runner rather than of the last notification.
 - `log` is the tail of the dev server's own output, so a start that fails says why instead of
   leaving an empty frame. The Preview tab shows it.
@@ -109,7 +116,7 @@ perch demo: http://127.0.0.1:3000
   sign in: demo@perch.local / perch-abc123-def456
   channels: #general #builds #the-nest
   bots: @helpdesk @editor
-  project: bun-api (ready) on port 3000
+  project: bun-api (ready) on port 3001
 ```
 
 Change that password if the machine is not only yours, or pass `--email` and `--password`. The

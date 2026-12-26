@@ -13,6 +13,13 @@ The tab gives an iframe the chrome it does not have: an address bar for the path
 over the addresses you visited, reload, viewport presets (phone, tablet, desktop, and rotate) so you
 can see the phone layout without a phone, a link out to a real tab, and **Share**.
 
+What is listed is what the project itself is serving: a process Perch started for it, or one that runs in
+its directory or in one of its worktrees, or below one that does. The project next door, whatever else
+listens on your laptop and Perch itself are not there, and their ports open no preview (ADR-0209). So a
+dev server on a laptop has to be started in the project's directory on the runner, from its terminal
+say. A port whose process the runner may not look at is listed too: a dev server in a container of its
+own is held by the container engine. On Windows that is every port.
+
 A port the project's own config names — `preview.port` in `.perch/project.json` — is marked with a
 star and opens on `preview.path`. Nothing running yet? The tab shows the project's own
 `preview.command` and a **Start** button that runs it on the runner; **Stop** is in the toolbar once
@@ -130,26 +137,61 @@ hour, and longer while the Preview tab is open if both are under one domain. On 
 own host the session cookie does arrive, because cookies do not know about ports. There it lets a member
 see a preview and does nothing else.
 
+Anybody else gets the answer an address with no preview behind it gets, whether or not there is such a
+workspace.
+
 What is open through a preview ends with what let it in. Sockets and event streams close when somebody
 signs out, when the api token they came with is revoked or runs out, and when a share link expires or is
 revoked. When somebody is removed from the workspace theirs close, and so do those opened through a link
 they made.
 
-A dev server's own answers stay with its preview: a cookie by a name Perch uses is dropped, a cookie
-is kept to the host it came from, and nothing it sends can clear the site's cookies or put a service
-worker over other previews. What a page's own script can still do is in
-[security.md](security.md#previews-what-is-kept-apart).
-
 The proxy reaches only a port a workspace's own runner reported listening, and never 22, 5432, 6379
 and their neighbours: a preview is a dev server, not a tunnel to the database.
+
+## What the dev server sees, and what comes back
+
+An app under preview can sign people in. The cookies it sets come back to it, and so does an
+`Authorization` header its own page sends. What is Perch's does not: the session cookie, a Perch token,
+the ticket and the share token are taken off everything that goes to the dev server, the page's address
+and its `Referer` included, so none of them is in its log.
+
+- **Cookies by a name Perch uses** (`better-auth…` and `perch…`) are dropped both ways. An app that uses
+  better-auth too needs a `cookiePrefix` of its own to be signed in to inside a preview.
+- **In path mode** a cookie is moved under the preview's prefix, so that the preview next to it is not sent
+  it. Browsers keep a cookie whose name begins with `__Host-` only for a whole host, so an app that sets
+  one needs a preview domain.
+- **`Host` is `127.0.0.1:<port>`**, the name a dev server has on its own machine, so that Vite's
+  `allowedHosts` and its like have nothing to object to. Where the browser is, is in `X-Forwarded-Proto`
+  and `X-Forwarded-Host`: https behind a proxy that ends TLS, when it is one Perch trusts
+  ([deploy.md](deploy.md), `PERCH_TRUSTED_PROXIES`) or when the address Perch gives out is https.
+- **A redirect to the dev server's own address**, by whatever name it calls itself, leads to the same page
+  of the preview.
+- **A page that refuses to be framed** (`X-Frame-Options`, `frame-ancestors`), which is what Rails, Django
+  and Helmet do unless they are told otherwise, may be framed by Perch and by nobody else it did not
+  name. That is for members, whose Preview tab is a frame; a share link gets the page as it is.
+- **Nothing it sends reaches past its preview**: a cookie is kept to the host it came from, and
+  `Clear-Site-Data`, `Strict-Transport-Security` and, in path mode, `Service-Worker-Allowed` are dropped.
+  What a page's own script can still do is in [security.md](security.md#previews-what-is-kept-apart).
+
+Pages, downloads and uploads stream, and go no faster than whoever is receiving them: a large file and a
+slow phone leave the file with the dev server, not in Perch's memory. A dev server has 30 seconds to
+begin its answer, from the last of the request it was sent, and after that it may be as quiet as it likes.
+Two things are held in memory all the same, because Bun leaves no choice: an upload that comes faster than
+the dev server takes it, which is why one can be up to 128 MB, and on macOS and Windows, where Perch
+cannot tell how fast a browser is, the part of an answer it has not taken yet.
 
 ## Share links
 
 **Share** mints a link anyone can open, for one port, until it expires — an hour, a day, thirty days
 at most. The link is shown once, because Perch keeps only a hash of it. **Revoke** ends it
 immediately. Either way it ends for everyone holding it, and for whatever they still have open through
-it. A link opens the
-preview as the person who made it, so it also ends when they leave the workspace.
+it. A link
+opens the preview as the person who made it, so it also ends when they leave the workspace. It is for the
+project it was made from: when another project has the port by now, the link does not show that one.
+
+Through the API a link is for the workspace's members unless you say `"public": true`, which is what the
+Preview tab does. Somebody who opens one for members is sent to sign in to Perch first, and goes on to the
+preview from there.
 
 A shared preview is the dev server's page and nothing else: no inspector is injected, ever (§5.6).
 
@@ -166,6 +208,10 @@ Nothing about this is visible in the tab: the same URLs, the same share links. T
 is which way the bytes go. A runner that shares a network with the api is still reached directly,
 because that is faster and there is no reason not to.
 
+**In a hosted runner's container** a dev server that listens on the container's own loopback, as Vite and
+uvicorn do unless they are told otherwise, is not there for the api, and is reached the same way. You do
+not have to pass `--host`.
+
 "Shares a network with the api" is something the api vouches for, not something a runner says
 (ADR-0173). A runner's `preview_host` is honoured only for a hosted runner — one the supervisor
 made; members can only connect `local` and `remote` runners, and a registration whose kind differs
@@ -174,6 +220,14 @@ is always reached through its tunnel, whatever host it names, so it cannot point
 an address inside the api's own network. And the direct lane is only for a port that runner
 reported listening; a port nobody has reported yet is tried through the tunnel, which cannot reach
 past the runner serving it.
+
+A local runner serves the person who connected it and nobody else, so each member's Preview tab lists
+their own machine and the workspace's, and two laptops can both have a dev server on 5173. The runner
+checks on its side as well whose the port is before it dials it, at the address it is bound to: `::1` as
+well as `127.0.0.1`.
+
+A body crosses the stream as fast as it is taken at the other end: no more than 2 MB of it is on the way
+at a time (ADR-0209). A runner from before that sends as it always did, and is hung up on when 64 MB wait.
 
 On a stream, the side that sent the last frame never hangs up (ADR-0091): the runner says `end` and
 the api, which is reading, closes. A client socket discards whatever it has not written yet when it
