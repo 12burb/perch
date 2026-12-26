@@ -44,7 +44,7 @@ export const mergeQueueEntries = pgTable(
       .references(() => projects.id, { onDelete: "cascade" }),
     /** The work item this branch is for, when it came from the board. */
     workItemId: uuid("work_item_id").references(() => workItems.id, { onDelete: "set null" }),
-    /** The session that wrote it, so a failure can be handed back to the agent that caused it. */
+    /** The session that wrote it, and once it has failed, the one that was asked to fix it. */
     sessionId: uuid("session_id").references(() => codingSessions.id, { onDelete: "set null" }),
     branch: text("branch").notNull(),
     /** What it lands on. The project's default branch unless somebody said otherwise. */
@@ -71,6 +71,10 @@ export const mergeQueueEntries = pgTable(
     uniqueIndex("merge_queue_position_idx").on(t.projectId, t.position),
     index("merge_queue_state_idx").on(t.projectId, t.state, t.position),
     index("merge_queue_item_idx").on(t.workItemId),
+    // One place in the queue for a branch, whoever presses at the same moment (ADR-0202).
+    uniqueIndex("merge_queue_branch_idx")
+      .on(t.projectId, t.branch)
+      .where(sql`${t.state} in ('waiting', 'landing')`),
     check(
       "merge_queue_state_check",
       sql`${t.state} in ('waiting', 'landing', 'landed', 'failed', 'cancelled')`,

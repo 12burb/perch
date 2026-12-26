@@ -496,6 +496,8 @@ export const messageBlockSchema = z.discriminatedUnion("type", [
       head: z.string().max(64).optional(),
       /** The command that was run, so the card says what "checks" meant here. */
       checks: z.string().max(300).optional(),
+      /** An agent has been asked to fix it (ADR-0202). */
+      asked: z.boolean().optional(),
     })
     .strict(),
   z
