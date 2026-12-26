@@ -17,10 +17,13 @@ From Code mode ("New project") or the API:
 | Template | `POST …/projects/template` `{name, key?, template, default_branch?}` | `git init`, then the starter stack's files are written in ([templates.md](templates.md)) |
 
 From Code mode an upload is a folder, loose files, or both. What is in the folder becomes the project:
-its own name is left off, and so is its `.git` (clone the repository to bring the history). A script
-sends each file as a part named `file` whose filename is the path in the project. A path under `.git/`
-is refused with a `451` before anything is written. When the runner refuses a file further on, the
-error names it (`details.path`) and says how many went before it (`details.written`).
+its own name is left off, and so is its `.git` (clone the repository to bring the history). A large one
+goes up in several requests, since one takes 128 MB at most.
+
+A script sends each file as a part named `file` whose filename is the path in the project. A path under
+`.git/` is refused with a `451` before anything of that request is written. When the runner refuses a
+file further on, the error names it (`details.path`) and says how many went before it
+(`details.written`).
 
 `key` is the project's slug in the workspace (`[a-z0-9-]`, unique, case-insensitive); it is derived
 from the name when omitted. Every route needs `projects.read` / `projects.create` / `projects.update`

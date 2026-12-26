@@ -273,6 +273,23 @@ export function folderUploads(files: readonly File[]): Upload[] {
     .filter(({ path }) => path.split("/")[0] !== ".git");
 }
 
+/** What one request holds before the next begins: the api takes 128 MB, and a folder can be more. */
+const UPLOAD_BYTES = 32 * 1024 * 1024;
+
+export function uploadBatches(uploads: readonly Upload[]): Upload[][] {
+  const batches: Upload[][] = [];
+  let size = Number.POSITIVE_INFINITY;
+  for (const upload of uploads) {
+    if (size + upload.file.size > UPLOAD_BYTES) {
+      batches.push([]);
+      size = 0;
+    }
+    batches.at(-1)?.push(upload);
+    size += upload.file.size;
+  }
+  return batches;
+}
+
 /** Each file is one multipart part named `file`; its filename carries the path inside the project. */
 function uploadForm(uploads: readonly Upload[]): FormData {
   const form = new FormData();
@@ -351,14 +368,16 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
         await invalidate();
         setNotice(t("projects.uploading", { count: uploads.length }));
         await waitUntilReady(props.workspaceId, created.id);
-        unwrap(
-          await api.POST("/api/workspaces/{ws}/projects/{project}/files", {
-            params: { path: { ws: props.workspaceId, project: created.id } },
-            // openapi-fetch serializes the typed body; the wire format is multipart.
-            body: { file: [] },
-            bodySerializer: () => uploadForm(uploads),
-          }),
-        );
+        for (const batch of uploadBatches(uploads)) {
+          unwrap(
+            await api.POST("/api/workspaces/{ws}/projects/{project}/files", {
+              params: { path: { ws: props.workspaceId, project: created.id } },
+              // openapi-fetch serializes the typed body; the wire format is multipart.
+              body: { file: [] },
+              bodySerializer: () => uploadForm(batch),
+            }),
+          );
+        }
         setNotice(t("projects.uploaded", { count: uploads.length }));
       }
       return created;
@@ -413,7 +432,12 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
                   name="source"
                   value={value}
                   checked={source === value}
-                  onChange={() => setSource(value)}
+                  onChange={() => {
+                    setSource(value);
+                    // The pickers come back empty, so nothing they no longer show is sent.
+                    setFiles([]);
+                    setFolder([]);
+                  }}
                 />
                 {t(`projects.source.${value}`)}
               </label>

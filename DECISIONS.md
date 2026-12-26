@@ -8111,7 +8111,8 @@ and everything else is words.
 *Smaller ones.* In the Git panel ticking nothing still commits everything, but only while nothing was
 ever ticked (ADR-0087): what is left of a choice can be nothing, and then Commit waits. An uploaded
 folder becomes the project, so its own name is left off, where ADR-0069 kept it; `.git` is left out by
-the form and refused by the api.
+the form and refused by the api. The form sends a folder in requests of 32 MB, since one takes 128 at
+most.
 
 **What is left.** A tab with unsaved changes is not told that its file has changed until it is saved.
 Between the runner's comparison and its rename there is a moment in which another process can write, and
