@@ -393,6 +393,53 @@ describe("projects api (task 1.4)", () => {
     expect(existsSync(join(projectsDir, ws, "outside.txt"))).toBe(false);
   }, 60_000);
 
+  test("an upload that is refused says which file, and not after it wrote some of the others", async () => {
+    const owner = await signUp("Ida", "ida-projects@perch.test");
+    const ws = await workspaceFor(owner.cookie);
+    const created = (await call(`/api/workspaces/${ws}/projects`, owner.cookie, {
+      method: "POST",
+      json: { name: "Folder", source: "upload" },
+    })) as { body: ProjectRow };
+    const ready = await waitForStatus(ws, created.body.id, owner.cookie, ["ready", "error"]);
+    const dir = join(projectsDir, ws, ready.id);
+    const before = readFileSync(join(dir, ".git", "config"), "utf8");
+    const upload = async (paths: string[]) => {
+      const form = new FormData();
+      for (const path of paths) form.append("file", new File(["x\n"], path));
+      return (await call(`/api/workspaces/${ws}/projects/${ready.id}/files`, owner.cookie, {
+        method: "POST",
+        form,
+      })) as {
+        status: number;
+        body: { error: { code: string; message: string; details: Record<string, unknown> } };
+      };
+    };
+
+    // Git's own files are the runner's to refuse; it is known before anything is sent there.
+    const refused = await upload(["one.txt", ".git/config", "two.txt"]);
+    expect(refused.status).toBe(451);
+    expect(refused.body.error.code).toBe("policy_violation");
+    expect(refused.body.error.message).toContain(".git/config");
+    expect(refused.body.error.details).toMatchObject({ path: ".git/config", written: 0 });
+    expect(existsSync(join(dir, "one.txt"))).toBe(false);
+    expect(readFileSync(join(dir, ".git", "config"), "utf8")).toBe(before);
+
+    // What only the runner can know comes back as what it is, with the file and how far it got.
+    mkdirSync(join(dir, "taken"));
+    const events: string[] = [];
+    booted.bus.subscribe("project.updated", (e) => {
+      if (e.payload.projectId === ready.id) events.push((e.payload.changes ?? []).join(","));
+    });
+    const half = await upload(["one.txt", "taken", "two.txt"]);
+    expect(half.status).toBe(502);
+    expect(half.body.error.code).toBe("upstream_failed");
+    expect(half.body.error.message).toStartWith("taken: ");
+    expect(half.body.error.details).toMatchObject({ path: "taken", written: 1 });
+    expect(existsSync(join(dir, "one.txt"))).toBe(true);
+    // The one that landed is in the project, so whoever looks at its files hears of it.
+    expect(events).toEqual(["files"]);
+  }, 60_000);
+
   test("the deploy key: minted once, readable by members, rotated by admins, used for ssh clones", async () => {
     const owner = await signUp("Gus", "gus-projects@perch.test");
     const ws = await workspaceFor(owner.cookie);

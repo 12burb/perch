@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { type ProjectStatus, unsettled } from "../src/code/project-status.ts";
+import { folderUploads } from "../src/code/projects.tsx";
 
 /**
  * ADR-0115: a missed `project.updated` used to leave "Setting up" on a project that was ready. The
@@ -22,4 +23,26 @@ describe("a project list that is still moving", () => {
     expect(unsettled([])).toBe(false);
     expect(unsettled(undefined)).toBe(false);
   });
+});
+
+test("a chosen folder is the project: its files where they are in it, without its name or its .git", () => {
+  const chosen = (path: string) => {
+    const file = new File(["x"], path.slice(path.lastIndexOf("/") + 1));
+    Object.defineProperty(file, "webkitRelativePath", { value: path });
+    return file;
+  };
+  const paths = (files: File[]) => folderUploads(files).map((one) => one.path);
+  expect(
+    paths([
+      chosen("site/README.md"),
+      chosen("site/src/app.ts"),
+      chosen("site/.git/config"),
+      chosen("site/.gitignore"),
+      chosen("site/.perch/project.json"),
+    ]),
+  ).toEqual(["README.md", "src/app.ts", ".gitignore", ".perch/project.json"]);
+  // Where a browser hands over loose files instead, they are still files.
+  const loose = new File(["x"], "notes.txt");
+  Object.defineProperty(loose, "webkitRelativePath", { value: "" });
+  expect(paths([loose])).toEqual(["notes.txt"]);
 });

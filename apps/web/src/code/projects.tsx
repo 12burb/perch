@@ -253,13 +253,30 @@ async function waitUntilReady(workspaceId: string, projectId: string): Promise<P
   }
 }
 
+/** Makes a file input pick a folder. Every browser knows it, and React's types do not. */
+const PICKS_A_FOLDER = { webkitdirectory: "" };
+
+/** Files on their way into a project, each at the path it gets there. */
+type Upload = { path: string; file: File };
+
+/**
+ * A chosen folder as a project: what is in it, where it is in it. The folder's own name is left off,
+ * since the project is that folder, and so is its `.git`, which the runner keeps for itself.
+ */
+export function folderUploads(files: readonly File[]): Upload[] {
+  return files
+    .map((file) => ({
+      // A phone's browser that picks files all the same says no path.
+      path: file.webkitRelativePath.split("/").slice(1).join("/") || file.name,
+      file,
+    }))
+    .filter(({ path }) => path.split("/")[0] !== ".git");
+}
+
 /** Each file is one multipart part named `file`; its filename carries the path inside the project. */
-function uploadForm(files: File[]): FormData {
+function uploadForm(uploads: readonly Upload[]): FormData {
   const form = new FormData();
-  for (const file of files) {
-    const path = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-    form.append("file", file, path);
-  }
+  for (const { path, file } of uploads) form.append("file", file, path);
   return form;
 }
 
@@ -269,7 +286,8 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
   const [auth, setAuth] = useState<Auth>("none");
   const [connectionId, setConnectionId] = useState("");
   const [templateId, setTemplateId] = useState("");
-  const [files, setFiles] = useState<File[]>([]);
+  const [files, setFiles] = useState<Upload[]>([]);
+  const [folder, setFolder] = useState<Upload[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const invalidate = () =>
@@ -328,25 +346,27 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
           },
         }),
       );
-      if (source === "upload" && files.length > 0) {
+      const uploads = [...folder, ...files];
+      if (source === "upload" && uploads.length > 0) {
         await invalidate();
-        setNotice(t("projects.uploading", { count: files.length }));
+        setNotice(t("projects.uploading", { count: uploads.length }));
         await waitUntilReady(props.workspaceId, created.id);
         unwrap(
           await api.POST("/api/workspaces/{ws}/projects/{project}/files", {
             params: { path: { ws: props.workspaceId, project: created.id } },
             // openapi-fetch serializes the typed body; the wire format is multipart.
             body: { file: [] },
-            bodySerializer: () => uploadForm(files),
+            bodySerializer: () => uploadForm(uploads),
           }),
         );
-        setNotice(t("projects.uploaded", { count: files.length }));
+        setNotice(t("projects.uploaded", { count: uploads.length }));
       }
       return created;
     },
     onSuccess: async () => {
       setError(null);
       setFiles([]);
+      setFolder([]);
       await invalidate();
     },
     onError: (err) => {
@@ -362,7 +382,11 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
     create.mutate(new FormData(form), { onSuccess: () => form.reset() });
   }
   function onFiles(event: ChangeEvent<HTMLInputElement>) {
-    setFiles(Array.from(event.currentTarget.files ?? []));
+    const chosen = Array.from(event.currentTarget.files ?? []);
+    setFiles(chosen.map((file) => ({ path: file.name, file })));
+  }
+  function onFolder(event: ChangeEvent<HTMLInputElement>) {
+    setFolder(folderUploads(Array.from(event.currentTarget.files ?? [])));
   }
 
   const sources: Source[] = ["empty", "template", "clone", "upload"];
@@ -503,18 +527,32 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
           </Field>
         ) : null}
         {source === "upload" ? (
-          <Field id="project-files" label={t("projects.files")} hint={t("projects.filesHint")}>
-            {(control) => (
-              <input
-                {...control}
-                type="file"
-                name="files"
-                multiple
-                onChange={onFiles}
-                className="text-sm"
-              />
-            )}
-          </Field>
+          <>
+            <Field id="project-folder" label={t("projects.folder")} hint={t("projects.folderHint")}>
+              {(control) => (
+                <input
+                  {...control}
+                  type="file"
+                  name="folder"
+                  {...PICKS_A_FOLDER}
+                  onChange={onFolder}
+                  className="text-sm"
+                />
+              )}
+            </Field>
+            <Field id="project-files" label={t("projects.files")} hint={t("projects.filesHint")}>
+              {(control) => (
+                <input
+                  {...control}
+                  type="file"
+                  name="files"
+                  multiple
+                  onChange={onFiles}
+                  className="text-sm"
+                />
+              )}
+            </Field>
+          </>
         ) : null}
         {error ? (
           <p role="alert" className="text-sm text-danger">

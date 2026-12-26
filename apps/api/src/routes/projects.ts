@@ -359,7 +359,7 @@ const uploadFilesRoute = createRoute({
       description: "How many files were written",
       content: { "application/json": { schema: z.object({ written: z.number().int() }) } },
     },
-    ...errorResponses(403, 404, 409, 422),
+    ...errorResponses(403, 404, 409, 422, 451, 502),
   },
 });
 
