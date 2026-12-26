@@ -16,36 +16,56 @@ const doomedSchema = z.object({ workspaceId: z.uuid(), projectId: z.uuid(), user
 /** A deleted project, and who deleted it: a runner is asked on somebody's behalf. */
 export type Doomed = z.infer<typeof doomedSchema>;
 
-const keyOf = (runnerId: string, projectId: string) => `${QUEUE}:${runnerId}:${projectId}`;
+/**
+ * Where the files are: on somebody's own machine, named by its runner's id, or on the volume of the
+ * hosted runners, whose rows come and go while it stays.
+ */
+export type Place = { machine: string } | "hosted";
 
-/** Writes down that a runner has a project's directory to remove; saying so again changes nothing. */
+const prefixOf = (place: Place, workspaceId: string | null) =>
+  place === "hosted"
+    ? `${QUEUE}:hosted:${workspaceId === null ? "" : `${workspaceId}:`}`
+    : `${QUEUE}:${place.machine}:`;
+
+const keyOf = (place: Place, doomed: Doomed) =>
+  `${prefixOf(place, doomed.workspaceId)}${doomed.projectId}`;
+
+/** Writes down that a project's directory is still to be removed; saying so again changes nothing. */
 export async function oweRemoval(
   db: Pick<Db, "insert">,
-  runnerId: string,
+  place: Place,
   doomed: Doomed,
 ): Promise<void> {
   await db
     .insert(jobs)
-    .values({ queue: QUEUE, key: keyOf(runnerId, doomed.projectId), payload: { ...doomed } })
+    .values({ queue: QUEUE, key: keyOf(place, doomed), payload: { ...doomed } })
     .onConflictDoNothing({ target: jobs.key, where: sql`${jobs.key} is not null` });
 }
 
-/** What a runner still has to remove, longest owed first. */
-export async function removalsOwed(db: Db, runnerId: string): Promise<Doomed[]> {
+/**
+ * What is still to be removed somewhere, longest owed first. `workspaceId`: of hosted runners, whose
+ * files the one asking has; null for the shared one, which has everybody's.
+ */
+export async function removalsOwed(
+  db: Db,
+  place: Place,
+  workspaceId: string | null,
+): Promise<Doomed[]> {
   const rows = await db
     .select({ payload: jobs.payload })
     .from(jobs)
-    .where(and(eq(jobs.queue, QUEUE), like(jobs.key, `${QUEUE}:${runnerId}:%`)))
+    .where(and(eq(jobs.queue, QUEUE), like(jobs.key, `${prefixOf(place, workspaceId)}%`)))
     .orderBy(jobs.createdAt, jobs.id);
   return rows.map((row) => doomedSchema.parse(row.payload));
 }
 
 /** It has been removed. */
-export async function settleRemoval(db: Db, runnerId: string, projectId: string): Promise<void> {
-  await db.delete(jobs).where(and(eq(jobs.queue, QUEUE), eq(jobs.key, keyOf(runnerId, projectId))));
+export async function settleRemoval(db: Db, place: Place, doomed: Doomed): Promise<void> {
+  await db.delete(jobs).where(and(eq(jobs.queue, QUEUE), eq(jobs.key, keyOf(place, doomed))));
 }
 
-/** The runner has been removed: nobody is left to ask. */
-export async function forgetRemovals(db: Db, runnerId: string): Promise<void> {
-  await db.delete(jobs).where(and(eq(jobs.queue, QUEUE), like(jobs.key, `${QUEUE}:${runnerId}:%`)));
+/** Somebody's machine has been removed: nobody is left to ask. */
+export async function forgetRemovals(db: Db, machine: string): Promise<void> {
+  const owed = like(jobs.key, `${prefixOf({ machine }, null)}%`);
+  await db.delete(jobs).where(and(eq(jobs.queue, QUEUE), owed));
 }

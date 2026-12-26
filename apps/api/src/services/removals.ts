@@ -7,7 +7,7 @@ import type { Bus, Unsubscribe } from "@perch/bus";
 import type { Db } from "@perch/db";
 import { JSON_RPC_ERRORS, type RunnerLink } from "@perch/events";
 import type { Logger } from "pino";
-import { type Doomed, removalsOwed, settleRemoval } from "../repos/removals.ts";
+import { type Doomed, type Place, removalsOwed, settleRemoval } from "../repos/removals.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 
 /** Whether that is settled: false when the runner has to be asked again. */
@@ -42,21 +42,26 @@ export function startRemovals(deps: {
 }): Unsubscribe {
   const { db, registry, log } = deps;
   let stopped = false;
-  async function catchUp(runnerId: string): Promise<void> {
+  async function catchUp(
+    runnerId: string,
+    place: Place,
+    workspaceId: string | null,
+  ): Promise<void> {
     const link = registry.get(runnerId)?.link;
     if (!link) return;
-    for (const doomed of await removalsOwed(db, runnerId)) {
+    for (const doomed of await removalsOwed(db, place, workspaceId)) {
       // Gone again, or replaced: whoever registers next is asked for the rest.
       if (stopped || registry.get(runnerId)?.link !== link) return;
       if (await removeDirectory(deps, link, doomed)) {
-        await settleRemoval(db, runnerId, doomed.projectId);
+        await settleRemoval(db, place, doomed);
       }
     }
   }
   const off = deps.bus.subscribe("runner.registered", (event) => {
-    const { runnerId } = event.payload;
+    const { runnerId, kind, workspaceId } = event.payload;
+    const place = kind === "hosted" ? "hosted" : { machine: runnerId };
     // Not waited for: a runner is there to be used before the last of these is gone.
-    void catchUp(runnerId).catch((error: unknown) => {
+    void catchUp(runnerId, place, workspaceId).catch((error: unknown) => {
       if (!stopped) log.warn({ err: error, runnerId }, "deleted projects were not removed");
     });
   });

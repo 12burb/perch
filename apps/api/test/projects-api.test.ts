@@ -512,6 +512,37 @@ describe("projects api (task 1.4)", () => {
     expect(events.some((e) => e.type === "project.deleted")).toBe(true);
   }, 60_000);
 
+  // The command is a POSIX shell's.
+  test.skipIf(process.platform === "win32")(
+    "a project deleted while it is being set up leaves nothing behind (ADR-0205)",
+    async () => {
+      const { cookie, id: userId } = await signUp("Hasty", "hasty-projects@perch.test");
+      const ws = await workspaceFor(cookie);
+      const started = join(tmp("perch-setup-"), "started");
+      // A command that writes to where it was started for some time after that has been removed.
+      const script = `d="$PWD"; touch '${started}'; sleep 1; mkdir -p "$d/node_modules"; touch "$d/node_modules/late"`;
+      const bare = await fixtureRepo({
+        ".devcontainer/devcontainer.json": JSON.stringify({ postCreateCommand: script }),
+      });
+      const { project, setup } = await createProject(projectDeps(booted), {
+        workspaceId: ws,
+        name: "Hasty",
+        source: { kind: "clone", repoUrl: serveRepo(bare) },
+        userId,
+        by: { actor: { type: "user", id: userId }, meta: { requestId: "test" } },
+      });
+      const deadline = Date.now() + 30_000;
+      while (!existsSync(started) && Date.now() < deadline) await Bun.sleep(20);
+      const deleted = await call(`/api/workspaces/${ws}/projects/${project.id}`, cookie, {
+        method: "DELETE",
+      });
+      expect(deleted.status).toBe(204);
+      await setup;
+      expect(existsSync(join(projectsDir, ws, project.id))).toBe(false);
+    },
+    60_000,
+  );
+
   test("a project whose setup a restart interrupted is marked error at boot, not left pending (ADR-0165)", async () => {
     const owner = await signUp("Ines", "ines-projects@perch.test");
     const ws = await workspaceFor(owner.cookie);
@@ -930,17 +961,48 @@ describe("projects of an instance whose runners are containers (ADR-0205)", () =
       });
       expect(deleted.status).toBe(204);
       expect(existsSync(dir)).toBe(true);
-      expect(await removalsOwed(team.db.db, first.id)).toMatchObject([{ projectId: doomed.id }]);
+      expect(await removalsOwed(team.db.db, "hosted", ws)).toMatchObject([
+        { projectId: doomed.id },
+      ]);
       // The runner is asked for, so that it does not take somebody's next visit.
       expect(await jobsFor(ws)).toHaveLength(1);
       await hostedRunner(ws, root);
       await until(() => !existsSync(dir));
-      await until(async () => (await removalsOwed(team.db.db, first.id)).length === 0);
+      await until(async () => (await removalsOwed(team.db.db, "hosted", ws)).length === 0);
       expect(existsSync(join(root, ws, kept.id))).toBe(true);
       expect(asked).toEqual([]);
     } finally {
       await team.runners.detach(other.id);
     }
+  }, 60_000);
+
+  test("a hosted runner that is removed leaves its volume, and the next one removes what was deleted there", async () => {
+    const ws = await workspaceFor(owner.cookie);
+    const root = tmp("perch-hosted-");
+    const first = await hostedRunner(ws, root);
+    const before = await readyProject(ws, "Deleted before");
+    const after = await readyProject(ws, "Deleted after");
+    const dirOf = (project: ProjectRow) => join(root, ws, project.id);
+    const remove = async (project: ProjectRow) => {
+      const path = `/api/workspaces/${ws}/projects/${project.id}`;
+      expect((await call(path, owner.cookie, { method: "DELETE" })).status).toBe(204);
+    };
+    await first.stop();
+    await remove(before);
+    await removeRunner(team.db.db, team.runners, first.id);
+    expect((await rowOf(after.id)).runnerId).toBeNull();
+    await remove(after);
+    expect([before, after].map((project) => existsSync(dirOf(project)))).toEqual([true, true]);
+
+    // Another workspace's runner has another volume, and is told nothing of it.
+    const next = await workspaceFor(owner.cookie);
+    await hostedRunner(next, tmp("perch-hosted-"));
+    await Bun.sleep(200);
+    expect(await removalsOwed(team.db.db, "hosted", ws)).toHaveLength(2);
+
+    await hostedRunner(ws, root);
+    await until(() => !existsSync(dirOf(before)) && !existsSync(dirOf(after)));
+    await until(async () => (await removalsOwed(team.db.db, "hosted", ws)).length === 0);
   }, 60_000);
 
   test("a project whose runner was removed is found again on the same files, or said to be gone", async () => {

@@ -8100,7 +8100,9 @@ token ended after a month however much it was used.
   is (its runner was removed and made again, or the mode was changed from `docker` to `shared`), a hosted
   runner is asked whether it has the directory, and the project is bound to it when it does. A deletion
   with the runner away is written down with the row's own, as ADR-0199 does for a leaver's shells, and is
-  carried out when that runner registers.
+  carried out when that runner registers. What is on a hosted runner is on its volume, which outlives the
+  runner's row, so it is the workspace's next hosted runner that is asked. A project deleted while it is
+  being set up is removed once more when the setup ends.
 - **A new project goes to the workspace's runner**, and to a member's own machine only when they name it
   (`runner_id`, additive to §7.1). A machine that happens to be connected is no choice: nobody else can
   open what is on it.

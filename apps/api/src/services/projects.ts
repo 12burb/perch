@@ -31,10 +31,10 @@ import {
   listProjects as listRows,
   updateProject,
 } from "../repos/projects.ts";
-import { oweRemoval } from "../repos/removals.ts";
+import { oweRemoval, type Place } from "../repos/removals.ts";
 import { findRunnerById, findRunnerByLink } from "../repos/runners.ts";
 import type { StartState } from "../runners/hosted.ts";
-import { isInProcess, type RunnerRegistry } from "../runners/registry.ts";
+import type { RunnerRegistry } from "../runners/registry.ts";
 import { decryptDeployKey } from "./deploy-keys.ts";
 import { removeDirectory } from "./removals.ts";
 import { callBudget, runnerCall } from "./runners.ts";
@@ -604,6 +604,15 @@ async function runSetup(
     await publish(["status", "head", "config"]);
     return row;
   } catch (error) {
+    // Deleted meanwhile: what the runner went on writing after its directory was removed goes too.
+    if (!(await getProject(deps.db, project.workspaceId, project.id))) {
+      const doomed = { workspaceId: project.workspaceId, projectId: project.id, userId };
+      const place = await placeOf(deps, runnerRow?.id ?? null);
+      if (!(await removeDirectory(deps, link, doomed)) && place) {
+        await oweRemoval(deps.db, place, doomed);
+      }
+      return project;
+    }
     return fail(error instanceof Error ? error.message : String(error));
   }
 }
@@ -766,6 +775,17 @@ export async function uploadProjectFiles(
   return { written };
 }
 
+/** Where a project's files are, when that is a place that can be away: the runner in this process cannot. */
+async function placeOf(
+  deps: Pick<ProjectDeps, "db" | "registry">,
+  runnerId: string | null,
+): Promise<Place | null> {
+  const row = runnerId ? await findRunnerByLink(deps.db, runnerId) : null;
+  if (row && row.kind !== "hosted") return { machine: row.id };
+  // A hosted runner whose row has been removed leaves its volume, and the next one has that.
+  return row || deps.registry.hosted ? "hosted" : null;
+}
+
 /**
  * Removes the row and the directory on the project's runner. When that runner is away, what it has to
  * remove is written down with the row's removal, and it is asked for it when it is next there
@@ -778,20 +798,21 @@ export async function deleteProject(
   by: ActorContext,
 ): Promise<boolean> {
   const doomed = { workspaceId: project.workspaceId, projectId: project.id, userId };
-  // Where nobody has it any more there is nothing to remove.
-  const link = await runnerOf(deps, project, userId).catch(() => null);
-  const gone = link ? await removeDirectory(deps, link, doomed) : false;
-  const runnerId = project.runnerId ?? (link && !isInProcess(link) ? link.id : null);
+  // Where no runner has had it, or none has it any more, there is nothing to remove.
+  let had = project.runnerId !== null || project.status === "ready";
+  const link = await runnerOf(deps, project, userId).catch(() => {
+    had = false;
+    return null;
+  });
+  const gone = link ? await removeDirectory(deps, link, doomed) : !had;
+  const place = gone ? null : await placeOf(deps, project.runnerId);
   const removed = await deps.db.transaction(async (tx) => {
     if (!(await deleteRow(tx, project.workspaceId, project.id))) return false;
-    if (!gone && runnerId) await oweRemoval(tx, runnerId, doomed);
+    if (place) await oweRemoval(tx, place, doomed);
     return true;
   });
   if (!removed) return false;
-  if (!gone && runnerId && !link) {
-    const row = await findRunnerById(deps.db, runnerId);
-    if (row?.kind === "hosted") await deps.registry.hosted?.ask(project.workspaceId);
-  }
+  if (place === "hosted" && !link) await deps.registry.hosted?.ask(project.workspaceId);
   await deps.bus.publish(
     "project.deleted",
     { workspaceId: project.workspaceId, projectId: project.id },
