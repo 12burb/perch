@@ -45,7 +45,9 @@ supervisor), then `close()`.
 `Authorization: Bearer pat_…` api token (sha256 lookup in `api_tokens`) or the session cookie. Routes that
 need a user answer `forbidden` with `details.reason = "unauthenticated"` when there is none (ADR-0044).
 Tokens are shown once at creation (ADR-0045); invites are 7-day hashed links bound to the invited email
-(ADR-0046). Passkeys bind to the hostname of `PERCH_PUBLIC_URL` (ADR-0048).
+(ADR-0046) that record who sent them (ADR-0199). A socket holds on to the session or token that opened it
+through `deps.credentials` (`src/auth/credential.ts`), which closes it when that ends: a new WebSocket
+route puts `requireLiveCredential` in front of its upgrade and calls `hold` when it opens. Passkeys bind to the hostname of `PERCH_PUBLIC_URL` (ADR-0048).
 
 ## Authorization and audit
 

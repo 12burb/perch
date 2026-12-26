@@ -172,6 +172,38 @@ files and processes' output (that is what a shared checkout is), a dev server on
 serves everyone, and a file a member made private (mode 600) inside a project is left out of the
 nightly project backup, which the supervisor takes as an ordinary user.
 
+## When somebody leaves
+
+What a membership gave ends when it does, whether somebody is removed or leaves by themselves
+(**Settings → Members**; ADR-0199). One transaction takes the membership, and with it:
+
+- their place in every channel of the workspace. An invite back opens the workspace and its public
+  channels; somebody has to add them to a private one again.
+- the unused invites sent to their address, and the ones they sent.
+- the computers of their own they had connected to it, with the tokens those connect with.
+
+Everything open at that moment ends too: their terminals and every shell behind them, tmux included
+([`terminal.md`](terminal.md)), what their sockets were listening to, and their computers' links.
+
+What is only worth something to a member is asked about each time it is used, so it needs no
+revoking: api tokens, a session's tokens for the MCP gateway, a virtual key that speaks as them, a bot
+token they made ([`bot-api.md`](bot-api.md)), a sign-in at a provider they had started. Their inbox
+shows nothing from the workspace, and nothing said there reaches their phone.
+
+What stays, because it is the workspace's and not theirs: the projects, their messages, the bots they
+made, webhook endpoints, and virtual keys for nobody in particular (`external`). A secret is still
+known to whoever has seen it, so after somebody leaves on bad terms, do these by hand:
+
+1. Rotate what they could read or were shown: the projects' variables, webhook secrets, `external`
+   keys.
+2. On a hosted runner, restart the workspace's container (`docker restart`; it interrupts whoever is
+   working there). Perch ends their shells and what runs in them, but a program somebody deliberately
+   detached from its shell is a process like any other.
+
+A socket lasts no longer than what opened it. Signing out, signing out everywhere, and revoking an api
+token close the sockets they had opened at once; a session or token that ends some other way is found
+before the socket's next request is acted on, and within a minute in any case.
+
 ## The invariants a report is measured against
 
 Spec §1.6, repeated in `SECURITY.md`, and enforced in code:
@@ -190,5 +222,7 @@ Spec §1.6, repeated in `SECURITY.md`, and enforced in code:
 - Perch never forwards a caller's bearer token upstream; each connection uses its own delegated
   token.
 - Every route names an action `authorize()` knows, and a test proves it (`docs/audit.md`).
+- Nothing a person got by being a member outlives the membership, and no socket outlives the session
+  or api token that opened it (ADR-0199).
 
 A report that shows one of these broken is high severity by definition.

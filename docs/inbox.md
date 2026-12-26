@@ -2,7 +2,8 @@
 
 One queue of things waiting for you: permission prompts an agent is parked on, mentions, threads the
 rails paused, budgets a bot has run through, and runs that failed (spec §5.7). It is personal and it
-crosses workspaces — what needs you is what needs you, wherever it happened.
+crosses workspaces — what needs you is what needs you, wherever it happened. Only the workspaces you
+are in: once you have left one, nothing from it is put here or listed here (ADR-0199).
 
 ## Where items come from
 

@@ -67,7 +67,10 @@ Open the public URL. The setup wizard (once per database) asks for the admin acc
 confirms `PERCH_PUBLIC_URL`, and shows the telemetry checkbox (off by default; [`telemetry.md`](telemetry.md)
 lists every field). Sign-ups are refused until the wizard completes, so nobody else can claim the admin
 seat. Afterwards the admin signs in, invites the team from workspace settings, and members join with the
-invite link.
+invite link. An invite works for seven days, for the address it was made for, once. **Settings → Pending
+invites** lists the ones nobody has used, whoever sent them, with **Cancel** beside each; joining ends
+the others for that address, and an invite never gives more than its sender could give today.
+[`security.md`](security.md#when-somebody-leaves) says what removing somebody ends.
 
 ## Upgrades, backups, previews
 
@@ -79,6 +82,9 @@ invite link.
   picks up where it was within a minute (ADR-0165, ADR-0177). Only the `api` entrypoint does this:
   the `supervisor`, a separate `worker`, and `backup`/`restore` boot beside a running api and leave
   its work alone.
+- Coming from v0.4.0 or earlier: pull the runner image with the api's. An older runner cannot end a
+  leaver's tmux sessions, only the terminals they have open. Then look at **Settings → Pending
+  invites** once: invites from before the upgrade do not say who sent them.
 - Backups: set `PERCH_BACKUP_DIR=/data/backups` (the compose file already mounts the volume for the
   api and the supervisor) and a nightly one is taken at `PERCH_BACKUP_CRON`, keeping
   `PERCH_BACKUP_KEEP` of them. `docker compose exec api bun apps/api/src/index.ts backup` takes one

@@ -147,6 +147,10 @@ first few characters so a list can tell two keys apart. A key speaks as somebody
 a runner, or nobody in particular (`external`), which decides whose credentials it can reach. A
 key that speaks as nobody can only use workspace credentials, never a personal one.
 
+A key for a person, a bot or a runner answers for as long as they are in the workspace, and is a
+`401` like any unknown key once they are not (ADR-0199). One for nobody in particular ends when it is
+revoked or runs out, and not before.
+
 `models` narrows a key to some of the workspace's brains; empty means all of them. `budget` is
 `{limit_usd, period}` over a day, a month, or the key's whole life, counted from the ledger. A key
 that has spent it is refused with `402` before any provider is called. Revoking is a one-way door,

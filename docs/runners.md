@@ -107,7 +107,8 @@ The machine appears in the list within seconds and flips to Online; it runs your
 and previews, and refuses requests for anyone else unless a grant is attached (spec §3.2, §7.6). Your
 subscriptions, keys, and code stay on the machine. `--kind remote` marks a box you own elsewhere; the
 command reconnects on its own when the api restarts. Remove the machine from the page to revoke its
-token; a connected one is disconnected at once. The `perch` binary is on the release page; on a machine
+token; a connected one is disconnected at once. Leaving the workspace, or being removed from it, does
+the same for every machine you had connected there; the ones you connected elsewhere stay (ADR-0199). The `perch` binary is on the release page; on a machine
 with Bun, `bun apps/runner/src/main.ts` with `PERCH_API_URL` and `PERCH_RUNNER_TOKEN` does the same.
 
 ## From code
@@ -206,7 +207,8 @@ rather than on the control channel (spec §7.6: "data streams as extra sockets a
 | `pty.open` | `{cols, rows, cwd, user, pty_id?}` | `{stream_token, pty_id, reattached}`; `pty_id` reattaches to a shell the runner still holds |
 | `pty.input` | `{pty_id, data}` | `{written}` (the stream carries input too; this is the fallback) |
 | `pty.resize` | `{pty_id, cols, rows}` | `{resized}` |
-| `pty.close` | `{pty_id}` | `{closed}` |
+| `pty.close` | `{pty_id}` | `{closed}`; the tmux session behind it stays |
+| `pty.end` | `{}` | `{ended}`: every shell this person has in this workspace, with what runs in it and the tmux servers behind them, at once (ADR-0199) |
 
 Runner → api notification: `pty.exit {pty_id, code}`. After `pty.open` the runner opens
 `GET /api/runner/stream/{stream_token}` (a WebSocket, its connect token as the bearer, the same
