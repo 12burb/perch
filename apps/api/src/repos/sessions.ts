@@ -337,6 +337,38 @@ export function workingSessions(db: Db, workspaceId: string): Promise<CodingSess
     .limit(200);
 }
 
+/** Whether an agent has a round going in a branch's worktree: running, or stopped to ask. */
+export async function workingIn(db: Db, projectId: string, worktree: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: codingSessions.id })
+    .from(codingSessions)
+    .where(
+      and(
+        eq(codingSessions.projectId, projectId),
+        eq(codingSessions.worktree, worktree),
+        inArray(codingSessions.status, ["running", "needs_you"]),
+      ),
+    )
+    .limit(1);
+  return Boolean(row);
+}
+
+/** Whether a session that can still take a turn has a branch's worktree to work in. */
+export async function openIn(db: Db, projectId: string, worktree: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: codingSessions.id })
+    .from(codingSessions)
+    .where(
+      and(
+        eq(codingSessions.projectId, projectId),
+        eq(codingSessions.worktree, worktree),
+        ne(codingSessions.status, "ended"),
+      ),
+    )
+    .limit(1);
+  return Boolean(row);
+}
+
 /** Every session that has worked on this item, newest first (task 3.14). */
 export async function sessionsForWorkItem(db: Db, workItemId: string): Promise<CodingSession[]> {
   return db

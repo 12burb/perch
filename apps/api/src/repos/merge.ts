@@ -128,6 +128,28 @@ export async function landing(db: Db, projectId: string): Promise<boolean> {
   return Boolean(row);
 }
 
+/**
+ * Takes a branch out of the queue, if its turn has not come: the update is the claim, as `claimNext`
+ * is, so an entry is either landing or taken out and never both.
+ */
+export async function cancelWaiting(db: Db, id: string): Promise<MergeQueueEntry | null> {
+  const [row] = await db
+    .update(mergeQueueEntries)
+    .set({ state: "cancelled", finishedAt: new Date(), updatedAt: new Date() })
+    .where(and(eq(mergeQueueEntries.id, id), eq(mergeQueueEntries.state, "waiting")))
+    .returning();
+  return row ?? null;
+}
+
+/** The branches of a project that are landing right now: one at most, unless a landing was lost. */
+export async function landingBranches(db: Db, projectId: string): Promise<string[]> {
+  const rows = await db
+    .select({ branch: mergeQueueEntries.branch })
+    .from(mergeQueueEntries)
+    .where(and(eq(mergeQueueEntries.projectId, projectId), eq(mergeQueueEntries.state, "landing")));
+  return rows.map((row) => row.branch);
+}
+
 export async function updateEntry(
   db: Db,
   id: string,

@@ -68,7 +68,7 @@ const ADDITIVE_API_TO_RUNNER = [
  * Events beyond the spec's catalog, each with an ADR: session.turn / session.status (ADR-0074),
  * deploy.started (ADR-0106), bot.permission_requested / bot.permission_answered (ADR-0121),
  * merge.* (ADR-0131), race.* (ADR-0132), agent.stopped (ADR-0136), cycle.* / module.* / view.*
- * (ADR-0144), invite.* (ADR-0199).
+ * (ADR-0144), invite.* (ADR-0199), merge.cancelled (ADR-0202).
  */
 const ADDITIVE_BUS_EVENTS = [
   "session.turn",
@@ -81,6 +81,8 @@ const ADDITIVE_BUS_EVENTS = [
   "merge.landing",
   "merge.landed",
   "merge.failed",
+  // Taken out of the queue before its turn (ADR-0202).
+  "merge.cancelled",
   // The kill switch beside an agent's row: stopping one is a state change like any other, and
   // the audit log hears about it by subscribing (task 3.19, ADR-0136).
   "agent.stopped",

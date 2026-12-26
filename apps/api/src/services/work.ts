@@ -25,6 +25,7 @@ import type {
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
+import { landingBranches } from "../repos/merge.ts";
 import { getCycle, getModule } from "../repos/planning.ts";
 import { findProject, findProjectByKey } from "../repos/projects.ts";
 import { getRace } from "../repos/races.ts";
@@ -63,6 +64,15 @@ export type CreateWorkItem = {
   labels?: string[];
   threadRootId?: string;
   source?: "manual" | "message" | "bot" | "intake";
+  by: ActorContext;
+};
+
+export type StartWorkItem = {
+  userId: string;
+  engine?: string;
+  prompt?: string;
+  /** The branch to work on, when it is another than the item's own: a race's winner, say. */
+  branch?: string;
   by: ActorContext;
 };
 
@@ -438,14 +448,26 @@ export class WorkService {
     return updated;
   }
 
-  /** The directories this item's sessions worked in, given back to the runner (task 3.14). */
+  /**
+   * The directories this item's sessions worked in, given back to the runner (task 3.14). Not one
+   * whose branch is landing: the project's checks are running in it, and the queue calls
+   * `releaseIfOver` when it is done with it (ADR-0202).
+   */
   private async releaseWorktrees(item: WorkItem, ended?: string): Promise<void> {
+    const landing = new Set(await landingBranches(this.db, item.projectId));
+    const rows = await sessionsForWorkItem(this.db, item.id);
     await releaseWorktrees(
       this.deps.sessions,
-      await sessionsForWorkItem(this.db, item.id),
+      rows.filter((row) => !row.worktree || !landing.has(row.worktree)),
       this.deps.log,
       ended ? { ended } : {},
     );
+  }
+
+  /** An item closed while its branch was landing: its directory goes back now. */
+  async releaseIfOver(itemId: string): Promise<void> {
+    const item = await getWorkItem(this.db, itemId);
+    if (item && over(item.state)) await this.releaseWorktrees(item);
   }
 
   /**
@@ -492,7 +514,7 @@ export class WorkService {
    */
   async startSession(
     item: WorkItem,
-    input: { userId: string; engine?: string; prompt?: string; by: ActorContext },
+    input: StartWorkItem,
   ): Promise<{ item: WorkItem; sessionId: string }> {
     // One agent per item (X-data-18). A second start while the first is still being set up — a
     // double click, the board and a bot at once — is refused here, before anything is awaited;
@@ -516,7 +538,7 @@ export class WorkService {
 
   private async startClaimed(
     item: WorkItem,
-    input: { userId: string; engine?: string; prompt?: string; by: ActorContext },
+    input: StartWorkItem,
   ): Promise<{ item: WorkItem; sessionId: string }> {
     const project = await this.projectOf(item);
     const open = {
@@ -535,12 +557,14 @@ export class WorkService {
     try {
       session = await this.deps.sessions.create({
         ...open,
-        worktree: branchOf(project.key, item.number),
+        worktree: input.branch ?? branchOf(project.key, item.number),
       });
     } catch (error) {
       // A model the policy keeps out is not a missing worktree: asking again would only refuse it,
       // and report it, twice (ADR-0196).
       if (error instanceof PerchError && error.code === "policy_violation") throw error;
+      // Asked about one branch, it has nothing to do anywhere else.
+      if (input.branch) throw error;
       this.deps.log.warn(
         { err: error, workItemId: item.id, projectId: project.id },
         "no worktree for this item; the session works in the project directory",

@@ -335,6 +335,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     bus,
     log,
     sessions,
+    work,
     registry: runners,
     ...(options.mergeQueueResumeMs ? { resumeEveryMs: options.mergeQueueResumeMs } : {}),
   });
