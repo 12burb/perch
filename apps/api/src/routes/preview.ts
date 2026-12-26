@@ -46,7 +46,7 @@ import {
   tunnelRequest,
   tunnelSocket,
 } from "../services/preview-tunnel.ts";
-import { type OpenedBy, previewsOff } from "../services/previews.ts";
+import { credentialOf, type OpenedBy, previewsOff } from "../services/previews.ts";
 import type { WsServer } from "../ws/server.ts";
 
 /**
@@ -432,10 +432,15 @@ async function admitted(
   port: number,
 ): Promise<Admission | null> {
   const user = c.get("user");
+  const credential = c.get("credential");
   // An api token gets in as its owner only with the read scope and, if bound, in its own workspace.
-  if (user && tokenAllows(c, "read", workspace.id)) {
+  if (user && credential && tokenAllows(c, "read", workspace.id)) {
     const membership = await findMembership(deps.db.db, workspace.id, user.id);
-    if (membership) return { by: { workspaceId: workspace.id, userId: user.id }, member: true };
+    // Asked of its own row: the cookie of a session that was signed out reads as good for a few
+    // minutes more (ADR-0199), and here it may stand in front of a share that is.
+    if (membership && (await deps.credentials.alive(credential))) {
+      return { by: { workspaceId: workspace.id, userId: user.id, credential }, member: true };
+    }
   }
   const url = new URL(c.req.url);
 
@@ -447,10 +452,11 @@ async function admitted(
   if (ticket) {
     const claims = await verifyPreviewTicket(deps.env.sessionSecret, ticket);
     if (claims && claims.ws === workspace.id && claims.port === port) {
+      const mintedFor = credentialOf(claims);
       const membership = await findMembership(deps.db.db, workspace.id, claims.user);
-      if (membership) {
+      if (membership && (await deps.credentials.alive(mintedFor))) {
         return {
-          by: { workspaceId: workspace.id, userId: claims.user },
+          by: { workspaceId: workspace.id, userId: claims.user, credential: mintedFor },
           member: true,
           ...(ticketed
             ? { keepShare: { name: TICKET_COOKIE, token: ticket, expiresAt: new Date(claims.exp) } }
@@ -466,7 +472,7 @@ async function admitted(
   if (!share) return null;
   return {
     // A shared preview acts for whoever shared it: that is whose runner it is.
-    by: { workspaceId: workspace.id, userId: share.createdBy, shareId: share.id },
+    by: { workspaceId: workspace.id, userId: share.createdBy, share },
     member: false,
     ...(fromQuery ? { keepShare: { name: SHARE_COOKIE, token, expiresAt: share.expiresAt } } : {}),
   };

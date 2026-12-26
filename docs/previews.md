@@ -119,12 +119,15 @@ Caddyfile with the wildcard block and the DNS challenge when you give it a previ
 A preview is gated (spec §5.6). A member of the workspace is let in; anyone else is not. On a host of
 its own Perch's session cookie does not reach a preview, so the Preview tab hands the frame a
 **ticket** — a short-lived token, good for one member, one workspace and one port, that becomes a
-cookie for that preview and expires within the quarter hour. On another port of Perch's own host the
+cookie for that preview, expires within the quarter hour, and ends with the session or api token it was
+made for. On another port of Perch's own host the
 session cookie does arrive, because cookies do not know about ports. There it lets a member see a
 preview and does nothing else.
 
-Somebody removed from the workspace is let out as well as kept out: their open preview sockets and
-event streams close, and so do those opened through a link they made.
+What is open through a preview ends with what let it in. Sockets and event streams close when somebody
+signs out, when the api token they came with is revoked or runs out, and when a share link expires or is
+revoked. When somebody is removed from the workspace theirs close, and so do those opened through a link
+they made.
 
 A dev server's own answers stay with its preview: a cookie by a name Perch uses is dropped, a cookie
 is kept to the host it came from, and nothing it sends can clear the site's cookies or put a service
@@ -138,7 +141,8 @@ and their neighbours: a preview is a dev server, not a tunnel to the database.
 
 **Share** mints a link anyone can open, for one port, until it expires — an hour, a day, thirty days
 at most. The link is shown once, because Perch keeps only a hash of it. **Revoke** ends it
-immediately, for everyone holding it and for whatever they still have open through it. A link opens the
+immediately. Either way it ends for everyone holding it, and for whatever they still have open through
+it. A link opens the
 preview as the person who made it, so it also ends when they leave the workspace.
 
 A shared preview is the dev server's page and nothing else: no inspector is injected, ever (§5.6).

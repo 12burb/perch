@@ -18,12 +18,13 @@ export const PAGE =
 const PUBLIC = "http://localhost:3000";
 
 /** The dev server: a page, a socket, an event stream, and answers that reach for more than theirs. */
-function startDevServer() {
+function startDevServer(asked: string[]) {
   return Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     fetch(request, server) {
       const url = new URL(request.url);
+      asked.push(`${url.pathname}${url.search}`);
       if (url.pathname === "/hmr") {
         if (server.upgrade(request)) return undefined as unknown as Response;
         return new Response("expected a websocket", { status: 426 });
@@ -85,7 +86,8 @@ export async function until<T>(what: string, ask: () => T | Promise<T>, ms = 10_
 }
 
 export async function startPreviewWorld() {
-  const dev = startDevServer();
+  const asked: string[] = [];
+  const dev = startDevServer(asked);
   const devPort = dev.port as number;
   const booted = await bootTestApp({ PERCH_PUBLIC_URL: PUBLIC });
   const projectsDir = mkdtempSync(join(tmpdir(), "perch-preview-world-"));
@@ -141,7 +143,7 @@ export async function startPreviewWorld() {
     ports: { port: number; url: string; ticket: string }[];
     shares: { id: string }[];
   };
-  const list = async () => (await call<Listed>(listing, cookie)).body;
+  const list = async (as = cookie) => (await call<Listed>(listing, as)).body;
 
   // The runner's poller has to have reported the port before the listing has it.
   const listed = await until("the port is listed", async () =>
@@ -158,6 +160,8 @@ export async function startPreviewWorld() {
     /** The origin the api gives preview addresses on. */
     previews,
     devPort,
+    /** Every path the dev server was asked for, in order. */
+    asked,
     cookie,
     ws,
     call,
@@ -177,6 +181,12 @@ export async function startPreviewWorld() {
     async remove(userId: string): Promise<number> {
       const path = `/api/workspaces/${ws}/members/${userId}`;
       return (await call(path, cookie, { method: "DELETE" })).status;
+    },
+
+    /** Ends the session behind a cookie, the way the web app does. */
+    async signOut(as: string): Promise<void> {
+      const out = await call("/api/auth/sign-out", as, { method: "POST", json: {} });
+      if (out.status !== 200) throw new Error(`could not sign out: ${out.status}`);
     },
 
     async share(as: string): Promise<{ id: string; token: string }> {
@@ -203,6 +213,24 @@ export async function startPreviewWorld() {
       });
       await until("the socket is talking", () => said.includes("connected"));
       return { socket, said, state };
+    },
+
+    /** An event stream through the preview, already sending, and whether it has ended. */
+    async openEvents(headers: Record<string, string>, query = "") {
+      const answer = await fetch(`${previews}/p/${ws}/${devPort}/events${query}`, { headers });
+      const reader = answer.body?.getReader();
+      const first = new TextDecoder().decode((await reader?.read())?.value);
+      if (!first.includes("tick")) throw new Error(`no events: ${answer.status} ${first}`);
+      const state = { ended: false };
+      (async () => {
+        try {
+          while (!(await reader?.read())?.done);
+        } catch {
+          // Cut off is ended too.
+        }
+        state.ended = true;
+      })();
+      return { state, leave: () => reader?.cancel() };
     },
 
     async stop() {

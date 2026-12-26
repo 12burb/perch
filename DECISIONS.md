@@ -7658,10 +7658,15 @@ was opened, so a share outlived its maker's membership and a socket outlived any
   look and does nothing more. In path mode the ticket's and the share's cookies have the preview's path,
   so two previews keep out of each other's way. On a hostname of its own over https they are
   `SameSite=None; Secure; Partitioned`, because two names under a tunnel provider's domain are two sites.
-- **What was opened ends with the right to it.** Sockets, and answers of no stated length such as event
+- **What was opened ends with what let it in.** Sockets, and answers of no stated length such as event
   streams, are kept by whose right opened them and closed on `member.removed` and
-  `preview.share_revoked`. A share needs its maker to be a member, on use and in the list; it is not
-  revoked, so it works again if they come back before it expires.
+  `preview.share_revoked`. They also close when a share's time is up, and when the session or api token
+  that opened them ends, through the `CredentialWatch` that Perch's own sockets use (ADR-0199). A ticket
+  carries the session or token it was minted for, and is worth what that is: a sign-out ends the ticket
+  and what it opened. A preview asks for the credential's own row on every request, not only for a
+  socket, because the door cannot tell which answer will be a stream until the dev server gives it; that
+  is one indexed read beside the ones it already makes. A share needs its maker to be a member, on use
+  and in the list; it is not revoked, so it works again if they come back before it expires.
 - **The Preview tab says when it cannot reach the origin**, and names the port: a container started with
   only its first port published is the ordinary case. It asks for anything at that origin and takes any
   answer for yes.
@@ -7693,7 +7698,7 @@ break. Trying the listener's port before the boot, to know it earlier: something
 between.
 
 **Evidence.** `apps/api/test/preview-origin.test.ts`, `apps/api/test/preview-listener.test.ts`,
-`packages/preview/test/preview.test.ts`, and in a browser `e2e/preview-origin.e2e.ts`, at a desktop and
+`apps/api/test/preview-rights.test.ts`, `packages/preview/test/preview.test.ts`, and in a browser `e2e/preview-origin.e2e.ts`, at a desktop and
 a phone viewport. The shipped `Caddyfile` was run with Caddy 2.11.4 over TLS in front of `perch dev`.
 
 ## ADR-0198: A bot acts for the person who asked, a card asks nothing, and a socket reads what its token may
@@ -7819,6 +7824,7 @@ nothing closed it when the session or token that let it in was over.
   readable as signed in for five minutes, so an upgrade is refused on that basis too. A terminal
   accepts a look up to a second old, because its ops are keystrokes. This is in the process and not on
   the bus: sessions and tokens belong to no workspace, and the minute's look covers a second process.
+  What a preview keeps open holds on in the same way (ADR-0197).
 - **Checked on both sides of a wait.** Where an answer from the database or a runner stands between
   letting somebody in and being on the list that a removal looks through, the question is asked again
   once on the list: subscribing, opening a terminal, registering a runner.

@@ -214,6 +214,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     previewDomain: env.previewDomain,
     previewOrigin: previewOriginOf(env, env.previewPort),
     secret: env.sessionSecret,
+    credentials,
   });
   const policy = new PolicyService({ db: db.db, bus });
   // The Deploy button and the database panel (task 2.15): both run on a connection's own token —
