@@ -1,4 +1,5 @@
 import "@perch/ui/i18n/work";
+import type { WsServerEnvelope } from "@perch/events";
 import { Badge, Button, EmptyState, Field, Input, t, useIsMobile } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -56,6 +57,22 @@ function layoutOf(value: string | undefined): Layout {
   return LAYOUTS.includes(value as Layout) ? (value as Layout) : "board";
 }
 
+/**
+ * What an event leaves out of date on a board: the items, or what a card knows of its session. An
+ * agent that was asking and then failed leaves its item where it was, so no event names the item.
+ */
+export function staleOnBoard(
+  envelope: Pick<WsServerEnvelope, "topic" | "type" | "payload">,
+  workspaceId: string,
+  projectId: string,
+): string[] | null {
+  if (envelope.topic !== `ws:${workspaceId}`) return null;
+  if (envelope.type.startsWith("work_item.")) return ["workspace", workspaceId, "work", projectId];
+  if (envelope.type !== "session.status") return null;
+  const { sessionId } = envelope.payload as { sessionId?: string };
+  return sessionId ? ["session", sessionId] : null;
+}
+
 /** The board changes while you are looking at it, because the sessions doing its items do. */
 function useLiveBoard(workspaceId: string, projectId: string) {
   const queryClient = useQueryClient();
@@ -64,11 +81,8 @@ function useLiveBoard(workspaceId: string, projectId: string) {
     const socket = getSocket();
     socket.subscribe(`ws:${workspaceId}`);
     return socket.onEvent((envelope) => {
-      if (envelope.topic === `ws:${workspaceId}` && envelope.type.startsWith("work_item.")) {
-        void queryClient.invalidateQueries({
-          queryKey: ["workspace", workspaceId, "work", projectId],
-        });
-      }
+      const queryKey = staleOnBoard(envelope, workspaceId, projectId);
+      if (queryKey) void queryClient.invalidateQueries({ queryKey });
     });
   }, [queryClient, workspaceId, projectId]);
 }
@@ -553,14 +567,14 @@ export function Card(props: {
     onError: (err) => setError(message(err)),
   });
 
-  // An item in `needs_you` is one whose agent asks something, or one whose agent has failed. Only
-  // the second can be handed to an agent again.
+  // An item that is not `running` may have an agent that asks something, or one that has failed: in
+  // `needs_you`, or wherever somebody has put it since. Only the second can be handed on.
   const session = useQuery({
     ...sessionQuery(props.item.session_id ?? ""),
-    enabled: props.item.session_id !== null && props.item.state === "needs_you",
+    enabled: props.item.session_id !== null && props.item.state !== "running",
     staleTime: 0,
   }).data;
-  const failed = props.item.state === "needs_you" && session?.status === "error";
+  const failed = props.item.state !== "running" && session?.status === "error";
 
   return (
     <article className="flex flex-col gap-2 rounded border border-border bg-surface p-3">
