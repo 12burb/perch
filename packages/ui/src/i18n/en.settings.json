@@ -1,4 +1,9 @@
 {
+  "invites.pending": "Pending invites",
+  "invites.none": "No invites are waiting to be used.",
+  "invites.by": "From {name}",
+  "invites.until": "Works until {when}",
+  "invites.cancelFor": "Cancel the invite to {email}",
   "brains.title": "Brains",
   "brains.hint": "Keys and endpoints the workspace can run models on. Keys are encrypted and never shown again.",
   "brains.credentials": "Credentials",

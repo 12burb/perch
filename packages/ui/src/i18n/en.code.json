@@ -70,6 +70,7 @@
   "terminal.reattached": "Reattached to your shell",
   "terminal.ended": "Shell ended",
   "terminal.disconnected": "Disconnected",
+  "terminal.refused": "Closed: your access here has ended. Sign in again, or ask an admin of the workspace.",
   "terminal.restart": "New shell",
   "terminal.reconnect": "Reconnect",
   "terminal.openLink": "Open {path} in the editor",

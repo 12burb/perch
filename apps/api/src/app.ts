@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { OpenAPIHono } from "@hono/zod-openapi";
 import { serveStatic } from "hono/bun";
 import { secureHeaders } from "hono/secure-headers";
+import { requireLiveCredential } from "./auth/credential.ts";
 import {
   clientAddress,
   crossOriginUpgrade,
@@ -147,8 +148,15 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
 
   if (options.ws) {
     // Upgrades need a signed-in user (cookie or bearer); the §7.8 forbidden body is returned otherwise.
-    // A cookie-authenticated one must also come from Perch's own pages.
-    app.get("/api/ws", requireUser, crossOriginUpgrade(deps.env), options.ws.handler);
+    // A cookie-authenticated one must also come from Perch's own pages, and the credential is looked
+    // up in its own row, because the socket lives for as long as that does (ADR-0199).
+    app.get(
+      "/api/ws",
+      requireUser,
+      crossOriginUpgrade(deps.env),
+      requireLiveCredential(deps.credentials),
+      options.ws.handler,
+    );
     // Socket mode (spec §7.3; task 2.19): the bot's own token, not a person's session.
     app.get("/api/bot/socket", createBotSocket(deps, options.ws).handler);
     registerTerminal(app, deps, options.ws);

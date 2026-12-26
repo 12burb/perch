@@ -14,7 +14,13 @@ import { MAIL, mailerFor } from "../mail.ts";
 import { ensureProfile } from "../services/users.ts";
 import { trustedOrigins } from "./edge.ts";
 
-export type CreateAuthOptions = { env: Env; db: DbHandle; log: Logger };
+export type CreateAuthOptions = {
+  env: Env;
+  db: DbHandle;
+  log: Logger;
+  /** Told of every session that ends by being signed out or revoked, one at a time (ADR-0199). */
+  onSessionEnded?: (id: string) => void;
+};
 
 export function createAuth(options: CreateAuthOptions) {
   const { env, db, log } = options;
@@ -57,6 +63,13 @@ export function createAuth(options: CreateAuthOptions) {
           after: async (user) => {
             await ensureProfile(db.db, { authUserId: user.id, email: user.email, name: user.name });
           },
+        },
+      },
+      // Signing out, "sign out everywhere", ending one session from another: better-auth deletes the
+      // rows in every case, and this is called for each.
+      session: {
+        delete: {
+          after: async (session) => options.onSessionEnded?.(session.id),
         },
       },
     },

@@ -58,6 +58,17 @@ export function membersQuery(workspaceId: string) {
   });
 }
 
+/** The invites a workspace is still waiting on (ADR-0199); for the people who may invite. */
+export function invitesQuery(workspaceId: string) {
+  return queryOptions({
+    queryKey: ["workspace", workspaceId, "invites"],
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/api/workspaces/{ws}/invites", { params: { path: { ws: workspaceId } } }),
+      ).invites,
+  });
+}
+
 /** What the audit page narrows by (task 4.5); an empty field is left out of the request. */
 export type AuditFilters = {
   action?: string;

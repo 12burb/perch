@@ -5,9 +5,9 @@
  * the same shape an api token has, for the same reason.
  */
 import { type BotScope, type BotToken, type Db, schema } from "@perch/db";
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, isNull } from "drizzle-orm";
 
-const { botTokens } = schema;
+const { botTokens, memberships } = schema;
 
 export async function insertBotToken(
   db: Db,
@@ -47,10 +47,22 @@ export function listBotTokens(db: Db, botId: string): Promise<BotToken[]> {
     .orderBy(asc(botTokens.createdAt));
 }
 
+/**
+ * A token that has not been revoked, and that somebody still in the workspace made (ADR-0199). Any
+ * member can make a bot and mint it a token, and nobody but them sees a private one: asked here, for
+ * a call and for an open socket's next event alike, it ends with their membership.
+ */
 export async function findBotTokenByHash(db: Db, tokenHash: string): Promise<BotToken | null> {
   const [row] = await db
-    .select()
+    .select(getTableColumns(botTokens))
     .from(botTokens)
+    .innerJoin(
+      memberships,
+      and(
+        eq(memberships.workspaceId, botTokens.workspaceId),
+        eq(memberships.userId, botTokens.createdBy),
+      ),
+    )
     .where(and(eq(botTokens.tokenHash, tokenHash), isNull(botTokens.revokedAt)))
     .limit(1);
   return row ?? null;

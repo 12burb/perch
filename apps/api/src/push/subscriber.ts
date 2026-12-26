@@ -20,6 +20,7 @@ import type { Logger } from "../logging.ts";
 import type { FetchLike } from "../net/outbound.ts";
 import { findMember, getChannel } from "../repos/channels.ts";
 import { getMessage, usersByHandle } from "../repos/messages.ts";
+import { findMembership } from "../repos/workspaces.ts";
 import { mentionedHandles } from "../services/messages.ts";
 import { notify, type PushDeps, type PushMessage } from "../services/push.ts";
 
@@ -91,6 +92,8 @@ async function pushFor(
     // Naming yourself is not a notification, and neither is naming somebody who is not here.
     if (person.id === message.authorId) continue;
     if (!(await findMember(deps.db.db, channel.id, "user", person.id))) continue;
+    // The channel's list is not the last word: the workspace has to know them too (ADR-0199).
+    if (!(await findMembership(deps.db.db, channel.workspaceId, person.id))) continue;
     await notify(
       { db: deps.db, vault: deps.vault, env: deps.env },
       person.id,

@@ -6,6 +6,7 @@ import { AuditSection } from "../../../components/audit-section.tsx";
 import { BotsSection } from "../../../components/bots-section.tsx";
 import { BrainsSection } from "../../../components/brains-section.tsx";
 import { ConnectionsSection } from "../../../components/connections-section.tsx";
+import { PendingInvites } from "../../../components/pending-invites.tsx";
 import { PolicySection } from "../../../components/policy-section.tsx";
 import { UsageSection } from "../../../components/usage-section.tsx";
 import { api, RequestFailed, unwrap } from "../../../lib/api.ts";
@@ -296,6 +297,7 @@ function MembersSection(props: { workspaceId: string; myId: string; myRole: Role
 }
 
 function InviteSection(props: { workspaceId: string; myRole: Role }) {
+  const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   const [link, setLink] = useState<string | null>(null);
   const invite = useMutation({
@@ -309,6 +311,9 @@ function InviteSection(props: { workspaceId: string; myRole: Role }) {
     onSuccess: (created) => {
       setError(null);
       setLink(created.accept_url);
+      void queryClient.invalidateQueries({
+        queryKey: ["workspace", props.workspaceId, "invites"],
+      });
     },
     onError: (err) => setError(message(err)),
   });
@@ -363,6 +368,7 @@ function InviteSection(props: { workspaceId: string; myRole: Role }) {
           </output>
         </div>
       ) : null}
+      <PendingInvites workspaceId={props.workspaceId} />
     </section>
   );
 }

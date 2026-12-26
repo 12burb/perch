@@ -53,6 +53,9 @@ bot's owner or by an admin (a token acts as the bot, so seeing a bot is not enou
 ADR-0112). You choose what the token may do; the value is shown once and never again. Afterwards
 the list keeps a hint (`pbot_F_I…o0c4`), when it was last used, and a Revoke button.
 
+A token works for as long as whoever minted it is in the workspace (ADR-0199). When they leave, the bot
+stays and its calls answer `401`: somebody still there mints it another.
+
 A token starts `pbot_`. It names exactly one bot, and a bot belongs to exactly one workspace, which
 is why no Bot API call takes a workspace: a bot cannot ask about a workspace it is not in.
 
@@ -143,7 +146,7 @@ and its scopes — `await bot.connect()` resolves on it, so nothing said afterwa
 Every frame is `{ type, ts, payload }`. There is no subscribe operation: a bot's subscription **is**
 its installs. Adding one would be a second permission system disagreeing with the first. Nothing
 from another workspace ever reaches it: a bot's token names one bot, and that bot one workspace.
-Revoking the token, letting it expire, or switching the bot off ends what an open socket hears: it
+Revoking the token, letting it expire, its maker leaving, or switching the bot off ends what an open socket hears: it
 is closed with `1008` in place of the next event.
 
 The socket is the one transport. Spec §7.3 also names an HMAC-signed webhook; it is not built

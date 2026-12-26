@@ -24,6 +24,12 @@ export const busEventPayloads = {
     role: z.string(),
     previousRole: z.string(),
   }),
+  /**
+   * An invite made, and one withdrawn before anybody used it (ADR-0199). Ids and the role only: the
+   * whole workspace hears this topic, and whose address it went to is for the people who may invite.
+   */
+  "invite.created": z.object({ ...ws, inviteId: uuid, role: z.string() }),
+  "invite.cancelled": z.object({ ...ws, inviteId: uuid }),
   "project.created": z.object({ ...ws, projectId: uuid }),
   "project.updated": z.object({ ...ws, projectId: uuid, changes: z.array(z.string()).optional() }),
   "project.deleted": z.object({ ...ws, projectId: uuid }),

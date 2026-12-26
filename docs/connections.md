@@ -96,7 +96,8 @@ you pressed Connect. Perch finishes only for **the person who started it, in a b
 Perch as them**, and only on the provider it was started for (RFC 6749 §10.12). An authorize link
 opened by somebody else — sent on, or pasted into the wrong window — is refused, and so is a
 browser with no Perch session: the state is spent either way, the code is never traded, and nobody's
-account is attached to a connection its owner did not start. A flow started from the SDK or the
+account is attached to a connection its owner did not start. So is somebody who has left the workspace
+since they pressed Connect. A flow started from the SDK or the
 CLI is finished the same way, in a browser signed in as you. The connection is recorded as made by
 whoever started it.
 

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunnerNotification, RunnerStream } from "@perch/events";
@@ -174,6 +174,114 @@ describe("shells on a runner (task 1.7)", () => {
     }
   }, 30_000);
 
+  /** A shell that goes on writing to a file by itself, whether or not anybody is looking. */
+  async function beating(manager: PtyManager, file: string, params: { user: string; ws?: string }) {
+    const { user, ws = WS } = params;
+    const at = { ...ctx, workspace_id: ws, user_id: user, user, cols: 80, rows: 24 };
+    const opened = await manager.open({ ...at, cwd: `${ws}/site` });
+    const pair = createStreamPair();
+    const out = tap(pair.a);
+    manager.attachToken(opened.stream_token, pair.b);
+    return { ...opened, stream: pair.a, out, file: join(root, ws, "site", file) };
+  }
+  /** Goes on by itself until it is killed, or the test's directory has gone. */
+  const beat = (file: string) => `(while date +%s%N >> ${file}; do sleep 0.05; done) &\r`;
+  const size = (path: string) => (existsSync(path) ? statSync(path).size : 0);
+  async function goesOn(path: string): Promise<boolean> {
+    const before = size(path);
+    await Bun.sleep(400);
+    return size(path) > before;
+  }
+  async function begins(path: string): Promise<void> {
+    const until = Date.now() + 15_000;
+    while (size(path) === 0 && Date.now() < until) await Bun.sleep(25);
+    expect(size(path)).toBeGreaterThan(0);
+  }
+
+  test.skipIf(win)(
+    "ending somebody's shells in a workspace leaves nothing of theirs running there, and everything else (ADR-0199)",
+    async () => {
+      const [bo, cy] = [crypto.randomUUID(), crypto.randomUUID()];
+      const elsewhere = crypto.randomUUID();
+      for (const ws of [WS, elsewhere]) mkdirSync(join(root, ws, "site"), { recursive: true });
+      const manager = new PtyManager({ root, tmux: false, graceMs: 60_000, shell: "/bin/sh" });
+      try {
+        const attached = await beating(manager, "attached", { user: bo });
+        const left = await beating(manager, "left", { user: bo });
+        const cys = await beating(manager, "cys", { user: cy });
+        const other = await beating(manager, "other", { user: bo, ws: elsewhere });
+        for (const one of [attached, left, cys, other]) {
+          one.stream.send(beat(one.file));
+          await begins(one.file);
+        }
+        // One whose drawer is closed: the shell is waiting out its grace period.
+        left.stream.close();
+
+        await manager.end({ ...ctx, user_id: bo });
+        expect(attached.stream.closed).toBe(true);
+        for (const one of [attached, left]) {
+          expect(manager.has(one.pty_id)).toBe(false);
+          expect(await goesOn(one.file)).toBe(false);
+        }
+        for (const one of [cys, other]) {
+          expect(manager.has(one.pty_id)).toBe(true);
+          expect(await goesOn(one.file)).toBe(true);
+        }
+        // Its id is no way back in, and asking again when there is nothing left is fine.
+        await manager.end({ ...ctx, user_id: bo });
+        await manager.end({ ...ctx, user_id: cy });
+        await manager.end({ ...ctx, workspace_id: elsewhere, user_id: bo });
+        expect(manager.size).toBe(0);
+        expect(await goesOn(cys.file)).toBe(false);
+      } finally {
+        manager.closeAll();
+      }
+    },
+    60_000,
+  );
+
+  test.skipIf(!tmux())(
+    "the tmux session behind a shell ends with it, even one no runner remembers (ADR-0199)",
+    async () => {
+      const [bo, cy] = [crypto.randomUUID(), crypto.randomUUID()];
+      const cwd = join(root, WS, "site");
+      mkdirSync(cwd, { recursive: true });
+      const names = [bo, cy].map((user) => tmuxSessionName(user, cwd));
+      const listed = (name: string) => Bun.spawnSync(["tmux", "-L", name, "ls"]).exitCode === 0;
+      const before = new PtyManager({ root, graceMs: 60_000 });
+      try {
+        const bos = await beating(before, "bos-tmux", { user: bo });
+        const cys = await beating(before, "cys-tmux", { user: cy });
+        for (const one of [bos, cys]) {
+          await one.out.waitFor("\u001b[?1049h");
+          one.stream.send(beat(one.file));
+          await begins(one.file);
+        }
+        // The runner restarts: the shells are gone from its memory and tmux has them still.
+        before.closeAll();
+        expect(names.map(listed)).toEqual([true, true]);
+        expect(await goesOn(bos.file)).toBe(true);
+
+        const after = new PtyManager({ root, graceMs: 60_000 });
+        await after.end({ ...ctx, user_id: bo });
+        expect(names.map(listed)).toEqual([false, true]);
+        expect(await goesOn(bos.file)).toBe(false);
+        expect(await goesOn(cys.file)).toBe(true);
+
+        // And one that is attached: the person's screen goes with the session.
+        const again = await beating(after, "bos-tmux-again", { user: bo });
+        await again.out.waitFor("\u001b[?1049h");
+        await after.end({ ...ctx, user_id: bo });
+        expect(again.stream.closed).toBe(true);
+        expect(names.map(listed)).toEqual([false, true]);
+      } finally {
+        before.closeAll();
+        for (const name of names) Bun.spawnSync(["tmux", "-L", name, "kill-server"]);
+      }
+    },
+    60_000,
+  );
+
   test("terminal queries are dropped from the scrollback so a replay cannot answer them", () => {
     const queries =
       "\u001b[c\u001b[>c\u001b[=c\u001b[6n\u001b[5n\u001b[>q\u001b[?2026$p\u001b[?u\u001bP+q544e\u001b\\\u001b]10;?\u0007\u001b]4;1;?\u001b\\";
@@ -216,6 +324,13 @@ describe("shells on a runner (task 1.7)", () => {
       PERCH_USER: USER,
       HOME: join(homes, USER),
     });
+    // Where tmux keeps its servers is not a project's to move: ending a session has to find it.
+    expect(
+      shellEnv({}, USER, { PATH: "/bin" }, { TMUX_TMPDIR: "/elsewhere", DATABASE_URL: "x" }),
+    ).toMatchObject({ DATABASE_URL: "x" });
+    expect(
+      shellEnv({}, USER, { PATH: "/bin" }, { TMUX_TMPDIR: "/elsewhere" }).TMUX_TMPDIR,
+    ).toBeUndefined();
     // Blanked, not dropped: the PTY layer merges the runner's real environment underneath.
     const perchKeys = Object.entries(env).filter(([k]) => k.startsWith("PERCH_"));
     expect(perchKeys).toEqual([

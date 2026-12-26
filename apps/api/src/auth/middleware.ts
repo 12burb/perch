@@ -21,6 +21,11 @@ export function authenticate(deps: Pick<Deps, "db" | "auth">): MiddlewareHandler
             c.set("user", user);
             c.set("userId", user.id);
             c.set("authKind", "token");
+            c.set("credential", {
+              kind: "token",
+              id: resolved.id,
+              expiresAt: resolved.expiresAt,
+            });
             c.set("tokenScopes", resolved.scopes);
             if (resolved.workspaceId) c.set("tokenWorkspaceId", resolved.workspaceId);
           }
@@ -35,6 +40,7 @@ export function authenticate(deps: Pick<Deps, "db" | "auth">): MiddlewareHandler
         c.set("user", user);
         c.set("userId", user.id);
         c.set("authKind", "session");
+        c.set("credential", { kind: "session", id: session.session.id });
       }
     }
     return next();

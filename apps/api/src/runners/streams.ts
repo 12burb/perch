@@ -78,6 +78,8 @@ type Early = { runnerId: string; stream: SocketStream; timer: Timer };
 export class StreamHub {
   private readonly waiting = new Map<string, Waiter>();
   private readonly early = new Map<string, Early>();
+  /** Every stream a runner has open, claimed or not, so that taking the runner away ends them. */
+  private readonly live = new Map<string, Set<SocketStream>>();
 
   constructor(private readonly waitMs: number = WAIT_MS) {}
 
@@ -114,6 +116,7 @@ export class StreamHub {
         stream.close();
         return null;
       }
+      this.keep(runnerId, stream);
       waiter.resolve(stream);
       return stream;
     }
@@ -127,7 +130,36 @@ export class StreamHub {
     }, this.waitMs);
     timer.unref?.();
     this.early.set(token, { runnerId, stream, timer });
+    this.keep(runnerId, stream);
     return stream;
+  }
+
+  private keep(runnerId: string, stream: SocketStream): void {
+    const open = this.live.get(runnerId) ?? new Set();
+    this.live.set(runnerId, open.add(stream));
+    stream.onClose(() => {
+      open.delete(stream);
+      if (open.size === 0 && this.live.get(runnerId) === open) this.live.delete(runnerId);
+    });
+  }
+
+  /**
+   * Ends every stream of a runner that no longer serves the workspace. Its sockets were let in with
+   * a token that has since gone, and they do not close with the control channel (ADR-0199).
+   */
+  closeRunner(runnerId: string): void {
+    for (const [token, waiter] of this.waiting) {
+      if (waiter.runnerId !== runnerId) continue;
+      clearTimeout(waiter.timer);
+      this.waiting.delete(token);
+      waiter.reject(new Error("that runner is no longer one of this workspace's"));
+    }
+    for (const [token, early] of this.early) {
+      if (early.runnerId !== runnerId) continue;
+      clearTimeout(early.timer);
+      this.early.delete(token);
+    }
+    for (const stream of [...(this.live.get(runnerId) ?? [])]) stream.close();
   }
 
   /** Streams that arrived early and nobody claimed. */

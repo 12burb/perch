@@ -922,7 +922,7 @@ prefix makes secret scanners and the bearer middleware able to recognise Perch t
 
 ## ADR-0046: Invites are 7-day hashed links returned to the inviter and logged until SMTP exists
 
-- Status: accepted
+- Status: accepted; amended by ADR-0199 (an invite records who sent it, and ends with them, with joining, or when it is cancelled)
 - Date: 2026-09-13
 - Task: 0.8
 
@@ -1127,7 +1127,7 @@ ip. WS fan-out (0.10) strips `meta` before sending events to clients.
 
 ## ADR-0054: /api/ws authorizes per topic, sends a presence snapshot on subscribe, and hides the actor
 
-- Status: accepted
+- Status: accepted; amended by ADR-0199 (a subscription ends with the membership, the channel or the credential behind it)
 - Date: 2026-09-13
 - Task: 0.10
 
@@ -1569,7 +1569,7 @@ repository setting that lets Actions open pull requests, which the direct flow d
 
 ## ADR-0066: The runner control channel: register as a request, per-connection capability secrets
 
-- Status: accepted
+- Status: accepted; amended by ADR-0199 (a connect token ends when the machine's owner leaves the workspace)
 - Date: 2026-09-14
 - Task: 1.1
 
@@ -1872,7 +1872,7 @@ manifest ships inside `dist` (and the binary's embedded assets); it is a few KB.
 
 ## ADR-0073: The terminal: stream sockets, reattachable shells, tmux, and a clean environment
 
-- Status: accepted
+- Status: accepted; amended by ADR-0199 (a terminal ends with the credential, and its shell with the membership)
 - Date: 2026-09-14
 - Task: 1.7
 
@@ -4062,7 +4062,7 @@ config and says why in `config_error`, exactly as it did at setup.
 
 ## ADR-0112: A bot outside Perch is a token, its installs, and a socket that tells it things
 
-- Status: accepted
+- Status: accepted; amended by ADR-0199 (a bot token ends when whoever made it leaves)
 - Date: 2026-09-16
 - Task: 2.19
 
@@ -5799,7 +5799,7 @@ that review to start.
 
 ## ADR-0147: What a key may name, and what a brain falls back to
 
-- Status: accepted
+- Status: accepted; amended by ADR-0199 (a key ends when whoever it speaks for leaves)
 - Date: 2026-09-16
 - Task: 4.1
 
@@ -7539,3 +7539,71 @@ Perch would keep the volume for as long as the heartbeat is believed.
 account is a shell beside `master.key`. The documented command publishes the port on 127.0.0.1 only.
 A setup code and invite-only sign-ups for a Perch that listens wider are the next step if people run
 it that way.
+
+## ADR-0199: What a membership gave ends when it does, and a socket ends with what opened it
+
+**Status:** accepted; amends ADR-0046, ADR-0054, ADR-0066, ADR-0073, ADR-0112 and ADR-0147, extends ADR-0162 · **Task:** code review, batch members · **Spec:** §1.6, §3.2, §3.4, §5.1, §5.2, §5.7, §6 (`invites`, `channel_members`), §7.1, §7.2, §7.3, §7.6, §7.7
+
+**Context.** Removing somebody from a workspace deleted one row. Whatever they had been given on the
+strength of that row stayed: their places in its channels, invites, connected computers, keys and
+tokens, and the terminals they had open. ADR-0162 had already said that leaving a workspace ends an
+api token bound to it; nothing said it of the rest. In the same way a socket was let in once, and
+nothing closed it when the session or token that let it in was over.
+
+**Decision.**
+
+- **One transaction, then one event.** `removeMember` takes the membership, the person's
+  `channel_members` rows, the unused invites to them and from them, and the runners they own in that
+  workspace (tokens cascade), under the workspace's row lock. `member.removed` follows, and whatever is
+  open closes on hearing it: subscriptions, terminals, the machines' links and data streams.
+  `channel.updated {changes: ["members"]}` goes out for each channel they were in. Leaving is the same
+  path. There is no way to disable or delete an account today; one that is added has to go through
+  `removeMember` for each of the person's workspaces first.
+- **What a credential is worth is asked when it is used**, as ADR-0162 does, rather than revoked by a
+  sweep: a virtual key while its person, bot or runner is in the workspace, a connect token while the
+  machine's owner is, a bot token while whoever minted it is, a provider sign-in while whoever started
+  it is. Nobody has to remember anything, and coming back brings a key back with them.
+- **A bot token is its maker's.** Any member can make a bot, private by default, and mint it a token,
+  and an admin cannot see a private bot to revoke one. The price is that a bot an admin set up stops
+  answering when that admin leaves, until somebody mints it another token. A virtual key for a bot is
+  different: only admins mint them, every admin can see and revoke them, and it buys model calls, not
+  the channels. It lives as long as the bot.
+- **The inbox and push ask the workspace, not only the channel**, before they tell anybody anything, and
+  so does a background session's notification to its owner. The inbox list and its single items leave
+  out workspaces the person is not in. The rows are kept: a removal is often undone.
+- **An invite is somebody's word.** `invites.invited_by` (migration 0041) records whose. It goes with
+  them, and with a role that can no longer give it, and accepting asks once more what the sender may
+  give today. Accepting takes the same row lock as removing, so the two take turns, and ends the other
+  invites for that address. An invite for a member is a 409: changing their role is what was meant.
+  The list and the cancel route are under `members.invite`; the link is shown once, as before. Invites
+  from before the column have no sender to ask about and run out within their week.
+- **`invite.created` and `invite.cancelled`** are additive to §7.7, with ids and the role. The address is
+  left out, because every member hears the workspace's topic.
+- **The migration does it for people who left before.** It takes their channel places and machines, and
+  unused invites older than the one that address joined with. A newer one may be a real invitation back.
+- **A shell ends for good on removal, and only then.** `pty.end` is additive to §7.6: every shell one
+  person has in one workspace, with its descendants, and their tmux servers, found by name in every
+  project directory because they outlive the runner's process. The kill is made as the person's own
+  uid: which processes those are is something their programs have a say in, and the agent is root.
+  `pty.close` keeps its meaning, and is what an older runner is asked. Signing out or revoking a token
+  closes the terminal and leaves the shell its grace period, since the person is still a member.
+- **A socket holds on to its credential** (`CredentialWatch`). better-auth's own hook on a session's
+  deletion and the token route end it at once, and a token's expiry is a timer. Otherwise the row is
+  looked at before a client's op is acted on, and for all open sockets once a minute in one query a
+  kind. Delivering an event asks nothing. It is the row and never the cookie, which better-auth keeps
+  readable as signed in for five minutes, so an upgrade is refused on that basis too. A terminal
+  accepts a look up to a second old, because its ops are keystrokes. This is in the process and not on
+  the bus: sessions and tokens belong to no workspace, and the minute's look covers a second process.
+- **Checked on both sides of a wait.** Where an answer from the database or a runner stands between
+  letting somebody in and being on the list that a removal looks through, the question is asked again
+  once on the list: subscribing, opening a terminal, registering a runner.
+
+**Rejected.** Deleting a private channel nobody is left in: it would delete what was said there. It
+stays, unreachable, and who may open one is a decision of its own. Revoking keys and tokens in the
+transaction: more writes for the same answer, and a removal made by mistake could not be undone. A bus
+event for the end of a session: §7.7 is workspace events, and every member would hear it. Ending the
+person's coding sessions: a run may be the team's work, its tools already stop answering without the
+membership, and nobody outside can steer it.
+
+**Not done.** A program somebody detached from its shell on purpose is not found by its shell;
+restarting the runner's container ends it, and `docs/security.md` says when to.

@@ -2,6 +2,10 @@ import type { Bus } from "@perch/bus";
 import type { Db, MembershipRole, Workspace, WorkspaceSettings } from "@perch/db";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
+import { leaveEveryChannel } from "../repos/channels.ts";
+import { deleteInvitesBeyond, deleteInvitesOf } from "../repos/invites.ts";
+import { deleteRunnersOf } from "../repos/runners.ts";
+import { findUserById } from "../repos/users.ts";
 import {
   countOwners,
   deleteMembership,
@@ -16,6 +20,7 @@ import {
   updateMembershipRole,
   updateWorkspace as updateWorkspaceRow,
 } from "../repos/workspaces.ts";
+import { grantableRoles } from "./invites.ts";
 
 export const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 
@@ -158,7 +163,10 @@ async function lettingGo<T>(
   });
 }
 
-/** Changes a member's role. The last owner cannot be demoted (the workspace would be orphaned). */
+/**
+ * Changes a member's role. The last owner cannot be demoted (the workspace would be orphaned). The
+ * invites they have out for a role they can no longer give end with it (ADR-0199).
+ */
 export async function changeMemberRole(
   db: Db,
   bus: Bus,
@@ -167,9 +175,10 @@ export async function changeMemberRole(
   const membership = await findMembership(db, input.workspaceId, input.userId);
   if (!membership) throw PerchError.notFound("member");
   if (membership.role === input.role) return membership.role;
-  const updated = await lettingGo(db, input, (tx) =>
-    updateMembershipRole(tx, input.workspaceId, input.userId, input.role),
-  );
+  const updated = await lettingGo(db, input, async (tx) => {
+    await deleteInvitesBeyond(tx, input.workspaceId, input.userId, grantableRoles(input.role));
+    return await updateMembershipRole(tx, input.workspaceId, input.userId, input.role);
+  });
   if (!updated) throw PerchError.notFound("member");
   await bus.publish(
     "member.role_changed",
@@ -184,16 +193,33 @@ export async function changeMemberRole(
   return updated.role;
 }
 
-/** Removes a member (or lets one leave). The last owner cannot be removed. */
+/**
+ * Removes a member (or lets one leave). The last owner cannot be removed.
+ *
+ * What the membership gave goes in the same transaction (ADR-0199): their place in every channel, so
+ * an invite back is not a key to the private ones; the invites that would let them back in, sent to
+ * them or by them; and the machines of their own that serve the workspace, with the tokens those
+ * connect with. Everything that is open right now ends on `member.removed`.
+ */
 export async function removeMember(
   db: Db,
   bus: Bus,
   input: { workspaceId: string; userId: string; by: ActorContext },
 ): Promise<void> {
-  await lettingGo(db, input, (tx) => deleteMembership(tx, input.workspaceId, input.userId));
-  await bus.publish(
-    "member.removed",
-    { workspaceId: input.workspaceId, userId: input.userId },
-    input.by,
-  );
+  const { workspaceId, userId } = input;
+  const channels = await lettingGo(db, input, async (tx) => {
+    const person = await findUserById(tx, userId);
+    if (person) await deleteInvitesOf(tx, workspaceId, person);
+    await deleteRunnersOf(tx, workspaceId, userId);
+    await deleteMembership(tx, workspaceId, userId);
+    return await leaveEveryChannel(tx, workspaceId, userId);
+  });
+  await bus.publish("member.removed", { workspaceId, userId }, input.by);
+  for (const channelId of channels) {
+    await bus.publish(
+      "channel.updated",
+      { workspaceId, channelId, changes: ["members"] },
+      input.by,
+    );
+  }
 }

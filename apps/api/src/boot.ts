@@ -13,6 +13,7 @@ import { createVault } from "@perch/vault";
 import { type AppOptions, createApp } from "./app.ts";
 import { startAuditSubscriber } from "./audit/subscriber.ts";
 import { createAuth } from "./auth/auth.ts";
+import { CredentialWatch } from "./auth/credential.ts";
 import { API_VERSION, type Deps, type VersionInfo } from "./context.ts";
 import { type Env, loadEnv } from "./env.ts";
 import { createFlags } from "./flags.ts";
@@ -145,7 +146,14 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   });
   const vault = createVault({ masterKey: env.masterKey });
   const queue = createQueue({ db: db.db });
-  const auth = createAuth({ env, db, log });
+  // A socket ends with the session or api token that opened it (ADR-0199).
+  const credentials = new CredentialWatch({ db: db.db, log });
+  const auth = createAuth({
+    env,
+    db,
+    log,
+    onSessionEnded: (id) => credentials.ended("session", id),
+  });
   const runners = new RunnerRegistry(bus);
   const engines = new EngineRegistry();
   // The ACP adapter lives on the project's runner (task 1.9): one bridge per runner link. So do
@@ -358,6 +366,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     vault,
     queue,
     auth,
+    credentials,
     runners,
     engines,
     sessions,
@@ -421,7 +430,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     await settleInterrupted({ db: db.db, bus, log });
     stopMergeQueue = mergeQueue.start();
   }
-  const ws = createWsServer({ bus, db: db.db, log });
+  const ws = createWsServer({ bus, db: db.db, log, credentials });
   const runnerChannel = createRunnerChannel(
     { db: db.db, bus, registry: runners, log },
     ws.upgradeWebSocket,
@@ -454,6 +463,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       stopBackground();
       testingLoop.close();
       sessions.close();
+      await credentials.stop();
       await runnerChannel.close();
       await runners.closeAll();
       // What a bot was in the middle of saying finishes, so its `bot_runs` row is not left
