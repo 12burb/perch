@@ -393,6 +393,7 @@ function plain(
   user: RunAs,
   args: string[],
   env: Record<string, string> = {},
+  max?: number,
 ): Promise<string> {
   return runGit(["-c", "core.quotePath=false", ...args], {
     cwd: dir,
@@ -400,7 +401,13 @@ function plain(
     timeoutMs: 120_000,
     user,
     raw: true,
+    ...(max === undefined ? {} : { max }),
   });
+}
+
+/** An answer, and not a failure: the runner has looked, and this is why it will not. */
+function refusal(why: string): RunnerRpcError {
+  return new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, why);
 }
 
 /** What git calls changed in a checkout: edited, staged, or new and not ignored. */
@@ -435,6 +442,40 @@ function some(files: string[]): string {
 }
 
 /**
+ * The repositories inside a checkout that are the only copy of something: a commit here says which
+ * commit of one is checked out and holds nothing of what is in it, so that goes with the directory.
+ */
+async function reposOfTheirOwn(dir: string, user: RunAs, tree: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const entry of (await plain(dir, user, ["ls-tree", "-r", "-z", tree])).split("\0")) {
+    if (!entry.startsWith("160000 ")) continue;
+    const path = entry.slice(entry.indexOf("\t") + 1);
+    // A submodule nobody has asked for is an empty directory.
+    if (!existsSync(join(dir, path, ".git"))) continue;
+    if (await isOnlyCopy(join(dir, path), user)) out.push(path);
+  }
+  return out;
+}
+
+/**
+ * Whether a repository has something its remote has not. One an agent has made has no remote; a
+ * submodule, or a clone of something, is what was fetched until somebody works in it.
+ */
+async function isOnlyCopy(repo: string, user: RunAs): Promise<boolean> {
+  if ((await uncommitted(repo, user)).length > 0) return true;
+  if (!(await plain(repo, user, ["remote"])).trim()) return true;
+  // A submodule's commit may have been fetched by itself, and be on no branch of the remote's.
+  const fetched = await plain(repo, user, ["rev-parse", "-q", "--verify", "FETCH_HEAD"]).catch(
+    () => "",
+  );
+  const theirs = ["--remotes", "--tags", ...(fetched.trim() ? [fetched.trim()] : [])];
+  const own = ["rev-list", "--count", "HEAD", "--branches", "--not", ...theirs];
+  return (await plain(repo, user, own)).trim() !== "0";
+}
+
+const REPOS_OF_THEIR_OWN = "a git repository inside the worktree has work that is only there";
+
+/**
  * The tree a commit of everything in a checkout would have: a copy of its own index with
  * `git add -A` run on it. Not a snapshot from nothing (`snapshotTree`): what was staged past
  * `.gitignore`, or is tracked in spite of it, is committed too, so it is read too.
@@ -442,17 +483,16 @@ function some(files: string[]): string {
 async function treeToCommit(dir: string, user: RunAs): Promise<string> {
   const unmerged = await plain(dir, user, ["diff", "--name-only", "--diff-filter=U"]);
   if (unmerged.trim()) {
-    throw new RunnerRpcError(
-      JSON_RPC_ERRORS.invalidParams,
-      `there are merge conflicts in ${some(unmerged.trim().split("\n"))}`,
-    );
+    throw refusal(`there are merge conflicts in ${some(unmerged.trim().split("\n"))}`);
   }
   const index = (await plain(dir, user, ["rev-parse", "--git-path", "index"])).trim();
   const scratch = userTempDir(user, "perch-index-");
   const env = { GIT_INDEX_FILE: join(scratch, "index") };
   try {
     asUserFs(user, () => copyFileSync(resolve(dir, index), env.GIT_INDEX_FILE));
-    await plain(dir, user, ["add", "-A", "--", "."], env);
+    await plain(dir, user, ["add", "-A", "--", "."], env).catch((error: unknown) => {
+      throw refusal(error instanceof Error ? error.message : String(error));
+    });
     return (await plain(dir, user, ["write-tree"], env)).trim();
   } finally {
     asUserFs(user, () => rmSync(scratch, { recursive: true, force: true }));
@@ -461,6 +501,14 @@ async function treeToCommit(dir: string, user: RunAs): Promise<string> {
 
 /** How many changed files a status names: enough to say what it is about. */
 const STATUS_FILES = 100;
+
+/**
+ * How much of a change is read before it is committed. An answer is one message on the socket the
+ * runner has to the api, which closes on one of 16 MB with everybody's terminals on it; and all of it
+ * is looked through for credentials. More than this is not what somebody wrote but what they
+ * installed or built.
+ */
+const DIFF_LIMIT = 4 * 1024 * 1024;
 
 /**
  * Where a branch is checked out, and what is there that no commit has (ADR-0202): in the directory
@@ -487,19 +535,24 @@ export async function worktreeStatus(
     files: files.slice(0, STATUS_FILES),
     changed: files.length,
   };
-  if (!params.diff || files.length === 0) return out;
+  // What is in the project's own directory is not `worktree.commit`'s to commit.
+  if (!params.diff || !own || files.length === 0) return out;
   const tree = await treeToCommit(path, params.user_id);
-  const diff = await plain(path, params.user_id, [
-    "diff",
-    "--no-color",
-    "--no-ext-diff",
-    "--no-textconv",
-    "-M",
-    "--src-prefix=a/",
-    "--dst-prefix=b/",
-    "HEAD",
-    tree,
-  ]);
+  const repos = await reposOfTheirOwn(path, params.user_id, tree);
+  if (repos.length > 0) throw refusal(`${REPOS_OF_THEIR_OWN}: ${some(repos)}`);
+  const args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"];
+  const diff = await plain(
+    path,
+    params.user_id,
+    [...args, "--src-prefix=a/", "--dst-prefix=b/", "HEAD", tree],
+    {},
+    DIFF_LIMIT,
+  );
+  if (diff.length > DIFF_LIMIT) {
+    throw refusal(
+      `there is more than ${DIFF_LIMIT / 1024 / 1024} MB of it, too much to look through for credentials (${some(files)}); have .gitignore name what was installed or built`,
+    );
+  }
   return { ...out, tree, diff };
 }
 
@@ -532,17 +585,21 @@ export async function worktreeCommit(
 
 /**
  * Refuses to go on when removing this worktree would remove the only copy of something: what is not
- * committed, and commits that no branch, tag or remote has (ADR-0202). What .gitignore hides does
+ * committed, a repository somebody made in it, and commits that no branch, tag or remote has
+ * (ADR-0202). What .gitignore hides does
  * not count, as it does not to git.
  */
 async function assertNothingToLose(dir: string, path: string, user: RunAs): Promise<void> {
-  const refuse = (why: string) => new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, why);
   const listed = await listWorktrees(gitAt(dir, user));
   if (!listed.some((one) => samePath(one.path, path))) {
-    throw refuse(`${path} is not a worktree of this project, so git cannot say what is in it`);
+    throw refusal(`${path} is not a worktree of this project, so git cannot say what is in it`);
   }
   const files = await uncommitted(path, user);
-  if (files.length > 0) throw refuse(`the worktree has work that is not committed: ${some(files)}`);
+  if (files.length > 0) {
+    throw refusal(`the worktree has work that is not committed: ${some(files)}`);
+  }
+  const repos = await reposOfTheirOwn(path, user, "HEAD");
+  if (repos.length > 0) throw refusal(`${REPOS_OF_THEIR_OWN}: ${some(repos)}`);
   if (await branchIn(path, user)) return;
   const adrift = await plain(path, user, [
     "rev-list",
@@ -553,7 +610,7 @@ async function assertNothingToLose(dir: string, path: string, user: RunAs): Prom
     "--tags",
     "--remotes",
   ]);
-  if (Number(adrift.trim()) > 0) throw refuse("the worktree has commits that are on no branch");
+  if (Number(adrift.trim()) > 0) throw refusal("the worktree has commits that are on no branch");
 }
 
 export async function worktreeRemove(

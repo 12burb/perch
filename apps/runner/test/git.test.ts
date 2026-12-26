@@ -453,6 +453,8 @@ describe("landing a branch (task 3.15)", () => {
  * says what is there, commits it when it is asked to, and does not remove the only copy.
  */
 describe("what is in a worktree and nowhere else (ADR-0202)", () => {
+  const as = ["-c", "user.name=T", "-c", "user.email=t@perch.test"];
+
   async function worked() {
     const { root, dir } = await project();
     const opts = { root, policy: runnerPolicy() };
@@ -517,11 +519,14 @@ describe("what is in a worktree and nowhere else (ADR-0202)", () => {
       own: false,
       changed: 0,
     });
+    // That one is other people's too, so there is nothing to commit for anybody in it.
     writeFileSync(join(dir, "a.txt"), "mine\n");
-    expect(await worktreeStatus(opts, { ...ctx, branch: "main" })).toMatchObject({
+    expect(await worktreeStatus(opts, { ...ctx, branch: "main", diff: true })).toEqual({
+      path: dir,
       own: false,
       branch: "main",
       files: ["a.txt"],
+      changed: 1,
     });
   }, 30_000);
 
@@ -569,7 +574,6 @@ describe("what is in a worktree and nowhere else (ADR-0202)", () => {
     git(path, "checkout", "-q", at.branch);
 
     git(path, "add", ".");
-    const as = ["-c", "user.name=T", "-c", "user.email=t@perch.test"];
     git(path, ...as, "commit", "-qm", "b");
     git(path, "checkout", "-q", "-b", "other", "main");
     writeFileSync(join(path, "b.txt"), "another b\n");
@@ -578,5 +582,63 @@ describe("what is in a worktree and nowhere else (ADR-0202)", () => {
     expect(Bun.spawnSync(["git", ...as, "merge", at.branch], { cwd: path }).exitCode).not.toBe(0);
     await expect(worktreeStatus(opts, { ...at, diff: true })).rejects.toThrow(/conflict/);
     await expect(worktreeRemove(opts, at)).rejects.toThrow(/not committed/);
+  }, 30_000);
+
+  test("a repository an agent made inside its worktree is not taken for committed", async () => {
+    const { opts, path, at } = await worked();
+    const app = join(path, "app");
+    git(path, "init", "-q", "-b", "main", "app");
+    writeFileSync(join(app, "app.txt"), "a new app\n");
+    const read = () => worktreeStatus(opts, { ...at, diff: true });
+    // Git will not add one with no commit, and of one with a commit it adds only which commit it is.
+    await expect(read()).rejects.toThrow(/git add failed: .*app\//);
+    git(app, "add", ".");
+    git(app, ...as, "commit", "-qm", "the app");
+    await expect(read()).rejects.toThrow(/only there: app$/);
+    // The agent may have committed that much itself, and then git calls the worktree clean.
+    git(path, "add", ".");
+    git(path, ...as, "commit", "-qm", "add the app");
+    expect((await read()).changed).toBe(0);
+    await expect(worktreeRemove(opts, at)).rejects.toThrow(/only there: app$/);
+    expect(readFileSync(join(app, "app.txt"), "utf8")).toBe("a new app\n");
+  }, 30_000);
+
+  test("a submodule is what its remote has, until somebody works in it", async () => {
+    const { dir, opts, path, at } = await worked();
+    // Pinned to a commit that is on none of the remote's branches any more, as they come to be.
+    const lib = join(dir, "..", "lib");
+    git(dir, "init", "-q", "-b", "main", lib);
+    git(lib, ...as, "commit", "-q", "--allow-empty", "-m", "one");
+    git(lib, "checkout", "-q", "-b", "gone");
+    git(lib, ...as, "commit", "-q", "--allow-empty", "-m", "pinned");
+    const pinned = git(lib, "rev-parse", "HEAD");
+    git(lib, "checkout", "-q", "main");
+    git(lib, "config", "uploadpack.allowAnySHA1InWant", "true");
+    const from = ["-c", "protocol.file.allow=always"];
+    git(path, ...from, "submodule", "--quiet", "add", `file://${lib}`, "lib");
+    const sub = join(path, "lib");
+    git(lib, "branch", "-qD", "gone");
+    git(sub, "update-ref", "-d", "refs/remotes/origin/gone");
+    git(sub, ...from, "fetch", "-q", "origin", pinned);
+    git(sub, "checkout", "-q", pinned);
+
+    const read = await worktreeStatus(opts, { ...at, diff: true });
+    expect(read.diff).toContain(`+Subproject commit ${pinned}`);
+    await worktreeCommit(opts, { ...at, tree: read.tree ?? "", message: "use lib", author });
+    // A commit in it that nobody else has is another matter, and so is one it was moved on to.
+    git(sub, ...as, "commit", "-q", "--allow-empty", "-m", "a fix");
+    await expect(worktreeStatus(opts, { ...at, diff: true })).rejects.toThrow(/only there: lib$/);
+    git(sub, "checkout", "-q", pinned);
+    expect(await worktreeRemove(opts, at)).toEqual({ removed: true });
+  }, 30_000);
+
+  test("a change too large to be read is refused, and not sent", async () => {
+    const { opts, path, at } = await worked();
+    writeFileSync(join(path, "bundle.js"), "a line of what was built\n".repeat(200_000));
+    await expect(worktreeStatus(opts, { ...at, diff: true })).rejects.toThrow(
+      /more than 4 MB of it.*bundle\.js/,
+    );
+    // Whether something is uncommitted is another question, which has a short answer.
+    expect((await worktreeStatus(opts, at)).files).toEqual(["bundle.js"]);
   }, 30_000);
 });
