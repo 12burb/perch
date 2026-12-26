@@ -10,6 +10,7 @@ import {
   intakeQuery,
   modulesQuery,
   projectsQuery,
+  sessionQuery,
   viewsQuery,
   type WorkItemRow,
   workItemCostQuery,
@@ -20,6 +21,7 @@ import { useAppShell } from "../shell/app-shell.tsx";
 import { ItemPanel } from "./item-panel.tsx";
 import { CalendarView, IntakeQueue, ListView, SpreadsheetView, TimelineView } from "./layouts.tsx";
 import { Burndown, toProject, useWorkSearch } from "./planning.tsx";
+import { Uncommitted } from "./uncommitted.tsx";
 
 /**
  * The board (spec §4 "Work (Plane)"; task 3.13). One column per state, in the order §4 names them,
@@ -506,7 +508,7 @@ function Cost(props: { item: Item }) {
   );
 }
 
-function Card(props: {
+export function Card(props: {
   item: Item;
   states: State[];
   workspaceId: string;
@@ -551,6 +553,15 @@ function Card(props: {
     onError: (err) => setError(message(err)),
   });
 
+  // An item in `needs_you` is one whose agent asks something, or one whose agent has failed. Only
+  // the second can be handed to an agent again.
+  const session = useQuery({
+    ...sessionQuery(props.item.session_id ?? ""),
+    enabled: props.item.session_id !== null && props.item.state === "needs_you",
+    staleTime: 0,
+  }).data;
+  const failed = props.item.state === "needs_you" && session?.status === "error";
+
   return (
     <article className="flex flex-col gap-2 rounded border border-border bg-surface p-3">
       <div className="flex items-center gap-2">
@@ -573,6 +584,7 @@ function Card(props: {
         ) : null}
       </div>
       <p className="text-sm">{props.item.title}</p>
+      <Uncommitted item={props.item} />
 
       {props.item.session_id ? (
         <Link
@@ -611,8 +623,11 @@ function Card(props: {
       </label>
 
       {props.item.session_id ? (
-        <span className="text-sm text-fg-muted">{t("work.watching")}</span>
-      ) : (
+        <span className="text-sm text-fg-muted">
+          {failed ? t("work.agentFailed") : t("work.watching")}
+        </span>
+      ) : null}
+      {props.item.session_id && !failed ? null : (
         <Button size="sm" disabled={hand.isPending} onClick={() => hand.mutate()}>
           {hand.isPending ? t("work.handing") : t("work.hand")}
         </Button>
