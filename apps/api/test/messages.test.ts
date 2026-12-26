@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type Message, messageBlocksSchema, schema } from "@perch/db";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { ActorContext } from "../src/auth/authorize.ts";
 import type { Booted } from "../src/boot.ts";
 import { getChannel } from "../src/repos/channels.ts";
@@ -206,6 +206,33 @@ describe("messages (task 2.2)", () => {
 
     // Not a time-ordered id: there is no telling how far back to look for the first one.
     expect((await send(wren.cookie, { ...said, client_id: crypto.randomUUID() })).status).toBe(422);
+  });
+
+  test("an error means that nothing was said, and saying it again says it once", async () => {
+    const path = `/api/workspaces/${ws}/channels/${channel}/messages`;
+    const root = await say(wren.cookie, "all of it or none");
+    const json = {
+      text: `counting <@${robin.handle}>`,
+      thread_root_id: root.body.id,
+      client_id: Bun.randomUUIDv7(),
+    };
+    const thread = async () =>
+      (
+        (await call(
+          `/api/workspaces/${ws}/messages/${root.body.id}/thread`,
+          wren.cookie,
+        )) as Listing
+      ).body.messages;
+    // The message goes in before the mention is counted, and here that cannot be.
+    await booted.db.db.execute(sql`alter table read_state rename to read_state_away`);
+    try {
+      expect((await call(path, wren.cookie, { method: "POST", json })).status).toBe(500);
+    } finally {
+      await booted.db.db.execute(sql`alter table read_state_away rename to read_state`);
+    }
+    expect((await thread()).map((one) => one.reply_count)).toEqual([0]);
+    expect((await call(path, wren.cookie, { method: "POST", json })).status).toBe(201);
+    expect((await thread()).map((one) => one.reply_count)).toEqual([1, 0]);
   });
 
   test("messages are read by id, replies and all, and only out of the channel asked", async () => {

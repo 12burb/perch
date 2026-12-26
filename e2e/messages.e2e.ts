@@ -301,6 +301,13 @@ test("a link opens its message, and another channel starts from nothing", async 
   await expect(flow.getByText("entry 160;")).toBeInViewport({ timeout: 30_000 });
   await expect(page).toHaveURL(new RegExp(`${general.url}$`));
 
+  // One among the newest is there before the link has been followed, and the end is not taken for it.
+  await page.goto(`${general.url}?message=${general.ids[100]}`);
+  await expect(flow.getByText("entry 99;")).toBeInViewport({ timeout: 30_000 });
+  await expect(flow.getByText("entry 160;")).not.toBeInViewport();
+  await page.getByRole("button", { name: "Jump to the latest" }).click();
+  await expect(flow.getByText("entry 160;")).toBeInViewport({ timeout: 30_000 });
+
   // Another channel, by a link inside the app: neither the thread nor the half-typed topic comes.
   const last = flow.getByTestId("message").filter({ hasText: "entry 160;" });
   await (await actionsOf(last)).getByRole("button", { name: "Reply" }).click();
