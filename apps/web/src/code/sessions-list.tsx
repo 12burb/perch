@@ -13,6 +13,9 @@ import { getSocket } from "../lib/ws.ts";
 
 const ENGINES = ["acp", "opencode", "cli-harness"] as const;
 
+/** The brain that is none: the engine's own model, on its own login. */
+const OWN_CHOICE = "own";
+
 /** Refetches the list as its sessions start, wait on somebody and stop, whoever runs them. */
 export function useLiveSessions(workspaceId: string, projectId: string): void {
   const queryClient = useQueryClient();
@@ -49,7 +52,11 @@ export function SessionsSection(props: {
           params: { path: { ws: props.workspaceId, project: props.projectId } },
           body: {
             engine,
-            ...(brain ? { model_profile_id: brain } : {}),
+            ...(brain === OWN_CHOICE
+              ? { model: { provider: "engine", model_id: "default" } }
+              : brain
+                ? { model_profile_id: brain }
+                : {}),
             ...(agent.trim() ? { agent: agent.trim() } : {}),
           },
         }),
@@ -77,7 +84,12 @@ export function SessionsSection(props: {
             onSubmit={submit}
             aria-label={t("session.newTitle")}
           >
-            <Field id={`${ids}-engine`} label={t("session.engine")}>
+            <Field
+              id={`${ids}-engine`}
+              label={t("session.engine")}
+              // What this engine cannot do is said where it is picked (ADR-0204).
+              {...(engine === "cli-harness" ? { hint: t("session.engineAlone") } : {})}
+            >
               {(control) => (
                 <select
                   {...control}
@@ -94,7 +106,11 @@ export function SessionsSection(props: {
               )}
             </Field>
             {(brains.data ?? []).length > 0 ? (
-              <Field id={`${ids}-brain`} label={t("session.brain")}>
+              <Field
+                id={`${ids}-brain`}
+                label={t("session.brain")}
+                {...(engine === "opencode" ? {} : { hint: t("session.brainHint") })}
+              >
                 {(control) => (
                   <select
                     {...control}
@@ -103,9 +119,16 @@ export function SessionsSection(props: {
                     onChange={(event) => setBrain(event.target.value)}
                   >
                     <option value="">{t("session.brainDefault")}</option>
+                    <option value={OWN_CHOICE}>{t("session.brainOwn")}</option>
                     {(brains.data ?? []).map((profile) => (
-                      <option key={profile.id} value={profile.id}>
-                        {profile.name}
+                      <option
+                        key={profile.id}
+                        value={profile.id}
+                        disabled={profile.credential_removed}
+                      >
+                        {profile.credential_removed
+                          ? t("session.brainRemoved", { name: profile.name })
+                          : profile.name}
                       </option>
                     ))}
                   </select>

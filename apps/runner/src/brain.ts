@@ -15,6 +15,29 @@ export function modelOf(params: SessionParams): SessionModel | undefined {
   return provider === "engine" || provider === "default" ? undefined : { provider, modelId };
 }
 
+/**
+ * Whether a brain has no credential behind it: a model name for whatever the engine is signed in
+ * to. The settings screen does not ask whose model it is, and stores it as `custom`.
+ */
+export function onOwnLogin(model: SessionModel, endpoint: Endpoint | undefined): boolean {
+  return model.provider === "custom" && endpoint === undefined;
+}
+
+/**
+ * The session's model as OpenCode names one. On its own login the name has the provider in it,
+ * `anthropic/claude-sonnet-5`, which is how OpenCode writes one itself.
+ */
+export function openCodeModel(
+  params: SessionParams,
+): { providerID: string; modelID: string } | undefined {
+  const model = modelOf(params);
+  if (!model) return undefined;
+  const at = onOwnLogin(model, endpointOf(params)) ? model.modelId.indexOf("/") : -1;
+  return at > 0
+    ? { providerID: model.modelId.slice(0, at), modelID: model.modelId.slice(at + 1) }
+    : { providerID: model.provider, modelID: model.modelId };
+}
+
 /** Where a brain's calls go, in OpenAI's dialect, and the key they are made with when there is one. */
 export type Endpoint = { baseUrl: string; key?: string };
 

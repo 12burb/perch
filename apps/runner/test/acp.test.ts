@@ -187,6 +187,10 @@ describe("what a session is told to run on, over ACP (ADR-0204)", () => {
     const claude = ACP_AGENTS.claude?.startEnv;
     expect(claude?.(anthropic)).toEqual({ ANTHROPIC_MODEL: "claude-9" });
     expect(claude?.(openai, endpoint)).toEqual({});
+    // A brain on the agent's own login, whose provider nobody was asked for.
+    const own = { provider: "custom", modelId: "claude-9" };
+    expect(claude?.(own)).toEqual({ ANTHROPIC_MODEL: "claude-9" });
+    expect(claude?.(own, endpoint)).toEqual({});
     expect(ACP_AGENTS.gemini?.modelEnv).toBe("GEMINI_MODEL");
   });
 

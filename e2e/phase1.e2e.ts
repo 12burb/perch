@@ -45,6 +45,8 @@ type Lane = {
   /** What to ask for, and the words that come back when the change has landed. */
   prompt: string;
   wrote: string;
+  /** What its permission prompt is called: an ACP agent's own title, OpenCode's permission. */
+  asks: string;
   /**
    * What the agent says it was started with, when the engine is one that can be asked. Names only,
    * never values (AGENTS.md §1.6) — and it is what makes the lanes visibly different: a key, an
@@ -67,6 +69,7 @@ const LANES: Record<string, Lane> = {
     model: "gpt-test-mini",
     prompt: "edit the notes",
     wrote: "written by the agent",
+    asks: "Edit notes.txt",
     env: "env: OPENAI_API_KEY, OPENAI_BASE_URL",
   },
   // An endpoint with no key at all, the way a laptop's Ollama arrives.
@@ -76,6 +79,7 @@ const LANES: Record<string, Lane> = {
     model: "llama-test",
     prompt: "edit the notes",
     wrote: "written by the agent",
+    asks: "Edit notes.txt",
     env: "env: OLLAMA_HOST",
   },
   opencode: {
@@ -90,6 +94,7 @@ const LANES: Record<string, Lane> = {
     // OpenCode asks before it edits when the turn starts with "ask".
     prompt: "ask to edit the notes",
     wrote: "written by opencode",
+    asks: "edit",
     // OpenCode is handed the same variables, but it is a server rather than an agent to ask.
     env: null,
   },
@@ -101,6 +106,7 @@ const LANES: Record<string, Lane> = {
     model: "",
     prompt: "edit the notes",
     wrote: "written by the agent",
+    asks: "Edit notes.txt",
     env: "env: none",
   },
 };
@@ -207,7 +213,7 @@ test("clone, ask, watch from a phone, review, commit, pull request", async ({ pa
   await composer.press("Enter");
 
   // It asks before it writes, on either engine, and the answer is one tap.
-  const permission = page.getByRole("region", { name: "Permission for Edit notes.txt" });
+  const permission = page.getByRole("region", { name: `Permission for ${lane.asks}`, exact: true });
   await expect(permission).toBeVisible({ timeout: 90_000 });
   await expect(pane.getByTestId("session-status")).toHaveText("Needs you");
   await permission.getByRole("button", { name: "Allow once" }).click();

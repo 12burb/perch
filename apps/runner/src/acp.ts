@@ -18,7 +18,7 @@ import type {
   ReasoningLevel,
   SessionMode,
 } from "@perch/events";
-import type { Endpoint, SessionModel } from "./brain.ts";
+import { type Endpoint, onOwnLogin, type SessionModel } from "./brain.ts";
 import { unifiedDiff } from "./diff.ts";
 import { readRegularFile, writeRegularFile } from "./files.ts";
 import { asUser, asUserFs, type RunAs } from "./identity.ts";
@@ -74,8 +74,10 @@ export const ACP_AGENTS: Record<string, AcpAgentSpec> = {
     name: "Claude Agent",
     command: "claude-agent-acp",
     npx: { package: "@agentclientprotocol/claude-agent-acp@0.90.0" },
-    startEnv: ({ provider, modelId }): Record<string, string> =>
-      provider === "anthropic" ? { ANTHROPIC_MODEL: modelId } : {},
+    startEnv: (model, endpoint): Record<string, string> =>
+      model.provider === "anthropic" || onOwnLogin(model, endpoint)
+        ? { ANTHROPIC_MODEL: model.modelId }
+        : {},
   },
   goose: { name: "goose", command: "goose", args: ["acp"] },
   opencode: { name: "OpenCode", command: "opencode", args: ["acp"] },

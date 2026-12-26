@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineEvent, RunnerNotification } from "@perch/events";
+import { openCodeModel } from "../src/brain.ts";
 import { OpenCodeHost, opencodeBinary, opencodeUrl, serverKey } from "../src/opencode.ts";
 import { runnerPolicy } from "../src/policy.ts";
 import { projectDir } from "../src/projects.ts";
@@ -273,6 +274,21 @@ describe("the OpenCode adapter (task 1.10)", () => {
       message: "the model did not answer: Cannot connect to API",
     });
     await manager.close(id);
+  }, 30_000);
+
+  test("a brain on OpenCode's own login names its model the way OpenCode does", async () => {
+    const id = "0190f2d0-0000-7000-8000-0000000000fd";
+    await open(id, { model: { provider: "custom", modelId: "fake/fake-model" } });
+    await manager.send({ ...ctx, session_id: id, turn: { text: "hello" } });
+    await until(() => ended(id));
+    expect(fake.prompts.at(-1)?.model).toEqual({ providerID: "fake", modelID: "fake-model" });
+    await manager.close(id);
+    // One with an endpoint behind it is that endpoint's, whatever is in its name.
+    const env = { OPENAI_BASE_URL: "https://models.example/v1" };
+    expect(openCodeModel({ model: { provider: "custom", modelId: "acme/coder" }, env })).toEqual({
+      providerID: "custom",
+      modelID: "acme/coder",
+    });
   }, 30_000);
 
   test("on a server somebody else runs, a model it lacks is refused and a session's tools are not handed over", async () => {

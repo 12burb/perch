@@ -25,7 +25,7 @@ import {
   describeError,
   resolveAgentLaunch,
 } from "./acp.ts";
-import { endpointOf, modelOf } from "./brain.ts";
+import { endpointOf, modelOf, openCodeModel } from "./brain.ts";
 import { CLI_HARNESS, CliHarnessSession, type CliHarnessSpec } from "./cli-harness.ts";
 import { worktreeAt } from "./git.ts";
 import { HERMES_AGENT, hermesEnv, hermesInstalled, resolveHermes } from "./hermes.ts";
@@ -287,7 +287,7 @@ export class SessionManager {
     const cwd = this.cwdOf(params);
     const env = this.envOf(params);
     const sessionId = params.session_id;
-    const model = modelOf(params);
+    const model = openCodeModel(params);
     let session: HostedSession & { engineSessionId: string };
     try {
       session = await this.opencode.open({
@@ -296,7 +296,7 @@ export class SessionManager {
         env,
         user: params.user_id,
         mode: params.mode,
-        ...(model ? { model: { providerID: model.provider, modelID: model.modelId } } : {}),
+        ...(model ? { model } : {}),
         ...(params.env ? { brain: params.env } : {}),
         ...(params.mcp_servers?.length ? { mcpServers: params.mcp_servers } : {}),
         emit: (event) => this.emitEvent(sessionId, event),

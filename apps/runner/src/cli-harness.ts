@@ -433,8 +433,7 @@ export class CliHarnessSession {
 
   /**
    * This lane has no connections and no browser (ADR-0204): a CLI run headless has nobody to ask
-   * before it uses one, so it either refuses every call or makes them all. What a session would have
-   * had is named once, on its next turn.
+   * before it uses one. What a session would have had is named once, on its next turn.
    */
   setMcpServers(servers: SessionMcpServer[]): void {
     this.without = servers.map((server) => server.name);

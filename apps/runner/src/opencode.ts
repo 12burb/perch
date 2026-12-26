@@ -170,7 +170,9 @@ function providerConfig(model: Model, brain: Record<string, string>): Record<str
     case "custom": {
       const baseURL = brain.OPENAI_BASE_URL;
       if (!baseURL) {
-        throw new Error("this brain is an endpoint of your own and has no base URL to reach it at");
+        throw new Error(
+          `${model.modelID} does not say whose model it is. On OpenCode's own login a brain names its model the way OpenCode does, provider/model; otherwise it needs a credential`,
+        );
       }
       return provider({
         ...compatible,
