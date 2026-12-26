@@ -9,6 +9,7 @@
 import { context, type Span, trace } from "@opentelemetry/api";
 import type { Bus } from "@perch/bus";
 import type {
+  Bot,
   CodingSession,
   CodingSessionKind,
   Db,
@@ -472,17 +473,20 @@ export class SessionService {
    * A session a bot opened over the Bot API (spec §7.3 `sessions.open`; task 2.19). It is the bot's
    * owner's session — a bot is not a person and has no runner of its own — and the row says which
    * bot it is for, which is what keeps it out of its owner's home on a hosted runner (ADR-0196).
+   * It runs on the brain the bot was given, as one opened from a chat does.
    */
   async openForBot(
-    bot: { id: string; ownerId: string },
+    bot: Pick<Bot, "id" | "ownerId" | "workspaceId" | "spec">,
     project: Project,
     input: { engine?: string; prompt?: string },
   ): Promise<{ id: string; status: string }> {
     const by: ActorContext = { actor: { type: "bot", id: bot.id }, meta: {} };
+    const brain = await this.deps.brains.namedBy(bot);
     const session = await this.create({
       project,
       userId: bot.ownerId,
       botId: bot.id,
+      ...(brain ? { modelProfileId: brain.id } : {}),
       ...(input.engine ? { engine: input.engine } : {}),
       title: `Opened by a bot`,
       by,
@@ -1256,7 +1260,7 @@ export class SessionService {
       : null;
     if (profile && userId !== session.userId && !(await this.deps.brains.usable(profile, userId))) {
       throw PerchError.validation(
-        `a bot's session runs as the bot on a hosted runner, and the key behind ${profile.name} is one person's; give the bot a brain on a workspace key`,
+        `a bot's session runs as the bot on a hosted runner, and the key behind ${profile.name} is one person's; pick a brain on a workspace key in the bot's settings`,
         { profile: profile.name },
       );
     }

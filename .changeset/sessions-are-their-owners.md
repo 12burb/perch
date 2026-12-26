@@ -14,7 +14,8 @@ it thinks are the owner's, and on somebody else's session the pane says whose it
 **Fork to continue** instead of a composer. A fork runs as whoever forked it, on a brain they may use.
 
 An agent bot on a hosted runner now runs as itself: it needs a brain with a workspace key, uses the
-workspace connections it was granted, and pushes with a workspace connection. On its owner's own
+workspace connections it was granted, and pushes with a workspace connection. The brain in an agent
+bot's settings is now the one its sessions run on; until now it was ignored for the default for code. On its owner's own
 machine only the owner answers its permission prompts, and the card in the thread says so.
 
 A project variable that would decide where a model provider is, how an agent CLI is set up, how

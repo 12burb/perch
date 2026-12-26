@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { RunnerLink } from "@perch/events";
 import { connectRunner, type RunnerClient } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
+import { getBot } from "../src/repos/bots.ts";
 import { insertConnection, upsertGrant } from "../src/repos/connections.ts";
 import { findProject, updateProject } from "../src/repos/projects.ts";
 import { type RunningServer, serve } from "../src/server.ts";
@@ -577,8 +578,9 @@ describe("a session on a hosted runner (ADR-0196)", () => {
 
   test("a session an outside bot opens over the Bot API runs as that bot too", async () => {
     const row = await findProject(booted.db.db, ws, project);
-    if (!row) throw new Error("no project");
-    const opened = await booted.sessions.openForBot({ id: bot, ownerId: ann.id }, row, {
+    const outside = await getBot(booted.db.db, bot);
+    if (!row || !outside) throw new Error("no project or bot");
+    const opened = await booted.sessions.openForBot(outside, row, {
       engine: "acp",
       prompt: "home?",
     });
@@ -650,6 +652,8 @@ describe("a session on a hosted runner (ADR-0196)", () => {
     const { sessionId } = await mention(ws, await buildRoom(ws), bob, "hello");
     const rows = await untilDone(bob, sessionId);
     expect(JSON.stringify(rows)).toContain("is one person's");
+    // What it is told to do is what the next test does.
+    expect(JSON.stringify(rows)).toContain("brain on a workspace key");
     expect(calls.slice(from).some((one) => one.method === "session.create")).toBe(false);
 
     // Ann's own session is on it. Bob's fork of that could never have taken a turn.
@@ -666,5 +670,99 @@ describe("a session on a hosted runner (ADR-0196)", () => {
     expect(sent.status).toBe(202);
     // Hers keeps the brain it was on.
     expect((await fork(ann)).body.model.profile_id).toBe(brain.id);
+  }, 90_000);
+
+  test("the brain a bot names is the one its session runs on, and the room's pick before that", async () => {
+    // The workspace's default for code is still on Ann's own key, which is what a bot is refused.
+    const by = { actor: { type: "user" as const, id: ann.id }, meta: {} };
+    const shared = async (name: string, secret: string) => {
+      const credential = await booted.brains.addCredential({
+        workspaceId: ws,
+        userId: ann.id,
+        provider: "openai",
+        kind: "api_key",
+        scope: "workspace",
+        label: name,
+        secret,
+        by,
+      });
+      return booted.brains.addProfile({
+        workspaceId: ws,
+        userId: ann.id,
+        name,
+        provider: "openai",
+        modelId: "gpt-5",
+        credentialId: credential.id,
+        by,
+      });
+    };
+    const team = await shared("Team", "sk-team-workspace-000000");
+    const night = await shared("Night", "sk-night-workspace-000000");
+    const room = await buildRoom(ws);
+    const spec = async (brain: Record<string, unknown> | undefined) => {
+      const row = await getBot(booted.db.db, bot);
+      const { brain: _was, ...rest } = row?.spec ?? {};
+      const patched = await call(`/api/workspaces/${ws}/bots/${bot}`, ann.cookie, {
+        method: "PATCH",
+        json: { spec: { ...rest, ...(brain ? { brain } : {}) } },
+      });
+      expect(patched.status).toBe(200);
+    };
+    const created = async (sessionId: string) => {
+      await untilDone(bob, sessionId);
+      return calls.find(
+        (one) => one.method === "session.create" && one.params.session_id === sessionId,
+      )?.params as { user_id: string; env?: Record<string, string> } | undefined;
+    };
+    type OnBrain = SessionBody & { model: { profile_id?: string } };
+    const brainOf = async (id: string) =>
+      (await call<OnBrain>(`/api/sessions/${id}`, ann.cookie)).body.model.profile_id;
+
+    await spec({ profile: "Team", pick: true });
+    const named = await mention(ws, room, bob, "hello");
+    expect(await created(named.sessionId)).toMatchObject({
+      user_id: bot,
+      env: { OPENAI_API_KEY: "sk-team-workspace-000000" },
+    });
+    expect(await brainOf(named.sessionId)).toBe(team.id);
+
+    // What the room picked goes first, as it does for a bot that answers from a model.
+    const picked = await call(`/api/workspaces/${ws}/bots/${bot}/install/${room}`, bob.cookie, {
+      method: "PATCH",
+      json: { brain: "Night" },
+    });
+    expect(picked.status).toBe(200);
+    const there = await mention(ws, room, bob, "hello");
+    expect((await created(there.sessionId))?.env?.OPENAI_API_KEY).toBe("sk-night-workspace-000000");
+    expect(await brainOf(there.sessionId)).toBe(night.id);
+
+    // The same bot over the Bot API, where there is no room to have picked one.
+    const project_ = await findProject(booted.db.db, ws, project);
+    const row = await getBot(booted.db.db, bot);
+    if (!project_ || !row) throw new Error("no project or bot");
+    const opened = await booted.sessions.openForBot(row, project_, { engine: "acp", prompt: "hi" });
+    expect((await created(opened.id))?.env?.OPENAI_API_KEY).toBe("sk-team-workspace-000000");
+
+    // One that is not here any more is said in the thread, with what to do, and opens nothing.
+    await spec({ profile: "Gone" });
+    const res = await call<MessageBody>(
+      `/api/workspaces/${ws}/channels/${room}/messages`,
+      bob.cookie,
+      {
+        json: { text: "<@dawn> hello" },
+      },
+    );
+    await booted.bots.settled();
+    const answers = (
+      await call<{ messages: MessageBody[] }>(
+        `/api/workspaces/${ws}/messages/${res.body.id}/thread`,
+        bob.cookie,
+      )
+    ).body.messages.filter((one) => one.author_type === "bot");
+    expect(answers).toHaveLength(1);
+    expect(answers[0]?.blocks[0]?.text).toBe(
+      "this bot's brain (Gone) is not here; pick another in the bot's settings",
+    );
+    await spec(undefined);
   }, 90_000);
 });

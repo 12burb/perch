@@ -7571,7 +7571,9 @@ and nowhere else.
 - **An agent bot's session runs as the bot on a hosted runner.** The runner gives any id a uid and a home
   (ADR-0171), so the bot's id is the identity: no person's files or logins are there. It has the
   workspace connections granted to the bot, read each time so that revoking one takes effect at once,
-  and a brain on a workspace key; a brain on somebody's own key is refused with the reason. Its tests,
+  and a brain on a workspace key; a brain on somebody's own key is refused with the reason. Which brain is the
+  bot's to say, on either kind of runner and as it is for a native bot: what the room picked where the spec
+  allows it, else the spec's, else the workspace's default for code. Its tests,
   its commit and its push run as it does. Because an answer there acts with nobody's logins, anybody
   who may write in the thread may still give it. The same goes for a session opened over the Bot API.
 - **On its owner's own machine it runs as the owner**, since that runner serves nobody else, and only the

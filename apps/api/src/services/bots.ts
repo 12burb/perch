@@ -181,6 +181,8 @@ export type AgentSessions = {
     prompt: string;
     /** What the session is called, when that is not how its prompt begins. */
     title?: string;
+    /** The brain the bot was given; without one, the workspace's default for code. */
+    modelProfileId?: string;
   }): Promise<{ sessionId: string; project: string; status: string; url: string }>;
 };
 
@@ -1734,7 +1736,7 @@ export class BotsService {
     run: BotRun,
   ): Promise<RunOutcome> {
     const words = input.message ? withoutMentions(textOf(input.message.blocks)) : "";
-    // A card's words are data for the session, which runs as the bot's owner, and never its orders.
+    // A card's words are data for the session, whoever that runs as (ADR-0196), and never its orders.
     const card = !input.prompt && words !== "" && input.message?.authorType === "system";
     const asked = card
       ? `${CARD_SET_IT_OFF}\n\n${cardWords(input.message?.blocks ?? [])}`
@@ -1747,6 +1749,7 @@ export class BotsService {
       return { run: ended ?? run, text: said };
     }
     try {
+      const brain = await this.deps.brains.namedBy(bot, input.install);
       const opened = await this.deps.agents.open({
         bot,
         channel,
@@ -1755,6 +1758,7 @@ export class BotsService {
         engine: bot.spec.engine ?? "",
         prompt: asked,
         ...(card ? { title: words } : {}),
+        ...(brain ? { modelProfileId: brain.id } : {}),
       });
       const said = `Working on it in ${opened.project}.`;
       if (!input.quiet) {
@@ -2110,21 +2114,15 @@ export class BotsService {
     }
   }
 
-  /**
-   * The brain this run uses: the one the room picked when the bot allows it to be picked (spec §5.2
-   * "model picker per DM when the bot allows"), else the one the spec names, else the workspace's
-   * default for chat.
-   */
+  /** The brain this run uses: the bot's own (`BrainsService.namedBy`), else the default for chat. */
   private async brainFor(bot: Bot, install?: BotInstall | null) {
-    const picked = bot.spec.brain?.pick ? install?.scopes.brain : undefined;
-    const wanted = picked ?? bot.spec.brain?.profile;
+    const named = await this.deps.brains.namedBy(bot, install);
+    if (named) return named;
     const profiles = await this.deps.brains.profiles(bot.workspaceId);
-    const profile = wanted
-      ? profiles.find((row) => row.name === wanted)
-      : (profiles.find((row) => row.defaultFor === "chat") ?? profiles[0]);
+    const profile = profiles.find((row) => row.defaultFor === "chat") ?? profiles[0];
     if (!profile) {
       throw PerchError.validation(
-        wanted ? `this bot's brain (${wanted}) is not here` : "this workspace has no brain yet",
+        "this workspace has no brain yet; an admin can add one in Settings, under Brains",
       );
     }
     return profile;

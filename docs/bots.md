@@ -350,6 +350,7 @@ handle: dawn
 name: Dawn
 engine: acp              # or opencode, or any engine this Perch has
 projects: [Aviary]       # by name or id; the first is the default
+brain: { profile: Team } # what its sessions run on (optional: the workspace's default for code)
 connection: github       # what the push and the pull request run on (optional)
 pullRequest: true        # the default; false leaves the work in the session
 triggers:
@@ -381,7 +382,7 @@ Anybody in the thread can ask an agent bot for something, so what it can reach i
 | | On a **hosted** runner | On its owner's **own machine** (`perch runner connect`, laptop mode) |
 |---|---|---|
 | Runs as | the bot: a uid and a home of its own, where nobody is signed in | the owner, because that machine serves nobody else |
-| Model | a brain on a workspace key; one on somebody's personal key is refused, and says so | any brain its owner may use |
+| Brain | its own, else the workspace's default for code; the key has to be the workspace's, and one that is somebody's personal key is refused, and says so | its own, else the default for code; any its owner may use |
 | Connections | the workspace's, where they were granted to the bot | those, and its owner's own |
 | Pushes with | a workspace connection | a workspace connection, else its owner's |
 | Permission prompts | anybody who may write in the channel | the owner only; the card in the thread names them |
@@ -391,7 +392,10 @@ thread, so its prompts are always the owner's to answer.
 
 The session's pane and the inbox stay the owner's on either kind of runner. A subscription signed in
 to a CLI belongs to the person who signed in, so an agent bot on a hosted runner needs a brain with a
-workspace key (Settings → Brains) and, to push, a workspace connection.
+workspace key and, to push, a workspace connection. The brain is the bot's own **Brain** setting
+(`brain.profile`, and with `brain.pick` whatever the room chose), as it is for a bot that answers from a
+model. A brain whose credential says *Everyone in the workspace* is on a workspace key; one is made in
+Settings → Brains. A bot with no brain of its own is on the workspace's default for code.
 
 ## Tools from an MCP server
 

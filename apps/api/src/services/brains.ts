@@ -8,6 +8,8 @@
  */
 import type { Bus } from "@perch/bus";
 import type {
+  Bot,
+  BotInstall,
   CredentialKind,
   CredentialScope,
   Db,
@@ -293,6 +295,27 @@ export class BrainsService {
   async profileFor(workspaceId: string, id: string): Promise<ModelProfile | null> {
     const row = await getProfile(this.deps.db, id);
     return row && row.workspaceId === workspaceId ? row : null;
+  }
+
+  /**
+   * The brain a bot was given: the one the room picked where its maker lets it be picked (spec §5.2
+   * "model picker per DM when the bot allows"), else the one its spec names, else none, and then it
+   * is the workspace's default for whatever it does.
+   */
+  async namedBy(
+    bot: Pick<Bot, "workspaceId" | "spec">,
+    install?: Pick<BotInstall, "scopes"> | null,
+  ): Promise<ModelProfile | null> {
+    const picked = bot.spec.brain?.pick ? install?.scopes.brain : undefined;
+    const wanted = picked ?? bot.spec.brain?.profile;
+    if (!wanted) return null;
+    const profile = (await this.profiles(bot.workspaceId)).find((row) => row.name === wanted);
+    if (!profile) {
+      throw PerchError.validation(
+        `this bot's brain (${wanted}) is not here; pick another in the bot's settings`,
+      );
+    }
+    return profile;
   }
 
   /** Whether this person (or bot) may run on this brain: its key is the workspace's, or theirs. */
