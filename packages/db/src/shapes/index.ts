@@ -368,6 +368,11 @@ export const messageBlockSchema = z.discriminatedUnion("type", [
       type: z.literal("approve_deny"),
       text: z.string(),
       action: z.string().min(1),
+      /**
+       * The one person whose answer it waits for (ADR-0196): an agent asking to act on somebody's
+       * own machine. Without it, anybody who may write in the channel answers.
+       */
+      only: z.object({ id: z.uuid(), name: z.string() }).strict().optional(),
       decision: z.enum(["approved", "denied"]).optional(),
     })
     .strict(),

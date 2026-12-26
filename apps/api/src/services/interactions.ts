@@ -83,6 +83,12 @@ export function readValues(
   return values;
 }
 
+/** Refuses everybody but the person a question is for, before anything says it was answered. */
+function requireAsked(block: Interactive, userId: string): void {
+  if (block.type !== "approve_deny" || !block.only || block.only.id === userId) return;
+  throw PerchError.forbidden(`only ${block.only.name} can answer that`, { reason: "asked_of" });
+}
+
 /** The block, answered. A resolved block keeps what it said and gains who said what to it. */
 export function resolve(block: Interactive, state: BlockState): Interactive {
   if (block.type === "approve_deny") {
@@ -106,7 +112,7 @@ export type ActResult = { message: Message; event: InteractionReceived };
 
 /**
  * Pressing the button. Being in the channel is what allows it — the same rule as saying something
- * there — and a block that has already been answered is not answered twice: whoever got there
+ * there — unless the question names the one person it is for, and a block that has already been answered is not answered twice: whoever got there
  * first is who it says.
  *
  * "First" is decided against the row, not against the copy this request read: the answer is
@@ -120,6 +126,7 @@ export async function act(deps: InteractionDeps, input: ActInput): Promise<ActRe
   // A wrong block or a wrong answer is refused against what was read, before anything is locked.
   const read = findBlock(input.message, input.blockId);
   if (read.block.state) throw PerchError.conflict("somebody has already answered that");
+  requireAsked(read.block, input.userId);
   readValues(read.block, input.values);
 
   const at = new Date().toISOString();
@@ -132,6 +139,7 @@ export async function act(deps: InteractionDeps, input: ActInput): Promise<ActRe
     (current) => {
       const found = findBlock(current, input.blockId);
       if (found.block.state) throw PerchError.conflict("somebody has already answered that");
+      requireAsked(found.block, input.userId);
       const state: BlockState = {
         byType: "user",
         byId: input.userId,

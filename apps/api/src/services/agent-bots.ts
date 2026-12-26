@@ -22,11 +22,13 @@ import { listConnections } from "../repos/connections.ts";
 import { insertMessage } from "../repos/messages.ts";
 import { listProjects } from "../repos/projects.ts";
 import { getSession } from "../repos/sessions.ts";
+import { findUserById } from "../repos/users.ts";
 import { findWorkspaceById } from "../repos/workspaces.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import type { ConnectionsService } from "./connections.ts";
 import type { PolicyService } from "./policy.ts";
 import { projectRunnerLink } from "./projects.ts";
+import { runsAs } from "./session-owner.ts";
 import type { SessionService } from "./sessions.ts";
 import { branchName, ship } from "./ship.ts";
 
@@ -37,7 +39,7 @@ export type AgentBotsDeps = {
   db: Db;
   bus: Bus;
   botEvents: BotEvents;
-  sessions: Pick<SessionService, "create" | "sendTurn" | "respondPermission" | "get">;
+  sessions: Pick<SessionService, "create" | "sendTurn" | "respondPermission" | "get" | "waitsFor">;
   connections: ConnectionsService;
   policy: PolicyService;
   log: Logger;
@@ -83,6 +85,7 @@ export class AgentBotsService {
     const project = await this.projectFor(input.channel.workspaceId, input.projects, input.prompt);
     // A bot has no runner of its own: the session is its owner's, and the actor says which bot
     // asked for it, so the audit log records both (the same rule as the Bot API's sessions.open).
+    // On a hosted runner it still runs as the bot and never as its owner (ADR-0196).
     const by: ActorContext = { actor: { type: "bot", id: input.bot.id }, meta: {} };
     const session = await this.deps.sessions.create({
       project,
@@ -152,7 +155,8 @@ export class AgentBotsService {
 
   /**
    * The engine wants to do something it has to ask about (spec §5.3 "asks permissions in-thread").
-   * The card is the same approve_deny everything else uses; answering it answers the engine.
+   * The card is the same approve_deny everything else uses; answering it answers the engine. On a
+   * runner of the owner's own it names them, because nobody else's answer would be taken (ADR-0196).
    */
   private async askedPermission(payload: {
     sessionId: string;
@@ -161,12 +165,15 @@ export class AgentBotsService {
   }): Promise<void> {
     const where = await this.inThread(payload.sessionId);
     if (!where) return;
+    const person = await this.deps.sessions.waitsFor(where.session);
+    const asked = person ? await findUserById(this.deps.db, person) : null;
     await this.post(where, [
       {
         type: "approve_deny",
         id: `${SESSION_PERMISSION_ACTION}:${payload.sessionId}:${payload.permissionId}`,
         action: SESSION_PERMISSION_ACTION,
         text: `${where.bot.name} wants to ${payload.tool}`,
+        ...(asked ? { only: { id: asked.id, name: asked.name } } : {}),
       },
     ]);
   }
@@ -192,6 +199,7 @@ export class AgentBotsService {
       payload.values.decision === "denied" ? "deny" : "allow",
       payload.user.id,
       { actor: { type: "user", id: payload.user.id }, meta: {} },
+      { inThread: true },
     );
   }
 
@@ -221,6 +229,9 @@ export class AgentBotsService {
     }
     try {
       const link = await projectRunnerLink(this.deps.runners, project, where.session.userId);
+      // Shipped as the session ran: a bot on a hosted runner pushes with what the workspace has
+      // connected, never with its owner's own account (ADR-0196).
+      const as = runsAs(where.session, link);
       const said = where.session.title ?? "a change";
       const shipped = await ship(
         {
@@ -232,11 +243,11 @@ export class AgentBotsService {
         {
           project,
           link,
-          userId: where.session.userId,
+          userId: as,
           author: { name: where.bot.name, email: `${where.bot.handle}@bots.perch.local` },
           branch: branchName(where.bot.handle, said),
           message: `${said}\n\nOpened from a chat by @${where.bot.handle}.`,
-          ...(await this.pushConnection(where.bot, project, where.session.userId)),
+          ...(await this.pushConnection(where.bot, project, as)),
           title: said,
           body: `Asked for in Perch, done by @${where.bot.handle}.`,
           by: { actor: { type: "bot", id: where.bot.id }, meta: {} },

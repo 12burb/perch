@@ -51,9 +51,12 @@ export function runnerEngine(options: RunnerEngineOptions): RunnerEngine {
     if (!session) throw new EngineError(`unknown session ${sessionId}`, "unknown_session");
     return session;
   };
-  const ctx = (session: Live) => ({
+  // Who a call is made as. A local runner compares it with its owner, so a turn and an answer carry
+  // the person behind them (ADR-0196). Opening a session and stopping its round are the session's
+  // own: any member may press Stop, on a runner that would refuse them everything else.
+  const ctx = (session: Live, userId: string = session.params.userId) => ({
     workspace_id: session.params.workspaceId,
-    user_id: session.params.userId,
+    user_id: userId,
   });
 
   return {
@@ -99,22 +102,18 @@ export function runnerEngine(options: RunnerEngineOptions): RunnerEngine {
       const engineSessionId = result.success ? result.data.engine_session_id : undefined;
       return { id: params.sessionId, ...(engineSessionId ? { engineSessionId } : {}) };
     },
-    async *send(
-      sessionId: string,
-      input: UserTurn,
-      opts?: SendOptions,
-    ): AsyncIterable<EngineEvent> {
+    async *send(sessionId: string, input: UserTurn, opts: SendOptions): AsyncIterable<EngineEvent> {
       const session = live(sessionId);
       if (session.running) throw new EngineError("a round is already running", "busy");
       session.running = true;
       session.queue.length = 0;
       try {
         await link.call("session.send", {
-          ...ctx(session),
+          ...ctx(session, opts.userId),
           session_id: sessionId,
           turn: input,
-          ...(opts?.mode ? { mode: opts.mode } : {}),
-          ...(opts?.reasoning ? { reasoning: opts.reasoning } : {}),
+          ...(opts.mode ? { mode: opts.mode } : {}),
+          ...(opts.reasoning ? { reasoning: opts.reasoning } : {}),
         });
         for (;;) {
           let next = session.queue.shift();
@@ -137,10 +136,11 @@ export function runnerEngine(options: RunnerEngineOptions): RunnerEngine {
       sessionId: string,
       permissionId: string,
       answer: PermissionAnswer,
+      userId: string,
     ): Promise<void> {
       const session = live(sessionId);
       await link.call("session.permission", {
-        ...ctx(session),
+        ...ctx(session, userId),
         session_id: sessionId,
         permission_id: permissionId,
         answer,

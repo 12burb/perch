@@ -187,6 +187,11 @@ Spec §1.6, repeated in `SECURITY.md`, and enforced in code:
   runs as another uid than (hosted) or cannot read through `/proc` (a non-dumpable local runner on
   Linux) (`docs/runners.md`, ADR-0171).
 - On a hosted runner a member's home is readable by that member only (ADR-0171).
+- Only a session's owner makes its engine act: turns, permission answers, restores, rejected hunks
+  and its settings are `403` for everybody else, who can read it, stop it and fork it. An agent
+  bot's session on a hosted runner runs as the bot, never in its owner's home or with their logins,
+  personal keys or personal connections; on the owner's own machine only the owner answers its
+  prompts (ADR-0196).
 - Perch never forwards a caller's bearer token upstream; each connection uses its own delegated
   token.
 - Every route names an action `authorize()` knows, and a test proves it (`docs/audit.md`).

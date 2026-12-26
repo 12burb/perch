@@ -98,7 +98,7 @@ export class FakeEngine implements Engine {
   async *send(
     sessionId: string,
     input: UserTurn,
-    options?: SendOptions,
+    options?: Partial<SendOptions>,
   ): AsyncIterable<EngineEvent> {
     const session = this.session(sessionId);
     if (session.running) throw new EngineError("a round is already running", "busy");

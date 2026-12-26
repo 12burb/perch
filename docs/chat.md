@@ -168,6 +168,10 @@ checks the answer against the block that asked: a select takes one of its own op
 its required fields, and a decision is one of the two words. Answering is writing in the channel, so
 it needs the same membership saying something does.
 
+An `approve_deny` may name the one person it is for, `only: {id, name}`: everybody else sees who it
+waits for instead of the buttons, and an answer from them is a `403` that leaves the question open.
+An agent asking to act on somebody's own machine posts one of those (ADR-0196).
+
 Two things then happen, and both matter.
 
 **The block is answered in place.** The answer is written into the block itself (`state`: who, when,

@@ -21,6 +21,7 @@ import { PerchError } from "../errors.ts";
 import { channelFor } from "../services/channels.ts";
 import { getProject } from "../services/projects.ts";
 import { codebaseContextFor } from "../services/repo-index.ts";
+import { requireSessionOwner } from "../services/session-owner.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 
 const projectParam = z.object({ ws: z.uuid(), project: z.uuid() });
@@ -620,6 +621,8 @@ export function registerSessions(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const body = c.req.valid("json");
     const session = await load(c, s, "sessions.update");
     const user = currentUser(c);
+    // Asked before the index is read for a turn that will not be sent.
+    requireSessionOwner(session, user.id);
     // `@codebase` (spec §5.7; task 2.17): the index puts real places in front of the engine, each
     // citing its file and lines. It rides beside the turn, never inside it, so the transcript keeps
     // what the person typed (ADR-0110).
@@ -662,11 +665,14 @@ export function registerSessions(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { s } = c.req.valid("param");
     const body = c.req.valid("json");
     let session = await load(c, s, "sessions.update");
+    // A name is anybody's to give; how the engine behaves is its owner's (ADR-0196).
+    if (body.reasoning) {
+      session = await sessions.setReasoning(session, currentUser(c).id, body.reasoning);
+    }
     if (body.title !== undefined) {
       const title = body.title?.trim();
       session = await sessions.rename(session, title ? title : null);
     }
-    if (body.reasoning) session = await sessions.setReasoning(session, body.reasoning);
     return c.json(sessionBody(session), 200);
   });
 

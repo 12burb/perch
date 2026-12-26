@@ -22,6 +22,7 @@ import type { Context } from "hono";
 import type { ActorContext } from "../auth/authorize.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { getBot } from "../repos/bots.ts";
 import { getMcpServer } from "../repos/mcp-servers.ts";
 import { findMembership } from "../repos/workspaces.ts";
 import { verifyToolToken } from "../services/mcp.ts";
@@ -31,6 +32,8 @@ import { resolveApiToken } from "../services/tokens.ts";
 /** Who is calling, once their token has been read. */
 type Caller = {
   workspaceId: string;
+  /** A person, or the bot a session runs as (ADR-0196). */
+  type: "user" | "bot";
   userId: string;
   sessionId: string;
   /** Whether it may run a tool: a session's token may, an api token needs the scope for it. */
@@ -76,6 +79,7 @@ export function registerMcp(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       (outside?.workspaceId
         ? {
             workspaceId: outside.workspaceId,
+            type: "user",
             userId: outside.userId,
             sessionId: "",
             runsTools: allowed(outside, "tools:call"),
@@ -91,7 +95,7 @@ export function registerMcp(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const local = await getMcpServer(deps.db.db, connectionId);
     if (local && local.workspaceId === caller.workspaceId) {
       const by: ActorContext = {
-        actor: { type: "user", id: caller.userId },
+        actor: { type: caller.type, id: caller.userId },
         meta: { requestId: c.get("requestId") },
       };
       const server = localServerFor(deps, local, caller, by);
@@ -112,7 +116,7 @@ export function registerMcp(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const grant = await deps.mcp.grantFor(connection, caller.sessionId);
 
     const by: ActorContext = {
-      actor: { type: "user", id: caller.userId },
+      actor: { type: caller.type, id: caller.userId },
       meta: { requestId: c.get("requestId") },
     };
     const server = mcpServerFor(deps, connection, grant, caller, by);
@@ -268,10 +272,15 @@ async function callerOf(header: string | undefined, deps: Deps): Promise<Caller 
   const claims = await verifyToolToken(deps.env.sessionSecret, token);
   if (!claims) return null;
   // It lasts twelve hours and speaks for a person; somebody removed from the workspace is refused
-  // here for the same reason their api token is.
-  if (!(await findMembership(deps.db.db, claims.ws, claims.user))) return null;
+  // here for the same reason their api token is. A session that runs as a bot speaks for the bot,
+  // for as long as the bot is switched on and its owner is still here.
+  const bot = await getBot(deps.db.db, claims.user);
+  const person = bot?.ownerId ?? claims.user;
+  if (bot && (bot.workspaceId !== claims.ws || bot.status !== "active")) return null;
+  if (!(await findMembership(deps.db.db, claims.ws, person))) return null;
   return {
     workspaceId: claims.ws,
+    type: bot ? "bot" : "user",
     userId: claims.user,
     sessionId: claims.session,
     runsTools: true,

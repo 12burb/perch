@@ -83,7 +83,8 @@ describe("the runner-hosted engine bridge (task 1.8)", () => {
 
     const seen: EngineEvent[] = [];
     const round = (async () => {
-      for await (const e of engine.send(sessionId, { text: "go" }, { mode: "build" })) seen.push(e);
+      const options = { mode: "build" as const, userId: params.userId };
+      for await (const e of engine.send(sessionId, { text: "go" }, options)) seen.push(e);
     })();
     await Bun.sleep(5);
     expect(fake.calls[1]).toMatchObject({
@@ -94,7 +95,7 @@ describe("the runner-hosted engine bridge (task 1.8)", () => {
     fake.emit("0190f2d0-0000-7000-8000-00000000ffff", { type: "text", delta: "someone else's" });
     fake.emit(sessionId, { type: "permission", id: "p1", tool: "exec", args: {} });
     await Bun.sleep(5);
-    await engine.respondPermission(sessionId, "p1", "allow");
+    await engine.respondPermission(sessionId, "p1", "allow", params.userId);
     expect(fake.calls[2]).toMatchObject({
       method: "session.permission",
       params: { session_id: sessionId, permission_id: "p1", answer: "allow" },
@@ -113,6 +114,34 @@ describe("the runner-hosted engine bridge (task 1.8)", () => {
     await expect(engine.cancel(sessionId)).rejects.toMatchObject({ code: "unknown_session" });
     engine.dispose();
     expect(fake.subscribers).toBe(0);
+  });
+
+  test("a turn and an answer carry whoever is acting, not the session's owner (ADR-0196)", async () => {
+    // A runner on somebody's own machine compares this id with its owner. Signed as the owner every
+    // time, that check compared the owner with himself.
+    const somebodyElse = "0190f2d0-0000-7000-8000-0000000000bb";
+    const fake = fakeLink();
+    const engine = runnerEngine({ id: "acp", link: fake.link });
+    await engine.createSession(params);
+    const round = (async () => {
+      for await (const _ of engine.send(sessionId, { text: "go" }, { userId: somebodyElse })) {
+        // the round only has to run
+      }
+    })();
+    await Bun.sleep(5);
+    await engine.respondPermission(sessionId, "p1", "allow", somebodyElse);
+    // Stop is open to every member, so it goes out as the session's own.
+    await engine.cancel(sessionId);
+    fake.emit(sessionId, { type: "done" });
+    await round;
+    expect(
+      fake.calls.map(({ method, params: sent }) => [method, (sent as { user_id: string }).user_id]),
+    ).toEqual([
+      ["session.create", params.userId],
+      ["session.send", somebodyElse],
+      ["session.permission", somebodyElse],
+      ["session.cancel", params.userId],
+    ]);
   });
 
   test("a failed session.create leaves nothing behind; a project is required", async () => {

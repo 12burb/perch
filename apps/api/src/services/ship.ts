@@ -40,7 +40,7 @@ export type ShipDeps = {
 export type ShipInput = {
   project: Project;
   link: RunnerLink;
-  /** Whose runner it is and who the commit is by. */
+  /** Whom it runs as on the runner, and whose connections it may push with: a person, or a bot. */
   userId: string;
   author: { name: string; email: string };
   /** The branch to put the work on; it is created when it is not there. */
@@ -131,7 +131,10 @@ export async function ship(deps: ShipDeps, input: ShipInput): Promise<Shipped> {
       {
         workspaceId: input.project.workspaceId,
         project: input.project,
-        subject: { type: "user", id: input.userId },
+        subject: {
+          type: input.by.actor.type === "bot" ? "bot" : "user",
+          id: input.by.actor.type === "bot" ? input.by.actor.id : input.userId,
+        },
       },
       { kind: "fs.write", path: found[0]?.path ?? "" },
       { allow: false, rule: "secrets.scan", reason: `${found.length} found` },

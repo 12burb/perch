@@ -23,7 +23,9 @@ import type { SessionMcpServer } from "@perch/events";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
+import { getChannel } from "../repos/channels.ts";
 import { listGrants, upsertGrant } from "../repos/connections.ts";
+import { getSession } from "../repos/sessions.ts";
 import type { ConnectionsService } from "./connections.ts";
 
 const encoder = new TextEncoder();
@@ -31,6 +33,7 @@ const encoder = new TextEncoder();
 /** What a gateway token says: who is calling, for which workspace, until when. */
 export type ToolTokenClaims = {
   ws: string;
+  /** The person the session runs as, or the bot when it runs as one (ADR-0196). */
   user: string;
   /** The session this was minted for, so a leaked token dies with it. */
   session: string;
@@ -117,16 +120,19 @@ export type McpDeps = {
   localUrl?: string;
 };
 
+type SessionBot = { id: string; channel: { id: string; name: string | null } | null };
+
 export class McpGateway {
   constructor(private readonly deps: McpDeps) {}
 
   /**
    * The MCP servers to put in front of a session (spec §7.5 "downstream consumers via injected MCP
    * config"). One per connection whose provider publishes an MCP URL and whose grant names this
-   * session. The token is Perch's, not the provider's.
+   * session, or the bot that opened it. The token is Perch's, not the provider's.
    */
   async serversFor(input: {
     workspaceId: string;
+    /** Whom the session runs as: a person, or a bot, which has no personal connections. */
     userId: string;
     sessionId: string;
     /** The agent runs on this machine, where the public URL may be a port or a proxy it cannot use. */
@@ -134,15 +140,12 @@ export class McpGateway {
   }): Promise<SessionMcpServer[]> {
     const base = (input.local && this.deps.localUrl) || this.deps.publicUrl;
     const rows = await this.deps.connections.connections(input.workspaceId, input.userId);
+    const bot = await this.botOf(input.sessionId);
     const servers: SessionMcpServer[] = [];
     for (const row of rows) {
       const manifest = this.deps.connections.providers().find((m) => m.id === row.provider);
       if (!manifest || !mcpUrlOf(manifest, row.metadata.mcpUrl)) continue;
-      const grants = await listGrants(this.deps.db, row.id);
-      const granted = grants.find(
-        (grant) => grant.subjectType === "session" && grant.subjectId === input.sessionId,
-      );
-      if (!granted) continue;
+      if (!(await this.granted(row, input.sessionId, bot))) continue;
       servers.push({
         name: row.provider,
         url: `${base.replace(/\/+$/, "")}/mcp/${row.id}`,
@@ -201,15 +204,48 @@ export class McpGateway {
     connection: Connection,
     sessionId: string,
   ): Promise<{ allowList: string[] | null; needsPerson: string[] }> {
-    const grants = await listGrants(this.deps.db, connection.id);
-    const granted = grants.find(
+    const granted = await this.granted(connection, sessionId, await this.botOf(sessionId));
+    if (!granted) throw PerchError.forbidden("this session may not use that connection");
+    return granted;
+  }
+
+  /** The bot a session was opened by, and the chat it answers in, when a bot opened it. */
+  private async botOf(sessionId: string): Promise<SessionBot | null> {
+    // An api token's caller has no session at all.
+    const session = sessionId ? await getSession(this.deps.db, sessionId) : null;
+    if (!session?.botId) return null;
+    const channel = session.channelId ? await getChannel(this.deps.db, session.channelId) : null;
+    return { id: session.botId, channel: channel && { id: channel.id, name: channel.name } };
+  }
+
+  /**
+   * What this session may do with a connection: its own grant, else the one its bot was given
+   * (ADR-0196). The bot's is read each time rather than copied, so revoking it takes effect on
+   * sessions that are already open. A person's own connection lent to a bot is only good for that
+   * person's turn, and a session in a thread is nobody's in particular.
+   */
+  private async granted(
+    connection: Connection,
+    sessionId: string,
+    bot: SessionBot | null,
+  ): Promise<{ allowList: string[] | null; needsPerson: string[] } | null> {
+    const own = (await listGrants(this.deps.db, connection.id)).find(
       (grant) => grant.subjectType === "session" && grant.subjectId === sessionId,
     );
-    if (!granted) throw PerchError.forbidden("this session may not use that connection");
-    return {
-      allowList: granted.allowedTools ?? null,
-      needsPerson: granted.requiresPermission ?? [],
-    };
+    if (own) {
+      return { allowList: own.allowedTools ?? null, needsPerson: own.requiresPermission ?? [] };
+    }
+    if (!bot) return null;
+    const may = await this.deps.connections.mayUse({
+      connection,
+      subjectType: "bot",
+      subjectId: bot.id,
+      invokedBy: null,
+      channel: bot.channel,
+    });
+    return may.ok
+      ? { allowList: may.allowedTools, needsPerson: may.requiresPermission ?? [] }
+      : null;
   }
 
   /** What the caller may see: the upstream's tools, filtered by the grant (spec §7.5). */
