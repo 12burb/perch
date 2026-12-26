@@ -119,8 +119,13 @@ test("the codebase index answers, and @codebase cites the right file", async ({ 
   await panel.getByRole("button", { name: "Search", exact: true }).click();
   const hits = panel.getByRole("list", { name: "What the index knows" });
   await expect(hits.getByRole("button").first()).toContainText("src/retry.ts", { timeout: 30_000 });
+  // With the Preview in main: the file takes its place, or nobody would see that it opened.
+  await page.keyboard.press("Control+Shift+P");
+  await expect(page.getByRole("button", { name: "Back to the editor" })).toBeVisible();
   await hits.getByRole("button").first().click();
   await expect(page.getByRole("tab", { name: /retry\.ts/ })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("code-editor")).toContainText("RETRY_BUDGET");
+  expect(new URL(page.url()).searchParams.has("view")).toBe(false);
 
   // The acceptance: the same question in a session, with @codebase, and the agent answers with the
   // file — which it can only do because Perch put the file in front of it. Sessions live in the
