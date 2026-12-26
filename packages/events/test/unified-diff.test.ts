@@ -119,4 +119,28 @@ index 1111111..2222222 100644
     expect(selectHunks(NOTES, [1, 0, 1])).toBe(NOTES);
     expect(selectHunks(NOTES, [7])).toBe("");
   });
+
+  test("some hunks of a renamed file are about the file as it is called now", () => {
+    const renamed = NOTES.replace(
+      "diff --git a/notes.txt b/notes.txt",
+      'diff --git "a/old\\303\\251.txt" b/new name.txt',
+    )
+      .replace(
+        "index 1",
+        'similarity index 90%\nrename from "old\\303\\251.txt"\nrename to new name.txt\nindex 1',
+      )
+      .replace("--- a/notes.txt", '--- "a/old\\303\\251.txt"')
+      .replace("+++ b/notes.txt", "+++ b/new name.txt\t");
+    expect(selectHunks(renamed, [0]).split("\n").slice(0, 4)).toEqual([
+      "diff --git a/new name.txt b/new name.txt",
+      "--- a/new name.txt\t",
+      "+++ b/new name.txt\t",
+      "@@ -1,5 +1,5 @@",
+    ]);
+    // All of them is all of what happened to it.
+    expect(selectHunks(renamed, [0, 1])).toBe(renamed);
+    const executable = NOTES.replace("index 1", "old mode 100644\nnew mode 100755\nindex 1");
+    expect(selectHunks(executable, [1])).not.toContain("mode");
+    expect(selectHunks(executable, [0, 1])).toBe(executable);
+  });
 });
