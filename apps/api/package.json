@@ -20,7 +20,7 @@
     "./repos/workspaces": "./src/repos/workspaces.ts"
   },
   "scripts": {
-    "dev": "bun --watch src/index.ts",
+    "dev": "PERCH_WEB_DEV=true bun --watch src/index.ts",
     "start": "bun src/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test",

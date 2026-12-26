@@ -7542,73 +7542,6 @@ account is a shell beside `master.key`. The documented command publishes the por
 A setup code and invite-only sign-ups for a Perch that listens wider are the next step if people run
 it that way.
 
-## ADR-0199: What a membership gave ends when it does, and a socket ends with what opened it
-
-**Status:** accepted; amends ADR-0046, ADR-0054, ADR-0066, ADR-0073, ADR-0112 and ADR-0147, extends ADR-0162 · **Task:** code review, batch members · **Spec:** §1.6, §3.2, §3.4, §5.1, §5.2, §5.7, §6 (`invites`, `channel_members`), §7.1, §7.2, §7.3, §7.6, §7.7
-
-**Context.** Removing somebody from a workspace deleted one row. Whatever they had been given on the
-strength of that row stayed: their places in its channels, invites, connected computers, keys and
-tokens, and the terminals they had open. ADR-0162 had already said that leaving a workspace ends an
-api token bound to it; nothing said it of the rest. In the same way a socket was let in once, and
-nothing closed it when the session or token that let it in was over.
-
-**Decision.**
-
-- **One transaction, then one event.** `removeMember` takes the membership, the person's
-  `channel_members` rows, the unused invites to them and from them, and the runners they own in that
-  workspace (tokens cascade), under the workspace's row lock. `member.removed` follows, and whatever is
-  open closes on hearing it: subscriptions, terminals, the machines' links and data streams.
-  `channel.updated {changes: ["members"]}` goes out for each channel they were in. Leaving is the same
-  path. There is no way to disable or delete an account today; one that is added has to go through
-  `removeMember` for each of the person's workspaces first.
-- **What a credential is worth is asked when it is used**, as ADR-0162 does, rather than revoked by a
-  sweep: a virtual key while its person, bot or runner is in the workspace, a connect token while the
-  machine's owner is, a bot token while whoever minted it is, a provider sign-in while whoever started
-  it is. Nobody has to remember anything, and coming back brings a key back with them.
-- **A bot token is its maker's.** Any member can make a bot, private by default, and mint it a token,
-  and an admin cannot see a private bot to revoke one. The price is that a bot an admin set up stops
-  answering when that admin leaves, until somebody mints it another token. A virtual key for a bot is
-  different: only admins mint them, every admin can see and revoke them, and it buys model calls, not
-  the channels. It lives as long as the bot.
-- **The inbox and push ask the workspace, not only the channel**, before they tell anybody anything, and
-  so does a background session's notification to its owner. The inbox list and its single items leave
-  out workspaces the person is not in. The rows are kept: a removal is often undone.
-- **An invite is somebody's word.** `invites.invited_by` (migration 0041) records whose. It goes with
-  them, and with a role that can no longer give it, and accepting asks once more what the sender may
-  give today. Accepting takes the same row lock as removing, so the two take turns, and ends the other
-  invites for that address. An invite for a member is a 409: changing their role is what was meant.
-  The list and the cancel route are under `members.invite`; the link is shown once, as before. Invites
-  from before the column have no sender to ask about and run out within their week.
-- **`invite.created` and `invite.cancelled`** are additive to §7.7, with ids and the role. The address is
-  left out, because every member hears the workspace's topic.
-- **The migration does it for people who left before.** It takes their channel places and machines, and
-  unused invites older than the one that address joined with. A newer one may be a real invitation back.
-- **A shell ends for good on removal, and only then.** `pty.end` is additive to §7.6: every shell one
-  person has in one workspace, with its descendants, and their tmux servers, found by name in every
-  project directory because they outlive the runner's process. The kill is made as the person's own
-  uid: which processes those are is something their programs have a say in, and the agent is root.
-  `pty.close` keeps its meaning, and is what an older runner is asked. Signing out or revoking a token
-  closes the terminal and leaves the shell its grace period, since the person is still a member.
-- **A socket holds on to its credential** (`CredentialWatch`). better-auth's own hook on a session's
-  deletion and the token route end it at once, and a token's expiry is a timer. Otherwise the row is
-  looked at before a client's op is acted on, and for all open sockets once a minute in one query a
-  kind. Delivering an event asks nothing. It is the row and never the cookie, which better-auth keeps
-  readable as signed in for five minutes, so an upgrade is refused on that basis too. A terminal
-  accepts a look up to a second old, because its ops are keystrokes. This is in the process and not on
-  the bus: sessions and tokens belong to no workspace, and the minute's look covers a second process.
-- **Checked on both sides of a wait.** Where an answer from the database or a runner stands between
-  letting somebody in and being on the list that a removal looks through, the question is asked again
-  once on the list: subscribing, opening a terminal, registering a runner.
-
-**Rejected.** Deleting a private channel nobody is left in: it would delete what was said there. It
-stays, unreachable, and who may open one is a decision of its own. Revoking keys and tokens in the
-transaction: more writes for the same answer, and a removal made by mistake could not be undone. A bus
-event for the end of a session: §7.7 is workspace events, and every member would hear it. Ending the
-person's coding sessions: a run may be the team's work, its tools already stop answering without the
-membership, and nobody outside can steer it.
-
-**Not done.** A program somebody detached from its shell on purpose is not found by its shell;
-restarting the runner's container ends it, and `docs/security.md` says when to.
 ## ADR-0196: A session is its owner's, and what it may say, carry and run on is checked where it happens
 
 **Status:** accepted; amends ADR-0074, ADR-0101, ADR-0103, ADR-0122 · **Task:** v0.4.0 review, sessions · **Spec:** §1.6, §3.2, §3.3, §5.3, §5.7, §7.6, ADR-0083, ADR-0171
@@ -7685,6 +7618,221 @@ Refusing every `*_BASE_URL`: most of them are a project's own.
   the session's model; the other agents choose among a provider's models by their own settings.
 - A secret the agent transforms, or breaks up with something other than text, is still not found (ADR-0103).
 - `mergePolicies` is unchanged for everything that is not a model.
+
+## ADR-0197: Previews never run on Perch's own origin, and end with the right they were opened by
+
+**Status:** accepted; amends ADR-0036, ADR-0084, ADR-0172 and ADR-0195 · **Task:** code review, previews · **Spec:** §1.6, §5.6, §7.1, §8
+
+**Context.** Path mode, the default, served previews at `/p/<workspace>/<port>/` on Perch's own
+origin. A previewed page is somebody's program running in the browser of whoever looks at it, and there
+it had that person's Perch: ADR-0172 left this open. Who may open a preview was also asked only when it
+was opened, so a share outlived its maker's membership and a socket outlived anybody's.
+
+**Decision.**
+
+- **A second listener in the same process.** Path mode keeps its paths and moves to a port of its own.
+  An origin includes its port, so the page is cross-origin to Perch; the site is the same, so cookies
+  keep working inside the frame in every browser. The listener has the two preview routes and nothing
+  else (`apps/api/src/preview-app.ts`), behind the same host, client-address and logging rules.
+- **Perch's own listener serves no path preview.** Opening an old address redirects to the new one, so
+  links already sent out work; anything but a navigation is refused. The update check of a service worker
+  that an earlier preview left on Perch's origin is answered with one that unregisters itself.
+- **`PERCH_PREVIEW_PORT`** is 7373 in every mode, and the desktop app uses its own port plus one. In
+  laptop mode a port nobody named gives way to a free one with a warning. A named one that is taken is
+  an error, and so is the default one behind a `PERCH_PREVIEW_URL`, which would otherwise go on leading
+  to whatever has the port. The container names its port, since a free one is not published.
+- **`PERCH_PREVIEW_URL`** is the origin browsers use. Laptop mode works it out from the public URL and
+  the port. A team instance has no default in code, because only its operator knows what stands in
+  front: compose gives it the public host on 8443, both Caddyfiles serve that, and `perch init` writes
+  it. With neither it nor a preview domain, previews are refused on both listeners with the setting's
+  name, and the listing's `url` is null.
+- **It cannot be Perch's origin by mistake.** The same origin in both settings stops the start, and so
+  does the port of Perch's own web dev server in laptop mode. `previewUrl` makes no such
+  address. The preview listener refuses a request whose Host is Perch's own, which is what a proxy that
+  leads `/p/` there would send; the price is that a proxy has to keep the port in `Host`.
+- **What a dev server answers stays with its preview**, on both lanes: no `Set-Cookie` by a name Perch
+  uses, no `Domain`, no `Clear-Site-Data`, and in path mode no `Service-Worker-Allowed`. Cookies and
+  authorization still never go upstream. Redirects through the tunnel are moved under the prefix, as
+  they were on the direct lane.
+- **Admission** is the ticket, a share, or Perch's session cookie where it arrives, which lets a member
+  look and does nothing more. In path mode the ticket's and the share's cookies have the preview's path,
+  so two previews keep out of each other's way. On a hostname of its own over https they are
+  `SameSite=None; Secure; Partitioned`, because two names under a tunnel provider's domain are two sites.
+- **What was opened ends with the right to it.** Sockets, and answers of no stated length such as event
+  streams, are kept by whose right opened them and closed on `member.removed` and
+  `preview.share_revoked`. A share needs its maker to be a member, on use and in the list; it is not
+  revoked, so it works again if they come back before it expires.
+- **The Preview tab says when it cannot reach the origin**, and names the port: a container started with
+  only its first port published is the ordinary case. It asks for anything at that origin and takes any
+  answer for yes.
+- **The inspector** already named the pane's origin to the page. The pane now also checks that a message
+  comes from the preview's.
+
+- **Pages on port 5173 are not Perch's.** ADR-0172 let laptop mode take them for its own, because
+  Vite serves Perch's web app there while Perch is being developed. It is also where most projects'
+  dev servers are, on the same host and so with the same cookie. Only an api that `bun run dev` started
+  (`PERCH_WEB_DEV`) trusts it now.
+
+**What is left.** Cookies know hosts and not ports. A page's script can set a cookie on the host, or on a
+parent domain it shares with Perch, that Perch is then sent. A browser sends the longer path first, and
+better-auth takes the first of two by one name (checked, on http and on https). Its cookies are signed and `HttpOnly`, so nobody else's
+session can be made, read or overwritten, but a page could put its author's own session in front of the
+viewer's. The `__Secure-` prefix over https only keeps out pages on http. A preview origin on a domain
+Perch is not under closes this. Path previews also share one origin with each other, and only a preview
+domain separates them. `docs/security.md` says both. Perch's own cookies keep their scope: narrowing
+them is a change to sign-in, not to previews.
+
+Path mode never carried Vite's hot reload with `base` or `server.hmr.path` alone, as ADR-0084 said it
+would: Vite expects the prefix that the proxy takes off. `docs/previews.md` has a configuration that
+works, and an end-to-end test runs it.
+
+**Rejected.** `<port>--<slug>.localhost` names, and `localhost` against `127.0.0.1`: Safari and WKWebView
+do not resolve the first, and drop the cookies of the second in a frame. A CSP `sandbox` without
+`allow-same-origin` on Perch's origin: module scripts, storage and the cookies of every subresource
+break. Trying the listener's port before the boot, to know it earlier: something else can take it in
+between.
+
+**Evidence.** `apps/api/test/preview-origin.test.ts`, `apps/api/test/preview-listener.test.ts`,
+`packages/preview/test/preview.test.ts`, and in a browser `e2e/preview-origin.e2e.ts`, at a desktop and
+a phone viewport. The shipped `Caddyfile` was run with Caddy 2.11.4 over TLS in front of `perch dev`.
+
+## ADR-0198: A bot acts for the person who asked, a card asks nothing, and a socket reads what its token may
+
+**Status:** accepted; amends ADR-0096, ADR-0112, ADR-0119 and ADR-0176 · **Task:** code review, step 1 · **Spec:** §1.6, §5.3, §5.4, §7.1, §7.3, §9.1
+
+**Context.** Spec §5.3 says bots see only the channels they are in. It does not say whom they see them
+for, and a shared bot is in more rooms than any one person who talks to it: private channels, and a chat
+with everybody who ever opened one. Two neighbours of the same question were open too. A webhook's card
+was read by the triggers as if a member had typed it. And the Bot API's scopes were checked on every call
+and not on the socket.
+
+**Decision.**
+
+- **Every run knows who it acts for.** `RunInput.askedBy` is the author of the message, or whoever put
+  the reaction there, or the person at the Forge's test chat. A tag by a bot hands that person on, by the
+  `mention` and `fan_out` tools, in a reply and in a `chat_post` elsewhere, so the end of a chain can do no
+  more than its beginning could. The person is remembered beside the message the tag travels on, in
+  process, as a tag's mode is (ADR-0097). A restart forgets them, and then there is nobody.
+- **Outside its own room a run reaches what that person could.** One function, `channelNamed`, answers
+  for `chat_read` and `chat_post`, for native and code bots alike: the bot is installed there, and the
+  person may open the channel (`visibleTo`) or write in it (`requireWriteable`, so a public channel has to
+  be joined first, as it does for them). A DM or a group is never a target from another room, not even its
+  own person's: what is said in one is said to the bot there. The refusal does not say which rule it was,
+  since that would say a private room exists.
+- **With nobody behind a run, there is its own room and the public ones.** That is a schedule, a webhook,
+  the bot's own arrival, and a tag by a bot outside Perch. The last is stricter than handing on the person
+  whose message started the thread: a program with a token may post in a thread at any time, and nothing
+  shows which ask it is answering, so Perch does not lend it anybody's access.
+- **A schedule runs in no chat its bot's owner is not in**, named or fallen back to. The prompt is the
+  owner's, and people open a chat with a bot without anybody having decided to schedule something in it. A
+  private channel stays allowed: somebody who could open it put the bot there.
+- **What a bot is told in a room not everybody can open is recalled only there.** `remember` files a
+  `global` memory under the channel unless the channel is public. `global` memories written before this
+  are recalled outside a private room only if the message they came from was in a public one.
+- **`GET /bots` lists the rooms the caller can open.** So does everything else that answers with a bot,
+  and `…/runs` leaves out `trigger_ref` for a run in any other room. The bot's owner and admins are no
+  exception.
+- **A card is nobody's word.** `mention` and `keyword` do not fire on a `system` message, as `dm` never
+  did: the `webhook` trigger is how a bot opts in. In a conversation shown to a model a card is wrapped by
+  `untrusted()`, and the session an agent bot opens for one gets the same wrapping, with a line that says
+  what it is. That makes ADR-0119's last sentence true. A card puts nothing in a person's inbox or on
+  their phone either. A tool's answer, which a bot posts into the thread as it came once somebody approves
+  the call, was a second way in: handles and keywords inside an `<untrusted>` span are not heard.
+- **The Bot API has a `system` actor**, `{type: "system", name: "Perch"}`. It has no id. The row's author
+  id is the admin who made the endpoint, or whoever started the race, and neither said what is on the card.
+  `conversations.history` answers `author_id: null` for the same reason.
+- **The socket keeps the token's scopes.** `BOT_EVENT_SCOPES` says what each event takes, and
+  `deliversTo`, which every transport asks, checks it. The rule is the scope of the call that would answer
+  with the same thing: `chat:read` for `message.created`, `app_mention`, `reaction.added` and
+  `interaction.received` (a block's answer is in `conversations.history`), and `channels:read` for
+  `channel.joined`. No call reads a session or a board, so `session.completed` takes `sessions:open` and
+  `work_item.updated` takes `work:write`. An event without its scope is left out, not refused: there is no
+  call to answer.
+
+**Rejected.** Letting the bot's owner's access decide: a shared bot would then read the owner's private
+rooms to anybody. Keeping the person on `bot_chains`: a hop says who tagged whom, but not which of a bot's
+messages it was that tagged, and two people asking the same bot in one thread would be confused with each
+other. Moving old `global` memories in a migration: the message they came from answers it at recall, and
+nothing has to be rewritten.
+
+**Spec deviations.** §7.3 lists no scopes for events and no `system` actor; both are additions. A token
+minted without the scope an event now takes stops hearing it, and needs to be minted again.
+
+**Not done.** What a bot does with what it hears is still its owner's to write: a persona may say to repeat
+a room's messages elsewhere, so putting a bot in a private channel trusts its owner, and `docs/bots.md`
+says so. A run acts with the person's access in the thread they asked in, and other people may have
+written there too, so what it was asked to read lands where all of them see it. An agent bot's session
+still runs as the bot's owner (ADR-0122). `global` memories with no message behind them (a schedule, the
+test chat) cannot be placed and are still recalled anywhere.
+
+## ADR-0199: What a membership gave ends when it does, and a socket ends with what opened it
+
+**Status:** accepted; amends ADR-0046, ADR-0054, ADR-0066, ADR-0073, ADR-0112 and ADR-0147, extends ADR-0162 · **Task:** code review, batch members · **Spec:** §1.6, §3.2, §3.4, §5.1, §5.2, §5.7, §6 (`invites`, `channel_members`), §7.1, §7.2, §7.3, §7.6, §7.7
+
+**Context.** Removing somebody from a workspace deleted one row. Whatever they had been given on the
+strength of that row stayed: their places in its channels, invites, connected computers, keys and
+tokens, and the terminals they had open. ADR-0162 had already said that leaving a workspace ends an
+api token bound to it; nothing said it of the rest. In the same way a socket was let in once, and
+nothing closed it when the session or token that let it in was over.
+
+**Decision.**
+
+- **One transaction, then one event.** `removeMember` takes the membership, the person's
+  `channel_members` rows, the unused invites to them and from them, and the runners they own in that
+  workspace (tokens cascade), under the workspace's row lock. `member.removed` follows, and whatever is
+  open closes on hearing it: subscriptions, terminals, the machines' links and data streams.
+  `channel.updated {changes: ["members"]}` goes out for each channel they were in. Leaving is the same
+  path. There is no way to disable or delete an account today; one that is added has to go through
+  `removeMember` for each of the person's workspaces first.
+- **What a credential is worth is asked when it is used**, as ADR-0162 does, rather than revoked by a
+  sweep: a virtual key while its person, bot or runner is in the workspace, a connect token while the
+  machine's owner is, a bot token while whoever minted it is, a provider sign-in while whoever started
+  it is. Nobody has to remember anything, and coming back brings a key back with them.
+- **A bot token is its maker's.** Any member can make a bot, private by default, and mint it a token,
+  and an admin cannot see a private bot to revoke one. The price is that a bot an admin set up stops
+  answering when that admin leaves, until somebody mints it another token. A virtual key for a bot is
+  different: only admins mint them, every admin can see and revoke them, and it buys model calls, not
+  the channels. It lives as long as the bot.
+- **The inbox and push ask the workspace, not only the channel**, before they tell anybody anything, and
+  so does a background session's notification to its owner. The inbox list and its single items leave
+  out workspaces the person is not in. The rows are kept: a removal is often undone.
+- **An invite is somebody's word.** `invites.invited_by` (migration 0041) records whose. It goes with
+  them, and with a role that can no longer give it, and accepting asks once more what the sender may
+  give today. Accepting takes the same row lock as removing, so the two take turns, and ends the other
+  invites for that address. An invite for a member is a 409: changing their role is what was meant.
+  The list and the cancel route are under `members.invite`; the link is shown once, as before. Invites
+  from before the column have no sender to ask about and run out within their week.
+- **`invite.created` and `invite.cancelled`** are additive to §7.7, with ids and the role. The address is
+  left out, because every member hears the workspace's topic.
+- **The migration does it for people who left before.** It takes their channel places and machines, and
+  unused invites older than the one that address joined with. A newer one may be a real invitation back.
+- **A shell ends for good on removal, and only then.** `pty.end` is additive to §7.6: every shell one
+  person has in one workspace, with its descendants, and their tmux servers, found by name in every
+  project directory because they outlive the runner's process. The kill is made as the person's own
+  uid: which processes those are is something their programs have a say in, and the agent is root.
+  `pty.close` keeps its meaning, and is what an older runner is asked. Signing out or revoking a token
+  closes the terminal and leaves the shell its grace period, since the person is still a member.
+- **A socket holds on to its credential** (`CredentialWatch`). better-auth's own hook on a session's
+  deletion and the token route end it at once, and a token's expiry is a timer. Otherwise the row is
+  looked at before a client's op is acted on, and for all open sockets once a minute in one query a
+  kind. Delivering an event asks nothing. It is the row and never the cookie, which better-auth keeps
+  readable as signed in for five minutes, so an upgrade is refused on that basis too. A terminal
+  accepts a look up to a second old, because its ops are keystrokes. This is in the process and not on
+  the bus: sessions and tokens belong to no workspace, and the minute's look covers a second process.
+- **Checked on both sides of a wait.** Where an answer from the database or a runner stands between
+  letting somebody in and being on the list that a removal looks through, the question is asked again
+  once on the list: subscribing, opening a terminal, registering a runner.
+
+**Rejected.** Deleting a private channel nobody is left in: it would delete what was said there. It
+stays, unreachable, and who may open one is a decision of its own. Revoking keys and tokens in the
+transaction: more writes for the same answer, and a removal made by mistake could not be undone. A bus
+event for the end of a session: §7.7 is workspace events, and every member would hear it. Ending the
+person's coding sessions: a run may be the team's work, its tools already stop answering without the
+membership, and nobody outside can steer it.
+
+**Not done.** A program somebody detached from its shell on purpose is not found by its shell;
+restarting the runner's container ends it, and `docs/security.md` says when to.
+
 ## ADR-0200: What Perch hands on, it hands to the one it is for
 
 **Status:** accepted; amends ADR-0106, ADR-0122, ADR-0171 · **Task:** review, first step (code) · **Spec:** §1.6, §3.2, §3.5, §5.1, §5.5, §7.6, ADR-0069, ADR-0070, ADR-0195
@@ -7768,142 +7916,3 @@ close a worktree another one opened.
   credential helper answers for the checked origin only, so the token does not follow.
 - `git_hosts` has no answer for a forge whose API and repositories are on two unrelated hosts when it is
   reached through `api_base`; a manifest of its own in `PERCH_CONNECTORS_DIR` names both.
-## ADR-0198: A bot acts for the person who asked, a card asks nothing, and a socket reads what its token may
-
-**Status:** accepted; amends ADR-0096, ADR-0112, ADR-0119 and ADR-0176 · **Task:** code review, step 1 · **Spec:** §1.6, §5.3, §5.4, §7.1, §7.3, §9.1
-
-**Context.** Spec §5.3 says bots see only the channels they are in. It does not say whom they see them
-for, and a shared bot is in more rooms than any one person who talks to it: private channels, and a chat
-with everybody who ever opened one. Two neighbours of the same question were open too. A webhook's card
-was read by the triggers as if a member had typed it. And the Bot API's scopes were checked on every call
-and not on the socket.
-
-**Decision.**
-
-- **Every run knows who it acts for.** `RunInput.askedBy` is the author of the message, or whoever put
-  the reaction there, or the person at the Forge's test chat. A tag by a bot hands that person on, by the
-  `mention` and `fan_out` tools, in a reply and in a `chat_post` elsewhere, so the end of a chain can do no
-  more than its beginning could. The person is remembered beside the message the tag travels on, in
-  process, as a tag's mode is (ADR-0097). A restart forgets them, and then there is nobody.
-- **Outside its own room a run reaches what that person could.** One function, `channelNamed`, answers
-  for `chat_read` and `chat_post`, for native and code bots alike: the bot is installed there, and the
-  person may open the channel (`visibleTo`) or write in it (`requireWriteable`, so a public channel has to
-  be joined first, as it does for them). A DM or a group is never a target from another room, not even its
-  own person's: what is said in one is said to the bot there. The refusal does not say which rule it was,
-  since that would say a private room exists.
-- **With nobody behind a run, there is its own room and the public ones.** That is a schedule, a webhook,
-  the bot's own arrival, and a tag by a bot outside Perch. The last is stricter than handing on the person
-  whose message started the thread: a program with a token may post in a thread at any time, and nothing
-  shows which ask it is answering, so Perch does not lend it anybody's access.
-- **A schedule runs in no chat its bot's owner is not in**, named or fallen back to. The prompt is the
-  owner's, and people open a chat with a bot without anybody having decided to schedule something in it. A
-  private channel stays allowed: somebody who could open it put the bot there.
-- **What a bot is told in a room not everybody can open is recalled only there.** `remember` files a
-  `global` memory under the channel unless the channel is public. `global` memories written before this
-  are recalled outside a private room only if the message they came from was in a public one.
-- **`GET /bots` lists the rooms the caller can open.** So does everything else that answers with a bot,
-  and `…/runs` leaves out `trigger_ref` for a run in any other room. The bot's owner and admins are no
-  exception.
-- **A card is nobody's word.** `mention` and `keyword` do not fire on a `system` message, as `dm` never
-  did: the `webhook` trigger is how a bot opts in. In a conversation shown to a model a card is wrapped by
-  `untrusted()`, and the session an agent bot opens for one gets the same wrapping, with a line that says
-  what it is. That makes ADR-0119's last sentence true. A card puts nothing in a person's inbox or on
-  their phone either. A tool's answer, which a bot posts into the thread as it came once somebody approves
-  the call, was a second way in: handles and keywords inside an `<untrusted>` span are not heard.
-- **The Bot API has a `system` actor**, `{type: "system", name: "Perch"}`. It has no id. The row's author
-  id is the admin who made the endpoint, or whoever started the race, and neither said what is on the card.
-  `conversations.history` answers `author_id: null` for the same reason.
-- **The socket keeps the token's scopes.** `BOT_EVENT_SCOPES` says what each event takes, and
-  `deliversTo`, which every transport asks, checks it. The rule is the scope of the call that would answer
-  with the same thing: `chat:read` for `message.created`, `app_mention`, `reaction.added` and
-  `interaction.received` (a block's answer is in `conversations.history`), and `channels:read` for
-  `channel.joined`. No call reads a session or a board, so `session.completed` takes `sessions:open` and
-  `work_item.updated` takes `work:write`. An event without its scope is left out, not refused: there is no
-  call to answer.
-
-**Rejected.** Letting the bot's owner's access decide: a shared bot would then read the owner's private
-rooms to anybody. Keeping the person on `bot_chains`: a hop says who tagged whom, but not which of a bot's
-messages it was that tagged, and two people asking the same bot in one thread would be confused with each
-other. Moving old `global` memories in a migration: the message they came from answers it at recall, and
-nothing has to be rewritten.
-
-**Spec deviations.** §7.3 lists no scopes for events and no `system` actor; both are additions. A token
-minted without the scope an event now takes stops hearing it, and needs to be minted again.
-
-**Not done.** What a bot does with what it hears is still its owner's to write: a persona may say to repeat
-a room's messages elsewhere, so putting a bot in a private channel trusts its owner, and `docs/bots.md`
-says so. A run acts with the person's access in the thread they asked in, and other people may have
-written there too, so what it was asked to read lands where all of them see it. An agent bot's session
-still runs as the bot's owner (ADR-0122). `global` memories with no message behind them (a schedule, the
-test chat) cannot be placed and are still recalled anywhere.
-## ADR-0197: Previews never run on Perch's own origin, and end with the right they were opened by
-
-**Status:** accepted; amends ADR-0036, ADR-0084, ADR-0172 and ADR-0195 · **Task:** code review, previews · **Spec:** §1.6, §5.6, §7.1, §8
-
-**Context.** Path mode, the default, served previews at `/p/<workspace>/<port>/` on Perch's own
-origin. A previewed page is somebody's program running in the browser of whoever looks at it, and there
-it had that person's Perch: ADR-0172 left this open. Who may open a preview was also asked only when it
-was opened, so a share outlived its maker's membership and a socket outlived anybody's.
-
-**Decision.**
-
-- **A second listener in the same process.** Path mode keeps its paths and moves to a port of its own.
-  An origin includes its port, so the page is cross-origin to Perch; the site is the same, so cookies
-  keep working inside the frame in every browser. The listener has the two preview routes and nothing
-  else (`apps/api/src/preview-app.ts`), behind the same host, client-address and logging rules.
-- **Perch's own listener serves no path preview.** Opening an old address redirects to the new one, so
-  links already sent out work; anything but a navigation is refused. The update check of a service worker
-  that an earlier preview left on Perch's origin is answered with one that unregisters itself.
-- **`PERCH_PREVIEW_PORT`** is 7373 in every mode, and the desktop app uses its own port plus one. In
-  laptop mode a port nobody named gives way to a free one with a warning. A named one that is taken is
-  an error, and so is the default one behind a `PERCH_PREVIEW_URL`, which would otherwise go on leading
-  to whatever has the port. The container names its port, since a free one is not published.
-- **`PERCH_PREVIEW_URL`** is the origin browsers use. Laptop mode works it out from the public URL and
-  the port. A team instance has no default in code, because only its operator knows what stands in
-  front: compose gives it the public host on 8443, both Caddyfiles serve that, and `perch init` writes
-  it. With neither it nor a preview domain, previews are refused on both listeners with the setting's
-  name, and the listing's `url` is null.
-- **It cannot be Perch's origin by mistake.** The same origin in both settings stops the start, and so
-  does the web dev server's port in laptop mode, which ADR-0172 trusts. `previewUrl` makes no such
-  address. The preview listener refuses a request whose Host is Perch's own, which is what a proxy that
-  leads `/p/` there would send; the price is that a proxy has to keep the port in `Host`.
-- **What a dev server answers stays with its preview**, on both lanes: no `Set-Cookie` by a name Perch
-  uses, no `Domain`, no `Clear-Site-Data`, and in path mode no `Service-Worker-Allowed`. Cookies and
-  authorization still never go upstream. Redirects through the tunnel are moved under the prefix, as
-  they were on the direct lane.
-- **Admission** is the ticket, a share, or Perch's session cookie where it arrives, which lets a member
-  look and does nothing more. In path mode the ticket's and the share's cookies have the preview's path,
-  so two previews keep out of each other's way. On a hostname of its own over https they are
-  `SameSite=None; Secure; Partitioned`, because two names under a tunnel provider's domain are two sites.
-- **What was opened ends with the right to it.** Sockets, and answers of no stated length such as event
-  streams, are kept by whose right opened them and closed on `member.removed` and
-  `preview.share_revoked`. A share needs its maker to be a member, on use and in the list; it is not
-  revoked, so it works again if they come back before it expires.
-- **The Preview tab says when it cannot reach the origin**, and names the port: a container started with
-  only its first port published is the ordinary case. It asks for anything at that origin and takes any
-  answer for yes.
-- **The inspector** already named the pane's origin to the page. The pane now also checks that a message
-  comes from the preview's.
-
-**What is left.** Cookies know hosts and not ports. A page's script can set a cookie on the host, or on a
-parent domain it shares with Perch, that Perch is then sent. A browser sends the longer path first, and
-better-auth takes the first of two by one name (checked, on http and on https). Its cookies are signed and `HttpOnly`, so nobody else's
-session can be made, read or overwritten, but a page could put its author's own session in front of the
-viewer's. The `__Secure-` prefix over https only keeps out pages on http. A preview origin on a domain
-Perch is not under closes this. Path previews also share one origin with each other, and only a preview
-domain separates them. `docs/security.md` says both. Perch's own cookies keep their scope: narrowing
-them is a change to sign-in, not to previews.
-
-Path mode never carried Vite's hot reload with `base` or `server.hmr.path` alone, as ADR-0084 said it
-would: Vite expects the prefix that the proxy takes off. `docs/previews.md` has a configuration that
-works, and an end-to-end test runs it.
-
-**Rejected.** `<port>--<slug>.localhost` names, and `localhost` against `127.0.0.1`: Safari and WKWebView
-do not resolve the first, and drop the cookies of the second in a frame. A CSP `sandbox` without
-`allow-same-origin` on Perch's origin: module scripts, storage and the cookies of every subresource
-break. Trying the listener's port before the boot, to know it earlier: something else can take it in
-between.
-
-**Evidence.** `apps/api/test/preview-origin.test.ts`, `apps/api/test/preview-listener.test.ts`,
-`packages/preview/test/preview.test.ts`, and in a browser `e2e/preview-origin.e2e.ts`, at a desktop and
-a phone viewport. The shipped `Caddyfile` was run with Caddy 2.11.4 over TLS in front of `perch dev`.

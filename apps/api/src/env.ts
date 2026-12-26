@@ -72,6 +72,8 @@ const rawEnvSchema = z.object({
     .enum(["trace", "debug", "info", "warn", "error", "fatal", "silent"])
     .default("info"),
   PERCH_LOG_PRETTY: onOff.optional(),
+  /** Set by `bun run dev`: this api serves Perch's own Vite dev server, on its port 5173. */
+  PERCH_WEB_DEV: onOff.optional(),
   PERCH_SESSION_SECRET: z.string().min(16).optional(),
   PERCH_OIDC_ISSUER: z.url().optional(),
   PERCH_OIDC_CLIENT_ID: z.string().optional(),
@@ -121,8 +123,9 @@ export type PerchMode = "laptop" | "team";
 export const DEFAULT_PREVIEW_PORT = 7373;
 
 /**
- * Perch's own web dev server (`bun run dev`), whose pages laptop mode takes for Perch's (ADR-0172).
- * So previews are kept off it as they are off the public URL.
+ * Perch's own web dev server, whose pages an api started by `bun run dev` takes for Perch's. It is
+ * also the port most projects' dev servers use, so nothing else trusts it (ADR-0197). Previews are
+ * kept off it in laptop mode, as they are off the public URL.
  */
 export const WEB_DEV_PORT = 5173;
 export const WEB_DEV_ORIGINS: readonly string[] = [
@@ -188,6 +191,8 @@ export type Env = {
   otlpEndpoint: string | undefined;
   logLevel: "trace" | "debug" | "info" | "warn" | "error" | "fatal" | "silent";
   logPretty: boolean;
+  /** Whether pages on WEB_DEV_PORT are Perch's own: only when Perch itself is being developed. */
+  webDev: boolean;
   oidc: { issuer: string; clientId: string; clientSecret: string } | undefined;
   allowLoopbackRedirects: boolean;
   /** Member-supplied URLs may reach private addresses (ADR-0173). */
@@ -272,7 +277,7 @@ function parsePreviewUrl(
 
 function refuseWebDevPort(): never {
   throw new EnvError(
-    `previews cannot be on port ${WEB_DEV_PORT} in laptop mode: Perch takes pages from there for its own (PERCH_PREVIEW_PORT, PERCH_PREVIEW_URL)`,
+    `previews cannot be on port ${WEB_DEV_PORT} in laptop mode: it is the port of Perch's own dev server (PERCH_PREVIEW_PORT, PERCH_PREVIEW_URL)`,
   );
 }
 
@@ -376,6 +381,7 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     otlpEndpoint: raw.PERCH_OTLP_ENDPOINT,
     logLevel: raw.PERCH_LOG_LEVEL,
     logPretty: raw.PERCH_LOG_PRETTY ?? false,
+    webDev: mode === "laptop" && (raw.PERCH_WEB_DEV ?? false),
     oidc,
     allowLoopbackRedirects: raw.PERCH_ALLOW_LOOPBACK_REDIRECTS ?? mode === "laptop",
     outboundAllowPrivate: raw.PERCH_OUTBOUND_ALLOW_PRIVATE ?? mode === "laptop",

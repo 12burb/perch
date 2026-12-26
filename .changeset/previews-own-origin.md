@@ -22,3 +22,6 @@ nothing. If a tunnel or proxy leads to your Perch, give previews a hostname of t
 Also: the Preview tab says when your browser cannot reach previews, and which port to open. A share link
 stops working when the person who made it leaves the workspace. When somebody is removed from a workspace,
 or a link is revoked, previews they still have open are closed.
+
+In laptop mode a page on port 5173 is no longer taken for Perch's own. Only `bun run dev` trusts it, for
+Perch's own web dev server.

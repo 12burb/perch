@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { errorResponseSchema } from "@perch/events";
-import { hostAllowed, ProxyTrust, resolveClientAddress } from "../src/auth/edge.ts";
+import { hostAllowed, ProxyTrust, resolveClientAddress, trustedOrigins } from "../src/auth/edge.ts";
 import type { Booted } from "../src/boot.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -66,6 +66,22 @@ afterAll(async () => {
 });
 
 describe("a cookie-authenticated write or upgrade comes from Perch's own pages", () => {
+  test("a page on Vite's usual port is somebody's project, unless Perch is run from source", async () => {
+    // Laptop mode shares `localhost`, and with it the cookie, with every dev server on the machine.
+    const path = `${BASE}/api/workspaces/${ws}/deploy-key/rotate`;
+    for (const origin of ["http://localhost:5173", "http://127.0.0.1:5173"]) {
+      const write = await booted.app.request(path, { method: "POST", headers: { cookie, origin } });
+      expect(write.status).toBe(403);
+      expect(reason(await write.json())).toBe("cross_origin");
+      const upgrade = await booted.app.request(`${BASE}/api/ws`, {
+        headers: { cookie, origin, upgrade: "websocket" },
+      });
+      expect(upgrade.status).toBe(403);
+      expect(trustedOrigins(booted.env)).not.toContain(origin);
+      expect(trustedOrigins({ ...booted.env, webDev: true })).toContain(origin);
+    }
+  });
+
   test("a body-less POST from a same-site preview is refused; from Perch it works", async () => {
     const path = `${BASE}/api/workspaces/${ws}/deploy-key/rotate`;
     const foreign = await booted.app.request(path, {

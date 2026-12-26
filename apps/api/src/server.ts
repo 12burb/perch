@@ -38,7 +38,7 @@ function listenForPreviews(
       fetch: booted.previewApp.fetch,
       websocket: booted.ws.websocket,
     });
-  // The app's own port plus one can be the web dev server's, whose pages laptop mode takes for its own.
+  // The app's own port plus one can be the web dev server's, which `bun run dev` takes for Perch's.
   if (env.mode === "laptop" && port === WEB_DEV_PORT) return open(0);
   try {
     return open(port);
