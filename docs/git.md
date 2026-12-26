@@ -84,7 +84,8 @@ POST /api/workspaces/{ws}/projects/{p}/pull-requests/{number}/address  {engine?}
 | **Checks** | on the head commit, because a pull request whose head moved has different checks from the one you were reading |
 
 **Approve**, **Request changes** and **Comment** go straight back to the provider on the
-connection's own delegated token. Asking for changes without saying why is a `422`: a request for
+connection's own delegated token. What you write goes with the pull request you wrote it about: open
+another one and its box is empty, come back and yours is still there. Asking for changes without saying why is a `422`: a request for
 changes that does not say what to change is not a request.
 
 ### Ask the agent to address it

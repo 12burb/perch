@@ -1,4 +1,4 @@
-import { act, type ReactNode } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 /**
@@ -224,4 +224,50 @@ export async function typeInto(element: MiniElement | undefined, value: string):
   element.value = value;
   element.setSelectionRange(value.length, value.length);
   await fire(element, "onChange");
+}
+
+/**
+ * A Dialog as the words and the controls in it. The real one needs a body to go to, a focus to trap
+ * and a page to stop from scrolling, so a test of what a dialog asks puts this in its place.
+ */
+export function PlainDialog(props: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description?: string;
+  children: ReactNode;
+}): ReactNode {
+  if (!props.open) return null;
+  const close = createElement("button", {
+    type: "button",
+    onClick: () => props.onOpenChange(false),
+  });
+  return createElement(
+    "dialog",
+    null,
+    createElement("h2", null, props.title),
+    createElement("p", null, props.description),
+    props.children,
+    close,
+  );
+}
+
+/** The one button that says this. */
+export function button(page: Mounted, text: string): MiniElement | undefined {
+  return page.all("button").find((one) => one.textContent === text);
+}
+
+/**
+ * Waits until nothing a client was asked for is on its way any more, however busy the machine is,
+ * and what it led to is on the page.
+ */
+export async function settled(client: {
+  isFetching: () => number;
+  isMutating: () => number;
+}): Promise<void> {
+  let quiet = 0;
+  for (let i = 0; i < 1_000 && quiet < 2; i += 1) {
+    await act(async () => Bun.sleep(2));
+    quiet = client.isFetching() + client.isMutating() === 0 ? quiet + 1 : 0;
+  }
 }
