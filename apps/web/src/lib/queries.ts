@@ -111,6 +111,11 @@ export function instanceSettingsQuery() {
   });
 }
 
+/** A hosted runner somebody is waiting for (ADR-0205). */
+export function onItsWay(runner: RunnerRow): boolean {
+  return runner.status === "starting" || runner.status === "pulling";
+}
+
 export function runnersQuery(workspaceId: string) {
   return queryOptions({
     queryKey: ["workspace", workspaceId, "runners"],
@@ -118,6 +123,8 @@ export function runnersQuery(workspaceId: string) {
       unwrap(
         await api.GET("/api/workspaces/{ws}/runners", { params: { path: { ws: workspaceId } } }),
       ).runners,
+    // The socket says when one starts and is there; how far a start is, only asking does.
+    refetchInterval: (query) => (query.state.data?.some(onItsWay) ? 3_000 : false),
   });
 }
 
