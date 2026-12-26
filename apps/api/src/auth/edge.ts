@@ -62,7 +62,9 @@ function refuseCrossOrigin(): PerchError {
  * are not affected: a browser cannot attach an Authorization header across origins without a
  * CORS approval Perch never gives, and a bearer request never reads the cookie.
  */
-export function crossOriginWrites(env: Pick<Env, "publicUrl" | "webDev">): MiddlewareHandler<AppEnv> {
+export function crossOriginWrites(
+  env: Pick<Env, "publicUrl" | "webDev">,
+): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     if (
       c.get("authKind") === "session" &&
