@@ -2818,6 +2818,7 @@ export type paths = {
                             encoding: "utf8" | "base64";
                             size: number;
                             truncated: boolean;
+                            version?: string;
                         };
                     };
                 };
@@ -3012,11 +3013,13 @@ export type paths = {
                         content: string;
                         /** @enum {string} */
                         encoding?: "utf8" | "base64";
+                        /** @description The version fs/read gave for the file this content was made from, or null for a file that is not to be there yet. When the file is anything else by now nothing is written, and the answer is a 409 whose details say reason: file_changed. Without it the write replaces what is there. */
+                        if_match?: string | null;
                     };
                 };
             };
             responses: {
-                /** @description Bytes written */
+                /** @description Bytes written, and the version of the file they made */
                 200: {
                     headers: {
                         [name: string]: unknown;
@@ -3024,6 +3027,7 @@ export type paths = {
                     content: {
                         "application/json": {
                             bytes: number;
+                            version?: string;
                         };
                     };
                 };
@@ -6666,8 +6670,26 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description Validation failed */
                 422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Policy violation */
+                451: {
                     headers: {
                         [name: string]: unknown;
                     };

@@ -173,8 +173,8 @@ each one resolves paths inside the project directory and goes through the policy
 | Method | Params (beyond `workspace_id`, `user_id`, `cap`) | Result |
 |---|---|---|
 | `fs.list` | `{project, path}` | `{entries: [{name, type: file\|dir\|symlink\|other, size, mtime}]}`, directories first |
-| `fs.read` | `{project, path}` | `{content, encoding: utf8\|base64, size, truncated}` (binary → base64; 2 MiB cap) |
-| `fs.write` | `{project, path, content, encoding?}` | `{bytes}`; emits `fs.changed {project, paths, kind}` |
+| `fs.read` | `{project, path, version?}` | `{content, encoding: utf8\|base64, size, truncated, version?}` (binary → base64; 2 MiB cap, and a cap that falls inside a character leaves that character out). `version` is a hash of the bytes, given when it is asked for and the whole file was read |
+| `fs.write` | `{project, path, content, encoding?, if_match?}` | `{bytes, version}`; emits `fs.changed {project, paths, kind}`. With `if_match` (a version, or `null` for no file yet) the write is refused with `conflict` (-32409) when the file is anything else by now (ADR-0207) |
 | `fs.stat` | `{project, path}` | `{exists, type?, size?, mtime?}` |
 | `fs.search` | `{project, query, glob?, limit?, regex?, ignoreCase?}` | `{matches: [{path, line, column, text}], truncated, tookMs, engine}` |
 | `git.status` | `{project}` | `{branch, tracking, ahead, behind, clean, files: [{path, index, workingTree}]}` |
@@ -189,6 +189,9 @@ each one resolves paths inside the project directory and goes through the policy
 | `worktree.remove` | `{project, branch}` | `{removed}` |
 | `ports.list` | | `{ports: [{port, pid?}]}` (Linux: /proc/net/tcp; macOS: lsof; Windows: netstat) |
 | `exec` | `{command, cwd, timeout}` | `{exitCode, stdout, stderr, timedOut, durationMs}` (1 MiB caps; the process tree is killed at the budget) |
+
+A UTF-8 byte-order mark is left out of what `fs.read` answers and put back by an `fs.write` of text to
+a file that has one, so that a file read and saved keeps it.
 
 `fs.search` is ripgrep (`rg --json`, literal by default, smart case) when the machine has it (the
 runner image does) and an in-process walk otherwise; both answer in path-then-line order. The

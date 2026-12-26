@@ -36,12 +36,18 @@ methods with the member as `user_id` (ADR-0071):
 | `GET …/fs/list?path=` | `fs.list` | `projects.read` |
 | `GET …/fs/read?path=` | `fs.read` | `projects.read` |
 | `GET …/fs/stat?path=` | `fs.stat` | `projects.read` |
-| `PUT …/fs/write` `{path, content, encoding?}` | `fs.write` (emits `project.updated` with `files`) | `projects.update` |
+| `PUT …/fs/write` `{path, content, encoding?, if_match?}` | `fs.write` (emits `project.updated` with `files`) | `projects.update` |
 | `GET …/fs/search?q=&glob=&limit=&regex=&ignore_case=` | `fs.search` | `projects.read` |
 
 Paths are validated at the api (relative, no `..`, no drive letters → 422) and again on the
 runner; a runner policy refusal (writing under `.git/`) is a 451 `policy_violation`; a project still
 setting up is a 409; a runner that is offline is a 409 too.
+
+`fs/read` answers with the file's `version`, a hash of its bytes, and `fs/write` with the version it
+made. Send the one you read as `if_match` and the write happens only while the file is still that one;
+otherwise nothing is written and the answer is a 409 whose `details.reason` is `file_changed`. `null`
+is for a file that is not to be there yet. Without `if_match` the write replaces what is there. A file
+that was read only in part has no version, and neither has one from a runner older than this.
 
 ## From code
 

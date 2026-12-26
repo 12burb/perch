@@ -8,7 +8,7 @@
  * its reading and writing with the requesting member's filesystem credentials (`asUserFs`), and
  * ripgrep runs as that member (ADR-0171).
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
   type Dirent,
@@ -22,7 +22,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
-import type { RunnerRequestParams } from "@perch/events";
+import { JSON_RPC_ERRORS, type RunnerRequestParams } from "@perch/events";
 import { childEnv } from "./env.ts";
 import { readRegularFile, writeRegularFile } from "./files.ts";
 import { asUser, asUserFs } from "./identity.ts";
@@ -102,6 +102,17 @@ export async function fsList(
   return { entries };
 }
 
+/** What one fs.read hands over at most, and so the largest file that has a version. */
+const MAX_READ_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Which bytes a file holds (ADR-0207). The bytes and not the clock: a build or a checkout that writes
+ * the same text again has not changed the file under anybody.
+ */
+function versionOf(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("base64url");
+}
+
 const BINARY_PROBE = 8000;
 
 function looksBinary(bytes: Uint8Array): boolean {
@@ -112,10 +123,16 @@ function looksBinary(bytes: Uint8Array): boolean {
 export async function fsRead(
   options: FsOptions,
   params: RunnerRequestParams<"fs.read">,
-): Promise<{ content: string; encoding: "utf8" | "base64"; size: number; truncated: boolean }> {
+): Promise<{
+  content: string;
+  encoding: "utf8" | "base64";
+  size: number;
+  truncated: boolean;
+  version?: string;
+}> {
   const dir = dirOf(options, params);
   enforce(options.policy, { kind: "fs.read", project: params.project, path: params.path });
-  const max = options.maxReadBytes ?? 2 * 1024 * 1024;
+  const max = options.maxReadBytes ?? MAX_READ_BYTES;
   // Only as much as the cap: a build artifact or a dump in the project is not read whole into the
   // runner's heap on every open, and `truncated` is answered from the size on disk.
   const { bytes, size } = asUserFs(params.user_id, () =>
@@ -126,53 +143,96 @@ export async function fsRead(
     }),
   );
   const truncated = size > max;
-  if (looksBinary(bytes)) {
-    return {
-      content: Buffer.from(bytes).toString("base64"),
-      encoding: "base64",
-      size,
-      truncated,
-    };
-  }
+  const about = {
+    size,
+    truncated,
+    ...(params.version && !truncated ? { version: versionOf(bytes) } : {}),
+  };
+  const binary = () =>
+    ({ content: Buffer.from(bytes).toString("base64"), encoding: "base64", ...about }) as const;
+  if (looksBinary(bytes)) return binary();
   try {
-    const content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    return { content, encoding: "utf8", size, truncated };
+    // `stream`: the cap can fall inside a character, and what is cut off there is not a wrong byte.
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    return { content: decoder.decode(bytes, { stream: truncated }), encoding: "utf8", ...about };
   } catch {
-    return {
-      content: Buffer.from(bytes).toString("base64"),
-      encoding: "base64",
-      size,
-      truncated,
-    };
+    return binary();
   }
+}
+
+/** A write based on a version of the file that is not there any more (ADR-0207). */
+export class FileChanged extends Error {
+  readonly code = JSON_RPC_ERRORS.conflict;
+  constructor(path: string, base: string | null) {
+    super(
+      base === null
+        ? `${path} is there already, so it was not written`
+        : `${path} has changed since it was read, so it was not written`,
+    );
+    this.name = "FileChanged";
+  }
+}
+
+const BYTE_ORDER_MARK = Buffer.from([0xef, 0xbb, 0xbf]);
+
+function startsWithMark(bytes: Uint8Array): boolean {
+  return BYTE_ORDER_MARK.equals(bytes.subarray(0, 3));
+}
+
+/** Whether the file on disk begins with the mark; one that cannot be read has none to keep. */
+function hasMark(target: string): boolean {
+  try {
+    return startsWithMark(readRegularFile(target, { maxBytes: 3 }).bytes);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The bytes a write puts on disk. A read leaves a byte-order mark out of the text (a parser would
+ * trip over it), so nobody who saves what they read knows there was one: it is put back here.
+ */
+function bytesToWrite(target: string, params: RunnerRequestParams<"fs.write">): Buffer {
+  if (params.encoding === "base64") return Buffer.from(params.content, "base64");
+  const bytes = Buffer.from(params.content, "utf8");
+  return !startsWithMark(bytes) && hasMark(target)
+    ? Buffer.concat([BYTE_ORDER_MARK, bytes])
+    : bytes;
 }
 
 export async function fsWrite(
   options: FsOptions,
   params: RunnerRequestParams<"fs.write">,
-): Promise<{ bytes: number }> {
+): Promise<{ bytes: number; version: string }> {
   const dir = dirOf(options, params);
-  const bytes =
-    params.encoding === "base64"
-      ? Buffer.from(params.content, "base64")
-      : Buffer.from(params.content, "utf8");
   // As the member: the file is theirs, the shared group's, group-writable (ADR-0171).
-  const { relPath, existed } = asUserFs(params.user_id, () => {
+  const { relPath, existed, bytes } = asUserFs(params.user_id, () => {
     // Never through a symlink: a link committed in a repository or made from a shell could point
     // a write at `.git` or outside the project, past the policy's paths (ADR-0164).
     const target = resolveInside(dir, params.path, { throughSymlinks: false });
     const rel = toPosix(relative(dir, target));
     enforce(options.policy, { kind: "fs.write", project: params.project, path: rel });
     const there = existsSync(target);
+    if (params.if_match !== undefined) {
+      const max = options.maxReadBytes ?? MAX_READ_BYTES;
+      const now = there ? readRegularFile(target, { maxBytes: max, name: params.path }) : null;
+      // One too large for a version is not the file anybody was given a version of.
+      const same =
+        now === null
+          ? params.if_match === null
+          : now.size <= max && versionOf(now.bytes) === params.if_match;
+      if (!same) throw new FileChanged(rel, params.if_match);
+    }
+    const content = bytesToWrite(target, params);
     mkdirSync(dirname(target), { recursive: true });
-    writeAtomically(target, bytes);
-    return { relPath: rel, existed: there };
+    writeAtomically(target, content);
+    return { relPath: rel, existed: there, bytes: content };
   });
   options.notify?.({
     method: "fs.changed",
     params: { project: params.project, paths: [relPath], kind: existed ? "change" : "create" },
   });
-  return { bytes: bytes.length };
+  return { bytes: bytes.length, version: versionOf(bytes) };
 }
 
 export async function fsStat(

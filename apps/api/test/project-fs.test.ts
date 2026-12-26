@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInProcessRunner } from "@perch/runner";
@@ -96,7 +96,7 @@ describe("project files api (task 1.6)", () => {
       method: "PUT",
       json: { path: "src/index.ts", content: "export const hello = 1;\n" },
     });
-    expect(written).toEqual({ status: 200, body: { bytes: 24 } });
+    expect(written).toEqual({ status: 200, body: { bytes: 24, version: expect.any(String) } });
     await call(`${fs}/write`, owner.cookie, {
       method: "PUT",
       json: { path: "README.md", content: "# Editor\n" },
@@ -131,6 +131,7 @@ describe("project files api (task 1.6)", () => {
       encoding: "utf8",
       size: 24,
       truncated: false,
+      version: (written.body as { version: string }).version,
     });
     const image = (await call(`${fs}/read?path=logo.png`, owner.cookie)) as {
       body: { encoding: string; content: string };
@@ -173,6 +174,58 @@ describe("project files api (task 1.6)", () => {
     // A member of another workspace sees nothing.
     const other = await signUp("Sam", "sam-fs@perch.test");
     expect((await call(`${fs}/list`, other.cookie)).status).toBe(404);
+  });
+
+  test("a save based on a file that has changed since is a conflict, and writes nothing (ADR-0207)", async () => {
+    const owner = await signUp("Uma", "uma-fs@perch.test");
+    const created = (await call("/api/workspaces", owner.cookie, {
+      method: "POST",
+      json: { name: "Shared Nest" },
+    })) as { body: { id: string } };
+    const ws = created.body.id;
+    const id = await readyProject(owner.cookie, ws, "Shared");
+    const fs = `/api/workspaces/${ws}/projects/${id}/fs`;
+    const write = async (json: object) =>
+      (await call(`${fs}/write`, owner.cookie, { method: "PUT", json })) as {
+        status: number;
+        body: { version: string; error: { code: string; details: unknown } };
+      };
+    const onDisk = join(projectsDir, ws, id, "config.ts");
+    await write({ path: "config.ts", content: "export const port = 1;\n" });
+    const opened = (await call(`${fs}/read?path=config.ts`, owner.cookie)) as {
+      body: { version: string };
+    };
+
+    // An agent, a colleague or a checkout in the terminal writes it meanwhile.
+    writeFileSync(onDisk, "export const port = 2;\n");
+    const events: string[] = [];
+    booted.bus.subscribe("project.updated", (e) => {
+      if (e.payload.projectId === id) events.push((e.payload.changes ?? []).join(","));
+    });
+    const mine = { path: "config.ts", content: "export const port = 3;\n" };
+    const late = await write({ ...mine, if_match: opened.body.version });
+    expect(late.status).toBe(409);
+    expect(late.body.error).toMatchObject({
+      code: "conflict",
+      details: { reason: "file_changed" },
+    });
+    expect(readFileSync(onDisk, "utf8")).toBe("export const port = 2;\n");
+    expect(events).toEqual([]);
+
+    // What the person was shown is what they may write over; the answer is the next save's base.
+    const now = (await call(`${fs}/read?path=config.ts`, owner.cookie)) as {
+      body: { version: string };
+    };
+    const kept = await write({ ...mine, if_match: now.body.version });
+    expect(kept.status).toBe(200);
+    const next = await write({ ...mine, content: "4\n", if_match: kept.body.version });
+    expect(next.status).toBe(200);
+    expect(readFileSync(onDisk, "utf8")).toBe("4\n");
+    // Null: only when there is none yet.
+    expect((await write({ ...mine, if_match: null })).status).toBe(409);
+    expect((await write({ ...mine, path: "new.ts", if_match: null })).status).toBe(200);
+    // A script that says nothing writes as it always did.
+    expect((await write(mine)).status).toBe(200);
   });
 
   test("a project that is not ready is a conflict", async () => {

@@ -13540,6 +13540,9 @@
                     },
                     "truncated": {
                       "type": "boolean"
+                    },
+                    "version": {
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -13812,6 +13815,15 @@
                       "utf8",
                       "base64"
                     ]
+                  },
+                  "if_match": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "The version fs/read gave for the file this content was made from, or null for a file that is not to be there yet. When the file is anything else by now nothing is written, and the answer is a 409 whose details say reason: file_changed. Without it the write replaces what is there."
                   }
                 },
                 "required": [
@@ -13824,14 +13836,18 @@
         },
         "responses": {
           "200": {
-            "description": "Bytes written",
+            "description": "Bytes written, and the version of the file they made",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
                   "properties": {
                     "bytes": {
-                      "type": "integer"
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "version": {
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -18550,8 +18566,28 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "451": {
+            "description": "Policy violation",
             "content": {
               "application/json": {
                 "schema": {
