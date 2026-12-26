@@ -398,15 +398,11 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     // Each of the project's own commands has ten minutes.
     mayStayQuiet(c);
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
-    const port = project.config.preview?.port;
-    const up = port
-      ? deps.runners.forWorkspace(ws).some((one) => one.ports.some((each) => each.port === port))
-      : false;
     const result = await deps.preflight.run({
       project,
       link,
       userId: user.id,
-      ...(up && port ? { port } : {}),
+      port: deps.previews.servingPort(project, user.id),
     });
 
     // A picture belongs in a file, not in a JSON body: the row points at it.
@@ -521,9 +517,12 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const project = await getProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
+    // A picture shows what the tab would: this project's page, and nothing else on the machine.
+    deps.previews.reach(ws, body.port, user.id, project.id);
     const raw = await runnerCall(link, "preview.screenshot", {
       workspace_id: ws,
       user_id: user.id,
+      project: project.id,
       port: body.port,
       path: body.path,
       ...(body.width === undefined ? {} : { width: body.width }),
@@ -589,9 +588,9 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const workspace = await findWorkspaceById(deps.db.db, ws);
     const project = workspace ? await getProject(deps.db.db, ws, projectId) : null;
     if (!workspace || !project) throw PerchError.notFound("project");
-    const ports = deps.previews.ports(workspace, project);
-    const shares = await deps.previews.shares(workspace, project);
     const userId = currentUser(c).id;
+    const ports = deps.previews.ports(workspace, project, userId);
+    const shares = await deps.previews.shares(workspace, project);
     const credential = c.get("credential");
     if (!credential) throw PerchError.forbidden("authentication required");
     const withTickets = await Promise.all(

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { schema } from "@perch/db";
@@ -7,6 +8,7 @@ import { connectRunner } from "@perch/runner";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
+import { type TunnelTarget, tunnelRequest } from "../src/services/preview-tunnel.ts";
 import { createRunner, mintRunnerToken } from "../src/services/runners.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -36,6 +38,19 @@ let devPort = 0;
 let streaming = 0;
 let projectsDir = "";
 
+function noise(length: number): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(length);
+  for (let at = 0; at < length; at += 65_536) crypto.getRandomValues(out.subarray(at, at + 65_536));
+  return out;
+}
+
+const BIG = noise(20 * 1024 * 1024);
+
+/** What came of a body: how much of it, and whether it is the same. */
+function sumOf(body: Uint8Array): string {
+  return `${body.byteLength} ${Bun.hash(body)}`;
+}
+
 const PAGE = "<!doctype html><title>laptop</title><h1 id=app>from the laptop</h1>";
 
 beforeAll(async () => {
@@ -57,7 +72,12 @@ beforeAll(async () => {
           host: request.headers.get("host"),
           cookie: request.headers.get("cookie"),
           forwardedHost: request.headers.get("x-forwarded-host"),
+          forwardedProto: request.headers.get("x-forwarded-proto"),
         });
+      }
+      if (url.pathname === "/big") return new Response(BIG);
+      if (url.pathname === "/sum") {
+        return request.arrayBuffer().then((body) => new Response(sumOf(new Uint8Array(body))));
       }
       if (url.pathname === "/go") {
         return new Response(null, {
@@ -104,7 +124,7 @@ beforeAll(async () => {
         ws.send(JSON.stringify({ type: "connected" }));
       },
       message(ws, message) {
-        ws.send(`echo:${String(message)}`);
+        ws.send(typeof message === "string" ? `echo:${message}` : message);
       },
     },
   });
@@ -197,7 +217,7 @@ describe("the preview tunnel (task 1.19)", () => {
     expect(entry?.link.info.kind).toBe("local");
     // Nothing to route to: the api has no address for this runner's ports.
     expect(entry?.link.info.preview_host).toBeUndefined();
-    const reach = booted.previews.reach(workspaceId, devPort);
+    const reach = booted.previews.reach(workspaceId, devPort, userId);
     expect(reach.kind).toBe("tunnel");
     expect(reach.runnerId).toBe(runnerId);
   }, 30_000);
@@ -299,6 +319,197 @@ describe("the preview tunnel (task 1.19)", () => {
     expect(frames[1]).toBe("echo:ping");
     socket.close();
   }, 60_000);
+
+  test("what the browser says as soon as the socket is open arrives, all of it and in order", async () => {
+    await untilListening(devPort);
+    const address = `${previews.replace("http", "ws")}/p/${workspaceId}/${devPort}/hmr`;
+    // Every socket is a race anew between the first words and the laptop's own connection.
+    for (let round = 0; round < 5; round += 1) {
+      const socket = new WebSocket(address, { headers: { cookie } } as unknown as string[]);
+      socket.binaryType = "arraybuffer";
+      const heard: string[] = [];
+      const all = new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`only heard ${heard}`)), 10_000);
+        socket.addEventListener("message", ({ data }: MessageEvent) => {
+          heard.push(typeof data === "string" ? data : `${new Uint8Array(data as ArrayBuffer)}`);
+          if (heard.length < 12) return;
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      await new Promise((up) => socket.addEventListener("open", up));
+      for (let i = 0; i < 10; i += 1) {
+        socket.send(`m${i}`);
+        await Bun.sleep(1);
+      }
+      socket.send(new Uint8Array([0, 159, 255]));
+      await all;
+      expect(heard).toEqual([
+        '{"type":"connected"}',
+        ...Array.from({ length: 10 }, (_, i) => `echo:m${i}`),
+        "0,159,255",
+      ]);
+      socket.close();
+    }
+  }, 60_000);
+
+  test("a large upload arrives whole, and so does a large answer", async () => {
+    await untilListening(devPort);
+    const body = noise(40 * 1024 * 1024);
+    const answer = await fetch(`${previews}/p/${workspaceId}/${devPort}/sum`, {
+      method: "POST",
+      headers: { cookie },
+      body,
+    });
+    expect(answer.status).toBe(200);
+    expect(await answer.text()).toBe(sumOf(body));
+    const big = await fetch(`${previews}/p/${workspaceId}/${devPort}/big`, { headers: { cookie } });
+    expect(sumOf(new Uint8Array(await big.arrayBuffer()))).toBe(sumOf(BIG));
+  }, 60_000);
+
+  test("with a runner from before either side acknowledged anything, it does as well", async () => {
+    await untilListening(devPort);
+    const link = booted.runners.get(runnerId)?.link as TunnelTarget["link"];
+    const older = {
+      ...link,
+      // It takes no notice of what it does not know, and says nothing of it in its answer.
+      call: (method: string, params: object, options?: object) =>
+        link.call(
+          method as "http.open",
+          { ...params, window: undefined } as Parameters<typeof link.call<"http.open">>[1],
+          options,
+        ),
+    } as TunnelTarget["link"];
+    const address = { proto: "http", host: "perch.test" } as const;
+    const target = { link: older, port: devPort, workspaceId, userId, address };
+    const body = noise(40 * 1024 * 1024);
+    const sent = new Request("https://perch.test/", { method: "POST", body });
+    const summed = await tunnelRequest(target, sent, "/sum");
+    expect(await summed.text()).toBe(sumOf(body));
+    const big = await tunnelRequest(target, new Request("https://perch.test/"), "/big");
+    expect(sumOf(new Uint8Array(await big.arrayBuffer()))).toBe(sumOf(BIG));
+  }, 60_000);
+
+  test("and has as long as it takes: the limit counts from the last of it", async () => {
+    await untilListening(devPort);
+    const link = booted.runners.get(runnerId)?.link as TunnelTarget["link"];
+    const address = { proto: "https", host: "perch.test" } as const;
+    const target = { link, port: devPort, workspaceId, userId, address };
+    const slow = (pieces: number) =>
+      new ReadableStream<Uint8Array>({
+        async start(controller) {
+          for (let sent = 0; sent < pieces; sent += 1) {
+            controller.enqueue(new Uint8Array(1_000));
+            await Bun.sleep(200);
+          }
+          controller.close();
+        },
+      });
+    const post = (path: string, body: ReadableStream<Uint8Array>) =>
+      tunnelRequest(target, new Request("https://perch.test/", { method: "POST", body }), path, {
+        timeoutMs: 1_000,
+      });
+    const answered = await post("/sum", slow(10));
+    expect(await answered.text()).toBe(sumOf(new Uint8Array(10_000)));
+    // A dev server that has it all and says nothing is another matter.
+    const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    try {
+      const waited = tunnelRequest(
+        { ...target, port: silent.port },
+        new Request("https://perch.test/"),
+        "/",
+        { timeoutMs: 500 },
+      );
+      await expect(waited).rejects.toThrow("did not answer in time");
+    } finally {
+      silent.stop(true);
+    }
+  }, 60_000);
+
+  test("behind a proxy that ends TLS the laptop is told so, once", async () => {
+    await untilListening(devPort);
+    const seen = await fetch(`${previews}/p/${workspaceId}/${devPort}/whoami`, {
+      headers: {
+        cookie: `${cookie}; sid=abc`,
+        "x-forwarded-proto": "https",
+        "x-forwarded-host": "perch.example.com:8443",
+      },
+    });
+    expect(await seen.json()).toEqual({
+      host: `127.0.0.1:${devPort}`,
+      // And has its own cookie back, and none of Perch's.
+      cookie: "sid=abc",
+      forwardedHost: "perch.example.com:8443",
+      forwardedProto: "https",
+    });
+  }, 30_000);
+
+  // Bun does not say when a browser is slow, and only Linux does otherwise (src/outflow.ts).
+  test.skipIf(process.platform !== "linux")(
+    "a browser that takes its time leaves a large answer on the laptop",
+    async () => {
+      // Where a project of the workspace would have it: the laptop looks at whose a port is.
+      const cwd = join(projectsDir, workspaceId, crypto.randomUUID());
+      mkdirSync(cwd, { recursive: true });
+      const flood = Bun.spawn(
+        [process.execPath, join(import.meta.dir, "fixtures", "flood-server.ts")],
+        { cwd, stdout: "pipe" },
+      );
+      try {
+        const said = await flood.stdout.getReader().read();
+        const port = Number(new TextDecoder().decode(said.value));
+        await untilListening(port);
+        const { port: listener, host } = new URL(previews);
+        const browser = connect(Number(listener), "127.0.0.1");
+        browser.write(
+          `GET /p/${workspaceId}/${port}/ HTTP/1.1\r\nHost: ${host}\r\nCookie: ${cookie}\r\n\r\n`,
+        );
+        const first = await new Promise<string>((resolve) => {
+          browser.once("data", (data) => {
+            browser.pause();
+            resolve(String(data));
+          });
+        });
+        expect(first).toStartWith("HTTP/1.1 200");
+        await Bun.sleep(1_500);
+        const handedOver = await (await fetch(`http://127.0.0.1:${port}/handed-over`)).text();
+        expect(Number(handedOver)).toBeLessThan(24 * 1024 * 1024);
+        browser.destroy();
+      } finally {
+        flood.kill();
+      }
+    },
+    60_000,
+  );
+
+  test("somebody else's laptop is not there for another member, and says so", async () => {
+    await untilListening(devPort);
+    const signedUp = await fetch(`${base}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({
+        name: "Robin",
+        email: "robin-tunnel@perch.test",
+        password: "correct horse battery staple",
+      }),
+    });
+    const theirs = signedUp.headers
+      .getSetCookie()
+      .map((one) => one.split(";")[0])
+      .join("; ");
+    const me = (await (await fetch(`${base}/api/me`, { headers: { cookie: theirs } })).json()) as {
+      id: string;
+    };
+    await booted.db.db
+      .insert(schema.memberships)
+      .values({ workspaceId, userId: me.id, role: "member" });
+    const answer = await fetch(`${previews}/p/${workspaceId}/${devPort}/`, {
+      headers: { cookie: theirs },
+    });
+    expect(answer.status).toBe(409);
+    const { error } = (await answer.json()) as { error: { message: string } };
+    expect(error.message).toContain("no runner online");
+  }, 30_000);
 
   test("a port the laptop is not serving fails as a preview, not as a hang", async () => {
     // Port 1 needs root to bind, so nothing of the laptop's is on it.

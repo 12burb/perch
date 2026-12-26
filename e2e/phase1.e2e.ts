@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { createWorkspace, signUp, uniqueEmail } from "./helpers.ts";
+import { serveVite, stopVite } from "./vite.ts";
 
 /**
  * Phase 1's exit criterion, as one spec (task 1.22; spec §2 "Phase 1 … Exit"):
@@ -104,6 +105,8 @@ const LANES: Record<string, Lane> = {
     env: "env: none",
   },
 };
+
+test.afterEach(stopVite);
 
 test("clone, ask, watch from a phone, review, commit, pull request", async ({ page }, info) => {
   test.setTimeout(300_000);
@@ -224,6 +227,7 @@ test("clone, ask, watch from a phone, review, commit, pull request", async ({ pa
   await pane.getByRole("button", { name: "Close session pane" }).click();
 
   // ── Watch it in Preview, from a phone ────────────────────────────────────────────────────────
+  await serveVite(page, slug, projectPath.split("/").pop() ?? "");
   await page.goto(`${projectPath}?view=preview&port=${world.vite.port}`);
   const preview = page.getByRole("region", { name: "Preview", exact: true });
   await expect(preview).toBeVisible({ timeout: 60_000 });

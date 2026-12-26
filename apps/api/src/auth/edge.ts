@@ -283,14 +283,44 @@ export function resolveClientAddress(
 
 const clientAddresses = new WeakMap<Request, string | undefined>();
 
+/** The address a browser asked for, as far as a trusted proxy in front has said (ADR-0209). */
+export type AskedAddress = { proto?: "http" | "https"; host?: string };
+const askedAddresses = new WeakMap<Request, AskedAddress>();
+
+/** What a trusted peer wrote itself is the last of a list; the rest is what it was sent. */
+function askedAddress(forwarded: { proto: string | undefined; host: string | undefined }) {
+  const last = (value: string | undefined) => value?.split(",").at(-1)?.trim() ?? "";
+  const proto = last(forwarded.proto).toLowerCase();
+  const host = last(forwarded.host);
+  return {
+    ...(proto === "https" || proto === "http" ? { proto } : {}),
+    ...(/^[\w.:[\]-]+$/.test(host) ? { host } : {}),
+  } satisfies AskedAddress;
+}
+
+/** Where the browser went, when a proxy that is believed about it stands in front; else nothing. */
+export function askedAddressOf(c: Context<AppEnv>): AskedAddress {
+  return askedAddresses.get(c.req.raw) ?? {};
+}
+
 /** Resolves the client address once per request, for the audit log and for better-auth. */
 export function clientAddress(trust: ProxyTrust): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     await trust.refresh();
+    const peer = peerOf(c);
+    if (peer && trust.trusts(normalizeAddress(peer))) {
+      askedAddresses.set(
+        c.req.raw,
+        askedAddress({
+          proto: c.req.header("x-forwarded-proto"),
+          host: c.req.header("x-forwarded-host"),
+        }),
+      );
+    }
     clientAddresses.set(
       c.req.raw,
       resolveClientAddress(
-        peerOf(c),
+        peer,
         { forwardedFor: c.req.header("x-forwarded-for"), realIp: c.req.header("x-real-ip") },
         trust,
       ),

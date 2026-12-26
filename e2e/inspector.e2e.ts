@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { createWorkspace, signUp, uniqueEmail } from "./helpers.ts";
+import { serveVite, stopVite } from "./vite.ts";
 
 /**
  * Task 2.16 (spec §5.6, §11): the inspector. The acceptance §11 names is the whole of it — click a
@@ -14,6 +15,8 @@ import { createWorkspace, signUp, uniqueEmail } from "./helpers.ts";
  */
 
 const VITE_PORT = Number(process.env.E2E_VITE_PORT ?? "3997");
+
+test.afterEach(stopVite);
 
 test("click a button in Preview, ask for a change, and the edit lands in the right file", async ({
   page,
@@ -48,6 +51,7 @@ test("click a button in Preview, ask for a change, and the edit lands in the rig
   });
   expect(seeded).toBe(200);
 
+  await serveVite(page, slug, "site");
   await page.goto(`/${slug}/code/site?view=preview&port=${VITE_PORT}`);
   const preview = page.getByRole("region", { name: "Preview", exact: true });
   await expect(preview).toBeVisible({ timeout: 30_000 });

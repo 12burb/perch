@@ -8,7 +8,6 @@
  * take.
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
-import type { Project } from "@perch/db";
 import {
   gitBranchResultSchema,
   gitCommitResultSchema,
@@ -101,16 +100,6 @@ function bare(row: PreflightRow) {
     ok: row.ok,
     ...(row.detail === undefined ? {} : { detail: row.detail }),
   };
-}
-
-/** The port this project's preview is on, when something is serving it. */
-function previewPort(deps: Deps, project: Project): number | undefined {
-  const configured = project.config.preview?.port;
-  if (!configured) return undefined;
-  for (const runner of deps.runners.forWorkspace(project.workspaceId)) {
-    if (runner.ports.some((one) => one.port === configured)) return configured;
-  }
-  return undefined;
 }
 
 const branchSchema = z
@@ -409,7 +398,7 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         project,
         link,
         userId: user.id,
-        ...(previewPort(deps, project) === undefined ? {} : { port: previewPort(deps, project) }),
+        port: deps.previews.servingPort(project, user.id),
       });
       if (!preflight.passed && preflight.verdict === "block") {
         // Not a new error code: §7.8's set is the set, and a push the project's own state refuses

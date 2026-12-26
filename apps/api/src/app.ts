@@ -41,7 +41,7 @@ import { registerMergeQueue } from "./routes/merge-queue.ts";
 import { registerMessages } from "./routes/messages.ts";
 import { registerPlanning } from "./routes/planning.ts";
 import { registerPolicy } from "./routes/policy.ts";
-import { isPreviewRequest, registerPreview } from "./routes/preview.ts";
+import { isPreviewRequest, registerHostPreviews, registerMovedPreviews } from "./routes/preview.ts";
 import { registerPreviews } from "./routes/previews.ts";
 import { registerProjectEnv } from "./routes/project-env.ts";
 import { registerProjectFs } from "./routes/project-fs.ts";
@@ -103,6 +103,9 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
   app.use("*", (c, next) =>
     isPreviewRequest(c.req.header("host"), deps.env.previewDomain) ? next() : headers(c, next),
   );
+  // Wildcard mode is decided on the Host header, so the preview proxy stands before every route of
+  // Perch's own: on a preview hostname, "/" is the dev server's, and "/api/auth" is too (spec §5.6).
+  registerHostPreviews(app, deps, options.ws);
   app.use("/api/*", async (c, next) => {
     const requested = c.req.header("perch-version");
     if (requested && !SUPPORTED_API_VERSIONS.includes(requested)) {
@@ -136,10 +139,8 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
     app.get("/api/runner", options.runnerChannel.handler);
     app.get("/api/runner/stream/:token", options.runnerChannel.streamHandler);
   }
-  // Wildcard mode is decided on the Host header, so the preview proxy is mounted before the api's
-  // own routes: on a preview hostname, "/" is the dev server's, not Perch's (spec §5.6). Path mode
-  // has a listener of its own (preview-app.ts); this one only points the way there.
-  registerPreview(app, deps, options.ws);
+  // Path mode has a listener of its own (preview-app.ts); this one only points the way there.
+  registerMovedPreviews(app, deps);
   app.use("/api/*", authenticate(deps));
   // A write the session cookie authenticates comes from Perch's own pages (ADR-0172): a same-site
   // preview's requests carry the cookie too, and Origin is what tells them apart.

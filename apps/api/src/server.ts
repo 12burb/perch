@@ -100,6 +100,7 @@ export function serve(
   }
   const previewPort = previews.port ?? env.previewPort;
   const previewUrl = previewOriginOf(env, previewPort);
+  if (server.port) booted.runners.listening(server.port);
   booted.previews.listening(previewPort, previewUrl);
   const url = `http://${hostname === "0.0.0.0" ? "localhost" : hostname}:${server.port}`;
   booted.log.info(

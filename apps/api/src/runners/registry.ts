@@ -4,10 +4,8 @@
  * Every runner is a RunnerLink; the registry tracks heartbeats and publishes runner.* bus events.
  */
 import type { Bus } from "@perch/bus";
-import type { RunnerLink } from "@perch/events";
+import { type ListeningPort, mayPreview, type RunnerLink } from "@perch/events";
 import { ids, span } from "../telemetry/tracing.ts";
-
-export type ListeningPort = { port: number; pid?: number };
 
 export type RegisteredRunner = {
   link: RunnerLink;
@@ -19,6 +17,8 @@ export type RegisteredRunner = {
   ports: ListeningPort[];
   /** The workspace a hosted runner belongs to; null for the laptop runner (every workspace). */
   workspaceId: string | null;
+  /** Whose machine it is, and it serves nobody else; null for a hosted or in-process runner. */
+  ownerUserId: string | null;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -84,10 +84,25 @@ type Entry = RegisteredRunner & { raw: RunnerLink; unsubscribe: () => void };
 
 export class RunnerRegistry {
   private readonly runners = new Map<string, Entry>();
+  /** What this process listens on: on its own machine the runner sees Perch too. */
+  private readonly own = new Set<number>();
 
   constructor(private readonly bus: Bus) {}
 
-  attach(raw: RunnerLink, options: { workspaceId?: string | null } = {}): RegisteredRunner {
+  /** Says where Perch itself listens, once it does. */
+  listening(port: number): void {
+    this.own.add(port);
+  }
+
+  /** Whether a port on this runner's machine is Perch's own, which is nobody's preview. */
+  isOwnPort(link: RunnerLink, port: number): boolean {
+    return this.own.has(port) && isInProcess(link);
+  }
+
+  attach(
+    raw: RunnerLink,
+    options: { workspaceId?: string | null; ownerUserId?: string | null } = {},
+  ): RegisteredRunner {
     // A runner that registers again while its previous socket lingers replaces it: the old link
     // is closed here (its own teardown then finds a newer entry and leaves it be, ADR-0163).
     const previous = this.runners.get(raw.id);
@@ -106,6 +121,7 @@ export class RunnerRegistry {
       sessions: [],
       ports: [],
       workspaceId: options.workspaceId ?? null,
+      ownerUserId: options.ownerUserId ?? null,
       unsubscribe: () => {},
     };
     entry.unsubscribe = link.onNotification((notification) => {
@@ -119,8 +135,9 @@ export class RunnerRegistry {
         // A new port on a workspace's runner is a preview candidate (spec §5.6); the shared and
         // in-process runners have no workspace to tell.
         if (entry.workspaceId && UUID.test(link.id)) {
-          for (const { port } of notification.params.ports) {
-            if (known.has(port)) continue;
+          for (const one of notification.params.ports) {
+            const { port } = one;
+            if (known.has(port) || !mayPreview(one, { workspaceId: entry.workspaceId })) continue;
             void this.bus
               .publish(
                 "preview.port_detected",
@@ -161,6 +178,16 @@ export class RunnerRegistry {
   /** Runners usable for a workspace: its own hosted runners plus every workspace-less (laptop) one. */
   forWorkspace(workspaceId: string): RegisteredRunner[] {
     return this.list().filter((r) => r.workspaceId === null || r.workspaceId === workspaceId);
+  }
+
+  /**
+   * Of those, the ones that serve this member: a machine somebody connected serves only them. The
+   * workspace's own come first, since what runs there is there for everybody.
+   */
+  forMember(workspaceId: string, userId: string): RegisteredRunner[] {
+    return this.forWorkspace(workspaceId)
+      .filter((r) => r.ownerUserId === null || r.ownerUserId === userId)
+      .sort((a, b) => Number(a.ownerUserId !== null) - Number(b.ownerUserId !== null));
   }
 
   async closeAll(): Promise<void> {

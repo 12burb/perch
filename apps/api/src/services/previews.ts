@@ -9,8 +9,12 @@
 import type { Bus } from "@perch/bus";
 import type { Db, PreviewShare, Project, Workspace } from "@perch/db";
 import {
+  dialAddress,
+  isLoopbackAddress,
+  type ListeningPort,
+  mayPreview,
+  ownedPortsResultSchema,
   type PreviewProcess,
-  portsListResultSchema,
   previewProcessSchema,
   type RunnerLink,
 } from "@perch/events";
@@ -39,6 +43,7 @@ import {
   listSharesForProject,
   revokeShare as revokeShareRow,
 } from "../repos/previews.ts";
+import { findProject } from "../repos/projects.ts";
 import { findMembership, findWorkspaceById, findWorkspaceBySlug } from "../repos/workspaces.ts";
 import { isInProcess, type RegisteredRunner, type RunnerRegistry } from "../runners/registry.ts";
 import { envFor } from "./project-env.ts";
@@ -91,7 +96,7 @@ export type OpenedBy = {
   workspaceId: string;
   userId: string;
   credential?: Credential;
-  share?: { id: string; expiresAt: Date };
+  share?: { id: string; projectId: string; expiresAt: Date };
 };
 
 /** The session or api token a ticket was minted for. */
@@ -109,9 +114,8 @@ export function previewsOff(): PerchError {
 }
 
 export class PreviewService {
-  /** Path mode's origin, and the port of the listener behind it. */
+  /** Path mode's origin. */
   #origin: string | undefined;
-  #listenerPort: number | undefined;
   /** What is still open through a preview, and how to end it. */
   readonly #open = new Map<OpenedBy, () => void>();
 
@@ -134,7 +138,7 @@ export class PreviewService {
 
   /** Says where the preview listener ended up, once it listens. */
   listening(port: number, origin: string | undefined): void {
-    this.#listenerPort = port;
+    this.deps.registry.listening(port);
     this.#origin = origin;
   }
 
@@ -221,30 +225,40 @@ export class PreviewService {
   }
 
   /**
-   * Where a port actually is. Only a runner this workspace uses, only a port it reported listening,
-   * and only a runner that told us where it can be reached.
+   * Where a port actually is, for this member. Only a runner that serves them, only a port one of
+   * the workspace's projects holds as far as the runner can tell (one project's, for a share of it),
+   * and never one of Perch's own.
    *
    * The direct lane — the api opening a connection to `host:port` itself — is taken only for a
    * runner whose `preview_host` the api can vouch for (see `trustedHostOf`), and only for a port
-   * that runner reported. Everything else goes through the tunnel, which reaches nothing but the
-   * runner's own ports, from the runner's own side.
+   * that runner reported and the api can reach there. Everything else goes through the tunnel, which
+   * reaches nothing but the runner's own ports, from the runner's own side.
    */
-  reach(workspaceId: string, port: number): PreviewReach {
-    const candidates = this.deps.registry.forWorkspace(workspaceId);
-    if (NEVER.has(port) || candidates.some((runner) => this.#isListener(runner, port))) {
+  reach(workspaceId: string, port: number, userId: string, projectId?: string): PreviewReach {
+    const { registry } = this.deps;
+    const candidates = registry.forMember(workspaceId, userId);
+    if (NEVER.has(port) || candidates.some(({ link }) => registry.isOwnPort(link, port))) {
       throw PerchError.forbidden("that port is not a preview");
     }
     if (candidates.length === 0) throw PerchError.conflict("this workspace has no runner online");
-    const listening = candidates.filter((runner) => runner.ports.some((p) => p.port === port));
-    const direct = listening.find((runner) => trustedHostOf(runner));
-    const host = direct ? trustedHostOf(direct) : undefined;
-    if (direct && host) {
-      return { kind: "direct", link: direct.link, runnerId: direct.link.id, host, port };
+    const held = candidates.flatMap((runner) =>
+      runner.ports.filter((one) => one.port === port).map((on) => ({ runner, on })),
+    );
+    const listening = held.filter(({ on }) => mayPreview(on, { workspaceId, project: projectId }));
+    if (held.length > 0 && listening.length === 0) {
+      throw PerchError.forbidden(
+        `what is on port ${port} is not this ${projectId ? "project" : "workspace"}'s`,
+        { port },
+      );
+    }
+    for (const { runner, on } of listening) {
+      const host = directHostOf(runner, on);
+      if (host) return { kind: "direct", link: runner.link, runnerId: runner.link.id, host, port };
     }
     // A port the poller has not caught up with yet is still worth trying on the workspace's own
     // runner: ports.changed is a hint, not a gate — for the tunnel, which cannot reach past the
-    // runner that serves it.
-    const pool = listening.length > 0 ? listening : candidates;
+    // runner that serves it, and where the runner looks at whose it is itself.
+    const pool = listening.length > 0 ? listening.map(({ runner }) => runner) : candidates;
     const tunnelled = pool.find((runner) => runner.link.openStream);
     if (!tunnelled) {
       throw PerchError.conflict("this workspace has no runner that can serve a preview", { port });
@@ -274,38 +288,54 @@ export class PreviewService {
     });
   }
 
-  /** Every port this workspace's runners are listening on, as URLs a browser can open. */
-  ports(workspace: Workspace, project: Project): PreviewPort[] {
+  /**
+   * Every port this project is serving where this member can reach it, as URLs a browser can open.
+   * A machine has other things listening on it, and so may the project next door.
+   */
+  ports(workspace: Workspace, project: Project, userId: string): PreviewPort[] {
     const configured = configuredPort(project);
+    const path = configPath(project);
     const seen = new Map<number, PreviewPort>();
-    for (const runner of this.deps.registry.forWorkspace(workspace.id)) {
-      // Either lane will do: a hosted runner is proxied to, a laptop is tunnelled through.
-      if (!trustedHostOf(runner) && !runner.link.openStream) continue;
-      for (const { port } of runner.ports) {
-        if (NEVER.has(port) || seen.has(port) || this.#isListener(runner, port)) continue;
-        seen.set(port, {
-          port,
-          runnerId: runner.link.id,
-          url: this.urlFor(workspace, port, configPath(project)),
-          configured: port === configured,
-        });
-      }
+    for (const { port, runner } of this.#held(project, userId)) {
+      if (seen.has(port)) continue;
+      seen.set(port, {
+        port,
+        runnerId: runner.link.id,
+        url: this.urlFor(workspace, port, path),
+        configured: port === configured,
+      });
     }
     // A configured port that is not up yet still belongs on the card: that is the Start button.
     if (configured && !seen.has(configured)) {
       seen.set(configured, {
         port: configured,
         runnerId: "",
-        url: this.urlFor(workspace, configured, configPath(project)),
+        url: this.urlFor(workspace, configured, path),
         configured: true,
       });
     }
     return [...seen.values()].sort((a, b) => a.port - b.port);
   }
 
-  /** On this machine the runner sees the preview listener too, and it is no preview of itself. */
-  #isListener(runner: RegisteredRunner, port: number): boolean {
-    return port === this.#listenerPort && isInProcess(runner.link);
+  /** The port the project's config names, while the project's own dev server is on it. */
+  servingPort(project: Project, userId: string): number | undefined {
+    const configured = configuredPort(project);
+    return this.#held(project, userId).some(({ port }) => port === configured)
+      ? configured
+      : undefined;
+  }
+
+  #held(project: Project, userId: string): { port: number; runner: RegisteredRunner }[] {
+    const { registry } = this.deps;
+    const of = { workspaceId: project.workspaceId, project: project.id };
+    return registry.forMember(project.workspaceId, userId).flatMap((runner) => {
+      // Either lane will do: a hosted runner is proxied to, a laptop is tunnelled through.
+      if (!trustedHostOf(runner) && !runner.link.openStream) return [];
+      return runner.ports
+        .filter((on) => !NEVER.has(on.port) && mayPreview(on, of))
+        .filter(({ port }) => !registry.isOwnPort(runner.link, port))
+        .map(({ port }) => ({ port, runner }));
+    });
   }
 
   #address(workspace: Workspace, port: number, path: string) {
@@ -379,7 +409,7 @@ export class PreviewService {
     userId: string;
     by: ActorContext;
   }): Promise<{ share: PreviewShare; url: string; token: string }> {
-    const reach = this.reach(input.workspace.id, input.port);
+    const reach = this.reach(input.workspace.id, input.port, input.userId, input.project.id);
     const ms = Math.min(input.expiresInMs ?? SHARE_DEFAULT_MS, SHARE_MAX_MS);
     const token = mintShareToken();
     const path = input.path ?? configPath(input.project);
@@ -440,6 +470,18 @@ function trustedHostOf(runner: RegisteredRunner): string | undefined {
   return isInProcess(runner.link) || runner.link.info.kind === "hosted" ? host : undefined;
 }
 
+/**
+ * Where the api itself finds this port, if it can. What is bound to a container's own loopback is not
+ * there for the api, and most dev servers are unless they are told otherwise (ADR-0209); in laptop mode
+ * the api is on that machine, and dials whatever address it is.
+ */
+function directHostOf(runner: RegisteredRunner, on: ListeningPort): string | undefined {
+  const host = trustedHostOf(runner);
+  if (!host) return undefined;
+  if (isInProcess(runner.link)) return on.address ? dialAddress(on.address) : host;
+  return isLoopbackAddress(on.address) ? undefined : host;
+}
+
 /** The dev server port the project's own config names (spec §5.1 `preview.port`). */
 export function configuredPort(project: Project): number | undefined {
   return project.config?.preview?.port;
@@ -471,30 +513,66 @@ export const PREVIEW_START_MS = 45_000;
 
 export type PreviewRunState = PreviewProcess & { port: number | null; serving: boolean };
 
-/** Is the port up, asked of the runner rather than of the registry's last notification? */
-async function serving(
+/**
+ * Whether the project's dev server is on its port, asked of the runner rather than of the registry's
+ * last notification; and what is, when it is something else.
+ */
+async function onPort(
+  deps: PreviewRunDeps,
   link: RunnerLink,
   project: Project,
   userId: string,
-  port: number | null,
-): Promise<boolean> {
-  if (port === null) return false;
+): Promise<{ serving: boolean; taken?: ListeningPort | "perch" }> {
+  const port = configuredPort(project);
+  if (port === undefined) return { serving: false };
+  if (deps.registry.isOwnPort(link, port)) return { serving: false, taken: "perch" };
   const raw = await runnerCall(link, "ports.list", {
     workspace_id: project.workspaceId,
     user_id: userId,
+    owners: true,
   });
-  const ports = portsListResultSchema.parse(raw);
-  return ports.ports.some((p) => p.port === port);
+  const on = ownedPortsResultSchema.parse(raw).ports.find((one) => one.port === port);
+  if (!on) return { serving: false };
+  return mayPreview(on, { workspaceId: project.workspaceId, project: project.id })
+    ? { serving: true }
+    : { serving: false, taken: on };
+}
+
+/** What Start says when somebody else has the project's port. */
+async function portTaken(
+  deps: PreviewRunDeps,
+  project: Project,
+  by: ListeningPort | "perch",
+): Promise<PerchError> {
+  const port = configuredPort(project);
+  const owner = by === "perch" ? null : by.owner;
+  const neighbour =
+    owner?.workspace_id === project.workspaceId
+      ? await findProject(deps.db, project.workspaceId, owner.project)
+      : null;
+  const who =
+    by === "perch"
+      ? "Perch itself"
+      : neighbour
+        ? `the project ${neighbour.name}`
+        : owner
+          ? "another project"
+          : `another program on that machine${by.pid === undefined ? "" : ` (pid ${by.pid})`}`;
+  return PerchError.conflict(
+    `port ${port} is taken by ${who}: stop it, or give this project another port, in preview.port and in the command that starts it`,
+    { port, reason: "port_taken" },
+  );
 }
 
 async function runState(
+  deps: PreviewRunDeps,
   link: RunnerLink,
   project: Project,
   userId: string,
   process: PreviewProcess,
 ): Promise<PreviewRunState> {
-  const port = configuredPort(project) ?? null;
-  return { ...process, port, serving: await serving(link, project, userId, port) };
+  const { serving } = await onPort(deps, link, project, userId);
+  return { ...process, port: configuredPort(project) ?? null, serving };
 }
 
 export async function previewStatus(
@@ -508,7 +586,7 @@ export async function previewStatus(
     user_id: userId,
     project: project.id,
   });
-  return runState(link, project, userId, previewProcessSchema.parse(raw));
+  return runState(deps, link, project, userId, previewProcessSchema.parse(raw));
 }
 
 export async function startPreview(
@@ -527,8 +605,11 @@ export async function startPreview(
   }
   const link = await projectRunnerLink(deps, project, userId);
   const port = configuredPort(project) ?? null;
+  const before = await onPort(deps, link, project, userId);
+  // A second one could not have the port, and showing the first as this project's would be a lie.
+  if (before.taken) throw await portTaken(deps, project, before.taken);
   // Already serving: Start is a no-op with a truthful answer, not a second dev server.
-  if (await serving(link, project, userId, port)) {
+  if (before.serving) {
     const raw = await runnerCall(link, "preview.status", {
       workspace_id: project.workspaceId,
       user_id: userId,
@@ -556,7 +637,7 @@ export async function startPreview(
   // Wait for the port, so "Start" means the preview is there when the button comes back.
   const deadline = Date.now() + (options.waitMs ?? PREVIEW_START_MS);
   for (;;) {
-    if (await serving(link, project, userId, port)) break;
+    if ((await onPort(deps, link, project, userId)).serving) break;
     if (Date.now() >= deadline) break;
     await Bun.sleep(400);
   }
@@ -565,13 +646,8 @@ export async function startPreview(
     user_id: userId,
     project: project.id,
   });
-  const after = previewProcessSchema.parse(latest);
-  return {
-    ...after,
-    started: process.started,
-    port,
-    serving: await serving(link, project, userId, port),
-  };
+  const after = await runState(deps, link, project, userId, previewProcessSchema.parse(latest));
+  return { ...after, started: process.started };
 }
 
 export async function stopPreview(
@@ -591,5 +667,5 @@ export async function stopPreview(
     { workspaceId: project.workspaceId, projectId: project.id, changes: ["preview"] },
     by,
   );
-  return runState(link, project, userId, previewProcessSchema.parse(raw));
+  return runState(deps, link, project, userId, previewProcessSchema.parse(raw));
 }
