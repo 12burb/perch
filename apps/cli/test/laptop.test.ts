@@ -162,6 +162,36 @@ describe("laptop mode (task 0.14)", () => {
     }
   }, 90_000);
 
+  test("previews have a port of their own, and a second Perch finds itself another", async () => {
+    const own = mkdtempSync(join(tmpdir(), "perch-previews-"));
+    // Something of this machine's on the port previews would have had.
+    const other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("mine") });
+    const taken = other.port as number;
+    try {
+      const laptop = await startLaptop({
+        dataDir: own,
+        port: 0,
+        defaultPreviewPort: taken,
+        logLevel: "silent",
+      });
+      const previews = new URL(laptop.previewUrl ?? "");
+      expect(previews.origin).not.toBe(new URL(laptop.url).origin);
+      expect(Number(previews.port)).not.toBe(taken);
+      // Previews, and nothing else of Perch.
+      expect((await fetch(`${previews.origin}/api/health`)).status).toBe(404);
+      await laptop.stop();
+      await expect(fetch(previews.origin)).rejects.toThrow();
+      // Asked for by name, that port or nothing: and the data directory is let go of again.
+      await expect(
+        startLaptop({ dataDir: own, port: 0, previewPort: taken, logLevel: "silent" }),
+      ).rejects.toThrow(`port ${taken}, which previews are served on, is taken`);
+      lockDataDir(own, "test").release();
+    } finally {
+      other.stop(true);
+      rmSync(own, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 90_000);
+
   test("perch doctor reports the data dir, database, and tools", async () => {
     const checks = await collectChecks({ dataDir, port: 0, host: "127.0.0.1" });
     const byName = Object.fromEntries(checks.map((c) => [c.name, c]));
@@ -171,6 +201,7 @@ describe("laptop mode (task 0.14)", () => {
     expect(byName["database (PGlite)"]?.detail).toContain("0 applied now");
     expect(byName["master key"]?.detail).toContain("master.key");
     expect(formatChecks(checks)).toContain("ok    bun");
+    expect(checks.map((c) => c.name)).toContain("port 7373 (previews)");
     expect(checks.filter((c) => c.required && !c.ok)).toEqual([]);
   }, 60_000);
 

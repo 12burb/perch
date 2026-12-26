@@ -89,11 +89,12 @@ the compiled binary) on Linux, macOS, and Windows on every push.
 ### One container (Docker)
 
 ```sh
-docker run -d --name perch -p 127.0.0.1:7372:7372 -v perch-data:/data ghcr.io/12burb/perch
+docker run -d --name perch -p 127.0.0.1:7372:7372 -p 127.0.0.1:7373:7373 -v perch-data:/data ghcr.io/12burb/perch
 ```
 
 Then open <http://localhost:7372>. The whole of laptop mode in one container, with the agent CLIs in
-it and your data in one volume. Settings, your own models, backups and upgrades:
+it and your data in one volume. (7373 is where previews of your projects run, on an address apart from
+Perch's.) Settings, your own models, backups and upgrades:
 [`docs/docker.md`](docs/docker.md).
 
 ### Desktop app (laptop mode in a window)

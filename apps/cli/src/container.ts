@@ -8,7 +8,7 @@
 import { accessSync, chmodSync, constants, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "./index.ts";
-import { CONTAINER_PORT, dataDirFrom } from "./paths.ts";
+import { CONTAINER_PORT, CONTAINER_PREVIEW_PORT, dataDirFrom } from "./paths.ts";
 
 /** sysexits' EX_CONFIG: it starts once the volume is fixed. */
 const EXIT_CONFIG = 78;
@@ -29,7 +29,11 @@ export function containerArgv(
   const asksVersion = first === "-v" || first === "--version";
   const command = !asksVersion && (first === "" || first.startsWith("-")) ? "dev" : first;
   if (!SERVES.has(command)) return [...given];
+  // The preview port is named, so it is this one or a start that says why not: a free one instead
+  // would be a port nobody published.
+  const previewPort = env.PERCH_PREVIEW_PORT || String(CONTAINER_PREVIEW_PORT);
   const flags = ["--host", "0.0.0.0", "--port", String(CONTAINER_PORT)];
+  flags.push("--preview-port", previewPort);
   if (env.PERCH_PUBLIC_URL) flags.push("--public-url", env.PERCH_PUBLIC_URL);
   return [command, ...flags, ...given.slice(command === first ? 1 : 0)];
 }

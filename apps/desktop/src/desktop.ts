@@ -18,7 +18,8 @@ Perch on this machine, in its own window: api, web, and the in-process runner on
 
 Options:
   --url <url>         open an existing Perch (a team instance) instead of running laptop mode
-  --port <n>          laptop-mode port (default: ${DEFAULT_PORT}); a Perch already listening there is reused
+  --port <n>          laptop-mode port (default: ${DEFAULT_PORT}); a Perch already listening there is reused.
+                      Previews have the port after it to themselves, or a free one when it is taken
   --data-dir <path>   PGlite, files, the master key, and the window's browsing data (default: ~/.perch)
   --log-level <lvl>   trace|debug|info|warn|error|fatal|silent (default: ${DEFAULT_LOG_LEVEL})
   --check             load the platform webview and exit (for doctor and CI)
@@ -126,6 +127,15 @@ export function laptopUrl(port: number): string {
   return `http://localhost:${port}`;
 }
 
+/**
+ * Where previews go (ADR-0197): the app's own port plus one. The app's window is one origin and what
+ * it previews is another. For a random port (--smoke) it is left to the server to find one too.
+ */
+export function previewPortFor(port: number): number | undefined {
+  if (port === 0) return undefined;
+  return port === 65535 ? port - 1 : port + 1;
+}
+
 /** True when a Perch api answers at the origin (any mode); false for nothing, or something else. */
 export async function probePerch(
   url: string,
@@ -172,6 +182,8 @@ export type DesktopDeps = {
     host: string;
     publicUrl: string;
     logLevel: string;
+    /** Tried first for previews; a free port when something else has it. */
+    defaultPreviewPort?: number | undefined;
   }) => Promise<LaptopHandle>;
   /** Opens the window and resolves when it has been closed, with what it could observe. */
   openWindow: (request: WindowRequest) => Promise<OpenedWindowReport>;
@@ -273,6 +285,7 @@ export async function runDesktop(argv: string[], deps: DesktopDeps): Promise<num
           host: "127.0.0.1",
           publicUrl: args.publicUrl ?? laptopUrl(args.port),
           logLevel: args.logLevel,
+          defaultPreviewPort: previewPortFor(args.port),
         });
       } catch (error) {
         deps.error(`perch-desktop: laptop mode could not start: ${message(error)}`);
@@ -310,6 +323,7 @@ export async function runDesktop(argv: string[], deps: DesktopDeps): Promise<num
           host: "127.0.0.1",
           publicUrl: url,
           logLevel: args.logLevel,
+          defaultPreviewPort: previewPortFor(args.port),
         });
       } catch (error) {
         // The data directory's lock names who holds it (ADR-0175): `perch dev` on another port,

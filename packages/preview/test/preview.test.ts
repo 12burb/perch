@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
+  confineCookie,
+  downstreamHeaders,
   downstreamResponse,
   hashShareToken,
   mintShareToken,
@@ -83,14 +85,21 @@ describe("where a preview lives", () => {
   });
 
   test("a URL is only offered in a mode the instance can actually serve", () => {
-    const base = { publicUrl: "https://perch.test", workspaceId: "ws-1", port: 5173 };
+    const base = {
+      publicUrl: "https://perch.test",
+      previewOrigin: "https://perch.test:8443",
+      workspaceId: "ws-1",
+      port: 5173,
+    };
     expect(previewUrl({ ...base, previewDomain: DOMAIN, workspaceSlug: "nest" })).toBe(
       `https://5173--nest.${DOMAIN}/`,
     );
     // No preview domain, or a slug DNS could not carry: path mode.
-    expect(previewUrl({ ...base, workspaceSlug: "nest" })).toBe("https://perch.test/p/ws-1/5173/");
+    expect(previewUrl({ ...base, workspaceSlug: "nest" })).toBe(
+      "https://perch.test:8443/p/ws-1/5173/",
+    );
     expect(previewUrl({ ...base, previewDomain: DOMAIN, workspaceSlug: "a nest!" })).toBe(
-      "https://perch.test/p/ws-1/5173/",
+      "https://perch.test:8443/p/ws-1/5173/",
     );
     // Laptop mode is plain HTTP on its own port, and a preview of it says so: Perch answers the
     // preview hostname on the same listener.
@@ -102,19 +111,39 @@ describe("where a preview lives", () => {
         workspaceSlug: "nest",
       }),
     ).toBe(`http://5173--nest.${DOMAIN}:3000/`);
-    expect(previewUrl({ ...base, path: "/about" })).toBe("https://perch.test/p/ws-1/5173/about");
+    expect(previewUrl({ ...base, path: "/about" })).toBe(
+      "https://perch.test:8443/p/ws-1/5173/about",
+    );
+  });
+
+  test("and never on Perch's own origin, however it is spelled (ADR-0197)", () => {
+    const base = { publicUrl: "https://perch.test", workspaceId: "ws-1", port: 5173 };
+    for (const previewOrigin of [
+      undefined,
+      null,
+      "",
+      "https://perch.test",
+      "https://perch.test/",
+      "https://PERCH.test:443",
+      "not an address",
+    ]) {
+      expect(previewUrl({ ...base, previewOrigin }), String(previewOrigin)).toBeNull();
+      expect(shareUrl({ ...base, previewOrigin, token: "tok" }), String(previewOrigin)).toBeNull();
+    }
   });
 
   test("a share link is that URL with its token on it", () => {
     const url = new URL(
       shareUrl({
         publicUrl: "https://perch.test",
+        previewOrigin: "https://perch.test:8443",
         workspaceId: "ws-1",
         port: 5173,
         path: "/about",
         token: "tok_123",
-      }),
+      }) ?? "",
     );
+    expect(url.origin).toBe("https://perch.test:8443");
     expect(url.pathname).toBe("/p/ws-1/5173/about");
     expect(url.searchParams.get(SHARE_QUERY)).toBe("tok_123");
   });
@@ -172,6 +201,45 @@ describe("the proxy", () => {
     expect(out.headers.get("transfer-encoding")).toBeNull();
     expect(out.headers.get("set-cookie")).toBe("sid=1; Path=/");
     expect(out.headers.get("cache-control")).toBe("no-store");
+  });
+
+  test("no answer sets a cookie Perch would read, or one for the whole site", () => {
+    // Cookies know a host and not its ports, so what a dev server sets, Perch is sent.
+    for (const perchs of [
+      "better-auth.session_token=x; Path=/api",
+      "__Secure-better-auth.session_token=x; Path=/; Secure",
+      "__Host-Http-better-auth.session_data=x; Path=/; Secure; HttpOnly",
+      "Better-Auth.session_token=x",
+      "perch_preview_ticket=x; Path=/",
+      // A cookie with no name is sent back as its value alone.
+      "=better-auth.session_token=x; Path=/",
+      "  = perch_preview_share=x",
+    ]) {
+      expect(confineCookie(perchs), perchs).toBeNull();
+    }
+    expect(confineCookie("sid=1; Domain=.perch.test; Path=/; domain = perch.test; HttpOnly")).toBe(
+      "sid=1; Path=/; HttpOnly",
+    );
+    expect(confineCookie("domain=mine; Path=/")).toBe("domain=mine; Path=/");
+    expect(confineCookie("not-better-auth=mine")).toBe("not-better-auth=mine");
+  });
+
+  test("an answer cannot reach past the preview it is from", () => {
+    const upstream: [string, string][] = [
+      ["set-cookie", "sid=1; Domain=perch.test"],
+      ["set-cookie", "perch_preview_share=x"],
+      ["set-cookie", "theme=dark"],
+      ["clear-site-data", '"cookies"'],
+      ["service-worker-allowed", "/"],
+    ];
+    const shared = downstreamHeaders(upstream, { target, prefix: "/p/ws-1/5173" });
+    expect(shared.getSetCookie()).toEqual(["sid=1", "theme=dark"]);
+    expect(shared.get("clear-site-data")).toBeNull();
+    expect(shared.get("service-worker-allowed")).toBeNull();
+    // On a hostname of its own the whole origin is the preview's, and its worker may have all of it.
+    const alone = downstreamHeaders(upstream, { target });
+    expect(alone.getSetCookie()).toEqual(["sid=1", "theme=dark"]);
+    expect(alone.get("service-worker-allowed")).toBe("/");
   });
 
   test("a real round trip against a real server, streamed", async () => {

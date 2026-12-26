@@ -253,7 +253,7 @@ jobs:
         run: docker build -f deploy/Dockerfile.runner --target one -t "$IMAGE" --build-arg PERCH_VERSION=ci --build-arg PERCH_COMMIT=${{ github.sha }} .
       - name: docker run, the way docs/docker.md says
         run: |
-          docker run -d --name perch --stop-timeout 30 -p 127.0.0.1:7372:7372 -v perch-data:/data \
+          docker run -d --name perch --stop-timeout 30 -p 127.0.0.1:7372:7372 -p 127.0.0.1:7373:7373 -v perch-data:/data \
             --cap-drop ALL --security-opt no-new-privileges "$IMAGE"
           timeout 180 sh -c 'until [ "$(docker inspect -f "{{.State.Health.Status}}" perch)" = healthy ]; do sleep 2; done'
           test "$(docker exec perch id -u)" = 1000

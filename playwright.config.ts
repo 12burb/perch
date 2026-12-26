@@ -11,7 +11,9 @@ const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE;
  * are then same-site with Perch, so the cookie that lets a member into a framed preview survives
  * (ADR-0084), and every `.localhost` name is both resolved and trusted by the browser — a secure
  * context, which passkeys and WebCrypto need. It is the layout the docs recommend for a real
- * instance, with `localhost` standing in for the domain.
+ * instance, with `localhost` standing in for the domain. Path-mode previews are on the same host at
+ * E2E_PREVIEW_PORT (3996), which is an origin of their own as well (ADR-0197); the Preview tab uses
+ * them in `preview-origin.e2e.ts`, on a Perch without a preview domain.
  */
 const baseURL = process.env.E2E_BASE_URL ?? "http://perch.localhost:3999";
 /**

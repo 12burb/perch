@@ -97,13 +97,11 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
   // address, with X-Forwarded-For believed only from a trusted proxy.
   app.use("*", hostGuard(deps.env));
   app.use("*", clientAddress(new ProxyTrust(deps.env.trustedProxies)));
-  // Perch's own framing and isolation headers; a preview's response is the dev server's and must
-  // not inherit them, or the Preview tab could not frame it (spec §5.6).
+  // Perch's own framing and isolation headers; a preview hostname's response is the dev server's and
+  // must not inherit them, or the Preview tab could not frame it (spec §5.6).
   const headers = secureHeaders({ crossOriginEmbedderPolicy: false });
   app.use("*", (c, next) =>
-    isPreviewRequest(c.req.header("host"), new URL(c.req.url).pathname, deps.env.previewDomain)
-      ? next()
-      : headers(c, next),
+    isPreviewRequest(c.req.header("host"), deps.env.previewDomain) ? next() : headers(c, next),
   );
   app.use("/api/*", async (c, next) => {
     const requested = c.req.header("perch-version");
@@ -139,7 +137,8 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
     app.get("/api/runner/stream/:token", options.runnerChannel.streamHandler);
   }
   // Wildcard mode is decided on the Host header, so the preview proxy is mounted before the api's
-  // own routes: on a preview hostname, "/" is the dev server's, not Perch's (spec §5.6).
+  // own routes: on a preview hostname, "/" is the dev server's, not Perch's (spec §5.6). Path mode
+  // has a listener of its own (preview-app.ts); this one only points the way there.
   registerPreview(app, deps, options.ws);
   app.use("/api/*", authenticate(deps));
   // A write the session cookie authenticates comes from Perch's own pages (ADR-0172): a same-site

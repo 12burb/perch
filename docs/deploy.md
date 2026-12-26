@@ -11,6 +11,7 @@ Just you, or a few people who trust each other? [One container](docker.md) is le
 
 ```sh
 perch init --dir ./perch --public-url https://perch.example.com
+# optional: --preview-url https://perch-previews.example.com (default: the public host on port 8443)
 # optional: --preview-domain preview.example.com --dns-provider cloudflare --dns-token <token>
 # optional: --telemetry (off by default; the wizard asks too)
 ```
@@ -19,9 +20,9 @@ perch init --dir ./perch --public-url https://perch.example.com
 
 | File | Contents |
 |---|---|
-| `.env` (mode 600) | `PERCH_PUBLIC_URL`, a generated `PERCH_MASTER_KEY` (32 random bytes, base64), a generated `POSTGRES_PASSWORD`, `PERCH_IMAGE_TAG` pinned to the CLI's release, `PERCH_TELEMETRY`, and commented optional settings |
+| `.env` (mode 600) | `PERCH_PUBLIC_URL`, `PERCH_PREVIEW_URL`, a generated `PERCH_MASTER_KEY` (32 random bytes, base64), a generated `POSTGRES_PASSWORD`, `PERCH_IMAGE_TAG` pinned to the CLI's release, `PERCH_TELEMETRY`, and commented optional settings |
 | `docker-compose.yml` | the pinned compose file from `deploy/` |
-| `Caddyfile` | `{$PERCH_PUBLIC_URL}` → `api:3000`, plus the `*.{$PERCH_PREVIEW_DOMAIN}` wildcard block when a preview domain was given |
+| `Caddyfile` | `{$PERCH_PUBLIC_URL}` → `api:3000`, `{$PERCH_PREVIEW_URL}` → `api:7373`, plus the `*.{$PERCH_PREVIEW_DOMAIN}` wildcard block when a preview domain was given |
 
 `--force` writes over files that are there, to take a newer compose file, say. The existing `.env`'s
 `PERCH_MASTER_KEY` and `POSTGRES_PASSWORD` are kept, since the vault and the database are locked with
@@ -57,8 +58,10 @@ Engine; a deployment written by `perch init` before this has to take the new `su
 [`docker-compose.yml`](../deploy/docker-compose.yml), or it restarts with `EACCES` and no runner
 ever starts.
 
-DNS must point the public hostname at the host; Caddy obtains the certificate automatically. With a
-preview domain, `*.<domain>` needs a wildcard DNS record and the DNS-challenge token (`CADDY_DNS_PROVIDER`,
+DNS must point the public hostname at the host; Caddy obtains the certificate automatically. Ports 80,
+443 and 8443 have to be open to the people who use it: 8443 is where
+[previews](previews.md#path-modes-address) are, on the same hostname and certificate. With a preview
+domain, `*.<domain>` needs a wildcard DNS record and the DNS-challenge token (`CADDY_DNS_PROVIDER`,
 `CADDY_DNS_TOKEN`; the image is built with the matching `caddy-dns` module, see `deploy/Dockerfile.caddy`).
 
 ## 3. Finish setup in the browser
@@ -95,9 +98,20 @@ the others for that address, and an invite never gives more than its sender coul
   now; the same entrypoint's `restore <dir>` loads one into an empty database. The vault key is
   fingerprinted rather than included unless `PERCH_BACKUP_INCLUDE_KEY=on`, so keep
   `PERCH_MASTER_KEY` somewhere else — [`backups.md`](backups.md) has the rest.
-- Previews without a wildcard domain use path mode (`/p/<workspace>/<port>/`, ADR-0036).
+- Previews without a wildcard domain are at `PERCH_PREVIEW_URL`, the public host on port 8443 unless you
+  change it (`/p/<workspace>/<port>/`, ADR-0036, ADR-0197).
+- **A deployment made before previews had an address of their own** has to be given one. New images with
+  the old files start and work, but show no previews, and the Preview tab says so. Take the new
+  `docker-compose.yml` and `Caddyfile` (`perch init --force` in the same directory, which keeps the two
+  secrets and leaves the old `.env` as `.env.old`; carry over what else you had set), open port 8443,
+  and run `docker compose up -d`. If you keep your own files instead: set
+  `PERCH_PREVIEW_URL=https://<your host>:8443` in `.env`, publish 8443 on `caddy`, and add the
+  `{$PERCH_PREVIEW_URL}` site from [`deploy/Caddyfile`](../deploy/Caddyfile). Share links already sent
+  out go on working.
 - Local models: `docker compose --profile local up -d` starts Ollama at `http://ollama:11434`.
-- Cloudflare tunnel: set `TUNNEL_TOKEN` and `docker compose --profile tunnel up -d`.
+- Cloudflare tunnel: set `TUNNEL_TOKEN` and `docker compose --profile tunnel up -d`. A tunnel carries
+  hostnames and not ports, so give previews one: a second public hostname for `http://api:7373`, and
+  that address as `PERCH_PREVIEW_URL`.
 
 ## Mail, proxies and host names
 
@@ -110,7 +124,9 @@ the others for that address, and an invite never gives more than its sender coul
   runner container that reaches `api:3000` directly is recorded, and rate-limited, as itself. Behind
   another proxy (nginx, Traefik, a load balancer), set its address.
 - **Host names.** A request whose `Host` is not the public URL's, the preview domain or a name under
-  it, `localhost`, an IP address, or one listed in `PERCH_ALLOWED_HOSTS` is refused with 403. That
+  it, `localhost`, an IP address, or one listed in `PERCH_ALLOWED_HOSTS` is refused with 403. The
+  preview listener keeps the same rule, and answers to `PERCH_PREVIEW_URL`'s name as well; Perch's own
+  listener does not, and the preview listener refuses Perch's own address. That
   keeps a DNS-rebinding page away from an instance on a private network; add any other name the
   instance is really reached by to `PERCH_ALLOWED_HOSTS`.
 - **Origins.** A state-changing request or a WebSocket upgrade that the session cookie
@@ -130,8 +146,8 @@ The differences are the ones the architecture forces, and no others:
 - **One runner, this machine.** No supervisor, no containers, no per-workspace isolation: a project
   runs beside your own files with your own tools. That is the point of laptop mode, and the reason
   the cli-harness engine is allowed here and refused on a hosted runner.
-- **Previews are path mode** unless you set `PERCH_PREVIEW_DOMAIN` (`perch dev --preview-domain`),
-  and they are reached directly rather than tunnelled, because the runner is this process.
+- **Previews are path mode** unless you set `PERCH_PREVIEW_DOMAIN` (`perch dev --preview-domain`), on a
+  second port of this machine (7373, or a free one when that is taken), and they are reached directly rather than tunnelled, because the runner is this process.
 - **No wildcard certificate, no Caddy, no queue worker in another container.** Jobs run in the same
   process.
 

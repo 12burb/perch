@@ -15,10 +15,11 @@ import { startAuditSubscriber } from "./audit/subscriber.ts";
 import { createAuth } from "./auth/auth.ts";
 import { CredentialWatch } from "./auth/credential.ts";
 import { API_VERSION, type Deps, type VersionInfo } from "./context.ts";
-import { type Env, loadEnv } from "./env.ts";
+import { type Env, loadEnv, previewOriginOf } from "./env.ts";
 import { createFlags } from "./flags.ts";
 import { startInboxSubscriber } from "./inbox/subscriber.ts";
 import { createLogger, type Logger } from "./logging.ts";
+import { createPreviewApp } from "./preview-app.ts";
 import { startPushSubscriber } from "./push/subscriber.ts";
 import { interruptHops, interruptRuns } from "./repos/bots.ts";
 import { appendEvent, interruptSessions } from "./repos/sessions.ts";
@@ -117,6 +118,8 @@ export type BootOptions = {
 
 export type Booted = Deps & {
   app: ReturnType<typeof createApp>;
+  /** Path-mode previews, for a listener and so an origin of their own (ADR-0197). */
+  previewApp: ReturnType<typeof createPreviewApp>;
   ws: WsServer;
   runnerChannel: RunnerChannel;
   close: () => Promise<void>;
@@ -209,6 +212,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     registry: runners,
     publicUrl: env.publicUrl,
     previewDomain: env.previewDomain,
+    previewOrigin: previewOriginOf(env, env.previewPort),
     secret: env.sessionSecret,
   });
   const policy = new PolicyService({ db: db.db, bus });
@@ -438,9 +442,11 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     options.runnerChannel,
   );
   const app = createApp(deps, { ...options.app, ws, runnerChannel });
+  const previewApp = createPreviewApp(deps, ws);
   return {
     ...deps,
     app,
+    previewApp,
     ws,
     runnerChannel,
     /**
@@ -559,7 +565,7 @@ export async function shutdown(
   if (parts.server) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
-      parts.server.server.stop(true),
+      parts.server.stopListening(),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, graceMs);
       }),

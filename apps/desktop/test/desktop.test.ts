@@ -8,6 +8,7 @@ import {
   HELP,
   laptopUrl,
   parseDesktopArgs,
+  previewPortFor,
   probePerch,
   runDesktop,
 } from "../src/desktop.ts";
@@ -29,6 +30,14 @@ describe("perch-desktop arguments", () => {
       logLevel: "warn",
     });
     expect(laptopUrl(DEFAULT_PORT)).toBe("http://localhost:47160");
+  });
+
+  test("previews go beside the app's port, on an origin of their own (ADR-0197)", () => {
+    expect(previewPortFor(DEFAULT_PORT)).toBe(47161);
+    expect(previewPortFor(4000)).toBe(4001);
+    expect(previewPortFor(65535)).toBe(65534);
+    // A throwaway server on a random port finds a random one for previews too.
+    expect(previewPortFor(0)).toBeUndefined();
   });
 
   test("--url opens a team instance; --check, --help, and bad input are recognised", () => {
@@ -133,7 +142,7 @@ describe("perch-desktop flow", () => {
     const started: string[] = [];
     const { deps, calls } = fakeDeps({
       startLaptop: async (o) => {
-        started.push(`${o.host} ${o.port} ${o.publicUrl} ${o.logLevel}`);
+        started.push(`${o.host} ${o.port} ${o.publicUrl} ${o.logLevel} ${o.defaultPreviewPort}`);
         return {
           url: o.publicUrl,
           dataDir: "/data",
@@ -142,7 +151,7 @@ describe("perch-desktop flow", () => {
       },
     });
     expect(await runDesktop([], deps)).toBe(0);
-    expect(started).toEqual(["127.0.0.1 47160 http://localhost:47160 warn"]);
+    expect(started).toEqual(["127.0.0.1 47160 http://localhost:47160 warn 47161"]);
     expect(calls.windows).toEqual([{ url: "http://localhost:47160", dataDir: "/data" }]);
     expect(calls.log.at(-1)).toBe("stopped");
   });

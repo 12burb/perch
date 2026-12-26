@@ -207,6 +207,42 @@ A socket lasts no longer than what opened it. Signing out, signing out everywher
 token close the sockets they had opened at once; a session or token that ends some other way is found
 before the socket's next request is acted on, and within a minute in any case.
 
+## Previews: what is kept apart
+
+A page under preview is a program somebody in the workspace wrote, or an agent did, and it runs in the
+browser of whoever looks at it. What keeps it away from that person's Perch is the browser's own rule
+that one origin cannot read another, so previews never share Perch's origin (ADR-0197): they have a
+hostname each (`PERCH_PREVIEW_DOMAIN`), or a second port that serves previews and nothing else.
+Perch's own address only sends a browser on to them. An instance that has not been told where previews
+may run serves none.
+
+From there a page cannot read anything of Perch's, change anything as the viewer, or open a socket to
+Perch. The session cookie does travel to another port of the same host, and all it does there is let a
+member see the preview. It is never passed on to the dev server.
+
+Two limits remain, and where previews are put decides how far they go:
+
+- **Cookies belong to a host, not to a port, and a page may set them for a parent domain too.** Perch
+  drops cookies by its own names from what a dev server answers, but a page's own script can still set
+  one that Perch, on the same host or under the same domain, is sent. Sign-in cookies are signed, so a
+  page cannot make one for somebody else, and it can neither read nor overwrite the viewer's, which
+  scripts have no access to. It could put a session of its author's own in front of the viewer's, who
+  would then be using the author's account without having signed in to it. Over https the names begin
+  with `__Secure-`, which keeps out pages on plain http and not a preview that is on https as well.
+- **Path previews share one origin with each other.** A page in one can reach the other previews that
+  its viewer may open, those of their other workspaces included.
+
+| Previews are at | Can set a cookie Perch is sent | Can reach other previews |
+|---|---|---|
+| Perch's host on another port (the default) | yes | yes |
+| `PERCH_PREVIEW_URL` on a name under Perch's domain | for the domain they share | yes |
+| `PERCH_PREVIEW_URL` on a domain of their own (`https://perch-previews.example.net`) | no | yes |
+| `PERCH_PREVIEW_DOMAIN` under Perch's domain | for the domain they share | no |
+
+If you preview code you do not trust, use a domain of their own. If workspaces on one instance must not
+see each other's work, set `PERCH_PREVIEW_DOMAIN`. For one person, or a team that trusts itself, the
+default is fine.
+
 ## The invariants a report is measured against
 
 Spec §1.6, repeated in `SECURITY.md`, and enforced in code:
@@ -229,6 +265,8 @@ Spec §1.6, repeated in `SECURITY.md`, and enforced in code:
   prompts (ADR-0196).
 - Perch never forwards a caller's bearer token upstream; each connection uses its own delegated
   token.
+- A previewed page never runs on Perch's own origin, and the preview listener serves nothing but
+  previews ([above](#previews-what-is-kept-apart), ADR-0197).
 - Every route names an action `authorize()` knows, and a test proves it (`docs/audit.md`).
 - Nothing a person got by being a member outlives the membership, and no socket outlives the session
   or api token that opened it (ADR-0199).

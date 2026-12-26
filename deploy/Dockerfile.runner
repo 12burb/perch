@@ -203,7 +203,8 @@ ENV PERCH_VERSION=${PERCH_VERSION} \
 USER perch
 WORKDIR /opt/perch
 VOLUME ["/data"]
-EXPOSE 7372
+# Perch, and its previews on an origin of their own (ADR-0197): both have to be published.
+EXPOSE 7372 7373
 # /api/health answers 200 while something is wrong and says what in its body.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 \
   CMD curl -fsS --noproxy '*' http://127.0.0.1:7372/api/health | jq -e '.status == "ok" and .checks.runners > 0' >/dev/null

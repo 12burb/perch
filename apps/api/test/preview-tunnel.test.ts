@@ -23,6 +23,8 @@ import { bootTestApp } from "../src/testing.ts";
 let booted: Booted;
 let running: RunningServer;
 let base = "";
+/** Where path-mode previews are served (ADR-0197). */
+let previews = "";
 let workspaceId = "";
 let userId = "";
 let cookie = "";
@@ -55,6 +57,12 @@ beforeAll(async () => {
           host: request.headers.get("host"),
           cookie: request.headers.get("cookie"),
           forwardedHost: request.headers.get("x-forwarded-host"),
+        });
+      }
+      if (url.pathname === "/go") {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "/landed", "set-cookie": "perch_preview_share=x; Path=/" },
         });
       }
       if (url.pathname === "/zipped") {
@@ -112,6 +120,7 @@ beforeAll(async () => {
   );
   running = serve(booted, { port: 0, hostname: "127.0.0.1" });
   base = running.url;
+  previews = running.previewUrl ?? "";
   projectsDir = mkdtempSync(join(tmpdir(), "perch-tunnel-"));
 
   const [workspace] = await booted.db.db.select().from(schema.workspaces).limit(1);
@@ -195,7 +204,7 @@ describe("the preview tunnel (task 1.19)", () => {
 
   test("a page, a body, and bytes all come back through the runner's own socket", async () => {
     await untilListening(devPort);
-    const page = await fetch(`${base}/p/${workspaceId}/${devPort}/index.html`, {
+    const page = await fetch(`${previews}/p/${workspaceId}/${devPort}/index.html`, {
       headers: { cookie },
     });
     expect(page.status).toBe(200);
@@ -203,7 +212,7 @@ describe("the preview tunnel (task 1.19)", () => {
     expect(await page.text()).toBe(PAGE);
 
     // A request body crosses the tunnel in order and comes back unchanged.
-    const echoed = await fetch(`${base}/p/${workspaceId}/${devPort}/echo`, {
+    const echoed = await fetch(`${previews}/p/${workspaceId}/${devPort}/echo`, {
       method: "POST",
       headers: { cookie, "content-type": "text/plain" },
       body: "a".repeat(200_000),
@@ -212,14 +221,16 @@ describe("the preview tunnel (task 1.19)", () => {
     expect((await echoed.text()).length).toBe(200_000);
 
     // A body that is not text survives too: the frames carry bytes, not strings.
-    const bytes = await fetch(`${base}/p/${workspaceId}/${devPort}/bytes`, { headers: { cookie } });
+    const bytes = await fetch(`${previews}/p/${workspaceId}/${devPort}/bytes`, {
+      headers: { cookie },
+    });
     expect([...new Uint8Array(await bytes.arrayBuffer())]).toEqual([
       0, 159, 146, 150, 255, 0, 1, 2,
     ]);
 
     // The dev server is asked as itself, and never handed Perch's session (AGENTS.md §1.6).
     const seen = (await (
-      await fetch(`${base}/p/${workspaceId}/${devPort}/whoami`, { headers: { cookie } })
+      await fetch(`${previews}/p/${workspaceId}/${devPort}/whoami`, { headers: { cookie } })
     ).json()) as Record<string, string | null>;
     expect(seen.host).toBe(`127.0.0.1:${devPort}`);
     expect(seen.cookie).toBeNull();
@@ -227,14 +238,14 @@ describe("the preview tunnel (task 1.19)", () => {
 
   test("a compressed page arrives readable, and leaving a stream closes it on the laptop", async () => {
     await untilListening(devPort);
-    const zipped = await fetch(`${base}/p/${workspaceId}/${devPort}/zipped`, {
+    const zipped = await fetch(`${previews}/p/${workspaceId}/${devPort}/zipped`, {
       headers: { cookie },
     });
     expect(zipped.headers.get("content-encoding")).toBeNull();
     expect(await zipped.text()).toBe(PAGE);
 
     const leaving = new AbortController();
-    const events = await fetch(`${base}/p/${workspaceId}/${devPort}/events`, {
+    const events = await fetch(`${previews}/p/${workspaceId}/${devPort}/events`, {
       headers: { cookie },
       signal: leaving.signal,
     });
@@ -247,12 +258,26 @@ describe("the preview tunnel (task 1.19)", () => {
     expect(streaming).toBe(0);
   }, 30_000);
 
+  test("a redirect and its cookies are kept to the preview, as on the direct lane", async () => {
+    await untilListening(devPort);
+    const moved = await fetch(`${previews}/p/${workspaceId}/${devPort}/go`, {
+      headers: { cookie },
+      redirect: "manual",
+    });
+    expect(moved.status).toBe(302);
+    expect(moved.headers.get("location")).toBe(`/p/${workspaceId}/${devPort}/landed`);
+    expect(moved.headers.getSetCookie()).toEqual([]);
+  }, 30_000);
+
   test("HMR: the socket is relayed frame for frame through the same connection", async () => {
     await untilListening(devPort);
-    const socket = new WebSocket(`${base.replace("http", "ws")}/p/${workspaceId}/${devPort}/hmr`, {
-      headers: { cookie },
-      protocols: ["vite-hmr"],
-    } as unknown as string[]);
+    const socket = new WebSocket(
+      `${previews.replace("http", "ws")}/p/${workspaceId}/${devPort}/hmr`,
+      {
+        headers: { cookie },
+        protocols: ["vite-hmr"],
+      } as unknown as string[],
+    );
     const frames: string[] = [];
     const first = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("no frame arrived")), 15_000);
@@ -277,7 +302,7 @@ describe("the preview tunnel (task 1.19)", () => {
 
   test("a port the laptop is not serving fails as a preview, not as a hang", async () => {
     // Port 1 needs root to bind, so nothing of the laptop's is on it.
-    const answer = await fetch(`${base}/p/${workspaceId}/1/`, { headers: { cookie } });
+    const answer = await fetch(`${previews}/p/${workspaceId}/1/`, { headers: { cookie } });
     expect([409, 502]).toContain(answer.status);
     const body = (await answer.json()) as { error: { code: string } };
     expect(["conflict", "upstream_failed"]).toContain(body.error.code);

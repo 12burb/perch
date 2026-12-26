@@ -11,7 +11,7 @@ It is for one person, or a few who trust each other. For a team, use
 
 ```sh
 docker run -d --name perch --restart unless-stopped --stop-timeout 30 \
-  -p 127.0.0.1:7372:7372 \
+  -p 127.0.0.1:7372:7372 -p 127.0.0.1:7373:7373 \
   -v perch-data:/data \
   --add-host=host.docker.internal:host-gateway \
   ghcr.io/12burb/perch
@@ -28,6 +28,7 @@ What the flags are for:
 | Flag | Why |
 |---|---|
 | `-p 127.0.0.1:7372:7372` | Only this machine can reach it. See [who can get in](#who-can-get-in) before you change it. |
+| `-p 127.0.0.1:7373:7373` | Where the [previews](previews.md) of your projects are. They run on an address of their own, away from Perch's; without this the Preview tab says it cannot reach them. |
 | `-v perch-data:/data` | Everything Perch keeps. Without it, removing the container removes your work. |
 | `--add-host=…` | Lets Perch find an [Ollama on this machine](#your-models). Docker Desktop does this by itself. |
 | `--stop-timeout 30` | Time to finish what is running when the container is stopped. |
@@ -44,6 +45,7 @@ container has inside it: the database, the files directory, the runner, `PORT` a
 | Setting | When you need it |
 |---|---|
 | `PERCH_PUBLIC_URL` | The address you open is not `http://localhost:7372`. On another port: `-p 127.0.0.1:8080:7372 -e PERCH_PUBLIC_URL=http://localhost:8080`. |
+| `PERCH_PREVIEW_URL` | Previews are not on that address's host at port 7373. On another port: `-p 127.0.0.1:8081:7373 -e PERCH_PREVIEW_URL=http://localhost:8081`. It must differ from `PERCH_PUBLIC_URL`. |
 | `PERCH_OLLAMA_URL` | Ollama is somewhere other than this machine's port 11434. |
 | `PERCH_LOG_LEVEL` | `docker logs perch` says too much or too little (`info`). |
 
@@ -51,8 +53,9 @@ What follows the image's name is for `perch dev` (`… ghcr.io/12burb/perch --lo
 a perch command of its own (`… ghcr.io/12burb/perch --version`). In a running container it is
 `docker exec perch perch doctor`.
 
-Perch listens on 7372 in here rather than 3000, which your projects' own dev servers get to use. To
-open it on another port, change the first number in `-p` as above, not Perch's own.
+Perch listens on 7372 in here, and on 7373 for previews, rather than 3000, which your projects' own dev
+servers get to use. To open them on other ports, change the first number in `-p` as above, not Perch's
+own.
 
 ## Your models
 
@@ -107,6 +110,9 @@ docker stop perch && docker rm perch
 # then the same docker run as before
 ```
 
+Coming from a version whose `docker run` had only port 7372: add `-p 127.0.0.1:7373:7373`, or the
+Preview tab cannot reach your projects.
+
 ## Who can get in
 
 - **From where.** With `127.0.0.1` in `-p`, this machine only. Without it, everyone who can reach the
@@ -120,6 +126,9 @@ docker stop perch && docker rm perch
   `-e PERCH_PUBLIC_URL=https://perch.example.com`, and `-e PERCH_TRUSTED_PROXIES=172.17.0.1`, which is
   how a proxy on this machine looks from inside the container (`docker network inspect bridge`).
   Without the second, everybody has the proxy's address in the audit log and shares one sign-in limit.
+  Previews need an address there too: a second name or port in the proxy that leads to
+  `127.0.0.1:7373`, and `-e PERCH_PREVIEW_URL=https://perch-previews.example.com`. Never lead a path of
+  Perch's own address there.
 
 Perch runs as uid 1000 in the container, never root, and works with
 `--cap-drop ALL --security-opt no-new-privileges`, which is how CI runs it. Never give it the Docker
@@ -131,5 +140,6 @@ socket.
 |---|---|
 | `/data cannot be written by uid 1000` | `chown` the directory, as [above](#your-data). |
 | `/data is in use by another Perch` | `docker ps --filter volume=perch-data` names the other one; `docker rm -f` it if you did not mean it. |
+| The Preview tab says it cannot reach previews | Publish port 7373 as well (`-p 127.0.0.1:7373:7373`), or set `PERCH_PREVIEW_URL` to where you have it. |
 | Signing in or setting up fails after a change of address | Set `PERCH_PUBLIC_URL` to exactly what the browser shows. |
 | Anything else | `docker logs perch`, then `docker exec perch perch doctor`. |

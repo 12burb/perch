@@ -18,6 +18,7 @@ import {
   hashShareToken,
   mintPreviewTicket,
   mintShareToken,
+  type PreviewTarget,
   previewUrl,
   SHARE_DEFAULT_MS,
   SHARE_MAX_MS,
@@ -30,11 +31,12 @@ import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import {
   findShareByHash,
+  getShare,
   insertShare,
   listSharesForProject,
   revokeShare as revokeShareRow,
 } from "../repos/previews.ts";
-import { findWorkspaceById, findWorkspaceBySlug } from "../repos/workspaces.ts";
+import { findMembership, findWorkspaceById, findWorkspaceBySlug } from "../repos/workspaces.ts";
 import { isInProcess, type RegisteredRunner, type RunnerRegistry } from "../runners/registry.ts";
 import { envFor } from "./project-env.ts";
 import { projectRunnerLink } from "./projects.ts";
@@ -46,6 +48,8 @@ export type PreviewDeps = {
   registry: RunnerRegistry;
   publicUrl: string;
   previewDomain?: string | undefined;
+  /** Path mode's origin as far as it is known before the listener has its port (ADR-0197). */
+  previewOrigin?: string | undefined;
   /** Signs the tickets a member's browser carries onto a preview origin (ADR-0084). */
   secret: string;
 };
@@ -54,7 +58,8 @@ export type PreviewDeps = {
 export type PreviewPort = {
   port: number;
   runnerId: string;
-  url: string;
+  /** Null when this instance has no address to serve previews at. */
+  url: string | null;
   /** True when the project's config names this port as its dev server (spec §5.1 preview block). */
   configured: boolean;
 };
@@ -73,8 +78,97 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Ports a dev server never means, and Perch should never put a browser in front of. */
 const NEVER = new Set([22, 25, 445, 3306, 5432, 6379, 11434, 27017]);
 
+/** Whose right a preview was opened with: a member's own, or their share's. */
+export type OpenedBy = { workspaceId: string; userId: string; shareId?: string };
+
+/** What a path preview is refused with where nobody has said which origin it may run on. */
+export function previewsOff(): PerchError {
+  return PerchError.conflict(
+    "this Perch has no address for previews: set PERCH_PREVIEW_URL to an origin of their own (or PERCH_PREVIEW_DOMAIN), and restart it",
+    { setting: "PERCH_PREVIEW_URL" },
+  );
+}
+
 export class PreviewService {
-  constructor(private readonly deps: PreviewDeps) {}
+  /** Path mode's origin, and the port of the listener behind it. */
+  #origin: string | undefined;
+  #listenerPort: number | undefined;
+  /** What is still open through a preview, and how to end it. */
+  readonly #open = new Map<OpenedBy, () => void>();
+
+  constructor(private readonly deps: PreviewDeps) {
+    this.#origin = deps.previewOrigin;
+    // Who may open a preview is asked when it is opened, and a socket outlives the answer: whoever
+    // stops being let in is let out as well (ADR-0197).
+    deps.bus.subscribe("member.removed", ({ payload }) =>
+      this.#end((by) => by.workspaceId === payload.workspaceId && by.userId === payload.userId),
+    );
+    deps.bus.subscribe("preview.share_revoked", ({ payload }) =>
+      this.#end((by) => by.shareId === payload.shareId),
+    );
+  }
+
+  /** The origin path-mode previews run on, never Perch's own; undefined where nobody named one. */
+  get origin(): string | undefined {
+    return this.#origin;
+  }
+
+  /** Says where the preview listener ended up, once it listens. */
+  listening(port: number, origin: string | undefined): void {
+    this.#listenerPort = port;
+    this.#origin = origin;
+  }
+
+  #end(whose: (by: OpenedBy) => boolean): void {
+    for (const [by, end] of [...this.#open]) if (whose(by)) end();
+  }
+
+  /**
+   * Keeps hold of something that stays open, to end it with the right it was opened by. Returns how
+   * to let go of it. That right is asked about once more, for a removal that landed in between.
+   */
+  hold(by: OpenedBy, end: () => void): () => void {
+    this.#open.set(by, end);
+    this.#stillAllowed(by).then(
+      (allowed) => {
+        if (!allowed && this.#open.has(by)) end();
+      },
+      // The database could not say; the event for a removal still ends it.
+      () => {},
+    );
+    return () => this.#open.delete(by);
+  }
+
+  async #stillAllowed(by: OpenedBy): Promise<boolean> {
+    if (!(await findMembership(this.deps.db, by.workspaceId, by.userId))) return false;
+    if (!by.shareId) return true;
+    return (await getShare(this.deps.db, by.shareId))?.revokedAt === null;
+  }
+
+  /**
+   * Where a path-mode address of Perch's own origin has moved to. Shares sent before previews had an
+   * origin of their own are still out there, and say `<Perch>/p/…`.
+   */
+  async movedTo(target: PreviewTarget): Promise<string | null> {
+    if (this.#origin) {
+      return `${this.#origin}/p/${target.workspace}/${target.port}${target.path}`;
+    }
+    // Only a preview domain is left, and its hostnames spell the workspace by its slug. A name that
+    // came as one is passed on as it is: looking it up would tell a stranger which ones exist.
+    const slug = UUID.test(target.workspace)
+      ? (await findWorkspaceById(this.deps.db, target.workspace))?.slug
+      : target.workspace;
+    return slug
+      ? previewUrl({
+          publicUrl: this.deps.publicUrl,
+          previewDomain: this.deps.previewDomain ?? null,
+          workspaceSlug: slug,
+          workspaceId: target.workspace,
+          port: target.port,
+          path: target.path,
+        })
+      : null;
+  }
 
   /** The workspace a preview URL named, by slug or by id — both spellings reach the same place. */
   async workspaceOf(nameOrId: string): Promise<Workspace | null> {
@@ -95,8 +189,10 @@ export class PreviewService {
    * runner's own ports, from the runner's own side.
    */
   reach(workspaceId: string, port: number): PreviewReach {
-    if (NEVER.has(port)) throw PerchError.forbidden("that port is not a preview");
     const candidates = this.deps.registry.forWorkspace(workspaceId);
+    if (NEVER.has(port) || candidates.some((runner) => this.#isListener(runner, port))) {
+      throw PerchError.forbidden("that port is not a preview");
+    }
     if (candidates.length === 0) throw PerchError.conflict("this workspace has no runner online");
     const listening = candidates.filter((runner) => runner.ports.some((p) => p.port === port));
     const direct = listening.find((runner) => trustedHostOf(runner));
@@ -136,7 +232,7 @@ export class PreviewService {
       // Either lane will do: a hosted runner is proxied to, a laptop is tunnelled through.
       if (!trustedHostOf(runner) && !runner.link.openStream) continue;
       for (const { port } of runner.ports) {
-        if (NEVER.has(port) || seen.has(port)) continue;
+        if (NEVER.has(port) || seen.has(port) || this.#isListener(runner, port)) continue;
         seen.set(port, {
           port,
           runnerId: runner.link.id,
@@ -157,18 +253,31 @@ export class PreviewService {
     return [...seen.values()].sort((a, b) => a.port - b.port);
   }
 
-  urlFor(workspace: Workspace, port: number, path = "/"): string {
-    return previewUrl({
+  /** On this machine the runner sees the preview listener too, and it is no preview of itself. */
+  #isListener(runner: RegisteredRunner, port: number): boolean {
+    return port === this.#listenerPort && isInProcess(runner.link);
+  }
+
+  #address(workspace: Workspace, port: number, path: string) {
+    return {
       publicUrl: this.deps.publicUrl,
-      ...(this.deps.previewDomain ? { previewDomain: this.deps.previewDomain } : {}),
+      previewDomain: this.deps.previewDomain ?? null,
+      previewOrigin: this.#origin ?? null,
       workspaceSlug: workspace.slug,
       workspaceId: workspace.id,
       port,
       path,
-    });
+    };
   }
 
-  /** The share a token opens, if it may open anything here (spec §5.6: expiring, revocable). */
+  urlFor(workspace: Workspace, port: number, path = "/"): string | null {
+    return previewUrl(this.#address(workspace, port, path));
+  }
+
+  /**
+   * The share a token opens, if it may open anything here (spec §5.6: expiring, revocable). It opens
+   * the preview as the member who made it, so it opens nothing once they are not one.
+   */
   async shareFor(
     token: string,
     request: { workspaceId: string; port: number },
@@ -189,7 +298,9 @@ export class PreviewService {
       },
       request,
     );
-    return verdict.ok ? share : null;
+    if (!verdict.ok) return null;
+    const maker = await findMembership(this.deps.db, share.workspaceId, share.createdBy);
+    return maker ? share : null;
   }
 
   async shares(workspace: Workspace, project: Project): Promise<PreviewShare[]> {
@@ -214,6 +325,8 @@ export class PreviewService {
     const ms = Math.min(input.expiresInMs ?? SHARE_DEFAULT_MS, SHARE_MAX_MS);
     const token = mintShareToken();
     const path = input.path ?? configPath(input.project);
+    const url = shareUrl({ ...this.#address(input.workspace, input.port, path), token });
+    if (!url) throw previewsOff();
     const share = await insertShare(this.deps.db, {
       workspaceId: input.workspace.id,
       projectId: input.project.id,
@@ -236,19 +349,7 @@ export class PreviewService {
       },
       input.by,
     );
-    return {
-      share,
-      token,
-      url: shareUrl({
-        publicUrl: this.deps.publicUrl,
-        ...(this.deps.previewDomain ? { previewDomain: this.deps.previewDomain } : {}),
-        workspaceSlug: input.workspace.slug,
-        workspaceId: input.workspace.id,
-        port: input.port,
-        path,
-        token,
-      }),
-    };
+    return { share, token, url };
   }
 
   async revoke(share: PreviewShare, by: ActorContext): Promise<PreviewShare> {

@@ -21,7 +21,7 @@ import {
   isSetupComplete,
   SETTING_KEYS,
 } from "@perch/api/services/setup";
-import { laptopPort, startLaptop } from "../laptop.ts";
+import { laptopPort, previewPortFlag, startLaptop } from "../laptop.ts";
 
 const HELP = `perch demo [options]
 
@@ -33,6 +33,9 @@ Options:
   --host <addr>       address to bind (default: 127.0.0.1)
   --data-dir <path>   where PGlite, files, and the master key live (default: ~/.perch-demo)
   --public-url <url>  PERCH_PUBLIC_URL when it differs from http://<host>:<port>
+  --preview-port <n>  PERCH_PREVIEW_PORT: the port previews have to themselves (default: 7373, or a
+                      free one when that is taken; 0 picks a free port)
+  --preview-url <url>  PERCH_PREVIEW_URL when browsers reach that port at another address
   --email <address>   the admin account to create on a fresh instance
   --password <text>   its password (default: one generated and printed here)
   --workspace <name>  the workspace to create on a fresh instance (default: Demo)
@@ -57,6 +60,8 @@ export async function runDemo(argv: string[]): Promise<number> {
       host: { type: "string" },
       "data-dir": { type: "string" },
       "public-url": { type: "string" },
+      "preview-port": { type: "string" },
+      "preview-url": { type: "string" },
       email: { type: "string" },
       password: { type: "string" },
       workspace: { type: "string" },
@@ -76,11 +81,18 @@ export async function runDemo(argv: string[]): Promise<number> {
     console.error(`bad port: ${values.port}`);
     return 2;
   }
+  const previewPort = previewPortFlag(values["preview-port"]);
+  if (previewPort === null) {
+    console.error(`bad preview port: ${values["preview-port"]}`);
+    return 2;
+  }
   const laptop = await startLaptop({
     dataDir: values["data-dir"] ?? process.env.PERCH_DATA_DIR ?? "~/.perch-demo",
     port,
     host: values.host,
     publicUrl: values["public-url"],
+    previewPort,
+    previewUrl: values["preview-url"],
     logLevel: values["log-level"] ?? "warn",
   });
   const booted = laptop.booted;
