@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useActionQueue } from "../src/code/action-store.ts";
 import { api } from "../src/lib/api.ts";
@@ -11,6 +11,13 @@ import { mount } from "./mini-dom.ts";
  * be there is whose it is and a fork, and Stop, which stays anybody's.
  */
 
+// A stand-in for a module is every later file's too, so the real ones go back at the end.
+const composer = { ...(await import("@perch/ui/composer")) };
+const session = { ...(await import("@perch/ui/session")) };
+afterAll(() => {
+  mock.module("@perch/ui/composer", () => composer);
+  mock.module("@perch/ui/session", () => session);
+});
 mock.module("@perch/ui/composer", () => ({ Composer: () => <textarea aria-label="composer" /> }));
 mock.module("@perch/ui/session", () => ({
   SessionTranscript: (props: { waitingFor?: string; onRestore?: unknown }) => (
