@@ -7818,7 +7818,8 @@ nothing closed it when the session or token that let it in was over.
   it is. Nobody has to remember anything, and coming back brings a key back with them.
 - **A bot token is its maker's.** Any member can make a bot, private by default, and mint it a token,
   and an admin cannot see a private bot to revoke one. The price is that a bot an admin set up stops
-  answering when that admin leaves, until somebody mints it another token. A virtual key for a bot is
+  answering when that admin leaves, until somebody mints it another token. The list on the bot's card names who
+  made each token and says which ended and why, because that is where somebody looks. A virtual key for a bot is
   different: only admins mint them, every admin can see and revoke them, and it buys model calls, not
   the channels. It lives as long as the bot.
 - **The inbox and push ask the workspace, not only the channel**, before they tell anybody anything, and

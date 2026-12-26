@@ -8,13 +8,18 @@
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import { NEST_AGENTS, NEST_DOORS, type NestAgent } from "@perch/bots/nest";
-import type { Bot, BotRun, BotToken, BotToolCall } from "@perch/db";
+import type { Bot, BotRun, BotToolCall } from "@perch/db";
 import { BOT_SCOPES, BOT_TOOL_CALL_STATUSES, botBudgetSchema, botSpecSchema } from "@perch/db";
 import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
-import { insertBotToken, listBotTokens, revokeBotToken } from "../repos/bot-tokens.ts";
+import {
+  insertBotToken,
+  type ListedBotToken,
+  listBotTokens,
+  revokeBotToken,
+} from "../repos/bot-tokens.ts";
 import {
   getBotToolCall,
   lastScheduledRuns,
@@ -378,6 +383,12 @@ const tokenSchema = z
     last_used_at: z.string().nullable(),
     expires_at: z.string().nullable(),
     created_at: z.string(),
+    created_by: z.object({ user_id: z.uuid(), name: z.string() }).nullable(),
+    /**
+     * Why it no longer works, or null while it does: it expired, or whoever made it is not in the
+     * workspace any more (ADR-0199). A revoked one is not listed.
+     */
+    ended: z.enum(["expired", "maker_left"]).nullable(),
   })
   .openapi("BotTokenRow");
 
@@ -449,7 +460,8 @@ const revokeTokenRoute = createRoute({
   },
 });
 
-function tokenBody(row: BotToken) {
+function tokenBody({ token: row, maker, makerHere }: ListedBotToken) {
+  const expired = row.expiresAt !== null && row.expiresAt.getTime() <= Date.now();
   return {
     id: row.id,
     name: row.name,
@@ -458,6 +470,8 @@ function tokenBody(row: BotToken) {
     last_used_at: row.lastUsedAt ? row.lastUsedAt.toISOString() : null,
     expires_at: row.expiresAt ? row.expiresAt.toISOString() : null,
     created_at: row.createdAt.toISOString(),
+    created_by: maker ? { user_id: maker.id, name: maker.name } : null,
+    ended: makerHere ? (expired ? ("expired" as const) : null) : ("maker_left" as const),
   };
 }
 
@@ -913,6 +927,7 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     // A token acts as the bot, so it is the owner's to mint — or an admin's (ADR-0112, revised).
     const bot = await mine(c, ws, id);
     const token = botTokenValue();
+    const user = currentUser(c);
     const row = await insertBotToken(deps.db.db, {
       botId: bot.id,
       workspaceId: bot.workspaceId,
@@ -920,12 +935,12 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       tokenHash: hashToken(token),
       hint: botTokenHint(token),
       scopes: body.scopes,
-      createdBy: currentUser(c).id,
+      createdBy: user.id,
       ...(body.expires_in_days
         ? { expiresAt: new Date(Date.now() + body.expires_in_days * 86_400_000) }
         : {}),
     });
-    return c.json({ token, row: tokenBody(row) }, 201);
+    return c.json({ token, row: tokenBody({ token: row, maker: user, makerHere: true }) }, 201);
   });
 
   app.openapi(revokeTokenRoute, async (c) => {

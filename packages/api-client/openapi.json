@@ -5712,6 +5712,36 @@
           },
           "created_at": {
             "type": "string"
+          },
+          "created_by": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "user_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "user_id",
+              "name"
+            ]
+          },
+          "ended": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "expired",
+              "maker_left",
+              null
+            ]
           }
         },
         "required": [
@@ -5721,7 +5751,9 @@
           "scopes",
           "last_used_at",
           "expires_at",
-          "created_at"
+          "created_at",
+          "created_by",
+          "ended"
         ]
       },
       "MintedBotToken": {

@@ -63,7 +63,12 @@ import { identifierOf } from "./work.ts";
  * "authenticate", the code says what happened.
  */
 function notAToken(): PerchError {
-  return new PerchError("forbidden", "that bot token is not valid", { rule: "bot.token" }, 401);
+  return new PerchError(
+    "forbidden",
+    "that bot token is not valid; the bot's card in Settings, Bots lists the bot's tokens, says why one ended, and makes a new one",
+    { rule: "bot.token" },
+    401,
+  );
 }
 
 export const BOT_TOKEN_PREFIX = "pbot_";

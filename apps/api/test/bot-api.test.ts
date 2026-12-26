@@ -727,6 +727,31 @@ describe("the Bot API stays inside its workspace", () => {
     expect(heard).toEqual(["hello"]);
     // The bot is the workspace's: it stays, and so does the token somebody still here made for it.
     expect(await list(admins.body.token)).toBe(200);
+
+    // And whoever looks into why the bot stopped answering is told which token ended, and why.
+    await booted.db.db.insert(schema.botTokens).values({
+      botId: theirs.id,
+      workspaceId: ws,
+      name: "old",
+      tokenHash: "not-a-hash",
+      hint: "pbot_…",
+      scopes: ["chat:read"],
+      createdBy: ((await call("/api/me")) as { body: Id }).body.id,
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    const rows = (
+      (await call(`/api/workspaces/${ws}/bots/${theirs.id}/tokens`)) as {
+        body: { tokens: { name: string; ended: string | null; created_by: unknown }[] };
+      }
+    ).body.tokens;
+    const ended = Object.fromEntries(rows.map((row) => [row.name, row.ended]));
+    expect(Object.values(ended).sort()).toEqual(["expired", "maker_left", null] as never);
+    expect(ended.kept).toBeNull();
+    expect(ended.old).toBe("expired");
+    expect(rows.find((row) => row.ended === "maker_left")?.created_by).toEqual({
+      user_id: id,
+      name: "Di",
+    });
   }, 60_000);
 
   test("a socket tells a token only what it was minted to read", async () => {
