@@ -249,7 +249,11 @@ export async function startStandInGitHub(
         // GitHub's own default: descending, except that naming a sort makes it ascending.
         const query = url.searchParams;
         const down = (query.get("direction") ?? (query.has("sort") ? "asc" : "desc")) === "desc";
-        const rows = [...pulls.values()].sort((a, b) => a.number - b.number);
+        // `head=owner:branch` is the pull requests of that one branch.
+        const head = query.get("head")?.split(":").at(-1);
+        const rows = [...pulls.values()]
+          .filter((one) => head === undefined || one.branch === head)
+          .sort((a, b) => a.number - b.number);
         return Response.json((down ? rows.reverse() : rows).map(wirePull));
       }
       if (url.pathname.endsWith("/pulls") && request.method === "POST") {
@@ -264,6 +268,22 @@ export async function startStandInGitHub(
           base?: string;
           body?: string;
         };
+        // GitHub says what is wrong with one in `errors`, not in `message`.
+        const wrong =
+          body.head === (body.base ?? "main")
+            ? `No commits between ${body.head} and ${body.head}`
+            : [...pulls.values()].some((one) => one.branch === body.head)
+              ? `A pull request already exists for o:${body.head}.`
+              : null;
+        if (wrong) {
+          return Response.json(
+            {
+              message: "Validation Failed",
+              errors: [{ resource: "PullRequest", code: "custom", message: wrong }],
+            },
+            { status: 422 },
+          );
+        }
         const number = pulls.size === 0 ? 7 : Math.max(...pulls.keys()) + 1;
         pulls.set(number, {
           number,

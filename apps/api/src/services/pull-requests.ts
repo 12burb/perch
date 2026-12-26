@@ -145,6 +145,69 @@ function safePath(url: string): string | null {
   }
 }
 
+/**
+ * One request to a provider's API about one repository, on a token minted for it. Never retried: it
+ * carried a credential, and a retry is a second place for that to go wrong (AGENTS.md §1.6).
+ */
+async function askProvider<T>(
+  at: { name: string; repo: string; token: string; fetch?: FetchLike | undefined },
+  path: string,
+  init: { method?: string; body?: unknown } = {},
+): Promise<T> {
+  const call: FetchLike = at.fetch ?? fetch;
+  let response: Response;
+  try {
+    response = await call(`${at.repo}${path}`, {
+      method: init.method ?? "GET",
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: `Bearer ${at.token}`,
+        "content-type": "application/json",
+        "user-agent": "perch",
+      },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch (error) {
+    throw new PerchError(
+      "upstream_failed",
+      `could not reach ${at.repo}: ${error instanceof Error ? error.message : String(error)}`,
+      undefined,
+      502,
+    );
+  }
+  const answer: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const { reason, exists } = refusalOf(answer);
+    throw new PerchError(
+      "upstream_failed",
+      `${at.name} refused: ${reason || response.statusText}`,
+      exists ? { reason: ALREADY_OPEN } : undefined,
+      502,
+    );
+  }
+  return answer as T;
+}
+
+const ALREADY_OPEN = "pull_request_exists";
+
+/**
+ * Why a provider said no, in its own words; they never contain the token. GitHub's `message` for a
+ * request it could read and will not do is "Validation Failed", and what is wrong is in `errors`.
+ */
+function refusalOf(answer: unknown): { reason: string; exists: boolean } {
+  const said = (answer ?? {}) as { message?: unknown; errors?: unknown };
+  const errors = (Array.isArray(said.errors) ? said.errors : []).flatMap((one: unknown) => {
+    const text = typeof one === "string" ? one : (one as { message?: unknown } | null)?.message;
+    return typeof text === "string" && text ? [text] : [];
+  });
+  const message = typeof said.message === "string" ? said.message : "";
+  return {
+    reason: [message, ...errors].filter(Boolean).join(": "),
+    exists: [message, ...errors].some((one) => /pull request already exists/i.test(one)),
+  };
+}
+
 export async function openPullRequest(
   deps: {
     connections: ConnectionsService;
@@ -190,44 +253,34 @@ export async function openPullRequest(
   const head = pushed.branch;
 
   const base = apiBaseOf(manifest, connection.metadata.apiBase);
-  const call: FetchLike = deps.fetch ?? fetch;
-  let response: Response;
+  const at = {
+    name: manifest.name,
+    repo: `${base}/repos/${slug.owner}/${slug.repo}`,
+    token,
+    fetch: deps.fetch,
+  };
+  let answer: { number?: unknown; html_url?: unknown } | null;
   try {
-    response = await call(`${base}/repos/${slug.owner}/${slug.repo}/pulls`, {
+    answer = await askProvider(at, "/pulls", {
       method: "POST",
-      headers: {
-        accept: "application/vnd.github+json",
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-        "user-agent": "perch",
-      },
-      body: JSON.stringify({
+      body: {
         title: input.title,
         head,
         base: input.base ?? project.defaultBranch,
         ...(input.body ? { body: input.body } : {}),
-      }),
-      signal: AbortSignal.timeout(20_000),
+      },
     });
   } catch (error) {
-    // Never repeat the request: it carried the token.
-    throw new PerchError(
-      "upstream_failed",
-      `could not reach ${base}: ${error instanceof Error ? error.message : String(error)}`,
-      undefined,
-      502,
-    );
-  }
-  const answer = (await response.json().catch(() => null)) as {
-    number?: unknown;
-    html_url?: unknown;
-    message?: unknown;
-    errors?: unknown;
-  } | null;
-  if (!response.ok) {
-    // The provider's own reason is the useful part; it never contains the token.
-    const reason = typeof answer?.message === "string" ? answer.message : response.statusText;
-    throw new PerchError("upstream_failed", `${manifest.name} refused: ${reason}`, undefined, 502);
+    // The branch has one already, and the push has just brought it up to date: that is the answer.
+    if (!(error instanceof PerchError) || error.details?.reason !== ALREADY_OPEN) throw error;
+    const query = new URLSearchParams({ state: "open", head: `${slug.owner}:${head}` });
+    const rows = await askProvider<unknown>(at, `/pulls?${query}`);
+    // Not every provider reads `head`, so the rows are asked as well.
+    const row = (Array.isArray(rows) ? rows : [])
+      .map(summaryOf)
+      .find((one) => one?.head.branch === head);
+    if (!row) throw error;
+    return { number: row.number, url: row.url, branch: head };
   }
   if (typeof answer?.number !== "number" || typeof answer.html_url !== "string") {
     throw new PerchError(
@@ -300,10 +353,7 @@ export type PullRequestWhere = {
 export class PullRequestsService {
   constructor(private readonly deps: PullRequestsDeps) {}
 
-  /**
-   * One request to the provider, with the connection's own delegated token. Never retried: it
-   * carried a credential, and a retry is a second place for that to go wrong (AGENTS.md §1.6).
-   */
+  /** One request to the provider, with the connection's own delegated token. */
   private async ask<T>(
     where: PullRequestWhere,
     path: string,
@@ -323,40 +373,16 @@ export class PullRequestsService {
     const manifest = this.deps.connections.manifest(connection.provider);
     const token = await this.deps.connections.repositoryToken(connection, repoUrl);
     const base = apiBaseOf(manifest, connection.metadata.apiBase);
-    const call: FetchLike = this.deps.fetch ?? fetch;
-
-    let response: Response;
-    try {
-      response = await call(`${base}/repos/${slug.owner}/${slug.repo}${path}`, {
-        method: init.method ?? "GET",
-        headers: {
-          accept: "application/vnd.github+json",
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-          "user-agent": "perch",
-        },
-        ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-        signal: AbortSignal.timeout(20_000),
-      });
-    } catch (error) {
-      throw new PerchError(
-        "upstream_failed",
-        `could not reach ${base}: ${error instanceof Error ? error.message : String(error)}`,
-        undefined,
-        502,
-      );
-    }
-    const answer = (await response.json().catch(() => null)) as { message?: unknown } | null;
-    if (!response.ok) {
-      const reason = typeof answer?.message === "string" ? answer.message : response.statusText;
-      throw new PerchError(
-        "upstream_failed",
-        `${manifest.name} refused: ${reason}`,
-        undefined,
-        502,
-      );
-    }
-    return answer as T;
+    return askProvider<T>(
+      {
+        name: manifest.name,
+        repo: `${base}/repos/${slug.owner}/${slug.repo}`,
+        token,
+        fetch: this.deps.fetch,
+      },
+      path,
+      init,
+    );
   }
 
   /** The open ones, newest first — the list a person scans on a Monday. */

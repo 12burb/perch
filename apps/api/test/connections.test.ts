@@ -359,6 +359,22 @@ describe("connections (task 1.16)", () => {
       const basic = request.auth?.startsWith("Basic ") ? atob(request.auth.slice(6)) : "";
       expect(basic).toBe("x-access-token:ghs_minted_for_this_call");
     }
+
+    // One more commit and the same button: the pull request there is now has it, and is the answer.
+    await link.call("fs.write", { ...runner, path: "NOTES.md", content: "a better change\n" });
+    await link.call("git.commit", { ...runner, message: "a better change" });
+    const openFrom = (head: string) =>
+      call(`/api/workspaces/${ws}/projects/${projectId}/pull-request`, owner.cookie, {
+        method: "POST",
+        json: { connection_id: connection.body.id, title: "A change", head },
+      });
+    const again = await openFrom("perch/change");
+    expect(again.status, again.text).toBe(201);
+    expect(again.body).toEqual(pr.body);
+    // Any other refusal says what GitHub said, which is not in its `message`.
+    const nothing = await openFrom("main");
+    expect(nothing.status).toBe(502);
+    expect(nothing.text).toContain("Validation Failed: No commits between main and main");
   }, 90_000);
 
   test("a wrong token is refused before it is kept; scope and ownership are enforced", async () => {

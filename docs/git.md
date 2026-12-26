@@ -35,7 +35,9 @@ the old branch's text, rather than saved onto the new one.
 Both need a **connection** (Workspace settings → Connections), and both borrow its credential for
 exactly one call: Perch mints a token, hands it to git or to the provider, and forgets it
 (AGENTS.md §1.6, [connections](./connections.md)). Push sends the current branch; Open PR pushes and
-then asks the provider to open the pull request, answering with its number and URL.
+then asks the provider to open the pull request, answering with its number and URL. A branch that has
+an open one already gets the push, and that one is the answer. When the provider refuses, its reason
+is what you are shown.
 
 The token goes only to the host the connection is for
 ([where its token goes](./connections.md#where-its-token-goes-with-git)): a push or a pull request
