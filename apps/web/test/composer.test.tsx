@@ -63,3 +63,71 @@ test("a refusal that comes after the box moved gives the text back where it was 
   expect(store.has("perch.draft.thread-2")).toBe(false);
   await page.unmount();
 });
+
+/** A box whose message is answered when the test says so. */
+function slow() {
+  const answers: { resolve: () => void; reject: (error: Error) => void }[] = [];
+  const box = (key: string) => (
+    <Composer
+      draftKey={key}
+      onSend={() => new Promise<void>((resolve, reject) => answers.push({ resolve, reject }))}
+    />
+  );
+  return { answers, box };
+}
+
+test("a refusal that comes after the box is gone leaves the text as that place's draft", async () => {
+  const { answers, box } = slow();
+  const page = await mount(box("thread-1"));
+  await typeInto(page.all("textarea")[0], "said and left");
+  await fire(page.all("textarea")[0], "onKeyDown", { key: "Enter", shiftKey: false });
+  await page.unmount();
+  answers[0]?.reject(new Error("no signal"));
+  await Bun.sleep(0);
+
+  const back = await mount(box("thread-1"));
+  expect(back.all("textarea")[0]?.value).toBe("said and left");
+  await back.unmount();
+});
+
+test("a page that went away before the answer has the text when it comes back", async () => {
+  const { box } = slow();
+  const page = await mount(box("thread-3"));
+  await typeInto(page.all("textarea")[0], "never answered");
+  await fire(page.all("textarea")[0], "onKeyDown", { key: "Enter", shiftKey: false });
+  // What a new page finds is what is in storage now: nothing of this one goes on running.
+  const left = [...store.entries()];
+  expect(left.map(([, value]) => value).join()).toContain("never answered");
+  await page.unmount();
+
+  store.clear();
+  for (const [key, value] of left) store.set(key.replace("thread-3", "thread-4"), value);
+  const back = await mount(box("thread-4"));
+  expect(back.all("textarea")[0]?.value).toBe("never answered");
+  await back.unmount();
+});
+
+test("a message that was sent is not offered again, and one still on its way is not doubled", async () => {
+  const { answers, box } = slow();
+  const page = await mount(box("thread-5"));
+  await typeInto(page.all("textarea")[0], "on its way");
+  await fire(page.all("textarea")[0], "onKeyDown", { key: "Enter", shiftKey: false });
+  await page.render(box("thread-6"));
+  await page.render(box("thread-5"));
+  expect(page.all("textarea")[0]?.value).toBe("");
+  await act(async () => answers[0]?.resolve());
+  expect(page.all("textarea")[0]?.value).toBe("");
+  expect([...store.values()]).toEqual([]);
+  await page.unmount();
+});
+
+test("a refusal goes in front of what was typed since, not away", async () => {
+  const { answers, box } = slow();
+  const page = await mount(box("thread-7"));
+  await typeInto(page.all("textarea")[0], "refused");
+  await fire(page.all("textarea")[0], "onKeyDown", { key: "Enter", shiftKey: false });
+  await typeInto(page.all("textarea")[0], "typed since");
+  await act(async () => answers[0]?.reject(new Error("archived")));
+  expect(page.all("textarea")[0]?.value).toBe("refused\n\ntyped since");
+  await page.unmount();
+});
