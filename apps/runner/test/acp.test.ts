@@ -3,7 +3,13 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineEvent, RunnerNotification } from "@perch/events";
-import { lastWordsOf, pickMode, resolveAgentLaunch, selectPermissionOption } from "../src/acp.ts";
+import {
+  ACP_AGENTS,
+  lastWordsOf,
+  pickMode,
+  resolveAgentLaunch,
+  selectPermissionOption,
+} from "../src/acp.ts";
 import { worktreePath } from "../src/git.ts";
 import { runnerPolicy } from "../src/policy.ts";
 import { projectDir } from "../src/projects.ts";
@@ -31,6 +37,27 @@ const agents = {
     args: ["-e", "console.error('the ACP package is not installed'); process.exit(3)"],
   },
   ghost: { name: "Ghost", command: "definitely-not-installed-anywhere-xyz" },
+  plain: {
+    name: "Plain Agent",
+    command: process.execPath,
+    args: [fixture],
+    env: { FAKE_AGENT: "plain" },
+  },
+  started: {
+    name: "Started Agent",
+    command: process.execPath,
+    args: [fixture],
+    startEnv: ({ modelId }: { modelId: string }) => ({ FAKE_MODEL: modelId }),
+  },
+  named: {
+    name: "Named Agent",
+    command: process.execPath,
+    args: [
+      "-e",
+      `process.env.FAKE_AGENT = "plain"; process.env.OPENAI_API_KEY = process.env.ITS_MODEL; await import(${JSON.stringify(fixture)})`,
+    ],
+    modelEnv: "ITS_MODEL",
+  },
 };
 
 let root = "";
@@ -87,6 +114,118 @@ beforeAll(() => {
 afterAll(async () => {
   await manager.closeAll();
   removeTree(root);
+});
+
+/** One turn, run to its end, and what it said and spent. */
+async function turn(
+  id: string,
+  text: string,
+  extra: Partial<Parameters<SessionManager["send"]>[0]> = {},
+) {
+  events = events.filter((one) => one.session !== id);
+  await manager.send({ ...ctx, session_id: id, turn: { text }, ...extra });
+  await until(() => ["done", "error"].includes(eventsOf(id).at(-1)?.type ?? ""));
+  const round = eventsOf(id);
+  return {
+    round,
+    said: round.flatMap((event) => (event.type === "text" ? [event.delta] : [])).join(""),
+    usage: round.find((event) => event.type === "usage"),
+    notes: round.flatMap((event) => (event.type === "tool_result" ? [event.output] : [])),
+  };
+}
+
+describe("what a session is told to run on, over ACP (ADR-0204)", () => {
+  test("the model a session names is the one its agent is on", async () => {
+    const id = "0190f2d0-0000-7000-8000-0000000001a1";
+    await newSession(id, { model: { provider: "openai", modelId: "small-cheap-model" } });
+    expect((await turn(id, "model?")).said).toBe("model: small-cheap-model, at its own");
+  }, 30_000);
+
+  test("one the agent does not have, or cannot be told, refuses the session and says what it has", async () => {
+    const model = { provider: "openai", modelId: "gpt-9" };
+    await expect(newSession("0190f2d0-0000-7000-8000-0000000001a2", { model })).rejects.toThrow(
+      "Fake Agent does not offer gpt-9. It has default, gpt-5, gpt-test, gpt-test-mini, llama-test, small-cheap-model. Open the session on a brain with a model it has, or on the engine's own choice.",
+    );
+    await expect(
+      newSession("0190f2d0-0000-7000-8000-0000000001a3", { agent: "plain", model }),
+    ).rejects.toThrow(/Plain Agent does not let its model be chosen/);
+    // One that reads its model from its environment is told there.
+    const id = "0190f2d0-0000-7000-8000-0000000001a4";
+    await newSession(id, { agent: "named", model });
+    expect((await turn(id, "key?")).said).toBe("OPENAI_API_KEY=gpt-9");
+    // One that can be started on a model it does not list has it.
+    const started = "0190f2d0-0000-7000-8000-0000000001ab";
+    await newSession(started, { agent: "started", model });
+    expect((await turn(started, "model?")).said).toBe("model: gpt-9, at its own");
+    // And a session on the engine's own choice asks nothing of either.
+    const own = "0190f2d0-0000-7000-8000-0000000001a5";
+    await newSession(own, { agent: "plain", model: { provider: "engine", modelId: "default" } });
+    expect((await turn(own, "model?")).said).toBe("model: default, at its own");
+  }, 30_000);
+
+  test("a brain's endpoint and key go to an agent that takes them over ACP, a project's key does not", async () => {
+    const id = "0190f2d0-0000-7000-8000-0000000001a6";
+    const model = { provider: "custom", modelId: "gpt-test" };
+    const env = { OPENAI_BASE_URL: "http://127.0.0.1:9/v1", OPENAI_API_KEY: "sk-brain" };
+    await newSession(id, { model, env });
+    expect((await turn(id, "model?")).said).toBe(
+      "model: gpt-test, at http://127.0.0.1:9/v1 with Bearer sk-brain",
+    );
+    const other = "0190f2d0-0000-7000-8000-0000000001a7";
+    await newSession(other, { model, env: { OPENAI_API_KEY: "sk-the-projects" } });
+    expect((await turn(other, "model?")).said).toBe("model: gpt-test, at its own");
+  }, 30_000);
+
+  test("the agents Perch ships are started on what they can run, and on nothing else", () => {
+    const endpoint = { baseUrl: "https://api.openai.com/v1", key: "sk-brain" };
+    const openai = { provider: "openai", modelId: "gpt-9" };
+    const anthropic = { provider: "anthropic", modelId: "claude-9" };
+    const codex = ACP_AGENTS.codex?.startEnv;
+    expect(codex?.(openai, endpoint)).toEqual({ CODEX_CONFIG: '{"model":"gpt-9"}' });
+    // On its own login it is held to the list it gives, which says what it does have.
+    expect(codex?.(openai)).toEqual({});
+    const claude = ACP_AGENTS.claude?.startEnv;
+    expect(claude?.(anthropic)).toEqual({ ANTHROPIC_MODEL: "claude-9" });
+    expect(claude?.(openai, endpoint)).toEqual({});
+    expect(ACP_AGENTS.gemini?.modelEnv).toBe("GEMINI_MODEL");
+  });
+
+  test("the cost of a round is what the session's total grew by", async () => {
+    const id = "0190f2d0-0000-7000-8000-0000000001a8";
+    await newSession(id);
+    for (let i = 0; i < 3; i++) {
+      expect((await turn(id, "spend")).usage).toEqual({
+        type: "usage",
+        input: "spend".length,
+        output: 7,
+        costUsd: 1,
+      });
+    }
+    expect((await turn(id, "hello there")).usage).toMatchObject({ costUsd: 0 });
+  }, 30_000);
+
+  test("servers that come and go are there from the next round, on the model it was on", async () => {
+    const id = "0190f2d0-0000-7000-8000-0000000001a9";
+    await newSession(id, { model: { provider: "openai", modelId: "gpt-5" } });
+    expect((await turn(id, "servers?")).said).toBe("servers: ");
+    const mcp_servers = [{ name: "playwright", command: "npx", args: ["-y", "@playwright/mcp"] }];
+    expect((await turn(id, "servers?", { mcp_servers })).said).toBe("servers: playwright");
+    expect((await turn(id, "servers?")).said).toBe("servers: playwright");
+    expect((await turn(id, "model?")).said).toBe("model: gpt-5, at its own");
+    expect((await turn(id, "servers?", { mcp_servers: [] })).said).toBe("servers: ");
+  }, 30_000);
+
+  test("an agent that takes them only at the start goes on without, and that is said once", async () => {
+    const id = "0190f2d0-0000-7000-8000-0000000001aa";
+    await newSession(id, { agent: "plain", model: { provider: "engine", modelId: "default" } });
+    const mcp_servers = [{ name: "playwright", command: "npx" }];
+    const told = await turn(id, "servers?", { mcp_servers });
+    expect(told.said).toBe("servers: ");
+    expect(told.notes).toEqual([
+      "This session goes on without playwright: Plain Agent takes its tools when a session is opened. A new session has them.",
+    ]);
+    expect((await turn(id, "servers?")).notes).toEqual([]);
+  }, 30_000);
 });
 
 describe("the ACP adapter (task 1.9)", () => {
@@ -165,7 +304,7 @@ describe("the ACP adapter (task 1.9)", () => {
     ).toBe(true);
     expect(done[7]).toMatchObject({ type: "usage", input: "edit the notes".length, output: 7 });
 
-    // The second turn, in plan mode: the agent's mode switches and usage is this turn's share.
+    // The second turn, in plan mode: the agent's mode switches and usage is this turn's own.
     events = [];
     await manager.send({ ...ctx, session_id: id, turn: { text: "mode?" }, mode: "plan" });
     await until(() => eventsOf(id).at(-1)?.type === "done");
@@ -305,7 +444,7 @@ describe("the ACP adapter (task 1.9)", () => {
         project: "0190f2d0-0000-7000-8000-0000000000ff",
       }),
     ).rejects.toThrow(/not on this runner/);
-    expect(manager.availableAgents()).toEqual(["fake", "broken"]);
+    expect(manager.availableAgents()).toEqual(["fake", "broken", "plain", "started", "named"]);
     // No agent named means the runner's default, whatever brain the model names (ADR-0081).
     const id = "0190f2d0-0000-7000-8000-0000000000e8";
     const created = await newSession(id, { model: { provider: "openai", modelId: "gpt-5" } });
@@ -330,6 +469,10 @@ describe("the ACP adapter (task 1.9)", () => {
     expect(pickMode("plan", modes)).toBe("plan");
     expect(pickMode("build", modes)).toBe("code");
     expect(pickMode("plan", [{ id: "default", name: "Default" }])).toBeNull();
+    // Codex has no plan by that name: looking and not touching is what it is.
+    const codex = ["read-only", "agent", "agent-full-access"].map((id) => ({ id, name: id }));
+    expect(pickMode("plan", codex)).toBe("read-only");
+    expect(pickMode("build", codex)).toBe("agent");
     expect(
       pickMode("build", [
         { id: "architect", name: "Architect (plan)" },

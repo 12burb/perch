@@ -1,9 +1,12 @@
 #!/usr/bin/env bun
 /**
  * A registry-shaped ACP agent for the adapter's tests (task 1.9), built on the official SDK over
- * stdio: modes (build, plan), text chunks, tool calls with results and a diff, a permission request
- * before an edit, the client's fs capabilities, usage in the prompt response, cancellation, and a
- * prompt that fails. What it does depends on the prompt's first word.
+ * stdio: modes (build, plan), a model to choose, text chunks, tool calls with results and a diff, a
+ * permission request before an edit, the client's fs capabilities, usage in the prompt response,
+ * cancellation, resuming with other MCP servers, and a prompt that fails. What it does depends on
+ * the prompt's first word. Where the agents Perch ships were run to see (ADR-0204), it does as they
+ * do: a prompt's tokens are its own while the cost is the session's so far, and a model it does not
+ * have is refused. `FAKE_AGENT=plain` is one that can do neither of the optional things.
  */
 import { readFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
@@ -18,9 +21,39 @@ type Session = {
   turns: number;
   /** What session/new handed us: Perch's gateway, never a provider (task 1.17). */
   mcpServers: acp.McpServer[];
+  model: string;
+  /** Dollars, since the session was opened. */
+  cost: number;
 };
 const sessions = new Map<string, Session>();
-const usage = { input: 0, output: 0 };
+/** Where the client said a provider is (`providers/set`), and with what. */
+let endpoint = "its own";
+
+const plain = process.env.FAKE_AGENT === "plain";
+const MODELS = ["gpt-5", "gpt-test", "gpt-test-mini", "llama-test", "small-cheap-model"];
+/** Started on a model it does not list, it lists that one too. */
+const startedOn = process.env.FAKE_MODEL;
+if (startedOn) MODELS.push(startedOn);
+const configOptions = (session: Session): acp.SessionConfigOption[] =>
+  plain
+    ? []
+    : [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: session.model,
+          options: [
+            { group: "own", name: "Its own", options: [{ value: "default", name: "Default" }] },
+            {
+              group: "others",
+              name: "Others",
+              options: MODELS.map((value) => ({ value, name: value })),
+            },
+          ],
+        },
+      ];
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -279,6 +312,25 @@ async function runTurn(
     case "mode?":
       await say(session.mode);
       return;
+    case "model?":
+      await say(`model: ${session.model}, at ${endpoint}`);
+      return;
+    // A dollar a turn, told the way Claude's agent tells it: the session's total, twice.
+    case "spend":
+      session.cost += 1;
+      for (const amount of [session.cost - 0.5, session.cost]) {
+        await notify({
+          sessionUpdate: "usage_update",
+          used: 100,
+          size: 200_000,
+          cost: { amount, currency: "USD" },
+        });
+      }
+      await say("Spent a dollar.");
+      return;
+    case "servers?":
+      await say(`servers: ${session.mcpServers.map((server) => server.name).join(", ")}`);
+      return;
     // Task 1.15: which provider variables the engine was started with — names only, never values,
     // because a key must not reach a model context or a transcript (AGENTS.md §1.6).
     case "env?": {
@@ -360,21 +412,35 @@ acp
   .agent({ name: "perch-fake-agent" })
   .onRequest("initialize", () => ({
     protocolVersion: acp.PROTOCOL_VERSION,
-    agentCapabilities: { loadSession: false },
+    agentCapabilities: {
+      loadSession: false,
+      ...(plain ? {} : { providers: {}, sessionCapabilities: { resume: {} } }),
+    },
     authMethods: [],
   }))
+  .onRequest("providers/list", () => ({
+    providers: [{ providerId: "openai", supported: ["openai"], required: false }],
+  }))
+  .onRequest("providers/set", (ctx) => {
+    endpoint = `${ctx.params.baseUrl} with ${ctx.params.headers?.Authorization ?? "no key"}`;
+    return {};
+  })
   .onRequest("authenticate", () => ({}))
   .onRequest("session/new", (ctx) => {
     const sessionId = `fake-${crypto.randomUUID().slice(0, 8)}`;
-    sessions.set(sessionId, {
+    const session: Session = {
       cwd: ctx.params.cwd,
       mode: "build",
       pending: null,
       turns: 0,
       mcpServers: ctx.params.mcpServers ?? [],
-    });
+      model: startedOn ?? "default",
+      cost: 0,
+    };
+    sessions.set(sessionId, session);
     return {
       sessionId,
+      configOptions: configOptions(session),
       modes: {
         currentModeId: "build",
         availableModes: [
@@ -389,6 +455,22 @@ acp
     if (session) session.mode = ctx.params.modeId;
     return {};
   })
+  .onRequest("session/set_config_option", (ctx) => {
+    const session = sessions.get(ctx.params.sessionId);
+    const value = String(ctx.params.value);
+    if (!session || ctx.params.configId !== "model" || !["default", ...MODELS].includes(value)) {
+      throw new Error(`Invalid value for config option ${ctx.params.configId}: ${value}`);
+    }
+    session.model = value;
+    return { configOptions: configOptions(session) };
+  })
+  // The conversation goes on, with the servers it is resumed with and no others.
+  .onRequest("session/resume", (ctx) => {
+    const session = sessions.get(ctx.params.sessionId);
+    if (!session) throw new Error(`unknown session ${ctx.params.sessionId}`);
+    session.mcpServers = ctx.params.mcpServers ?? [];
+    return { configOptions: configOptions(session) };
+  })
   .onRequest("session/prompt", async (ctx) => {
     const session = sessions.get(ctx.params.sessionId);
     if (!session) throw new Error(`unknown session ${ctx.params.sessionId}`);
@@ -398,21 +480,15 @@ acp
     session.pending?.abort();
     session.pending = new AbortController();
     session.turns += 1;
-    try {
-      await runTurn(ctx.params.sessionId, session, text, session.pending.signal, ctx.client);
-    } finally {
-      // usage is cumulative across the session, as ACP specifies
-      usage.input += text.length;
-      usage.output += 7;
-    }
+    await runTurn(ctx.params.sessionId, session, text, session.pending.signal, ctx.client);
     const stopReason = session.pending.signal.aborted ? "cancelled" : "end_turn";
     session.pending = null;
     return {
       stopReason,
       usage: {
-        inputTokens: usage.input,
-        outputTokens: usage.output,
-        totalTokens: usage.input + usage.output,
+        inputTokens: text.length,
+        outputTokens: 7,
+        totalTokens: text.length + 7,
       },
     };
   })
