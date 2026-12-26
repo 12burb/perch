@@ -21,9 +21,10 @@ machine's git sign-in. If you wrote a connector for a git host yourself (a GitLa
 connection until its image is updated.
 
 The database panel runs only statements that read: one that calls a function other than PostgreSQL's
-own reading ones is refused, and the message names the function and says what to do. Words like
-`delete` inside a quoted text no longer get a query refused. Supabase is also asked for its own
-read-only mode.
+own reading ones is refused, and the message names the function and says what to write in its place.
+All the functions PostgreSQL documents that only compute or look something up are allowed, and so is
+`explain analyze` of a statement that reads. Words like `delete` inside a quoted text no longer get a
+query refused. Supabase is also asked for its own read-only mode.
 
 On a hosted runner, a project's directory, its worktrees and its config files can no longer lead
 Perch outside the project through a link, and a pipe or a device in a project no longer stops the
