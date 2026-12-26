@@ -19,6 +19,11 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   evidence, the fix and a test. Nothing from it goes into this public repository before its fix does,
   counts and descriptions of open findings included. ADR-0180 to ADR-0194 are unused: the old plan
   had reserved them.
+- **Step 1 of that list has landed** (ADR-0196 to ADR-0201; not in a release yet): who may drive a
+  session and what it runs as, previews on an origin of their own, bots that act for the person who
+  asked, what ends when somebody leaves, where a connection's token and a root runner may go. What a
+  team or a container has to do when it upgrades is in `.changeset/`: a second port for previews, the
+  new compose file and `Caddyfile`, and the runner image together with the api's. Step 2 is next.
 - A team deployment made before v0.3.1 has to take the new `supervisor` section of
   `deploy/docker-compose.yml`.
 - **Perch in one container** (D.2, ADR-0195): `deploy/Dockerfile.runner --target one`, published as
@@ -73,6 +78,11 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 
 ## What bit us, so it does not bite you
 
+- A red test that "must be flaky" was right, twice. The flood test in `apps/runner/test/exec.test.ts`
+  was blamed on garbage collection first; it was Bun's pipe reader, which hands nothing over until the
+  pipe is empty (ADR-0201). Measure the mechanism before changing the test.
+- `mock.module` in a Bun test lasts for every file that runs after it, and the order differs between
+  machines. Put the real module back in `afterAll`, as `apps/web/test/session-pane.test.tsx` does.
 - A version bump is not a release. `chore(release)` only names it; `release.yml` has to be run with the
   version (Actions → Release, or `gh api … /dispatches`). v0.3.1 was missed that way.
 - What works from source can be missing from the compiled binary: a package that reads a file from beside
@@ -189,4 +199,8 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 - **2026-12-25.** Why the inspector spec fails on a phone's viewport in Chromium 159: the browser's
   device emulation, not the inspector and not Playwright. No code and no pin changed; the evidence is
   under "What bit us".
-- **2026-12-25.** The code was reviewed again at v0.4.0, to replace the lost plan. Nothing was fixed yet.
+- **2026-12-25.** The code was reviewed again at v0.4.0, to replace the lost plan.
+- **2026-12-26.** Step 1 of the new list, in five groups with a test that failed first for each fix,
+  then a review of the whole by people who had not written it, its findings fixed, and a last look for
+  ordinary use that the stricter rules had broken. The part on repository tokens, the database panel and
+  the runner's file operations had that last look only, not a review for gaps.
