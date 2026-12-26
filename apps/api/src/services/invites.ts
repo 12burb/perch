@@ -10,6 +10,7 @@ import {
 import { ROLE_MATRIX } from "@perch/policy";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
+import { leaveEveryChannel } from "../repos/channels.ts";
 import {
   deleteInvitesFor,
   deletePendingInvite,
@@ -182,6 +183,9 @@ export async function acceptInvite(
     if (!workspace) throw PerchError.notFound("workspace");
     const membership = { workspaceId: workspace.id, userId: input.user.id };
     const created = await insertMembership(tx, { ...membership, role: invite.role });
+    // Somebody adding them to a channel as they were being removed can leave a place behind; it does
+    // not come back with a new membership.
+    if (created) await leaveEveryChannel(tx, workspace.id, input.user.id);
     // Already a member: the role is the one they have, not the one the invite offered.
     const role =
       created?.role ?? (await findMembership(tx, workspace.id, input.user.id))?.role ?? invite.role;

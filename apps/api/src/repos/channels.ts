@@ -233,6 +233,31 @@ export async function removeMember(
   return removed.length > 0;
 }
 
+/** Takes somebody out of every channel of a workspace, and answers with the ones they were in. */
+export async function leaveEveryChannel(
+  db: Db,
+  workspaceId: string,
+  userId: string,
+): Promise<string[]> {
+  const rows = await db
+    .delete(channelMembers)
+    .where(
+      and(
+        eq(channelMembers.memberType, "user"),
+        eq(channelMembers.memberId, userId),
+        inArray(
+          channelMembers.channelId,
+          db
+            .select({ id: channels.id })
+            .from(channels)
+            .where(eq(channels.workspaceId, workspaceId)),
+        ),
+      ),
+    )
+    .returning({ channelId: channelMembers.channelId });
+  return rows.map((row) => row.channelId);
+}
+
 /**
  * The room one person shares with one bot (spec §5.2 "DM-a-bot"; task 2.9): a DM whose two members
  * are exactly this person and this bot. There is one per pair, so opening the chat a second time

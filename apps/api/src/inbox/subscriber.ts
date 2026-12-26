@@ -16,6 +16,7 @@ import { findMember, getChannel } from "../repos/channels.ts";
 import { addItem, resolveRef, resolveSessionPermissions } from "../repos/inbox.ts";
 import { getMessage, usersByHandle } from "../repos/messages.ts";
 import { getSession } from "../repos/sessions.ts";
+import { findMembership } from "../repos/workspaces.ts";
 import { mentionedHandles } from "../services/messages.ts";
 
 const { users, workspaces } = schema;
@@ -58,6 +59,9 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
     refId: string;
     payload: InboxPayload;
   }) => {
+    // Whoever an item is for may have left since: a bot's owner, whose session it was, somebody a
+    // channel still lists. The workspace is asked, whatever led here (ADR-0199).
+    if (!(await findMembership(db, input.workspaceId, input.userId))) return;
     const item = await addItem(db, input);
     await deps.bus.publish(
       "inbox.item_created",
