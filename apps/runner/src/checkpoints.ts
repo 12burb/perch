@@ -15,7 +15,7 @@ import {
   RunnerRpcError,
   splitPatches,
 } from "@perch/events";
-import { type GitOptions, worktreePath } from "./git.ts";
+import { type GitOptions, worktreeAt } from "./git.ts";
 import { asUserFs, type RunAs, userTempDir } from "./identity.ts";
 import { enforce } from "./policy.ts";
 import { cloneEnv, projectDir, runGit } from "./projects.ts";
@@ -43,8 +43,8 @@ export function repoDir(
   params: { workspace_id: string; project: string; worktree?: string | undefined },
 ): string {
   if (params.worktree) {
-    const path = worktreePath(root, params.workspace_id, params.project, params.worktree);
-    if (!existsSync(join(path, ".git"))) {
+    const path = worktreeAt(root, params.workspace_id, params.project, params.worktree);
+    if (!path || !existsSync(join(path, ".git"))) {
       throw new RunnerRpcError(
         JSON_RPC_ERRORS.invalidParams,
         `worktree ${params.worktree} does not exist`,
@@ -251,7 +251,7 @@ export async function diffRange(
   // compare with then is the branch, read from the project's repository.
   const gone =
     params.worktree !== undefined &&
-    !existsSync(worktreePath(options.root, params.workspace_id, params.project, params.worktree));
+    !worktreeAt(options.root, params.workspace_id, params.project, params.worktree);
   const dir = repoDir(options.root, gone ? { ...params, worktree: undefined } : params);
   const to =
     params.to ?? (gone ? `refs/heads/${params.worktree}` : await snapshotTree(dir, params.user_id));

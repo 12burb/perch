@@ -30,7 +30,9 @@ from the name when omitted. Every route needs `projects.read` / `projects.create
   GitLab and others accept any username with a token).
 - **Connection** (`auth: {kind: "connection", connection_id}`): the service this workspace is already
   connected to (see [`connections.md`](connections.md)) mints a token for that one clone, which is
-  handed to git the same way a pasted one is and forgotten afterwards. Nothing is stored in the
+  handed to git the same way a pasted one is and forgotten afterwards. The repository has to be on a
+  host the connection is for; anything else is a `422` and no project
+  ([where its token goes](connections.md#where-its-token-goes-with-git)). Nothing is stored in the
   project, and nobody types a token twice. In Code mode this is the "A connected service" choice
   under Authentication.
 - **Deploy key** (`auth: {kind: "deploy_key"}`, for `ssh://` and `git@host:owner/repo.git` remotes):
@@ -70,10 +72,16 @@ applies them:
   from `engine`). An invalid or unparsable file leaves `config` at `{}` and explains why in
   `config_error`.
 - `devcontainer.json` (`.devcontainer/devcontainer.json` or `.devcontainer.json`, JSONC: comments
-  and trailing commas allowed) is stored in `devcontainer`. Its `postCreateCommand` (string or
-  array) runs once after a clone or an upload with a 10-minute budget; a non-zero exit is reported in
-  `status_message` and the project is still `ready`. The image and features it names are honored
-  when the supervisor builds per-project images (later task).
+  and trailing commas allowed) is read for what Perch uses of it, its `name` and its
+  `postCreateCommand`; those two are kept in `devcontainer`, and the rest of the file stays in the
+  repository. The `postCreateCommand` (string or array) runs once after a clone or an upload with a
+  10-minute budget; a non-zero exit is reported in `status_message` and the project is still
+  `ready`. The image and features it names are honored when the supervisor builds per-project images
+  (later task).
+
+Both have to be files in the project, of 256 KB at the most. A link that leads out of the project, a
+directory, a pipe or a larger file is not read, and the reason is in `config_error` or
+`status_message`; a link from one place in the project to another is fine.
 
 `head` is the checkout's commit and `default_branch` the branch git checked out (a clone's default
 branch, or the branch you asked for).
@@ -140,4 +148,6 @@ runner that holds it.
 The api picks a connected runner the member may use: the workspace's own hosted runner first, then
 the shared or in-process one, then the member's own machines (a local runner serves only its owner).
 With none connected it asks the supervisor for one (`supervisor.ensure`) and waits up to two
-minutes before marking the project `error` ("no runner is available").
+minutes before marking the project `error` ("no runner is available"). A clone with a credential of
+the workspace's (its connection, its deploy key) leaves the member's own machines out: the
+workspace's credentials are not given to one person's computer (ADR-0200).

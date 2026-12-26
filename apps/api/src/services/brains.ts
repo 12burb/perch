@@ -8,6 +8,8 @@
  */
 import type { Bus } from "@perch/bus";
 import type {
+  Bot,
+  BotInstall,
   CredentialKind,
   CredentialScope,
   Db,
@@ -91,6 +93,10 @@ export function secretHint(secret: string): string | null {
   if (trimmed.length < 8) return null;
   return `${trimmed.slice(0, 2)}…${trimmed.slice(-4)}`;
 }
+
+/** What somebody on a brain with another person's key is told, whichever door they came by. */
+const NOT_YOURS =
+  "this brain's credential is not yours to use; pick another brain, or ask an admin for one on a workspace key";
 
 const AAD = (workspaceId: string) => `provider_credential:${workspaceId}`;
 
@@ -295,6 +301,47 @@ export class BrainsService {
     return row && row.workspaceId === workspaceId ? row : null;
   }
 
+  /**
+   * The brain a bot was given: the one the room picked where its maker lets it be picked (spec §5.2
+   * "model picker per DM when the bot allows"), else the one its spec names, else none, and then it
+   * is the workspace's default for whatever it does.
+   */
+  async namedBy(
+    bot: Pick<Bot, "workspaceId" | "spec">,
+    install?: Pick<BotInstall, "scopes"> | null,
+  ): Promise<ModelProfile | null> {
+    const picked = bot.spec.brain?.pick ? install?.scopes.brain : undefined;
+    const wanted = picked ?? bot.spec.brain?.profile;
+    if (!wanted) return null;
+    const profile = (await this.profiles(bot.workspaceId)).find((row) => row.name === wanted);
+    if (!profile) {
+      throw PerchError.validation(
+        picked
+          ? `the brain picked here (${picked}) is not here any more; pick another, or go back to the bot's own`
+          : `this bot's brain (${wanted}) is not here; its owner can name another in its spec (brain.profile)`,
+      );
+    }
+    return profile;
+  }
+
+  /** Whether this person (or bot) may run on this brain: its key is the workspace's, or theirs. */
+  async usable(profile: ModelProfile, userId: string): Promise<boolean> {
+    if (!profile.credentialId) return true;
+    return (await this.credentialFor(profile.workspaceId, userId, profile.credentialId)) !== null;
+  }
+
+  /**
+   * Whether `engineEnv` hands an agent a provider's key for this brain. One without a credential
+   * does not, and neither does an endpoint that needs no key: an agent that picks its own model is
+   * then on whatever its CLI is signed in to, whatever the brain is called (ADR-0196).
+   */
+  async handsKey(profile: ModelProfile): Promise<boolean> {
+    if (!profile.credentialId) return false;
+    const row = await getCredential(this.deps.db, profile.credentialId);
+    if (!row || !providerInfo(row.provider)?.envVar?.endsWith("_API_KEY")) return false;
+    return row.kind === "api_key" || row.hint !== null;
+  }
+
   setDefault(workspaceId: string, id: string, kind: ProfileDefault): Promise<ModelProfile | null> {
     return makeDefault(this.deps.db, workspaceId, id, kind);
   }
@@ -316,7 +363,7 @@ export class BrainsService {
     if (!profile.credentialId) return {};
     const credential = await this.credentialFor(profile.workspaceId, userId, profile.credentialId);
     if (!credential) {
-      throw PerchError.validation("this brain's credential is not yours to use", {
+      throw PerchError.validation(NOT_YOURS, {
         profile: profile.name,
       });
     }
@@ -349,7 +396,7 @@ export class BrainsService {
     }
     const credential = await this.credentialFor(profile.workspaceId, userId, profile.credentialId);
     if (!credential) {
-      throw PerchError.validation("this brain's credential is not yours to use", {
+      throw PerchError.validation(NOT_YOURS, {
         profile: profile.name,
       });
     }

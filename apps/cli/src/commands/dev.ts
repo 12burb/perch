@@ -5,7 +5,7 @@
  * with the desktop app.
  */
 import { parseArgs } from "node:util";
-import { laptopPort, startLaptop } from "../laptop.ts";
+import { laptopPort, previewPortFlag, startLaptop } from "../laptop.ts";
 
 const HELP = `perch dev [options]
 
@@ -14,6 +14,9 @@ Options:
   --host <addr>       address to bind (default: 127.0.0.1)
   --data-dir <path>   where PGlite, files, and the master key live (default: ~/.perch)
   --public-url <url>  PERCH_PUBLIC_URL when it differs from http://<host>:<port>
+  --preview-port <n>  PERCH_PREVIEW_PORT: the port previews have to themselves (default: 7373, or a
+                      free one when that is taken; 0 picks a free port)
+  --preview-url <url>  PERCH_PREVIEW_URL when browsers reach that port at another address
   --preview-domain <d>  PERCH_PREVIEW_DOMAIN: a hostname per preview instead of a path
   --log-level <lvl>   trace|debug|info|warn|error|fatal|silent (default: info)
   -h, --help          show this help`;
@@ -26,6 +29,8 @@ export async function runDev(argv: string[]): Promise<number> {
       host: { type: "string" },
       "data-dir": { type: "string" },
       "public-url": { type: "string" },
+      "preview-port": { type: "string" },
+      "preview-url": { type: "string" },
       "preview-domain": { type: "string" },
       "log-level": { type: "string" },
       help: { type: "boolean", short: "h" },
@@ -41,24 +46,36 @@ export async function runDev(argv: string[]): Promise<number> {
     console.error(`bad port: ${values.port}`);
     return 2;
   }
+  const previewPort = previewPortFlag(values["preview-port"]);
+  if (previewPort === null) {
+    console.error(`bad preview port: ${values["preview-port"]}`);
+    return 2;
+  }
+  // Listened for from before the boot: a stop that arrives while the first one is still making the
+  // database (docker stop right after docker run) waits for it, rather than leaving half of one.
+  const signalled = new Promise<void>((resolve) => {
+    process.once("SIGINT", () => resolve());
+    process.once("SIGTERM", () => resolve());
+  });
   const laptop = await startLaptop({
     dataDir: values["data-dir"],
     port,
     host: values.host,
     publicUrl: values["public-url"],
+    previewPort,
+    previewUrl: values["preview-url"],
     previewDomain: values["preview-domain"],
     logLevel: values["log-level"],
   });
   console.log(
-    `perch dev: ${laptop.url}\n  data: ${laptop.dataDir}\n  runner: ${laptop.runnerName}`,
+    [
+      `perch dev: ${laptop.url}`,
+      `  previews: ${laptop.previewUrl ?? "no address of their own yet; set PERCH_PREVIEW_URL"}`,
+      `  data: ${laptop.dataDir}`,
+      `  runner: ${laptop.runnerName}`,
+    ].join("\n"),
   );
-  await new Promise<void>((resolve) => {
-    const stop = async () => {
-      await laptop.stop();
-      resolve();
-    };
-    process.once("SIGINT", () => void stop());
-    process.once("SIGTERM", () => void stop());
-  });
+  await signalled;
+  await laptop.stop();
   return 0;
 }

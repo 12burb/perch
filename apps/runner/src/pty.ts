@@ -7,10 +7,11 @@
  * on that server starts from it, so one shared server gave the second person the first one's HOME,
  * PERCH_USER and project environment (ADR-0171). Output goes to the stream the api opens for the stream token;
  * a shell whose stream closes stays alive for a grace period so a reload or a closed drawer
- * reattaches to it, scrollback replayed.
+ * reattaches to it, scrollback replayed. Somebody who has left the workspace gets no such grace:
+ * `end` finishes every shell they have in it, tmux and all (ADR-0199).
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { platform } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { RunnerRequestParams, RunnerStream } from "@perch/events";
@@ -18,6 +19,7 @@ import { STREAM_OPEN_TIMEOUT_MS } from "@perch/events";
 import type { IPty } from "bun-pty";
 import { spawn } from "bun-pty";
 import { childEnv } from "./env.ts";
+import { descendantsOf, killTree } from "./exec.ts";
 import { asUser, isolation } from "./identity.ts";
 import type { Notify } from "./notify.ts";
 import type { StreamOpener } from "./streams.ts";
@@ -52,6 +54,8 @@ type Shell = {
   exitCode: number | null;
   cwd: string;
   user: string;
+  /** Whose it is and for which workspace, as the request's capability said rather than its text. */
+  owner: { workspace: string; user: string };
 };
 
 let tmuxPath: string | null | undefined;
@@ -140,9 +144,10 @@ export function shellEnv(
 ): Record<string, string> {
   const env = childEnv(base);
   // The project's own environment (task 2.13), after the runner's and before Perch's own names:
-  // a project may set DATABASE_URL, and may not set PERCH_USER.
+  // a project may set DATABASE_URL, and may not set PERCH_USER. Nor where tmux keeps its servers:
+  // the runner has to find a person's sessions again to end them (ADR-0199).
   for (const [key, value] of Object.entries(project))
-    if (!key.startsWith("PERCH_")) env[key] = value;
+    if (!key.startsWith("PERCH_") && !key.startsWith("TMUX")) env[key] = value;
   env.TERM = "xterm-256color";
   env.COLORTERM = "truecolor";
   env.PERCH = "1";
@@ -233,6 +238,7 @@ export class PtyManager {
       params.user_id,
       [command.file, ...command.args],
       shellEnv(this.options, params.user, process.env, params.env ?? {}),
+      cwd,
     );
     const [file = command.file, ...args] = run.argv;
     const pty = spawn(file, args, {
@@ -255,6 +261,7 @@ export class PtyManager {
       exitCode: null,
       cwd,
       user: params.user,
+      owner: { workspace: params.workspace_id, user: params.user_id },
     };
     const cap = this.options.scrollbackBytes ?? 64 * 1024;
     pty.onData((data) => {
@@ -332,6 +339,84 @@ export class PtyManager {
     shell.stream?.close();
     this.dispose(shell);
     return true;
+  }
+
+  /**
+   * Ends every shell somebody has in a workspace, with no grace period and with what is running in
+   * it (ADR-0199): the ones a drawer is open on, the ones waiting for one to open again, and the tmux
+   * sessions behind them. Those outlive the runner's own process, so every project of the workspace
+   * is asked for one, not only the shells this process remembers.
+   */
+  async end(params: RunnerRequestParams<"pty.end">): Promise<{ ended: number }> {
+    const { workspace_id: workspace, user_id: user } = params;
+    const mine = [...this.shells.values()].filter(
+      (shell) => shell.owner.user === user && shell.owner.workspace === workspace,
+    );
+    const names = new Set(mine.map((shell) => tmuxSessionName(shell.user, shell.cwd)));
+    // Somebody an isolated runner has never run anything for has nothing here, and asking as them
+    // would give them an account to ask with.
+    const known = isolation()?.knownMembers().includes(user) ?? true;
+    if (known) for (const cwd of this.projectsOf(workspace)) names.add(tmuxSessionName(user, cwd));
+    for (const shell of mine) {
+      if (platform() === "win32") {
+        killTree({ pid: shell.pty.pid, kill: () => shell.pty.kill() }, false);
+      } else {
+        // Read before anything is killed: what a dead shell leaves behind has lost its parent.
+        await this.killAs(user, [...descendantsOf(shell.pty.pid), shell.pty.pid]);
+      }
+      this.close(shell.id);
+    }
+    if (this.options.tmux !== false) for (const name of names) await this.endTmux(user, name);
+    return { ended: mine.length };
+  }
+
+  private projectsOf(workspace: string): string[] {
+    const dir = resolve(this.options.root, workspace);
+    try {
+      return readdirSync(dir).map((entry) => join(dir, entry));
+    } catch {
+      // Nothing of this workspace's has ever been on this machine.
+      return [];
+    }
+  }
+
+  /** A person's tmux server and all it runs; nothing, when there is no server of that name. */
+  private async endTmux(user: string, name: string): Promise<void> {
+    const bin = tmux();
+    if (!bin) return;
+    const servers = await this.runAs(user, [bin, "-L", name, "list-sessions", "-F", "#{pid}"]);
+    const pids = new Set(servers.split("\n").map((line) => Number(line.trim())));
+    const running = [...pids].filter((pid) => Number.isInteger(pid) && pid > 1);
+    if (running.length === 0) return;
+    const all = running.flatMap((pid) => [...descendantsOf(pid), pid]);
+    await this.runAs(user, [bin, "-L", name, "kill-server"]);
+    // tmux hangs up on its shells, which is a request; this is not.
+    await this.killAs(user, all);
+  }
+
+  /**
+   * As the person themselves, never as the runner: on a hosted runner that is root, and which
+   * processes these are is something the person's own programs had a say in.
+   */
+  private async killAs(user: string, pids: readonly number[]): Promise<void> {
+    if (pids.length === 0) return;
+    await this.runAs(user, ["sh", "-c", 'kill -KILL "$@"', "sh", ...pids.map(String)]);
+  }
+
+  private async runAs(user: string, argv: string[]): Promise<string> {
+    const run = asUser(user, argv, childEnv());
+    const proc = Bun.spawn(run.argv, {
+      env: run.env,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+      // What answers under a tmux server's name is the person's own process, and may choose not to.
+      timeout: 5_000,
+      killSignal: "SIGKILL",
+    });
+    const said = await new Response(proc.stdout).text();
+    await proc.exited;
+    return said;
   }
 
   private dispose(shell: Shell): void {

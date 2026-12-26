@@ -3,8 +3,8 @@
  *
  * The page carries the injected client; this is the pane that talks to it. Everything it knows
  * arrives by `postMessage` from the iframe, and nothing is believed unless it came from that
- * iframe's own window — the pane and a wildcard-mode preview are different origins on purpose, so
- * "same origin" is not the check; "this frame" is.
+ * iframe's own window, showing the preview's own origin. The pane and the preview are different
+ * origins on purpose, so "same origin" is not the check; "this frame, still on the preview" is.
  *
  * What a selection is for is the chip: §5.6's "select → describe", where the element becomes
  * context for the next turn and the agent edits the file the dev plugin named.
@@ -80,6 +80,15 @@ export type InspectorState = {
   clearStrip: () => void;
 };
 
+/** The origin the frame was sent to, which is the preview's; empty while there is none. */
+function originOf(frame: HTMLIFrameElement | null): string {
+  try {
+    return new URL(frame?.src ?? "").origin;
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Everything the pane learns from the page. The frame is a ref because it is remounted whenever the
  * address changes, and a listener that closed over one iframe would go quiet after the first reload.
@@ -109,8 +118,10 @@ export function useInspector(
 
   useEffect(() => {
     function onMessage(event: MessageEvent) {
-      // The one check that means anything here: it came from the frame this pane is showing.
+      // The one check that means anything here: it came from the frame this pane is showing, and that
+      // frame has not followed a link to somewhere else.
       if (!frame.current || event.source !== frame.current.contentWindow) return;
+      if (event.origin !== originOf(frame.current)) return;
       const data = event.data as {
         source?: string;
         nonce?: string;
@@ -141,10 +152,10 @@ export function useInspector(
   const post = useCallback(
     (message: Record<string, unknown>) => {
       const target = frame.current?.contentWindow;
-      const src = frame.current?.src ?? "";
-      if (!target || !nonce || !src) return;
+      const origin = originOf(frame.current);
+      if (!target || !nonce || !origin) return;
       try {
-        target.postMessage({ source: HOST, nonce, ...message }, new URL(src).origin);
+        target.postMessage({ source: HOST, nonce, ...message }, origin);
       } catch {
         // A frame mid-navigation has nothing to tell yet.
       }

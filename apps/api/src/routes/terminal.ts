@@ -5,6 +5,10 @@
  * opens the runner's stream for the token, and forwards frames both ways. Browser → api frames:
  * {t:"i", d} input, {t:"r", cols, rows} resize. Api → browser: {t:"open", pty_id, reattached},
  * {t:"o", d} output, {t:"x"} the shell ended, {t:"e", message} a failure.
+ *
+ * It lasts as long as what let it in (ADR-0199). The socket closes with 1008 when its session or api
+ * token ends, and the shell waits out its grace period as after any dropped connection: the person is
+ * still a member. When they are not, the shell and everything in it ends too, at once.
  */
 
 import type { OpenAPIHono } from "@hono/zod-openapi";
@@ -14,11 +18,13 @@ import type { Context, MiddlewareHandler } from "hono";
 import type { WSContext } from "hono/ws";
 import { z } from "zod";
 import { authorize } from "../auth/authorize.ts";
+import { type Credential, type HeldCredential, requireLiveCredential } from "../auth/credential.ts";
 import { crossOriginUpgrade } from "../auth/edge.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
-import { envFor } from "../services/project-env.ts";
+import { findMembership } from "../repos/workspaces.ts";
+import { envBesideCredentials } from "../services/project-env.ts";
 import { getProject, projectRunnerLink } from "../services/projects.ts";
 import { runnerError } from "../services/runners.ts";
 import type { WsServer } from "../ws/server.ts";
@@ -43,8 +49,26 @@ type Target = {
   project: Project;
   link: RunnerLink;
   userId: string;
+  credential: Credential;
   query: z.infer<typeof querySchema>;
 };
+
+/** A terminal somebody has open, or is opening. */
+type OpenTerminal = {
+  target: Target;
+  /** The shell, once the runner has said which. */
+  ptyId: () => string | null;
+  /** Its person has left the workspace. */
+  leave: () => void;
+};
+
+/**
+ * How old a look at the credential may be when a key is pressed, and how long a key waits for one.
+ * Every other op asks afresh and is told when nobody could say (ws/server.ts). A query a keystroke is
+ * more than typing is worth, and a key thrown away leaves a line with a hole in it for the shell to
+ * run, so while the database is away the keys go through.
+ */
+const KEYSTROKE_LOOK_MS = 1_000;
 
 function send(ws: WSContext<unknown>, frame: Record<string, unknown>): void {
   if (ws.readyState === 1) ws.send(JSON.stringify(frame));
@@ -54,13 +78,60 @@ export function registerTerminal(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer:
   const services = projectDeps(deps);
   // The upgrade factory sees the request only; the resolved target rides beside it.
   const targets = new WeakMap<Request, Target>();
+  const terminals = new Set<OpenTerminal>();
+
+  deps.bus.subscribe("member.removed", (event) => {
+    const { workspaceId, userId } = event.payload;
+    const theirs = [...terminals].filter(
+      ({ target }) => target.userId === userId && target.project.workspaceId === workspaceId,
+    );
+    for (const terminal of theirs) terminal.leave();
+    // Every runner of the workspace, whether or not a drawer is open: a shell outlives its drawer. It
+    // is asked and not waited for: a machine that is slow or gone keeps nobody from being removed.
+    for (const { link } of deps.runners.forWorkspace(workspaceId)) {
+      const known = theirs
+        .filter(({ target }) => target.link.id === link.id)
+        .map(({ ptyId }) => ptyId())
+        .filter((id) => id !== null);
+      void deps.shells.end(link, { workspaceId, userId }, known);
+    }
+  });
 
   const upgrade = wsServer.upgradeWebSocket((c: Context<AppEnv>) => {
     const target = targets.get(c.req.raw);
     const log = c.get("log");
     let stream: Awaited<ReturnType<NonNullable<RunnerLink["openStream"]>>> | null = null;
     let opened: PtyOpenResult | null = null;
+    let credential: HeldCredential | null = null;
+    /** What closed it from this side: the credential ended, or the person has left. */
+    let over: "credential" | "left" | null = null;
     let closedByClient = false;
+    /** On the list from the first line to the last: until the socket has gone and nothing is starting. */
+    let terminal: OpenTerminal | null = null;
+    let starting = false;
+    const settle = () => {
+      if (closedByClient && !starting && terminal) terminals.delete(terminal);
+    };
+    /** Frames are acted on one at a time, in the order they came: these are somebody's keystrokes. */
+    let acting: Promise<void> = Promise.resolve();
+
+    async function act(frame: z.infer<typeof clientFrame>): Promise<void> {
+      if (!target || !(await credential?.good(KEYSTROKE_LOOK_MS))) return;
+      if (frame.t === "i") {
+        stream?.send(frame.d);
+      } else if (opened) {
+        void target.link
+          .call("pty.resize", {
+            workspace_id: target.project.workspaceId,
+            user_id: target.userId,
+            pty_id: opened.pty_id,
+            cols: frame.cols,
+            rows: frame.rows,
+          })
+          .catch(() => {});
+      }
+    }
+
     return {
       onOpen(_evt, ws) {
         if (!target) {
@@ -68,9 +139,35 @@ export function registerTerminal(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer:
           return;
         }
         const { project, link, userId, query } = target;
+        const who = { workspaceId: project.workspaceId, userId };
+        const cut = (why: "credential" | "left", reason: string) => {
+          // Leaving is the one that ends the shell too, whichever of the two came first.
+          if (over !== "left") over = why;
+          credential?.release();
+          if (ws.readyState === 1) ws.close(1008, reason);
+          stream?.close();
+        };
+        const leave = () => cut("left", "you are no longer a member of this workspace");
+        terminal = { target, leave, ptyId: () => opened?.pty_id ?? null };
+        starting = true;
+        // On the list before anything else is asked: whatever ends from here on is heard. What
+        // ended between the check at the door and this line is what the two looks below find.
+        terminals.add(terminal);
+        credential = deps.credentials.hold(target.credential, () =>
+          cut("credential", "the session or token this was opened with has ended"),
+        );
+        const held = credential;
         (async () => {
-          const projectEnv = await envFor({ db: deps.db.db, vault: deps.vault }, project);
+          if (!(await findMembership(deps.db.db, project.workspaceId, userId))) leave();
+          if (over || !(await held.good())) return;
+          const projectEnv = await envBesideCredentials(
+            { db: deps.db.db, vault: deps.vault },
+            project,
+          );
           if (!link.openStream) throw new Error("this runner cannot open streams");
+          // Somebody who has come back does not open a shell into the end of the ones they had.
+          await deps.shells.ended(link, who);
+          if (over) return;
           const raw = await link.call("pty.open", {
             workspace_id: project.workspaceId,
             user_id: userId,
@@ -83,25 +180,35 @@ export function registerTerminal(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer:
             ...(Object.keys(projectEnv).length > 0 ? { env: projectEnv } : {}),
           });
           const result = ptyOpenResultSchema.parse(raw);
+          opened = result;
+          // They were removed while it was starting: ending their shells then did not find this one.
+          if (over === "left") {
+            void deps.shells.endUnlessBack(link, who, [result.pty_id]);
+            return;
+          }
           const s = await link.openStream(result.stream_token);
-          if (closedByClient) {
+          if (closedByClient || over) {
             s.close();
             return;
           }
           stream = s;
-          opened = result;
           send(ws, { t: "open", pty_id: result.pty_id, reattached: result.reattached });
           s.onMessage((data) => send(ws, { t: "o", d: data }));
           s.onClose(() => {
             send(ws, { t: "x" });
             if (ws.readyState === 1) ws.close(1000, "shell ended");
           });
-        })().catch((error: unknown) => {
-          const perch = runnerError(error);
-          log.warn({ err: error, projectId: project.id }, "terminal failed to open");
-          send(ws, { t: "e", message: perch.message, code: perch.code });
-          if (ws.readyState === 1) ws.close(1011, perch.code);
-        });
+        })()
+          .catch((error: unknown) => {
+            const perch = runnerError(error);
+            log.warn({ err: error, projectId: project.id }, "terminal failed to open");
+            send(ws, { t: "e", message: perch.message, code: perch.code });
+            if (ws.readyState === 1) ws.close(1011, perch.code);
+          })
+          .finally(() => {
+            starting = false;
+            settle();
+          });
       },
       onMessage(evt) {
         if (!target || typeof evt.data !== "string") return;
@@ -111,22 +218,16 @@ export function registerTerminal(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer:
         } catch {
           return;
         }
-        if (frame.t === "i") {
-          stream?.send(frame.d);
-        } else if (opened) {
-          void target.link
-            .call("pty.resize", {
-              workspace_id: target.project.workspaceId,
-              user_id: target.userId,
-              pty_id: opened.pty_id,
-              cols: frame.cols,
-              rows: frame.rows,
-            })
-            .catch(() => {});
-        }
+        acting = acting
+          .then(() => act(frame))
+          .catch((error: unknown) => {
+            log.warn({ err: error, projectId: target.project.id }, "a terminal frame was dropped");
+          });
       },
       onClose() {
         closedByClient = true;
+        settle();
+        credential?.release();
         // The runner keeps the shell for its grace period; a reload reattaches by pty_id.
         stream?.close();
       },
@@ -145,7 +246,9 @@ export function registerTerminal(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer:
     if (!project) throw PerchError.notFound("project");
     const user = currentUser(c);
     const link = await projectRunnerLink(services, project, user.id);
-    targets.set(c.req.raw, { project, link, userId: user.id, query });
+    const credential = c.get("credential");
+    if (!credential) throw PerchError.forbidden("authentication required");
+    targets.set(c.req.raw, { project, link, userId: user.id, credential, query });
     return upgrade(c, next);
   };
 
@@ -154,6 +257,7 @@ export function registerTerminal(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer:
     "/api/workspaces/:ws/projects/:project/terminal",
     requireUser,
     crossOriginUpgrade(deps.env),
+    requireLiveCredential(deps.credentials),
     handler,
   );
 }

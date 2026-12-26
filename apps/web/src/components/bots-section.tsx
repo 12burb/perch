@@ -472,12 +472,25 @@ const SCOPES: BotScope[] = [
 
 const DEFAULT_SCOPES: BotScope[] = ["chat:write", "chat:read", "channels:read"];
 
+/** Why a token stopped working, and what puts the bot right: a bot that has gone quiet is looked up here. */
+function whyEnded(row: {
+  ended: "expired" | "maker_left" | null;
+  expires_at: string | null;
+  created_by: { name: string } | null;
+}): string {
+  if (row.ended === "expired") {
+    const when = row.expires_at ? new Date(row.expires_at).toLocaleDateString() : "";
+    return t("forge.tokenExpired", { when });
+  }
+  return t("forge.tokenMakerLeft", { name: row.created_by?.name ?? t("forge.tokenMaker") });
+}
+
 /**
  * Bot API tokens (spec §7.3; task 2.19). A token is how a program outside Perch acts as this bot,
  * so the form is the permission decision: what it may do is chosen here and refused elsewhere.
  * The value is shown once — afterwards the list has a hint and nothing else.
  */
-function BotTokens(props: { workspaceId: string; botId: string }) {
+export function BotTokens(props: { workspaceId: string; botId: string }) {
   const queryClient = useQueryClient();
   const tokens = useQuery(botTokensQuery(props.workspaceId, props.botId));
   const nameId = useId();
@@ -545,6 +558,11 @@ function BotTokens(props: { workspaceId: string; botId: string }) {
               <span className="font-medium">{row.name}</span>
               <code className="rounded bg-surface-2 px-1">{row.hint}</code>
               <span className="text-fg-muted">{row.scopes.join(", ")}</span>
+              {row.created_by ? (
+                <span className="text-fg-muted">
+                  {t("forge.tokenMadeBy", { name: row.created_by.name })}
+                </span>
+              ) : null}
               <span className="text-fg-muted">
                 {row.last_used_at
                   ? t("forge.tokenLastUsed", {
@@ -552,6 +570,7 @@ function BotTokens(props: { workspaceId: string; botId: string }) {
                     })
                   : t("forge.tokenNeverUsed")}
               </span>
+              {row.ended ? <span className="text-danger">{whyEnded(row)}</span> : null}
               <Button
                 size="sm"
                 variant="ghost"

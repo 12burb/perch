@@ -43,7 +43,11 @@ const shareParam = z.object({ id: z.uuid() });
 const portSchema = z
   .object({
     port: z.number().int(),
-    url: z.url(),
+    /** On an origin that is not Perch's (ADR-0197); null while this instance has none for previews. */
+    url: z.url().nullable().openapi({
+      description:
+        "Where to open the preview: an origin of its own, never Perch's. Null while the instance has no address for previews (PERCH_PREVIEW_URL or PERCH_PREVIEW_DOMAIN).",
+    }),
     /** Empty when the port is configured but nothing is serving it yet. */
     runner_id: z.string(),
     configured: z.boolean(),
@@ -567,13 +571,15 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const ports = deps.previews.ports(workspace, project);
     const shares = await deps.previews.shares(workspace, project);
     const userId = currentUser(c).id;
+    const credential = c.get("credential");
+    if (!credential) throw PerchError.forbidden("authentication required");
     const withTickets = await Promise.all(
       ports.map(async (port) => ({
         port: port.port,
         url: port.url,
         runner_id: port.runnerId,
         configured: port.configured,
-        ticket: port.runnerId ? await deps.previews.ticket(ws, userId, port.port) : "",
+        ticket: port.runnerId ? await deps.previews.ticket(ws, userId, port.port, credential) : "",
       })),
     );
     return c.json(

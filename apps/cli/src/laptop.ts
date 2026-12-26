@@ -31,11 +31,22 @@ export type LaptopOptions = {
   publicUrl?: string;
   /** PERCH_PREVIEW_DOMAIN: previews get a hostname each instead of a path (spec §5.6). */
   previewDomain?: string;
+  /**
+   * PERCH_PREVIEW_PORT: the port path-mode previews have to themselves (ADR-0197). One that is named
+   * and taken stops the start; 0 asks for a free one.
+   */
+  previewPort?: number;
+  /** Which port to try for them when nobody names one (7373); a free one when it is taken. */
+  defaultPreviewPort?: number;
+  /** PERCH_PREVIEW_URL when browsers do not find that port at the public URL's own host. */
+  previewUrl?: string;
   logLevel?: string;
 };
 
 export type Laptop = {
   url: string;
+  /** The origin path-mode previews run on, which is never `url`. */
+  previewUrl: string | undefined;
   dataDir: string;
   runnerName: string;
   /** The booted instance, for a command that does more than serve it (`perch demo`, task 4.8). */
@@ -51,6 +62,13 @@ export type Laptop = {
 export function laptopPort(value: string | number | undefined): number | null {
   const port = Number(value ?? process.env.PORT ?? 3000);
   return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : null;
+}
+
+/** A preview port from a flag; undefined when there is none, null when it is not a port. */
+export function previewPortFlag(value: string | undefined): number | undefined | null {
+  if (value === undefined) return undefined;
+  const port = Number(value);
+  return value !== "" && Number.isInteger(port) && port >= 0 && port <= 65535 ? port : null;
 }
 
 export async function startLaptop(options: LaptopOptions = {}): Promise<Laptop> {
@@ -88,6 +106,10 @@ async function bootLaptop(
     PORT: String(envPort),
     HOST: host,
     ...(options.previewDomain ? { PERCH_PREVIEW_DOMAIN: options.previewDomain } : {}),
+    ...(options.previewPort === undefined
+      ? {}
+      : { PERCH_PREVIEW_PORT: options.previewPort === 0 ? "" : String(options.previewPort) }),
+    ...(options.previewUrl ? { PERCH_PREVIEW_URL: options.previewUrl } : {}),
     ...(options.logLevel ? { PERCH_LOG_LEVEL: options.logLevel } : {}),
   });
   const webDist = webDistDir();
@@ -99,13 +121,23 @@ async function bootLaptop(
     env,
     app: { webDist, ...(embedded ? { webAssets } : {}) },
     pglite: await pgliteRuntime(),
+    // The public URL can be a port or a proxy that means nothing on this machine. (A host that is
+    // one address of its own is not listened to on 127.0.0.1.)
+    ...(requestedPort !== 0 && ["127.0.0.1", "0.0.0.0", "localhost"].includes(host)
+      ? { localUrl: `http://127.0.0.1:${requestedPort}` }
+      : {}),
   });
   const runner = createInProcessRunner({ projectsDir: join(layout.dataDir, "projects") });
   let running: ReturnType<typeof serve>;
   try {
     booted.runners.attach(runner);
     runner.heartbeat();
-    running = serve(booted, { port: requestedPort, hostname: host });
+    const previewPort = options.previewPort === 0 ? 0 : options.defaultPreviewPort;
+    running = serve(booted, {
+      port: requestedPort,
+      hostname: host,
+      ...(previewPort === undefined ? {} : { previewPort }),
+    });
   } catch (error) {
     // The port was taken, say: the database is open and has to be closed before the lock goes.
     await booted.close();
@@ -129,6 +161,7 @@ async function bootLaptop(
   let stopping: Promise<void> | null = null;
   return {
     url,
+    previewUrl: running.previewUrl,
     dataDir: layout.dataDir,
     runnerName: runner.info.name,
     booted,

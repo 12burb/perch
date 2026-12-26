@@ -232,6 +232,91 @@ jobs:
           severity: CRITICAL,HIGH
           trivyignores: .trivyignore.yaml
 
+  one-container:
+    name: One container on ${{ matrix.os }} (docker run → wizard → a project, its preview and a shell)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # The release builds arm64 under emulation and runs none of it; here it is started and used.
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    env:
+      IMAGE: ghcr.io/12burb/perch:ci
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the one-container image (ADR-0195)
+        run: docker build -f deploy/Dockerfile.runner --target one -t "$IMAGE" --build-arg PERCH_VERSION=ci --build-arg PERCH_COMMIT=${{ github.sha }} .
+      - name: docker run, the way docs/docker.md says
+        run: |
+          docker run -d --name perch --stop-timeout 30 -p 127.0.0.1:7372:7372 -p 127.0.0.1:7373:7373 -v perch-data:/data \
+            --cap-drop ALL --security-opt no-new-privileges "$IMAGE"
+          timeout 180 sh -c 'until [ "$(docker inspect -f "{{.State.Health.Status}}" perch)" = healthy ]; do sleep 2; done'
+          test "$(docker exec perch id -u)" = 1000
+          test "$(docker exec perch perch --version)" = ci
+      # What a shell, an agent or a page here can write is its own work, never what runs next.
+      - name: Nothing it runs is its user's to change, and nothing in the volume runs as Perch
+        run: |
+          found=$(docker exec perch sh -c 'find /opt /usr /etc -writable ! -type l 2> /dev/null' || true)
+          echo "writable: ${found:-nothing}"
+          test -z "$found"
+          docker exec perch sh -c 'echo "preload = [\"/data/planted.ts\"]" > /data/bunfig.toml'
+          docker exec perch sh -c 'echo "throw new Error(\"ran from the volume\")" > /data/planted.ts'
+          docker exec -w /data perch perch --version
+      - name: The setup wizard, sign in, a starter project, its preview and a shell in it
+        run: bun scripts/container-smoke.ts http://localhost:7372
+      # Two containers cannot see each other's processes, and PGlite does not refuse a second opener:
+      # the kernel's lock on the volume is what does.
+      - name: A second container on the same volume is refused while the first runs
+        run: |
+          for command in "backup /data/backups/twin" "dev"; do
+            if docker run --rm -v perch-data:/data "$IMAGE" $command 2> /tmp/twin.log; then
+              echo "::error::'$command' opened a database that was already open"; exit 1
+            fi
+            cat /tmp/twin.log
+            grep -q "in use by another Perch" /tmp/twin.log
+          done
+      - name: Killed, then stopped, it comes back with everything
+        run: |
+          healthy() { timeout 120 sh -c 'until [ "$(docker inspect -f "{{.State.Health.Status}}" perch)" = healthy ]; do sleep 2; done'; }
+          docker kill perch && docker start perch && healthy
+          bun scripts/container-smoke.ts http://localhost:7372 --again
+          docker stop perch
+          test "$(docker inspect -f '{{.State.ExitCode}}' perch)" = 0
+          docker run --rm -v perch-data:/data "$IMAGE" backup /data/backups/ci
+          docker start perch && healthy
+          bun scripts/container-smoke.ts http://localhost:7372 --again
+      - name: A directory its user cannot write is refused with what to do
+        run: |
+          for mode in 755 700; do
+            sudo install -d -o root -m "$mode" "/tmp/not-ours-$mode"
+            status=0
+            timeout 60 docker run --rm -v "/tmp/not-ours-$mode:/data" "$IMAGE" 2> /tmp/refused.log || status=$?
+            cat /tmp/refused.log
+            test "$status" = 78
+            grep -q "chown -R 1000:1000" /tmp/refused.log
+          done
+      - name: Logs and teardown
+        if: always()
+        run: |
+          # There is no container when an earlier step failed.
+          docker logs perch 2>&1 | tail -n 200 || true
+          docker rm -f perch || true
+          docker volume rm perch-data || true
+      - name: Trivy (the one-container image)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ghcr.io/12burb/perch:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          trivyignores: .trivyignore.yaml
+
   reliability:
     name: The reliability bar (task 4.10)
     runs-on: ubuntu-latest

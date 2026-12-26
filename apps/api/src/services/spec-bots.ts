@@ -26,7 +26,7 @@ import type { Bot, Db, NewBot, Project } from "@perch/db";
 import { fsReadResultSchema, type RunnerLink } from "@perch/events";
 import { can } from "@perch/policy";
 import type { Logger } from "../logging.ts";
-import { deleteBot, findBotByHandle, insertBot, listSpecBots, updateBot } from "../repos/bots.ts";
+import { findBotByHandle, insertBot, listSpecBots, updateBot } from "../repos/bots.ts";
 import { findMembership } from "../repos/workspaces.ts";
 import type { BotsService } from "./bots.ts";
 import { runnerCall } from "./runners.ts";
@@ -41,7 +41,7 @@ const MAX_SKILLS = 20;
 export type SpecBotsDeps = {
   db: Db;
   /** A synced bot's `schedule` triggers become cron jobs like any other bot's (task 2.6). */
-  bots: Pick<BotsService, "reschedule">;
+  bots: Pick<BotsService, "reschedule" | "remove">;
   log: Logger;
 };
 
@@ -257,8 +257,7 @@ export class SpecBotsService {
         });
         continue;
       }
-      await this.deps.bots.reschedule({ ...bot, status: "disabled" });
-      await deleteBot(this.deps.db, bot.id);
+      await this.deps.bots.remove(bot, { actor: { type: "user", id: userId }, meta: {} });
       report.removed.push(bot.handle);
     }
     this.deps.log.info(

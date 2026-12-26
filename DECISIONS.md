@@ -711,7 +711,7 @@ re-verifies the spike per platform on dispatch.
 
 ## ADR-0036: Spike 0.4.8 — Caddy wildcard is deferred; path-mode previews are the default
 
-- Status: accepted (spike outcome: deferred; fallback is the default)
+- Status: accepted (spike outcome: deferred; fallback is the default); amended by ADR-0197 (path mode has an origin of its own)
 - Date: 2026-09-13
 - Task: 0.4.8
 
@@ -922,7 +922,7 @@ prefix makes secret scanners and the bearer middleware able to recognise Perch t
 
 ## ADR-0046: Invites are 7-day hashed links returned to the inviter and logged until SMTP exists
 
-- Status: accepted
+- Status: accepted; amended by ADR-0199 (an invite records who sent it, and ends with them, with joining, or when it is cancelled)
 - Date: 2026-09-13
 - Task: 0.8
 
@@ -970,7 +970,7 @@ depends on the handle being derived from the email.
 
 ## ADR-0048: Passkeys bind to the public origin; better-auth logs ride pino; the Vite origin is trusted in laptop mode
 
-- Status: accepted
+- Status: accepted; amended by ADR-0197 (the Vite origin is trusted only by an api that `bun run dev` started)
 - Date: 2026-09-13
 - Task: 0.8
 
@@ -1127,7 +1127,7 @@ ip. WS fan-out (0.10) strips `meta` before sending events to clients.
 
 ## ADR-0054: /api/ws authorizes per topic, sends a presence snapshot on subscribe, and hides the actor
 
-- Status: accepted
+- Status: accepted; amended by ADR-0199 (a subscription ends with the membership, the channel or the credential behind it)
 - Date: 2026-09-13
 - Task: 0.10
 
@@ -1569,7 +1569,7 @@ repository setting that lets Actions open pull requests, which the direct flow d
 
 ## ADR-0066: The runner control channel: register as a request, per-connection capability secrets
 
-- Status: accepted
+- Status: accepted; amended by ADR-0199 (a connect token ends when the machine's owner leaves the workspace)
 - Date: 2026-09-14
 - Task: 1.1
 
@@ -1872,7 +1872,7 @@ manifest ships inside `dist` (and the binary's embedded assets); it is a few KB.
 
 ## ADR-0073: The terminal: stream sockets, reattachable shells, tmux, and a clean environment
 
-- Status: accepted
+- Status: accepted; amended by ADR-0199 (a terminal ends with the credential, and its shell with the membership)
 - Date: 2026-09-14
 - Task: 1.7
 
@@ -1928,7 +1928,7 @@ separation inside the runner image is a later task. The `pty.data` notification 
 
 ## ADR-0074: Sessions: engines behind one interface, a transcript with a per-session seq
 
-- Status: accepted
+- Status: accepted; item 7 amended by ADR-0196
 - Date: 2026-09-14
 - Task: 1.8
 
@@ -2481,7 +2481,7 @@ should point a connection at `https://api.githubcopilot.com/mcp/` and confirm be
 
 ## ADR-0084: Previews are a proxy with two doors, and a ticket to get through either
 
-- Status: accepted
+- Status: accepted; amended by ADR-0197 (path mode has an origin of its own; Vite needs more than one line there)
 - Date: 2026-09-15
 - Task: 1.18
 
@@ -3195,7 +3195,7 @@ select showing the option's label afterwards, and the same thing after a reload.
 
 ## ADR-0096: A bot is a member with a ledger, and everything it is told is somebody's words
 
-- Status: accepted
+- Status: accepted; amended by ADR-0198 (whom a bot reads, writes and remembers for)
 - Date: 2026-09-15
 - Task: 2.6
 
@@ -3481,7 +3481,7 @@ thing. Migration 0018 adds the table.
 
 ## ADR-0101: The policy is evaluated where the context is, and the runner keeps its floor
 
-- Status: accepted
+- Status: accepted; amended by ADR-0196 (models)
 - Date: 2026-09-15
 - Task: 2.11
 
@@ -3571,7 +3571,7 @@ is a key committed from a terminal inside the runner, which is the shell's own b
 
 ## ADR-0103: A project's environment is write-only, and the transcript is redacted
 
-- Status: accepted
+- Status: accepted; items 2 and 6 amended by ADR-0196
 - Date: 2026-09-15
 - Task: 2.13
 
@@ -3697,7 +3697,7 @@ and carries the outcome to that workspace's Connections card.
 
 ## ADR-0106: A deploy's card is the deploy; the database panel is the MCP gateway
 
-- Status: accepted
+- Status: accepted; amended by ADR-0200 (a read calls only functions known to read; the server's own read-only mode is a second layer)
 - Date: 2026-09-15
 - Task: 2.15
 
@@ -4062,7 +4062,7 @@ config and says why in `config_error`, exactly as it did at setup.
 
 ## ADR-0112: A bot outside Perch is a token, its installs, and a socket that tells it things
 
-- Status: accepted
+- Status: accepted; amended by ADR-0198 (scopes on the socket, the `system` actor) and ADR-0199 (a bot token ends when whoever made it leaves)
 - Date: 2026-09-16
 - Task: 2.19
 
@@ -4408,7 +4408,7 @@ place rather than saying it twice.
 
 ## ADR-0119: A provider's signature scheme is a line in its manifest
 
-- Status: accepted
+- Status: accepted; amended by ADR-0198 (a card names nobody)
 - Date: 2026-09-16
 - Task: 3.4
 
@@ -4557,7 +4557,7 @@ better answer for the common case, and can be added later without moving this.
 
 ## ADR-0122: An agent bot's session belongs to the thread it came from
 
-- Status: accepted
+- Status: accepted; amended by ADR-0196 (whom the session runs as, on which brain, who answers it, what ends it) and ADR-0200 (which connection it is pushed with)
 - Date: 2026-09-16
 - Task: 3.7
 
@@ -5799,7 +5799,7 @@ that review to start.
 
 ## ADR-0147: What a key may name, and what a brain falls back to
 
-- Status: accepted
+- Status: accepted; amended by ADR-0199 (a key ends when whoever it speaks for leaves)
 - Date: 2026-09-16
 - Task: 4.1
 
@@ -6739,7 +6739,7 @@ commit that cannot change under us.
 
 ## ADR-0171: A hosted runner keeps workspaces, members, and the runner itself apart
 
-**Status:** accepted · **Task:** code review, runner isolation · **Spec:** §1.6, §3.1, §3.2, §7.6, ADR-0067, ADR-0160
+**Status:** accepted; amended by ADR-0200 (the api names the hosts a token is for; paths a member can swap) · **Task:** code review, runner isolation · **Spec:** §1.6, §3.1, §3.2, §7.6, ADR-0067, ADR-0160
 
 **Context.** A review confirmed that "one container per workspace" did not keep anything apart. The
 supervisor gave every workspace's container the whole homes volume and the whole projects volume, so
@@ -6926,7 +6926,7 @@ token as far as it can.
 
 ## ADR-0172: The request edge — tokens keep their scopes everywhere, cookies come from Perch's own pages, and nothing secret is logged
 
-**Status:** accepted · **Task:** code review, batch api-edge-auth · **Spec:** §1.6, §6 (`api_tokens`), §7.1, §7.2, §7.8, §8, §9.1; amends ADR-0162, extends ADR-0045, ADR-0046, ADR-0057
+**Status:** accepted; amended by ADR-0197 (path-mode previews no longer share Perch's origin) · **Task:** code review, batch api-edge-auth · **Spec:** §1.6, §6 (`api_tokens`), §7.1, §7.2, §7.8, §8, §9.1; amends ADR-0162, extends ADR-0045, ADR-0046, ADR-0057
 
 The review found the HTTP and WebSocket edge trusting more than it should in eleven places. This
 records what each check now is, and the few choices the spec did not make.
@@ -7235,7 +7235,7 @@ later batch). The review's finding that `laptop.stop()` skipped `booted.close()`
 
 ## ADR-0176: The bot platform keeps its own rules on every road in, and a bot's code cannot outlive its run
 
-**Status:** accepted · **Task:** code review, batch bot-platform · **Spec:** §5.3, §5.4, §7.3, §7.8, §9.1; ADR-0033, ADR-0096, ADR-0112
+**Status:** accepted; amended by ADR-0198 (`deliversTo` asks for the event's scope) · **Task:** code review, batch bot-platform · **Spec:** §5.3, §5.4, §7.3, §7.8, §9.1; ADR-0033, ADR-0096, ADR-0112
 
 The review found the bot platform enforcing its rules on the main road and not on the side ones:
 the Forge checked `bots.admin` and the Hub, a `bot.yaml` sync and the Nest did not all do the
@@ -7474,3 +7474,591 @@ smoke now starts the supervisor and waits for it to reach the Engine.
 **Rejected.** Running the supervisor as root: what it writes to the volumes and the backups would be
 root's, and the api, uid 1000, prunes those backups. `group_add` with a `DOCKER_GID` variable: right
 only when somebody looked it up.
+
+## ADR-0195: Perch in one container is laptop mode on the runner's toolchain
+
+**Status:** accepted; amends ADR-0175; amended by ADR-0197 (a second port, 7373) · **Task:** D.2 · **Spec:** §1.6, §2, §3.1, §8, ADR-0062, ADR-0170, ADR-0171
+
+**Context.** The maintainer asked for Perch in a docker instance. Docker meant the four-container team
+deployment; there was nothing to `docker run`. Laptop mode is already everything in one process, so
+the question was what to put around it.
+
+**Decision.**
+
+- **One more target in `deploy/Dockerfile.runner`**, `one`, published as `ghcr.io/12burb/perch`. A
+  coding session needs the agent CLIs, git, tmux and a browser, which is the runner image, and a
+  second Dockerfile would verify the same downloads a second time (ADR-0170). What both images carry
+  is now the `tools` stage. The runner stays the last stage, so a build that names no target is
+  still the runner. The price is size: 1.5 GB to download.
+- **uid 1000 under tini, Perch's code root's, one volume.** The runner's per-member uids (ADR-0171)
+  need a root agent, and here the api, the vault and the agent are one process, so there is no
+  boundary to draw between members: the image is for one person or a few who trust each other, and
+  `docs/docker.md` says so. The Docker socket is never part of it.
+- **`apps/cli/src/container.ts` is the entrypoint**: what follows the image's name is `perch dev`'s
+  flags or a perch command, and `PERCH_PUBLIC_URL` becomes the flag `perch dev` reads. The image
+  sets no `NODE_ENV`, `PORT` or `HOST`, which a project's own commands would inherit.
+- **Port 7372, not 3000.** Two of the four starter stacks serve on 3000. With Perch there, Start found
+  the port answering, started nothing, and the preview showed Perch.
+- **The kernel decides who has a data directory.** ADR-0175's lock asks whether the holder's pid is
+  running, and between two containers on one volume that says nothing: a one-off
+  `docker run … backup` opened the live database beside `perch dev`. On Linux `flock(2)` on
+  `perch.flock` now comes first, through `bun:ffi` as `identity.ts` does. It holds across pid
+  namespaces and goes with its holder. The pid rule stays for macOS, Windows, musl, filesystems without
+  locks, and an older Perch on the same machine. Where neither can tell, between the image and a Perch
+  on the machine around it that has no such lock, the lock file is believed, and the message names it:
+  after a crash, removing it is the operator's to do.
+- **A stop during the first boot waits for it.** `perch dev` listened for signals only once it was up,
+  so `docker stop` right after `docker run` left half a database.
+- **The whole image is scanned.** CI had only ever scanned the runner's `agents` layer. Behind it,
+  Hermes pins PyJWT, certifi and Pillow below their fixed versions; `uv --override` installs the
+  fixed ones in both images. Node's files were uid 1000's, as its tarball packs them, and first on PATH,
+  in front of everything the runner image's root agent starts; they are root's now.
+- **Nothing in the volume runs as Perch.** Bun reads `bunfig.toml` and `.env` where it starts, so it
+  starts in `/opt/perch` and is told to read neither. Starting in `/data` had a second fault: when its
+  user could not read it, Bun gave the process no environment at all, and Perch came up healthy with
+  its data in the container.
+- **Agents are sent to Perch's own port.** The gateway URL a session gets was the public one, which
+  inside the container is another port, or a proxy. For the in-process runner it is 127.0.0.1's.
+- **Sign-in is limited in the image.** better-auth limits it by `NODE_ENV`, which the image leaves
+  unset, so `PERCH_CONTAINER_IMAGE` turns it on.
+- **ssh keys last.** ssh goes by the account's home, not `HOME`, so that home is `/data/home`. Members'
+  own homes are not added to its configuration: Perch's deploy-key git would then offer their keys too.
+- **The release builds each architecture on its own kind of machine.** It built arm64 under QEMU, where
+  Node took so long over a TLS handshake that Playwright's servers hung up: twice in the first release
+  with this image, which holds the same step the runner had been getting through by retries. Each
+  build is pushed by digest, and a second job joins the two, names, signs and attests them once all
+  the builds have succeeded, so a failed release leaves no names behind.
+- **better-auth** moves to 1.7.32 for CVE-2026-141323, in a plugin Perch does
+  not use.
+
+**Rejected.** A small image without the CLIs: the first session would fail. Building on the published
+runner image: a release would depend on the one before it. A heartbeat in the lock file: a killed
+Perch would keep the volume for as long as the heartbeat is believed.
+
+**Not done.** Signing up is open to whoever can reach the page, as in team mode, and in this image an
+account is a shell beside `master.key`. The documented command publishes the port on 127.0.0.1 only.
+A setup code and invite-only sign-ups for a Perch that listens wider are the next step if people run
+it that way.
+
+## ADR-0196: A session is its owner's, and what it may say, carry and run on is checked where it happens
+
+**Status:** accepted; amends ADR-0074, ADR-0101, ADR-0103, ADR-0122 · **Task:** v0.4.0 review, sessions · **Spec:** §1.6, §3.2, §3.3, §5.3, §5.7, §7.6, ADR-0083, ADR-0171
+
+**Context.** Four rules were written down and held only in the ordinary case. A session's engine runs with
+its owner's uid, home, CLI logins, brain and connections, but every member could send it turns and
+answer its prompts, and the bridge signed all of that as the owner, so a local runner's owner check
+compared the owner with himself. A transcript was redacted event by event, while an agent's words
+arrive a few characters at a time. A project variable could not stand in for a provider key and could
+still say where the key was sent. And the policy's model lists were asked before a native bot's turn
+and nowhere else.
+
+**Decision.**
+
+- **Only a session's owner makes its engine act**: a turn, a permission answer, a restore, a rejected
+  hunk, the thinking level. Anybody else gets a 403 with `reason: "session_owner"`, from the service, so
+  every door has it. Reading, renaming and Stop stay every member's: none of them does anything as the
+  owner. The way to continue somebody else's session is to fork it, and a fork is the forker's in
+  every way. One whose brain is on its owner's own key gets the workspace's default for code, else the
+  engine's own, because a session cannot change its brain and that fork would never take a turn.
+- **The acting person is on the wire.** `Engine.send` and `respondPermission` take a user id and the bridge
+  sends it, so the runner's check is a second one behind the api's. `session.cancel` still goes as the
+  session's own: any member may press Stop, on a machine that would refuse them everything else.
+- **Turns Perch sends itself go as the owner, and only for the owner.** The testing loop follows the
+  owner's own round. The merge queue hands a failed branch back to its agent only when the agent's
+  owner queued it: the turn quotes what the branch's checks printed.
+- **An agent bot's session runs as the bot on a hosted runner.** The runner gives any id a uid and a home
+  (ADR-0171), so the bot's id is the identity: no person's files or logins are there. It has the
+  workspace connections granted to the bot, read each time so that revoking one takes effect at once,
+  and a brain on a workspace key; a brain on somebody's own key is refused with the reason. Which brain is the
+  bot's to say, on either kind of runner and as it is for a native bot: what the room picked where the spec
+  allows it, else the spec's, else the workspace's default for code. Its tests,
+  its commit and its push run as it does. Because an answer there acts with nobody's logins, anybody
+  who may write in the thread may still give it. The same goes for a session opened over the Bot API.
+- **A bot's sessions end when it is deleted.** The delete takes the bot off their rows, which left the owner's name
+  alone on them: the next round, the testing loop's included, would have run the thread's request in the owner's
+  home. They are ended in the transaction that deletes the bot, wherever it ran, the round is stopped, and the
+  transcript says why; forking is how somebody goes on as themselves. `ended` is final for every session: a turn or a
+  round that was on its way does not bring one back.
+- **On its owner's own machine it runs as the owner**, since that runner serves nobody else, and only the
+  owner answers its prompts, in the thread as in the pane. An `approve_deny` block may say `only: {id, name}`;
+  it is checked where a block is answered, before the card says it was. The in-process runner of
+  laptop mode is such a machine.
+- **The pane does not offer what would be refused.** On somebody else's session the composer gives way to whose
+  it is and "Fork to continue", and a prompt says who it waits for. A bot's session is said to be the bot's
+  (`bot_id` on the session), because on a hosted runner nobody's logins are in it. "Needs you" is said to the owner
+  alone, in the lists too. A round has to end before a fork, and one that waits on somebody who is away ends when
+  anybody stops it, so both refusals say that.
+- **Text is redacted across the join.** `redactStream` holds back only the end that could still become a listed
+  value; the rest goes out at once, and what is held is written before any other event and at the end
+  of the round. `record` no longer takes a text event, so the compiler keeps other ways in shut. The list also
+  covers the session's gateway bearer, the reason a round failed, and the round's trace. It is a list of values and
+  not of names: a project's own `OPENAI_API_KEY` and the brain's are two secrets.
+- **One list of names a project may not set** (`reservedEnv`): where a model provider is, an agent CLI's own
+  settings, proxies and trust, and what a program loads as it starts. Writing one is a 422 that names it.
+  Rows stored earlier are dropped for **sessions** and for **terminals**, which open in the home where people
+  sign their CLIs in. **A dev server Perch starts keeps them**: it is the project's own code on the project's own
+  command, so its environment decides nothing the project does not already. A command that needs a proxy
+  or `NODE_OPTIONS` sets it for itself, in the repository, where it is reviewed. `*_API_KEY` stays allowed, and
+  so does `ENV`, which half of all projects use for their stage and shells read only interactively in POSIX mode.
+  The names were read off what they are for: the binaries and bundles of the CLIs in `deploy/agents.json` and
+  `ACP_AGENTS` at their pinned versions, Hermes' source, Goose's documentation, the shells, pagers, editors, git and
+  ssh of a terminal, and the lists glibc and sudo keep for the same reason. Where a prefix has no other use in a
+  project, the prefix is the rule (`CODE_ASSIST_`, `BASH_`, `GIT_TRACE`, `XDG_`), so a name the next version adds is
+  covered. Some names with an honest use are on it all the same, because an agent sends a sign-in there
+  (`DATABRICKS_HOST`, `GITLAB_INSTANCE_URL`); the refusal says where to set it instead.
+- **The policy is asked for a model wherever a session gets one**: when it is opened or forked, whatever opened it,
+  and on every turn, inline rounds included. A refusal is the 451 and one `policy.violation`, and leaves an open
+  session as it was. A channel's rules and a project's hold together. The workspace's document is asked
+  first and the project's after it, not the two merged: any member may write a project's, and two lists of
+  patterns compared as text can come out wider. A brain named beside a model has to be that model's, and
+  an agent that is never told its model is on the brain only through the brain's key, so without one (no brain, a
+  brain without a credential, an endpoint that takes no key) it is asked about as `engine/default` too, and the
+  brain's name on a list does not vouch for that. That refusal is met by people who never wrote a policy, so it says
+  what `engine/default` is and what to do. An embedding model reads a project's whole source, so it is held to the
+  same rule; the index is built without it.
+
+**Rejected.** Letting an owner share the driving of a session: it would lend out a uid, a home and
+every login in it, for which nobody has asked. A uid per sender inside one session: an engine is one process.
+Running a bot as itself on a local runner: that machine has one account, and it is its owner's. Dropping
+reserved names from the dev server too: it would break projects that have one stored, and protect nothing.
+Refusing every `*_BASE_URL`: most of them are a project's own.
+
+**What remains.**
+
+- On its owner's own machine an agent bot is still *prompted* by whoever is in the thread, as its owner. The
+  owner answers what the engine asks, but an engine that does not ask, or a tool the project lists as
+  `unattended` (ADR-0111), runs. Installing such a bot in a channel is trusting the channel that far; a hosted
+  runner is the place for one that is not.
+- On a hosted runner without isolation (ADR-0171), and in the shared mode, a home of one's own is a directory and not
+  a uid.
+- A session on the engine's own login is asked about as `engine/default`, because Perch cannot see what it runs. An
+  allow-list refuses it unless it names it; a deny-list cannot see through it. OpenCode and Hermes are started on
+  the session's model; the other agents choose among a provider's models by their own settings, and one that does not
+  take that provider's key at all (Claude Code on an OpenAI brain) stays on its own sign-in unseen.
+- A secret the agent transforms, or breaks up with something other than text, is still not found (ADR-0103).
+- `OTEL_EXPORTER_OTLP_ENDPOINT` stays a project's: apps are pointed at their collector with it. An agent CLI whose
+  telemetry somebody turned on, or OpenCode, reports there too. That is what a session did, which the workspace
+  can read anyway, and not a credential.
+- A build tool's own variables (`RUSTC_WRAPPER`, `MAVEN_OPTS`, `GOFLAGS`) stay a project's: running its build is
+  running what the project says already.
+- `mergePolicies` is unchanged for everything that is not a model.
+
+## ADR-0197: Previews never run on Perch's own origin, and end with the right they were opened by
+
+**Status:** accepted; amends ADR-0036, ADR-0048, ADR-0084, ADR-0172 and ADR-0195 · **Task:** code review, previews · **Spec:** §1.6, §5.6, §7.1, §8
+
+**Context.** Path mode, the default, served previews at `/p/<workspace>/<port>/` on Perch's own
+origin. A previewed page is somebody's program running in the browser of whoever looks at it, and there
+it had that person's Perch: ADR-0172 left this open. Who may open a preview was also asked only when it
+was opened, so a share outlived its maker's membership and a socket outlived anybody's.
+
+**Decision.**
+
+- **A second listener in the same process.** Path mode keeps its paths and moves to a port of its own.
+  An origin includes its port, so the page is cross-origin to Perch; the site is the same, so cookies
+  keep working inside the frame in every browser. The listener has the two preview routes and nothing
+  else (`apps/api/src/preview-app.ts`), behind the same host, client-address and logging rules.
+- **Perch's own listener serves no path preview.** Opening an old address redirects to the new one, so
+  links already sent out work; anything but a navigation is refused. The update check of a service worker
+  that an earlier preview left on Perch's origin is answered with one that unregisters itself.
+- **`PERCH_PREVIEW_PORT`** is 7373 in every mode, and the desktop app uses its own port plus one. A port
+  nobody named gives way to a free one with a warning: in laptop mode the addresses follow, and a team
+  instance without a `PERCH_PREVIEW_URL` gives out none that could lead to the wrong program. A named
+  one that is taken is an error, and so is the default one behind a `PERCH_PREVIEW_URL`, which would
+  otherwise go on leading to whatever has the port. The container names its port, since a free one is not
+  published. `perch doctor` tells the two apart as the start does.
+- **`PERCH_PREVIEW_URL`** is the origin browsers use. Laptop mode works it out from the public URL and
+  the port. A team instance has no default in code, because only its operator knows what stands in
+  front: compose gives it the public host on 8443, both Caddyfiles serve that, and `perch init` writes
+  it. With neither it nor a preview domain, previews are refused on both listeners with the setting's
+  name, and the listing's `url` is null.
+- **Taking the new files cannot cost a deployment its data.** Every compose deployment without a preview
+  domain runs `perch init --force` for this once, and it is run where the deployment is. There the
+  command is about that deployment and not about a `./perch` inside it: the compose file fixes its
+  project's name, so on one host a second set of files takes over the first one's containers and volumes.
+  The two secrets are written back as they were written, and a deployment whose `.env` lacks one is left
+  alone, with nothing written. An address the api would refuse is refused here too.
+- **It cannot be Perch's origin by mistake.** The same origin in both settings stops the start, and so
+  does the port of Perch's own web dev server in laptop mode. `previewUrl` makes no such
+  address. The preview listener refuses a request whose Host is Perch's own, which is what a proxy that
+  leads `/p/` there would send; the price is that a proxy has to keep the port in `Host`.
+- **What a dev server answers stays with its preview**, on both lanes: no `Set-Cookie` by a name Perch
+  uses, no `Domain`, no `Clear-Site-Data`, and in path mode no `Service-Worker-Allowed`. In path mode
+  nothing is served at `/p/<workspace>/<port>` either, only under it: that address is in the directory
+  which the workspace's previews share, and how far a service worker reaches goes by the directory its
+  script is in. It is a 308 to the same address with the slash, and a browser takes no worker from a
+  redirect. Cookies and authorization still never go upstream. Redirects through the tunnel are moved
+  under the prefix, as they were on the direct lane.
+- **Admission** is the ticket, a share, or Perch's session cookie where it arrives, which lets a member
+  look and does nothing more. In path mode the ticket's and the share's cookies have the preview's path,
+  so two previews keep out of each other's way. On a hostname of its own over https they are
+  `SameSite=None; Secure; Partitioned`, because two names under a tunnel provider's domain are two sites.
+- **An open Preview tab renews the ticket; nothing else does.** On another hostname than Perch's, which is
+  a `PERCH_PREVIEW_URL` of its own as well as every preview domain, a ticket is all a member has, and it
+  lasts a quarter of an hour. The tab hands over a newer one every five minutes, behind another window
+  too, at `/__perch/ticket` on the preview's origin, which sets the cookie and asks no dev server. The
+  page under preview has none to bring, so access ends once the tab is closed and the last ticket runs
+  out, and sooner with the session or the membership. Of the ticket on the address and the one in the cookie
+  the longer-lasting counts, because a page that reloads itself brings the one it was opened with.
+- **What was opened ends with what let it in.** Sockets, and answers of no stated length such as event
+  streams, are kept by whose right opened them and closed on `member.removed` and
+  `preview.share_revoked`. They also close when a share's time is up, and when the session or api token
+  that opened them ends, through the `CredentialWatch` that Perch's own sockets use (ADR-0199). A ticket
+  carries the session or token it was minted for, and is worth what that is: a sign-out ends the ticket
+  and what it opened. A preview asks for the credential's own row on every request, not only for a
+  socket, because the door cannot tell which answer will be a stream until the dev server gives it; that
+  is one indexed read beside the ones it already makes. A share needs its maker to be a member, on use
+  and in the list; it is not revoked, so it works again if they come back before it expires.
+- **The Preview tab says when it cannot reach the origin**, and what to look at: the port when previews
+  are on Perch's own host, since a container started with only its first port published is the ordinary
+  case, and the name, with its DNS and its certificate, when they are on another. It asks for anything at
+  that origin and takes any answer for yes. A yes stands until somebody reloads the preview, so that one
+  failed request does not take a page away with what was typed in it.
+- **The inspector** already named the pane's origin to the page. The pane now also checks that a message
+  comes from the preview's.
+
+- **Pages on port 5173 are not Perch's.** ADR-0172 let laptop mode take them for its own, because
+  Vite serves Perch's web app there while Perch is being developed. It is also where most projects'
+  dev servers are, on the same host and so with the same cookie. Only an api that `bun run dev` started
+  (`PERCH_WEB_DEV`) trusts it now.
+
+**What is left.** Cookies know hosts and not ports. A page's script can set a cookie on the host, or on a
+parent domain it shares with Perch, that Perch is then sent. A browser sends the longer path first, and
+better-auth takes the first of two by one name (checked, on http and on https). Its cookies are signed and `HttpOnly`, so nobody else's
+session can be made, read or overwritten, but a page could put its author's own session in front of the
+viewer's. The `__Secure-` prefix over https only keeps out pages on http. A preview origin on a domain
+Perch is not under closes this. Path previews also share one origin with each other, and only a preview
+domain separates them. `docs/security.md` says both. Perch's own cookies keep their scope: narrowing
+them is a change to sign-in, not to previews.
+
+Path mode never carried Vite's hot reload with `base` or `server.hmr.path` alone, as ADR-0084 said it
+would: Vite expects the prefix that the proxy takes off. `docs/previews.md` has a configuration that
+works, and an end-to-end test runs it.
+
+**Rejected.** `<port>--<slug>.localhost` names, and `localhost` against `127.0.0.1`: Safari and WKWebView
+do not resolve the first, and drop the cookies of the second in a frame. A CSP `sandbox` without
+`allow-same-origin` on Perch's origin: module scripts, storage and the cookies of every subresource
+break. Trying the listener's port before the boot, to know it earlier: something else can take it in
+between.
+
+**Evidence.** `apps/api/test/preview-origin.test.ts`, `apps/api/test/preview-listener.test.ts`,
+`apps/api/test/preview-rights.test.ts`, `packages/preview/test/preview.test.ts`,
+`apps/web/test/preview-pane.test.tsx`, `apps/cli/test/init.test.ts`, and in a browser
+`e2e/preview-origin.e2e.ts` and `e2e/preview.e2e.ts`, at a desktop and a phone viewport. The shipped
+`Caddyfile` was run with Caddy 2.11.4 over TLS in front of `perch dev`.
+
+## ADR-0198: A bot acts for the person who asked, a card asks nothing, and a socket reads what its token may
+
+**Status:** accepted; amends ADR-0096, ADR-0112, ADR-0119 and ADR-0176 · **Task:** code review, step 1 · **Spec:** §1.6, §5.3, §5.4, §7.1, §7.3, §9.1
+
+**Context.** Spec §5.3 says bots see only the channels they are in. It does not say whom they see them
+for, and a shared bot is in more rooms than any one person who talks to it: private channels, and a chat
+with everybody who ever opened one. Two neighbours of the same question were open too. A webhook's card
+was read by the triggers as if a member had typed it. And the Bot API's scopes were checked on every call
+and not on the socket.
+
+**Decision.**
+
+- **Every run knows who it acts for.** `RunInput.askedBy` is the author of the message, or whoever put
+  the reaction there, or the person at the Forge's test chat. A tag by a bot hands that person on, by the
+  `mention` and `fan_out` tools, in a reply and in a `chat_post` elsewhere, so the end of a chain can do no
+  more than its beginning could. The person is remembered beside the message the tag travels on, in
+  process, as a tag's mode is (ADR-0097). A restart forgets them, and then there is nobody.
+- **Outside its own room a run reaches what that person could.** One function, `channelNamed`, answers
+  for `chat_read` and `chat_post`, for native and code bots alike: the bot is installed there, and the
+  person may open the channel (`visibleTo`) or write in it (`requireWriteable`, so a public channel has to
+  be joined first, as it does for them). A DM or a group is never a target from another room, not even its
+  own person's: what is said in one is said to the bot there. The refusal does not say which rule it was,
+  since that would say a private room exists.
+- **With nobody behind a run, there is its own room and the public ones.** That is a schedule, a webhook,
+  the bot's own arrival, and a tag by a bot outside Perch. The last is stricter than handing on the person
+  whose message started the thread: a program with a token may post in a thread at any time, and nothing
+  shows which ask it is answering, so Perch does not lend it anybody's access.
+- **A schedule runs in no chat its bot's owner is not in**, named or fallen back to. The prompt is the
+  owner's, and people open a chat with a bot without anybody having decided to schedule something in it. A
+  private channel stays allowed: somebody who could open it put the bot there.
+- **What a bot is told in a room not everybody can open is recalled only there.** `remember` files a
+  `global` memory under the channel unless the channel is public. `global` memories written before this
+  are recalled outside a private room only if the message they came from was in a public one.
+- **`GET /bots` lists the rooms the caller can open.** So does everything else that answers with a bot,
+  and `…/runs` leaves out `trigger_ref` for a run in any other room. The bot's owner and admins are no
+  exception.
+- **A card is nobody's word.** `mention` and `keyword` do not fire on a `system` message, as `dm` never
+  did: the `webhook` trigger is how a bot opts in. In a conversation shown to a model a card is wrapped by
+  `untrusted()`, and the session an agent bot opens for one gets the same wrapping, with a line that says
+  what it is. That makes ADR-0119's last sentence true. A card puts nothing in a person's inbox or on
+  their phone either. A tool's answer, which a bot posts into the thread as it came once somebody approves
+  the call, was a second way in, and so was the reason a call failed: both go inside an `<untrusted>` span,
+  where handles and keywords are not heard. A bot's own cards are the third: the permission it asks for and how
+  its session ended are Perch's sentences around an agent's words, so of what a bot posts only its `text` blocks name
+  anybody.
+- **The Bot API has a `system` actor**, `{type: "system", name: "Perch"}`. It has no id. The row's author
+  id is the admin who made the endpoint, or whoever started the race, and neither said what is on the card.
+  `conversations.history` answers `author_id: null` for the same reason.
+- **The socket keeps the token's scopes.** `BOT_EVENT_SCOPES` says what each event takes, and
+  `deliversTo`, which every transport asks, checks it. The rule is the scope of the call that would answer
+  with the same thing: `chat:read` for `message.created`, `app_mention`, `reaction.added` and
+  `interaction.received` (a block's answer is in `conversations.history`), and `channels:read` for
+  `channel.joined`. No call reads a session or a board, so `session.completed` takes `sessions:open` and
+  `work_item.updated` takes `work:write`. An event without its scope is left out, not refused: there is no
+  call to answer.
+
+**Rejected.** Letting the bot's owner's access decide: a shared bot would then read the owner's private
+rooms to anybody. Keeping the person on `bot_chains`: a hop says who tagged whom, but not which of a bot's
+messages it was that tagged, and two people asking the same bot in one thread would be confused with each
+other. Moving old `global` memories in a migration: the message they came from answers it at recall, and
+nothing has to be rewritten.
+
+**Spec deviations.** §7.3 lists no scopes for events and no `system` actor; both are additions. A token
+minted without the scope an event now takes stops hearing it, and needs to be minted again.
+
+**Not done.** What a bot does with what it hears is still its owner's to write: a persona may say to repeat
+a room's messages elsewhere, so putting a bot in a private channel trusts its owner, and `docs/bots.md`
+says so. A run acts with the person's access in the thread they asked in, and other people may have
+written there too, so what it was asked to read lands where all of them see it. Whom an agent bot's
+session runs as is ADR-0196's: the bot on a hosted runner, its owner on the owner's own machine. `global`
+memories with no message behind them (a schedule, the test chat) cannot be placed and are still recalled
+anywhere.
+
+## ADR-0199: What a membership gave ends when it does, and a socket ends with what opened it
+
+**Status:** accepted; amends ADR-0046, ADR-0054, ADR-0066, ADR-0073, ADR-0112 and ADR-0147, extends ADR-0162 · **Task:** code review, batch members · **Spec:** §1.6, §3.2, §3.4, §5.1, §5.2, §5.7, §6 (`invites`, `channel_members`), §7.1, §7.2, §7.3, §7.6, §7.7
+
+**Context.** Removing somebody from a workspace deleted one row. Whatever they had been given on the
+strength of that row stayed: their places in its channels, invites, connected computers, keys and
+tokens, and the terminals they had open. ADR-0162 had already said that leaving a workspace ends an
+api token bound to it; nothing said it of the rest. In the same way a socket was let in once, and
+nothing closed it when the session or token that let it in was over.
+
+**Decision.**
+
+- **One transaction, then one event.** `removeMember` takes the membership, the person's
+  `channel_members` rows, the unused invites to them and from them, and the runners they own in that
+  workspace (tokens cascade), under the workspace's row lock. `member.removed` follows, and whatever is
+  open closes on hearing it: subscriptions, terminals, the machines' links and data streams.
+  `channel.updated {changes: ["members"]}` goes out for each channel they were in. Leaving is the same
+  path. There is no way to disable or delete an account today; one that is added has to go through
+  `removeMember` for each of the person's workspaces first.
+- **What a credential is worth is asked when it is used**, as ADR-0162 does, rather than revoked by a
+  sweep: a virtual key while its person, bot or runner is in the workspace, a connect token while the
+  machine's owner is, a bot token while whoever minted it is, a provider sign-in while whoever started
+  it is. Nobody has to remember anything, and coming back brings a key back with them.
+- **A bot token is its maker's.** Any member can make a bot, private by default, and mint it a token,
+  and an admin cannot see a private bot to revoke one. The price is that a bot an admin set up stops
+  answering when that admin leaves, until somebody mints it another token. The list on the bot's card names who
+  made each token and says which ended and why, because that is where somebody looks. A virtual key for a bot is
+  different: only admins mint them, every admin can see and revoke them, and it buys model calls, not
+  the channels. It lives as long as the bot.
+- **The inbox and push ask the workspace, not only the channel**, before they tell anybody anything, and
+  so does a background session's notification to its owner. The inbox list and its single items leave
+  out workspaces the person is not in. The rows are kept: a removal is often undone.
+- **An invite is somebody's word.** `invites.invited_by` (migration 0041) records whose. It goes with
+  them, and with a role that can no longer give it, and accepting asks once more what the sender may
+  give today. Accepting, cancelling and removing take the same row lock, so they take turns and an
+  invite that was cancelled let nobody in; marking an invite used is refused when it is not there to be
+  used. Accepting ends the other invites for that address. An invite for a member is a 409: changing
+  their role is what was meant.
+  The list and the cancel route are under `members.invite`; the link is shown once, as before. Invites
+  from before the column have no sender to ask about and run out within their week.
+- **`invite.created` and `invite.cancelled`** are additive to §7.7, with ids and the role. The address is
+  left out, because every member hears the workspace's topic.
+- **The migration does it for people who left before.** It takes their channel places and machines, and
+  unused invites older than the one that address joined with. A newer one may be a real invitation back.
+- **A shell ends for good on removal, and only then.** `pty.end` is additive to §7.6: every shell one
+  person has in one workspace, with its descendants, and their tmux servers, found by name in every
+  project directory because they outlive the runner's process. The kill is made as the person's own
+  uid: which processes those are is something their programs have a say in, and the agent is root.
+  `pty.close` keeps its meaning, and is what an older runner is asked. Signing out or revoking a token
+  closes the terminal and leaves the shell its grace period, since the person is still a member.
+- **A runner that is away then does it when it is back.** The transaction that removes somebody also
+  writes down, for each runner that may have shells of theirs, that it has them to end, and that is
+  crossed off when the runner says it has. A call that failed or was cut off is still there, and so is
+  one an older runner did not know. Whatever is left is asked for when the runner registers. Somebody
+  who is a member again by then is asked about first and keeps what they have, and a shell of theirs is
+  not opened while the end of the old ones is under way. The note is a one-off row of the job queue
+  with a key of its own: the queue is what already holds work across a restart of the api, a backup
+  leaves its one-off jobs out, and no table is added. No worker polls for it, since only the runner's
+  registering says there is somebody to ask. A runner that is removed takes its notes with it. The
+  in-process runner has none: it is away only when the api is.
+- **A socket holds on to its credential** (`CredentialWatch`). better-auth's own hook on a session's
+  deletion and the token route end it at once, and a token's expiry is a timer. better-auth names at
+  most a hundred of the sessions it ends together, old ones included, so the hook also has every open
+  socket looked at, once for however many it is called for. Otherwise the row is
+  looked at before a client's op is acted on, and for all open sockets once a minute in one query a
+  kind. Delivering an event asks nothing. It is the row and never the cookie, which better-auth keeps
+  readable as signed in for five minutes, so an upgrade is refused on that basis too. A terminal
+  accepts a look up to a second old, because its ops are keystrokes. **A look that could not be made is
+  "not known", which is not "no".** No socket closes for it. Any other op is answered with an error; a
+  key goes through, because one left out of the middle of a line leaves the shell another command to
+  run, and the next look that answers still closes the terminal. The watch is in the process and not on
+  the bus: sessions and tokens belong to no workspace, and the minute's look covers a second process.
+  What a preview keeps open holds on in the same way (ADR-0197).
+- **Checked on both sides of a wait.** Where an answer from the database or a runner stands between
+  letting somebody in and being on the list that a removal looks through, the question is asked again
+  once on the list: subscribing, opening a terminal, registering a runner.
+
+**Rejected.** Deleting a private channel nobody is left in: it would delete what was said there. It
+stays, unreachable, and who may open one is a decision of its own. Revoking keys and tokens in the
+transaction: more writes for the same answer, and a removal made by mistake could not be undone. A bus
+event for the end of a session: §7.7 is workspace events, and every member would hear it. Ending the
+person's coding sessions: a run may be the team's work, its tools already stop answering without the
+membership, and nobody outside can steer it. Working out what a runner still has to end from the audit
+log's removals since it was last seen: the log is pruned where somebody asked for that, a runner's last
+heartbeat says nothing of a call that failed before it, and what has been done would not be recorded.
+
+**Not done.** A program somebody detached from its shell on purpose is not found by its shell;
+restarting the runner's container ends it, and `docs/security.md` says when to.
+
+## ADR-0200: What Perch hands on, it hands to the one it is for
+
+**Status:** accepted; amends ADR-0106, ADR-0122, ADR-0171 · **Task:** review, first step (code) · **Spec:** §1.6, §3.2, §3.5, §5.1, §5.5, §7.6, ADR-0069, ADR-0070, ADR-0195
+
+**Context.** A review of v0.4.0 found four places where something trusted acted on a name somebody else
+chose: a repository's URL, a path in a shared directory, a statement's first word, the folder a
+program is started in. ADR-0171 had written the first one down as the api's to do.
+
+**A connection's token goes to the hosts the connection is for.**
+
+- **The connection says where, never the project.** Every member may use a workspace connection and
+  name any repository, and `repo_url` is any member's to change. So a manifest has `git_hosts`
+  (checked by its schema), and a connection with an `api_base` of its own is for that host, scheme and
+  port instead. GitHub Enterprise with data residency has its API on `api.` in front of the forge's
+  name, so the name without it counts too: whoever answers for a host answers for the names below it.
+- **One helper, before the mint.** `ConnectionsService.gitCredential` serves clones, pushes, Open PR and
+  an agent bot's shipping, `repositoryToken` the calls about pull requests. A wrong host, or a provider
+  with no `git_hosts`, is a 422 naming both sides. A clone gets it before there is a project.
+  `perch connectors check` notes a manifest that names none: a note, not a warning, as most providers host
+  no repositories.
+- **A clone goes to the project's address, and a push does not.** So a clone wants the https one, and for a
+  push or Open PR the project may be known by its ssh address, as after a clone with the deploy key: the right
+  host is enough, and the runner looks at the URL git really pushes to. A name out of somebody's ssh config
+  (`github.com-work`) is a host like any other to Perch, and stays refused; the message says so.
+- **The address can be changed where it is shown**, in the Git panel, by everybody who may update the project
+  (`projects.update`, as `PATCH …/projects/{p}` has it). It moves no push: that is still the checkout's
+  remote, and the form says so.
+- **The runner holds the push to it.** A push reaches the checkout's remote, which a member changes in
+  a terminal. `git.push` takes `auth: {kind: "connection", token, origins}` (additive to §7.6) and every
+  push URL has to be on one of the origins, which ends ADR-0171's trust on first use. It is a kind of
+  its own because a field would be dropped in silence by a runner from before it; an unknown kind is
+  refused, and the api says the runner is out of date: a 409, `runner_outdated`. The API document lists
+  it and the 422 for pushing and for Open PR.
+- **One reading of a URL on both ends** (`packages/events/src/git-remote.ts`). Case, the default port and
+  the root dot make no difference; what two programs could take for two hosts is read as none.
+- **A member's own machine is another host.** Any member may connect one, and what it is sent is its
+  owner's to read. It gets the tokens of its owner's connections and nobody else's. A clone with the
+  workspace's connection or deploy key runs on a runner of the workspace's; Open PR there pushes with
+  the machine's git sign-in while the token stays in the api.
+- **An agent bot's guess** takes a connection that is for the repository's host and whose token the runner
+  may hold, so on its owner's machine a connection of the owner's goes before a workspace one somebody else
+  made. A provider's name in its spec is a guess of the same kind. "The only one" counts among git
+  providers, and is never for the host by then: it is what lets the card say which host it is for.
+
+**The database panel calls only functions that read.** The rule was the first word and a list of words
+that write, and a `select` runs whatever it calls. `read-only-sql.ts` takes a statement apart as
+PostgreSQL's scanner does and refuses, by name and as a 451, a call to anything but a list of
+PostgreSQL's own functions that read. A list of the harmful ones would miss every function a project
+wrote itself. Row locks are refused; strings and quoted names no longer count as words that write. A
+manifest's `db.read_only_params` ask the provider for a read-only mode of its own as well (Supabase's
+`read_only=true`), for the panel's calls alone. ADR-0106 was right not to trust that mode by itself; as
+a second layer it sees what the text does not say, such as a view that calls a function.
+
+- **How the list was made.** From the chapter "Functions and Operators" of PostgreSQL 18's manual, section
+  by section, with the types that are written as a function. A function is on it when the manual says that it
+  only computes from its arguments or reads what the server knows. It is left out when it changes
+  something, a session's settings and transaction numbers included, waits or takes a lock, signals, reads
+  the server's files, or runs text as SQL. The list goes by names, so one form like that keeps out the
+  whole name (`ts_rewrite`). What other chapters document, `pg_stat_get_…` for one, has a view that says the
+  same, and an extension's functions are never on it.
+- **How to extend it.** `apps/api/test/fixtures/postgres-functions.ts` holds every documented name by
+  section, how they were taken out of the manual's source, and the ones left out with the reason. A test in
+  `deploys.test.ts` fails on a documented function that is in neither list, and on one that is let through
+  while PostgreSQL itself (PGlite's catalog) calls it volatile, unless somebody looked at it and wrote it
+  down. Bring the fixture up to a new manual, and the test names what is left to decide.
+- **`log` and `broadcast` go by their full name.** They only compute, and they are the two built-ins a
+  project is most likely to have a sibling of that writes or sends; PostgreSQL would pick the sibling for a
+  text. `pg_catalog.log(total)` can be nobody else's, and the refusal says to write that.
+- **What only looks like a call is let through by its place.** SQL's own forms (`json_value`, `json_table`,
+  `xmlelement`) are words PostgreSQL takes for nothing else when they are not quoted. A name with brackets
+  straight after the bracket that ends a table in a FROM clause (`unnest(tags) t(tag)`,
+  `(values (1)) v(id)`) names that table and its columns: the grammar has no call there. After
+  `distinct on (…)` and `operator(…)` it has one, so those stay refused, and so does a name after a plain
+  table (`orders o(id)`), where `as` settles it.
+- **EXPLAIN ANALYZE is allowed for what is allowed without it.** It runs the statement and nothing else, so
+  the same checks hold, and what it runs has to begin with a read of its own. The spelling `analyse`
+  stays refused, and the answer names the other one.
+- **A refusal says what to write in its place.** For a call it says that the name is not on the list, which
+  is true of a harmless one too. For a name after a table it begins with the `as`. For a statement that
+  cannot be read for certain it says which part cannot, such as a backslash before a quote.
+
+**The root agent makes its directories, and enters a member's as the member.**
+
+- A project's directory is made without `recursive`, which takes a link for the directory it was asked to
+  make, and anything already there is refused. `<project>.worktrees` is root's like the project's own,
+  taken over with `lchown` where git had made it for a member; a worktree is created, removed or worked
+  in only where both names are real directories. `worktree.create` answers an existing one only when
+  git lists it, and what git will not remove is removed with the member's rights.
+- Whoever starts a process enters its directory first, and that was root, past the 0700 of a home a link
+  led into. `asUser`, `asUserGit` and `perch-as` take the directory, and a shell enters it after the drop.
+  `apps/runner/test/env.test.ts` fails on a spawn with a directory the helper was not told.
+- `.perch/project.json` and `devcontainer.json` end up in a record the whole workspace reads, so "the
+  member could open it" is not enough: they are read from inside the project, as files of 256 KB at the
+  most, with the reason in `config_error` or `status_message`. The record keeps a devcontainer's `name` and
+  `postCreateCommand`; rows from before are narrowed when they are read, so no migration is needed.
+- Every file read or written for somebody goes through `apps/runner/src/files.ts`: opened without waiting
+  and judged by the descriptor. A pipe in a project stopped the event loop, and with it the workspace.
+
+**The binaries read nothing where they are started.** A program from `bun build --compile` runs the
+current folder's `bunfig.toml` preload and loads its `.env`. ADR-0195 turned both off in the image;
+`scripts/compile-flags.ts` does it for `perch` and `perch-desktop`, and names `tsconfig.json` and
+`package.json`, which are off by default. Running from a checkout still reads `.env`. Whoever had
+`PERCH_DATA_DIR` in one gets an empty Perch in `~/.perch`, so the commands that go by such settings say on
+stderr which `PERCH_*` names the file has that they were not given (`apps/cli/src/dotenv.ts`): names only,
+never a value, and only from a plain file.
+
+**Rejected.** Comparing with `project.repoUrl` alone: it is not where a push goes. An `origins` field on the
+existing `token` kind: an older runner would push without looking. A capability flag for it: the
+capabilities' schema is strict, so a newer runner could not register with an older api. Wrapping the
+panel's statement in a read-only transaction: it takes several statements, and does not hold back a
+function that reaches the network. The sticky bit on `<project>.worktrees`: a member could no longer
+close a worktree another one opened.
+
+**Not done here.**
+
+- A view, an operator or a column computed by a function of the project's own (`orders.total` for
+  `total(orders)`) looks like a plain read. Only the provider's own read-only mode stops one that writes, and a
+  connector without `read_only_params` has none.
+- The list is PostgreSQL 18's, and an older server lets a project take a name that came later:
+  `array_sort` on 17 or `json_value` on 16 is the project's own. The names say what they compute, and
+  only the provider's read-only mode stops one that does something else.
+- `npx perch-dev` runs under the machine's Bun, which reads the current folder before any of Perch's code.
+  The package is not published yet; it needs a launcher before it is.
+- Between the runner's look at the push URL and the push, `.git/config` can still change (ADR-0171). Perch's
+  credential helper answers for the checked origin only, so the token does not follow.
+- `git_hosts` has no answer for a forge whose API and repositories are on two unrelated hosts when it is
+  reached through `api_base`; a manifest of its own in `PERCH_CONNECTORS_DIR` names both.
+
+## ADR-0201: The runner reads a command's output through a pipe of its own
+
+**Status:** accepted · **Task:** code review, runner · **Spec:** §7.6
+
+**Context.** `exec` drops what a command writes past its limit, so that one that never stops does not
+fill the runner's memory. The test of that failed on GitHub now and then, by 600 to 800 MB, and a first
+answer blamed garbage that had not been collected yet. It was not that. Bun's reader empties a pipe
+before it hands anything over, and a pipe that a fast writer keeps filling is never empty: single pieces
+of 158 MB were measured, all of it in memory before there was anything to drop. Reads that find bytes
+waiting also settle without the event loop turning, so for as long as the command went on nothing else
+had a turn, the command's own time limit included.
+
+**Decision.** On Linux with glibc the runner makes the pipe itself (`pipe2` through `bun:ffi`, as
+`identity.ts` and `flock.ts` already reach libc), gives the command the writing end, and reads the other
+end without waiting, 64 KB at a time, with a turn for everything else after each piece
+(`apps/runner/src/output.ts`). An empty pipe is looked at again after 10 ms. `exec` and a project's
+`postCreateCommand` use it. The bytes that are kept, the text that says there was more and what happens
+at the time limit are as they were.
+
+**What is left.** macOS, Windows and musl keep Bun's reader. Making the reading end not wait takes
+`fcntl`, whose variadic argument `bun:ffi` cannot pass on Apple silicon, and Windows has no such pipe.
+
+**Evidence.** `apps/runner/test/exec.test.ts`: memory under a flood, everything else having its turn, and
+output arriving whole with no descriptor left open. Under the same flood on one machine: 4 MB held in
+place of about 20, and 6 to 14 ms between turns in place of 50 to 100.

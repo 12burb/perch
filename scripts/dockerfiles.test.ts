@@ -41,8 +41,16 @@ describe("the Dockerfiles", () => {
     expect(runner).not.toContain("astral-sh/uv/releases/download");
   });
 
-  test("the runner image runs its agent as root and every member as a uid of their own (ADR-0171)", () => {
+  test("Node is root's, not the uid that packed its tarball, which is the image's own user", () => {
     const runner = dockerfiles.find((file) => file.name === "Dockerfile.runner")?.text ?? "";
+    expect(runner).toMatch(/tar --no-same-owner -xJf "node-v/);
+  });
+
+  test("the runner image runs its agent as root and every member as a uid of their own (ADR-0171)", () => {
+    const runner = [...runnerStages()]
+      .filter(([name]) => name !== "one")
+      .map(([, text]) => text)
+      .join("\n");
     // No USER line: the agent is root so that nothing it starts is.
     expect(runner).not.toMatch(/^USER /m);
     expect(runner).toContain("ENV PERCH_RUNNER_ISOLATION=users");
@@ -55,12 +63,86 @@ describe("the Dockerfiles", () => {
   });
 });
 
+/** Dockerfile.runner's stages by name, in order. */
+function runnerStages(): Map<string, string> {
+  const text = dockerfiles.find((file) => file.name === "Dockerfile.runner")?.text ?? "";
+  return new Map(
+    text
+      .split(/^(?=FROM )/m)
+      .slice(1)
+      .map((stage) => [/^FROM \S+ AS (\S+)/.exec(stage)?.[1] ?? "", stage]),
+  );
+}
+
+describe("Perch in one container (ADR-0195)", () => {
+  const stages = runnerStages();
+  const one = stages.get("one") ?? "";
+
+  test("a build that names no target is still the runner image", () => {
+    expect([...stages.keys()].at(-1)).toBe("full");
+    expect(stages.get("full")).toContain(
+      'ENTRYPOINT ["bun", "/opt/perch/apps/runner/src/main.ts"]',
+    );
+  });
+
+  test("it is the runner's own toolchain, and downloads nothing itself", () => {
+    expect(one).toStartWith("FROM tools AS one\n");
+    expect(stages.get("full")).toStartWith("FROM tools AS full\n");
+    expect(stages.get("laptop")).toContain("COPY --from=base /opt/node/bin/node ");
+    expect(`${one}${stages.get("laptop")}`).not.toContain("https://");
+  });
+
+  test("it runs as uid 1000, and Perch's own code is root's", () => {
+    expect(one).toMatch(/^USER perch$/m);
+    expect(one).toContain("COPY --from=laptop /prod /opt/perch\n");
+    // Its data, and nothing else, is given to that user.
+    for (const line of one.match(/chown .*/g) ?? [])
+      expect(line).toMatch(/^chown perch:perch( \/data\S*)+/);
+    // Nothing kept in the volume is read before Perch's own code is running.
+    expect(one).toMatch(/^WORKDIR \/opt\/perch$/m);
+    expect(
+      one.match(/bun --no-env-file --config=\/dev\/null|"--no-env-file", "--config=\/dev\/null"/g),
+    ).toHaveLength(2);
+    // The runner's isolation is for a root agent; and only the supervisor sees the Docker socket.
+    expect(one).not.toContain("PERCH_RUNNER_ISOLATION");
+    expect(one).not.toContain("docker.sock");
+  });
+
+  test("its port and its health check are where the entrypoint has Perch listen", () => {
+    const paths = readFileSync(join(root, "apps", "cli", "src", "paths.ts"), "utf8");
+    const port = /CONTAINER_PORT = (\d+);/.exec(paths)?.[1];
+    const previews = /CONTAINER_PREVIEW_PORT = (\d+);/.exec(paths)?.[1];
+    expect(one).toContain(`EXPOSE ${port} ${previews}\n`);
+    expect(one).toContain(`http://127.0.0.1:${port}/api/health`);
+  });
+
+  test("it sets nothing a project's own commands would trip on", () => {
+    // They inherit this environment, less PERCH_* (ADR-0160).
+    const env = /^ENV (?:.*\\\n)*.*$/m.exec(one)?.[0] ?? "";
+    expect(env).toContain("PERCH_DATA_DIR=/data");
+    expect(env).not.toMatch(/(^|\s)(NODE_ENV|PORT|HOST)=/);
+  });
+
+  test("it carries every file `perch init` imports", () => {
+    const init = readFileSync(join(root, "apps", "cli", "src", "commands", "init.ts"), "utf8");
+    const files = [...init.matchAll(/from "(?:\.\.\/)+(deploy\/[^"]+)"/g)].map(
+      (one) => one[1] ?? "",
+    );
+    expect(files.length).toBeGreaterThan(0);
+    const copied = /^COPY (deploy\/.*) \.\/deploy\/$/m.exec(stages.get("laptop") ?? "")?.[1] ?? "";
+    expect(copied.split(" ").sort()).toEqual(files.sort());
+  });
+});
+
 describe("the compose file", () => {
   type Service = {
     user?: string;
     entrypoint?: string[];
     command?: string[];
     volumes?: string[];
+    ports?: string[];
+    expose?: string[];
+    environment?: Record<string, string>;
   };
   const { services } = parse(readFileSync(join(root, "deploy", "docker-compose.yml"), "utf8")) as {
     services: Record<string, Service>;
@@ -77,6 +159,27 @@ describe("the compose file", () => {
     expect(script).toBe(
       'exec setpriv --reuid=1000 --regid=1000 --groups="$$(stat -c %g /var/run/docker.sock)" -- bun apps/api/src/index.ts "$$@"',
     );
+  });
+
+  test("previews have an origin of their own, from Caddy's port to the api's (ADR-0197)", () => {
+    const { api, caddy } = services;
+    const address = api?.environment?.PERCH_PREVIEW_URL;
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: compose fills this in, not JavaScript
+    expect(address).toBe("${PERCH_PREVIEW_URL:-${PERCH_PUBLIC_URL}:8443}");
+    // Caddy serves the address the api gives out, on a port the host has.
+    expect(caddy?.environment?.PERCH_PREVIEW_URL).toBe(address ?? "");
+    expect(caddy?.ports).toContain("8443:8443");
+    const listener = String(api?.environment?.PERCH_PREVIEW_PORT);
+    expect(api?.expose).toEqual(["3000", listener]);
+    for (const name of ["Caddyfile", "Caddyfile.preview"]) {
+      const caddyfile = readFileSync(join(root, "deploy", name), "utf8");
+      const [, block = ""] = /^\{\$PERCH_PREVIEW_URL\} \{\n([^}]*)^\}/m.exec(caddyfile) ?? [];
+      expect(block, name).toContain(`reverse_proxy api:${listener}\n`);
+      // And Perch's own site never leads there.
+      const [, own = ""] = /^\{\$PERCH_PUBLIC_URL\} \{\n([^}]*)^\}/m.exec(caddyfile) ?? [];
+      expect(own, name).toContain("reverse_proxy api:3000\n");
+      expect(own, name).not.toContain(listener);
+    }
   });
 
   test("nothing else mounts the socket or starts as root on purpose (spec §1.6)", () => {

@@ -31,6 +31,8 @@ PGlite in `~/.perch` (`%USERPROFILE%\.perch` on Windows) and prints a URL.
 | `PERCH_REPO` | install from a fork |
 | `PERCH_RELEASES_API`, `PERCH_DOWNLOAD_BASE` | a mirror, or a stand-in release server in a test |
 
+Would rather not install anything? [One `docker run`](docker.md) is the same Perch in a container.
+
 ## What is checked before anything is written
 
 Nothing is installed that the release did not vouch for. The installers and `perch upgrade` do the
@@ -97,6 +99,13 @@ perch --version   # the version this binary was built as
 perch doctor      # Bun, the data directory, the database, the port, the web app, git and docker
 ```
 
+Perch takes its settings from flags and from the environment, never from the folder it is started
+in: a `.env` or a `bunfig.toml` there is the project's, and neither is read. To start Perch with a
+file of settings of your own, load it in the shell (`set -a; . ./perch.env; set +a; perch dev`). Up to
+v0.4.0 a `.env` there was read, so `perch dev`, `doctor`, `backup` and the others that go by those
+settings say when it names a `PERCH_*` one that they were not given. A data directory that seems to have
+come up empty is usually that: the old one is still where the file says.
+
 `perch doctor` is the first thing to run when something is wrong: it says what it found and what to
 do about it, and it never needs an instance to be running. When one is (`perch dev`, the desktop app),
 the database check says which process holds the data directory and leaves the database alone rather
@@ -106,7 +115,8 @@ than opening it a second time.
 
 `perch upgrade` replaces a downloaded `perch` binary and nothing else: run from the npm package
 (`npx perch-dev`) or from a checkout it refuses, since the running program there is Bun, and says
-how to upgrade that install instead.
+how to upgrade that install instead. In [the one-container image](docker.md#back-up-and-upgrade) it
+says to pull a newer one.
 
 ```sh
 perch upgrade            # replace this binary with the newest release

@@ -995,6 +995,55 @@
           "email"
         ]
       },
+      "PendingInvite": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "email": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/MembershipRole"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "invited_by": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "user_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "user_id",
+              "name"
+            ],
+            "description": "Null for an invite made before Perch recorded who sent it."
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "role",
+          "expires_at",
+          "created_at",
+          "invited_by"
+        ]
+      },
       "InvitePreview": {
         "type": "object",
         "properties": {
@@ -1838,6 +1887,13 @@
             "type": "string",
             "format": "uuid"
           },
+          "bot_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "engine": {
             "type": "string"
           },
@@ -1945,6 +2001,7 @@
           "project_id",
           "runner_id",
           "user_id",
+          "bot_id",
           "engine",
           "agent",
           "engine_session_id",
@@ -3737,8 +3794,12 @@
             "type": "integer"
           },
           "url": {
-            "type": "string",
-            "format": "uri"
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "Where to open the preview: an origin of its own, never Perch's. Null while the instance has no address for previews (PERCH_PREVIEW_URL or PERCH_PREVIEW_DOMAIN)."
           },
           "runner_id": {
             "type": "string"
@@ -4706,7 +4767,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Where it has been installed"
+            "description": "Where it has been installed, of the channels you can open"
           },
           "created_at": {
             "type": "string"
@@ -5651,6 +5712,36 @@
           },
           "created_at": {
             "type": "string"
+          },
+          "created_by": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "user_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "user_id",
+              "name"
+            ]
+          },
+          "ended": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "expired",
+              "maker_left",
+              null
+            ]
           }
         },
         "required": [
@@ -5660,7 +5751,9 @@
           "scopes",
           "last_used_at",
           "expires_at",
-          "created_at"
+          "created_at",
+          "created_by",
+          "ended"
         ]
       },
       "MintedBotToken": {
@@ -6067,7 +6160,10 @@
             ]
           },
           "author_id": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "uuid"
           },
           "text": {
@@ -8443,6 +8539,13 @@
           "state": {
             "type": "string"
           },
+          "user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "engine": {
             "type": [
               "string",
@@ -8516,6 +8619,7 @@
           "id",
           "title",
           "state",
+          "user_id",
           "engine",
           "project",
           "bot",
@@ -11299,8 +11403,147 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "workspaces"
+        ],
+        "summary": "Invites nobody has used yet, newest first (owners and admins)",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "ws",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pending invites, without their links: a link is shown once, when it is made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "invites": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PendingInvite"
+                      }
+                    }
+                  },
+                  "required": [
+                    "invites"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/invites/{invite}": {
+      "delete": {
+        "tags": [
+          "workspaces"
+        ],
+        "summary": "Cancel a pending invite; its link stops working (owners and admins)",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "ws",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "invite",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Cancelled"
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -14278,6 +14521,16 @@
               }
             }
           },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "451": {
             "description": "Policy violation",
             "content": {
@@ -14715,6 +14968,16 @@
               }
             }
           },
+          "451": {
+            "description": "Policy violation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "502": {
             "description": "Upstream failed",
             "content": {
@@ -14891,6 +15154,16 @@
           },
           "422": {
             "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "451": {
+            "description": "Policy violation",
             "content": {
               "application/json": {
                 "schema": {
@@ -15144,6 +15417,16 @@
               }
             }
           },
+          "451": {
+            "description": "Policy violation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "502": {
             "description": "Upstream failed",
             "content": {
@@ -15265,6 +15548,16 @@
               }
             }
           },
+          "451": {
+            "description": "Policy violation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "502": {
             "description": "Upstream failed",
             "content": {
@@ -15362,6 +15655,16 @@
               }
             }
           },
+          "451": {
+            "description": "Policy violation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "502": {
             "description": "Upstream failed",
             "content": {
@@ -15443,6 +15746,16 @@
           },
           "422": {
             "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "451": {
+            "description": "Policy violation",
             "content": {
               "application/json": {
                 "schema": {
@@ -15563,6 +15876,16 @@
           },
           "422": {
             "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "451": {
+            "description": "Policy violation",
             "content": {
               "application/json": {
                 "schema": {
@@ -17331,8 +17654,28 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "451": {
+            "description": "Policy violation",
             "content": {
               "application/json": {
                 "schema": {
@@ -23020,6 +23363,16 @@
               }
             }
           },
+          "451": {
+            "description": "Policy violation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "502": {
             "description": "Upstream failed",
             "content": {
@@ -24271,6 +24624,16 @@
           },
           "422": {
             "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "451": {
+            "description": "Policy violation",
             "content": {
               "application/json": {
                 "schema": {
@@ -27125,8 +27488,28 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "451": {
+            "description": "Policy violation",
             "content": {
               "application/json": {
                 "schema": {

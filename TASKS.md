@@ -144,3 +144,6 @@ minutes; first external contributor merged.
 - [x] **D.1** Desktop app: `apps/desktop` / `perch-desktop`, laptop mode in a native window on macOS,
   Windows, and Linux, built per platform by the release workflow — commit `feat(desktop): the Perch
   desktop app` (ADR-0063; apps/desktop/test/desktop.test.ts, the laptop-smoke desktop steps)
+- [x] **D.2** Perch in one container: `docker run` gives a stranger the whole of laptop mode, with the
+  agent CLIs, on one volume — commit `feat(deploy): Perch in one container` (ADR-0195; the
+  `one-container` job in `ci.yml`, `scripts/container-smoke.ts`, docs/docker.md)

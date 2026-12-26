@@ -1198,7 +1198,49 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** Invites nobody has used yet, newest first (owners and admins) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    ws: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Pending invites, without their links: a link is shown once, when it is made */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            invites: components["schemas"]["PendingInvite"][];
+                        };
+                    };
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
         put?: never;
         /** Invite someone by email (owners and admins) */
         post: {
@@ -1243,6 +1285,15 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description Validation failed */
                 422: {
                     headers: {
@@ -1255,6 +1306,61 @@ export type paths = {
             };
         };
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/invites/{invite}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Cancel a pending invite; its link stops working (owners and admins) */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    ws: string;
+                    invite: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Cancelled */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
         options?: never;
         head?: never;
         patch?: never;
@@ -3415,6 +3521,15 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Validation failed */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description Policy violation */
                 451: {
                     headers: {
@@ -3808,6 +3923,15 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Policy violation */
+                451: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description Upstream failed */
                 502: {
                     headers: {
@@ -3889,6 +4013,15 @@ export type paths = {
                 };
                 /** @description Validation failed */
                 422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Policy violation */
+                451: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -4095,6 +4228,15 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Policy violation */
+                451: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description Upstream failed */
                 502: {
                     headers: {
@@ -4179,6 +4321,15 @@ export type paths = {
                 };
                 /** @description Validation failed */
                 422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Policy violation */
+                451: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -4271,6 +4422,15 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Policy violation */
+                451: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description Upstream failed */
                 502: {
                     headers: {
@@ -4347,6 +4507,15 @@ export type paths = {
                 };
                 /** @description Validation failed */
                 422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Policy violation */
+                451: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -4439,6 +4608,15 @@ export type paths = {
                 };
                 /** @description Validation failed */
                 422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Policy violation */
+                451: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -5832,8 +6010,26 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description Validation failed */
                 422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Policy violation */
+                451: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -10264,6 +10460,15 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Policy violation */
+                451: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description Upstream failed */
                 502: {
                     headers: {
@@ -11224,6 +11429,15 @@ export type paths = {
                 };
                 /** @description Validation failed */
                 422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Policy violation */
+                451: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -13403,8 +13617,26 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description Validation failed */
                 422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Policy violation */
+                451: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -15162,6 +15394,20 @@ export type components = {
             email: string;
             role?: components["schemas"]["MembershipRole"];
         };
+        PendingInvite: {
+            /** Format: uuid */
+            id: string;
+            email: string;
+            role: components["schemas"]["MembershipRole"];
+            expires_at: string;
+            created_at: string;
+            /** @description Null for an invite made before Perch recorded who sent it. */
+            invited_by: {
+                /** Format: uuid */
+                user_id: string;
+                name: string;
+            } | null;
+        };
         InvitePreview: {
             workspace: {
                 /** Format: uuid */
@@ -15373,6 +15619,8 @@ export type components = {
             runner_id: string | null;
             /** Format: uuid */
             user_id: string;
+            /** Format: uuid */
+            bot_id: string | null;
             engine: string;
             agent: string | null;
             engine_session_id: string | null;
@@ -15824,8 +16072,11 @@ export type components = {
         };
         PreviewPort: {
             port: number;
-            /** Format: uri */
-            url: string;
+            /**
+             * Format: uri
+             * @description Where to open the preview: an origin of its own, never Perch's. Null while the instance has no address for previews (PERCH_PREVIEW_URL or PERCH_PREVIEW_DOMAIN).
+             */
+            url: string | null;
             runner_id: string;
             configured: boolean;
             ticket: string;
@@ -16070,7 +16321,7 @@ export type components = {
             };
             /** @enum {string} */
             status: "active" | "paused" | "disabled";
-            /** @description Where it has been installed */
+            /** @description Where it has been installed, of the channels you can open */
             channels: string[];
             created_at: string;
         };
@@ -16274,6 +16525,13 @@ export type components = {
             last_used_at: string | null;
             expires_at: string | null;
             created_at: string;
+            created_by: {
+                /** Format: uuid */
+                user_id: string;
+                name: string;
+            } | null;
+            /** @enum {string|null} */
+            ended: "expired" | "maker_left" | null;
         };
         MintedBotToken: {
             token: string;
@@ -16383,7 +16641,7 @@ export type components = {
             /** @enum {string} */
             author_type: "user" | "bot" | "system";
             /** Format: uuid */
-            author_id: string;
+            author_id: string | null;
             text: string;
             blocks: ({
                 type: string;
@@ -16950,6 +17208,8 @@ export type components = {
             id: string;
             title: string;
             state: string;
+            /** Format: uuid */
+            user_id: string | null;
             engine: string | null;
             project: {
                 /** Format: uuid */

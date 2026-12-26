@@ -18,8 +18,10 @@ import {
 } from "../services/deploy-keys.ts";
 import {
   type CloneAuth,
+  type ConnectionClone,
   createProject,
   deleteProject,
+  devcontainerOf,
   getProject,
   listProjects,
   type ProjectDeps,
@@ -102,7 +104,7 @@ export function projectBody(row: Project): z.infer<typeof projectSchema> {
       reasoning: one.reasoning ?? null,
     })),
     config_error: row.configError,
-    devcontainer: row.devcontainer ?? null,
+    devcontainer: devcontainerOf(row.devcontainer),
     created_by: row.createdBy,
     created_at: row.createdAt.toISOString(),
     updated_at: row.updatedAt.toISOString(),
@@ -403,6 +405,12 @@ function cloneAuthOf(auth: z.infer<typeof cloneAuthSchema>): CloneAuth {
 }
 
 export function projectDeps(deps: Deps): ProjectDeps {
+  const usable = async (input: ConnectionClone) => {
+    const { workspaceId, userId, connectionId } = input;
+    const row = await deps.connections.connectionFor(workspaceId, userId, connectionId);
+    if (!row) throw PerchError.notFound("connection");
+    return row;
+  };
   return {
     db: deps.db.db,
     bus: deps.bus,
@@ -411,10 +419,14 @@ export function projectDeps(deps: Deps): ProjectDeps {
     registry: deps.runners,
     log: deps.log,
     // A clone on a connection (task 1.16): the token is minted for that one clone and never kept.
-    connectionToken: async ({ workspaceId, userId, connectionId }) => {
-      const row = await deps.connections.connectionFor(workspaceId, userId, connectionId);
-      if (!row) throw PerchError.notFound("connection");
-      return deps.connections.tokenFor(row);
+    connectionGit: {
+      check: async (input) => {
+        const row = await usable(input);
+        deps.connections.assertGitCredential(row, input.repoUrl, "clone");
+        return { own: row.ownerId === input.userId };
+      },
+      credential: async (input) =>
+        deps.connections.gitCredential(await usable(input), input.repoUrl, input.runnerId, "clone"),
     },
   };
 }

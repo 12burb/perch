@@ -12,7 +12,8 @@
 
 import type { BotEvents, InteractionReceived } from "@perch/bots";
 import type { Bus, Unsubscribe } from "@perch/bus";
-import type { Bot, Channel, CodingSession, Db, MessageBlock, Project } from "@perch/db";
+import type { Bot, Channel, CodingSession, Connection, Db, MessageBlock, Project } from "@perch/db";
+import type { RunnerLink } from "@perch/events";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
@@ -22,11 +23,13 @@ import { listConnections } from "../repos/connections.ts";
 import { insertMessage } from "../repos/messages.ts";
 import { listProjects } from "../repos/projects.ts";
 import { getSession } from "../repos/sessions.ts";
+import { findUserById } from "../repos/users.ts";
 import { findWorkspaceById } from "../repos/workspaces.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import type { ConnectionsService } from "./connections.ts";
 import type { PolicyService } from "./policy.ts";
-import { projectRunnerLink } from "./projects.ts";
+import { getProject, projectRunnerLink } from "./projects.ts";
+import { runsAs } from "./session-owner.ts";
 import type { SessionService } from "./sessions.ts";
 import { branchName, ship } from "./ship.ts";
 
@@ -37,7 +40,10 @@ export type AgentBotsDeps = {
   db: Db;
   bus: Bus;
   botEvents: BotEvents;
-  sessions: Pick<SessionService, "create" | "sendTurn" | "respondPermission" | "get">;
+  sessions: Pick<
+    SessionService,
+    "create" | "sendTurn" | "respondPermission" | "get" | "waitsFor" | "wasEnded"
+  >;
   connections: ConnectionsService;
   policy: PolicyService;
   log: Logger;
@@ -79,16 +85,20 @@ export class AgentBotsService {
     projects: readonly string[];
     engine: string;
     prompt: string;
+    title?: string;
+    modelProfileId?: string;
   }): Promise<{ sessionId: string; project: string; status: string; url: string }> {
     const project = await this.projectFor(input.channel.workspaceId, input.projects, input.prompt);
     // A bot has no runner of its own: the session is its owner's, and the actor says which bot
     // asked for it, so the audit log records both (the same rule as the Bot API's sessions.open).
+    // On a hosted runner it still runs as the bot and never as its owner (ADR-0196).
     const by: ActorContext = { actor: { type: "bot", id: input.bot.id }, meta: {} };
     const session = await this.deps.sessions.create({
       project,
       userId: input.bot.ownerId,
       ...(input.engine ? { engine: input.engine } : {}),
-      title: input.prompt.slice(0, 120) || `${input.bot.name} at work`,
+      ...(input.modelProfileId ? { modelProfileId: input.modelProfileId } : {}),
+      title: (input.title ?? input.prompt).slice(0, 120) || `${input.bot.name} at work`,
       channelId: input.channel.id,
       threadRootId: input.threadRootId,
       botId: input.bot.id,
@@ -109,6 +119,16 @@ export class AgentBotsService {
       status: session.status,
       url: await this.sessionUrl(project, session.id),
     };
+  }
+
+  /** The sessions of a bot that was just deleted, which ended with it. */
+  async ended(sessions: readonly CodingSession[], why: string, by: ActorContext): Promise<void> {
+    for (const session of sessions) {
+      await this.deps.sessions.wasEnded(session, why, by).catch((error: unknown) => {
+        // Its row is ended already; the next one still has a round to stop.
+        this.deps.log.warn({ err: error, sessionId: session.id }, "letting go of a session failed");
+      });
+    }
   }
 
   /** Where a person opens it: the project in Code mode with this session in the panel (§4). */
@@ -152,7 +172,8 @@ export class AgentBotsService {
 
   /**
    * The engine wants to do something it has to ask about (spec §5.3 "asks permissions in-thread").
-   * The card is the same approve_deny everything else uses; answering it answers the engine.
+   * The card is the same approve_deny everything else uses; answering it answers the engine. On a
+   * runner of the owner's own it names them, because nobody else's answer would be taken (ADR-0196).
    */
   private async askedPermission(payload: {
     sessionId: string;
@@ -161,12 +182,15 @@ export class AgentBotsService {
   }): Promise<void> {
     const where = await this.inThread(payload.sessionId);
     if (!where) return;
+    const person = await this.deps.sessions.waitsFor(where.session);
+    const asked = person ? await findUserById(this.deps.db, person) : null;
     await this.post(where, [
       {
         type: "approve_deny",
         id: `${SESSION_PERMISSION_ACTION}:${payload.sessionId}:${payload.permissionId}`,
         action: SESSION_PERMISSION_ACTION,
         text: `${where.bot.name} wants to ${payload.tool}`,
+        ...(asked ? { only: { id: asked.id, name: asked.name } } : {}),
       },
     ]);
   }
@@ -192,6 +216,7 @@ export class AgentBotsService {
       payload.values.decision === "denied" ? "deny" : "allow",
       payload.user.id,
       { actor: { type: "user", id: payload.user.id }, meta: {} },
+      { inThread: true },
     );
   }
 
@@ -221,6 +246,9 @@ export class AgentBotsService {
     }
     try {
       const link = await projectRunnerLink(this.deps.runners, project, where.session.userId);
+      // Shipped as the session ran: a bot on a hosted runner pushes with what the workspace has
+      // connected, never with its owner's own account (ADR-0196).
+      const as = runsAs(where.session, link);
       const said = where.session.title ?? "a change";
       const shipped = await ship(
         {
@@ -232,11 +260,11 @@ export class AgentBotsService {
         {
           project,
           link,
-          userId: where.session.userId,
+          userId: as,
           author: { name: where.bot.name, email: `${where.bot.handle}@bots.perch.local` },
           branch: branchName(where.bot.handle, said),
           message: `${said}\n\nOpened from a chat by @${where.bot.handle}.`,
-          ...(await this.pushConnection(where.bot, project, where.session.userId)),
+          ...(await this.pushConnection(where.bot, project, as, link)),
           title: said,
           body: `Asked for in Perch, done by @${where.bot.handle}.`,
           by: { actor: { type: "bot", id: where.bot.id }, meta: {} },
@@ -268,38 +296,52 @@ export class AgentBotsService {
   }
 
   /**
-   * What to push with. The bot may say, which is what an admin who cares will do; otherwise a
-   * connection for the repository's own host, and otherwise the workspace's only one — a guess
-   * that can only be right when there is nothing else it could have meant.
+   * What to push with: a connection for the repository's own host whose token the runner may hold
+   * (ADR-0200: a member's own machine holds its owner's and nobody else's), the workspace's before a
+   * person's. The bot may say which, by id or by provider, and then it is one of those. Failing
+   * that it is the nearest there is, for the card: its token stays where it is, and the card says
+   * which host it is for or whose machine this is (`ship`), which is more use than "no connection".
    */
   private async pushConnection(
     bot: Bot,
     project: Project,
     userId: string,
+    link: RunnerLink,
   ): Promise<{ connectionId?: string }> {
     if (!project.repoUrl) return {};
-    const rows = (await listConnections(this.deps.db, project.workspaceId, userId)).filter(
-      (row) => row.status === "active",
-    );
+    const { connections } = this.deps;
+    const repoUrl = project.repoUrl;
     const said = bot.spec.connection;
-    if (said) {
-      const named = rows.find((row) => row.id === said || row.provider === said);
-      return named ? { connectionId: named.id } : {};
-    }
-    const host = hostOf(project.repoUrl);
-    const sameHost = rows.filter((row) => host.includes(row.provider));
+    const rows = (await listConnections(this.deps.db, project.workspaceId, userId)).filter(
+      (row) =>
+        row.status === "active" &&
+        (said ? row.id === said || row.provider === said : connections.hostsRepositories(row)),
+    );
+    const sameHost = rows.filter((row) => connections.isForRepository(row, repoUrl));
+    const held: Connection[] = [];
+    for (const row of sameHost) if (await connections.mayHold(row, link.id)) held.push(row);
+    const first = (some: Connection[]) =>
+      some.find((row) => row.ownerType === "workspace") ?? some[0];
     const chosen =
-      sameHost.find((row) => row.ownerType === "workspace") ??
-      sameHost[0] ??
-      (rows.length === 1 ? rows[0] : undefined);
+      first(held) ?? first(sameHost) ?? (said || rows.length === 1 ? rows[0] : undefined);
     return chosen ? { connectionId: chosen.id } : {};
   }
 
-  /** What went wrong, said where it was asked rather than only in the session. */
+  /** What went wrong, said where it was asked rather than only in the session, with the way to it. */
   private async failed(sessionId: string, message: string): Promise<void> {
     const where = await this.inThread(sessionId);
     if (!where) return;
-    await this.post(where, [{ type: "text", text: `That did not work out: ${message}` }]);
+    const { workspaceId, projectId } = where.session;
+    const project = await getProject(this.deps.db, workspaceId, projectId);
+    await this.post(where, [
+      {
+        type: "diff_card",
+        sessionId,
+        summary: "That did not work out.",
+        text: message,
+        ...(project ? { url: await this.sessionUrl(project, sessionId) } : {}),
+      },
+    ]);
   }
 
   private guard(what: string, run: () => Promise<void>): void {
@@ -338,14 +380,4 @@ function matches(project: Project, wanted: readonly string[]): boolean {
   return wanted.some(
     (one) => one === project.id || one.toLowerCase() === project.name.toLowerCase(),
   );
-}
-
-function hostOf(repoUrl: string): string {
-  const scp = /^[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):/.exec(repoUrl.trim());
-  if (scp?.[1]) return scp[1].toLowerCase();
-  try {
-    return new URL(repoUrl).hostname.toLowerCase();
-  } catch {
-    return "";
-  }
 }

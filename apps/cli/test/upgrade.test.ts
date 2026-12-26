@@ -305,3 +305,16 @@ describe.skipIf(process.platform === "win32")("the signature over the checksums 
     expect(existsSync(`${target}.old`)).toBe(false);
   });
 });
+
+describe("in the one-container image (ADR-0195)", () => {
+  afterEach(() => {
+    delete process.env.PERCH_CONTAINER_IMAGE;
+  });
+
+  test("it says to pull a newer image, and that the data stays", async () => {
+    process.env.PERCH_CONTAINER_IMAGE = "ghcr.io/12burb/perch";
+    const refused = upgrade({});
+    await expect(refused).rejects.toBeInstanceOf(UpgradeError);
+    await expect(refused).rejects.toThrow(/docker pull ghcr\.io\/12burb\/perch`.*\/data stays/);
+  });
+});

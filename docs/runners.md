@@ -107,7 +107,8 @@ The machine appears in the list within seconds and flips to Online; it runs your
 and previews, and refuses requests for anyone else unless a grant is attached (spec §3.2, §7.6). Your
 subscriptions, keys, and code stay on the machine. `--kind remote` marks a box you own elsewhere; the
 command reconnects on its own when the api restarts. Remove the machine from the page to revoke its
-token; a connected one is disconnected at once. The `perch` binary is on the release page; on a machine
+token; a connected one is disconnected at once. Leaving the workspace, or being removed from it, does
+the same for every machine you had connected there; the ones you connected elsewhere stay (ADR-0199). The `perch` binary is on the release page; on a machine
 with Bun, `bun apps/runner/src/main.ts` with `PERCH_API_URL` and `PERCH_RUNNER_TOKEN` does the same.
 
 ## From code
@@ -158,6 +159,12 @@ the runner's other state where no member can write; a project that was never clo
 its first credentialed push's host), or a repository whose own config sets a proxy, a CA, TLS
 verification or a pinned address for the transport.
 
+A push on a connection says more (ADR-0200): its `origins` come from the connection, and every URL
+the push would reach has to be on one of them, whether or not this runner has a record of the
+project. That is what decides, not the address the api has for the project; an `origin` that is an ssh
+one is refused with the command that makes it the https one. It is a `kind` of its own so that a runner from before it refuses the request rather than
+pushing without looking; the api then answers that the runner is out of date.
+
 ## fs, git, ports, and exec on a runner (task 1.5)
 
 Every runner answers these §7.6 methods through `defaultHandlers()` (apps/runner/src/handlers.ts);
@@ -176,9 +183,9 @@ each one resolves paths inside the project directory and goes through the policy
 | `session.checkpoint` | `{session_id, turn, project}` | `{git_ref}`; snapshots the working tree as a parentless commit under `refs/perch/checkpoints/<session>/<turn>` (ADR-0079). Line-ending conversion is off in this lane, so a snapshot and a restore do not rewrite a file's endings |
 | `session.restore` | `{session_id, turn, project, git_ref?}` | `{git_ref, files}`; rewrites what differs from that checkpoint and deletes what did not exist then. `git_ref` names the commit (a fork's checkpoints live under the session it copied); without it the session's own ref is resolved |
 | `git.commit` | `{project, message, paths?, author?}` | `{commit, branch, summary}`; all changes when `paths` is omitted |
-| `git.push` | `{project, branch?, auth?}` | `{pushed, remote, branch, output}`; `auth` as for a clone (token or ssh key) |
+| `git.push` | `{project, branch?, auth?}` | `{pushed, remote, branch, output}`; `auth` as for a clone (token or ssh key), or `{kind: "connection", token, username?, origins}`: a connection's token and the origins (`https://github.com`) it may be shown to |
 | `git.branch` | `{project, name?, create?}` | `{current, branches, created?}`; switches or creates when `name` is given |
-| `worktree.create` | `{project, branch, base?}` | `{path, branch}` at `<project>.worktrees/<branch>` |
+| `worktree.create` | `{project, branch, base?}` | `{path, branch}` at `<project>.worktrees/<branch>`; one that is there already is answered when git lists it as this project's, and refused otherwise |
 | `worktree.remove` | `{project, branch}` | `{removed}` |
 | `ports.list` | | `{ports: [{port, pid?}]}` (Linux: /proc/net/tcp; macOS: lsof; Windows: netstat) |
 | `exec` | `{command, cwd, timeout}` | `{exitCode, stdout, stderr, timedOut, durationMs}` (1 MiB caps; the process tree is killed at the budget) |
@@ -206,7 +213,8 @@ rather than on the control channel (spec §7.6: "data streams as extra sockets a
 | `pty.open` | `{cols, rows, cwd, user, pty_id?}` | `{stream_token, pty_id, reattached}`; `pty_id` reattaches to a shell the runner still holds |
 | `pty.input` | `{pty_id, data}` | `{written}` (the stream carries input too; this is the fallback) |
 | `pty.resize` | `{pty_id, cols, rows}` | `{resized}` |
-| `pty.close` | `{pty_id}` | `{closed}` |
+| `pty.close` | `{pty_id}` | `{closed}`; the tmux session behind it stays |
+| `pty.end` | `{}` | `{ended}`: every shell this person has in this workspace, with what runs in it and the tmux servers behind them, at once (ADR-0199). Asked when they leave, and when a runner that was away then registers |
 
 Runner → api notification: `pty.exit {pty_id, code}`. After `pty.open` the runner opens
 `GET /api/runner/stream/{stream_token}` (a WebSocket, its connect token as the bearer, the same
@@ -250,7 +258,9 @@ the agent as root, and on Linux with root the agent starts nothing as root:
   `setpriv --reuid=<uid> --regid=1000 --clear-groups --inh-caps=-all --bounding-set=-all
   --no-new-privs --` in front of it: shells, `exec`, dev servers, `postCreateCommand`, MCP servers,
   ACP, OpenCode and cli-harness agents, git, ripgrep. simple-git's git goes through
-  `/usr/local/bin/perch-as`, which does the same from a uid in its environment. A child that is
+  `/usr/local/bin/perch-as`, which does the same from a uid in its environment. A child enters its
+  working directory after that, as the member (ADR-0200): root changing into it first would follow a
+  link past the 0700 of somebody's home, and leave the child standing inside. A child that is
   nobody's (a version probe, the screenshot browser, which may be looking at another member's page
   without its sandbox) runs as uid 1000. The runner's own read-only queries of the machine (ports,
   a pid's children) run as the agent; `apps/runner/test/env.test.ts` lists them and fails on any
@@ -258,7 +268,17 @@ the agent as root, and on Linux with root the agent starts nothing as root:
 - **What the runner reads and writes for a member** — `fs.*`, an agent's file requests, a
   project's `.perch/project.json` — it reads and writes with that member's filesystem credentials
   (`setfsuid`/`setfsgid`), so a link a member made leads the root agent nowhere the member could not
-  go themselves.
+  go themselves. The two config files go into the project's record, which the whole workspace
+  reads, so for them that is not enough: a link out of the project is refused whoever asks.
+- **It reads files and waits for nothing** (ADR-0200). A pipe, a device or a directory where a file
+  should be is an answer ("not a file"), not something to wait on: the runner is one process for
+  everybody in the workspace.
+- **A directory the runner makes, it makes.** A project's directory and `<project>.worktrees` are
+  root's; whatever a member has put at a new project's path is refused rather than taken over, and
+  a worktree is created, removed or worked in only where both names are real directories, with
+  `worktree.create` answering an existing one only when git lists it as this project's. A directory
+  git will not remove is removed with the member's own rights, so only what they could have removed
+  themselves goes.
 - **A workspace's projects are its members' together.** `/data/projects/<workspace>` is root's,
   group 1000, mode 3775; every project directory the runner makes is group 1000 and setgid, the
   runner's umask is 002, and repositories are `core.sharedRepository=group`, so what one member

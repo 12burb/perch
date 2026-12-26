@@ -178,7 +178,7 @@ describe("work items and the board (task 3.13)", () => {
     botId = bot.body.id;
     const token = (await call(`/api/workspaces/${ws}/bots/${botId}/tokens`, {
       method: "POST",
-      json: { name: "watcher", scopes: ["chat:read", "channels:read"] },
+      json: { name: "watcher", scopes: ["chat:read", "channels:read", "work:write"] },
     })) as { status: number; text: string; body: { token: string } };
     expect(token.status, token.text).toBe(201);
     botToken = token.body.token;

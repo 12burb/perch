@@ -368,17 +368,19 @@ describe("laptop mode runs all of Phase 1 (task 1.21)", () => {
   test("a preview, proxied to a port on this machine (tasks 1.18, 1.19)", async () => {
     // The in-process runner's poller has to have noticed the port.
     const deadline = Date.now() + 20_000;
-    let seen = false;
-    while (Date.now() < deadline && !seen) {
+    let address = "";
+    while (Date.now() < deadline && !address) {
       const res = (await call(`/api/workspaces/${ws}/projects/${project}/previews`)) as {
-        body: { ports: { port: number }[] };
+        body: { ports: { port: number; url: string }[] };
       };
-      seen = res.body.ports.some((p) => p.port === sitePort);
-      if (!seen) await Bun.sleep(250);
+      address = res.body.ports.find((p) => p.port === sitePort)?.url ?? "";
+      if (!address) await Bun.sleep(250);
     }
-    expect(seen).toBe(true);
+    // A second port of this machine: the page there is not on Perch's origin (ADR-0197).
+    expect(new URL(address).hostname).toBe(new URL(url).hostname);
+    expect(new URL(address).port).not.toBe(new URL(url).port);
 
-    const page = await fetch(`${url}/p/${ws}/${sitePort}/`, { headers: { cookie } });
+    const page = await fetch(address, { headers: { cookie } });
     expect(page.status).toBe(200);
     expect(await page.text()).toContain("a laptop preview");
 

@@ -2,6 +2,7 @@
  * The session pane (spec §5.1, task 1.12): one agent session in the panel: its transcript
  * (replayed from the api, then live from the session:<id> topic), the permission prompt, the
  * usage and cost footer, a plan/build switch, the composer in session mode, rename, fork, cancel.
+ * On a session that is somebody else's the composer gives way to whose it is and a fork (ADR-0196).
  */
 import "@perch/ui/i18n/code";
 import type { WsServerEnvelope } from "@perch/events";
@@ -10,14 +11,22 @@ import { parseHunks } from "@perch/events/diff";
 import { Badge, Button, Dialog, Input, t } from "@perch/ui";
 import { Composer } from "@perch/ui/composer";
 import { type DiffDecisionKind, type DiffFileView, DiffView } from "@perch/ui/diff";
-import { type CodeBlock, type PermissionAnswerKind, SessionTranscript } from "@perch/ui/session";
+import {
+  type CodeBlock,
+  ForkToContinue,
+  type PermissionAnswerKind,
+  SessionTranscript,
+} from "@perch/ui/session";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { GitFork, Pencil, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import {
+  botsQuery,
   checkpointsQuery,
   fsKey,
+  membersQuery,
+  meQuery,
   type SessionEventRecord,
   sessionDiffQuery,
   sessionQuery,
@@ -136,6 +145,8 @@ export type SessionPaneProps = {
   actions?: ProjectActionView[];
   /** Called when a run action queued a command, so the pane's owner can show the terminal. */
   onRunCommand?: () => void;
+  /** A queued action is waiting and this session is somebody else's: open one it can go to. */
+  onNeedOwnSession?: () => void;
 };
 
 /** One array, so the chip selector does not hand React a new one on every render. */
@@ -147,6 +158,20 @@ export function SessionPane(props: SessionPaneProps) {
   const queryClient = useQueryClient();
   const session = useQuery(sessionQuery(sessionId));
   const { records, answers, catchUp } = useTranscript(sessionId);
+  const me = useQuery(meQuery);
+  const ownerId = session.data?.user_id;
+  // The api refuses everybody but the owner; this is about not offering what it would refuse, so
+  // until both are known the pane is the ordinary one.
+  const mine = !ownerId || !me.data || ownerId === me.data.id;
+  const people = useQuery({ ...membersQuery(props.workspaceId), enabled: !mine });
+  const owner =
+    people.data?.find((one) => one.user_id === ownerId)?.name ?? t("session.theirs.someone");
+  // A bot's session is the bot's to look at, whoever has the bot: on a hosted runner it runs as it.
+  const botId = session.data?.bot_id ?? null;
+  const bots = useQuery({ ...botsQuery(props.workspaceId), enabled: !mine && botId !== null });
+  const bot = botId
+    ? (bots.data?.find((one) => one.id === botId)?.name ?? t("session.theirs.someBot"))
+    : undefined;
   const status = session.data?.status ?? "idle";
   const running = status === "running" || status === "needs_you";
   // The status as known (undefined while it loads) decides which permission is still live.
@@ -303,7 +328,14 @@ export function SessionPane(props: SessionPaneProps) {
   const waitingAction = useActionQueue((store) => store.queued[projectId] ?? null);
   const dispatching = useRef(false);
   useEffect(() => {
-    if (!waitingAction || dispatching.current || !session.data || running) return;
+    if (!waitingAction || dispatching.current || !session.data) return;
+    if (!mine) {
+      // Once: the session it opens takes this pane's place, and the action with it.
+      dispatching.current = true;
+      props.onNeedOwnSession?.();
+      return;
+    }
+    if (running) return;
     useActionQueue.getState().take(projectId);
     const action = actions.find((one) => one.id === waitingAction);
     if (!action) return;
@@ -334,6 +366,8 @@ export function SessionPane(props: SessionPaneProps) {
   }, [
     waitingAction,
     session.data,
+    mine,
+    props.onNeedOwnSession,
     running,
     actions,
     projectId,
@@ -504,6 +538,21 @@ export function SessionPane(props: SessionPaneProps) {
 
   const name = session.data?.title ?? t("session.untitled");
   const usage = transcript.usage;
+  const spent = (
+    <span data-testid="session-usage">
+      {t("session.usage", {
+        input: String(usage.input),
+        output: String(usage.output),
+        cost: usage.costUsd.toFixed(4),
+      })}
+    </span>
+  );
+  // Anybody's to press, whoever's session it is.
+  const stop = running ? (
+    <Button size="sm" variant="ghost" onClick={() => void cancel()}>
+      {t("session.cancel")}
+    </Button>
+  ) : null;
   const tabs: { id: View; label: string }[] = [
     { id: "transcript", label: t("session.tab.transcript") },
     { id: "changes", label: t("session.tab.changes") },
@@ -537,7 +586,13 @@ export function SessionPane(props: SessionPaneProps) {
         <Badge
           tone={status === "error" ? "danger" : status === "needs_you" ? "warning" : "neutral"}
         >
-          <span data-testid="session-status">{t(`session.status.${status}`)}</span>
+          <span data-testid="session-status">
+            {t(
+              !mine && status === "needs_you"
+                ? "session.status.waiting"
+                : `session.status.${status}`,
+            )}
+          </span>
         </Badge>
         <Button
           size="sm"
@@ -601,7 +656,8 @@ export function SessionPane(props: SessionPaneProps) {
             items={transcript.items}
             status={status}
             onPermission={(id, choice) => void answer(id, choice)}
-            onRestore={running ? undefined : (turn) => setRestoreTurn(turn)}
+            waitingFor={mine ? undefined : owner}
+            onRestore={running || !mine ? undefined : (turn) => setRestoreTurn(turn)}
             onApply={(block) => void apply(block)}
           />
         </div>
@@ -635,8 +691,7 @@ export function SessionPane(props: SessionPaneProps) {
           <DiffView
             files={files}
             busy={reviewing || running}
-            onDecide={decide}
-            onDecideFile={decideFile}
+            {...(mine ? { onDecide: decide, onDecideFile: decideFile } : {})}
             onOpen={(path) => useEditorStore.getState().open(props.projectId, path)}
           />
         </div>
@@ -674,105 +729,107 @@ export function SessionPane(props: SessionPaneProps) {
         </p>
       ) : null}
       <div className="border-border border-t px-3 py-2">
-        <div className="mb-2 flex items-center justify-between gap-2 text-fg-muted text-xs">
-          <fieldset className="flex items-center gap-1" aria-label={t("session.modeLabel")}>
-            {(["plan", "build"] as const).map((option) => (
-              <label
-                key={option}
-                className={
-                  mode === option
-                    ? "rounded bg-accent-soft px-2 py-0.5 text-fg"
-                    : "rounded px-2 py-0.5 hover:bg-raised"
-                }
-              >
-                <input
-                  type="radio"
-                  name={`mode-${sessionId}`}
-                  value={option}
-                  className="sr-only"
-                  checked={mode === option}
-                  onChange={() => setMode(option)}
-                />
-                {t(`session.mode.${option}`)}
-              </label>
-            ))}
-          </fieldset>
-          <label className="flex items-center gap-1">
-            <span>{t("session.reasoning")}</span>
-            <select
-              aria-label={t("session.reasoning")}
-              data-testid="session-reasoning"
-              className="rounded border border-border bg-surface px-1 py-0.5"
-              value={reasoning}
-              onChange={(event) => void setReasoning(event.target.value as Reasoning)}
-            >
-              {REASONING.map((level) => (
-                <option key={level} value={level}>
-                  {t(`session.reasoning.${level}`)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <span data-testid="session-usage">
-            {t("session.usage", {
-              input: String(usage.input),
-              output: String(usage.output),
-              cost: usage.costUsd.toFixed(4),
-            })}
-          </span>
-          {running ? (
-            <Button size="sm" variant="ghost" onClick={() => void cancel()}>
-              {t("session.cancel")}
-            </Button>
-          ) : null}
-        </div>
-        {actions.length > 0 ? (
-          <ul
-            aria-label={t("session.actions")}
-            data-testid="quick-actions"
-            className="mb-2 flex flex-wrap gap-1"
-          >
-            {actions.map((action) => (
-              <li key={action.id}>
-                <Button size="sm" variant="ghost" onClick={() => runAction(action)}>
-                  {action.name}
-                </Button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-        {chips.length > 0 ? (
-          <ul
-            aria-label={t("inspect.chips")}
-            data-testid="context-chips"
-            className="flex flex-wrap gap-1"
-          >
-            {chips.map((chip) => (
-              <li key={chip.id}>
-                <Badge tone="accent">
-                  <span className="max-w-40 truncate">{chip.label}</span>
-                  <button
-                    type="button"
-                    className="ml-1"
-                    aria-label={t("inspect.chipRemove", { name: chip.label })}
-                    onClick={() => dropChip(projectId, chip.id)}
+        {mine ? (
+          <>
+            <div className="mb-2 flex items-center justify-between gap-2 text-fg-muted text-xs">
+              <fieldset className="flex items-center gap-1" aria-label={t("session.modeLabel")}>
+                {(["plan", "build"] as const).map((option) => (
+                  <label
+                    key={option}
+                    className={
+                      mode === option
+                        ? "rounded bg-accent-soft px-2 py-0.5 text-fg"
+                        : "rounded px-2 py-0.5 hover:bg-raised"
+                    }
                   >
-                    ×
-                  </button>
-                </Badge>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-        <Composer
-          draftKey={`session:${sessionId}`}
-          placeholder={t("session.composerPlaceholder")}
-          label={t("session.composerLabel")}
-          onSend={send}
-          onCancel={() => void cancel()}
-          running={running}
-          disabled={status === "ended"}
-        />
+                    <input
+                      type="radio"
+                      name={`mode-${sessionId}`}
+                      value={option}
+                      className="sr-only"
+                      checked={mode === option}
+                      onChange={() => setMode(option)}
+                    />
+                    {t(`session.mode.${option}`)}
+                  </label>
+                ))}
+              </fieldset>
+              <label className="flex items-center gap-1">
+                <span>{t("session.reasoning")}</span>
+                <select
+                  aria-label={t("session.reasoning")}
+                  data-testid="session-reasoning"
+                  className="rounded border border-border bg-surface px-1 py-0.5"
+                  value={reasoning}
+                  onChange={(event) => void setReasoning(event.target.value as Reasoning)}
+                >
+                  {REASONING.map((level) => (
+                    <option key={level} value={level}>
+                      {t(`session.reasoning.${level}`)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {spent}
+              {stop}
+            </div>
+            {actions.length > 0 ? (
+              <ul
+                aria-label={t("session.actions")}
+                data-testid="quick-actions"
+                className="mb-2 flex flex-wrap gap-1"
+              >
+                {actions.map((action) => (
+                  <li key={action.id}>
+                    <Button size="sm" variant="ghost" onClick={() => runAction(action)}>
+                      {action.name}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {chips.length > 0 ? (
+              <ul
+                aria-label={t("inspect.chips")}
+                data-testid="context-chips"
+                className="flex flex-wrap gap-1"
+              >
+                {chips.map((chip) => (
+                  <li key={chip.id}>
+                    <Badge tone="accent">
+                      <span className="max-w-40 truncate">{chip.label}</span>
+                      <button
+                        type="button"
+                        className="ml-1"
+                        aria-label={t("inspect.chipRemove", { name: chip.label })}
+                        onClick={() => dropChip(projectId, chip.id)}
+                      >
+                        ×
+                      </button>
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <Composer
+              draftKey={`session:${sessionId}`}
+              placeholder={t("session.composerPlaceholder")}
+              label={t("session.composerLabel")}
+              onSend={send}
+              onCancel={() => void cancel()}
+              running={running}
+              disabled={status === "ended"}
+            />
+          </>
+        ) : (
+          <>
+            <div className="mb-2 flex items-center justify-between gap-2 text-fg-muted text-xs">
+              {spent}
+              {stop}
+            </div>
+            <ForkToContinue owner={owner} bot={bot} running={running} onFork={() => void fork()} />
+          </>
+        )}
       </div>
     </div>
   );

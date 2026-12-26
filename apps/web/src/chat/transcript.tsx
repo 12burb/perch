@@ -144,6 +144,8 @@ function Blocks(props: {
   authorType?: MessageRow["author_type"] | undefined;
   /** Left out for a reader: the blocks still show, they just take no answer (task 2.5). */
   onAct?: ((input: BlockAct) => void) | undefined;
+  /** Who is reading: a question may be for one person only (ADR-0196). */
+  viewerId?: string | undefined;
   acting?: string | null;
 }): ReactNode {
   return (
@@ -157,6 +159,7 @@ function Blocks(props: {
               key={key}
               block={block as ChatBlock}
               {...(props.onAct ? { onAct: props.onAct } : {})}
+              viewerId={props.viewerId}
               pending={props.acting !== null && props.acting === blockId}
             />
           );
@@ -271,6 +274,7 @@ type RowActions = {
   onAct?: ((message: MessageRow, input: BlockAct) => void) | undefined;
   /** The block whose answer is on its way, so it holds still until it lands. */
   acting?: string | null;
+  viewerId: string;
   onReact: (message: MessageRow, emoji: string, on: boolean) => void;
   onEdit: (message: MessageRow) => void;
   onDelete: (message: MessageRow) => void;
@@ -315,6 +319,7 @@ function MessageItem(props: {
         authorType={row.author_type}
         {...(actions.onAct ? { onAct: (input: BlockAct) => actions.onAct?.(row, input) } : {})}
         acting={actions.acting ?? null}
+        viewerId={actions.viewerId}
       />
       <Unfurls row={row} cards={props.cards} />
       <Reactions row={row} onReact={actions.onReact} />
@@ -756,6 +761,7 @@ export function ChannelTranscript(props: {
       ? { onAct: (row: MessageRow, act: BlockAct) => interact.mutate({ id: row.id, act }) }
       : {}),
     acting,
+    viewerId: myId,
     canDelete: (row) => props.canModerate || (row.author_type === "user" && row.author_id === myId),
     mine: (row) => row.author_type === "user" && row.author_id === myId,
   };

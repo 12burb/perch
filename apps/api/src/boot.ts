@@ -13,11 +13,13 @@ import { createVault } from "@perch/vault";
 import { type AppOptions, createApp } from "./app.ts";
 import { startAuditSubscriber } from "./audit/subscriber.ts";
 import { createAuth } from "./auth/auth.ts";
+import { CredentialWatch } from "./auth/credential.ts";
 import { API_VERSION, type Deps, type VersionInfo } from "./context.ts";
-import { type Env, loadEnv } from "./env.ts";
+import { type Env, loadEnv, previewOriginOf } from "./env.ts";
 import { createFlags } from "./flags.ts";
 import { startInboxSubscriber } from "./inbox/subscriber.ts";
 import { createLogger, type Logger } from "./logging.ts";
+import { createPreviewApp } from "./preview-app.ts";
 import { startPushSubscriber } from "./push/subscriber.ts";
 import { interruptHops, interruptRuns } from "./repos/bots.ts";
 import { appendEvent, interruptSessions } from "./repos/sessions.ts";
@@ -55,6 +57,7 @@ import { PullRequestsService } from "./services/pull-requests.ts";
 import { RaceService } from "./services/races.ts";
 import { RepoIndexService } from "./services/repo-index.ts";
 import { SessionService, type SessionServiceOptions } from "./services/sessions.ts";
+import { LeaversShells } from "./services/shells.ts";
 import { SpecBotsService } from "./services/spec-bots.ts";
 import { TestingLoopService } from "./services/testing-loop.ts";
 import { VirtualKeysService } from "./services/virtual-keys.ts";
@@ -95,6 +98,8 @@ export type BootOptions = {
   app?: AppOptions;
   /** Embedded PGlite runtime files (the compiled perch binary). */
   pglite?: PgliteRuntime;
+  /** Where a process on this machine finds this instance, when it runs its agents here (laptop mode). */
+  localUrl?: string;
   /** Heartbeat and timeout tuning for the runner control channel (tests). */
   runnerChannel?: RunnerChannelOptions;
   /** Engines sessions can open on (task 1.8): tests pass the fake; adapters register with their tasks. */
@@ -114,6 +119,8 @@ export type BootOptions = {
 
 export type Booted = Deps & {
   app: ReturnType<typeof createApp>;
+  /** Path-mode previews, for a listener and so an origin of their own (ADR-0197). */
+  previewApp: ReturnType<typeof createPreviewApp>;
   ws: WsServer;
   runnerChannel: RunnerChannel;
   close: () => Promise<void>;
@@ -143,8 +150,20 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   });
   const vault = createVault({ masterKey: env.masterKey });
   const queue = createQueue({ db: db.db });
-  const auth = createAuth({ env, db, log });
+  // A socket ends with the session or api token that opened it (ADR-0199).
+  const credentials = new CredentialWatch({ db: db.db, log });
+  const auth = createAuth({
+    env,
+    db,
+    log,
+    onSessionEnded: (id) => {
+      credentials.ended("session", id);
+      // Not every session that ended with it is named here (auth.ts), so the others are looked for.
+      credentials.lookSoon();
+    },
+  });
   const runners = new RunnerRegistry(bus);
+  const shells = new LeaversShells({ db: db.db, bus, registry: runners, log });
   const engines = new EngineRegistry();
   // The ACP adapter lives on the project's runner (task 1.9): one bridge per runner link. So do
   // OpenCode (1.10), the cli-harness lane (1.11), and Hermes (3.8) — the runner decides which of
@@ -188,6 +207,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     connections,
     secret: env.sessionSecret,
     publicUrl: env.publicUrl,
+    ...(options.localUrl ? { localUrl: options.localUrl } : {}),
   });
   // The MCP servers a runner hosts itself (task 3.24): no credential, so no vault and no grant —
   // the project's runner spawns the command and the api speaks MCP down the stream.
@@ -198,14 +218,16 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     registry: runners,
     publicUrl: env.publicUrl,
     previewDomain: env.previewDomain,
+    previewOrigin: previewOriginOf(env, env.previewPort),
     secret: env.sessionSecret,
+    credentials,
   });
   const policy = new PolicyService({ db: db.db, bus });
   // The Deploy button and the database panel (task 2.15): both run on a connection's own token —
   // the first against the provider's REST API, the second through the MCP gateway.
   const deploys = new DeployService({ db, bus, connections });
   // What Perch knows about a repository: the index behind @codebase (task 2.17).
-  const repoIndex = new RepoIndexService({ db: db.db, bus, brains, log });
+  const repoIndex = new RepoIndexService({ db: db.db, bus, brains, policy, log });
   const dbBrowser = new DbBrowser({ connections, gateway: mcp });
   const sessions = new SessionService(
     {
@@ -216,6 +238,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       flags,
       brains,
       mcp,
+      policy,
       vault,
       log,
       // Eyes on a preview, when there is one to look at and a command to look with (task 3.21).
@@ -355,7 +378,9 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     vault,
     queue,
     auth,
+    credentials,
     runners,
+    shells,
     engines,
     sessions,
     brains,
@@ -418,16 +443,18 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     await settleInterrupted({ db: db.db, bus, log });
     stopMergeQueue = mergeQueue.start();
   }
-  const ws = createWsServer({ bus, db: db.db, log });
+  const ws = createWsServer({ bus, db: db.db, log, credentials });
   const runnerChannel = createRunnerChannel(
     { db: db.db, bus, registry: runners, log },
     ws.upgradeWebSocket,
     options.runnerChannel,
   );
   const app = createApp(deps, { ...options.app, ws, runnerChannel });
+  const previewApp = createPreviewApp(deps, ws);
   return {
     ...deps,
     app,
+    previewApp,
     ws,
     runnerChannel,
     /**
@@ -449,8 +476,10 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       stopWork();
       stopRaces();
       stopBackground();
+      shells.stop();
       testingLoop.close();
       sessions.close();
+      await credentials.stop();
       await runnerChannel.close();
       await runners.closeAll();
       // What a bot was in the middle of saying finishes, so its `bot_runs` row is not left
@@ -545,7 +574,7 @@ export async function shutdown(
   if (parts.server) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
-      parts.server.server.stop(true),
+      parts.server.stopListening(),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, graceMs);
       }),

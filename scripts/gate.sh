@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.." || exit 1
 
 browsers="${PLAYWRIGHT_BROWSERS_PATH:-/opt/pw-browsers}"
 if [ -z "${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-}" ] && [ -d "$browsers" ]; then
-  candidate="$(ls -d "$browsers"/chromium-*/chrome-linux/chrome 2>/dev/null | sort -V | tail -1)"
+  candidate="$(ls -d "$browsers"/chromium-*/chrome-linux*/chrome 2>/dev/null | sort -V | tail -1)"
   if [ -n "$candidate" ]; then export PLAYWRIGHT_CHROMIUM_EXECUTABLE="$candidate"; fi
 fi
 

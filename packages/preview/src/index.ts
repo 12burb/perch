@@ -11,7 +11,8 @@ export {
   withInspector,
 } from "./inject.ts";
 export {
-  asUnpacked,
+  confineCookie,
+  downstreamHeaders,
   downstreamResponse,
   PreviewUnreachable,
   type ProxyOptions,
@@ -46,6 +47,7 @@ export {
   type PreviewTicket,
   TICKET_COOKIE,
   TICKET_MS,
+  TICKET_PATH,
   TICKET_QUERY,
   verifyPreviewTicket,
 } from "./ticket.ts";

@@ -60,7 +60,7 @@ export class McpHost {
       root: this.options.root,
     });
 
-    const run = asUser(params.user_id, [params.command, ...params.args], childEnv());
+    const run = asUser(params.user_id, [params.command, ...params.args], childEnv(), cwd);
     const proc = Bun.spawn(run.argv, {
       cwd,
       stdin: "pipe",

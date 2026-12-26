@@ -43,6 +43,17 @@ export type MessageDeps = { db: { db: Db }; bus: Bus };
  */
 const MENTION = /<@([a-z0-9][a-z0-9._-]{0,63})>/gi;
 
+/**
+ * The part of a message that is its author talking. A bot's card is not: a permission it asks for
+ * and how its session ended are Perch's sentences around an agent's words, or around whatever the
+ * agent had read, and a handle in there names nobody (ADR-0198).
+ */
+export function spokenBlocks(message: Pick<Message, "authorType" | "blocks">): MessageBlock[] {
+  return message.authorType === "bot"
+    ? message.blocks.filter((block) => block.type === "text")
+    : message.blocks;
+}
+
 export function mentionedHandles(blocks: MessageBlock[]): string[] {
   const found = new Set<string>();
   for (const block of blocks) {

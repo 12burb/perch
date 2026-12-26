@@ -41,7 +41,7 @@ const SPEC_API_TO_RUNNER =
 
 /**
  * Methods beyond the spec's list, each with an ADR: project.setup / project.remove (ADR-0069),
- * git.apply (ADR-0079), preview.screenshot (ADR-0108).
+ * git.apply (ADR-0079), preview.screenshot (ADR-0108), pty.end (ADR-0199).
  */
 const ADDITIVE_API_TO_RUNNER = [
   "project.setup",
@@ -57,12 +57,14 @@ const ADDITIVE_API_TO_RUNNER = [
   "preview.start",
   "preview.stop",
   "preview.status",
+  // Everything one person has open in a workspace's terminals, when they leave it (ADR-0199).
+  "pty.end",
 ];
 /**
  * Events beyond the spec's catalog, each with an ADR: session.turn / session.status (ADR-0074),
  * deploy.started (ADR-0106), bot.permission_requested / bot.permission_answered (ADR-0121),
  * merge.* (ADR-0131), race.* (ADR-0132), agent.stopped (ADR-0136), cycle.* / module.* / view.*
- * (ADR-0144).
+ * (ADR-0144), invite.* (ADR-0199).
  */
 const ADDITIVE_BUS_EVENTS = [
   "session.turn",
@@ -91,6 +93,9 @@ const ADDITIVE_BUS_EVENTS = [
   "module.updated",
   "view.saved",
   "view.removed",
+  // An invite made and withdrawn, so the audit log says who did (ADR-0199).
+  "invite.created",
+  "invite.cancelled",
 ];
 
 describe("bus event catalog (spec §7.7)", () => {

@@ -1,6 +1,6 @@
 {
   "name": "@perch/api",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "description": "Hono on Bun: HTTP + WebSocket api, supervisor and worker entrypoints (spec §3.1).",
   "license": "AGPL-3.0-only",
@@ -20,7 +20,7 @@
     "./repos/workspaces": "./src/repos/workspaces.ts"
   },
   "scripts": {
-    "dev": "bun --watch src/index.ts",
+    "dev": "PERCH_WEB_DEV=true bun --watch src/index.ts",
     "start": "bun src/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
@@ -28,7 +28,7 @@
     "openapi:export": "bun scripts/export-openapi.ts"
   },
   "dependencies": {
-    "@better-auth/passkey": "1.7.7",
+    "@better-auth/passkey": "1.7.32",
     "@electric-sql/pglite": "0.5.8",
     "@hono/zod-openapi": "1.6.3",
     "@modelcontextprotocol/sdk": "1.32.0",
@@ -51,7 +51,7 @@
     "@perch/repo": "workspace:*",
     "@perch/templates": "workspace:*",
     "@perch/vault": "workspace:*",
-    "better-auth": "1.7.7",
+    "better-auth": "1.7.32",
     "dockerode": "5.0.1",
     "drizzle-orm": "0.45.2",
     "hono": "4.13.7",

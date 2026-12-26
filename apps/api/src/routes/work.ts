@@ -370,7 +370,7 @@ const startRouteDef = createRoute({
         },
       },
     },
-    ...errorResponses(403, 404, 409, 422),
+    ...errorResponses(403, 404, 409, 422, 451),
   },
 });
 

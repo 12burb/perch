@@ -106,6 +106,39 @@ describe("the policy document", () => {
     ).toEqual({ allow: true });
   });
 
+  test("models: a channel's rules and a project's hold together", () => {
+    const policy = parsePolicy(`
+models:
+  deny: ["*/preview-*"]
+  channels:
+    build: { allow: ["ollama/*", "openai/*"] }
+  projects:
+    payroll: { allow: ["ollama/*"] }
+    api: { deny: ["openai/*"] }
+`);
+    const ask = (ref: string, where: { channel?: string; project?: string }) => {
+      const decision = evaluate(policy, { kind: "model", ref, ...where });
+      return decision.allow ? "yes" : decision.rule;
+    };
+    // The channel alone would have let it through; the project it is about does not.
+    expect(ask("openai/gpt-5", { channel: "build" })).toBe("yes");
+    expect(ask("openai/gpt-5", { channel: "build", project: "payroll" })).toBe(
+      "models.projects.payroll.allow",
+    );
+    expect(ask("openai/gpt-5", { channel: "build", project: "api" })).toBe(
+      "models.projects.api.deny",
+    );
+    // And the other way round: a project with nothing against it in a channel that has.
+    expect(ask("mistral/large", { channel: "build", project: "api" })).toBe(
+      "models.channels.build.allow",
+    );
+    expect(ask("ollama/llama3.2", { channel: "build", project: "payroll" })).toBe("yes");
+    // The workspace's own refusals hold everywhere, and are named as the workspace's.
+    expect(ask("ollama/preview-1", { channel: "build", project: "payroll" })).toBe("models.deny");
+    // A project's key reads in any case, as it does everywhere else in Perch.
+    expect(ask("openai/gpt-5", { project: "API" })).toBe("models.projects.API.deny");
+  });
+
   test("budgets and bot rails", () => {
     const policy = parsePolicy(DOC);
     expect(evaluate(policy, { kind: "budget", of: "dailyUsd", usd: 10 })).toEqual({ allow: true });

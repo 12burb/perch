@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { BOT_SCOPES, type BotScope } from "@perch/db";
 import {
+  BOT_EVENT_SCOPES,
   BOT_EVENTS,
   type BotEvent,
+  botActorSchema,
   createBotEvents,
   deliversTo,
   interactionReceivedSchema,
@@ -92,14 +95,18 @@ describe("the documented event list (code review, ADR-0176)", () => {
     const listed = [...(row ?? "").matchAll(/`([a-z_.]+)`/g)].map((match) => match[1]);
     expect(listed.sort()).toEqual([...BOT_EVENTS].sort());
 
+    // With the scope that hears each one, so a token can be minted from the table (ADR-0198).
     const docs = readFileSync(join(root, "docs", "bot-api.md"), "utf8");
-    for (const event of BOT_EVENTS) expect(docs).toContain(`| \`${event}\` |`);
+    for (const event of BOT_EVENTS) {
+      expect(docs).toContain(`| \`${event}\` | \`${BOT_EVENT_SCOPES[event]}\` |`);
+    }
   });
 
   test("an event reaches only bots of its own workspace, and an unaddressed one only as news", () => {
     const now = new Date().toISOString();
-    const inA = { id: "bot-a", workspaceId: "ws-a" };
-    const inB = { id: "bot-b", workspaceId: "ws-b" };
+    const scopes = BOT_SCOPES;
+    const inA = { id: "bot-a", workspaceId: "ws-a", scopes };
+    const inB = { id: "bot-b", workspaceId: "ws-b", scopes };
     const news = {
       type: "session.completed" as const,
       botId: null,
@@ -118,7 +125,7 @@ describe("the documented event list (code review, ADR-0176)", () => {
     expect(deliversTo(news, inB)).toBe(false);
     const addressed = { ...news, botId: "bot-a" };
     expect(deliversTo(addressed, inA)).toBe(true);
-    expect(deliversTo(addressed, { id: "bot-c", workspaceId: "ws-a" })).toBe(false);
+    expect(deliversTo(addressed, { ...inA, id: "bot-c" })).toBe(false);
     // A button pressed on a person's block is nobody's to hear.
     const press = {
       type: "interaction.received" as const,
@@ -128,5 +135,25 @@ describe("the documented event list (code review, ADR-0176)", () => {
       payload: {} as never,
     };
     expect(deliversTo(press, inA)).toBe(false);
+  });
+
+  test("an event goes only to a token minted with the scope it takes (ADR-0198)", () => {
+    for (const type of BOT_EVENTS) {
+      const one = { ...event, type, botId: "bot-a", workspaceId: "ws-a" } as BotEvent;
+      const needs = BOT_EVENT_SCOPES[type];
+      const hears = (scopes: BotScope[]) =>
+        deliversTo(one, { id: "bot-a", workspaceId: "ws-a", scopes });
+      expect(hears([needs])).toBe(true);
+      expect(hears([])).toBe(false);
+      expect(hears(BOT_SCOPES.filter((scope) => scope !== needs))).toBe(false);
+    }
+  });
+
+  test("Perch is an actor of its own, with nobody's id on it (ADR-0198)", () => {
+    const id = payload.user.id;
+    expect(botActorSchema.safeParse({ type: "system", name: "Perch" }).success).toBe(true);
+    expect(botActorSchema.safeParse({ type: "system", name: "Perch", id }).success).toBe(false);
+    expect(botActorSchema.safeParse({ type: "user", name: "Wren" }).success).toBe(false);
+    expect(botActorSchema.safeParse({ type: "bot", id, handle: "wren" }).success).toBe(true);
   });
 });

@@ -38,6 +38,28 @@ const START: ChatBlock[] = [
   { type: "progress", id: "b-progress", text: "Building", value: 0.42 },
 ];
 
+/** A bot asking to act on Ada's own machine, as Ada and as somebody else read it (ADR-0196). */
+export function AskedOfDemo(props: { viewerId: string }) {
+  const [acted, setActed] = useState("");
+  return (
+    <main className="flex flex-col gap-2 bg-canvas p-4 text-fg">
+      <h1 className="text-lg font-semibold">Blocks</h1>
+      <BlockRenderer
+        block={{
+          type: "approve_deny",
+          id: "b-asked",
+          text: "Dawn wants to edit notes.txt",
+          action: "session.permission",
+          only: { id: "ada", name: "Ada" },
+        }}
+        viewerId={props.viewerId}
+        onAct={(input) => setActed(input.values.decision ?? "")}
+      />
+      <p data-testid="acted">{acted}</p>
+    </main>
+  );
+}
+
 /** The blocks as a bot posts them; acting answers in place, the way the api's reply would. */
 export function BlocksDemo(props: { readOnly?: boolean }) {
   const [blocks, setBlocks] = useState<ChatBlock[]>(START);

@@ -7,7 +7,13 @@ import type { AppEnv, Deps } from "../context.ts";
 import { MAIL, mailerFor } from "../mail.ts";
 import { findMembership } from "../repos/workspaces.ts";
 import { type AuditQuery, EXPORT_LIMIT, toCsv } from "../services/audit.ts";
-import { acceptInvite, createInvite, previewInvite } from "../services/invites.ts";
+import {
+  acceptInvite,
+  cancelInvite,
+  createInvite,
+  pendingInvites,
+  previewInvite,
+} from "../services/invites.ts";
 import {
   changeMemberRole,
   createWorkspace,
@@ -329,7 +335,54 @@ const createInviteRoute = createRoute({
       description: "Invite created",
       content: { "application/json": { schema: inviteSchema } },
     },
-    ...errorResponses(403, 404, 422),
+    ...errorResponses(403, 404, 409, 422),
+  },
+});
+
+const pendingInviteSchema = z
+  .object({
+    id: z.uuid(),
+    email: z.string(),
+    role: membershipRoleSchema,
+    expires_at: z.string(),
+    created_at: z.string(),
+    invited_by: z
+      .object({ user_id: z.uuid(), name: z.string() })
+      .nullable()
+      .openapi({ description: "Null for an invite made before Perch recorded who sent it." }),
+  })
+  .openapi("PendingInvite");
+
+const listInvitesRoute = createRoute({
+  method: "get",
+  path: "/api/workspaces/{ws}/invites",
+  tags: ["workspaces"],
+  summary: "Invites nobody has used yet, newest first (owners and admins)",
+  middleware: [requireUser] as const,
+  security: SESSION_OR_BEARER,
+  request: { params: wsParam },
+  responses: {
+    200: {
+      description: "Pending invites, without their links: a link is shown once, when it is made",
+      content: {
+        "application/json": { schema: z.object({ invites: z.array(pendingInviteSchema) }) },
+      },
+    },
+    ...errorResponses(403, 404),
+  },
+});
+
+const cancelInviteRoute = createRoute({
+  method: "delete",
+  path: "/api/workspaces/{ws}/invites/{invite}",
+  tags: ["workspaces"],
+  summary: "Cancel a pending invite; its link stops working (owners and admins)",
+  middleware: [requireUser] as const,
+  security: SESSION_OR_BEARER,
+  request: { params: z.object({ ws: z.uuid(), invite: z.uuid() }) },
+  responses: {
+    204: { description: "Cancelled" },
+    ...errorResponses(403, 404),
   },
 });
 
@@ -507,12 +560,13 @@ export function registerWorkspaces(
     const { ws } = c.req.valid("param");
     const body = c.req.valid("json");
     const { role } = await authorize(c, deps, "members.invite", { type: "workspace", id: ws });
-    const created = await createInvite(deps.db.db, {
+    const created = await createInvite(deps.db.db, deps.bus, {
       workspaceId: ws,
       email: body.email,
       role: body.role,
-      inviterRole: role,
+      inviter: { id: currentUser(c).id, role },
       publicUrl: deps.env.publicUrl,
+      by: actorOf(c),
     });
     // The accept link carries the invite token: it goes to the invitee by mail when the instance
     // has a mail server, back to the inviter always, and never into a log line (ADR-0172).
@@ -540,6 +594,32 @@ export function registerWorkspaces(
       },
       201,
     );
+  });
+
+  app.openapi(listInvitesRoute, async (c) => {
+    const { ws } = c.req.valid("param");
+    await authorize(c, deps, "members.invite", { type: "workspace", id: ws });
+    const rows = await pendingInvites(deps.db.db, ws);
+    return c.json(
+      {
+        invites: rows.map(({ invite, inviter }) => ({
+          id: invite.id,
+          email: invite.email,
+          role: invite.role,
+          expires_at: invite.expiresAt.toISOString(),
+          created_at: invite.createdAt.toISOString(),
+          invited_by: inviter ? { user_id: inviter.id, name: inviter.name } : null,
+        })),
+      },
+      200,
+    );
+  });
+
+  app.openapi(cancelInviteRoute, async (c) => {
+    const { ws, invite } = c.req.valid("param");
+    await authorize(c, deps, "members.invite", { type: "workspace", id: ws });
+    await cancelInvite(deps.db.db, deps.bus, { workspaceId: ws, inviteId: invite, by: actorOf(c) });
+    return c.body(null, 204);
   });
 
   app.openapi(previewInviteRoute, async (c) => {

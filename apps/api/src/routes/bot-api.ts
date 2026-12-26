@@ -45,7 +45,8 @@ const historyMessageSchema = z
     ts: z.string(),
     thread_ts: z.string().nullable(),
     author_type: z.enum(["user", "bot", "system"]),
-    author_id: z.uuid(),
+    /** Null for a card Perch posted: nobody in the workspace said it (ADR-0198). */
+    author_id: z.uuid().nullable(),
     text: z.string(),
     blocks: z.array(z.looseObject({ type: z.string() })),
   })
@@ -383,7 +384,7 @@ const sessionsOpenRoute = createRoute({
         },
       },
     },
-    ...errorResponses(403, 404, 409, 422, 429, 502),
+    ...errorResponses(403, 404, 409, 422, 429, 451, 502),
   },
 });
 
@@ -603,7 +604,7 @@ function historyBody(message: {
     ts: message.id,
     thread_ts: message.threadRootId,
     author_type: message.authorType,
-    author_id: message.authorId,
+    author_id: message.authorType === "system" ? null : message.authorId,
     text: textOf(message.blocks as Parameters<typeof textOf>[0]),
     blocks: message.blocks as { type: string }[],
   };

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { errorResponseSchema } from "@perch/events";
-import { Events, OAuth2Server } from "oauth2-mock-server";
+import { Events, type MutableToken, OAuth2Server } from "oauth2-mock-server";
 import type { Booted } from "../src/boot.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -249,11 +249,17 @@ describe("auth (task 0.8)", () => {
   });
 
   test("generic OIDC (PERCH_OIDC_*): discovery → PKCE → callback → session with a profile row", async () => {
-    oidc.service.once(Events.BeforeTokenSigning, (token) => {
+    // Both tokens it signs, the access token and then the id token: a provider says the same person
+    // in its id token and its userinfo, and better-auth refuses one that does not.
+    const asKimi = (token: MutableToken) => {
       token.payload.sub = "oidc-user-1";
       token.payload.email = "kimi@example.test";
       token.payload.email_verified = true;
       token.payload.name = "Kimi";
+    };
+    oidc.service.once(Events.BeforeTokenSigning, (token: MutableToken) => {
+      asKimi(token);
+      oidc.service.once(Events.BeforeTokenSigning, asKimi);
     });
     oidc.service.once(Events.BeforeUserinfo, (userInfo) => {
       userInfo.body = {

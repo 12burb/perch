@@ -21,6 +21,7 @@ import { PerchError } from "../errors.ts";
 import { channelFor } from "../services/channels.ts";
 import { getProject } from "../services/projects.ts";
 import { codebaseContextFor } from "../services/repo-index.ts";
+import { requireSessionOwner } from "../services/session-owner.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 
 const projectParam = z.object({ ws: z.uuid(), project: z.uuid() });
@@ -41,6 +42,8 @@ export const sessionSchema = z
     project_id: z.uuid(),
     runner_id: z.uuid().nullable(),
     user_id: z.uuid(),
+    /** The bot this session is for, when one opened it: on a hosted runner it runs as the bot. */
+    bot_id: z.uuid().nullable(),
     engine: z.string(),
     /** Which program the engine runs: an ACP agent id, a CLI id; null means the runner's default. */
     agent: z.string().nullable(),
@@ -72,6 +75,7 @@ export function sessionBody(row: CodingSession): z.infer<typeof sessionSchema> {
     project_id: row.projectId,
     runner_id: row.runnerId,
     user_id: row.userId,
+    bot_id: row.botId,
     engine: row.engine,
     agent: row.agent,
     engine_session_id: row.engineSessionId,
@@ -128,7 +132,7 @@ const eventRecordSchema = z
   .object({ seq: z.number().int(), ts: z.string(), event: sessionEventSchema })
   .openapi("SessionEventRecord");
 
-const sessionErrors = errorResponses(403, 404, 409, 422, 502);
+const sessionErrors = errorResponses(403, 404, 409, 422, 451, 502);
 
 const createSessionRoute = createRoute({
   method: "post",
@@ -408,7 +412,7 @@ const inlineEditRoute = createRoute({
         },
       },
     },
-    ...errorResponses(403, 404, 409, 422, 502),
+    ...errorResponses(403, 404, 409, 422, 451, 502),
   },
 });
 
@@ -620,6 +624,8 @@ export function registerSessions(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const body = c.req.valid("json");
     const session = await load(c, s, "sessions.update");
     const user = currentUser(c);
+    // Asked before the index is read for a turn that will not be sent.
+    requireSessionOwner(session, user.id);
     // `@codebase` (spec §5.7; task 2.17): the index puts real places in front of the engine, each
     // citing its file and lines. It rides beside the turn, never inside it, so the transcript keeps
     // what the person typed (ADR-0110).
@@ -662,11 +668,14 @@ export function registerSessions(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { s } = c.req.valid("param");
     const body = c.req.valid("json");
     let session = await load(c, s, "sessions.update");
+    // A name is anybody's to give; how the engine behaves is its owner's (ADR-0196).
+    if (body.reasoning) {
+      session = await sessions.setReasoning(session, currentUser(c).id, body.reasoning);
+    }
     if (body.title !== undefined) {
       const title = body.title?.trim();
       session = await sessions.rename(session, title ? title : null);
     }
-    if (body.reasoning) session = await sessions.setReasoning(session, body.reasoning);
     return c.json(sessionBody(session), 200);
   });
 

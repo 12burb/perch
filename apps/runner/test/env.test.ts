@@ -103,6 +103,46 @@ describe("what a child of the runner starts from (ADR-0160)", () => {
 });
 
 /**
+ * ADR-0200: whoever starts a process enters its directory first, and on a hosted runner that is
+ * root. So every child that has a directory is told it through `asUser`/`asUserGit` too, and enters
+ * it as itself; one that is told only the spawn would be put wherever a link leads root.
+ */
+test("a child with a directory of its own is told it as its member, not only as root", () => {
+  const src = join(import.meta.dir, "..", "src");
+  const offenders: string[] = [];
+  let checked = 0;
+  for (const name of readdirSync(src).sort()) {
+    if (!name.endsWith(".ts") || name === "identity.ts") continue;
+    const text = readFileSync(join(src, name), "utf8");
+    for (const match of text.matchAll(/\bas(User|UserGit)\(/g)) {
+      const call = text.slice(match.index, closing(text, match.index) + 1);
+      // The statement's own spawn is the next one in the file; git always has a directory.
+      const next = spawnSites(text).find((site) => site.at > match.index);
+      const needs = match[1] === "UserGit" || /\b(?:cwd|baseDir)\b/.test(next?.text ?? "");
+      if (!needs) continue;
+      checked += 1;
+      if (!/,\s*(?:options\.)?(?:cwd|dir),?\s*\)$/.test(call)) {
+        offenders.push(`${name}: ${call.replace(/\s+/g, " ")}`);
+      }
+    }
+  }
+  expect(offenders).toEqual([]);
+  // Shells, exec, previews, MCP servers, ACP, OpenCode and CLI agents, search, git both ways, and
+  // the postCreateCommand.
+  expect(checked).toBeGreaterThanOrEqual(11);
+});
+
+/** The index of the bracket that closes the call starting at `at`. */
+function closing(text: string, at: number): number {
+  let depth = 0;
+  for (let end = at; end < text.length; end++) {
+    if (text[end] === "(") depth++;
+    else if (text[end] === ")" && --depth === 0) return end;
+  }
+  return text.length;
+}
+
+/**
  * The runner's own read-only system queries, which run as the agent: they read what every process
  * on the machine is listening on or which pids a tree has, change nothing, and take nothing from a
  * caller but a pid the runner itself holds.
@@ -130,10 +170,10 @@ function launchNames(text: string): string[] {
  * node:child_process or bun-pty, and `simpleGit` (which starts git). The site's text runs from the
  * call to the end of its statement, so a `.env(…)` chained onto `simpleGit(…)` counts.
  */
-function spawnSites(text: string): { line: number; head: string; text: string }[] {
+function spawnSites(text: string): { at: number; line: number; head: string; text: string }[] {
   const importsSpawn = /import \{[^}]*\bspawn\b[^}]*\} from/.test(text);
   const pattern = /Bun\.spawn(?:Sync)?\(|(?<![.\w])spawn\(|(?<![.\w])simpleGit\(/g;
-  const sites: { line: number; head: string; text: string }[] = [];
+  const sites: { at: number; line: number; head: string; text: string }[] = [];
   for (const match of text.matchAll(pattern)) {
     const at = match.index;
     const lineStart = text.lastIndexOf("\n", at - 1) + 1;
@@ -141,21 +181,12 @@ function spawnSites(text: string): { line: number; head: string; text: string }[
     // A method named spawn is not a process: `private spawn(params` in pty.ts and mcp.ts.
     if (/(?:private|public|protected|function|async)\s+$/.test(before)) continue;
     if (match[0] === "spawn(" && !importsSpawn) continue;
-    let depth = 0;
-    let end = at;
-    for (; end < text.length; end++) {
-      const ch = text[end];
-      if (ch === "(") depth++;
-      else if (ch === ")") {
-        depth--;
-        if (depth === 0) break;
-      }
-    }
+    const end = closing(text, at);
     // On to the end of the statement, for a chained `.env(…)`.
     const stop = text.indexOf(";", end);
     const site = text.slice(at, stop === -1 ? end + 1 : stop);
     const line = text.slice(0, at).split("\n").length;
-    sites.push({ line, head: text.slice(at, text.indexOf("\n", at)).trim(), text: site });
+    sites.push({ at, line, head: text.slice(at, text.indexOf("\n", at)).trim(), text: site });
   }
   return sites;
 }

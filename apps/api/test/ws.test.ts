@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { schema } from "@perch/db";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -393,5 +394,218 @@ describe("/api/ws (task 0.10)", () => {
     await a.next((e) => e.type === "pong");
     expect(eventsOn(a, `ws:${nest}`).filter((e) => e.type === "workspace.updated")).toHaveLength(1);
     await a.close();
+  }, 20_000);
+
+  test("somebody taken out of a private channel stops hearing its topic, and the others do not", async () => {
+    const [room] = await booted.db.db
+      .insert(schema.channels)
+      .values({ workspaceId: nest, type: "private", name: "quiet" })
+      .returning();
+    if (!room) throw new Error("channel insert failed");
+    await booted.db.db
+      .insert(schema.memberships)
+      .values({ workspaceId: nest, userId: paige.id, role: "member" });
+    for (const memberId of [dawn.id, paige.id]) {
+      await booted.db.db
+        .insert(schema.channelMembers)
+        .values({ channelId: room.id, memberType: "user", memberId });
+    }
+    const [a, b] = [await Client.connect(dawn.cookie), await Client.connect(paige.cookie)];
+    for (const one of [a, b]) {
+      one.send({ op: "subscribe", topics: [`channel:${room.id}`] });
+      await one.next((e) => e.type === "subscribed");
+    }
+    const out = await fetch(
+      `${base}/api/workspaces/${nest}/channels/${room.id}/members/${paige.id}`,
+      { method: "DELETE", headers: { cookie: dawn.cookie, origin: base } },
+    );
+    expect(out.status).toBe(204);
+    await b.next((e) => e.type === "unsubscribed" && e.topic === `channel:${room.id}`);
+    a.send({ op: "typing", channelId: room.id });
+    await a.next((e) => e.type === "typing");
+    b.send({ op: "ping", ts: 1 });
+    await b.next((e) => e.type === "pong");
+    expect(eventsOn(b, `channel:${room.id}`)).toEqual([]);
+    await a.close();
+    await b.close();
+  }, 20_000);
+});
+
+/** A socket lasts no longer than the credential that opened it (ADR-0199). */
+describe("the end of a credential", () => {
+  let ada: { cookie: string; id: string };
+  let bo: { cookie: string; id: string };
+  let ws = "";
+
+  beforeAll(async () => {
+    ada = await signUp("Ada", "ada-ends@example.test");
+    bo = await signUp("Bo", "bo-ends@example.test");
+    ws = (
+      await rest<{ id: string }>("/api/workspaces", ada.cookie, {
+        method: "POST",
+        json: { name: "Ends" },
+      })
+    ).id;
+  });
+
+  /** An open socket that is subscribed to the workspace, and when and how it closes. */
+  async function listening(headers: Record<string, string>) {
+    const socket = new WebSocket(`${base.replace("http", "ws")}/api/ws`, { headers });
+    const client = new Client(socket);
+    const closed = new Promise<number>((resolve) =>
+      socket.addEventListener("close", (event) => resolve(event.code)),
+    );
+    client.send = (op) => socket.readyState === 1 && socket.send(JSON.stringify(op));
+    await client.next((e) => e.type === "hello");
+    client.send({ op: "subscribe", topics: [`ws:${ws}`] });
+    await client.next((e) => e.type === "subscribed");
+    return { client, closed, within: (ms: number) => Promise.race([closed, Bun.sleep(ms)]) };
+  }
+  const mint = (extra: Record<string, unknown> = {}) =>
+    rest<{ id: string; token: string }>("/api/me/tokens", ada.cookie, {
+      method: "POST",
+      json: { name: "socket", scopes: ["write"], ...extra },
+    });
+  const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+  const renamed = async (name: string) =>
+    rest(`/api/workspaces/${ws}`, ada.cookie, { method: "PATCH", json: { name } });
+  const auth = async (path: string, cookie: string, json: unknown = {}) =>
+    await fetch(`${base}/api/auth/${path}`, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json", origin: base },
+      body: JSON.stringify(json),
+    });
+  const signIn = async (email: string) =>
+    cookiesFrom(
+      await auth("sign-in/email", "", { email, password: "correct horse battery staple" }),
+    );
+
+  test("revoking a token closes its sockets at once, and no others", async () => {
+    const [gone, kept] = [await mint(), await mint()];
+    const [one, other] = [await listening(bearer(gone.token)), await listening(bearer(kept.token))];
+    const res = await fetch(`${base}/api/me/tokens/${gone.id}`, {
+      method: "DELETE",
+      headers: { cookie: ada.cookie, origin: base },
+    });
+    expect(res.status).toBe(204);
+    expect(await one.within(1_000)).toBe(1008);
+    one.client.received.length = 0;
+    await renamed("After");
+    await other.client.next((e) => e.type === "workspace.updated");
+    expect(one.client.received).toEqual([]);
+    await other.client.close();
+  }, 20_000);
+
+  test("a token's own end closes its sockets when it comes", async () => {
+    const token = await mint({ expires_at: new Date(Date.now() + 1_000).toISOString() });
+    const one = await listening(bearer(token.token));
+    expect(await one.within(3_000)).toBe(1008);
+  }, 20_000);
+
+  test("signing out closes that session's sockets, and signing out everywhere the rest", async () => {
+    const [laptop, phone, tablet] = [
+      await signIn("ada-ends@example.test"),
+      await signIn("ada-ends@example.test"),
+      await signIn("ada-ends@example.test"),
+    ];
+    const sockets = {
+      laptop: await listening({ cookie: laptop }),
+      phone: await listening({ cookie: phone }),
+      tablet: await listening({ cookie: tablet }),
+    };
+    await booted.db.db
+      .insert(schema.memberships)
+      .values({ workspaceId: ws, userId: bo.id, role: "member" });
+    const bos = await listening({ cookie: bo.cookie });
+
+    expect((await auth("sign-out", laptop)).status).toBe(200);
+    expect(await sockets.laptop.within(1_000)).toBe(1008);
+    expect(await sockets.phone.within(100)).toBeUndefined();
+
+    expect((await auth("revoke-other-sessions", phone)).status).toBe(200);
+    expect(await sockets.tablet.within(1_000)).toBe(1008);
+    expect(await sockets.phone.within(100)).toBeUndefined();
+
+    expect((await auth("revoke-sessions", phone)).status).toBe(200);
+    expect(await sockets.phone.within(1_000)).toBe(1008);
+    expect(await bos.within(100)).toBeUndefined();
+    await bos.client.close();
+    // That was every session of hers, the one this suite signed up with included.
+    ada = { ...ada, cookie: await signIn("ada-ends@example.test") };
+
+    // The cookie itself still reads as signed in for a few minutes (better-auth keeps the session
+    // in it), so a socket asks the session's row before it opens.
+    const res = await fetch(`${base}/api/ws`, {
+      headers: { cookie: laptop, upgrade: "websocket", connection: "upgrade" },
+    });
+    expect(res.status).toBe(403);
+  }, 30_000);
+
+  test("signing out everywhere closes every socket at once, however many old sessions there are", async () => {
+    const [person] = await booted.db.db
+      .select({ authUserId: schema.users.authUserId })
+      .from(schema.users)
+      .where(eq(schema.users.id, ada.id));
+    if (!person) throw new Error("no such user");
+    // Ones that ran out stay in the table, and better-auth names no more than a hundred of the
+    // sessions it ends. These come before the live ones.
+    await booted.db.db
+      .delete(schema.authSession)
+      .where(eq(schema.authSession.userId, person.authUserId));
+    await booted.db.db.insert(schema.authSession).values(
+      Array.from({ length: 130 }, () => ({
+        id: crypto.randomUUID(),
+        token: crypto.randomUUID(),
+        userId: person.authUserId,
+        expiresAt: new Date(Date.now() - 86_400_000),
+      })),
+    );
+    const [lost, here] = [
+      await signIn("ada-ends@example.test"),
+      await signIn("ada-ends@example.test"),
+    ];
+    const [theirs, hers] = [await listening({ cookie: lost }), await listening({ cookie: here })];
+    const bos = await listening({ cookie: bo.cookie });
+    expect((await auth("revoke-sessions", here)).status).toBe(200);
+    expect(await theirs.within(1_000)).toBe(1008);
+    expect(await hers.within(1_000)).toBe(1008);
+    expect(await bos.within(100)).toBeUndefined();
+    await bos.client.close();
+    ada = { ...ada, cookie: await signIn("ada-ends@example.test") };
+  }, 30_000);
+
+  test("a credential that went without anybody saying so is found out by the next op", async () => {
+    const token = await mint();
+    const cookie = await signIn("ada-ends@example.test");
+    const [byToken, bySession] = [
+      await listening(bearer(token.token)),
+      await listening({ cookie }),
+    ];
+    const [channel] = await booted.db.db
+      .insert(schema.channels)
+      .values({ workspaceId: ws, type: "public", name: "general" })
+      .returning();
+    if (!channel) throw new Error("channel insert failed");
+    const hearing = await listening({ cookie: ada.cookie });
+    hearing.client.send({ op: "subscribe", topics: [`channel:${channel.id}`] });
+    await hearing.client.next((e) => e.topic === `channel:${channel.id}`);
+
+    await booted.db.db.delete(schema.apiTokens).where(eq(schema.apiTokens.id, token.id));
+    byToken.client.send({ op: "typing", channelId: channel.id });
+    expect(await byToken.within(1_000)).toBe(1008);
+    const value = /better-auth\.session_token=([^;]+)/.exec(cookie)?.[1] ?? "";
+    const row = decodeURIComponent(value).split(".")[0] ?? "";
+    const dropped = await booted.db.db
+      .delete(schema.authSession)
+      .where(eq(schema.authSession.token, row))
+      .returning();
+    expect(dropped).toHaveLength(1);
+    bySession.client.send({ op: "ping", ts: 1 });
+    expect(await bySession.within(1_000)).toBe(1008);
+
+    hearing.client.send({ op: "ping", ts: 2 });
+    await hearing.client.next((e) => e.type === "pong");
+    expect(hearing.client.received.filter((e) => e.type === "typing")).toEqual([]);
+    await hearing.client.close();
   }, 20_000);
 });

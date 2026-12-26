@@ -49,6 +49,12 @@ const dbSchema = z
     /** The tool that runs one statement, and the argument it takes it in. */
     query_tool: z.string().min(1),
     query_arg: z.string().min(1).default("query"),
+    /**
+     * Query parameters that put the MCP server in a read-only mode of its own, added to its URL for
+     * the panel's calls only. A second layer: the panel refuses what does not read before it asks
+     * (ADR-0200).
+     */
+    read_only_params: z.record(z.string(), z.string()).default({}),
   })
   .strict();
 
@@ -137,6 +143,21 @@ const manifestSchema = z
     auth: z.array(z.enum(AUTH_KINDS)).min(1),
     /** Where the REST API lives; a connection may override it for a self-hosted host. */
     api_base: z.url(),
+    /**
+     * Where this provider's repositories are cloned from, as `host` or `host:port`, for a provider
+     * that has any: a connection's token is handed to git for these hosts, over https, and for no
+     * others. A connection with an `api_base` of its own is for that host instead (ADR-0200).
+     */
+    git_hosts: z
+      .array(
+        z
+          .string()
+          .regex(
+            /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::\d{1,5})?$/,
+            "a git host is a lowercase host name, with a port when it needs one, and nothing else",
+          ),
+      )
+      .default([]),
     /** What a pasted token should look like, so an obvious paste error is caught before a call. */
     token_prefix: z.array(z.string()).default([]),
     /** The call that proves a connection works, relative to api_base. */
@@ -233,6 +254,31 @@ export function lanesOf(manifest: Manifest): AuthKind[] {
 /** Where a call to this connection goes: the connection's own host, else the manifest's. */
 export function apiBaseOf(manifest: Manifest, override?: string | null): string {
   return (override?.trim() || manifest.api_base).replace(/\/+$/, "");
+}
+
+/**
+ * The origins (`https://github.com`) git may be given this connection's token for (ADR-0200); none
+ * for a provider that hosts no repositories. `override` is a member's own `api_base`, when there is
+ * one: a self-hosted forge serves its API and its repositories from one host, except that the API
+ * may be on `api.` in front of it, as GitHub's own is for an enterprise with data residency.
+ * Whoever answers for a host answers for the names below it, so that adds nobody to trust.
+ */
+export function gitOriginsOf(
+  manifest: Pick<Manifest, "git_hosts">,
+  override?: string | null,
+): string[] {
+  if (manifest.git_hosts.length === 0) return [];
+  if (!override) return manifest.git_hosts.map((host) => `https://${host}`);
+  let base: URL;
+  try {
+    base = new URL(override);
+  } catch {
+    return [];
+  }
+  const own = `${base.protocol}//${base.host}`;
+  return base.hostname.startsWith("api.")
+    ? [own, `${base.protocol}//${base.host.slice("api.".length)}`]
+    : [own];
 }
 
 /**

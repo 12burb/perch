@@ -28,7 +28,7 @@ permits it, kept personal and never proxied. The server is AGPL-3.0; the SDKs, U
 connector manifests, and templates are MIT (see [License](#license) and [`PLEDGE.md`](PLEDGE.md);
 [RFC-0001](docs/rfcs/0001-no-paid-plans.md) adds the no-paid-plans promise to the pledge).
 
-> Status: public beta, v0.3.1. Phases 0–4 of [`TASKS.md`](TASKS.md) have landed — the IDE, chat,
+> Status: public beta, v0.4.0. Phases 0–4 of [`TASKS.md`](TASKS.md) have landed — the IDE, chat,
 > bots, connections, the model gateway, the Hub, and the install lanes below.
 
 ## 60-second install
@@ -85,6 +85,17 @@ compose stack when a team shows up ([`docs/backups.md`](docs/backups.md)).
 Binaries ship for Linux (x64, arm64), macOS (Apple silicon, Intel), and Windows (x64); the data lives in
 `%USERPROFILE%\.perch` on Windows. CI runs the laptop smoke (`perch dev`, doctor, backup, restore, and
 the compiled binary) on Linux, macOS, and Windows on every push.
+
+### One container (Docker)
+
+```sh
+docker run -d --name perch -p 127.0.0.1:7372:7372 -p 127.0.0.1:7373:7373 -v perch-data:/data ghcr.io/12burb/perch
+```
+
+Then open <http://localhost:7372>. The whole of laptop mode in one container, with the agent CLIs in
+it and your data in one volume. (7373 is where previews of your projects run, on an address apart from
+Perch's.) Settings, your own models, backups and upgrades:
+[`docs/docker.md`](docs/docker.md).
 
 ### Desktop app (laptop mode in a window)
 

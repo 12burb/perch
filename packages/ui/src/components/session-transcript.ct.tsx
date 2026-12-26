@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/experimental-ct-react";
 import { expectNoA11yViolations } from "../../playwright/axe.ts";
-import { SessionTranscriptDemo } from "./session-transcript.demo.tsx";
+import { SessionTranscriptDemo, TheirSessionDemo } from "./session-transcript.demo.tsx";
 
 test.describe("SessionTranscript", () => {
   test("turns, replies, tool cards that open, a permission answered, and a long list virtualized", async ({
@@ -48,5 +48,43 @@ test.describe("SessionTranscript", () => {
     await expect(log.getByTestId("transcript-text").last()).toContainText("line 299");
     const rendered = await log.getByTestId("transcript-text").count();
     expect(rendered).toBeLessThan(120);
+  });
+
+  test("somebody else's session says whose it is, and offers a fork instead of a composer", async ({
+    mount,
+    page,
+  }) => {
+    const pane = await mount(<TheirSessionDemo />);
+    const bar = page.getByRole("region", { name: "Somebody else's session" });
+    await expect(bar).toContainText("Ann Birdwell-Featherstonehaugh");
+    const fork = bar.getByRole("button", { name: "Fork to continue" });
+    // Heard with the button, not only seen beside it.
+    await expect(fork).toHaveAccessibleDescription(/belongs to Ann Birdwell-Featherstonehaugh/);
+    // The prompt names who it waits for, and has nothing to press.
+    const prompt = page.getByRole("region", { name: "Permission for Edit notes.txt" });
+    await expect(prompt).toContainText("Waiting for Ann Birdwell-Featherstonehaugh");
+    await expect(prompt.getByRole("button")).toHaveCount(0);
+    const fits = () =>
+      page.evaluate(
+        () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+      );
+    expect(await fits()).toBe(true);
+    await expectNoA11yViolations(page);
+    await fork.press("Enter");
+    await expect(page.getByTestId("acted")).toHaveText("forked");
+
+    // While a round runs there is nothing settled to fork yet, and it says what there is to do.
+    await pane.update(<TheirSessionDemo running />);
+    await expect(fork).toBeDisabled();
+    await expect(bar).toContainText("Press Cancel to stop this round and fork it now");
+    expect(await fits()).toBe(true);
+    await expectNoA11yViolations(page);
+
+    // A bot's session is the bot's, and nobody's logins are said to be in it.
+    await pane.update(<TheirSessionDemo bot="Dawn" />);
+    await expect(bar).toContainText("a session of Dawn's, which Ann Birdwell-Featherstonehaugh");
+    await expect(bar).not.toContainText("logins");
+    expect(await fits()).toBe(true);
+    await expectNoA11yViolations(page);
   });
 });

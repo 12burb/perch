@@ -9,7 +9,7 @@ and the drill that keeps the reporting path from rusting (task 4.9).
 | When | What | Where |
 |---|---|---|
 | Every push | The repository's lockfiles (`bun.lock`, `docs/site/bun.lock`) | `ci.yml` → Trivy `fs` |
-| Every push | The api image, and the runner image's agents layer | `ci.yml` → Trivy image |
+| Every push | The api image, the runner image's agents layer, and the one-container image, which is that layer with Chromium, Hermes and the api | `ci.yml` → Trivy image |
 | Every push | Perch's own code, on a pull request | Biome, `tsc`, the route-authorization invariant (`docs/audit.md`) |
 | Daily | The same lockfiles, and the images this commit builds | `security.yml` |
 | Weekly | Perch's own code, deeply | `codeql.yml` (CodeQL, `security-and-quality`) |
@@ -41,7 +41,8 @@ Each release carries:
 - `sbom-perch-<version>.spdx.json` — an **SPDX SBOM of the source tree the binaries were built
   from**. It is listed in `SHA256SUMS`, so the one signature covers it: a tampered SBOM fails the
   same check a tampered binary does.
-- `sbom-api.spdx.json` and `sbom-runner.spdx.json` — an SBOM per image, also attached to the image
+- `sbom-api.spdx.json`, `sbom-runner.spdx.json`, `sbom-caddy.spdx.json` and `sbom-one.spdx.json` (the
+  one-container image) — an SBOM per image, also attached to the image
   itself as a cosign attestation (`cosign verify-attestation --type spdxjson`).
 - The images, signed with cosign keyless at their digest.
 
@@ -151,7 +152,10 @@ container holds that workspace's files and nobody else's (ADR-0171):
 - **Credentials in git.** A clone or push holding a connection token or the deploy key runs no
   repository hook, asks no credential helper but Perch's, and Perch's answers for the remote's own
   host only; a push whose effective URL leads to another host than the project came from, or whose
-  repository config sets its own proxy or CA, is refused before git runs.
+  repository config sets its own proxy or CA, is refused before git runs. A connection's token goes
+  only to the hosts that connection is for, whoever names the repository, and only to runners that
+  are the workspace's or the connection owner's own machine (ADR-0200,
+  [where its token goes](connections.md#where-its-token-goes-with-git)).
 - **The runner's token.** The agent is root and nothing it starts is, so no child can read its
   environment. Each container carries a fresh connect token, and minting it revokes every older
   token of that runner, so a token read out of a container that has since been replaced cannot
@@ -171,6 +175,76 @@ files and processes' output (that is what a shared checkout is), a dev server on
 serves everyone, and a file a member made private (mode 600) inside a project is left out of the
 nightly project backup, which the supervisor takes as an ordinary user.
 
+## When somebody leaves
+
+What a membership gave ends when it does, whether somebody is removed or leaves by themselves
+(**Settings → Members**; ADR-0199). One transaction takes the membership, and with it:
+
+- their place in every channel of the workspace. An invite back opens the workspace and its public
+  channels; somebody has to add them to a private one again.
+- the unused invites sent to their address, and the ones they sent.
+- the computers of their own they had connected to it, with the tokens those connect with.
+
+Everything open at that moment ends too: their terminals and every shell behind them, tmux included
+([`terminal.md`](terminal.md)), what their sockets were listening to, and their computers' links. A
+runner that is not connected just then ends their shells as soon as it is back.
+
+What is only worth something to a member is asked about each time it is used, so it needs no
+revoking: api tokens, a session's tokens for the MCP gateway, a virtual key that speaks as them, a bot
+token they made ([`bot-api.md`](bot-api.md)), a sign-in at a provider they had started. Their inbox
+shows nothing from the workspace, and nothing said there reaches their phone.
+
+What stays, because it is the workspace's and not theirs: the projects, their messages, the bots they
+made, webhook endpoints, and virtual keys for nobody in particular (`external`). A secret is still
+known to whoever has seen it, so after somebody leaves on bad terms, do these by hand:
+
+1. Rotate what they could read or were shown: the projects' variables, webhook secrets, `external`
+   keys.
+2. On a hosted runner, restart the workspace's container (`docker restart`; it interrupts whoever is
+   working there). Perch ends their shells and what runs in them, but a program somebody deliberately
+   detached from its shell is a process like any other.
+
+A socket lasts no longer than what opened it. Signing out, signing out everywhere, and revoking an api
+token close the sockets they had opened at once; a session or token that ends some other way is found
+before the socket's next request is acted on, and within a minute in any case. What is open through a
+preview closes the same way, and also when the share link it was opened with runs out.
+
+## Previews: what is kept apart
+
+A page under preview is a program somebody in the workspace wrote, or an agent did, and it runs in the
+browser of whoever looks at it. What keeps it away from that person's Perch is the browser's own rule
+that one origin cannot read another, so previews never share Perch's origin (ADR-0197): they have a
+hostname each (`PERCH_PREVIEW_DOMAIN`), or a second port that serves previews and nothing else.
+Perch's own address only sends a browser on to them. An instance that has not been told where previews
+may run serves none.
+
+From there a page cannot read anything of Perch's, change anything as the viewer, or open a socket to
+Perch. The session cookie does travel to another port of the same host, and all it does there is let a
+member see the preview. It is never passed on to the dev server.
+
+Two limits remain, and where previews are put decides how far they go:
+
+- **Cookies belong to a host, not to a port, and a page may set them for a parent domain too.** Perch
+  drops cookies by its own names from what a dev server answers, but a page's own script can still set
+  one that Perch, on the same host or under the same domain, is sent. Sign-in cookies are signed, so a
+  page cannot make one for somebody else, and it can neither read nor overwrite the viewer's, which
+  scripts have no access to. It could put a session of its author's own in front of the viewer's, who
+  would then be using the author's account without having signed in to it. Over https the names begin
+  with `__Secure-`, which keeps out pages on plain http and not a preview that is on https as well.
+- **Path previews share one origin with each other.** A page in one can reach the other previews that
+  its viewer may open, those of their other workspaces included.
+
+| Previews are at | Can set a cookie Perch is sent | Can reach other previews |
+|---|---|---|
+| Perch's host on another port (the default) | yes | yes |
+| `PERCH_PREVIEW_URL` on a name under Perch's domain | for the domain they share | yes |
+| `PERCH_PREVIEW_URL` on a domain of their own (`https://perch-previews.example.net`) | no | yes |
+| `PERCH_PREVIEW_DOMAIN` under Perch's domain | for the domain they share | no |
+
+If you preview code you do not trust, use a domain of their own. If workspaces on one instance must not
+see each other's work, set `PERCH_PREVIEW_DOMAIN`. For one person, or a team that trusts itself, the
+default is fine.
+
 ## The invariants a report is measured against
 
 Spec §1.6, repeated in `SECURITY.md`, and enforced in code:
@@ -186,8 +260,17 @@ Spec §1.6, repeated in `SECURITY.md`, and enforced in code:
   runs as another uid than (hosted) or cannot read through `/proc` (a non-dumpable local runner on
   Linux) (`docs/runners.md`, ADR-0171).
 - On a hosted runner a member's home is readable by that member only (ADR-0171).
+- Only a session's owner makes its engine act: turns, permission answers, restores, rejected hunks
+  and its settings are `403` for everybody else, who can read it, stop it and fork it. An agent
+  bot's session on a hosted runner runs as the bot, never in its owner's home or with their logins,
+  personal keys or personal connections; on the owner's own machine only the owner answers its
+  prompts (ADR-0196).
 - Perch never forwards a caller's bearer token upstream; each connection uses its own delegated
   token.
+- A previewed page never runs on Perch's own origin, and the preview listener serves nothing but
+  previews ([above](#previews-what-is-kept-apart), ADR-0197).
 - Every route names an action `authorize()` knows, and a test proves it (`docs/audit.md`).
+- Nothing a person got by being a member outlives the membership, and no socket outlives the session
+  or api token that opened it (ADR-0199).
 
 A report that shows one of these broken is high severity by definition.

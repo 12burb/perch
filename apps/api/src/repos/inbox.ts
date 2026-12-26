@@ -4,9 +4,9 @@
  */
 import type { Db, InboxItem, InboxKind, InboxStatus, NewInboxItem } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, desc, eq, inArray, like, ne, sql } from "drizzle-orm";
+import { and, desc, eq, exists, inArray, like, ne, sql } from "drizzle-orm";
 
-const { inboxItems } = schema;
+const { inboxItems, memberships } = schema;
 
 /**
  * Puts an item in somebody's inbox, or leaves the one already there alone. An item that was
@@ -47,7 +47,8 @@ export type ListOptions = {
 
 /**
  * Somebody's queue, newest first. A snooze that has run out is open again — the moment it comes
- * back is the moment it is asked for, so nothing has to sweep the table.
+ * back is the moment it is asked for, so nothing has to sweep the table. Only from the workspaces
+ * they are in: a line quotes what was said there, and leaving is the end of reading it (ADR-0199).
  */
 export async function listItems(
   db: Db,
@@ -56,7 +57,20 @@ export async function listItems(
 ): Promise<InboxItem[]> {
   const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
   const now = options.now ?? new Date();
-  const where = [eq(inboxItems.userId, userId)];
+  const where = [
+    eq(inboxItems.userId, userId),
+    exists(
+      db
+        .select({ id: memberships.id })
+        .from(memberships)
+        .where(
+          and(
+            eq(memberships.workspaceId, inboxItems.workspaceId),
+            eq(memberships.userId, inboxItems.userId),
+          ),
+        ),
+    ),
+  ];
   // A moment is bound through the column's own encoder, never dropped into the template (ADR-0061).
   const moment = sql.param(now, inboxItems.snoozedUntil);
   const awake = sql`(${inboxItems.status} = 'open' or (${inboxItems.status} = 'snoozed' and ${inboxItems.snoozedUntil} is not null and ${inboxItems.snoozedUntil} <= ${moment}))`;

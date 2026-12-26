@@ -9,8 +9,9 @@ import { bootTestApp } from "../src/testing.ts";
 
 /**
  * Task 1.18 (spec §5.6, §7.1): the preview proxy. A dev server on a runner port, reached through
- * Perch in both modes — `/p/{ws}/{port}/…` on Perch's origin, and `<port>--<slug>.<domain>` on its
- * own — with its HMR socket passed through and its bytes left alone.
+ * Perch in both modes — `/p/{ws}/{port}/…` on the origin path mode has for itself (ADR-0197), and
+ * `<port>--<slug>.<domain>` on one per port — with its HMR socket passed through and its bytes left
+ * alone. What is not served, and to whom, is preview-origin.test.ts.
  *
  * The stand-in dev server behaves the way Vite does where it matters: an HTML page, a WebSocket at
  * a path it chooses with a subprotocol it names, and a redirect to its own root. That is what the
@@ -20,7 +21,8 @@ import { bootTestApp } from "../src/testing.ts";
 let booted: Booted;
 let running: RunningServer;
 let base = "";
-let host = "";
+/** Where path mode is served, which is never `base`. */
+let previews = "";
 let projectsDir = "";
 let dev: ReturnType<typeof Bun.serve> | null = null;
 let devPort = 0;
@@ -77,7 +79,7 @@ beforeAll(async () => {
   booted.runners.attach(createInProcessRunner({ projectsDir, portsIntervalMs: 50 }));
   running = serve(booted, { port, hostname: "127.0.0.1" });
   base = running.url;
-  host = `127.0.0.1:${port}`;
+  previews = running.previewUrl ?? "";
 }, 60_000);
 
 afterAll(async () => {
@@ -170,8 +172,11 @@ describe("the preview proxy (task 1.18)", () => {
     slug = created.body.slug;
     project = await readyProject(cookie, ws, "Site");
 
-    // Path mode: Perch's own origin, no DNS needed.
-    const pathMode = await fetch(`${base}/p/${ws}/${devPort}/index.html`, { headers: { cookie } });
+    // Path mode: a second port of the same host, no DNS needed.
+    expect(new URL(previews).origin).not.toBe(new URL(base).origin);
+    const pathMode = await fetch(`${previews}/p/${ws}/${devPort}/index.html`, {
+      headers: { cookie },
+    });
     expect(pathMode.status).toBe(200);
     expect(await pathMode.text()).toBe(PAGE);
 
@@ -184,15 +189,15 @@ describe("the preview proxy (task 1.18)", () => {
 
     // The dev server is asked as itself, and never handed Perch's session (AGENTS.md §1.6).
     const seen = (await (
-      await fetch(`${base}/p/${ws}/${devPort}/whoami`, { headers: { cookie } })
+      await fetch(`${previews}/p/${ws}/${devPort}/whoami`, { headers: { cookie } })
     ).json()) as Record<string, string | null>;
     expect(seen.host).toBe(`127.0.0.1:${devPort}`);
     expect(seen.cookie).toBeNull();
     expect(seen.authorization).toBeNull();
-    expect(seen.forwardedHost).toBe(host);
+    expect(seen.forwardedHost).toBe(new URL(previews).host);
 
     // A redirect to the dev server's root lands under the prefix, not on Perch's own root.
-    const redirected = await fetch(`${base}/p/${ws}/${devPort}/go`, {
+    const redirected = await fetch(`${previews}/p/${ws}/${devPort}/go`, {
       headers: { cookie },
       redirect: "manual",
     });
@@ -200,7 +205,7 @@ describe("the preview proxy (task 1.18)", () => {
     expect(redirected.headers.get("location")).toBe(`/p/${ws}/${devPort}/landed`);
 
     // HMR in path mode: the socket, its subprotocol, and frames both ways.
-    const byPath = new WebSocket(`${base.replace("http", "ws")}/p/${ws}/${devPort}/hmr`, {
+    const byPath = new WebSocket(`${previews.replace("http", "ws")}/p/${ws}/${devPort}/hmr`, {
       headers: { cookie },
       protocols: ["vite-hmr"],
     } as unknown as string[]);
@@ -223,7 +228,7 @@ describe("the preview proxy (task 1.18)", () => {
 
   test("the listing shows the port, and only members may open it", async () => {
     // ports.changed has to have caught up for the port to be listed.
-    let ports: { port: number; url: string; configured: boolean }[] = [];
+    let ports: { port: number; url: string; configured: boolean; ticket: string }[] = [];
     const deadline = Date.now() + 10_000;
     while (Date.now() < deadline) {
       const res = (await call(`/api/workspaces/${ws}/projects/${project}/previews`, cookie)) as {
@@ -238,19 +243,28 @@ describe("the preview proxy (task 1.18)", () => {
     // Perch answers preview hostnames on its own listener, so its port comes along.
     expect(found?.url).toBe(`http://${devPort}--${slug}.${DOMAIN}:${new URL(base).port}/`);
 
+    // A hostname each means a ticket each: the tab hands over a newer one there while it is open.
+    const renewed = await fetch(`${base}/__perch/ticket?perch_preview=${found?.ticket}`, {
+      headers: { host: `${devPort}--${slug}.${DOMAIN}` },
+    });
+    expect(renewed.status).toBe(204);
+    expect(renewed.headers.getSetCookie().join()).toStartWith(
+      `perch_preview_ticket=${found?.ticket}; Path=/; HttpOnly;`,
+    );
+
     // Signed out is not a member.
-    const anonymous = await fetch(`${base}/p/${ws}/${devPort}/`);
+    const anonymous = await fetch(`${previews}/p/${ws}/${devPort}/`);
     expect(anonymous.status).toBe(403);
 
     // Somebody else's session is not a membership either.
     const stranger = await signUp("Stranger", "stranger-preview@perch.test");
-    const refused = await fetch(`${base}/p/${ws}/${devPort}/`, {
+    const refused = await fetch(`${previews}/p/${ws}/${devPort}/`, {
       headers: { cookie: stranger.cookie },
     });
     expect(refused.status).toBe(403);
 
     // The proxy reaches only what a runner is serving (spec §5.6) — never the database.
-    const forbiddenPort = await fetch(`${base}/p/${ws}/5432/`, { headers: { cookie } });
+    const forbiddenPort = await fetch(`${previews}/p/${ws}/5432/`, { headers: { cookie } });
     expect(forbiddenPort.status).toBe(403);
   }, 30_000);
 
@@ -290,7 +304,7 @@ describe("the preview proxy (task 1.18)", () => {
     expect(followed.status).toBe(200);
 
     // One port, not the runner: a share is not a key to everything listening.
-    const elsewhere = await fetch(`${base}/p/${ws}/${devPort + 1}/?perch_share=${shareToken}`);
+    const elsewhere = await fetch(`${previews}/p/${ws}/${devPort + 1}/?perch_share=${shareToken}`);
     expect(elsewhere.status).toBe(403);
 
     // The listing carries live shares, never their tokens.

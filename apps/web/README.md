@@ -7,7 +7,7 @@ the typed `@perch/api-client` for everything under `/api`, and `src/lib/ws.ts` (
 `usePresence`) for the §7.2 WebSocket.
 
 ```sh
-bun run --filter @perch/web dev      # Vite on :5173, /api proxied to the api on :3000
+bun run --filter @perch/web dev      # Vite on :5173, /api proxied to the api of `bun run dev` on :3000
 bun run --filter @perch/web build    # dist/ (served by apps/api when present)
 bun run e2e                          # Playwright against the built app (see the root README)
 E2E_SCREENSHOTS=1 bun run e2e        # also refreshes docs/screenshots/0.12 (1440 px and 390 px)
@@ -19,7 +19,7 @@ E2E_SCREENSHOTS=1 bun run e2e        # also refreshes docs/screenshots/0.12 (144
 | `/sign-in`, `/sign-up`, `/invite/$token` | standalone auth pages; signing in, signing up and signing out each end in a full page load (`src/lib/fresh-start.ts`), so nothing one person's session held in memory is shown to the next one in the same tab (ADR-0178) |
 | `/welcome` | create the first (or another) workspace |
 | `/$workspace/home` … `/search` | the six rail tabs: Home (members with presence), Code, Work, Bots, Inbox, Search, each with its sidebar sections and empty state |
-| `/$workspace/settings` | workspace name and slug (never one of the app's own top-level paths: `settings`, `welcome`, `sign-in`, `api`, …), members and roles, invites, audit log |
+| `/$workspace/settings` | workspace name and slug (never one of the app's own top-level paths: `settings`, `welcome`, `sign-in`, `api`, …), members and roles, invites and the ones still pending, audit log |
 | `/settings/profile`, `/settings/security` | name, handle, locale, time zone, theme and density; passkeys and api tokens |
 
 `src/shell/app-shell.tsx` wires the `@perch/ui` Shell to routing: rail tabs as links, the mobile tab bar

@@ -35,14 +35,18 @@ function Environments() {
   );
 }
 
-/** Refetches the list whenever a runner.* event arrives on the workspace topic. */
+/**
+ * Refetches the list whenever a runner.* event arrives on the workspace topic, and when somebody
+ * leaves: the machines they had connected go with them, online or not (ADR-0199).
+ */
 function useLiveRunners(workspaceId: string) {
   const queryClient = useQueryClient();
   useEffect(() => {
     const socket = getSocket();
     socket.subscribe(`ws:${workspaceId}`);
     return socket.onEvent((envelope) => {
-      if (envelope.topic === `ws:${workspaceId}` && envelope.type.startsWith("runner.")) {
+      if (envelope.topic !== `ws:${workspaceId}`) return;
+      if (envelope.type.startsWith("runner.") || envelope.type === "member.removed") {
         void queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId, "runners"] });
       }
     });

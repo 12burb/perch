@@ -14,7 +14,16 @@ import { MAIL, mailerFor } from "../mail.ts";
 import { ensureProfile } from "../services/users.ts";
 import { trustedOrigins } from "./edge.ts";
 
-export type CreateAuthOptions = { env: Env; db: DbHandle; log: Logger };
+export type CreateAuthOptions = {
+  env: Env;
+  db: DbHandle;
+  log: Logger;
+  /**
+   * Told when sessions end by being signed out or revoked, one at a time (ADR-0199). When very many
+   * end at once it is told of some of them, and of one at least: see where it is called.
+   */
+  onSessionEnded?: (id: string) => void;
+};
 
 export function createAuth(options: CreateAuthOptions) {
   const { env, db, log } = options;
@@ -50,12 +59,21 @@ export function createAuth(options: CreateAuthOptions) {
     session: {
       cookieCache: { enabled: true, maxAge: 5 * 60 },
     },
+    ...(env.authRateLimit ? { rateLimit: { enabled: true } } : {}),
     databaseHooks: {
       user: {
         create: {
           after: async (user) => {
             await ensureProfile(db.db, { authUserId: user.id, email: user.email, name: user.name });
           },
+        },
+      },
+      // Signing out, "sign out everywhere", ending one session from another: better-auth deletes the
+      // rows in every case, and calls this for the ones it read first, a hundred at the most. Old
+      // sessions stay in the table until then, so the ones somebody is using may not be among them.
+      session: {
+        delete: {
+          after: async (session) => options.onSessionEnded?.(session.id),
         },
       },
     },

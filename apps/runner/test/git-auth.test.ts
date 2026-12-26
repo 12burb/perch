@@ -110,6 +110,67 @@ describe("what a credentialed git run is told (the https case)", () => {
     expect(() => assertPushRemote(key, "https://github.com/o/r.git", origin)).toThrow(/ssh/);
   });
 
+  test("a connection's token goes to the origins it came with, wherever the project came from (ADR-0200)", () => {
+    const connection = {
+      kind: "connection" as const,
+      token: TOKEN,
+      origins: ["https://github.com", "http://127.0.0.1:9"],
+    };
+    expect(assertPushRemote(connection, "https://github.com/o/r.git", null)).toEqual(origin);
+    expect(assertPushRemote(connection, "http://127.0.0.1:9/r.git", null).scheme).toBe("http");
+    for (const url of [
+      "https://evil.example/o/r.git",
+      "https://github.com:8443/o/r.git",
+      "https://github.com@evil.example/o/r.git",
+      "git@github.com:o/r.git",
+      "http://github.com/o/r.git",
+    ]) {
+      // Not on trust the first time, and not because the runner once cloned from there.
+      expect(() => assertPushRemote(connection, url, null), url).toThrow(/not sent there/);
+      expect(() => assertPushRemote(connection, url, remoteOrigin(url)), url).toThrow(
+        /not sent there/,
+      );
+    }
+    // Being for github.com does not make github.com where this project came from.
+    expect(() =>
+      assertPushRemote(connection, "https://github.com/o/r.git", {
+        scheme: "https",
+        host: "git.example.com",
+      }),
+    ).toThrow(/where this project came from/);
+    // A pasted api that names plain http somewhere else is still not a way to send it in the clear.
+    expect(() =>
+      assertPushRemote(
+        { ...connection, origins: ["http://git.example.com"] },
+        "http://git.example.com/r.git",
+        null,
+      ),
+    ).toThrow(/only over https/);
+    const auth = gitAuth(connection, undefined, origin);
+    expect(auth.env.PERCH_GIT_SECRET).toBe(TOKEN);
+    expect(auth.config.join("\n")).not.toContain(TOKEN);
+  });
+
+  test("a connection's push that would go over ssh is told what to do about it", () => {
+    const connection = {
+      kind: "connection" as const,
+      token: TOKEN,
+      origins: ["https://api.octocorp.ghe.com", "https://octocorp.ghe.com"],
+    };
+    // The same host by the other way in: the remote is what has to change, and to which address.
+    expect(() => assertPushRemote(connection, "git@octocorp.ghe.com:o/r.git", null)).toThrow(
+      /goes over https.*git remote set-url origin https:\/\/octocorp\.ghe\.com\//,
+    );
+    // A host this connection is not for, or a name for one that only an ssh config knows.
+    expect(() => assertPushRemote(connection, "git@ghe-work:o/r.git", null)).toThrow(
+      /not sent there.*ghe-work is a name from an ssh config.*https address/,
+    );
+    // Neither is any help where the remote is somewhere else altogether.
+    expect(() => assertPushRemote(connection, "https://evil.example/r.git", null)).toThrow(
+      /its token is not sent there$/,
+    );
+  });
+
   test("a repository's own proxy, CA or TLS setting is refused; a global or system one is not a member's", () => {
     const listing = [
       "system\tsafe.directory=*",

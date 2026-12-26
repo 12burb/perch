@@ -4,3 +4,11 @@
 	encode zstd gzip
 	reverse_proxy api:3000
 }
+
+# Previews, on an origin of their own (ADR-0197): PERCH_PREVIEW_URL, which is this host on port 8443
+# unless it is set, with the same certificate. They have their own listener on the api. Never send any
+# path of the site above to it.
+{$PERCH_PREVIEW_URL} {
+	encode zstd gzip
+	reverse_proxy api:7373
+}

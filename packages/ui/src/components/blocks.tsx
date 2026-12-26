@@ -315,8 +315,20 @@ function firstValue(field: BlockField): string {
   return field.options?.[0]?.value ?? "";
 }
 
-function ApproveDenyBlock(props: { block: ChatBlock; acting: Acting }) {
+/** The one person a question is for, when it is for one and the reader is not them (ADR-0196). */
+function askedOf(block: ChatBlock, viewerId: string | undefined): string | null {
+  if (typeof block.only !== "object" || block.only === null) return null;
+  const only = block.only as Record<string, unknown>;
+  return str(only.id) === viewerId ? null : str(only.name) || t("chat.someone");
+}
+
+function ApproveDenyBlock(props: {
+  block: ChatBlock;
+  acting: Acting;
+  viewerId: string | undefined;
+}) {
   const label = str(props.block.text);
+  const waitingFor = askedOf(props.block, props.viewerId);
   const answer = props.acting.answer;
   const decision = answer ? (answer.values.decision ?? str(props.block.decision)) : "";
   return (
@@ -329,6 +341,8 @@ function ApproveDenyBlock(props: { block: ChatBlock; acting: Acting }) {
           </Badge>
           <Answered answer={answer} />
         </>
+      ) : waitingFor ? (
+        <p className="text-sm text-fg-muted">{t("block.waitingFor", { name: waitingFor })}</p>
       ) : (
         <>
           <Button
@@ -394,6 +408,8 @@ export type BlockRendererProps = {
    * and the controls show as they are, refusing the press rather than pretending it went nowhere.
    */
   onAct?: ((input: BlockAct) => void) | undefined;
+  /** Who is reading, for a question that names the one person it is for. */
+  viewerId?: string | undefined;
   /** An answer already on its way: the controls hold still until it lands. */
   pending?: boolean | undefined;
   /** The blocks the app draws itself: text with its mentions, files, the cards a session sends. */
@@ -416,7 +432,7 @@ export function BlockRenderer(props: BlockRendererProps): ReactNode {
     case "form":
       return <FormBlock block={block} acting={acting} />;
     case "approve_deny":
-      return <ApproveDenyBlock block={block} acting={acting} />;
+      return <ApproveDenyBlock block={block} acting={acting} viewerId={props.viewerId} />;
     case "progress":
       return <ProgressBlock block={block} />;
     default:

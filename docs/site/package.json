@@ -16,7 +16,9 @@
     "sharp": "0.35.5"
   },
   "overrides": {
+    "css-select": "7.0.0",
     "devalue": "5.9.3",
+    "domutils": "4.1.2",
     "source-map-js": "1.2.2",
     "undici": "8.12.2",
     "vite": "8.3.7",

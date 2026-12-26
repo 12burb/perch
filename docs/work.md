@@ -117,7 +117,8 @@ with git's own words or the tail of the command's output, its item goes to **Nee
 session that wrote it is sent a turn saying what broke. The next branch lands meanwhile. A queue
 that stops at the first red branch is one that a single agent can hold hostage. A failure that is
 not the agent's to fix — no such branch, nowhere to run the checks, the runner — is on the card and
-the item, and the agent is not asked.
+the item, and the agent is not asked. Nor is it when somebody other than the session's owner queued
+the branch: the agent acts as its owner, so asking it is the owner's to do (ADR-0196).
 
 The queue **survives a restart**. The api looks at every project's queue a minute after it boots
 and every minute after, so what was waiting lands without anybody queueing something else first; a
@@ -183,8 +184,8 @@ so a card moves under you while an agent works.
 
 ## What a bot hears
 
-A bot installed in the workspace gets `work_item.updated` over the Bot API — what moved, not the
-whole item:
+A bot installed in the workspace, listening on a token with `work:write`, gets `work_item.updated`
+over the Bot API — what moved, not the whole item:
 
 ```json
 {

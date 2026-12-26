@@ -7,6 +7,7 @@ import type { BusEvent, RunnerLink } from "@perch/events";
 import { createInProcessRunner } from "@perch/runner";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { updateProject } from "../src/repos/projects.ts";
 import { projectDeps } from "../src/routes/projects.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { decryptDeployKey } from "../src/services/deploy-keys.ts";
@@ -182,6 +183,8 @@ const GOOD_FILES = {
   // comments are fine in devcontainer.json
   "name": "hello",
   "postCreateCommand": "echo created > created.txt",
+  // Nothing Perch does anything with, so nothing it keeps.
+  "remoteEnv": { "TOKEN": "not-for-the-record" },
 }
 `,
 };
@@ -278,10 +281,23 @@ describe("projects api (task 1.4)", () => {
     expect(ready.config).toEqual({ engine: "hermes", run: { test: "bun test" } });
     expect(ready.default_engine).toBe("hermes");
     expect(ready.config_error).toBeNull();
-    expect(ready.devcontainer).toMatchObject({ name: "hello" });
+    // Only what Perch uses of it is kept: everyone in the workspace reads this record (ADR-0200).
+    expect(ready.devcontainer).toEqual({
+      name: "hello",
+      postCreateCommand: "echo created > created.txt",
+    });
     const dir = join(projectsDir, ws, ready.id);
     expect(readFileSync(join(dir, "README.md"), "utf8").replace(/\r\n/g, "\n")).toBe("# hello\n");
     expect(readFileSync(join(dir, "created.txt"), "utf8").trim()).toBe("created");
+
+    // Nor is what an older Perch stored of it handed out.
+    await updateProject(booted.db.db, ready.id, {
+      devcontainer: { name: "hello", login: "somebodys-own", postCreateCommand: { a: "b" } },
+    });
+    const old = (await call(`/api/workspaces/${ws}/projects/${ready.id}`, owner.cookie)) as {
+      body: ProjectRow;
+    };
+    expect(old.body.devcontainer).toEqual({ name: "hello" });
 
     // The token is nowhere: not in the row, not in any event, not in the clone's remote URL.
     expect(JSON.stringify(ready)).not.toContain(TOKEN);

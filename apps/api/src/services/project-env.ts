@@ -8,7 +8,7 @@
  * will not open anywhere else (AGENTS.md §1.6).
  */
 import type { Db, Project, ProjectEnvRow, ProjectEnvSource } from "@perch/db";
-import type { Redaction } from "@perch/policy";
+import { type Redaction, type ReservedEnv, reservedEnv, withoutReservedEnv } from "@perch/policy";
 import type { Vault } from "@perch/vault";
 import { PerchError } from "../errors.ts";
 import { deleteEnvRows, listEnvRows, upsertEnvRow } from "../repos/project-env.ts";
@@ -31,16 +31,43 @@ export async function listEnv(deps: ProjectEnvDeps, project: Project): Promise<E
   return rows.map((row) => ({ key: row.key, source: row.source, updatedAt: row.updatedAt }));
 }
 
-export async function setEnv(
-  deps: ProjectEnvDeps,
-  project: Project,
-  vars: readonly { key: string; value: string; source?: ProjectEnvSource | undefined }[],
-): Promise<EnvEntry[]> {
+/** Why a project may not set a name, in the words of whoever tried to. */
+const RESERVED: Record<ReservedEnv, string> = {
+  endpoint: "it says where a model provider is, and a session may carry somebody's own key there",
+  agent: "it sets up an agent CLI, which may be signed in as somebody",
+  network: "it says how programs reach the network and whom they trust there",
+  loader: "it decides what programs load, run or write to as they start",
+};
+
+/**
+ * Refuses names a project's environment cannot carry, before anything is written. Every member may
+ * set a project's variables and everybody's sessions get them, so one that would decide where the
+ * next person's credential goes is nobody's to set (ADR-0196).
+ */
+export function checkEnvNames(vars: readonly { key: string }[]): void {
   for (const one of vars) {
     if (!ENV_KEY.test(one.key)) {
       throw PerchError.validation(`${one.key} is not a name an environment can carry`);
     }
   }
+  const reserved = vars.flatMap(({ key }) => {
+    const why = reservedEnv(key);
+    return why ? [{ key, why }] : [];
+  });
+  if (reserved.length === 0) return;
+  const said = reserved.map(({ key, why }) => `${key} (${RESERVED[why]})`).join("; ");
+  throw PerchError.validation(
+    `a project cannot set ${said}. A command that needs one can set it for itself in .perch/project.json, and you can set it for your own terminals in your shell's profile.`,
+    { reserved: reserved.map(({ key }) => key) },
+  );
+}
+
+export async function setEnv(
+  deps: ProjectEnvDeps,
+  project: Project,
+  vars: readonly { key: string; value: string; source?: ProjectEnvSource | undefined }[],
+): Promise<EnvEntry[]> {
+  checkEnvNames(vars);
   for (const one of vars) {
     const ciphertext = await deps.vault.encrypt(one.value, aad(project.id, one.key));
     await upsertEnvRow(deps.db, {
@@ -75,6 +102,18 @@ export async function envFor(
     env[row.key] = await open(deps, row);
   }
   return env;
+}
+
+/**
+ * The same, for a process with somebody's credential in reach: a session, whose engine holds a
+ * provider key or a CLI's login, and a shell, which is in the home where people sign those CLIs in.
+ * New rows cannot have a reserved name; this is for the ones stored before that (ADR-0196).
+ */
+export async function envBesideCredentials(
+  deps: ProjectEnvDeps,
+  project: Project,
+): Promise<Record<string, string>> {
+  return withoutReservedEnv(await envFor(deps, project));
 }
 
 /** The same values, as things to take out of anything written down (task 2.13). */

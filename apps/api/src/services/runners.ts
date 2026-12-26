@@ -22,6 +22,8 @@ import {
   listRunnersVisibleTo,
   revokeRunnerToken as revokeRow,
 } from "../repos/runners.ts";
+import { forgetShells } from "../repos/shells.ts";
+import { findMembership } from "../repos/workspaces.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import { hashToken } from "./tokens.ts";
 
@@ -68,7 +70,20 @@ export function revokeRunnerToken(db: Db, runnerId: string, id: string): Promise
   return revokeRow(db, runnerId, id);
 }
 
-/** The runner a connect token belongs to; null for an unknown, revoked, or expired token. */
+/**
+ * Whether a machine may serve its workspace: it still has its row, and whoever's it is, is still a
+ * member (ADR-0199). A hosted runner is the workspace's own and nobody's in particular.
+ */
+export async function mayServe(db: Db, runner: Runner | null): Promise<boolean> {
+  if (!runner) return false;
+  if (!runner.workspaceId || !runner.ownerUserId) return true;
+  return (await findMembership(db, runner.workspaceId, runner.ownerUserId)) !== null;
+}
+
+/**
+ * The runner a connect token belongs to; null for an unknown, revoked, or expired token, and for a
+ * machine whose owner has left the workspace.
+ */
 export async function authenticateRunnerToken(
   db: Db,
   token: string,
@@ -79,7 +94,7 @@ export async function authenticateRunnerToken(
   if (!found) return null;
   if (found.token.revokedAt) return null;
   if (found.token.expiresAt.getTime() <= now.getTime()) return null;
-  return found.runner;
+  return (await mayServe(db, found.runner)) ? found.runner : null;
 }
 
 export { requestRunner } from "../supervisor/queue.ts";
@@ -221,5 +236,6 @@ export async function removeRunner(
   runnerId: string,
 ): Promise<boolean> {
   await registry.detach(runnerId);
+  await forgetShells(db, runnerId);
   return deleteRunner(db, runnerId);
 }

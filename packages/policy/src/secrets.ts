@@ -223,6 +223,43 @@ export function redact(text: string, secrets: readonly Redaction[]): string {
   return out;
 }
 
+/**
+ * The same, for text that arrives in pieces (ADR-0196). An agent's reply comes a few characters at
+ * a time, so a value is almost never whole in one of them. Only the end of the text that could
+ * still turn out to be a value is held back; everything before it is settled and comes out at once,
+ * so ordinary words do not wait. `held` goes back in with the next piece, and through `redact` when
+ * there is no next one: it may have a shorter value whole inside it.
+ */
+export function redactStream(
+  held: string,
+  delta: string,
+  secrets: readonly Redaction[],
+): { text: string; held: string } {
+  const text = held + delta;
+  const ready = worthHiding(secrets);
+  const longest = ready[0]?.value.length ?? 0;
+  let out = "";
+  let settled = 0;
+  let at = 0;
+  while (at < text.length) {
+    // Asked before looking for a whole value: one that is complete may be the start of a longer one.
+    const left = text.length - at;
+    if (left < longest) {
+      const tail = text.slice(at);
+      if (ready.some((one) => one.value.length > left && one.value.startsWith(tail))) break;
+    }
+    const hit = ready.find((one) => text.startsWith(one.value, at));
+    if (!hit) {
+      at += 1;
+      continue;
+    }
+    out += `${text.slice(settled, at)}[redacted: ${hit.key}]`;
+    at += hit.value.length;
+    settled = at;
+  }
+  return { text: out + text.slice(settled, at), held: text.slice(at) };
+}
+
 /** The same, through whatever shape it is in: an event, a tool's arguments, a file's content. */
 export function redactDeep<T>(value: T, secrets: readonly Redaction[]): T {
   const ready = worthHiding(secrets);

@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PerchBot, PerchBotError } from "@perch/bot-sdk";
+import { BOT_EVENTS, type BotEventName } from "@perch/bots";
+import { BOT_SCOPES, schema } from "@perch/db";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -521,10 +524,10 @@ describe("the Bot API stays inside its workspace", () => {
       cookie,
       ws,
       "herald.ai",
-      ["chat:write", "chat:read", "channels:read", "work:write"],
+      ["chat:write", "chat:read", "channels:read", "sessions:open", "work:write"],
       channelId,
     );
-    outsider = await botWithToken(other.cookie, other.ws, "outsider", ["channels:read"]);
+    outsider = await botWithToken(other.cookie, other.ws, "outsider", ["sessions:open"]);
   }, 60_000);
 
   test("a socket hears its own workspace's news and nobody else's", async () => {
@@ -634,7 +637,7 @@ describe("the Bot API stays inside its workspace", () => {
       while (!done() && Date.now() < deadline) await Bun.sleep(20);
     };
 
-    const spare = await botWithToken(cookie, ws, "spare", ["channels:read"]);
+    const spare = await botWithToken(cookie, ws, "spare", ["sessions:open"]);
     const revoked = await listen(spare.token);
     await booted.botEvents.emit(news("before"));
     await until(() => revoked.heard.length > 0);
@@ -650,7 +653,7 @@ describe("the Bot API stays inside its workspace", () => {
     expect(revoked.closed()).toBe(1008);
     expect(revoked.heard).toEqual(["before"]);
 
-    const idle = await botWithToken(cookie, ws, "idle", ["channels:read"]);
+    const idle = await botWithToken(cookie, ws, "idle", ["sessions:open"]);
     const off = await listen(idle.token);
     const paused = await call(`/api/workspaces/${ws}/bots/${idle.id}`, {
       method: "PATCH",
@@ -661,6 +664,180 @@ describe("the Bot API stays inside its workspace", () => {
     await until(() => off.closed() !== 0);
     expect(off.closed()).toBe(1008);
     expect(off.heard).toEqual([]);
+  }, 60_000);
+
+  test("a token is good for as long as whoever made it is in the workspace (ADR-0199)", async () => {
+    const email = `di-botapi-${Date.now()}@perch.test`;
+    const signed = await fetch(`${base}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({ name: "Di", email, password: "correct horse battery staple" }),
+    });
+    const di = cookiesFrom(signed);
+    const invite = (await call(`/api/workspaces/${ws}/invites`, {
+      method: "POST",
+      json: { email },
+    })) as { body: { accept_url: string } };
+    const link = invite.body.accept_url.split("/invite/")[1] ?? "";
+    expect((await as(di, `/api/invites/${link}/accept`, { method: "POST" })).status).toBe(200);
+    const id = ((await as(di, "/api/me")) as { body: Id }).body.id;
+
+    // Any member may have a bot of their own and mint it a token. Nobody else sees a private one,
+    // so nobody else could revoke that token either; once it is everybody's, an admin mints one too.
+    const theirs = await botWithToken(di, ws, "dis-bot", ["chat:read", "channels:read"], channelId);
+    await booted.db.db
+      .update(schema.bots)
+      .set({ visibility: "workspace" })
+      .where(eq(schema.bots.id, theirs.id));
+    const admins = (await call(`/api/workspaces/${ws}/bots/${theirs.id}/tokens`, {
+      method: "POST",
+      json: { name: "kept", scopes: ["channels:read"] },
+    })) as { status: number; body: { token: string } };
+    expect(admins.status).toBe(201);
+    const list = async (one: string) =>
+      (
+        await fetch(`${base}/api/bot/conversations.list`, {
+          headers: { authorization: `Bearer ${one}` },
+        })
+      ).status;
+    expect(await list(theirs.token)).toBe(200);
+    const heard: string[] = [];
+    const socket = new WebSocket(
+      `${base.replace("http", "ws")}/api/bot/socket?token=${theirs.token}`,
+    );
+    const hello = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<number>();
+    socket.onmessage = (event) => {
+      heard.push((JSON.parse(String(event.data)) as { type: string }).type);
+      hello.resolve();
+    };
+    socket.onclose = (event) => closed.resolve(event.code);
+    await hello.promise;
+
+    expect((await call(`/api/workspaces/${ws}/members/${id}`, { method: "DELETE" })).status).toBe(
+      204,
+    );
+    expect(await list(theirs.token)).toBe(401);
+    const said = await call(`/api/workspaces/${ws}/channels/${channelId}/messages`, {
+      method: "POST",
+      json: { text: "now that Di has gone" },
+    });
+    expect(said.status).toBe(201);
+    expect(await closed.promise).toBe(1008);
+    expect(heard).toEqual(["hello"]);
+    // The bot is the workspace's: it stays, and so does the token somebody still here made for it.
+    expect(await list(admins.body.token)).toBe(200);
+
+    // And whoever looks into why the bot stopped answering is told which token ended, and why.
+    await booted.db.db.insert(schema.botTokens).values({
+      botId: theirs.id,
+      workspaceId: ws,
+      name: "old",
+      tokenHash: "not-a-hash",
+      hint: "pbot_…",
+      scopes: ["chat:read"],
+      createdBy: ((await call("/api/me")) as { body: Id }).body.id,
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    const rows = (
+      (await call(`/api/workspaces/${ws}/bots/${theirs.id}/tokens`)) as {
+        body: { tokens: { name: string; ended: string | null; created_by: unknown }[] };
+      }
+    ).body.tokens;
+    const ended = Object.fromEntries(rows.map((row) => [row.name, row.ended]));
+    expect(Object.values(ended).sort()).toEqual(["expired", "maker_left", null] as never);
+    expect(ended.kept).toBeNull();
+    expect(ended.old).toBe("expired");
+    expect(rows.find((row) => row.ended === "maker_left")?.created_by).toEqual({
+      user_id: id,
+      name: "Di",
+    });
+  }, 60_000);
+
+  test("a socket tells a token only what it was minted to read", async () => {
+    // ADR-0198: the scopes hold on the socket as they do on the calls. A token for a script that
+    // only posts is not a way to read the room, private channels included.
+    const room = (await call(`/api/workspaces/${ws}/channels`, {
+      method: "POST",
+      json: { type: "private", name: "launch" },
+    })) as { status: number; body: Id };
+    expect(room.status).toBe(201);
+    const poster = await botWithToken(cookie, ws, "poster", ["chat:write"], room.body.id);
+    /** The same bot, listening with each scope alone, and with everything. */
+    const ears = new Map<string, { type: string; text: string }[]>();
+    const sockets: WebSocket[] = [];
+    const listen = async (name: string, token: string) => {
+      const heard: { type: string; text: string }[] = [];
+      ears.set(name, heard);
+      const socket = new WebSocket(`${base.replace("http", "ws")}/api/bot/socket?token=${token}`);
+      sockets.push(socket);
+      const hello = Promise.withResolvers<void>();
+      socket.onmessage = (event) => {
+        const frame = JSON.parse(String(event.data)) as {
+          type: string;
+          payload: { text?: string };
+        };
+        if (frame.type === "hello") hello.resolve();
+        else heard.push({ type: frame.type, text: frame.payload.text ?? "" });
+      };
+      await hello.promise;
+    };
+    const mint = async (scopes: string[]) => {
+      const minted = (await call(`/api/workspaces/${ws}/bots/${poster.id}/tokens`, {
+        method: "POST",
+        json: { name: scopes.join(" "), scopes },
+      })) as { status: number; body: { token: string } };
+      expect(minted.status).toBe(201);
+      return minted.body.token;
+    };
+    await listen("chat:write", poster.token);
+    for (const scope of BOT_SCOPES) {
+      if (scope !== "chat:write") await listen(scope, await mint([scope]));
+    }
+    await listen("all", await mint([...BOT_SCOPES]));
+
+    const said = (await call(`/api/workspaces/${ws}/channels/${room.body.id}/messages`, {
+      method: "POST",
+      json: { text: "<@poster> the launch code is on the wiki" },
+    })) as { status: number; body: Id };
+    expect(said.status).toBe(201);
+    await call(`/api/workspaces/${ws}/messages/${said.body.id}/reactions`, {
+      method: "POST",
+      json: { emoji: "eyes" },
+    });
+    // The rest, as the services that own them send them.
+    const ts = new Date().toISOString();
+    const user = { type: "user" as const, id: crypto.randomUUID() };
+    const at = { workspace_id: ws, channel_id: room.body.id };
+    const emit = (type: BotEventName, botId: string | null, payload: object) =>
+      booted.botEvents.emit({ type, botId, workspaceId: ws, ts, payload } as never);
+    await emit("channel.joined", poster.id, { ...at, channel_name: "launch", ts });
+    await emit("interaction.received", poster.id, { ...at, values: { answer: "mine" }, user });
+    await emit("session.completed", null, { workspace_id: ws, status: "ended", ts });
+    await emit("work_item.updated", null, { workspace_id: ws, title: "the launch", ts });
+
+    const deadline = Date.now() + 15_000;
+    while ((ears.get("all")?.length ?? 0) < BOT_EVENTS.length && Date.now() < deadline) {
+      await Bun.sleep(25);
+    }
+    await Bun.sleep(200);
+    for (const socket of sockets) socket.close();
+
+    const types = (name: string) => (ears.get(name) ?? []).map((one) => one.type).sort();
+    expect(types("chat:write")).toEqual([]);
+    expect(types("chat:read")).toEqual([
+      "app_mention",
+      "interaction.received",
+      "message.created",
+      "reaction.added",
+    ]);
+    expect(types("channels:read")).toEqual(["channel.joined"]);
+    expect(types("sessions:open")).toEqual(["session.completed"]);
+    expect(types("work:write")).toEqual(["work_item.updated"]);
+    expect(types("files:write")).toEqual([]);
+    expect(types("tools:call")).toEqual([]);
+    expect(types("all")).toEqual([...BOT_EVENTS].sort());
+    expect(JSON.stringify(ears.get("chat:read"))).toContain("the launch code is on the wiki");
   }, 60_000);
 
   test("a mention the native runtime hears is one an outside bot hears too", async () => {

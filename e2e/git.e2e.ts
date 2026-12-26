@@ -78,6 +78,30 @@ test("write a file, let the agent name the commit, commit it, and branch", async
     timeout: 30_000,
   });
 
+  // Where the project says its repository is, which this one never did (ADR-0200). A refused address
+  // says what it needs and stays in the box; a long one still fits a phone.
+  const fits = () => git.evaluate((panel) => panel.scrollWidth <= panel.clientWidth);
+  await git.getByRole("button", { name: "Add address" }).click();
+  const address = git.getByLabel("Repository URL");
+  await expect(address).toBeFocused();
+  await address.fill("https://me:a-token@github.com/you/nest.git");
+  await git.getByRole("button", { name: "Save" }).click();
+  await expect(git.getByRole("alert")).toContainText("no user name or token in it", {
+    timeout: 20_000,
+  });
+  await expect(address).toHaveValue("https://me:a-token@github.com/you/nest.git");
+  expect(await fits()).toBe(true);
+  const form = await new AxeBuilder({ page })
+    .include('[data-testid="repo-address-form"]')
+    .analyze();
+  expect(form.violations).toEqual([]);
+  const said = `https://github.com/you/${"nest-".repeat(12)}app.git`;
+  await address.fill(said);
+  await git.getByRole("button", { name: "Save" }).click();
+  await expect(git.getByTestId("repo-address")).toHaveText(said, { timeout: 20_000 });
+  await expect(git.getByRole("button", { name: "Change address" })).toBeFocused();
+  expect(await fits()).toBe(true);
+
   if (info.project.name !== "mobile") {
     const scan = await new AxeBuilder({ page }).include("main").analyze();
     expect(scan.violations).toEqual([]);

@@ -34,8 +34,23 @@ exactly one call: Perch mints a token, hands it to git or to the provider, and f
 (AGENTS.md §1.6, [connections](./connections.md)). Push sends the current branch; Open PR pushes and
 then asks the provider to open the pull request, answering with its number and URL.
 
+The token goes only to the host the connection is for
+([where its token goes](./connections.md#where-its-token-goes-with-git)): a push or a pull request
+for a repository somewhere else is refused with both hosts named, whatever the project's
+`repo_url` says.
+
 Without a connection, Push still works for a remote that needs no credential, and Open PR is
 disabled with a line saying why.
+
+### The repository's address
+
+The panel shows where the project says its repository is, and **Change address** changes it, for
+everybody who may work in the project (`PATCH /api/workspaces/{ws}/projects/{p}` with `repo_url`). Pull
+requests and deploys go by this address, and a connection has to be for the host in it. It can be an
+https address with no user name or token in it, or an ssh one; with a connection, prefer the https one.
+
+It does not change where a push goes. That is the checkout's own remote, which `git remote set-url
+origin …` changes in the terminal.
 
 ## All four at once (task 3.7)
 
@@ -43,14 +58,17 @@ An agent bot has nobody to press four buttons for it, so when its session finish
 steps run in one go: a branch of its own, the secret scan, the commit, the push, and the pull
 request. The gates are the same gates — a change with something that looks like a credential in it
 is not committed, and a push is checked against the workspace's policy — and each step that cannot
-happen stops there and says so on the card rather than being skipped quietly.
+happen stops there and says so on the card rather than being skipped quietly. A bot that names no
+`connection`, or only its provider, uses one that is for the repository's host and whose token the
+project's machine [may hold](connections.md#where-its-token-goes-with-git); without one the work is
+committed on its branch, and the card says why it was not pushed.
 
 ## The Pull Requests page (task 3.20)
 
 The drawer's **Pull requests** tab is the connection's, not Perch's: it reads them live, because
 Perch keeps no copy of a pull request and a copy would be a second answer that goes stale the moment
-somebody comments in the provider's own UI. Pick a connection and it lists what is open; open one
-and you get the three things a reviewer's decision is actually made of.
+somebody comments in the provider's own UI. Pick a connection and it lists what is open, or says why it
+could not; open one and you get the three things a reviewer's decision is actually made of.
 
 ```
 GET  /api/workspaces/{ws}/projects/{p}/pull-requests?connection_id=…
@@ -100,6 +118,10 @@ Everything the panel does is a route, so a script can do it too:
 | `GET/POST .../git/branches` | list, switch, create |
 | `POST .../git/push` | `{branch?, connection_id?}` |
 | `POST .../pull-request` | `{connection_id, title, body?, head?, base?}` |
+
+Both of the last two answer `422` for a repository on another host than the connection's, `409` when
+the runner is too old to be told which host that is (`details.reason` is `runner_outdated`) or cannot be
+reached, and `451` for a branch the policy protects.
 
 ## Not here yet
 

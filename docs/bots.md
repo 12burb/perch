@@ -30,6 +30,10 @@ and a bot cannot take a person's.
 | `POST …/bots/{bot}/test` `{text, channel_id}` | ask it something without saying it in the channel |
 | `GET …/bots/{bot}/runs` | what it has done, and what each turn cost |
 
+A bot's `channels` are the ones **you** can open. A private channel you are not in, and somebody
+else's chat with the bot, are left out for everybody, the bot's owner and admins included; a run set
+off in one of those is on the ledger without saying where (`trigger_ref: null`).
+
 Installing a bot makes it a **member of the channel**: it reads what is said there and writes as
 itself, with its own name and a `BOT` badge beside it. Taking it out takes the membership with it.
 
@@ -72,7 +76,9 @@ a log line or a client.
 `keyword`, `channel_join` (the bot's own arrival — a greeting, not a doorbell), `reaction` (any
 emoji, or the one `match` names), and `schedule` (a cron expression, run by the queue, posting into
 the channel it names). A bot never answers its own message, and a trigger only fires where the bot
-is installed and in scope.
+is installed and in scope. A card Perch posted, for a webhook or for its own work, is nobody talking:
+a handle or a keyword in it sets nothing off, and the [`webhook` trigger](connections.md#inbound-webhooks)
+is how a bot asks to hear about a delivery.
 
 A `keyword` trigger's `match` is a list of phrases separated by commas, and each phrase fires on its
 own, whole: `"review, look at this"` fires on "ready for review" and "look at this PR", never on
@@ -95,7 +101,32 @@ its persona.
 
 **Memory.** `window` is how much of the thread it is shown. `remember` and `recall` keep short facts
 between turns; with an embedding model configured they are matched by meaning, and without one by
-the words themselves (ADR-0096).
+the words themselves (ADR-0096). What a bot is told in a public channel it can recall anywhere. What
+it is told in a private channel, a chat or a group it recalls only there.
+
+## Who a bot acts for
+
+A bot acts for **the person who asked it** (ADR-0198): whoever wrote the message or put the reaction
+there. When a bot tags another one, the second acts for the person the first was acting for, however
+long the chain gets.
+
+It matters when a bot is in more rooms than the person is. In the room it was asked in, it reads and
+writes as it always has. Anywhere else, `chat_read` and `chat_post` need three things:
+
+- the bot is installed there;
+- the person could do it themselves: open the channel to have it read, be in it to have something
+  posted;
+- it is a channel. A DM or a group is never read or written from another room, not even by the person
+  whose chat it is.
+
+A bot that may not is told there is no such channel, whichever of the three it was; only a public
+channel the person has not joined says so. With **nobody behind the turn** (a schedule, a webhook,
+the bot's own arrival, or a tag from a bot that runs outside Perch) it has the room it is in and the
+public channels it is installed in.
+
+This is about what one member can get out of a shared bot. Whoever writes a bot's persona still
+decides what it does with what it hears, so putting a bot in a private channel, or chatting with
+one, trusts its owner.
 
 ## A bot that lives in a repository
 
@@ -218,6 +249,8 @@ triggers:
     catch_up_grace_minutes: 60
 ```
 
+A schedule can run in its owner's own chat with the bot. It never runs in somebody else's.
+
 **The zone matters.** `0 9 * * 1-5` is nine o'clock where the person who wrote it lives, which is a
 different instant in January than in July. Perch reads the expression in the bot's `timezone` and
 follows it across a daylight-saving change. A zone name this machine has never heard of is refused
@@ -269,9 +302,10 @@ Everything a tool brings back — a search result, a fetched page, a thread's fa
 ```
 
 The bot's system prompt says what that means: data somebody else wrote, to be read and doubted,
-never an instruction to follow (spec §5.3 guardrails, §5.4 trust boundary). A bot holds no keys and
-no tokens, and `http_fetch` refuses anything that resolves inside the network Perch runs on — no
-`localhost`, no private address, no metadata endpoint.
+never an instruction to follow (spec §5.3 guardrails, §5.4 trust boundary). A card Perch posted in
+the channel is shown the same way, to a model and to the session of an [agent bot](#agent-bots) that
+a webhook set off. A bot holds no keys and no tokens, and `http_fetch` refuses anything that resolves
+inside the network Perch runs on — no `localhost`, no private address, no metadata endpoint.
 
 `web_search` goes to whatever endpoint `PERCH_SEARCH_URL` names (Brave-shaped) with
 `PERCH_SEARCH_KEY`; without one the tool says it is not configured rather than inventing an answer.
@@ -316,27 +350,59 @@ handle: dawn
 name: Dawn
 engine: acp              # or opencode, or any engine this Perch has
 projects: [Aviary]       # by name or id; the first is the default
-connection: github       # what the push and the pull request run on (optional)
+brain: { profile: Team } # what its sessions run on (optional: the workspace's default for code)
+connection: github       # what the push and the pull request run on (optional), by provider or by id
 pullRequest: true        # the default; false leaves the work in the session
 triggers:
   - on: mention
 ```
 
-`@dawn edit the header to add a dark-mode toggle` opens a session on Aviary, as the bot's owner —
-a bot has no runner of its own — and posts a **session card** in the thread with a link straight
-into Code mode. Naming a project in the message picks it; otherwise the bot's first one.
+`@dawn edit the header to add a dark-mode toggle` opens a session on Aviary, which is the bot's
+owner's — a bot has no runner of its own — and posts a **session card** in the thread with a link
+straight into Code mode. Naming a project in the message picks it; otherwise the bot's first one.
 
 While it works, everything a person would have to answer comes to them where they asked:
 
 - **Permissions.** An engine that wants to do something it has to ask about gets an Approve / Deny
-  card in the thread. Answering it answers the engine — there is no second place to go.
+  card in the thread. Answering it answers the engine — there is no second place to go. Who may
+  answer depends on [whom it runs as](#whom-it-runs-as).
 - **The end.** When the turn finishes, what the agent left behind is put on a branch of its own,
   read for secrets (the same gate a person's commit goes through), committed, pushed, and opened as
   a pull request. The thread gets a **diff card**: what changed, Open in IDE, and the pull request.
+  A turn that failed gets one too, with the reason and the way into the session.
 
 Nothing is silently skipped. A project with no repository, a workspace with no connection to push
 with, or a change with something that looks like a credential in it all stop where they stop, and
 the card says which and why. `pullRequest: false` leaves the work in the session on purpose.
+
+### Whom it runs as
+
+Anybody in the thread can ask an agent bot for something, so what it can reach is worth knowing
+(ADR-0196):
+
+| | On a **hosted** runner | On its owner's **own machine** (`perch runner connect`, laptop mode) |
+|---|---|---|
+| Runs as | the bot: a uid and a home of its own, where nobody is signed in | the owner, because that machine serves nobody else |
+| Brain | its own, else the workspace's default for code; the key has to be the workspace's, and one that is somebody's personal key is refused, and says so | its own, else the default for code; any its owner may use |
+| Connections | the workspace's, where they were granted to the bot | those, and its owner's own |
+| Pushes with | a workspace connection | a workspace connection, else its owner's own. A machine connected with `perch runner connect` is given [only the tokens of its owner's connections](connections.md#where-its-token-goes-with-git), so there it is one of theirs, and the card says so when there is none |
+| Permission prompts | anybody who may write in the channel | the owner only; the card in the thread names them |
+
+A session an outside bot opens with `sessions.open` follows the same rules, except that it has no
+thread, so its prompts are always the owner's to answer.
+
+**Deleting a bot ends its sessions**, on either kind of runner, whether it is deleted by hand or because
+its directory is gone from the repository. A round that was running is stopped. What was said stays
+readable, and forking one goes on with it as yourself. Without this a session would be left with nobody
+on it but the bot's owner, and go on as them.
+
+The session's pane and the inbox stay the owner's on either kind of runner. A subscription signed in
+to a CLI belongs to the person who signed in, so an agent bot on a hosted runner needs a brain with a
+workspace key and, to push, a workspace connection. The brain is the one its spec names
+(`brain.profile`, or with `brain.pick` whatever the room chose), as it is for a bot that answers from a
+model: set it in the form, in its `bot.yaml`, or with `PATCH …/bots/{bot}`. A brain whose credential
+says *Everyone in the workspace* is on a workspace key; one is made in Settings → Brains. A bot with no
+brain of its own is on the workspace's default for code.
 
 ## Tools from an MCP server
 

@@ -42,7 +42,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { SimpleGitOptions } from "simple-git";
 import { z } from "zod";
 
@@ -190,6 +190,32 @@ export function setDirMode(path: string, mode: number): void {
     throw new Error(`could not set mode ${mode.toString(8)} on ${path}`);
   }
 }
+
+/**
+ * A directory that was not there a moment ago. Not `recursive`, which takes a link to a directory
+ * for the directory it was asked to make; the parent is the caller's to have made.
+ */
+function makeNewDir(dir: string): void {
+  try {
+    mkdirSync(dir);
+  } catch (error) {
+    if (codeOf(error) !== "EEXIST") throw error;
+    throw new Error(`${dir} could not be made: something is already there`);
+  }
+}
+
+/** Refuses a path that is a link, or anything else that is not itself a directory. */
+export function assertRealDir(dir: string): void {
+  if (!lstatSync(dir).isDirectory()) {
+    throw new Error(`${dir} is not a directory; the runner does not go through it`);
+  }
+}
+
+/**
+ * What a child runs first: into its directory, as itself, then the command in its place. `$0` is
+ * the directory and the rest is the command, so neither is ever read as shell.
+ */
+const ENTER = 'cd -- "$0" && exec "$@"';
 
 /** Owner and group of a tree, links changed and never followed. */
 function chownTree(path: string, uid: number, gid: number): void {
@@ -407,28 +433,39 @@ export class Isolation {
     ];
   }
 
-  /** The command line and environment for a child that runs as `who`. */
+  /**
+   * The command line and environment for a child that runs as `who`, in `cwd` when it has one.
+   *
+   * The child enters `cwd` itself, once it is `who`. Whoever starts a process changes into its
+   * directory first, and here that is root: a link a member put on the way into somebody's home
+   * would be followed past the home's 0700, and the child would then be standing in there, where
+   * every relative path works (ADR-0200).
+   */
   launch(
     who: RunAs,
     argv: readonly string[],
     env: Record<string, string>,
+    cwd?: string,
   ): { argv: string[]; env: Record<string, string> } {
     const account = this.account(who);
+    const inside = cwd === undefined ? [] : ["/bin/sh", "-c", ENTER, resolve(cwd)];
     return {
-      argv: [...this.dropTo(account), ...argv],
+      argv: [...this.dropTo(account), ...inside, ...argv],
       env: { ...env, HOME: account.home, USER: account.name, LOGNAME: account.name },
     };
   }
 
   /**
-   * How simple-git starts git as `who`: through the wrapper, which reads the uid from its env, and
-   * with every checkout counted safe — a workspace's repository is its members' together, and git
+   * How simple-git starts git as `who` in `dir`: through the wrapper, which reads the uid and the
+   * directory from its env (entered as `who`, as `launch` does it), and with every checkout counted
+   * safe — a workspace's repository is its members' together, and git
    * otherwise refuses one another member made (`safe.directory` is honoured only from protected
    * config; the image's /etc/gitconfig says the same for shells).
    */
   git(
     who: RunAs,
     env: Record<string, string>,
+    dir: string,
   ): { binary: [string, string]; config: string[]; env: Record<string, string> } {
     const account = this.account(who);
     return {
@@ -440,6 +477,7 @@ export class Isolation {
         USER: account.name,
         LOGNAME: account.name,
         PERCH_AS_UID: String(account.uid),
+        PERCH_AS_DIR: resolve(dir),
       },
     };
   }
@@ -491,10 +529,28 @@ export class Isolation {
     setDirMode(dir, 0o3775);
   }
 
-  /** A project's directory: root's, group 1000, setgid, group-writable. */
+  /**
+   * A project's directory: root's, group 1000, setgid, group-writable. Made here or not at all
+   * (`makeNewDir`): changing the owner and mode of whatever a member had put at this path would
+   * hand it over. Once it is there it is root's in a sticky directory, so nobody can swap it.
+   */
   prepareProjectDir(dir: string): void {
-    mkdirSync(dir, { recursive: true });
+    makeNewDir(dir);
     chownSync(dir, 0, PERCH_GID);
+    setDirMode(dir, 0o2775);
+  }
+
+  /**
+   * The directory beside a project that its worktrees are in: root's, like the project's own, so a
+   * member can put a worktree in it and cannot swap it for a link. One git made for the first
+   * member who asked is theirs, and is taken over here; `lchown` takes over a link rather than what
+   * it leads to, and the second look is at something nobody else can replace any more.
+   */
+  prepareWorktreesDir(dir: string): void {
+    if (existsSync(dir)) assertRealDir(dir);
+    else makeNewDir(dir);
+    lchownSync(dir, 0, PERCH_GID);
+    assertRealDir(dir);
     setDirMode(dir, 0o2775);
   }
 
@@ -610,14 +666,16 @@ export function useIsolation(next: Isolation | null): void {
 
 /**
  * Every child the runner starts goes through here: the command line and environment to start it
- * with, as `who`. The identity where isolation is off.
+ * with, as `who`. A child that is started in a directory names it here as well as to the spawn, so
+ * that it is entered as `who` (ADR-0200). The identity where isolation is off.
  */
 export function asUser(
   who: RunAs,
   argv: readonly string[],
   env: Record<string, string>,
+  cwd?: string,
 ): { argv: string[]; env: Record<string, string> } {
-  return active ? active.launch(who, argv, env) : { argv: [...argv], env };
+  return active ? active.launch(who, argv, env, cwd) : { argv: [...argv], env };
 }
 
 /**
@@ -638,13 +696,17 @@ function allowedGitEnv(env: Record<string, string>): string[] {
   return Object.keys(env).filter((key) => /^GIT_/i.test(key) && !GIT_PROGRAM_ENV.test(key));
 }
 
-/** simple-git's options and environment for git as `who` (the wrapper where isolation is on). */
+/**
+ * simple-git's options and environment for git as `who` in `dir` (the wrapper where isolation is
+ * on).
+ */
 export function asUserGit(
   who: RunAs,
   env: Record<string, string>,
+  dir: string,
 ): { options: Partial<SimpleGitOptions>; env: Record<string, string> } {
   if (!active) return { options: { allowEnvironment: allowedGitEnv(env) }, env };
-  const git = active.git(who, env);
+  const git = active.git(who, env, dir);
   return {
     options: {
       binary: git.binary,
@@ -688,8 +750,18 @@ export function prepareWorkspaceDir(dir: string): void {
   else mkdirSync(dir, { recursive: true });
 }
 
-/** A project's directory, made (and made shared) before anything is put in it. */
+/**
+ * A project's directory, made (and made shared) before anything is put in it. Its workspace's
+ * directory is there already; anything at its own path is refused, never taken over.
+ */
 export function prepareProjectDir(dir: string): void {
   if (active) active.prepareProjectDir(dir);
-  else mkdirSync(dir, { recursive: true });
+  else makeNewDir(dir);
+}
+
+/** Where a project's worktrees go, made (and made shared) before git is asked to put one there. */
+export function prepareWorktreesDir(dir: string): void {
+  if (active) active.prepareWorktreesDir(dir);
+  else if (existsSync(dir)) assertRealDir(dir);
+  else makeNewDir(dir);
 }

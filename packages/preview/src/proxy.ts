@@ -35,7 +35,7 @@ export type ProxyOptions = {
   path: string;
   request: Request;
   /**
-   * In path mode the browser's origin is Perch's and the path is prefixed, so a redirect to "/foo"
+   * In path mode every preview shares an origin and the path is prefixed, so a redirect to "/foo"
    * has to come back as "/p/<ws>/<port>/foo". Absent in wildcard mode, where the origin is the
    * preview's own and nothing needs rewriting.
    */
@@ -98,30 +98,71 @@ export function asUnpacked(headers: Headers): void {
   headers.delete("content-length");
 }
 
-/** The dev server's answer as the browser should see it. */
-export function downstreamResponse(
-  upstream: Response,
+/**
+ * The names of Perch's own cookies: better-auth's (`__Secure-` in front over https), and the
+ * preview's ticket and share. A cookie with no name is sent back as its value alone, and that can be
+ * spelled like one of these, so a leading `=` is looked past.
+ */
+const PERCH_COOKIE = /^[\s=]*(__[a-z-]+-)?(better-auth|perch)/i;
+
+/**
+ * A dev server's Set-Cookie as it may reach the browser; null when it may not. Cookies know hosts
+ * and not ports, so in path mode this one is sent to Perch as well, and in wildcard mode a Domain
+ * would send it there. A name Perch reads would be read as Perch's own.
+ */
+export function confineCookie(cookie: string): string | null {
+  if (PERCH_COOKIE.test(cookie)) return null;
+  return cookie
+    .split(";")
+    .filter((part, at) => at === 0 || !/^\s*domain\s*(=|$)/i.test(part))
+    .join(";");
+}
+
+/**
+ * The headers of a dev server's answer as the browser should see them, whichever lane brought it.
+ * What would reach past the preview itself — into the host's cookies, or over the other previews of
+ * a shared origin — stays behind (ADR-0197).
+ */
+export function downstreamHeaders(
+  upstream: Iterable<[string, string]>,
   options: { prefix?: string; target: ProxyTarget },
-): Response {
+): Headers {
   const headers = new Headers();
-  for (const [name, value] of upstream.headers) {
-    if (HOP_BY_HOP.has(name.toLowerCase())) continue;
+  for (const [name, value] of upstream) {
+    const key = name.toLowerCase();
+    // `Clear-Site-Data: "cookies"` clears the whole site's, which would sign the viewer out of Perch.
+    if (HOP_BY_HOP.has(key) || key === "clear-site-data") continue;
+    // It widens a service worker past its own directory: on a shared origin, over other previews.
+    if (key === "service-worker-allowed" && options.prefix) continue;
+    if (key === "set-cookie") {
+      const own = confineCookie(value);
+      if (own !== null) headers.append(name, own);
+      continue;
+    }
     headers.append(name, value);
   }
   asUnpacked(headers);
   // A dev server redirecting to its own origin means "somewhere else on me", which in path mode is
   // somewhere else under the prefix.
-  const location = upstream.headers.get("location");
+  const location = headers.get("location");
   if (location) {
     const rewritten = rewriteLocation(location, options);
     if (rewritten !== null) headers.set("location", rewritten);
   }
   // Nothing here is Perch's to cache, and a stale preview is a confusing preview.
   if (!headers.has("cache-control")) headers.set("cache-control", "no-store");
+  return headers;
+}
+
+/** The dev server's answer as the browser should see it. */
+export function downstreamResponse(
+  upstream: Response,
+  options: { prefix?: string; target: ProxyTarget },
+): Response {
   return new Response(upstream.body, {
     status: upstream.status,
     statusText: upstream.statusText,
-    headers,
+    headers: downstreamHeaders(upstream.headers, options),
   });
 }
 
@@ -137,7 +178,7 @@ export function rewriteLocation(
     const rest = location.slice(origin.length) || "/";
     return `${prefix}${rest.startsWith("/") ? rest : `/${rest}`}`;
   }
-  // A root-relative redirect is relative to the dev server's root, not Perch's.
+  // A root-relative redirect is relative to the dev server's root, not the preview origin's.
   if (location.startsWith("/") && !location.startsWith("//")) return `${prefix}${location}`;
   return null;
 }

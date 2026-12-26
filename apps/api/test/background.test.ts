@@ -5,9 +5,11 @@ import { join } from "node:path";
 import { schema } from "@perch/db";
 import { FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { insertChannel } from "../src/repos/channels.ts";
 import { getMessage, insertMessage } from "../src/repos/messages.ts";
+import { updateSession } from "../src/repos/sessions.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { decryptPush, subscribeAsBrowser, type UserAgent } from "./fixtures/push.ts";
@@ -250,6 +252,60 @@ describe("background sessions (task 3.17)", () => {
     const session = (await call(`/api/sessions/${sessionId}`)) as { body: { status: string } };
     expect(session.body.status).toBe("ended");
   }, 300_000);
+
+  test("a run whose owner has left the workspace wakes nobody (ADR-0199)", async () => {
+    sent.length = 0;
+    const robin = cookie;
+    const email = `wren-background-${Date.now()}@perch.test`;
+    const invite = (await call(`/api/workspaces/${ws}/invites`, {
+      method: "POST",
+      json: { email, role: "member" },
+    })) as { body: { accept_url: string } };
+    const signUp = await fetch(`${base}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({ name: "Wren", email, password: "correct horse battery staple" }),
+    });
+    cookie = cookiesFrom(signUp);
+    const wren = (await call("/api/me")) as { body: { id: string } };
+    const token = invite.body.accept_url.split("/invite/")[1] ?? "";
+    expect((await call(`/api/invites/${token}/accept`, { method: "POST" })).status).toBe(200);
+    const endpoint = `${pushService?.url.href}push/wren`;
+    await call("/api/me/push-subscriptions", {
+      method: "POST",
+      json: { endpoint, keys: ua.subscription },
+    });
+    await call(`/api/workspaces/${ws}/channels/${channel}/members`, { method: "POST", json: {} });
+    const started = (await call(`/api/workspaces/${ws}/projects/${project}/sessions/background`, {
+      method: "POST",
+      json: { prompt: "while I am here", engine: "nightly", channel_id: channel },
+    })) as { status: number; text: string; body: { id: string; card_message_id: string } };
+    expect(started.status, started.text).toBe(201);
+    await until(() => sent.length === 1);
+
+    cookie = robin;
+    expect(
+      (await call(`/api/workspaces/${ws}/members/${wren.body.id}`, { method: "DELETE" })).status,
+    ).toBe(204);
+    // The run goes on without them, and ends badly: news for the card, not for their phone.
+    await updateSession(booted.db.db, started.body.id, {
+      status: "error",
+      statusMessage: "it broke after they left",
+    });
+    await booted.bus.publish("session.status", {
+      workspaceId: ws,
+      sessionId: started.body.id,
+      status: "error",
+    });
+    const theirs = async () =>
+      (await getMessage(booted.db.db, started.body.card_message_id))?.blocks;
+    await until(async () => JSON.stringify(await theirs()).includes("it broke after they left"));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(sent).toHaveLength(1);
+    await booted.db.db
+      .delete(schema.messages)
+      .where(eq(schema.messages.id, started.body.card_message_id));
+  }, 180_000);
 
   test("a project that says never is never woken up", async () => {
     sent.length = 0;

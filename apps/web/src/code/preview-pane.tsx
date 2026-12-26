@@ -14,7 +14,7 @@ import { Button, EmptyState, Field, Input, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
-import { channelsQuery, previewsQuery } from "../lib/queries.ts";
+import { channelsQuery, previewReachQuery, previewsQuery } from "../lib/queries.ts";
 import { useContextChips } from "./context-store.ts";
 import { InspectorPanel, ScreenshotButton, useInspector } from "./inspector.tsx";
 
@@ -29,6 +29,24 @@ type ViewportName = keyof typeof VIEWPORTS;
 
 function message(error: unknown): string {
   return error instanceof RequestFailed ? error.message : t("common.error");
+}
+
+/**
+ * The origin a preview is on, the port a firewall or a `docker run -p` knows it by, and whether it is
+ * on another host than Perch, where Perch's session cookie does not reach it.
+ */
+function originOf(url: string): { origin: string; port: string; host: string; elsewhere: boolean } {
+  try {
+    const { origin, port, protocol, hostname } = new URL(url);
+    return {
+      origin,
+      port: port || (protocol === "https:" ? "443" : "80"),
+      host: hostname,
+      elsewhere: hostname !== window.location.hostname,
+    };
+  } catch {
+    return { origin: "", port: "", host: "", elsewhere: false };
+  }
 }
 
 /** The path part of a preview URL, which is what the address bar edits. */
@@ -72,6 +90,47 @@ function withTicket(url: string, ticket: string): string {
   } catch {
     return url;
   }
+}
+
+/** How often an open tab hands over a newer ticket; one lasts a quarter of an hour (ADR-0197). */
+const RENEW_MS = 5 * 60_000;
+
+/**
+ * Keeps a member let in for as long as the tab is open. On another host than Perch's only the ticket's
+ * cookie lets them in, and nothing there makes that last longer by itself: the tab brings a newer one,
+ * so once it is closed the last one runs out. It goes on in the background, because a page under
+ * preview is changed from another window.
+ */
+function useAdmission(props: {
+  workspaceId: string;
+  projectId: string;
+  port: number;
+  base: string;
+}) {
+  const queryClient = useQueryClient();
+  const { workspaceId, projectId, port, base } = props;
+  useQuery({
+    queryKey: ["preview-admission", workspaceId, projectId, base],
+    queryFn: async () => {
+      const { ports } = await queryClient.fetchQuery(previewsQuery(workspaceId, projectId));
+      const ticket = ports.find((one) => one.port === port)?.ticket;
+      if (ticket) {
+        // Another origin, so there is no answer to read; what counts is the cookie that comes back.
+        await fetch(withTicket(withPath(base, "/__perch/ticket"), ticket), {
+          mode: "no-cors",
+          credentials: "include",
+          cache: "no-store",
+          signal: AbortSignal.timeout(8_000),
+        });
+      }
+      return Date.now();
+    },
+    enabled: originOf(base).elsewhere,
+    staleTime: 60_000,
+    refetchInterval: (query) => (query.state.status === "error" ? 15_000 : RENEW_MS),
+    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: true,
+  });
 }
 
 /**
@@ -199,8 +258,8 @@ export function PreviewPane(props: {
     const own = ports.find((p) => p.configured && up(p));
     return asked ?? own ?? (command ? null : (ports.find(up) ?? null));
   }, [ports, props.port, command]);
-  // Our own history, because the iframe's is not ours to read: in wildcard mode the preview has an
-  // origin of its own — which is the point — and `contentWindow.history` is then off limits. Back
+  // Our own history, because the iframe's is not ours to read: the preview has an origin of its own —
+  // which is the point — and `contentWindow.history` is then off limits. Back
   // and forward walk the addresses this tab visited; the dev server's own in-page navigations are
   // invisible from here, and that is the price of the isolation.
   const [history, setHistory] = useState<string[]>(["/"]);
@@ -232,18 +291,23 @@ export function PreviewPane(props: {
         queryKey: ["workspace", props.workspaceId, "project", props.projectId, "previews"],
       }),
   });
+  // Null from an instance that has no address for previews; the tab says so rather than guess one.
   const base = chosen?.url ?? "";
+  const { origin, port: originPort, host, elsewhere } = originOf(base);
+  const reach = useQuery(previewReachQuery(origin));
+  const outOfReach = reach.data === false;
+  useAdmission({ ...props, port: chosen?.port ?? 0, base });
   // The ticket rides on the iframe's URL once and becomes a cookie on the preview's own origin,
   // where Perch's session cookie does not reach (ADR-0084). Every poll of the ports mints a fresh
   // one, and a fresh ticket is not a reason to navigate: the URL is fixed when the pane opens a
-  // port, a path or a reload, and holds until the next of those (ADR-0169).
+  // port, a path or a reload, or can show one after all, and holds until the next of those (ADR-0169).
   const ticket = useRef(chosen?.ticket ?? "");
   ticket.current = chosen?.ticket ?? "";
   const hasTicket = ticket.current !== "";
   // biome-ignore lint/correctness/useExhaustiveDependencies: the ticket is read through a ref on purpose, see above
   const src = useMemo(
     () => (base ? withTicket(withPath(base, path), ticket.current) : ""),
-    [base, path, nonce, hasTicket],
+    [base, path, nonce, hasTicket, outOfReach],
   );
 
   // A new port starts at the path the project's config named.
@@ -337,7 +401,10 @@ export function PreviewPane(props: {
           variant="ghost"
           size="sm"
           aria-label={t("preview.reload")}
-          onClick={() => setNonce((n) => n + 1)}
+          onClick={() => {
+            setNonce((n) => n + 1);
+            void reach.refetch();
+          }}
         >
           ↻
         </Button>
@@ -437,14 +504,16 @@ export function PreviewPane(props: {
         <Button variant="ghost" size="sm" onClick={() => setSharing((value) => !value)}>
           {t("preview.share")}
         </Button>
-        <a
-          className="rounded-md px-2 py-1 text-sm underline underline-offset-2"
-          href={src}
-          target="_blank"
-          rel="noreferrer"
-        >
-          {t("preview.newTab")}
-        </a>
+        {src ? (
+          <a
+            className="rounded-md px-2 py-1 text-sm underline underline-offset-2"
+            href={withTicket(src, ticket.current)}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {t("preview.newTab")}
+          </a>
+        ) : null}
       </div>
 
       {sharing && chosen ? (
@@ -457,7 +526,28 @@ export function PreviewPane(props: {
       ) : null}
 
       <div className="flex min-h-0 flex-1 justify-center overflow-auto rounded-md border border-border bg-bg-subtle">
-        {src ? (
+        {!src ? (
+          <p role="alert" className="p-4 text-sm text-danger">
+            {t("preview.noAddress")}
+          </p>
+        ) : outOfReach ? (
+          <div role="alert" className="flex flex-col items-start gap-2 p-4 text-sm">
+            <p className="font-medium text-danger">{t("preview.outOfReach", { origin })}</p>
+            <p className="text-fg-muted">
+              {elsewhere
+                ? t("preview.outOfReachNameHint", { host })
+                : t("preview.outOfReachHint", { port: originPort })}
+            </p>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={reach.isFetching}
+              onClick={() => void reach.refetch()}
+            >
+              {t("preview.tryAgain")}
+            </Button>
+          </div>
+        ) : (
           <iframe
             key={nonce}
             ref={frame}
@@ -468,10 +558,9 @@ export function PreviewPane(props: {
               framed ? { width: framed.width, height: framed.height, flex: "none" } : undefined
             }
             // §5.6: the minimum an app needs to run, and nothing that lets it out of the frame.
+            // `allow-same-origin` is the preview's own origin, which is never this page's.
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
           />
-        ) : (
-          <p className="p-4 text-sm text-fg-muted">{t("preview.unreachable")}</p>
         )}
       </div>
 

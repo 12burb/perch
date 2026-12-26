@@ -11,75 +11,50 @@
  *
  * So a credentialed git run carries its own configuration on the command line, which git reads
  * last: hooks off, every configured helper, askpass and signer dropped, Perch's helper answering for the remote's own
- * scheme and host only, TLS verification on, and no transport but the one the remote uses. Before a
+ * scheme and host only, TLS verification on, and no transport but the one the remote uses. A
+ * connection's token comes with the origins it is for, and goes to no other (ADR-0200). Before a
  * push, every effective push URL (`git remote get-url --push --all`, rewrites applied) must be https (plain
  * http only on this machine) or ssh, on the host the project was cloned from; a repository whose
  * own config reroutes or re-trusts the transport (a proxy, a CA, `sslVerify`) is refused.
  */
 import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { JSON_RPC_ERRORS, RunnerRpcError } from "@perch/events";
+import {
+  hostnameOf,
+  JSON_RPC_ERRORS,
+  originText,
+  type RemoteOrigin,
+  RunnerRpcError,
+  remoteOrigin,
+  sameHost,
+} from "@perch/events";
 import { z } from "zod";
 import { isolation } from "./identity.ts";
 
-export type RemoteOrigin = {
-  scheme: "https" | "http" | "ssh";
-  /** Lowercased, with a port only where it is not the scheme's default. */
-  host: string;
-};
+export { type RemoteOrigin, remoteOrigin } from "@perch/events";
 
 export type GitCredential =
   | { kind: "token"; username?: string | undefined; token: string }
+  /** A connection's token, and the origins the api says it is for (ADR-0200). */
+  | { kind: "connection"; username?: string | undefined; token: string; origins: string[] }
   | { kind: "ssh"; privateKey: string };
-
-const DEFAULT_PORT: Record<RemoteOrigin["scheme"], string> = {
-  https: "443",
-  http: "80",
-  ssh: "22",
-};
-
-function normalizeHost(scheme: RemoteOrigin["scheme"], hostname: string, port: string): string {
-  const name = hostname.toLowerCase();
-  return port && port !== DEFAULT_PORT[scheme] ? `${name}:${port}` : name;
-}
-
-/**
- * Where a git URL goes: `https://…`, `http://…`, `ssh://…`, or scp's `[user@]host:path`. Anything
- * else — a local path, `file://`, `ext::…`, a remote helper — is null: nothing to give a
- * credential to.
- */
-export function remoteOrigin(url: string): RemoteOrigin | null {
-  const text = url.trim();
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
-    let parsed: URL;
-    try {
-      parsed = new URL(text);
-    } catch {
-      return null;
-    }
-    const scheme = parsed.protocol.replace(/:$/, "").toLowerCase();
-    if (scheme !== "https" && scheme !== "http" && scheme !== "ssh") return null;
-    if (!parsed.hostname) return null;
-    return { scheme, host: normalizeHost(scheme, parsed.hostname, parsed.port) };
-  }
-  // scp-like: no scheme, a host before the first colon, and not `C:\…` or `::` (a remote helper).
-  const scp = /^(?:[^@/:\s]+@)?([^@/:\s]+):(?!:)/.exec(text);
-  if (scp?.[1] && scp[1].length > 1) return { scheme: "ssh", host: scp[1].toLowerCase() };
-  return null;
-}
-
-export function originText(origin: RemoteOrigin): string {
-  return `${origin.scheme}://${origin.host}`;
-}
-
-function hostnameOf(origin: RemoteOrigin): string {
-  return origin.host.replace(/^\[([^\]]+)\](?::\d+)?$/, "$1").replace(/:\d+$/, "");
-}
 
 /** This machine: where a test's git server or a laptop's own forge runs. */
 export function isLoopback(origin: RemoteOrigin): boolean {
   const name = hostnameOf(origin);
   return name === "localhost" || name === "::1" || /^127\.\d+\.\d+\.\d+$/.test(name);
+}
+
+/** What to do about a connection's push that would go over ssh; nothing to add for any other. */
+function overSshAdvice(origins: string[], origin: RemoteOrigin): string {
+  if (origin.scheme !== "ssh") return "";
+  const own = origins.find((one) => {
+    const at = remoteOrigin(one);
+    return at !== null && sameHost(at, origin);
+  });
+  return own
+    ? `. It goes over https: give origin the repository's https address (git remote set-url origin ${own}/OWNER/REPO.git) and push again, or push without a connection`
+    : `. If ${hostnameOf(origin)} is a name from an ssh config, Perch cannot know which host it stands for: push without a connection, or clone the project again from the repository's https address`;
 }
 
 /**
@@ -96,7 +71,13 @@ export function assertCredentialTransport(
       "a credential goes only to an https or ssh remote, and this one is neither",
     );
   }
-  if (auth.kind === "token") {
+  if (auth.kind === "connection" && !auth.origins.includes(originText(origin))) {
+    throw new RunnerRpcError(
+      JSON_RPC_ERRORS.invalidParams,
+      `this connection is for ${auth.origins.join(", ")}, and this repository's origin is on ${originText(origin)}; its token is not sent there${overSshAdvice(auth.origins, origin)}`,
+    );
+  }
+  if (auth.kind !== "ssh") {
     if (origin.scheme === "https" || (origin.scheme === "http" && isLoopback(origin)))
       return origin;
     throw new RunnerRpcError(
@@ -122,17 +103,11 @@ export function assertPushRemote(
   expected: RemoteOrigin | null,
 ): RemoteOrigin {
   const origin = assertCredentialTransport(auth, remoteOrigin(pushUrl));
-  if (expected) {
-    const same =
-      expected.scheme === origin.scheme
-        ? expected.host === origin.host
-        : hostnameOf(expected) === hostnameOf(origin);
-    if (!same) {
-      throw new RunnerRpcError(
-        JSON_RPC_ERRORS.invalidParams,
-        `origin now points at ${originText(origin)}, not ${originText(expected)} where this project came from; a credential is not sent there`,
-      );
-    }
+  if (expected && !sameHost(expected, origin)) {
+    throw new RunnerRpcError(
+      JSON_RPC_ERRORS.invalidParams,
+      `origin now points at ${originText(origin)}, not ${originText(expected)} where this project came from; a credential is not sent there`,
+    );
   }
   return origin;
 }
@@ -163,7 +138,7 @@ export function gitAuth(
     "protocol.ext.allow=never",
     "protocol.file.allow=never",
   ];
-  if (auth.kind === "token") {
+  if (auth.kind !== "ssh") {
     if (!origin) throw new Error("a token needs the remote it is for");
     return {
       config: [

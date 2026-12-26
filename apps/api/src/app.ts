@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { OpenAPIHono } from "@hono/zod-openapi";
 import { serveStatic } from "hono/bun";
 import { secureHeaders } from "hono/secure-headers";
+import { requireLiveCredential } from "./auth/credential.ts";
 import {
   clientAddress,
   crossOriginUpgrade,
@@ -96,13 +97,11 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
   // address, with X-Forwarded-For believed only from a trusted proxy.
   app.use("*", hostGuard(deps.env));
   app.use("*", clientAddress(new ProxyTrust(deps.env.trustedProxies)));
-  // Perch's own framing and isolation headers; a preview's response is the dev server's and must
-  // not inherit them, or the Preview tab could not frame it (spec §5.6).
+  // Perch's own framing and isolation headers; a preview hostname's response is the dev server's and
+  // must not inherit them, or the Preview tab could not frame it (spec §5.6).
   const headers = secureHeaders({ crossOriginEmbedderPolicy: false });
   app.use("*", (c, next) =>
-    isPreviewRequest(c.req.header("host"), new URL(c.req.url).pathname, deps.env.previewDomain)
-      ? next()
-      : headers(c, next),
+    isPreviewRequest(c.req.header("host"), deps.env.previewDomain) ? next() : headers(c, next),
   );
   app.use("/api/*", async (c, next) => {
     const requested = c.req.header("perch-version");
@@ -138,7 +137,8 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
     app.get("/api/runner/stream/:token", options.runnerChannel.streamHandler);
   }
   // Wildcard mode is decided on the Host header, so the preview proxy is mounted before the api's
-  // own routes: on a preview hostname, "/" is the dev server's, not Perch's (spec §5.6).
+  // own routes: on a preview hostname, "/" is the dev server's, not Perch's (spec §5.6). Path mode
+  // has a listener of its own (preview-app.ts); this one only points the way there.
   registerPreview(app, deps, options.ws);
   app.use("/api/*", authenticate(deps));
   // A write the session cookie authenticates comes from Perch's own pages (ADR-0172): a same-site
@@ -147,8 +147,15 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
 
   if (options.ws) {
     // Upgrades need a signed-in user (cookie or bearer); the §7.8 forbidden body is returned otherwise.
-    // A cookie-authenticated one must also come from Perch's own pages.
-    app.get("/api/ws", requireUser, crossOriginUpgrade(deps.env), options.ws.handler);
+    // A cookie-authenticated one must also come from Perch's own pages, and the credential is looked
+    // up in its own row, because the socket lives for as long as that does (ADR-0199).
+    app.get(
+      "/api/ws",
+      requireUser,
+      crossOriginUpgrade(deps.env),
+      requireLiveCredential(deps.credentials),
+      options.ws.handler,
+    );
     // Socket mode (spec §7.3; task 2.19): the bot's own token, not a person's session.
     app.get("/api/bot/socket", createBotSocket(deps, options.ws).handler);
     registerTerminal(app, deps, options.ws);

@@ -27,6 +27,9 @@ with them.
 
 Nobody joins an archived channel.
 
+Leaving the workspace takes you out of every channel in it, private ones included, and an invite back
+does not put you there again (ADR-0199). A private channel is kept when its last person leaves.
+
 ## Archiving
 
 Archiving takes a channel away from everybody in it, so it belongs to the people who answer for the
@@ -168,6 +171,10 @@ checks the answer against the block that asked: a select takes one of its own op
 its required fields, and a decision is one of the two words. Answering is writing in the channel, so
 it needs the same membership saying something does.
 
+An `approve_deny` may name the one person it is for, `only: {id, name}`: everybody else sees who it
+waits for instead of the buttons, and an answer from them is a `403` that leaves the question open.
+An agent asking to act on somebody's own machine posts one of those (ADR-0196).
+
 Two things then happen, and both matter.
 
 **The block is answered in place.** The answer is written into the block itself (`state`: who, when,
@@ -250,7 +257,7 @@ Profile → Notifications asks for permission once, and the subscription — an 
 push service that browser uses, plus the two keys — is stored against the person, one row per
 device.
 
-When somebody is named in a channel they are in, the push subscriber hears `message.created` on the
+When somebody is named in a channel they are in, in a workspace they are in, the push subscriber hears `message.created` on the
 bus and sends each of their devices one notification: who said it, the first line of what they said,
 and where to land. It is encrypted to that device's keys (RFC 8291, `aes128gcm`) and identified with
 a VAPID assertion (RFC 8292), so the push service carries ciphertext and learns nothing — not who it

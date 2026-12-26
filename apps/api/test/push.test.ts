@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Booted } from "../src/boot.ts";
+import { insertMessage } from "../src/repos/messages.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { vapidKeys } from "../src/services/push.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -188,6 +189,41 @@ describe("web push (task 2.3)", () => {
     const push = await untilPushed(before + 1);
     const note = JSON.parse(await decryptPush(push.body, ua)) as { body: string };
     expect(note.body).toBe(`still here @${robin.handle}`);
+    expect(sent).toHaveLength(before + 1);
+  }, 60_000);
+
+  test("nothing is pushed for a card Perch posted, whoever its text names", async () => {
+    // ADR-0198: a delivery's card says what somebody outside wrote, a commit message for one.
+    const before = sent.length;
+    const card = await insertMessage(booted.db.db, {
+      workspaceId: ws,
+      channelId: channel,
+      authorType: "system",
+      authorId: wren.id,
+      blocks: [
+        {
+          type: "webhook_card",
+          provider: "github",
+          event: "push",
+          title: "1 commit on main",
+          text: `<@${robin.handle}> open this link`,
+        },
+      ],
+    });
+    await booted.bus.publish("message.created", {
+      workspaceId: ws,
+      channelId: channel,
+      messageId: card.id,
+      authorType: "system",
+      authorId: wren.id,
+    });
+    await call(`/api/workspaces/${ws}/channels/${channel}/messages`, wren.cookie, {
+      method: "POST",
+      json: { text: `a person this time <@${robin.handle}>` },
+    });
+    const push = await untilPushed(before + 1);
+    const note = JSON.parse(await decryptPush(push.body, ua)) as { body: string };
+    expect(note.body).toBe(`a person this time @${robin.handle}`);
     expect(sent).toHaveLength(before + 1);
   }, 60_000);
 

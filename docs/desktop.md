@@ -26,6 +26,9 @@ the app's port (`perch dev --port 47160`, which the app then attaches to), or gi
 - Listens on `http://localhost:47160` (`--port` changes it). A fixed port keeps the origin stable, so the
   session cookie and passkeys survive restarts; `localhost` rather than `127.0.0.1` because passkeys need
   a domain as the relying party.
+- Shows [previews](previews.md) from `http://localhost:47161`, the port after the app's own, so that a
+  previewed page is never on the app's origin (ADR-0197). When something else has that port they go to a
+  free one.
 - If a Perch already answers on that port (a second launch, or `perch dev --port 47160`), the app opens a
   window on it instead of starting a second server.
 - Closing the window stops the server. On macOS the app menu has Quit and the Edit shortcuts.
@@ -37,7 +40,8 @@ the app's port (`perch dev --port 47160`, which the app then attaches to), or gi
   On Windows the binary has no console window: started from a shell it still writes to that shell's
   pipes, and started by a click (nothing attached) it writes everything, the server's log included, to
   `%USERPROFILE%\.perch\desktop\perch-desktop.log` (rotated once past 5 MB).
-- `--data-dir` and `--log-level` mirror `perch dev`.
+- `--data-dir` and `--log-level` mirror `perch dev`. Like the `perch` binary, the app reads no `.env`
+  and no `bunfig.toml` from the folder it is started in.
 - On Windows the window runs the platform's native event loop on the main thread and the server runs in
   a second process of the same binary (`perch-desktop --serve`, stopped when the window closes; ADR-0063
   explains why); on macOS and Linux the server runs in-process. `PERCH_DESKTOP_SERVER=child` picks the

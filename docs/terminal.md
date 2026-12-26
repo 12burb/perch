@@ -20,6 +20,9 @@ per person, that survives a reload, a closed drawer, and a dropped connection. S
   storage); reopening the drawer or reloading the page reattaches to it and replays the last
   64 KiB of output. **Reconnect** appears after a dropped connection and reattaches the same way,
   running process and scrollback included; only **New shell** discards the shell and starts another.
+- **It ends with your access.** Signing out, or revoking the api token it was opened with, closes the
+  terminal and keeps the shell for the usual while, so you find it again when you sign in. Leaving the
+  workspace, or being removed, ends the shell and everything running in it at once (ADR-0199).
 - **Run actions type here.** A quick action of the `run` kind (task 2.18) is typed into this
   terminal as soon as a shell is connected: at once when the drawer is already open, or when the
   shell it opens for the action connects.
@@ -51,9 +54,17 @@ browser ──ws /api/workspaces/{ws}/projects/{p}/terminal──▶ api ──J
    attributes, cursor position, colour queries) are stripped from the replay so a reattaching xterm
    does not answer them into the shell as keystrokes.
 
+5. The socket closes with `1008` when the session or api token that opened it ends, or the person's
+   membership does. The credential's row is looked at when the terminal opens, when something is typed
+   (a look up to a second old will do), and once a minute. While the database does not answer, an open
+   terminal goes on and every key arrives; the first look that is answered counts again. When somebody leaves, the api asks every
+   runner of the workspace for `pty.end`: open shells, ones waiting to be reopened, and tmux sessions a
+   restarted runner has forgotten. A removal that lands while a shell is starting ends that one too. A
+   runner that is away at that moment, or does not get it done, is asked again when it registers,
+   whether or not the api has restarted in between, unless the person is a member again by then.
+
 Query parameters: `cols` and `rows` (2–500 / 2–300, default 80×24) and `pty_id`. Unknown or exited
-`pty_id`s start a fresh shell. Closing the drawer does not kill the shell; `pty.close` is used when a
-person asks for a new one.
+`pty_id`s start a fresh shell. Closing the drawer does not kill the shell.
 
 ## Security
 
@@ -65,15 +76,22 @@ person asks for a new one.
   terminal route to anyone without `projects.update` in the workspace (a stranger gets 404).
 - The runner's data socket is authenticated with the runner's connect token like the control
   channel; a stream token pairs one socket with one terminal, once.
+- A project's variables cannot set `TMUX…` ones: the runner has to find a person's sessions again to
+  end them.
 - What you type is yours: the policy hook's denied command patterns bound `exec` (what agents
   run), not a person at their own shell.
 
 ## Tests
 
 - `apps/runner/test/pty.test.ts`: open, talk, resize, detach, reattach with scrollback, close, exit;
-  bad cwd, unknown token; tmux persistence (the same session comes back); the environment.
+  bad cwd, unknown token; tmux persistence (the same session comes back); the environment; ending
+  everything one person has in one workspace, tmux included.
 - `apps/api/test/terminal.test.ts`: the route in laptop mode (reattach after a reconnect, resize,
-  exit → `x`), a stranger gets 404, a local runner over a real stream socket.
+  exit → `x`), a stranger gets 404, a local runner over a real stream socket; removal, sign-out and a
+  revoked token while a terminal is open or opening; typing while the database is away; a removal
+  while the runner is.
+- `apps/api/test/leavers-shells.test.ts`: what a runner still has to end when it registers, across a
+  restart of the api and calls that fail.
 - `e2e/terminal.e2e.ts`: the acceptance criterion at both viewports — run a command, reload, see the
   same shell and its scrollback, click a printed path and land in the editor; axe clean.
 

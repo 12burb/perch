@@ -23,7 +23,7 @@ import { getChannel } from "../repos/channels.ts";
 import { getMessage, insertMessage, updateMessageBlocks } from "../repos/messages.ts";
 import { findProject } from "../repos/projects.ts";
 import { getSession, listEvents, updateSession } from "../repos/sessions.ts";
-import { findWorkspaceById } from "../repos/workspaces.ts";
+import { findMembership, findWorkspaceById } from "../repos/workspaces.ts";
 import { notify } from "./push.ts";
 import type { SessionService } from "./sessions.ts";
 import { WakeMemory } from "./wake-memory.ts";
@@ -230,6 +230,9 @@ export class BackgroundService {
 
     const session = await getSession(this.db, sessionId);
     if (!session) return;
+    // The run outlives its owner's place in the workspace; what it says is not theirs any more
+    // (ADR-0199).
+    if (!(await findMembership(this.db, session.workspaceId, session.userId))) return;
     const body =
       state === "needs_you"
         ? (block.waitingOn ?? "It is waiting on you")

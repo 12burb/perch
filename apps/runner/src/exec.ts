@@ -9,6 +9,7 @@ import { resolve } from "node:path";
 import type { RunnerRequestParams } from "@perch/events";
 import { childEnv } from "./env.ts";
 import { asUser } from "./identity.ts";
+import { collectOutputs } from "./output.ts";
 import { enforce, type RunnerPolicy } from "./policy.ts";
 import { projectDir } from "./projects.ts";
 
@@ -142,44 +143,6 @@ function cap(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}\n… [truncated]` : text;
 }
 
-/**
- * Collects a stream, up to `max` characters and one more to say there was more: the rest is read,
- * so the command is not blocked on a full pipe, and dropped, so a command that never stops writing
- * does not fill the runner's memory. `stop` abandons it (a killed shell's grandchildren may still
- * hold the pipe).
- */
-export function collect(
-  stream: ReadableStream<Uint8Array>,
-  max: number,
-): { text: Promise<string>; stop: () => void } {
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let out = "";
-  let stopped = false;
-  const text = (async () => {
-    try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        if (out.length <= max) {
-          out = (out + decoder.decode(value, { stream: true })).slice(0, max + 1);
-        }
-      }
-    } catch {
-      // cancelled
-    }
-    return out;
-  })();
-  return {
-    text,
-    stop: () => {
-      if (stopped) return;
-      stopped = true;
-      void reader.cancel().catch(() => {});
-    },
-  };
-}
-
 export async function exec(
   options: ExecOptions,
   params: RunnerRequestParams<"exec">,
@@ -205,17 +168,12 @@ export async function exec(
     params.user_id,
     argv,
     childEnv(process.env, { PERCH: "1", CI: process.env.CI ?? "1" }),
-  );
-  const proc = Bun.spawn(run.argv, {
     cwd,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    env: run.env,
-  });
+  );
   const max = options.maxOutputBytes ?? 1024 * 1024;
-  const out = collect(proc.stdout, max);
-  const err = collect(proc.stderr, max);
+  const { proc, out, err } = collectOutputs(max, (stdout, stderr) =>
+    Bun.spawn(run.argv, { cwd, stdin: "ignore", stdout, stderr, env: run.env }),
+  );
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;

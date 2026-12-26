@@ -37,7 +37,7 @@ import type { Logger } from "pino";
 import type { AppEnv } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import { recordHeartbeat, updateRunner } from "../repos/runners.ts";
-import { authenticateRunnerToken } from "../services/runners.ts";
+import { authenticateRunnerToken, getRunner, mayServe } from "../services/runners.ts";
 import type { WsServer } from "../ws/server.ts";
 import type { RunnerRegistry } from "./registry.ts";
 import { type SocketStream, StreamHub } from "./streams.ts";
@@ -234,6 +234,12 @@ export function createRunnerChannel(
     );
     session.link = link;
     deps.registry.attach(link, { workspaceId: session.runner.workspaceId });
+    // Looked at again now that it is on the list: taking its owner out of the workspace from here on
+    // finds it there, and doing so before this has taken the row (ADR-0199).
+    if (!(await mayServe(deps.db, await getRunner(deps.db, session.runner.id)))) {
+      await expel(session, "this machine is not one of the workspace's");
+      return;
+    }
     const wasOnline = session.runner.status === "online";
     await updateRunner(deps.db, session.runner.id, {
       status: "online",
@@ -343,6 +349,24 @@ export function createRunnerChannel(
     session.log.info({ reason }, "runner offline");
   }
 
+  /** Puts a machine out for good: its socket, its place in the registry, and its open streams. */
+  async function expel(session: Session, reason: string): Promise<void> {
+    session.ws.close(1008, reason);
+    streams.closeRunner(session.runner.id);
+    await teardown(session, reason);
+  }
+
+  // A member's own machines serve the workspace for as long as they are in it (ADR-0199). Their rows
+  // go with the membership, so none of these can come back with the token it has.
+  const stopWatching = deps.bus.subscribe("member.removed", async (event) => {
+    const { workspaceId, userId } = event.payload;
+    for (const session of [...sessions]) {
+      const { runner } = session;
+      if (runner.ownerUserId !== userId || runner.workspaceId !== workspaceId) continue;
+      await track(expel(session, "its owner has left the workspace"));
+    }
+  });
+
   const upgrade = upgradeWebSocket((c: Context<AppEnv>) => {
     const runner = c.get("runner");
     const log = c.get("log").child({ runner: runner?.id });
@@ -437,6 +461,7 @@ export function createRunnerChannel(
     },
     /** Closes every control socket; the registry entries go with them. */
     async close(): Promise<void> {
+      stopWatching();
       streams.closeAll();
       // Mark each runner offline here rather than waiting for its socket's own onClose: that
       // callback runs whenever the socket gets round to it, which may be after the database has

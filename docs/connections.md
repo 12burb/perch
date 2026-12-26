@@ -30,6 +30,41 @@ refused on its shape before Perch asks anyone anything.
 Server, a GitLab of your own. An empty box means the public one. It is stored with the connection,
 so every call Perch makes on it — the check above, a clone, a push, a pull request — goes there.
 
+### Where its token goes with git
+
+A workspace's connection is one credential that everybody in the workspace works through, and
+anybody may name a repository. So its token goes with git to the hosts the connection is **for**,
+and nowhere else (ADR-0200):
+
+- the service's own hosts, as its connector lists them in `git_hosts` (github.com for GitHub);
+- for a connection with an **API base** of its own, that host instead, with the same scheme and
+  port. When the API is on `api.` in front of the forge's name, as in `api.octocorp.ghe.com`, the
+  name without it counts too.
+
+A clone, push, pull request or an agent bot's push for a repository anywhere else is a `422` that
+names both hosts, before a token is minted; so is a connection to a service that hosts no
+repositories. What the project's `repo_url` says makes no difference to where the token may go: a
+push goes to whatever the checkout's `origin` is, and the runner checks that too, just before it
+pushes.
+
+**https and ssh addresses.** A token goes over https, so a clone on a connection needs the
+repository's https address. After that the two are one repository: a project whose address is the ssh
+one (cloned with the deploy key, say) can be pushed and have pull requests opened on a connection, as
+long as `origin` in the checkout is the https one. When it is not, the refusal says so; in the
+project's terminal, `git remote set-url origin https://github.com/you/nest.git` changes it.
+
+A host name that only an ssh config knows, such as `git@github.com-work:you/nest.git`, is refused:
+Perch cannot tell which host it stands for. Give the project the repository's https address instead,
+with **Change address** in the [Git panel](./git.md#the-repositorys-address). To push such a project
+on a connection as well, clone it again from that address: the runner sends a credential only to the
+host it cloned from.
+
+**A machine a member connected** (`perch runner connect`) is another host as well: what it is sent
+is its owner's to read. It is given the token of its owner's own connections. A clone on the
+workspace's connection, or with the workspace's deploy key, runs on the workspace's runner instead,
+and a push from such a machine needs a connection of your own, or none, which pushes with that
+machine's git sign-in. **Open PR** works there either way: Perch opens the pull request itself.
+
 An API base or MCP server you type is fetched by Perch's api, from the api's own network, so on a
 team instance it has to be a **public address** (ADR-0173): a URL whose host is, or resolves to,
 loopback, a private range, link-local (the cloud metadata address among them), carrier-grade NAT
@@ -96,7 +131,8 @@ you pressed Connect. Perch finishes only for **the person who started it, in a b
 Perch as them**, and only on the provider it was started for (RFC 6749 §10.12). An authorize link
 opened by somebody else — sent on, or pasted into the wrong window — is refused, and so is a
 browser with no Perch session: the state is spent either way, the code is never traded, and nobody's
-account is attached to a connection its owner did not start. A flow started from the SDK or the
+account is attached to a connection its owner did not start. So is somebody who has left the workspace
+since they pressed Connect. A flow started from the SDK or the
 CLI is finished the same way, in a browser signed in as you. The connection is recorded as made by
 whoever started it.
 
@@ -270,8 +306,10 @@ This is the manifest harness. It parses the file, then exercises what it claims:
 by its own webhook scheme must verify, the same delivery with one byte changed must not, and
 somebody else's secret must not. It also says when a lane does not add up — an `mcp_oauth` lane with
 no MCP server, a paste lane with no `test_path`, a provider that signs nothing at all. Errors mean
-Perch would not work with the file and exit 1; warnings mean somebody should look. Every connector
-in this repo is put through it in CI.
+Perch would not work with the file and exit 1; warnings mean somebody should look. A note says what a
+connection made with it is no use for: a manifest without `git_hosts` is not one for git, which is right
+for most providers and wrong for a GitLab or a Gitea of your own. Every connector in this repo is put
+through it in CI.
 
 ### What a manifest can say
 
@@ -285,10 +323,14 @@ Beyond the obvious fields:
 | `oauth.authorize_params` | what a provider needs on its authorize URL beyond the standard parameters — Google's `access_type=offline`, Atlassian's `audience`. The flow's own parameters (`state`, `redirect_uri`, `code_challenge`, …) are ignored here, so a manifest cannot redirect a person's code somewhere else |
 | `webhook.timestamp_prefix` | a provider whose timestamp rides inside the signature header — Stripe's `t=<ts>,v1=<hex>` |
 | `webhook.id_header` | absent when the provider puts the delivery id in the body rather than a header — Slack, Stripe |
+| `git_hosts` | where the provider's repositories are cloned from, as `host` or `host:port`: the only places a connection's token is given to git for. A forge of your own (GitLab, Gitea, Forgejo) needs it, `git_hosts: [gitlab.com]`; a provider without it is not one for git |
+| `db.read_only_params` | query parameters that put the provider's MCP server in a read-only mode of its own, for the [database panel](./shipping.md#database) — Supabase's `read_only: "true"` |
 | `account_field` | where the test call's answer says who the connection speaks as; a dotted path, for a provider that wraps it — Cloudflare's `result.id`, X's `data.username` |
 
 `api_base` and `mcp_url` can be overridden per connection, which is how a self-hosted Sentry or
-GitLab uses the same manifest as the hosted one.
+GitLab uses the same manifest as the hosted one. For a connector that has `git_hosts`, an `api_base` of a
+connection's own also says where its repositories are, in place of those hosts. It does not make a git
+host of a connector that has none.
 
 ## Inbound webhooks
 
@@ -368,3 +410,8 @@ triggers:
 ```
 
 The bot answers in the card's own thread, so what it says sits under what happened.
+
+That trigger is the only thing about a card that sets a bot off. A card's words are the provider's,
+and often somebody else's before that, such as a commit message from outside the team, so a handle or
+a keyword in them asks nothing of anybody: no bot is mentioned by a card, and no person is either.
+When a card is part of what a model is shown, it is marked as data somebody else wrote (ADR-0198).

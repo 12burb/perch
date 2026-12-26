@@ -25,6 +25,7 @@ import { findProject } from "../repos/projects.ts";
 import { getSession, listEvents, updateSession } from "../repos/sessions.ts";
 import { projectRunnerLink } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
+import { runsAs } from "./session-owner.ts";
 import type { SessionService } from "./sessions.ts";
 
 export type TestingLoopDeps = {
@@ -183,12 +184,14 @@ export class TestingLoopService {
       return null;
     }
 
+    // The tests are what the agent just wrote, so they run as the agent did (ADR-0196).
+    const as = runsAs(session, link);
     let cwd: string | undefined;
     if (session.worktree) {
       try {
         const raw = await runnerCall(link, "worktree.create", {
           workspace_id: project.workspaceId,
-          user_id: session.userId,
+          user_id: as,
           project: project.id,
           branch: session.worktree,
           base: project.defaultBranch,
@@ -205,7 +208,7 @@ export class TestingLoopService {
     try {
       const raw = await runnerCall(link, "exec", {
         workspace_id: project.workspaceId,
-        user_id: session.userId,
+        user_id: as,
         command,
         timeout: this.deps.testTimeoutMs ?? TEST_TIMEOUT_MS,
         // The worktree when the session has one, and otherwise the project's own directory,

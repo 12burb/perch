@@ -15,7 +15,7 @@ import {
   TUNNEL_HEAD_TIMEOUT_MS,
   type TunnelFrame,
 } from "@perch/events";
-import { asUnpacked } from "@perch/preview";
+import { downstreamHeaders } from "@perch/preview";
 import { z } from "zod";
 import { PerchError } from "../errors.ts";
 
@@ -86,6 +86,8 @@ export async function tunnelRequest(
   target: TunnelTarget,
   request: Request,
   path: string,
+  /** Path mode's `/p/<workspace>/<port>`, which the dev server's redirects are moved under. */
+  prefix?: string,
 ): Promise<Response> {
   const stream = await openStream(target, {
     path,
@@ -135,14 +137,11 @@ export async function tunnelRequest(
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        const headers = new Headers();
-        for (const [name, value] of frame.headers) {
-          if (STRIPPED.has(name.toLowerCase())) continue;
-          headers.append(name, value);
-        }
         // The runner's `fetch` unpacked it, as the api's does on the direct lane.
-        asUnpacked(headers);
-        if (!headers.has("cache-control")) headers.set("cache-control", "no-store");
+        const headers = downstreamHeaders(frame.headers, {
+          target: { host: "127.0.0.1", port: target.port },
+          ...(prefix ? { prefix } : {}),
+        });
         resolve(
           new Response(frame.status === 204 || frame.status === 304 ? null : body, {
             status: frame.status,

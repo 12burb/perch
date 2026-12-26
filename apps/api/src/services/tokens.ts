@@ -52,7 +52,13 @@ export async function revokeApiToken(db: Db, userId: string, id: string): Promis
   if (!(await deleteToken(db, userId, id))) throw PerchError.notFound("token");
 }
 
-export type ResolvedToken = { userId: string; scopes: ApiTokenScopes; workspaceId: string | null };
+export type ResolvedToken = {
+  id: string;
+  userId: string;
+  scopes: ApiTokenScopes;
+  workspaceId: string | null;
+  expiresAt: Date | null;
+};
 
 /** Looks a bearer token up by hash; expired or unknown tokens resolve to null. */
 export async function resolveApiToken(db: Db, token: string): Promise<ResolvedToken | null> {
@@ -63,5 +69,6 @@ export async function resolveApiToken(db: Db, token: string): Promise<ResolvedTo
   if (!row.lastUsedAt || now.getTime() - row.lastUsedAt.getTime() > 60_000) {
     await touchToken(db, row.id, now);
   }
-  return { userId: row.userId, scopes: row.scopes, workspaceId: row.workspaceId };
+  const { id, userId, scopes, workspaceId, expiresAt } = row;
+  return { id, userId, scopes, workspaceId, expiresAt };
 }

@@ -33,6 +33,13 @@ export async function findRunnerById(db: Db, id: string): Promise<Runner | null>
   return row ?? null;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The runner row behind a link; the in-process runner has none (its id is not a row id). */
+export async function findRunnerByLink(db: Db, linkId: string): Promise<Runner | null> {
+  return UUID.test(linkId) ? findRunnerById(db, linkId) : null;
+}
+
 export async function listRunners(db: Db, workspaceId: string): Promise<Runner[]> {
   return db.select().from(runners).where(eq(runners.workspaceId, workspaceId));
 }
@@ -49,6 +56,17 @@ export async function listRunnersVisibleTo(db: Db, workspaceId: string): Promise
 export async function deleteRunner(db: Db, id: string): Promise<boolean> {
   const rows = await db.delete(runners).where(eq(runners.id, id)).returning({ id: runners.id });
   return rows.length > 0;
+}
+
+/** Removes the machines somebody connected to a workspace; their tokens go with them (cascade). */
+export async function deleteRunnersOf(
+  db: Db,
+  workspaceId: string,
+  ownerUserId: string,
+): Promise<void> {
+  await db
+    .delete(runners)
+    .where(and(eq(runners.workspaceId, workspaceId), eq(runners.ownerUserId, ownerUserId)));
 }
 
 export async function updateRunner(

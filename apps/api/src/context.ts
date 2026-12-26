@@ -6,6 +6,7 @@ import type { Queue } from "@perch/jobs";
 import type { Vault } from "@perch/vault";
 import type { Logger } from "pino";
 import type { Auth } from "./auth/auth.ts";
+import type { Credential, CredentialWatch } from "./auth/credential.ts";
 import type { Env } from "./env.ts";
 import type { Flags } from "./flags.ts";
 import type { RunnerRegistry } from "./runners/registry.ts";
@@ -34,6 +35,7 @@ import type { PullRequestsService } from "./services/pull-requests.ts";
 import type { RaceService } from "./services/races.ts";
 import type { RepoIndexService } from "./services/repo-index.ts";
 import type { SessionService } from "./services/sessions.ts";
+import type { LeaversShells } from "./services/shells.ts";
 import type { SpecBotsService } from "./services/spec-bots.ts";
 import type { TestingLoopService } from "./services/testing-loop.ts";
 import type { VirtualKeysService } from "./services/virtual-keys.ts";
@@ -48,6 +50,8 @@ export type AppVariables = {
   userId?: string;
   user?: User;
   authKind?: "session" | "token";
+  /** Which session or api token that was: what a socket has to outlive its request with (ADR-0199). */
+  credential?: Credential;
   tokenScopes?: ApiTokenScopes;
   /** The workspace an api token was bound to when it was made (ADR-0162); unset for a wide one. */
   tokenWorkspaceId?: string;
@@ -67,7 +71,11 @@ export type Deps = {
   vault: Vault;
   queue: Queue;
   auth: Auth;
+  /** Closes a socket when the session or api token that opened it ends (ADR-0199). */
+  credentials: CredentialWatch;
   runners: RunnerRegistry;
+  /** Ends the shells of whoever leaves a workspace, on a runner that was away too (ADR-0199). */
+  shells: LeaversShells;
   /** The engines sessions can open on (task 1.8). */
   engines: EngineRegistry;
   sessions: SessionService;

@@ -12,7 +12,7 @@ import { gitBranchResultSchema, gitPushResultSchema, type RunnerLink } from "@pe
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
-import type { ConnectionsService } from "./connections.ts";
+import type { ConnectionsService, GitCredential } from "./connections.ts";
 import type { PolicyService } from "./policy.ts";
 import { runnerCall } from "./runners.ts";
 import type { SessionService } from "./sessions.ts";
@@ -43,6 +43,65 @@ export function repoSlug(repoUrl: string): { owner: string; repo: string } | nul
   const repo = parts.pop();
   const owner = parts.pop();
   return owner && repo ? { owner, repo } : null;
+}
+
+/**
+ * What a push authenticates with: a connection the member may use, minted for this one push
+ * (ADR-0070), or null when nobody named one. The connection is asked whether the project's
+ * repository is on a host it is for; `gitCredential` answers 422 when it is not (ADR-0200).
+ */
+export async function pushCredential(
+  deps: { connections: Pick<ConnectionsService, "connectionFor" | "gitCredential"> },
+  input: {
+    project: Project;
+    link: RunnerLink;
+    userId: string;
+    connectionId: string | undefined;
+  },
+): Promise<GitCredential | null> {
+  if (!input.connectionId) return null;
+  const { project, link, userId, connectionId } = input;
+  const connection = await deps.connections.connectionFor(
+    project.workspaceId,
+    userId,
+    connectionId,
+  );
+  if (!connection) throw PerchError.notFound("connection");
+  return deps.connections.gitCredential(connection, project.repoUrl, link.id, "push");
+}
+
+/** What a runner from before `kind: "connection"` answers a push that has one (ADR-0200). */
+const NOT_UNDERSTOOD = "invalid params for git.push";
+
+/**
+ * Every push Perch makes for somebody. A connection's token goes to the runner with the origins it
+ * is for, and the runner lets it reach no other, whatever the checkout's remote says by then. A
+ * runner too old to be held to that refuses the request, and gets no token another way.
+ */
+export async function pushBranch(input: {
+  project: Project;
+  link: RunnerLink;
+  userId: string;
+  branch: string;
+  credential: GitCredential | null;
+}): Promise<{ remote: string; branch: string }> {
+  try {
+    return gitPushResultSchema.parse(
+      await runnerCall(input.link, "git.push", {
+        workspace_id: input.project.workspaceId,
+        user_id: input.userId,
+        project: input.project.id,
+        branch: input.branch,
+        ...(input.credential ? { auth: { kind: "connection", ...input.credential } } : {}),
+      }),
+    );
+  } catch (error) {
+    if (!(error instanceof PerchError) || error.message !== NOT_UNDERSTOOD) throw error;
+    throw PerchError.conflict(
+      "this project's runner is older than Perch and cannot be told which host a connection is for, so it is not given the token; update the runner and push again",
+      { reason: "runner_outdated" },
+    );
+  }
 }
 
 /**
@@ -111,19 +170,23 @@ export async function openPullRequest(
   );
   if (!connection) throw PerchError.notFound("connection");
   const manifest = deps.connections.manifest(connection.provider);
-  const token = await deps.connections.tokenFor(connection);
+  // On a member's own machine the push goes out on that machine's git sign-in, and the token stays
+  // here for the provider's API: opening the pull request is the api's to do either way.
+  const credential = (await deps.connections.mayHold(connection, input.link.id))
+    ? await deps.connections.gitCredential(connection, project.repoUrl, input.link.id, "push")
+    : null;
+  const token =
+    credential?.token ?? (await deps.connections.repositoryToken(connection, project.repoUrl));
 
   const branch = await pushableBranch(deps, { ...input, branch: input.head });
   // Push first: a pull request for a branch the remote has never seen is not a pull request.
-  const pushed = gitPushResultSchema.parse(
-    await runnerCall(input.link, "git.push", {
-      workspace_id: project.workspaceId,
-      user_id: input.userId,
-      project: project.id,
-      branch,
-      auth: { kind: "token", token, username: "x-access-token" },
-    }),
-  );
+  const pushed = await pushBranch({
+    project,
+    link: input.link,
+    userId: input.userId,
+    branch,
+    credential,
+  });
   const head = pushed.branch;
 
   const base = apiBaseOf(manifest, connection.metadata.apiBase);
@@ -246,7 +309,8 @@ export class PullRequestsService {
     path: string,
     init: { method?: string; body?: unknown } = {},
   ): Promise<T> {
-    const slug = repoSlug(where.project.repoUrl ?? "");
+    const repoUrl = where.project.repoUrl ?? "";
+    const slug = repoSlug(repoUrl);
     if (!slug) {
       throw PerchError.validation("this project has no repository with an owner and a name");
     }
@@ -257,7 +321,7 @@ export class PullRequestsService {
     );
     if (!connection) throw PerchError.notFound("connection");
     const manifest = this.deps.connections.manifest(connection.provider);
-    const token = await this.deps.connections.tokenFor(connection);
+    const token = await this.deps.connections.repositoryToken(connection, repoUrl);
     const base = apiBaseOf(manifest, connection.metadata.apiBase);
     const call: FetchLike = this.deps.fetch ?? fetch;
 

@@ -6,6 +6,7 @@ import type { BusEvent } from "@perch/events";
 import type { Booted } from "../src/boot.ts";
 import { silentLogger } from "../src/logging.ts";
 import { getConnection } from "../src/repos/connections.ts";
+import { insertMembership } from "../src/repos/workspaces.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { ConnectionsService } from "../src/services/connections.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -336,6 +337,25 @@ describe("OAuth hardening (ADR-0173)", () => {
     );
     expect(wrongPath.location).toContain("error=");
     expect(decodeURIComponent(wrongPath.location)).toContain("another service");
+    expect(await mine(ada, "acme-mcp")).toEqual([]);
+  }, 60_000);
+
+  test("somebody who has left the workspace since cannot finish connecting to it (ADR-0199)", async () => {
+    const cy = await signUp("Cy", `cy-oauth-${Date.now()}@perch.test`);
+    await insertMembership(booted.db.db, { workspaceId: ws, userId: cy.id, role: "admin" });
+    const started = await start(cy, { provider: "acme-mcp", lane: "mcp", owner_type: "workspace" });
+    expect(started.status).toBe(200);
+    expect(
+      (await call(`/api/workspaces/${ws}/members/${cy.id}`, ada.cookie, { method: "DELETE" }))
+        .status,
+    ).toBe(204);
+    const before = tokenCalls(home).length;
+    const late = await call(
+      `/api/connect/callback/acme-mcp?code=cy-code&state=${encodeURIComponent(started.body.state)}`,
+      cy.cookie,
+    );
+    expect(late.location).toContain("error=");
+    expect(tokenCalls(home).length).toBe(before);
     expect(await mine(ada, "acme-mcp")).toEqual([]);
   }, 60_000);
 

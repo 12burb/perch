@@ -9,7 +9,7 @@ import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
 import { upsertGrant } from "../src/repos/connections.ts";
 import { type RunningServer, serve } from "../src/server.ts";
-import { mintToolToken } from "../src/services/mcp.ts";
+import { McpGateway, mintToolToken } from "../src/services/mcp.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /**
@@ -66,6 +66,9 @@ function upstreamServer(): Server {
   return server;
 }
 
+/** The gateway tokens the runner was handed, in the order sessions were opened there. */
+const handed: string[] = [];
+
 beforeAll(async () => {
   upstream = Bun.serve({
     port: 0,
@@ -103,16 +106,22 @@ beforeAll(async () => {
     { sessions: { silenceMs: 60_000 } },
   );
   projectsDir = mkdtempSync(join(tmpdir(), "perch-mcp-"));
-  booted.runners.attach(
-    createInProcessRunner({
-      projectsDir,
-      portsIntervalMs: 0,
-      sessions: {
-        agents: { fake: { name: "Fake Agent", command: process.execPath, args: [fixture] } },
-        defaultAgent: "fake",
-      },
-    }),
-  );
+  const runner = createInProcessRunner({
+    projectsDir,
+    portsIntervalMs: 0,
+    sessions: {
+      agents: { fake: { name: "Fake Agent", command: process.execPath, args: [fixture] } },
+      defaultAgent: "fake",
+    },
+  });
+  booted.runners.attach({
+    ...runner,
+    call: (method, params, options) => {
+      const { mcp_servers: servers = [] } = params as { mcp_servers?: { token?: string }[] };
+      for (const server of servers) if (server.token) handed.push(server.token);
+      return runner.call(method, params, options);
+    },
+  });
   running = serve(booted, { port, hostname: "127.0.0.1" });
   base = running.url;
 }, 60_000);
@@ -290,9 +299,13 @@ describe("the MCP gateway (task 1.17)", () => {
     expect(called).toContain("list_issues");
 
     // The invariant: what the runner held was Perch's token, not the provider's (AGENTS.md §1.6).
-    const bearer = /mcp github bearer: Bearer (\S+)/.exec(said)?.[1] ?? "";
-    expect(bearer).not.toBe("");
+    // The agent printed it, and everybody in the workspace can read what an agent printed, so the
+    // transcript has its name and not the bearer itself (ADR-0196).
+    expect(handed).toHaveLength(1);
+    const bearer = handed[0] ?? "";
     expect(bearer).not.toBe(PAT);
+    expect(said).toContain("mcp github bearer: Bearer [redacted: PERCH_GATEWAY_TOKEN]");
+    expect(said).not.toContain(bearer);
     expect(said).not.toContain(PAT);
     expect(said).not.toContain("github_pat_");
     gatewayToken = bearer;
@@ -312,6 +325,26 @@ describe("the MCP gateway (task 1.17)", () => {
     // tool call can carry.
     expect(JSON.stringify(rows)).not.toContain(PAT);
   }, 90_000);
+
+  test("an agent on this machine is sent to Perch's own port, and one elsewhere to the public URL", async () => {
+    // The public URL can be another port (docker -p) or a proxy that asks who is there: neither is
+    // any use to an agent running beside the api.
+    const gateway = new McpGateway({
+      db: booted.db.db,
+      bus: booted.bus,
+      log: booted.log,
+      connections: booted.connections,
+      secret: booted.env.sessionSecret,
+      publicUrl: "https://perch.example.com",
+      localUrl: "http://127.0.0.1:7372",
+    });
+    const urls = async (local: boolean) =>
+      (await gateway.serversFor({ workspaceId: ws, userId, sessionId, local })).map((server) =>
+        "url" in server ? server.url : "",
+      );
+    expect(await urls(true)).toEqual([`http://127.0.0.1:7372/mcp/${connectionId}`]);
+    expect(await urls(false)).toEqual([`https://perch.example.com/mcp/${connectionId}`]);
+  });
 
   test("a grant's allow-list decides what the session may call, and a refusal is audited", async () => {
     // Both tools, while the grant names none.

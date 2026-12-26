@@ -4,8 +4,10 @@
 # simple-git starts git as `<binary> [prefix] <args>` and takes nothing longer, so it cannot put
 # setpriv's own arguments in front of git. The runner (root) starts this instead, with the uid in
 # PERCH_AS_UID, and it drops to that uid, the shared group 1000, no supplementary groups, no
-# capabilities and no new privileges before it execs the command. Anyone but root running it gets
-# setpriv's refusal and nothing else.
+# capabilities and no new privileges before it execs the command. PERCH_AS_DIR is the directory git
+# works in, entered after the drop: root was already standing in it, and may have come through a link
+# the member could not have followed (ADR-0200). Anyone but root running this gets setpriv's refusal
+# and nothing else.
 set -eu
 uid="${PERCH_AS_UID:-}"
 case "$uid" in
@@ -14,5 +16,9 @@ case "$uid" in
     exit 126
     ;;
 esac
-unset PERCH_AS_UID
+dir="${PERCH_AS_DIR:-}"
+unset PERCH_AS_UID PERCH_AS_DIR
+if [ -n "$dir" ]; then
+  set -- /bin/sh -c 'cd -- "$0" && exec "$@"' "$dir" "$@"
+fi
 exec setpriv --reuid="$uid" --regid=1000 --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- "$@"

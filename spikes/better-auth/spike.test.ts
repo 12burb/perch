@@ -5,7 +5,7 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { genericOAuth } from "better-auth/plugins";
 import { drizzle } from "drizzle-orm/pglite";
-import { Events, OAuth2Server } from "oauth2-mock-server";
+import { Events, type MutableToken, OAuth2Server } from "oauth2-mock-server";
 import { authDdl, authSchema } from "./schema.ts";
 
 /**
@@ -131,11 +131,16 @@ describe("spike 0.4.6 better-auth on Bun (Drizzle adapter on PGlite)", () => {
   });
 
   test("generic OIDC: discovery → authorization code + PKCE → callback → session", async () => {
-    oidc.service.once(Events.BeforeTokenSigning, (token) => {
+    // Both tokens: the access token, then the id token, whose person has to be userinfo's too.
+    const asOidcUser = (token: MutableToken) => {
       token.payload.sub = "oidc-user-1";
       token.payload.email = "oidc@example.test";
       token.payload.email_verified = true;
       token.payload.name = "OIDC User";
+    };
+    oidc.service.once(Events.BeforeTokenSigning, (token: MutableToken) => {
+      asOidcUser(token);
+      oidc.service.once(Events.BeforeTokenSigning, asOidcUser);
     });
     oidc.service.once(Events.BeforeUserinfo, (userInfo) => {
       userInfo.body = {

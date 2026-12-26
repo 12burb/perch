@@ -13,9 +13,22 @@ const onOff = z
   .enum(["on", "off", "true", "false", "1", "0"])
   .transform((v) => v === "on" || v === "true" || v === "1");
 
+/** An empty value is an unset one, which is how a compose file passes on what nobody set. */
+const blankIsUnset = (value: unknown) => (value === "" ? undefined : value);
+
 const rawEnvSchema = z.object({
   PERCH_PUBLIC_URL: z.url().optional(),
   PERCH_PREVIEW_DOMAIN: z.string().min(1).optional(),
+  /**
+   * Where path-mode previews run (ADR-0197): the port of the listener that serves them and nothing
+   * else (7373), and the origin browsers reach it at. Laptop mode works the origin out from the
+   * public URL; a team instance names it, and without it (or a preview domain) serves no preview.
+   */
+  PERCH_PREVIEW_PORT: z.preprocess(
+    blankIsUnset,
+    z.coerce.number().int().min(1).max(65535).optional(),
+  ),
+  PERCH_PREVIEW_URL: z.preprocess(blankIsUnset, z.url().optional()),
   /**
    * The command a runner spawns to give an agent eyes on a preview (spec §5.6 "@playwright/mcp in
    * the runner attached to sessions when a preview is open"; task 3.21, ADR-0139). Unset means the
@@ -59,6 +72,8 @@ const rawEnvSchema = z.object({
     .enum(["trace", "debug", "info", "warn", "error", "fatal", "silent"])
     .default("info"),
   PERCH_LOG_PRETTY: onOff.optional(),
+  /** Set by `bun run dev`: this api serves Perch's own Vite dev server, on its port 5173. */
+  PERCH_WEB_DEV: onOff.optional(),
   PERCH_SESSION_SECRET: z.string().min(16).optional(),
   PERCH_OIDC_ISSUER: z.url().optional(),
   PERCH_OIDC_CLIENT_ID: z.string().optional(),
@@ -76,6 +91,8 @@ const rawEnvSchema = z.object({
   PERCH_FLAGS: z.string().optional(),
   /** Where a local Ollama is, when it is not on the default port (task 1.15). */
   PERCH_OLLAMA_URL: z.string().optional(),
+  /** Set by the one-container image (ADR-0195), never by hand. */
+  PERCH_CONTAINER_IMAGE: z.string().optional(),
   /** Where a bot's web_search goes (task 2.6): a Brave-shaped endpoint, and the key it takes. */
   PERCH_SEARCH_URL: z.string().optional(),
   PERCH_SEARCH_KEY: z.string().optional(),
@@ -102,10 +119,29 @@ const rawEnvSchema = z.object({
 
 export type PerchMode = "laptop" | "team";
 
+/** The preview listener's port when nobody names one: beside the one-container image's own 7372. */
+export const DEFAULT_PREVIEW_PORT = 7373;
+
+/**
+ * Perch's own web dev server, whose pages an api started by `bun run dev` takes for Perch's. It is
+ * also the port most projects' dev servers use, so nothing else trusts it (ADR-0197). Previews are
+ * kept off it in laptop mode, as they are off the public URL.
+ */
+export const WEB_DEV_PORT = 5173;
+export const WEB_DEV_ORIGINS: readonly string[] = [
+  `http://localhost:${WEB_DEV_PORT}`,
+  `http://127.0.0.1:${WEB_DEV_PORT}`,
+];
+
 export type Env = {
   mode: PerchMode;
   publicUrl: string;
   previewDomain: string | undefined;
+  /** The preview listener's port, and whether somebody chose it (ADR-0197). */
+  previewPort: number;
+  previewPortNamed: boolean;
+  /** The origin PERCH_PREVIEW_URL names, never Perch's own; `previewOriginOf` has the default. */
+  previewUrl: string | undefined;
   /** The command that gives an agent eyes on a preview (task 3.21); unset means off. */
   playwrightMcp: string | undefined;
   masterKey: string;
@@ -155,6 +191,8 @@ export type Env = {
   otlpEndpoint: string | undefined;
   logLevel: "trace" | "debug" | "info" | "warn" | "error" | "fatal" | "silent";
   logPretty: boolean;
+  /** Whether pages on WEB_DEV_PORT are Perch's own: only when Perch itself is being developed. */
+  webDev: boolean;
   oidc: { issuer: string; clientId: string; clientSecret: string } | undefined;
   allowLoopbackRedirects: boolean;
   /** Member-supplied URLs may reach private addresses (ADR-0173). */
@@ -164,6 +202,8 @@ export type Env = {
   commit: string | undefined;
   port: number;
   host: string;
+  /** Limits sign-in and sign-up per address even where NODE_ENV is not production. */
+  authRateLimit: boolean;
 };
 
 export class EnvError extends Error {
@@ -210,6 +250,54 @@ function deriveSessionSecret(masterKey: string): string {
   return new Bun.CryptoHasher("sha256").update(`perch-session:${masterKey}`).digest("base64");
 }
 
+/**
+ * PERCH_PREVIEW_URL as an origin. Previews run other people's pages, so an address on Perch's own
+ * origin is refused here rather than served: it is the one mistake that hands them the session.
+ */
+function parsePreviewUrl(
+  value: string | undefined,
+  publicUrl: string,
+  mode: PerchMode,
+): string | undefined {
+  if (value === undefined) return undefined;
+  const url = new URL(value);
+  if (!/^https?:$/.test(url.protocol) || url.pathname !== "/" || url.search || url.hash) {
+    throw new EnvError(
+      `PERCH_PREVIEW_URL is a scheme, a host and a port, with no path (https://perch.example.com:8443): ${value}`,
+    );
+  }
+  if (url.origin === new URL(publicUrl).origin) {
+    throw new EnvError(
+      `PERCH_PREVIEW_URL must differ from PERCH_PUBLIC_URL in its host or its port: previews never run on Perch's own origin (${url.origin})`,
+    );
+  }
+  if (mode === "laptop" && WEB_DEV_ORIGINS.includes(url.origin)) refuseWebDevPort();
+  return url.origin;
+}
+
+function refuseWebDevPort(): never {
+  throw new EnvError(
+    `previews cannot be on port ${WEB_DEV_PORT} in laptop mode: it is the port of Perch's own dev server (PERCH_PREVIEW_PORT, PERCH_PREVIEW_URL)`,
+  );
+}
+
+/**
+ * The origin browsers find path-mode previews at: the one that was named, or in laptop mode the
+ * public URL's own scheme and host at the port the listener has. A team instance has whatever proxy
+ * stands in front of it, so there it is named or there are no path previews.
+ */
+export function previewOriginOf(
+  env: Pick<Env, "mode" | "publicUrl" | "previewUrl">,
+  port: number,
+): string | undefined {
+  if (env.previewUrl || env.mode !== "laptop") return env.previewUrl;
+  const own = new URL(env.publicUrl).origin;
+  const url = new URL(own);
+  url.port = String(port);
+  // A proxy in front may have this very port for Perch: then previews need an address by name too.
+  return url.origin === own ? undefined : url.origin;
+}
+
 export function loadEnv(source: Record<string, string | undefined> = process.env): Env {
   const parsed = rawEnvSchema.safeParse(source);
   if (!parsed.success) {
@@ -224,6 +312,7 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
   }
   const masterKey = resolveMasterKey(mode, raw.PERCH_MASTER_KEY, dataDir);
   const publicUrl = (raw.PERCH_PUBLIC_URL ?? `http://localhost:${raw.PORT}`).replace(/\/$/, "");
+  if (mode === "laptop" && raw.PERCH_PREVIEW_PORT === WEB_DEV_PORT) refuseWebDevPort();
   const s3 =
     raw.PERCH_S3_ENDPOINT && raw.PERCH_S3_BUCKET && raw.PERCH_S3_KEY && raw.PERCH_S3_SECRET
       ? {
@@ -246,6 +335,9 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     mode,
     publicUrl,
     previewDomain: raw.PERCH_PREVIEW_DOMAIN,
+    previewPort: raw.PERCH_PREVIEW_PORT ?? DEFAULT_PREVIEW_PORT,
+    previewPortNamed: raw.PERCH_PREVIEW_PORT !== undefined,
+    previewUrl: parsePreviewUrl(raw.PERCH_PREVIEW_URL, publicUrl, mode),
     playwrightMcp: raw.PERCH_PLAYWRIGHT_MCP,
     masterKey,
     sessionSecret: raw.PERCH_SESSION_SECRET ?? deriveSessionSecret(masterKey),
@@ -289,6 +381,7 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     otlpEndpoint: raw.PERCH_OTLP_ENDPOINT,
     logLevel: raw.PERCH_LOG_LEVEL,
     logPretty: raw.PERCH_LOG_PRETTY ?? false,
+    webDev: mode === "laptop" && (raw.PERCH_WEB_DEV ?? false),
     oidc,
     allowLoopbackRedirects: raw.PERCH_ALLOW_LOOPBACK_REDIRECTS ?? mode === "laptop",
     outboundAllowPrivate: raw.PERCH_OUTBOUND_ALLOW_PRIVATE ?? mode === "laptop",
@@ -297,6 +390,8 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     commit: raw.PERCH_COMMIT,
     port: raw.PORT,
     host: raw.HOST,
+    // better-auth goes by NODE_ENV, which the one-container image leaves unset (ADR-0195).
+    authRateLimit: Boolean(raw.PERCH_CONTAINER_IMAGE),
   };
 }
 

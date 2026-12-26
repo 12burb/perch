@@ -2,9 +2,9 @@
  * preview_shares (spec §6; task 1.18). A share is a hash and an expiry, never the token itself.
  */
 import { type Db, type PreviewShare, schema } from "@perch/db";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, isNull } from "drizzle-orm";
 
-const { previewShares } = schema;
+const { memberships, previewShares } = schema;
 
 export async function insertShare(
   db: Db,
@@ -40,15 +40,25 @@ export async function getShare(db: Db, id: string): Promise<PreviewShare | null>
   return row ?? null;
 }
 
-/** Live shares for a project, newest first. A revoked share is gone from the card. */
+/**
+ * Live shares for a project, newest first. A revoked share is gone from the card, and so is one
+ * whose maker is no longer in the workspace, which opens nothing.
+ */
 export async function listSharesForProject(
   db: Db,
   workspaceId: string,
   projectId: string,
 ): Promise<PreviewShare[]> {
   return db
-    .select()
+    .select(getTableColumns(previewShares))
     .from(previewShares)
+    .innerJoin(
+      memberships,
+      and(
+        eq(memberships.workspaceId, previewShares.workspaceId),
+        eq(memberships.userId, previewShares.createdBy),
+      ),
+    )
     .where(
       and(
         eq(previewShares.workspaceId, workspaceId),

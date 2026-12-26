@@ -7,7 +7,7 @@
  * session's directory and the runner's policy.
  */
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
@@ -19,6 +19,7 @@ import type {
   SessionMode,
 } from "@perch/events";
 import { unifiedDiff } from "./diff.ts";
+import { readRegularFile, writeRegularFile } from "./files.ts";
 import { asUser, asUserFs, type RunAs } from "./identity.ts";
 import type { Notify } from "./notify.ts";
 import { projectRelative } from "./paths.ts";
@@ -233,6 +234,18 @@ function refuse(message: string): never {
   throw acp.RequestError.invalidParams({ details: message }, message);
 }
 
+/** `fn`, with what it throws answered to the agent as a refusal it can read. */
+function orRefuse<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (error) {
+    return refuse(error instanceof Error ? error.message : String(error));
+  }
+}
+
+/** The largest file an agent is handed whole: past this it is a dump, and has other ways in. */
+const MAX_AGENT_READ_BYTES = 32 * 1024 * 1024;
+
 /** Answers `allow` / `always` / `deny` with the agent's closest option; cancelled when the round was. */
 export function selectPermissionOption(
   options: acp.PermissionOption[],
@@ -348,7 +361,12 @@ export class AcpSession {
 
   /** Spawns the agent, initializes, opens the session; rejects when any of that fails. */
   static async open(options: AcpSessionOptions): Promise<AcpSession> {
-    const launch = asUser(options.user, [options.launch.file, ...options.launch.args], options.env);
+    const launch = asUser(
+      options.user,
+      [options.launch.file, ...options.launch.args],
+      options.env,
+      options.cwd,
+    );
     const [file = options.launch.file, ...args] = launch.argv;
     const proc = spawn(file, args, {
       cwd: options.cwd,
@@ -745,7 +763,11 @@ export class AcpSession {
     // the runner's own /proc, is theirs to be refused (ADR-0171).
     const content = asUserFs(this.options.user, () => {
       if (!existsSync(absolute)) refuse(`no such file: ${rel}`);
-      return readFileSync(absolute, "utf8");
+      const file = orRefuse(() =>
+        readRegularFile(absolute, { maxBytes: MAX_AGENT_READ_BYTES, name: rel }),
+      );
+      if (file.size > MAX_AGENT_READ_BYTES) refuse(`${rel} is too large to read this way`);
+      return file.bytes.toString("utf8");
     });
     if (params.line == null && params.limit == null) return { content };
     const lines = content.split("\n");
@@ -768,7 +790,7 @@ export class AcpSession {
     const existed = asUserFs(this.options.user, () => {
       const there = existsSync(absolute) && statSync(absolute).isFile();
       if (!existsSync(dirname(absolute))) refuse(`directory does not exist: ${dirname(rel)}`);
-      writeFileSync(absolute, params.content, "utf8");
+      orRefuse(() => writeRegularFile(absolute, Buffer.from(params.content, "utf8"), rel));
       return there;
     });
     this.options.notify?.({

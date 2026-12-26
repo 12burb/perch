@@ -8,6 +8,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { COMPILE } from "./compile-flags.ts";
 
 export const TARGETS = [
   "bun-linux-x64",
@@ -114,7 +115,7 @@ try {
       run([
         "bun",
         "build",
-        "--compile",
+        ...COMPILE,
         `--target=${target}`,
         "--define",
         `process.env.PERCH_VERSION=${JSON.stringify(version)}`,

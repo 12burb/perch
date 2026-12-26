@@ -4,31 +4,32 @@ Where the last session left the repository, what bit it, and what is next. Writt
 picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.md` and before
 `TASKS.md`; end your own session by updating it. Keep it short: the reasoning lives in the ADRs.
 
-## Where things stand (2026-12-22)
+## Where things stand (2026-12-25)
 
-- **v0.3.1 is the current release** and every task in `TASKS.md` is checked. Verify CI before trusting any
-  line here:
+- **v0.4.0 is the current release**, and every task in `TASKS.md` is checked. (v0.3.1 was versioned and
+  never published: the Release workflow has to be run. v0.4.0 carries both.) Verify CI before trusting
+  any line here:
   `curl -s https://api.github.com/repos/12burb/perch/commits/main/check-runs | jq '.check_runs[] | [.name, .conclusion]'`.
-- **The code review is two-fifths landed.** The 2026-09-24 review produced 366 findings, and
-  adversarial checks confirmed them. They were merged into 22 batches in three waves, where each
-  wave's batches own disjoint files. Wave 1 (7 batches, 96 fixes, one finding refuted) and the
-  runner isolation work landed at 96fe577: ADR-0170 (verified image downloads) through ADR-0178.
-  **15 batches remain**: wave 2 (bots-runtime, model-and-mcp-gateway, policy-git-ship,
-  realtime-membership, sessions-engines, preview-inspector, webhooks-and-spec-endpoints, web-chat,
-  ci-release) and wave 3 (runner-ops, runner-trust-api, events-cards-background, deploy-config,
-  web-work-settings, cli-laptop). Their ADR numbers are reserved in that order, ADR-0180 to
-  ADR-0194.
-- **A second audit landed before v0.3.1** (pull request 5): 78 fixes across the api, sessions, the
-  runner, the CLI, deployment and the web app, with ADR-0179 (how the supervisor reaches the Docker
-  socket). It worked from the code and not from the private plan, so some of the remaining batches'
-  findings are already fixed: check each against `main` before writing it. A team deployment made
-  before v0.3.1 has to take the new `supervisor` section of `deploy/docker-compose.yml`.
-- **The plan for those batches is private.** It lists unfixed security findings in released
-  versions, so it must never be committed to this public repository. The maintainer holds it as
-  `.review/perch-review-plan.md`. `.review/` is gitignored, so put the file there in your checkout.
-  If it is missing, ask the maintainer for it; do not re-run the review. The file carries the
-  working rules for each batch and the owner-side list, which goes to the maintainer only once
-  every batch has landed.
+- **A new code review replaces the old one.** The 2026-09-24 review's first wave landed at 96fe577
+  (ADR-0170 to ADR-0178), and a second audit landed before v0.3.1 (pull request 5, ADR-0179). The plan
+  for the rest was private and is lost, so on 2026-12-25 everything was reviewed again at v0.4.0, in 15
+  areas, and every finding was checked by a second reviewer. The new list is private too: it is in
+  `.review/perch-review-plan.md`, which is gitignored, and the maintainer has a copy. **Ask the
+  maintainer for it if `.review/` is empty.** It gives the order to work in, and for each finding the
+  evidence, the fix and a test. Nothing from it goes into this public repository before its fix does,
+  counts and descriptions of open findings included. ADR-0180 to ADR-0194 are unused: the old plan
+  had reserved them.
+- **Step 1 of that list has landed** (ADR-0196 to ADR-0201; not in a release yet): who may drive a
+  session and what it runs as, previews on an origin of their own, bots that act for the person who
+  asked, what ends when somebody leaves, where a connection's token and a root runner may go. What a
+  team or a container has to do when it upgrades is in `.changeset/`: a second port for previews, the
+  new compose file and `Caddyfile`, and the runner image together with the api's. Step 2 is next.
+- A team deployment made before v0.3.1 has to take the new `supervisor` section of
+  `deploy/docker-compose.yml`.
+- **Perch in one container** (D.2, ADR-0195): `deploy/Dockerfile.runner --target one`, published as
+  `ghcr.io/12burb/perch` since v0.4.0. CI starts and uses it on x64 and arm64.
+- **The scheduled scans are off.** GitHub disabled `security.yml` and `codeql.yml` after sixty days
+  without a commit; the last scan ran on 2026-11-30. The maintainer turns them on again under Actions.
 - **CI on 96fe577 had two red checks, fixed forward on 2026-09-30.** The Windows desktop smoke
   still read a `path` field that the request log no longer writes (ADR-0172 logs the route pattern
   instead). The daily image scan found brace-expansion and undici advisories in the npm that ships
@@ -77,6 +78,22 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 
 ## What bit us, so it does not bite you
 
+- A red test that "must be flaky" was right, twice. The flood test in `apps/runner/test/exec.test.ts`
+  was blamed on garbage collection first; it was Bun's pipe reader, which hands nothing over until the
+  pipe is empty (ADR-0201). Measure the mechanism before changing the test.
+- `mock.module` in a Bun test lasts for every file that runs after it, and the order differs between
+  machines. Put the real module back in `afterAll`, as `apps/web/test/session-pane.test.tsx` does.
+- A version bump is not a release. `chore(release)` only names it; `release.yml` has to be run with the
+  version (Actions → Release, or `gh api … /dispatches`). v0.3.1 was missed that way.
+- What works from source can be missing from the compiled binary: a package that reads a file from beside
+  its own code finds nothing there. Import the file `with { type: "file" }` and have `perch doctor` ask
+  for it, as `packages/bots/src/quickjs.ts` does.
+- Do not build arm64 under QEMU: downloads time out at random (ADR-0195).
+- Bun gives a process no environment at all when it cannot read the directory it starts in, and reads
+  `bunfig.toml` and `.env` from there when it can. In a container, never start it in a volume.
+- A pid read from a file means nothing across containers. What two containers share is the filesystem,
+  so the lock has to be the kernel's (ADR-0195).
+- A test container on `--network host` holds the port the tests think is free. Publish on another one.
 - `git stash` is shared by every worktree of a repository. Two agents stashing in parallel
   worktrees picked up each other's work. Set work aside by committing it on your own branch.
 - An agent running inside a Workflow must never be sent a message: the message resumes a second,
@@ -109,6 +126,29 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   `changeset version`, run `bun install` and commit the lock, or the next audit finds it stale.
 - Playwright in a sandbox: `PLAYWRIGHT_CHROMIUM_EXECUTABLE` names the browser; the gate script
   finds the newest one under `/opt/pw-browsers` when the variable is unset.
+- **`e2e/inspector.e2e.ts` fails in the `mobile` project on Chromium 159 and later, and the inspector
+  is not what is broken.** Chromium's device emulation is. From 159 on,
+  `Emulation.setDeviceMetricsOverride` with a scale factor other than 1 gives an iframe that runs in
+  its own process the wrong size: its box divided by the factor. The preview is such an iframe,
+  because Perch's own pages send `Origin-Agent-Cluster: ?1`.
+  - What the test sees at the Pixel 7's 2.625: a 374×438 box holds a page that thinks it is 142×167.
+    `cta.click()` goes to (54, 298), and pointerdown, mousedown and click all land on Perch's own
+    `<iframe>` element. The previewed page gets no event at all, so there is nothing for the client
+    to miss. (The pane's rounded, clipped box is part of it: in a plain box the size is as wrong, but
+    the click still arrives.)
+  - A real phone has its scale factor instead of emulating one. Chrome 159 started with
+    `--force-device-scale-factor=2.625` in a 390×844 window, with no override, passes the unmodified
+    spec. A raw touch there gives the page pointerdown, touchstart and click at (46, 90), and the
+    pane its selection. This was Chrome on Linux, not a phone in the hand.
+  - It is not Playwright's either. Chrome driven over a bare WebSocket does the same: 151 and 153 to
+    158 are right; 159, 160, 161 and 162.0.8237.0 are wrong. Playwright 1.63.0, 1.66.1 and
+    1.67.0-alpha-2026-12-24 change nothing, so the pin stays at 1.62.1, whose Chromium is 151.
+  - A Playwright that brings Chromium 159 or later (1.66.1 brings 161) turns this spec red in CI.
+    Before taking that bump, see whether Chromium has fixed it: `innerWidth` in the preview should be
+    the iframe's width.
+  - Where the sandbox's browser is that new, run the gate on the pinned one:
+    `export PLAYWRIGHT_BROWSERS_PATH="$HOME/pw" PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=`, then
+    `bunx playwright install chromium`, then `bun run gate`.
 - The Preview tab reloaded its page every four seconds (ADR-0169): each ports poll minted a fresh
   member ticket, the ticket was on the iframe's URL, and a new URL is a navigation. It showed
   only as the preview e2e spec failing under load; its trace (one document, a new HMR socket
@@ -119,8 +159,8 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 
 ## Open items, in order
 
-1. **The review's remaining 15 batches**: wave 2, then wave 3, following the private plan (see
-   above). Integrate each wave on one branch, run the full gate, and push it to `main` once.
+1. **The new review's findings**, in the order the private list gives (see above). Integrate each step
+   on one branch, run the full gate, and push it to `main` once.
 2. **Unit-test memory.** Watch the check job. If PGlite runs out of memory again inside the api
    workspace's own process, split that run further (by directory) or close what its tests open.
 3. **Renovate's regex managers** (`deploy/agents.json`, the Dockerfile's `BUN_VERSION`,
@@ -150,3 +190,17 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 - **2026-09-30.** Two red checks on 96fe577 were fixed forward: the Windows desktop smoke
   (route, not path) and npm-in-Node advisories (dated exceptions). The remaining plan was written
   out privately for the maintainer so that the work can continue from their own machine.
+- **2026-12-24/25.** Perch in one container, from a question to CI: three designs, one judged spec cut
+  down to the image and the lock it needs, then a review whose findings were reproduced before they
+  were fixed. better-auth went to 1.7.32 and Hermes to fixed PyJWT, certifi and Pillow, because the
+  whole image is scanned now and not only its CLIs.
+  Published as v0.4.0 the same night, at the third try, and checked signed out: the image, the installer,
+  and an upgrade from v0.3.0.
+- **2026-12-25.** Why the inspector spec fails on a phone's viewport in Chromium 159: the browser's
+  device emulation, not the inspector and not Playwright. No code and no pin changed; the evidence is
+  under "What bit us".
+- **2026-12-25.** The code was reviewed again at v0.4.0, to replace the lost plan.
+- **2026-12-26.** Step 1 of the new list, in five groups with a test that failed first for each fix,
+  then a review of the whole by people who had not written it, its findings fixed, and a last look for
+  ordinary use that the stricter rules had broken. The part on repository tokens, the database panel and
+  the runner's file operations had that last look only, not a review for gaps.

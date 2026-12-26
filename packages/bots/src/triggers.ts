@@ -216,6 +216,15 @@ export function firesOn(
   return null;
 }
 
+/**
+ * Something somebody in the room said. A card Perch posted is not (ADR-0198): its words are a
+ * provider's, or whoever named the thing it is about, so a commit message with a bot's name in it
+ * asks nothing of that bot. A bot that wants to hear about a delivery has the `webhook` trigger.
+ */
+function isSaid(event: TriggerEvent): event is Extract<TriggerEvent, { kind: "message" }> {
+  return event.kind === "message" && event.authorType !== "system";
+}
+
 function fires(
   bot: { id: string; handle: string },
   trigger: BotTrigger,
@@ -223,15 +232,11 @@ function fires(
 ): boolean {
   switch (trigger.on) {
     case "dm":
-      return (
-        event.kind === "message" &&
-        (event.channelType === "dm" || event.channelType === "group") &&
-        event.authorType !== "system"
-      );
+      return isSaid(event) && (event.channelType === "dm" || event.channelType === "group");
     case "mention":
-      return event.kind === "message" && event.mentions.includes(bot.handle.toLowerCase());
+      return isSaid(event) && event.mentions.includes(bot.handle.toLowerCase());
     case "keyword":
-      return event.kind === "message" && matchesKeyword(trigger, event.text);
+      return isSaid(event) && matchesKeyword(trigger, event.text);
     case "channel_join":
       // The bot's own arrival, not everybody else's: a greeting, not a doorbell (ADR-0096).
       return event.kind === "channel_join" && event.botId === bot.id;

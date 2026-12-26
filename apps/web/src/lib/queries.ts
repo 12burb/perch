@@ -58,6 +58,17 @@ export function membersQuery(workspaceId: string) {
   });
 }
 
+/** The invites a workspace is still waiting on (ADR-0199); for the people who may invite. */
+export function invitesQuery(workspaceId: string) {
+  return queryOptions({
+    queryKey: ["workspace", workspaceId, "invites"],
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/api/workspaces/{ws}/invites", { params: { path: { ws: workspaceId } } }),
+      ).invites,
+  });
+}
+
 /** What the audit page narrows by (task 4.5); an empty field is left out of the request. */
 export type AuditFilters = {
   action?: string;
@@ -756,6 +767,39 @@ export function previewsQuery(workspaceId: string, projectId: string) {
     enabled: workspaceId !== "" && projectId !== "",
     // A dev server comes up while somebody is looking at the tab; the poller is how they find out.
     refetchInterval: 4_000,
+  });
+}
+
+/**
+ * Whether this browser can reach the origin previews run on (ADR-0197). It is another port or
+ * another host than Perch's, so Perch being here says nothing about it: a container started without
+ * its second port published has a Preview tab and no previews. Any answer will do, and `no-cors`
+ * lets one count without its being ours to read.
+ *
+ * It decides whether there is a frame to show, and a yes stands until somebody reloads the preview: a
+ * frame that is showing has the page's state in it, which is not to be lost to one request that
+ * failed while a laptop's network was coming back.
+ */
+export function previewReachQuery(origin: string) {
+  return queryOptions({
+    queryKey: ["preview-reach", origin],
+    queryFn: async () => {
+      try {
+        await fetch(`${origin}/`, {
+          mode: "no-cors",
+          credentials: "omit",
+          cache: "no-store",
+          signal: AbortSignal.timeout(8_000),
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    enabled: origin !== "",
+    staleTime: (query) => (query.state.data === false ? 0 : Number.POSITIVE_INFINITY),
+    // Asked again while the answer is no: whoever publishes the port is looking at this tab.
+    refetchInterval: (query) => (query.state.data === false ? 5_000 : false),
   });
 }
 
