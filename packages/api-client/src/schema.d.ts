@@ -15583,6 +15583,8 @@ export type components = {
             runner_id: string | null;
             /** Format: uuid */
             user_id: string;
+            /** Format: uuid */
+            bot_id: string | null;
             engine: string;
             agent: string | null;
             engine_session_id: string | null;
@@ -17163,6 +17165,8 @@ export type components = {
             id: string;
             title: string;
             state: string;
+            /** Format: uuid */
+            user_id: string | null;
             engine: string | null;
             project: {
                 /** Format: uuid */

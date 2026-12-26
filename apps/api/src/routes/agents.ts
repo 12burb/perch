@@ -17,6 +17,8 @@ const agentSchema = z
     title: z.string(),
     /** A session's status, or a run's. */
     state: z.string(),
+    /** Whose session it is, which is who it waits for; null for a bot's run. */
+    user_id: z.uuid().nullable(),
     engine: z.string().nullable(),
     project: z.object({ id: z.uuid(), key: z.string(), name: z.string() }).nullable(),
     bot: z.object({ id: z.uuid(), name: z.string(), handle: z.string() }).nullable(),
@@ -75,6 +77,7 @@ export function registerAgents(app: OpenAPIHono<AppEnv>, deps: Deps): void {
           id: one.id,
           title: one.title,
           state: one.state,
+          user_id: one.userId,
           engine: one.engine,
           project: one.project,
           bot: one.bot,

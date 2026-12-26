@@ -42,6 +42,8 @@ export const sessionSchema = z
     project_id: z.uuid(),
     runner_id: z.uuid().nullable(),
     user_id: z.uuid(),
+    /** The bot this session is for, when one opened it: on a hosted runner it runs as the bot. */
+    bot_id: z.uuid().nullable(),
     engine: z.string(),
     /** Which program the engine runs: an ACP agent id, a CLI id; null means the runner's default. */
     agent: z.string().nullable(),
@@ -73,6 +75,7 @@ export function sessionBody(row: CodingSession): z.infer<typeof sessionSchema> {
     project_id: row.projectId,
     runner_id: row.runnerId,
     user_id: row.userId,
+    bot_id: row.botId,
     engine: row.engine,
     agent: row.agent,
     engine_session_id: row.engineSessionId,

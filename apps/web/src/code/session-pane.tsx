@@ -22,6 +22,7 @@ import { GitFork, Pencil, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import {
+  botsQuery,
   checkpointsQuery,
   fsKey,
   membersQuery,
@@ -165,6 +166,12 @@ export function SessionPane(props: SessionPaneProps) {
   const people = useQuery({ ...membersQuery(props.workspaceId), enabled: !mine });
   const owner =
     people.data?.find((one) => one.user_id === ownerId)?.name ?? t("session.theirs.someone");
+  // A bot's session is the bot's to look at, whoever has the bot: on a hosted runner it runs as it.
+  const botId = session.data?.bot_id ?? null;
+  const bots = useQuery({ ...botsQuery(props.workspaceId), enabled: !mine && botId !== null });
+  const bot = botId
+    ? (bots.data?.find((one) => one.id === botId)?.name ?? t("session.theirs.someBot"))
+    : undefined;
   const status = session.data?.status ?? "idle";
   const running = status === "running" || status === "needs_you";
   // The status as known (undefined while it loads) decides which permission is still live.
@@ -820,7 +827,7 @@ export function SessionPane(props: SessionPaneProps) {
               {spent}
               {stop}
             </div>
-            <ForkToContinue owner={owner} running={running} onFork={() => void fork()} />
+            <ForkToContinue owner={owner} bot={bot} running={running} onFork={() => void fork()} />
           </>
         )}
       </div>

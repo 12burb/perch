@@ -350,6 +350,29 @@ describe("a session on its owner's own machine (ADR-0196)", () => {
     );
   }, 60_000);
 
+  test("a round that waits for its owner can be stopped and forked, and the refusals say so", async () => {
+    // Ann is away and her agent waits on her. Bob is told to fork, and then what is in the way.
+    const mine = await open(ws, project, ann, "edit notes");
+    await untilStatus(ann, mine.id, "needs_you");
+    const permission = await permissionOf(ann, mine.id);
+    const answer = await call<Refused>(
+      `/api/sessions/${mine.id}/permissions/${permission}`,
+      bob.cookie,
+      { json: { answer: "allow" } },
+    );
+    expect(answer.body.error.message).toContain("fork it");
+    expect(answer.body.error.message).toContain("stop");
+    const fork = () =>
+      call<SessionBody & Refused>(`/api/sessions/${mine.id}/fork`, bob.cookie, { method: "POST" });
+    const early = await fork();
+    expect(early.status).toBe(409);
+    expect(early.body.error.message).toContain("anybody here may stop it");
+    // Which is so.
+    await call(`/api/sessions/${mine.id}/cancel`, bob.cookie, { method: "POST" });
+    await untilStatus(ann, mine.id, "idle");
+    expect((await fork()).status).toBe(201);
+  }, 60_000);
+
   test("another member cannot answer its permission prompt; its owner can", async () => {
     await call(`/api/sessions/${sessionId}/turns`, ann.cookie, { json: { text: "edit notes" } });
     await untilStatus(ann, sessionId, "needs_you");
@@ -618,6 +641,11 @@ describe("a session on a hosted runner (ADR-0196)", () => {
     });
 
     const { sessionId } = await mention(ws, room, bob, "home?");
+    // Whose session it is to look at, for a pane that says so.
+    expect((await call<SessionBody>(`/api/sessions/${sessionId}`, bob.cookie)).body).toMatchObject({
+      user_id: ann.id,
+      bot_id: bot,
+    });
     const reply = said(await untilDone(bob, sessionId));
     expect(reply).toContain(`home: ${join(homesDir, bot)}`);
     expect(reply).not.toContain(LOGIN);
@@ -731,7 +759,7 @@ describe("a session on a hosted runner (ADR-0196)", () => {
     const rows = await untilDone(bob, sessionId);
     expect(JSON.stringify(rows)).toContain("is one person's");
     // What it is told to do is what the next test does.
-    expect(JSON.stringify(rows)).toContain("brain on a workspace key");
+    expect(JSON.stringify(rows)).toContain("name a brain on a workspace key in its spec");
     expect(calls.slice(from).some((one) => one.method === "session.create")).toBe(false);
 
     // Ann's own session is on it. Bob's fork of that could never have taken a turn.
@@ -839,7 +867,7 @@ describe("a session on a hosted runner (ADR-0196)", () => {
     ).body.messages.filter((one) => one.author_type === "bot");
     expect(answers).toHaveLength(1);
     expect(answers[0]?.blocks[0]?.text).toBe(
-      "this bot's brain (Gone) is not here; pick another in the bot's settings",
+      "this bot's brain (Gone) is not here; its owner can name another in its spec (brain.profile)",
     );
     await spec(undefined);
   }, 90_000);

@@ -529,7 +529,9 @@ export class SessionService {
    */
   async fork(session: CodingSession, userId: string, by: ActorContext): Promise<CodingSession> {
     if (this.rounds.has(session.id)) {
-      throw PerchError.conflict("wait for the running round before forking");
+      throw PerchError.conflict(
+        "a round is running, and a session is forked between rounds; anybody here may stop it, or wait until it ends",
+      );
     }
     const project = await getProject(this.deps.db, session.workspaceId, session.projectId);
     if (!project) throw PerchError.notFound("project");
@@ -602,7 +604,9 @@ export class SessionService {
     // The slot is claimed before the first await: two turns arriving together both used to pass
     // this check, start two rounds, and leave the survivor untracked (ADR-0165).
     if (this.rounds.has(session.id) || this.starting.has(session.id)) {
-      throw PerchError.conflict("a round is already running", { status: session.status });
+      throw PerchError.conflict("a round is already running; wait until it ends, or stop it", {
+        status: session.status,
+      });
     }
     this.starting.add(session.id);
     let engine: Engine;
@@ -843,7 +847,9 @@ export class SessionService {
   ): Promise<{ files: string[] }> {
     requireSessionOwner(session, userId);
     if (this.rounds.has(session.id)) {
-      throw PerchError.conflict("wait for the running round before changing its diff");
+      throw PerchError.conflict(
+        "stop the running round, or wait until it ends, before changing its diff",
+      );
     }
     const rejects = decisions.filter((d) => d.action === "reject");
     if (rejects.length === 0) return { files: [] };
@@ -900,7 +906,7 @@ export class SessionService {
   ): Promise<{ turn: number; gitRef: string; files: string[] }> {
     requireSessionOwner(session, userId);
     if (this.rounds.has(session.id)) {
-      throw PerchError.conflict("wait for the running round before restoring");
+      throw PerchError.conflict("stop the running round, or wait until it ends, before restoring");
     }
     const row = await getCheckpoint(this.deps.db, session.id, turn);
     if (!row) throw PerchError.notFound("checkpoint", { turn });
@@ -1304,7 +1310,7 @@ export class SessionService {
       : null;
     if (profile && userId !== session.userId && !(await this.deps.brains.usable(profile, userId))) {
       throw PerchError.validation(
-        `a bot's session runs as the bot on a hosted runner, and the key behind ${profile.name} is one person's; pick a brain on a workspace key in the bot's settings`,
+        `a bot's session runs as the bot on a hosted runner, and the key behind ${profile.name} is one person's. The bot's owner can name a brain on a workspace key in its spec (brain.profile), or an admin can make one the default for code.`,
         { profile: profile.name },
       );
     }

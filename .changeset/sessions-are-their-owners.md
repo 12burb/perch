@@ -11,7 +11,9 @@
 A coding session is its owner's to drive. Everybody in the workspace still reads it, stops it and
 names it; sending a turn, answering a permission, restoring, rejecting a hunk and changing how hard
 it thinks are the owner's, and on somebody else's session the pane says whose it is and offers
-**Fork to continue** instead of a composer. A fork runs as whoever forked it, on a brain they may use.
+**Fork to continue** instead of a composer. A fork runs as whoever forked it, on a brain they may use;
+a round that waits on somebody who is away can be stopped by anybody and forked then. The lists say
+"Needs you" only to the person a session waits for.
 
 An agent bot on a hosted runner now runs as itself: it needs a brain with a workspace key, uses the
 workspace connections it was granted, and pushes with a workspace connection. The brain in an agent

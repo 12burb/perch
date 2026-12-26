@@ -94,6 +94,10 @@ export function secretHint(secret: string): string | null {
   return `${trimmed.slice(0, 2)}…${trimmed.slice(-4)}`;
 }
 
+/** What somebody on a brain with another person's key is told, whichever door they came by. */
+const NOT_YOURS =
+  "this brain's credential is not yours to use; pick another brain, or ask an admin for one on a workspace key";
+
 const AAD = (workspaceId: string) => `provider_credential:${workspaceId}`;
 
 export class BrainsService {
@@ -312,7 +316,9 @@ export class BrainsService {
     const profile = (await this.profiles(bot.workspaceId)).find((row) => row.name === wanted);
     if (!profile) {
       throw PerchError.validation(
-        `this bot's brain (${wanted}) is not here; pick another in the bot's settings`,
+        picked
+          ? `the brain picked here (${picked}) is not here any more; pick another, or go back to the bot's own`
+          : `this bot's brain (${wanted}) is not here; its owner can name another in its spec (brain.profile)`,
       );
     }
     return profile;
@@ -357,7 +363,7 @@ export class BrainsService {
     if (!profile.credentialId) return {};
     const credential = await this.credentialFor(profile.workspaceId, userId, profile.credentialId);
     if (!credential) {
-      throw PerchError.validation("this brain's credential is not yours to use", {
+      throw PerchError.validation(NOT_YOURS, {
         profile: profile.name,
       });
     }
@@ -390,7 +396,7 @@ export class BrainsService {
     }
     const credential = await this.credentialFor(profile.workspaceId, userId, profile.credentialId);
     if (!credential) {
-      throw PerchError.validation("this brain's credential is not yours to use", {
+      throw PerchError.validation(NOT_YOURS, {
         profile: profile.name,
       });
     }

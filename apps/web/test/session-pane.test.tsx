@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useActionQueue } from "../src/code/action-store.ts";
 import { api } from "../src/lib/api.ts";
-import { membersQuery, meQuery, sessionQuery } from "../src/lib/queries.ts";
+import { botsQuery, membersQuery, meQuery, sessionQuery } from "../src/lib/queries.ts";
 import { resetSocket } from "../src/lib/ws.ts";
 import { mount } from "./mini-dom.ts";
 
@@ -18,7 +18,9 @@ mock.module("@perch/ui/session", () => ({
       {props.waitingFor ?? "you"} {props.onRestore ? "restore" : "no-restore"}
     </pre>
   ),
-  ForkToContinue: (props: { owner: string }) => <section>{`fork of ${props.owner}`}</section>,
+  ForkToContinue: (props: { owner: string; bot?: string }) => (
+    <section>{`fork of ${props.bot ? `${props.bot}, ` : ""}${props.owner}`}</section>
+  ),
 }));
 const { SessionPane } = await import("../src/code/session-pane.tsx");
 
@@ -43,13 +45,20 @@ afterEach(() => {
   Reflect.set(api, "GET", realGet);
 });
 
-async function pane(options: { me: string; status?: string; onNeedOwnSession?: () => void }) {
+async function pane(options: {
+  me: string;
+  status?: string;
+  botId?: string;
+  onNeedOwnSession?: () => void;
+}) {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
   client.setQueryData(meQuery.queryKey, { id: options.me } as never);
   client.setQueryData(membersQuery("w").queryKey, [{ user_id: "ann", name: "Ann" }] as never);
+  client.setQueryData(botsQuery("w").queryKey, [{ id: "dawn", name: "Dawn" }] as never);
   client.setQueryData(sessionQuery("s").queryKey, {
     id: "s",
     user_id: "ann",
+    bot_id: options.botId ?? null,
     status: options.status ?? "idle",
     mode: "build",
     reasoning: "auto",
@@ -91,6 +100,16 @@ test("somebody else has whose it is and a fork, and nothing the api would refuse
   expect(page.all("section").map((one) => one.textContent)).toEqual(["fork of Ann"]);
   expect(page.all("pre")[0]?.textContent).toBe("Ann no-restore");
   await leave(page);
+});
+
+test("a bot's session is said to be the bot's, not one that runs as the person who has the bot", async () => {
+  const page = await pane({ me: "bob", botId: "dawn" });
+  expect(page.all("section").map((one) => one.textContent)).toEqual(["fork of Dawn, Ann"]);
+  await leave(page);
+  // One this reader may not see is still a bot's.
+  const unknown = await pane({ me: "bob", botId: "gone" });
+  expect(unknown.all("section").map((one) => one.textContent)).toEqual(["fork of a bot, Ann"]);
+  await leave(unknown);
 });
 
 test("Stop stays everybody's", async () => {

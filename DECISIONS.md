@@ -7584,7 +7584,10 @@ and nowhere else.
   it is checked where a block is answered, before the card says it was. The in-process runner of
   laptop mode is such a machine.
 - **The pane does not offer what would be refused.** On somebody else's session the composer gives way to whose
-  it is and "Fork to continue", and a prompt says who it waits for.
+  it is and "Fork to continue", and a prompt says who it waits for. A bot's session is said to be the bot's
+  (`bot_id` on the session), because on a hosted runner nobody's logins are in it. "Needs you" is said to the owner
+  alone, in the lists too. A round has to end before a fork, and one that waits on somebody who is away ends when
+  anybody stops it, so both refusals say that.
 - **Text is redacted across the join.** `redactStream` holds back only the end that could still become a listed
   value; the rest goes out at once, and what is held is written before any other event and at the end
   of the round. `record` no longer takes a text event, so the compiler keeps other ways in shut. The list also
