@@ -21,7 +21,7 @@ import type { FetchLike } from "../net/outbound.ts";
 import { findMember, getChannel } from "../repos/channels.ts";
 import { getMessage, usersByHandle } from "../repos/messages.ts";
 import { findMembership } from "../repos/workspaces.ts";
-import { mentionedHandles } from "../services/messages.ts";
+import { mentionedHandles, spokenBlocks } from "../services/messages.ts";
 import { notify, type PushDeps, type PushMessage } from "../services/push.ts";
 
 const { users, workspaces } = schema;
@@ -61,7 +61,7 @@ async function pushFor(
   const message = await getMessage(deps.db.db, messageId);
   // A card Perch posted is nobody talking, so it names nobody (ADR-0198).
   if (!message || message.authorType === "system") return;
-  const handles = mentionedHandles(message.blocks);
+  const handles = mentionedHandles(spokenBlocks(message));
   if (handles.length === 0) return;
   const channel = await getChannel(deps.db.db, message.channelId);
   if (!channel) return;

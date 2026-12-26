@@ -970,7 +970,7 @@ depends on the handle being derived from the email.
 
 ## ADR-0048: Passkeys bind to the public origin; better-auth logs ride pino; the Vite origin is trusted in laptop mode
 
-- Status: accepted
+- Status: accepted; amended by ADR-0197 (the Vite origin is trusted only by an api that `bun run dev` started)
 - Date: 2026-09-13
 - Task: 0.8
 
@@ -4062,8 +4062,7 @@ config and says why in `config_error`, exactly as it did at setup.
 
 ## ADR-0112: A bot outside Perch is a token, its installs, and a socket that tells it things
 
-- Status: accepted; amended by ADR-0199 (a bot token ends when whoever made it leaves)
-- Status: accepted; amended by ADR-0198 (scopes on the socket, the `system` actor)
+- Status: accepted; amended by ADR-0198 (scopes on the socket, the `system` actor) and ADR-0199 (a bot token ends when whoever made it leaves)
 - Date: 2026-09-16
 - Task: 2.19
 
@@ -4558,8 +4557,7 @@ better answer for the common case, and can be added later without moving this.
 
 ## ADR-0122: An agent bot's session belongs to the thread it came from
 
-- Status: accepted; amended by ADR-0196 (whom the session runs as, who answers it)
-- Status: accepted; amended by ADR-0200 (the only connection is a guess among git providers)
+- Status: accepted; amended by ADR-0196 (whom the session runs as, on which brain, who answers it, what ends it) and ADR-0200 (which connection it is pushed with)
 - Date: 2026-09-16
 - Task: 3.7
 
@@ -7571,19 +7569,30 @@ and nowhere else.
 - **An agent bot's session runs as the bot on a hosted runner.** The runner gives any id a uid and a home
   (ADR-0171), so the bot's id is the identity: no person's files or logins are there. It has the
   workspace connections granted to the bot, read each time so that revoking one takes effect at once,
-  and a brain on a workspace key; a brain on somebody's own key is refused with the reason. Its tests,
+  and a brain on a workspace key; a brain on somebody's own key is refused with the reason. Which brain is the
+  bot's to say, on either kind of runner and as it is for a native bot: what the room picked where the spec
+  allows it, else the spec's, else the workspace's default for code. Its tests,
   its commit and its push run as it does. Because an answer there acts with nobody's logins, anybody
   who may write in the thread may still give it. The same goes for a session opened over the Bot API.
+- **A bot's sessions end when it is deleted.** The delete takes the bot off their rows, which left the owner's name
+  alone on them: the next round, the testing loop's included, would have run the thread's request in the owner's
+  home. They are ended in the transaction that deletes the bot, wherever it ran, the round is stopped, and the
+  transcript says why; forking is how somebody goes on as themselves. `ended` is final for every session: a turn or a
+  round that was on its way does not bring one back.
 - **On its owner's own machine it runs as the owner**, since that runner serves nobody else, and only the
   owner answers its prompts, in the thread as in the pane. An `approve_deny` block may say `only: {id, name}`;
   it is checked where a block is answered, before the card says it was. The in-process runner of
   laptop mode is such a machine.
 - **The pane does not offer what would be refused.** On somebody else's session the composer gives way to whose
-  it is and "Fork to continue", and a prompt says who it waits for.
+  it is and "Fork to continue", and a prompt says who it waits for. A bot's session is said to be the bot's
+  (`bot_id` on the session), because on a hosted runner nobody's logins are in it. "Needs you" is said to the owner
+  alone, in the lists too. A round has to end before a fork, and one that waits on somebody who is away ends when
+  anybody stops it, so both refusals say that.
 - **Text is redacted across the join.** `redactStream` holds back only the end that could still become a listed
   value; the rest goes out at once, and what is held is written before any other event and at the end
   of the round. `record` no longer takes a text event, so the compiler keeps other ways in shut. The list also
-  covers the session's gateway bearer, the reason a round failed, and the round's trace.
+  covers the session's gateway bearer, the reason a round failed, and the round's trace. It is a list of values and
+  not of names: a project's own `OPENAI_API_KEY` and the brain's are two secrets.
 - **One list of names a project may not set** (`reservedEnv`): where a model provider is, an agent CLI's own
   settings, proxies and trust, and what a program loads as it starts. Writing one is a 422 that names it.
   Rows stored earlier are dropped for **sessions** and for **terminals**, which open in the home where people
@@ -7591,13 +7600,22 @@ and nowhere else.
   command, so its environment decides nothing the project does not already. A command that needs a proxy
   or `NODE_OPTIONS` sets it for itself, in the repository, where it is reviewed. `*_API_KEY` stays allowed, and
   so does `ENV`, which half of all projects use for their stage and shells read only interactively in POSIX mode.
+  The names were read off what they are for: the binaries and bundles of the CLIs in `deploy/agents.json` and
+  `ACP_AGENTS` at their pinned versions, Hermes' source, Goose's documentation, the shells, pagers, editors, git and
+  ssh of a terminal, and the lists glibc and sudo keep for the same reason. Where a prefix has no other use in a
+  project, the prefix is the rule (`CODE_ASSIST_`, `BASH_`, `GIT_TRACE`, `XDG_`), so a name the next version adds is
+  covered. Some names with an honest use are on it all the same, because an agent sends a sign-in there
+  (`DATABRICKS_HOST`, `GITLAB_INSTANCE_URL`); the refusal says where to set it instead.
 - **The policy is asked for a model wherever a session gets one**: when it is opened or forked, whatever opened it,
   and on every turn, inline rounds included. A refusal is the 451 and one `policy.violation`, and leaves an open
   session as it was. A channel's rules and a project's hold together. The workspace's document is asked
   first and the project's after it, not the two merged: any member may write a project's, and two lists of
   patterns compared as text can come out wider. A brain named beside a model has to be that model's, and
-  a model named without a brain, on an agent that is never told it, is asked about as `engine/default` too. An
-  embedding model reads a project's whole source, so it is held to the same rule; the index is built without it.
+  an agent that is never told its model is on the brain only through the brain's key, so without one (no brain, a
+  brain without a credential, an endpoint that takes no key) it is asked about as `engine/default` too, and the
+  brain's name on a list does not vouch for that. That refusal is met by people who never wrote a policy, so it says
+  what `engine/default` is and what to do. An embedding model reads a project's whole source, so it is held to the
+  same rule; the index is built without it.
 
 **Rejected.** Letting an owner share the driving of a session: it would lend out a uid, a home and
 every login in it, for which nobody has asked. A uid per sender inside one session: an engine is one process.
@@ -7615,13 +7633,19 @@ Refusing every `*_BASE_URL`: most of them are a project's own.
   a uid.
 - A session on the engine's own login is asked about as `engine/default`, because Perch cannot see what it runs. An
   allow-list refuses it unless it names it; a deny-list cannot see through it. OpenCode and Hermes are started on
-  the session's model; the other agents choose among a provider's models by their own settings.
+  the session's model; the other agents choose among a provider's models by their own settings, and one that does not
+  take that provider's key at all (Claude Code on an OpenAI brain) stays on its own sign-in unseen.
 - A secret the agent transforms, or breaks up with something other than text, is still not found (ADR-0103).
+- `OTEL_EXPORTER_OTLP_ENDPOINT` stays a project's: apps are pointed at their collector with it. An agent CLI whose
+  telemetry somebody turned on, or OpenCode, reports there too. That is what a session did, which the workspace
+  can read anyway, and not a credential.
+- A build tool's own variables (`RUSTC_WRAPPER`, `MAVEN_OPTS`, `GOFLAGS`) stay a project's: running its build is
+  running what the project says already.
 - `mergePolicies` is unchanged for everything that is not a model.
 
 ## ADR-0197: Previews never run on Perch's own origin, and end with the right they were opened by
 
-**Status:** accepted; amends ADR-0036, ADR-0084, ADR-0172 and ADR-0195 · **Task:** code review, previews · **Spec:** §1.6, §5.6, §7.1, §8
+**Status:** accepted; amends ADR-0036, ADR-0048, ADR-0084, ADR-0172 and ADR-0195 · **Task:** code review, previews · **Spec:** §1.6, §5.6, §7.1, §8
 
 **Context.** Path mode, the default, served previews at `/p/<workspace>/<port>/` on Perch's own
 origin. A previewed page is somebody's program running in the browser of whoever looks at it, and there
@@ -7737,7 +7761,10 @@ and not on the socket.
   `untrusted()`, and the session an agent bot opens for one gets the same wrapping, with a line that says
   what it is. That makes ADR-0119's last sentence true. A card puts nothing in a person's inbox or on
   their phone either. A tool's answer, which a bot posts into the thread as it came once somebody approves
-  the call, was a second way in: handles and keywords inside an `<untrusted>` span are not heard.
+  the call, was a second way in, and so was the reason a call failed: both go inside an `<untrusted>` span,
+  where handles and keywords are not heard. A bot's own cards are the third: the permission it asks for and how
+  its session ended are Perch's sentences around an agent's words, so of what a bot posts only its `text` blocks name
+  anybody.
 - **The Bot API has a `system` actor**, `{type: "system", name: "Perch"}`. It has no id. The row's author
   id is the admin who made the endpoint, or whoever started the race, and neither said what is on the card.
   `conversations.history` answers `author_id: null` for the same reason.
@@ -7761,9 +7788,10 @@ minted without the scope an event now takes stops hearing it, and needs to be mi
 **Not done.** What a bot does with what it hears is still its owner's to write: a persona may say to repeat
 a room's messages elsewhere, so putting a bot in a private channel trusts its owner, and `docs/bots.md`
 says so. A run acts with the person's access in the thread they asked in, and other people may have
-written there too, so what it was asked to read lands where all of them see it. An agent bot's session
-still runs as the bot's owner (ADR-0122). `global` memories with no message behind them (a schedule, the
-test chat) cannot be placed and are still recalled anywhere.
+written there too, so what it was asked to read lands where all of them see it. Whom an agent bot's
+session runs as is ADR-0196's: the bot on a hosted runner, its owner on the owner's own machine. `global`
+memories with no message behind them (a schedule, the test chat) cannot be placed and are still recalled
+anywhere.
 
 ## ADR-0199: What a membership gave ends when it does, and a socket ends with what opened it
 
@@ -7790,7 +7818,8 @@ nothing closed it when the session or token that let it in was over.
   it is. Nobody has to remember anything, and coming back brings a key back with them.
 - **A bot token is its maker's.** Any member can make a bot, private by default, and mint it a token,
   and an admin cannot see a private bot to revoke one. The price is that a bot an admin set up stops
-  answering when that admin leaves, until somebody mints it another token. A virtual key for a bot is
+  answering when that admin leaves, until somebody mints it another token. The list on the bot's card names who
+  made each token and says which ended and why, because that is where somebody looks. A virtual key for a bot is
   different: only admins mint them, every admin can see and revoke them, and it buys model calls, not
   the channels. It lives as long as the bot.
 - **The inbox and push ask the workspace, not only the channel**, before they tell anybody anything, and
@@ -7882,9 +7911,10 @@ program is started in. ADR-0171 had written the first one down as the api's to d
   owner's to read. It gets the tokens of its owner's connections and nobody else's. A clone with the
   workspace's connection or deploy key runs on a runner of the workspace's; Open PR there pushes with
   the machine's git sign-in while the token stays in the api.
-- **An agent bot's guess** takes a connection that is for the repository's host, and "the only one"
-  counts among git providers. That last one is never for the host by then: it is what lets the card say
-  which host it is for.
+- **An agent bot's guess** takes a connection that is for the repository's host and whose token the runner
+  may hold, so on its owner's machine a connection of the owner's goes before a workspace one somebody else
+  made. A provider's name in its spec is a guess of the same kind. "The only one" counts among git
+  providers, and is never for the host by then: it is what lets the card say which host it is for.
 
 **The database panel calls only functions that read.** The rule was the first word and a list of words
 that write, and a `select` runs whatever it calls. `read-only-sql.ts` takes a statement apart as

@@ -10,7 +10,7 @@ import { Badge, Button, SidebarSection, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
-import { agentsQuery } from "../lib/queries.ts";
+import { agentsQuery, meQuery } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
 
 /** What a row's state is called, and how loudly. */
@@ -40,6 +40,7 @@ function useLiveAgents(workspaceId: string): void {
 
 export function AgentsSection(props: { workspaceId: string }) {
   const agents = useQuery(agentsQuery(props.workspaceId));
+  const me = useQuery(meQuery);
   const queryClient = useQueryClient();
   useLiveAgents(props.workspaceId);
   const stop = useMutation({
@@ -73,7 +74,9 @@ export function AgentsSection(props: { workspaceId: string }) {
               <span className="truncate text-sm">{row.title}</span>
               <span className="flex items-center gap-1 text-xs text-fg-subtle">
                 <Badge tone={TONE[row.state] ?? "neutral"}>
-                  {t(`agents.state.${row.state}` as "agents.state.running")}
+                  {row.state === "needs_you" && row.user_id && me.data && row.user_id !== me.data.id
+                    ? t("agents.state.waiting")
+                    : t(`agents.state.${row.state}` as "agents.state.running")}
                 </Badge>
                 <span className="truncate">
                   {row.kind === "session"

@@ -350,7 +350,8 @@ handle: dawn
 name: Dawn
 engine: acp              # or opencode, or any engine this Perch has
 projects: [Aviary]       # by name or id; the first is the default
-connection: github       # what the push and the pull request run on (optional)
+brain: { profile: Team } # what its sessions run on (optional: the workspace's default for code)
+connection: github       # what the push and the pull request run on (optional), by provider or by id
 pullRequest: true        # the default; false leaves the work in the session
 triggers:
   - on: mention
@@ -368,6 +369,7 @@ While it works, everything a person would have to answer comes to them where the
 - **The end.** When the turn finishes, what the agent left behind is put on a branch of its own,
   read for secrets (the same gate a person's commit goes through), committed, pushed, and opened as
   a pull request. The thread gets a **diff card**: what changed, Open in IDE, and the pull request.
+  A turn that failed gets one too, with the reason and the way into the session.
 
 Nothing is silently skipped. A project with no repository, a workspace with no connection to push
 with, or a change with something that looks like a credential in it all stop where they stop, and
@@ -381,17 +383,26 @@ Anybody in the thread can ask an agent bot for something, so what it can reach i
 | | On a **hosted** runner | On its owner's **own machine** (`perch runner connect`, laptop mode) |
 |---|---|---|
 | Runs as | the bot: a uid and a home of its own, where nobody is signed in | the owner, because that machine serves nobody else |
-| Model | a brain on a workspace key; one on somebody's personal key is refused, and says so | any brain its owner may use |
+| Brain | its own, else the workspace's default for code; the key has to be the workspace's, and one that is somebody's personal key is refused, and says so | its own, else the default for code; any its owner may use |
 | Connections | the workspace's, where they were granted to the bot | those, and its owner's own |
-| Pushes with | a workspace connection | a workspace connection, else its owner's |
+| Pushes with | a workspace connection | a workspace connection, else its owner's own. A machine connected with `perch runner connect` is given [only the tokens of its owner's connections](connections.md#where-its-token-goes-with-git), so there it is one of theirs, and the card says so when there is none |
 | Permission prompts | anybody who may write in the channel | the owner only; the card in the thread names them |
 
 A session an outside bot opens with `sessions.open` follows the same rules, except that it has no
 thread, so its prompts are always the owner's to answer.
 
+**Deleting a bot ends its sessions**, on either kind of runner, whether it is deleted by hand or because
+its directory is gone from the repository. A round that was running is stopped. What was said stays
+readable, and forking one goes on with it as yourself. Without this a session would be left with nobody
+on it but the bot's owner, and go on as them.
+
 The session's pane and the inbox stay the owner's on either kind of runner. A subscription signed in
 to a CLI belongs to the person who signed in, so an agent bot on a hosted runner needs a brain with a
-workspace key (Settings → Brains) and, to push, a workspace connection.
+workspace key and, to push, a workspace connection. The brain is the one its spec names
+(`brain.profile`, or with `brain.pick` whatever the room chose), as it is for a bot that answers from a
+model: set it in the form, in its `bot.yaml`, or with `PATCH …/bots/{bot}`. A brain whose credential
+says *Everyone in the workspace* is on a workspace key; one is made in Settings → Brains. A bot with no
+brain of its own is on the workspace's default for code.
 
 ## Tools from an MCP server
 

@@ -307,6 +307,10 @@ function modelRules(
   ];
 }
 
+/** What a session is asked about when nobody told its agent what to run on (ADR-0196). */
+const OWN_LOGIN = "engine/default";
+const ON_ITS_OWN_LOGIN = "this would run on the agent's own sign-in, whose model Perch cannot see";
+
 /** A project's rule by its key, which is the same key in any case (`citext`). */
 function ofProject(
   rules: Readonly<Record<string, ModelRule>> | undefined,
@@ -364,7 +368,10 @@ export function evaluate(policy: Policy, request: PolicyRequest): PolicyDecision
         return {
           allow: false,
           rule: `${denied.where}.deny`,
-          reason: `${request.ref} is not allowed here`,
+          reason:
+            request.ref === OWN_LOGIN
+              ? `${ON_ITS_OWN_LOGIN}, and that (${OWN_LOGIN}) is not allowed here. Pick a brain with a key.`
+              : `${request.ref} is not allowed here. Pick another brain.`,
         };
       }
       const missing = rules.find(
@@ -374,7 +381,10 @@ export function evaluate(policy: Policy, request: PolicyRequest): PolicyDecision
         return {
           allow: false,
           rule: `${missing.where}.allow`,
-          reason: `${request.ref} is not on this ${missing.whose}'s list of models`,
+          reason:
+            request.ref === OWN_LOGIN
+              ? `${ON_ITS_OWN_LOGIN}, and this ${missing.whose} lists the models it allows. Pick a brain with a key, or ask an admin to make one the default for code or to add ${OWN_LOGIN} to the list.`
+              : `${request.ref} is not on this ${missing.whose}'s list of models. Pick another brain, or ask an admin to add it.`,
         };
       }
       return ALLOWED;

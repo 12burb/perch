@@ -197,13 +197,21 @@ describe("the model a session runs on", () => {
     await workspacePolicy('models: { allow: ["ollama/*"] }');
     const refused = await call<Refused>(sessionsOf(open.id), ada, { json: {} });
     expect(refused.status).toBe(451);
-    expect(refused.body.error.message).toContain("engine/default");
+    // Nothing in the app is called that, so the refusal says what it is and both ways out.
+    const { message } = refused.body.error;
+    expect(message).toContain("agent's own sign-in");
+    expect(message).toContain("Pick a brain with a key");
+    expect(message).toContain("to add engine/default to the list");
+    await workspacePolicy('models: { deny: ["engine/default"] }');
+    const denied = await call<Refused>(sessionsOf(open.id), ada, { json: {} });
+    expect(denied.status).toBe(451);
+    expect(denied.body.error.message).toContain("Pick a brain with a key");
     await workspacePolicy('models: { allow: ["ollama/*", "engine/default"] }');
     expect((await call(sessionsOf(open.id), ada, { json: {} })).status).toBe(201);
   }, 30_000);
 
   test("a name an agent is never told is not what it runs on", async () => {
-    // An ACP agent takes no model from Perch. With no brain it is on its own login, whatever the
+    // An ACP agent takes no model from Perch. With no brain it is on its own sign-in, whatever the
     // request calls it, so calling it local does not make it so.
     const acp = (model?: typeof LOCAL) =>
       call<Refused>(sessionsOf(open.id), ada, {
@@ -218,6 +226,55 @@ describe("the model a session runs on", () => {
     await workspacePolicy('models: { deny: ["openai/*"] }');
     expect((await acp(CLOUD)).status).toBe(451);
     expect((await acp(LOCAL)).status).toBe(201);
+  }, 30_000);
+
+  test("nor is a brain that hands the agent no key, because the agent is on its own login then too", async () => {
+    const by = { actor: { type: "user" as const, id: ada.id }, meta: {} };
+    const brain = async (name: string, credential?: { secret?: string; baseUrl?: string }) => {
+      const provider = credential?.secret ? "openai" : "ollama";
+      const row = credential
+        ? await booted.brains.addCredential({
+            workspaceId: ws,
+            userId: ada.id,
+            provider,
+            kind: credential.secret ? "api_key" : "endpoint",
+            scope: "workspace",
+            label: name,
+            ...credential,
+            by,
+          })
+        : null;
+      return booted.brains.addProfile({
+        workspaceId: ws,
+        userId: ada.id,
+        name,
+        provider,
+        modelId: provider === "ollama" ? "llama3.2" : "gpt-5",
+        ...(row ? { credentialId: row.id } : {}),
+        by,
+      });
+    };
+    const on = (profile: { id: string }, engine: string) =>
+      call<Refused>(sessionsOf(open.id), ada, { json: { engine, model_profile_id: profile.id } });
+    const bare = await brain("Local");
+    const endpoint = await brain("Local box", { baseUrl: "http://127.0.0.1:11434/v1" });
+    const keyed = await brain("Keyed", { secret: "sk-workspace-000000" });
+
+    await workspacePolicy('models: { allow: ["ollama/*", "openai/*"] }');
+    for (const profile of [bare, endpoint]) {
+      const refused = await on(profile, "acp");
+      expect(refused.status, profile.name).toBe(451);
+      expect(refused.body.error.message, profile.name).toContain("engine/default");
+      // An engine that is started on the session's model does run it.
+      expect((await on(profile, "fake")).status, profile.name).toBe(201);
+    }
+    // A brain by its name is on the list, and what the agent would run on is still not.
+    await workspacePolicy('models: { allow: ["Local"] }');
+    expect((await on(bare, "acp")).status).toBe(451);
+    await workspacePolicy('models: { allow: ["openai/*"] }');
+    expect((await on(keyed, "acp")).status).toBe(201);
+    await workspacePolicy('models: { allow: ["ollama/*", "engine/default"] }');
+    expect((await on(bare, "acp")).status).toBe(201);
   }, 30_000);
 
   test("a member's own project policy cannot let it back in", async () => {
@@ -342,7 +399,8 @@ describe("the model a session runs on", () => {
       ada,
     );
     const said = thread.body.messages.filter((row) => row.author_type === "bot");
-    expect(JSON.stringify(said)).toContain("not on this channel's list of models");
+    expect(JSON.stringify(said)).toContain("this channel lists the models it allows");
+    expect(JSON.stringify(said)).toContain("Pick a brain with a key");
     expect(await listed(open.id)).toBe(before);
     expect(violations).toHaveLength(1);
     expect(violations[0]).toMatchObject({

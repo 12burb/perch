@@ -127,6 +127,7 @@
   "shell.bots.botsEmpty": "No bots yet.",
   "agents.state.running": "Working",
   "agents.state.needs_you": "Needs you",
+  "agents.state.waiting": "Waiting",
   "agents.state.error": "Stopped",
   "agents.stop": "Stop",
   "agents.stopOne": "Stop {name}",

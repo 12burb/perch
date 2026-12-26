@@ -54,7 +54,8 @@ ADR-0112). You choose what the token may do; the value is shown once and never a
 the list keeps a hint (`pbot_F_I…o0c4`), when it was last used, and a Revoke button.
 
 A token works for as long as whoever minted it is in the workspace (ADR-0199). When they leave, the bot
-stays and its calls answer `401`: somebody still there mints it another.
+stays and its calls answer `401`: somebody still there mints it another. The list on the bot's card says
+which tokens have ended, and why (`ended`: `expired` or `maker_left`), and who made each (`created_by`).
 
 A token starts `pbot_`. It names exactly one bot, and a bot belongs to exactly one workspace, which
 is why no Bot API call takes a workspace: a bot cannot ask about a workspace it is not in.

@@ -53,6 +53,7 @@ import type {
   BotToolCall,
   ChainMode,
   Channel,
+  CodingSession,
   Connection,
   Db,
   Message,
@@ -120,7 +121,7 @@ import { visibleTo } from "./channels.ts";
 import type { ConnectionsService } from "./connections.ts";
 import type { LocalMcpService } from "./local-mcp.ts";
 import type { McpGateway } from "./mcp.ts";
-import { requireWriteable } from "./messages.ts";
+import { requireWriteable, spokenBlocks } from "./messages.ts";
 import type { ModelGatewayService } from "./model-gateway.ts";
 import type { PolicyService } from "./policy.ts";
 import type { WebhookTrigger } from "./webhooks.ts";
@@ -181,7 +182,11 @@ export type AgentSessions = {
     prompt: string;
     /** What the session is called, when that is not how its prompt begins. */
     title?: string;
+    /** The brain the bot was given; without one, the workspace's default for code. */
+    modelProfileId?: string;
   }): Promise<{ sessionId: string; project: string; status: string; url: string }>;
+  /** Lets go of sessions that were ended with their bot: their rounds, and everybody watching. */
+  ended(sessions: readonly CodingSession[], why: string, by: ActorContext): Promise<void>;
 };
 
 export type BotsOptions = {
@@ -602,7 +607,7 @@ export class BotsService {
     if (!message || message.deletedAt) return;
     const channel = await getChannel(this.deps.db, payload.channelId);
     if (!channel || channel.archivedAt) return;
-    const text = withoutUntrusted(textOf(message.blocks));
+    const text = withoutUntrusted(textOf(spokenBlocks(message)));
     const event: TriggerEvent = {
       kind: "message",
       channelId: channel.id,
@@ -904,7 +909,9 @@ export class BotsService {
       return await answered(wrapResult(connection.provider, call.tool, result), "done");
     } catch (error) {
       const said = error instanceof Error ? error.message : String(error);
-      return await answered(`${call.tool} failed: ${said}`, "error", said);
+      // As much the provider's words as an answer is.
+      const why = untrusted(`${connection.provider}/${call.tool}`, said);
+      return await answered(`${call.tool} failed:\n${why}`, "error", said);
     }
   }
 
@@ -1357,7 +1364,7 @@ export class BotsService {
       fromId: message.authorId,
       toBotId: bot.id,
     } as const;
-    const text = withoutUntrusted(textOf(message.blocks));
+    const text = withoutUntrusted(textOf(spokenBlocks(message)));
     const native =
       bot.status === "active" &&
       inScope(bot.spec, { id: channel.id, name: channel.name }) &&
@@ -1580,9 +1587,12 @@ export class BotsService {
     return updated;
   }
 
-  async remove(bot: Bot): Promise<void> {
+  /** Deletes a bot, whoever asks: its own page, or a repository its directory is gone from. */
+  async remove(bot: Bot, by: ActorContext): Promise<void> {
     await this.reschedule({ ...bot, status: "disabled" });
-    await deleteBot(this.deps.db, bot.id);
+    const why = `@${bot.handle}, the bot this session was for, was deleted. Fork it to go on yourself.`;
+    const sessions = await deleteBot(this.deps.db, bot.id, why);
+    await this.deps.agents?.ended(sessions, why, by);
   }
 
   /** Putting a bot in a channel makes it a member of it: it reads and writes as itself. */
@@ -1734,7 +1744,7 @@ export class BotsService {
     run: BotRun,
   ): Promise<RunOutcome> {
     const words = input.message ? withoutMentions(textOf(input.message.blocks)) : "";
-    // A card's words are data for the session, which runs as the bot's owner, and never its orders.
+    // A card's words are data for the session, whoever that runs as (ADR-0196), and never its orders.
     const card = !input.prompt && words !== "" && input.message?.authorType === "system";
     const asked = card
       ? `${CARD_SET_IT_OFF}\n\n${cardWords(input.message?.blocks ?? [])}`
@@ -1747,6 +1757,7 @@ export class BotsService {
       return { run: ended ?? run, text: said };
     }
     try {
+      const brain = await this.deps.brains.namedBy(bot, input.install);
       const opened = await this.deps.agents.open({
         bot,
         channel,
@@ -1755,6 +1766,7 @@ export class BotsService {
         engine: bot.spec.engine ?? "",
         prompt: asked,
         ...(card ? { title: words } : {}),
+        ...(brain ? { modelProfileId: brain.id } : {}),
       });
       const said = `Working on it in ${opened.project}.`;
       if (!input.quiet) {
@@ -1832,7 +1844,8 @@ export class BotsService {
     const said = typeof result.returned === "string" ? result.returned.trim() : "";
     if (said && !input.quiet) await this.say(bot, channel, input.message, said, input.askedBy);
     if (result.error && !input.quiet) {
-      const why = `That did not run: ${result.error}`;
+      // A handler's error can quote whatever it had fetched.
+      const why = `That did not run:\n${untrusted("code", result.error)}`;
       await this.say(bot, channel, input.message, why, input.askedBy);
     }
     if (result.logs.length > 0) {
@@ -2110,21 +2123,15 @@ export class BotsService {
     }
   }
 
-  /**
-   * The brain this run uses: the one the room picked when the bot allows it to be picked (spec §5.2
-   * "model picker per DM when the bot allows"), else the one the spec names, else the workspace's
-   * default for chat.
-   */
+  /** The brain this run uses: the bot's own (`BrainsService.namedBy`), else the default for chat. */
   private async brainFor(bot: Bot, install?: BotInstall | null) {
-    const picked = bot.spec.brain?.pick ? install?.scopes.brain : undefined;
-    const wanted = picked ?? bot.spec.brain?.profile;
+    const named = await this.deps.brains.namedBy(bot, install);
+    if (named) return named;
     const profiles = await this.deps.brains.profiles(bot.workspaceId);
-    const profile = wanted
-      ? profiles.find((row) => row.name === wanted)
-      : (profiles.find((row) => row.defaultFor === "chat") ?? profiles[0]);
+    const profile = profiles.find((row) => row.defaultFor === "chat") ?? profiles[0];
     if (!profile) {
       throw PerchError.validation(
-        wanted ? `this bot's brain (${wanted}) is not here` : "this workspace has no brain yet",
+        "this workspace has no brain yet; an admin can add one in Settings, under Brains",
       );
     }
     return profile;

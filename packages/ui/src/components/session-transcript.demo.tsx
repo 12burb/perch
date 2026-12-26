@@ -7,7 +7,7 @@ import {
 } from "./session-transcript.tsx";
 
 /** The same session as somebody else sees it: Ann's, waiting for Ann (ADR-0196). */
-export function TheirSessionDemo(props: { running?: boolean }) {
+export function TheirSessionDemo(props: { running?: boolean; bot?: string }) {
   const [acted, setActed] = useState("none");
   const running = props.running === true;
   return (
@@ -24,6 +24,7 @@ export function TheirSessionDemo(props: { running?: boolean }) {
       />
       <ForkToContinue
         owner="Ann Birdwell-Featherstonehaugh"
+        bot={props.bot}
         running={running}
         onFork={() => setActed("forked")}
       />

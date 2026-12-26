@@ -208,10 +208,13 @@ export function PermissionPrompt(props: {
 /**
  * Where the composer would be on a session that is somebody else's (ADR-0196): its engine runs with
  * their logins, so what a reader does instead of sending a turn is fork it and go on as themselves.
+ * A bot's session is said to be the bot's: on a hosted runner it runs with nobody's logins.
  */
 export function ForkToContinue(props: {
   owner: string;
-  /** A round is going, or waits on its owner: there is nothing settled to fork yet. */
+  /** The bot the session is for, when a bot opened it. */
+  bot?: string | undefined;
+  /** A round is going, or waits on its owner: it has to end, or be stopped, before a fork. */
   running: boolean;
   onFork: () => void;
   className?: string;
@@ -227,7 +230,9 @@ export function ForkToContinue(props: {
       )}
     >
       <p id={note} className="min-w-0 flex-1 basis-56 break-words text-sm">
-        {t("session.theirs", { owner: props.owner })}
+        {props.bot === undefined
+          ? t("session.theirs", { owner: props.owner })
+          : t("session.theirs.bot", { bot: props.bot, owner: props.owner })}
         {props.running ? ` ${t("session.theirs.running")}` : ""}
       </p>
       <Button aria-describedby={note} disabled={props.running} onClick={props.onFork}>

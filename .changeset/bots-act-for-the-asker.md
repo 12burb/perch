@@ -12,7 +12,8 @@ not in, and what a bot remembers from a private channel or a chat is recalled on
 shows you a bot's channels only where you can open them.
 
 A webhook's card, or any other card Perch posts, no longer sets off a bot's `mention` or `keyword`
-trigger, reaches a bot outside Perch as `app_mention`, or puts an item in anybody's inbox. The `webhook`
+trigger, reaches a bot outside Perch as `app_mention`, or puts an item in anybody's inbox. Nor does a
+card a bot posts about its session, or the reason a tool call failed. The `webhook`
 trigger still fires, and a model reads what the card says as somebody else's words. The Bot API names
 Perch as the author: `{type: "system", name: "Perch"}` in events, and `author_id: null` in
 `conversations.history`.

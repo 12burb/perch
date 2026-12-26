@@ -117,4 +117,17 @@ describe("repository invariants", () => {
       expect(existsSync(join(dir, ".env")), `${dir}/.env`).toBe(false);
     }
   });
+
+  test("every ADR says once what its status is", () => {
+    // Several changes amend one decision at the same time, and two status lines are how that goes wrong.
+    const adrs = readFileSync(join(root, "DECISIONS.md"), "utf8")
+      .split(/^(?=## ADR-\d{4}:)/m)
+      .slice(1);
+    expect(adrs.length).toBeGreaterThan(180);
+    const wrong = adrs.flatMap((adr) => {
+      const lines = adr.match(/^(?:- )?(?:\*\*)?Status:/gm)?.length ?? 0;
+      return lines === 1 ? [] : [`${adr.slice(3, 11)}: ${lines}`];
+    });
+    expect(wrong).toEqual([]);
+  });
 });

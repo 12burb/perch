@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { RunnerLink } from "@perch/events";
 import { connectRunner, type RunnerClient } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
+import { getBot } from "../src/repos/bots.ts";
 import { insertConnection, upsertGrant } from "../src/repos/connections.ts";
 import { findProject, updateProject } from "../src/repos/projects.ts";
 import { type RunningServer, serve } from "../src/server.ts";
@@ -36,6 +37,8 @@ const LOGIN = "ANN-PERSONAL-LOGIN-0001";
 type Call = { method: string; params: Record<string, unknown> };
 /** Everything the api asked a runner to do, by runner. */
 const asked = new Map<string, Call[]>();
+/** What a runner is not asked in earnest: a push would leave this machine. */
+const standIns = new Map<string, unknown>();
 
 beforeAll(async () => {
   booted = await bootTestApp({}, { sessions: { silenceMs: 60_000 } });
@@ -152,8 +155,9 @@ async function nest(input: {
   asked.set(ws, calls);
   const original = link.call.bind(link);
   link.call = (...args: unknown[]) => {
-    calls.push({ method: String(args[0]), params: args[1] as Record<string, unknown> });
-    return original(...args);
+    const method = String(args[0]);
+    calls.push({ method, params: args[1] as Record<string, unknown> });
+    return standIns.has(method) ? Promise.resolve(standIns.get(method)) : original(...args);
   };
 
   const project = (
@@ -346,6 +350,29 @@ describe("a session on its owner's own machine (ADR-0196)", () => {
     );
   }, 60_000);
 
+  test("a round that waits for its owner can be stopped and forked, and the refusals say so", async () => {
+    // Ann is away and her agent waits on her. Bob is told to fork, and then what is in the way.
+    const mine = await open(ws, project, ann, "edit notes");
+    await untilStatus(ann, mine.id, "needs_you");
+    const permission = await permissionOf(ann, mine.id);
+    const answer = await call<Refused>(
+      `/api/sessions/${mine.id}/permissions/${permission}`,
+      bob.cookie,
+      { json: { answer: "allow" } },
+    );
+    expect(answer.body.error.message).toContain("fork it");
+    expect(answer.body.error.message).toContain("stop");
+    const fork = () =>
+      call<SessionBody & Refused>(`/api/sessions/${mine.id}/fork`, bob.cookie, { method: "POST" });
+    const early = await fork();
+    expect(early.status).toBe(409);
+    expect(early.body.error.message).toContain("anybody here may stop it");
+    // Which is so.
+    await call(`/api/sessions/${mine.id}/cancel`, bob.cookie, { method: "POST" });
+    await untilStatus(ann, mine.id, "idle");
+    expect((await fork()).status).toBe(201);
+  }, 60_000);
+
   test("another member cannot answer its permission prompt; its owner can", async () => {
     await call(`/api/sessions/${sessionId}/turns`, ann.cookie, { json: { text: "edit notes" } });
     await untilStatus(ann, sessionId, "needs_you");
@@ -462,6 +489,81 @@ describe("a session on its owner's own machine (ADR-0196)", () => {
     expect(answered.status).toBe(200);
     await untilStatus(ann, botSession, "idle");
   }, 90_000);
+
+  test("what a bot does there is pushed with a connection that machine may hold", async () => {
+    // ADR-0200: a member's own machine is not given somebody else's token, the workspace's included.
+    await updateProject(booted.db.db, project, { repoUrl: "https://github.com/acme/aviary" });
+    const connection = (ownerType: "user" | "workspace", ownerId: string) =>
+      insertConnection(booted.db.db, {
+        workspaceId: ws,
+        ownerType,
+        ownerId,
+        provider: "github",
+        kind: "token",
+        ciphertext: new Uint8Array([1]),
+        scopes: [],
+        expiresAt: null,
+        metadata: {},
+      });
+    // The workspace's was made by Bob, and it is what the guess would take first.
+    const shared = await connection("workspace", bob.id);
+    const own = await connection("user", ann.id);
+    const { tokenFor, repositoryToken } = booted.connections;
+    booted.connections.tokenFor = async (row) => `token-of-${row.id}`;
+    booted.connections.repositoryToken = async () => {
+      throw new Error("no provider in this test");
+    };
+    standIns.set("git.push", { pushed: true, branch: "dawn/x", remote: "origin", output: "" });
+    try {
+      const bots = (
+        await call<{ bots: { id: string; spec: object }[] }>(
+          `/api/workspaces/${ws}/bots`,
+          ann.cookie,
+        )
+      ).body.bots;
+      const dawn = bots[0];
+      if (!dawn) throw new Error("no bot");
+      const pushedWith = async (connectionInSpec?: string) => {
+        const patched = await call(`/api/workspaces/${ws}/bots/${dawn.id}`, ann.cookie, {
+          method: "PATCH",
+          json: {
+            spec: {
+              ...dawn.spec,
+              pullRequest: true,
+              ...(connectionInSpec ? { connection: connectionInSpec } : {}),
+            },
+          },
+        });
+        expect(patched.status).toBe(200);
+        // Something to ship each time, on a branch that is named for what was asked.
+        const what = crypto.randomUUID();
+        writeFileSync(join(localDir, ws, project, `${what}.md`), "more\n");
+        const from = calls.length;
+        const { rootId, sessionId: shipped } = await mention(
+          ws,
+          await buildRoom(ws),
+          ann,
+          `hello ${what}`,
+        );
+        await untilDone(ann, shipped);
+        const { block } = await blockIn(ws, ann, rootId, "diff_card");
+        const push = calls.slice(from).find((one) => one.method === "git.push");
+        const auth = push?.params.auth as { token?: string } | undefined;
+        return { token: auth?.token, card: String(block.text) };
+      };
+      expect((await pushedWith()).token).toBe(`token-of-${own.id}`);
+      // Named by its provider, the bot means whichever of them would work.
+      expect((await pushedWith("github")).token).toBe(`token-of-${own.id}`);
+      // Named outright, it is that one or none, and the card says what to do instead.
+      const refused = await pushedWith(shared.id);
+      expect(refused.token).toBeUndefined();
+      expect(refused.card).toContain("use a connection of your own");
+    } finally {
+      standIns.clear();
+      booted.connections.tokenFor = tokenFor;
+      booted.connections.repositoryToken = repositoryToken;
+    }
+  }, 120_000);
 });
 
 describe("a session on a hosted runner (ADR-0196)", () => {
@@ -539,6 +641,11 @@ describe("a session on a hosted runner (ADR-0196)", () => {
     });
 
     const { sessionId } = await mention(ws, room, bob, "home?");
+    // Whose session it is to look at, for a pane that says so.
+    expect((await call<SessionBody>(`/api/sessions/${sessionId}`, bob.cookie)).body).toMatchObject({
+      user_id: ann.id,
+      bot_id: bot,
+    });
     const reply = said(await untilDone(bob, sessionId));
     expect(reply).toContain(`home: ${join(homesDir, bot)}`);
     expect(reply).not.toContain(LOGIN);
@@ -577,8 +684,9 @@ describe("a session on a hosted runner (ADR-0196)", () => {
 
   test("a session an outside bot opens over the Bot API runs as that bot too", async () => {
     const row = await findProject(booted.db.db, ws, project);
-    if (!row) throw new Error("no project");
-    const opened = await booted.sessions.openForBot({ id: bot, ownerId: ann.id }, row, {
+    const outside = await getBot(booted.db.db, bot);
+    if (!row || !outside) throw new Error("no project or bot");
+    const opened = await booted.sessions.openForBot(outside, row, {
       engine: "acp",
       prompt: "home?",
     });
@@ -650,6 +758,8 @@ describe("a session on a hosted runner (ADR-0196)", () => {
     const { sessionId } = await mention(ws, await buildRoom(ws), bob, "hello");
     const rows = await untilDone(bob, sessionId);
     expect(JSON.stringify(rows)).toContain("is one person's");
+    // What it is told to do is what the next test does.
+    expect(JSON.stringify(rows)).toContain("name a brain on a workspace key in its spec");
     expect(calls.slice(from).some((one) => one.method === "session.create")).toBe(false);
 
     // Ann's own session is on it. Bob's fork of that could never have taken a turn.
@@ -666,5 +776,170 @@ describe("a session on a hosted runner (ADR-0196)", () => {
     expect(sent.status).toBe(202);
     // Hers keeps the brain it was on.
     expect((await fork(ann)).body.model.profile_id).toBe(brain.id);
+  }, 90_000);
+
+  test("the brain a bot names is the one its session runs on, and the room's pick before that", async () => {
+    // The workspace's default for code is still on Ann's own key, which is what a bot is refused.
+    const by = { actor: { type: "user" as const, id: ann.id }, meta: {} };
+    const shared = async (name: string, secret: string) => {
+      const credential = await booted.brains.addCredential({
+        workspaceId: ws,
+        userId: ann.id,
+        provider: "openai",
+        kind: "api_key",
+        scope: "workspace",
+        label: name,
+        secret,
+        by,
+      });
+      return booted.brains.addProfile({
+        workspaceId: ws,
+        userId: ann.id,
+        name,
+        provider: "openai",
+        modelId: "gpt-5",
+        credentialId: credential.id,
+        by,
+      });
+    };
+    const team = await shared("Team", "sk-team-workspace-000000");
+    const night = await shared("Night", "sk-night-workspace-000000");
+    const room = await buildRoom(ws);
+    const spec = async (brain: Record<string, unknown> | undefined) => {
+      const row = await getBot(booted.db.db, bot);
+      const { brain: _was, ...rest } = row?.spec ?? {};
+      const patched = await call(`/api/workspaces/${ws}/bots/${bot}`, ann.cookie, {
+        method: "PATCH",
+        json: { spec: { ...rest, ...(brain ? { brain } : {}) } },
+      });
+      expect(patched.status).toBe(200);
+    };
+    const created = async (sessionId: string) => {
+      await untilDone(bob, sessionId);
+      return calls.find(
+        (one) => one.method === "session.create" && one.params.session_id === sessionId,
+      )?.params as { user_id: string; env?: Record<string, string> } | undefined;
+    };
+    type OnBrain = SessionBody & { model: { profile_id?: string } };
+    const brainOf = async (id: string) =>
+      (await call<OnBrain>(`/api/sessions/${id}`, ann.cookie)).body.model.profile_id;
+
+    await spec({ profile: "Team", pick: true });
+    const named = await mention(ws, room, bob, "hello");
+    expect(await created(named.sessionId)).toMatchObject({
+      user_id: bot,
+      env: { OPENAI_API_KEY: "sk-team-workspace-000000" },
+    });
+    expect(await brainOf(named.sessionId)).toBe(team.id);
+
+    // What the room picked goes first, as it does for a bot that answers from a model.
+    const picked = await call(`/api/workspaces/${ws}/bots/${bot}/install/${room}`, bob.cookie, {
+      method: "PATCH",
+      json: { brain: "Night" },
+    });
+    expect(picked.status).toBe(200);
+    const there = await mention(ws, room, bob, "hello");
+    expect((await created(there.sessionId))?.env?.OPENAI_API_KEY).toBe("sk-night-workspace-000000");
+    expect(await brainOf(there.sessionId)).toBe(night.id);
+
+    // The same bot over the Bot API, where there is no room to have picked one.
+    const project_ = await findProject(booted.db.db, ws, project);
+    const row = await getBot(booted.db.db, bot);
+    if (!project_ || !row) throw new Error("no project or bot");
+    const opened = await booted.sessions.openForBot(row, project_, { engine: "acp", prompt: "hi" });
+    expect((await created(opened.id))?.env?.OPENAI_API_KEY).toBe("sk-team-workspace-000000");
+
+    // One that is not here any more is said in the thread, with what to do, and opens nothing.
+    await spec({ profile: "Gone" });
+    const res = await call<MessageBody>(
+      `/api/workspaces/${ws}/channels/${room}/messages`,
+      bob.cookie,
+      {
+        json: { text: "<@dawn> hello" },
+      },
+    );
+    await booted.bots.settled();
+    const answers = (
+      await call<{ messages: MessageBody[] }>(
+        `/api/workspaces/${ws}/messages/${res.body.id}/thread`,
+        bob.cookie,
+      )
+    ).body.messages.filter((one) => one.author_type === "bot");
+    expect(answers).toHaveLength(1);
+    expect(answers[0]?.blocks[0]?.text).toBe(
+      "this bot's brain (Gone) is not here; its owner can name another in its spec (brain.profile)",
+    );
+    await spec(undefined);
+  }, 90_000);
+
+  test("a bot's sessions end with the bot: none of them carries on as its owner", async () => {
+    // Everything that worked for the bot was the bot's: its uid, its home, its connections. Without
+    // it the row would name nobody but Ann, and what the thread asked for would go on in her home.
+    await updateProject(booted.db.db, project, {
+      config: { run: { test: "true" }, background: { testLoop: { attempts: 1 } } },
+    });
+    const brain = (await booted.brains.profiles(ws)).find((one) => one.name === "Team");
+    if (!brain) throw new Error("no brain");
+    await booted.brains.setDefault(ws, brain.id, "code");
+    const room = await buildRoom(ws);
+    const idle = await mention(ws, room, bob, "hello");
+    await untilDone(bob, idle.sessionId);
+    await untilStatus(ann, idle.sessionId, "idle");
+    const waiting = await mention(ws, room, bob, "edit the notes");
+    await untilStatus(ann, waiting.sessionId, "needs_you");
+    const permission = await permissionOf(ann, waiting.sessionId);
+
+    const onItsWay = await booted.sessions.get(idle.sessionId);
+    if (!onItsWay) throw new Error("no session");
+
+    const from = calls.length;
+    const gone = await call(`/api/workspaces/${ws}/bots/${bot}`, ann.cookie, { method: "DELETE" });
+    expect(gone.status).toBe(204);
+    for (const { sessionId } of [idle, waiting]) {
+      const row = await untilStatus(ann, sessionId, "ended");
+      expect(row.status_message).toContain("was deleted");
+      // What was said stays, and says how it ended.
+      const last = (await events(bob, sessionId)).at(-1)?.event as { message?: string };
+      expect(last.message).toContain("Fork it to go on");
+    }
+    // The agent was told to stop, and nothing it still had to say brings its session back.
+    expect(calls.slice(from).map((one) => one.method)).toContain("session.cancel");
+    await Bun.sleep(300);
+    expect(
+      (await call<SessionBody>(`/api/sessions/${waiting.sessionId}`, ann.cookie)).body.status,
+    ).toBe("ended");
+
+    const answered = await call(
+      `/api/sessions/${waiting.sessionId}/permissions/${permission}`,
+      ann.cookie,
+      { json: { answer: "allow" } },
+    );
+    expect(answered.status).toBe(404);
+    const turn = await call<Refused>(`/api/sessions/${idle.sessionId}/turns`, ann.cookie, {
+      json: { text: "home?" },
+    });
+    expect(turn.status).toBe(409);
+    expect(turn.body.error.message).toContain("fork it");
+    // Nor one that had read the session while it was still going.
+    await expect(
+      booted.sessions.sendTurn(
+        onItsWay,
+        ann.id,
+        { text: "home?" },
+        {
+          by: { actor: { type: "user", id: ann.id }, meta: {} },
+        },
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    expect((await booted.sessions.get(idle.sessionId))?.status).toBe("ended");
+    // Nothing was done for it as Ann: no turn, and none of the agent's own tests in her home.
+    expect(calls.slice(from).filter((one) => one.params.user_id === ann.id)).toEqual([]);
+
+    // Hers to go on with, as herself and knowing it.
+    const forked = await call<SessionBody>(`/api/sessions/${idle.sessionId}/fork`, ann.cookie, {
+      method: "POST",
+    });
+    expect(forked.status).toBe(201);
+    expect(forked.body.user_id).toBe(ann.id);
   }, 90_000);
 });

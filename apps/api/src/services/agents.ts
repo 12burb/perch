@@ -27,6 +27,8 @@ export type AgentRow = {
   id: string;
   title: string;
   state: string;
+  /** Whose session it is; null for a bot's run. */
+  userId: string | null;
   engine: string | null;
   project: { id: string; key: string; name: string } | null;
   bot: { id: string; name: string; handle: string } | null;
@@ -67,6 +69,7 @@ export class AgentsService {
         id: session.id,
         title: session.title ?? "a session",
         state: session.status,
+        userId: session.userId,
         engine: session.engine,
         project: project ? { id: project.id, key: project.key, name: project.name } : null,
         bot: null,
@@ -86,6 +89,7 @@ export class AgentsService {
         id: run.id,
         title: bot ? `${bot.name} (${run.trigger})` : run.trigger,
         state: run.status,
+        userId: null,
         engine: run.engine,
         project: null,
         bot: bot ? { id: bot.id, name: bot.name, handle: bot.handle } : null,

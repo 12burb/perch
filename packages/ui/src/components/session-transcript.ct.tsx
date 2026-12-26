@@ -73,10 +73,17 @@ test.describe("SessionTranscript", () => {
     await fork.press("Enter");
     await expect(page.getByTestId("acted")).toHaveText("forked");
 
-    // While a round runs there is nothing settled to fork yet, and it says so.
+    // While a round runs there is nothing settled to fork yet, and it says what there is to do.
     await pane.update(<TheirSessionDemo running />);
     await expect(fork).toBeDisabled();
-    await expect(bar).toContainText("once this round ends");
+    await expect(bar).toContainText("Press Cancel to stop this round and fork it now");
+    expect(await fits()).toBe(true);
+    await expectNoA11yViolations(page);
+
+    // A bot's session is the bot's, and nobody's logins are said to be in it.
+    await pane.update(<TheirSessionDemo bot="Dawn" />);
+    await expect(bar).toContainText("a session of Dawn's, which Ann Birdwell-Featherstonehaugh");
+    await expect(bar).not.toContainText("logins");
     expect(await fits()).toBe(true);
     await expectNoA11yViolations(page);
   });

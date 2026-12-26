@@ -40,20 +40,26 @@ before it is used, is refused with a `422` that names it and says why (ADR-0196)
 
 | | For example |
 |---|---|
-| Where a model provider is | `OPENAI_BASE_URL`, `OLLAMA_HOST`, `AZURE_OPENAI_ENDPOINT`, `AWS_ENDPOINT_URL` |
+| Where a model provider or its sign-in is | `OPENAI_BASE_URL`, `OLLAMA_HOST`, `DATABRICKS_HOST`, `AZURE_OPENAI_ENDPOINT`, `CODE_ASSIST_*`, `AWS_ENDPOINT_URL` |
 | An agent CLI's own settings | `ANTHROPIC_*`, `CLAUDE_*`, `CODEX_*`, `GEMINI_*`, `OPENCODE_*`, `GOOSE_*`, … except `*_API_KEY` |
-| How programs reach the network, and whom they trust there | `HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` |
-| What a program loads or runs as it starts | `NODE_OPTIONS`, `LD_PRELOAD`, `PYTHONPATH`, `BASH_ENV`, `GIT_SSH_COMMAND`, `NPM_CONFIG_*`, `PATH`, `HOME` |
+| How programs reach the network, whom they trust there, and what they write down of it | `HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `GIT_TRACE*` |
+| What a program loads, runs or writes to as it starts | `NODE_OPTIONS`, `LD_*`, `PYTHONPATH`, `BASH_*`, `PS0` to `PS4`, `LESS*`, `VIMINIT`, `*_PAGER`, `GIT_SSH_COMMAND`, `NPM_CONFIG_*`, `XDG_*`, `PATH`, `HOME`, `TMPDIR` |
 
-The whole list is `packages/policy/src/env.ts`, in any letter case. A provider's *key*
+The whole list is `packages/policy/src/env.ts`, in any letter case. It was read off the agent CLIs
+Perch starts, at the versions it pins, and the shells, pagers and editors a terminal has; a family of
+names is refused whole where no project has another use for it. A provider's *key*
 (`OPENAI_API_KEY`) is an ordinary variable: the project's own app may need one, and a session's
-brain wins over it. So is a URL of the project's own (`APP_BASE_URL`, `AWS_ENDPOINT_URL_S3`).
+brain wins over it. So is a URL of the project's own (`APP_BASE_URL`, `AWS_ENDPOINT_URL_S3`), and so
+is `OTEL_EXPORTER_OTLP_ENDPOINT`, though an agent CLI with telemetry on reports there too.
 
 A dev server or a script that does need one sets it for itself, where the repository shows it:
 
 ```json
 { "run": { "test": "NODE_OPTIONS=--max-old-space-size=4096 bun test" } }
 ```
+
+One you want in your own terminals (a pager's options, a prompt) goes in your shell's profile, which
+is in your home and nobody else's.
 
 A variable stored before this rule stays listed, and can be removed, but it no longer reaches a
 session or a terminal. A dev server Perch starts for the preview still gets it: that is the

@@ -49,8 +49,9 @@ steps run in one go: a branch of its own, the secret scan, the commit, the push,
 request. The gates are the same gates — a change with something that looks like a credential in it
 is not committed, and a push is checked against the workspace's policy — and each step that cannot
 happen stops there and says so on the card rather than being skipped quietly. A bot that names no
-`connection` uses one that is for the repository's host; without one the work is committed on its
-branch, and the card says why it was not pushed.
+`connection`, or only its provider, uses one that is for the repository's host and whose token the
+project's machine [may hold](connections.md#where-its-token-goes-with-git); without one the work is
+committed on its branch, and the card says why it was not pushed.
 
 ## The Pull Requests page (task 3.20)
 

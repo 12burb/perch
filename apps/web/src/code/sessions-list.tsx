@@ -8,7 +8,7 @@ import { Button, Field, Input, SidebarItem, SidebarSection, t } from "@perch/ui"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { api, unwrap } from "../lib/api.ts";
-import { modelProfilesQuery, sessionsQuery } from "../lib/queries.ts";
+import { meQuery, modelProfilesQuery, sessionsQuery } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
 
 const ENGINES = ["acp", "opencode", "cli-harness"] as const;
@@ -34,6 +34,7 @@ export function SessionsSection(props: {
 }) {
   useLiveSessions(props.workspaceId, props.projectId);
   const sessions = useQuery(sessionsQuery(props.workspaceId, props.projectId));
+  const me = useQuery(meQuery);
   const brains = useQuery(modelProfilesQuery(props.workspaceId));
   const queryClient = useQueryClient();
   const ids = useId();
@@ -157,7 +158,14 @@ export function SessionsSection(props: {
             muted={session.status === "ended"}
             trailing={
               session.status === "needs_you" || session.status === "running" ? (
-                <span className="text-xs">{t(`session.status.${session.status}`)}</span>
+                <span className="text-xs">
+                  {t(
+                    // It needs its owner and nobody else, as its pane says (ADR-0196).
+                    session.status === "needs_you" && me.data && session.user_id !== me.data.id
+                      ? "session.status.waiting"
+                      : `session.status.${session.status}`,
+                  )}
+                </span>
               ) : undefined
             }
           />

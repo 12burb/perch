@@ -17,7 +17,7 @@ import { addItem, resolveRef, resolveSessionPermissions } from "../repos/inbox.t
 import { getMessage, usersByHandle } from "../repos/messages.ts";
 import { getSession } from "../repos/sessions.ts";
 import { findMembership } from "../repos/workspaces.ts";
-import { mentionedHandles } from "../services/messages.ts";
+import { mentionedHandles, spokenBlocks } from "../services/messages.ts";
 
 const { users, workspaces } = schema;
 
@@ -233,7 +233,7 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
         // A card Perch posted is nobody talking: a commit message is not a way into an inbox
         // (ADR-0198).
         if (!message || message.authorType === "system") return;
-        const handles = mentionedHandles(message.blocks);
+        const handles = mentionedHandles(spokenBlocks(message));
         if (handles.length === 0) return;
         const channel = await getChannel(db, message.channelId);
         if (!channel) return;

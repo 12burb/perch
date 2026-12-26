@@ -1887,6 +1887,13 @@
             "type": "string",
             "format": "uuid"
           },
+          "bot_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "engine": {
             "type": "string"
           },
@@ -1994,6 +2001,7 @@
           "project_id",
           "runner_id",
           "user_id",
+          "bot_id",
           "engine",
           "agent",
           "engine_session_id",
@@ -5704,6 +5712,36 @@
           },
           "created_at": {
             "type": "string"
+          },
+          "created_by": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "user_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "user_id",
+              "name"
+            ]
+          },
+          "ended": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "expired",
+              "maker_left",
+              null
+            ]
           }
         },
         "required": [
@@ -5713,7 +5751,9 @@
           "scopes",
           "last_used_at",
           "expires_at",
-          "created_at"
+          "created_at",
+          "created_by",
+          "ended"
         ]
       },
       "MintedBotToken": {
@@ -8499,6 +8539,13 @@
           "state": {
             "type": "string"
           },
+          "user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "engine": {
             "type": [
               "string",
@@ -8572,6 +8619,7 @@
           "id",
           "title",
           "state",
+          "user_id",
           "engine",
           "project",
           "bot",

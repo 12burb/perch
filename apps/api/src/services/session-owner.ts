@@ -12,10 +12,10 @@ import { PerchError } from "../errors.ts";
 /** Refuses everybody but the session's owner: a turn, an answer, a restore, a change of settings. */
 export function requireSessionOwner(session: Pick<CodingSession, "userId">, userId: string): void {
   if (session.userId === userId) return;
-  throw PerchError.forbidden("only the person whose session this is may do that; fork it instead", {
-    reason: "session_owner",
-    owner_id: session.userId,
-  });
+  throw PerchError.forbidden(
+    "only the person whose session this is may do that; to go on as yourself, fork it (and stop its round first, if one is running)",
+    { reason: "session_owner", owner_id: session.userId },
+  );
 }
 
 /**

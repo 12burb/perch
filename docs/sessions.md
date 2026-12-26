@@ -57,8 +57,9 @@ session is its owner's to drive:
 | Send a turn, answer a permission | yes | `403`, `details.reason: "session_owner"` |
 | Restore a turn, reject hunks, change how hard it thinks | yes | `403`, the same |
 
-**To continue somebody else's session, fork it.** The fork is yours: it has the transcript so far
-and runs as you, in your home and with your connections. If the original was on a brain whose key is
+**To continue somebody else's session, fork it.** A fork is made between rounds. When one is running, or
+waits on an owner who is away, stop it first (**Cancel**, anybody's to press) or wait until it ends. The
+fork is yours: it has the transcript so far and runs as you, in your home and with your connections. If the original was on a brain whose key is
 its owner's own, the fork takes the workspace's default for code, or the engine's own model when you
 could not use that one either. A project that lives on somebody's own machine still runs for that
 person only, fork or not.
@@ -67,8 +68,13 @@ Perch sends turns of its own into a session (the testing loop, the merge queue h
 branch back); they go as the owner. The merge queue does that only for a branch the session's owner
 queued: anybody else's failed branch is on its card and on the board, and the owner decides.
 
+The lists say "Needs you" to the owner of a session that waits, and "Waiting" to everybody else.
+
 A session an agent bot opened is prompted by whoever is in the thread, so whom it runs as is a
-question of its own: see [agent bots](bots.md#whom-it-runs-as).
+question of its own: see [agent bots](bots.md#whom-it-runs-as). Its `bot_id` says which bot it is for, and
+its pane says that it is the bot's. It ends when its bot is deleted.
+
+An ended session stays ended. A turn sent to one is a `409`; fork it to go on.
 
 ## `@codebase` (task 2.17)
 
@@ -107,7 +113,8 @@ that the instance's `ENGINE_DEFAULT_MODEL`.
 
 The workspace's policy has the last word on which models a project may use, when the session is
 opened and on every turn ([policy](policy.md#which-model-a-session-is-asked-about)). A session on the
-engine's own choice is asked about as `engine/default`.
+engine's own choice is asked about as `engine/default`, and so is one on a brain that hands its agent
+no key.
 
 The **Agent** field is a different question: which program runs the engine — an ACP agent
 (`gemini`, `codex`, `claude`, `goose`, `opencode`, `qwen`, `cline`) or, on the cli-harness lane,

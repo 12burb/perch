@@ -15619,6 +15619,8 @@ export type components = {
             runner_id: string | null;
             /** Format: uuid */
             user_id: string;
+            /** Format: uuid */
+            bot_id: string | null;
             engine: string;
             agent: string | null;
             engine_session_id: string | null;
@@ -16523,6 +16525,13 @@ export type components = {
             last_used_at: string | null;
             expires_at: string | null;
             created_at: string;
+            created_by: {
+                /** Format: uuid */
+                user_id: string;
+                name: string;
+            } | null;
+            /** @enum {string|null} */
+            ended: "expired" | "maker_left" | null;
         };
         MintedBotToken: {
             token: string;
@@ -17199,6 +17208,8 @@ export type components = {
             id: string;
             title: string;
             state: string;
+            /** Format: uuid */
+            user_id: string | null;
             engine: string | null;
             project: {
                 /** Format: uuid */

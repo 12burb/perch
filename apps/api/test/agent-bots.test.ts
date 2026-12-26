@@ -378,6 +378,44 @@ describe("agent bots (task 3.7)", () => {
     expect(said.some((row) => row.blocks.some((one) => one.type === "session_card"))).toBe(false);
   }, 60_000);
 
+  test("what a session's cards quote names no bot, and nobody", async () => {
+    // A tool's title and the reason a round failed are the agent's words, or whatever it read
+    // (ADR-0198). They are in Dawn's posts, and they are not Dawn asking Dusk for something.
+    const asked = (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, owner.cookie, {
+      method: "POST",
+      json: { text: "<@dawn> hello there" },
+    })) as { body: MessageBody };
+    await booted.bots.settled();
+    const { sessionId = "" } = await waitForBlock(asked.body.id, "session_card");
+    await waitForBlock(asked.body.id, "diff_card");
+    const { handle } = (await call("/api/me", owner.cookie)).body as { handle: string };
+    const quoted = `grep -r @dusk have a look, <@${handle}>`;
+    const at = { workspaceId: ws, sessionId, seq: 1 };
+    await booted.bus.publish("session.permission_requested", {
+      ...at,
+      permissionId: "p1",
+      tool: quoted,
+    });
+    await booted.bus.publish("session.error", { ...at, message: `not allowed: ${quoted}` });
+    const permission = await waitForBlock(asked.body.id, "approve_deny");
+    expect(permission.text).toContain(quoted);
+    const deadline = Date.now() + 10_000;
+    const failure = async () =>
+      (await thread(asked.body.id))
+        .flatMap((row) => row.blocks)
+        .find((one) => one.summary === "That did not work out.");
+    while (!(await failure()) && Date.now() < deadline) await Bun.sleep(50);
+    expect(await failure()).toMatchObject({
+      type: "diff_card",
+      text: `not allowed: ${quoted}`,
+      url: expect.stringContaining(`?session=${sessionId}`),
+    });
+    await booted.bots.settled();
+    expect(JSON.stringify(await thread(asked.body.id))).not.toContain("no project to work on");
+    const inbox = await call("/api/inbox", owner.cookie);
+    expect(inbox.text).not.toContain("named you");
+  }, 60_000);
+
   test("the only connection is a guess for git only when it is one for git (ADR-0200)", async () => {
     // A workspace of its own, whose one connection has nothing to do with repositories.
     const made = (await call("/api/workspaces", owner.cookie, {
