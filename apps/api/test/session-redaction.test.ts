@@ -26,6 +26,9 @@ let ws = "";
 let project = "";
 
 const SECRET = "postgres://perch:hunter2-long@db.internal/app";
+/** The app's own key, a variable of the project's, and the key behind the workspace's brain. */
+const APP_KEY = "sk-the-apps-own-000042";
+const BRAIN_KEY = "sk-workspace-brain-000001";
 const pieces = (text: string, size = 7): EngineEvent[] =>
   Array.from({ length: Math.ceil(text.length / size) }, (_, i) => ({
     type: "text",
@@ -55,6 +58,14 @@ const fake = new FakeEngine({
         ];
       case "break":
         return [{ type: "error", message: `cannot reach ${url}` }];
+      case "keys": {
+        const key = ctx.params.env?.OPENAI_API_KEY ?? "none";
+        return [
+          ...pieces(`I run on ${key}, and the app on ${APP_KEY}.`),
+          { type: "tool_result", id: "c1", output: `OPENAI_API_KEY=${key}` },
+          { type: "error", message: `refused for ${key}` },
+        ];
+      }
       default:
         return [
           { type: "text", delta: "one " },
@@ -122,13 +133,13 @@ type SessionBody = { id: string; status: string; status_message: string | null }
 type Stored = { event: EngineEvent }[];
 
 /** One round on a new session: what was stored, what went out live, and the session after it. */
-async function round(prompt: string) {
+async function round(prompt: string, on: { model_profile_id?: string } = {}) {
   const live: string[] = [];
   const off = booted.bus.subscribe("session.delta", (event) => {
     live.push(event.payload.delta);
   });
   const opened = await call<SessionBody>(`/api/workspaces/${ws}/projects/${project}/sessions`, {
-    json: { engine: "fake", prompt },
+    json: { engine: "fake", prompt, ...on },
   });
   expect(opened.status).toBe(201);
   const deadline = Date.now() + 10_000;
@@ -204,5 +215,41 @@ describe("a secret the agent streams in pieces", () => {
     expect(session.status).toBe("error");
     // The row is what the background card, the notification and the Bot API read.
     expect(session.status_message).toBe("cannot reach [redacted: DATABASE_URL]");
+  }, 30_000);
+
+  test("a project variable by the name of the brain's key hides both, not one behind the other", async () => {
+    const set = await call(`/api/workspaces/${ws}/projects/${project}/env`, {
+      method: "PUT",
+      json: { vars: [{ key: "OPENAI_API_KEY", value: APP_KEY }] },
+    });
+    expect(set.status).toBe(200);
+    const credential = await call<{ id: string }>(`/api/workspaces/${ws}/credentials`, {
+      json: {
+        provider: "openai",
+        kind: "api_key",
+        scope: "workspace",
+        label: "Ours",
+        secret: BRAIN_KEY,
+      },
+    });
+    expect(credential.status).toBe(201);
+    const brain = await call<{ id: string }>(`/api/workspaces/${ws}/model-profiles`, {
+      json: {
+        name: "Shared",
+        provider: "openai",
+        model_id: "gpt-5",
+        credential_id: credential.body.id,
+      },
+    });
+    expect(brain.status).toBe(201);
+    const { session, events, live, text } = await round("keys", {
+      model_profile_id: brain.body.id,
+    });
+    const said = "I run on [redacted: OPENAI_API_KEY], and the app on [redacted: OPENAI_API_KEY].";
+    expect(text).toBe(said);
+    expect(live).toBe(said);
+    expect(session.status_message).toBe("refused for [redacted: OPENAI_API_KEY]");
+    expect(JSON.stringify(events)).not.toContain(BRAIN_KEY);
+    expect(JSON.stringify(events)).not.toContain(APP_KEY);
   }, 30_000);
 });

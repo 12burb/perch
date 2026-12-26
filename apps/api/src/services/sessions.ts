@@ -1275,9 +1275,11 @@ export class SessionService {
     const secrets = project
       ? await secretsOf({ db: this.deps.db, vault: this.deps.vault }, project)
       : [];
-    const known = new Set(secrets.map((one) => one.key));
+    // By value: a project may have a key of its own under the name of the brain's (ADR-0103), and
+    // then both are secrets.
+    const known = new Set(secrets.map((one) => one.value));
     for (const [key, value] of Object.entries(injected)) {
-      if (value && !known.has(key)) secrets.push({ key, value });
+      if (value && !known.has(value)) secrets.push({ key, value });
     }
     const current = new Set(secrets.map((one) => one.value));
     secrets.push(...(found ?? []).filter((one) => !current.has(one.value)));

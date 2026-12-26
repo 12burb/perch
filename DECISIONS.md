@@ -7583,7 +7583,8 @@ and nowhere else.
 - **Text is redacted across the join.** `redactStream` holds back only the end that could still become a listed
   value; the rest goes out at once, and what is held is written before any other event and at the end
   of the round. `record` no longer takes a text event, so the compiler keeps other ways in shut. The list also
-  covers the session's gateway bearer, the reason a round failed, and the round's trace.
+  covers the session's gateway bearer, the reason a round failed, and the round's trace. It is a list of values and
+  not of names: a project's own `OPENAI_API_KEY` and the brain's are two secrets.
 - **One list of names a project may not set** (`reservedEnv`): where a model provider is, an agent CLI's own
   settings, proxies and trust, and what a program loads as it starts. Writing one is a 422 that names it.
   Rows stored earlier are dropped for **sessions** and for **terminals**, which open in the home where people
