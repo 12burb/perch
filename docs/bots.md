@@ -322,14 +322,15 @@ triggers:
   - on: mention
 ```
 
-`@dawn edit the header to add a dark-mode toggle` opens a session on Aviary, as the bot's owner —
-a bot has no runner of its own — and posts a **session card** in the thread with a link straight
-into Code mode. Naming a project in the message picks it; otherwise the bot's first one.
+`@dawn edit the header to add a dark-mode toggle` opens a session on Aviary, which is the bot's
+owner's — a bot has no runner of its own — and posts a **session card** in the thread with a link
+straight into Code mode. Naming a project in the message picks it; otherwise the bot's first one.
 
 While it works, everything a person would have to answer comes to them where they asked:
 
 - **Permissions.** An engine that wants to do something it has to ask about gets an Approve / Deny
-  card in the thread. Answering it answers the engine — there is no second place to go.
+  card in the thread. Answering it answers the engine — there is no second place to go. Who may
+  answer depends on [whom it runs as](#whom-it-runs-as).
 - **The end.** When the turn finishes, what the agent left behind is put on a branch of its own,
   read for secrets (the same gate a person's commit goes through), committed, pushed, and opened as
   a pull request. The thread gets a **diff card**: what changed, Open in IDE, and the pull request.
@@ -337,6 +338,26 @@ While it works, everything a person would have to answer comes to them where the
 Nothing is silently skipped. A project with no repository, a workspace with no connection to push
 with, or a change with something that looks like a credential in it all stop where they stop, and
 the card says which and why. `pullRequest: false` leaves the work in the session on purpose.
+
+### Whom it runs as
+
+Anybody in the thread can ask an agent bot for something, so what it can reach is worth knowing
+(ADR-0196):
+
+| | On a **hosted** runner | On its owner's **own machine** (`perch runner connect`, laptop mode) |
+|---|---|---|
+| Runs as | the bot: a uid and a home of its own, where nobody is signed in | the owner, because that machine serves nobody else |
+| Model | a brain on a workspace key; one on somebody's personal key is refused, and says so | any brain its owner may use |
+| Connections | the workspace's, where they were granted to the bot | those, and its owner's own |
+| Pushes with | a workspace connection | a workspace connection, else its owner's |
+| Permission prompts | anybody who may write in the channel | the owner only; the card in the thread names them |
+
+A session an outside bot opens with `sessions.open` follows the same rules, except that it has no
+thread, so its prompts are always the owner's to answer.
+
+The session's pane and the inbox stay the owner's on either kind of runner. A subscription signed in
+to a CLI belongs to the person who signed in, so an agent bot on a hosted runner needs a brain with a
+workspace key (Settings → Brains) and, to push, a workspace connection.
 
 ## Tools from an MCP server
 

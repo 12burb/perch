@@ -16,3 +16,12 @@ const decision = authorize(
 
 The role matrix and per-action token scopes are in `ROLE_MATRIX` and `SCOPE_FOR_ACTION` (ADR-0051).
 Denials carry a `reason`: `not_member` (the api answers not_found), `role`, `scope`, `self`.
+
+`reservedEnv(name)` says whether a project's environment may carry a name: the ones that decide where
+a provider's credential goes, how an agent CLI is set up, whom the network is reached through, or
+what a program loads as it starts are nobody's to set for everybody (ADR-0196).
+`withoutReservedEnv(env)` drops them. A provider added to `packages/gateway`, or an agent added to the
+runner, belongs on that list too; `apps/api/test/project-env-reserved.test.ts` holds them in step.
+
+`redact`, `redactDeep` and `redactStream` take listed secrets out of what is about to be written down;
+the last is for text that arrives in pieces, and holds back only an end that could still be one.

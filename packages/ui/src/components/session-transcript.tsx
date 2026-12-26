@@ -11,11 +11,12 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
+  GitFork,
   History,
   ShieldQuestion,
   Wrench,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { t } from "../i18n/index.ts";
 import { cn } from "../utils.ts";
 import { Badge, Button } from "./primitives.tsx";
@@ -155,10 +156,12 @@ export function ToolCard(props: {
   );
 }
 
-/** A permission request with the three answers of spec §5.1. */
+/** A permission request with the three answers of spec §5.1, or whose answer it waits for. */
 export function PermissionPrompt(props: {
   item: Extract<TranscriptItem, { kind: "permission" }>;
   onAnswer?: (id: string, answer: PermissionAnswerKind) => void;
+  /** The session is this person's, not the reader's: no buttons that would be refused (ADR-0196). */
+  waitingFor?: string | undefined;
   className?: string;
 }) {
   const { item } = props;
@@ -183,6 +186,8 @@ export function PermissionPrompt(props: {
         <p className="mt-2 text-fg-muted">
           {t(`session.permission.answered.${item.answer ?? "deny"}`)}
         </p>
+      ) : props.waitingFor !== undefined ? (
+        <p className="mt-2">{t("session.permission.waiting", { name: props.waitingFor })}</p>
       ) : (
         <div className="mt-2 flex flex-wrap gap-2">
           <Button size="sm" onClick={() => props.onAnswer?.(item.id, "allow")}>
@@ -200,10 +205,45 @@ export function PermissionPrompt(props: {
   );
 }
 
+/**
+ * Where the composer would be on a session that is somebody else's (ADR-0196): its engine runs with
+ * their logins, so what a reader does instead of sending a turn is fork it and go on as themselves.
+ */
+export function ForkToContinue(props: {
+  owner: string;
+  /** A round is going, or waits on its owner: there is nothing settled to fork yet. */
+  running: boolean;
+  onFork: () => void;
+  className?: string;
+}) {
+  const note = useId();
+  return (
+    <section
+      aria-label={t("session.theirs.label")}
+      data-testid="session-theirs"
+      className={cn(
+        "flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface p-3",
+        props.className,
+      )}
+    >
+      <p id={note} className="min-w-0 flex-1 basis-56 break-words text-sm">
+        {t("session.theirs", { owner: props.owner })}
+        {props.running ? ` ${t("session.theirs.running")}` : ""}
+      </p>
+      <Button aria-describedby={note} disabled={props.running} onClick={props.onFork}>
+        <GitFork aria-hidden className="size-4" />
+        {t("session.forkToContinue")}
+      </Button>
+    </section>
+  );
+}
+
 export type SessionTranscriptProps = {
   items: TranscriptItem[];
   status: SessionStatusKind;
   onPermission?: (id: string, answer: PermissionAnswerKind) => void;
+  /** Whose session it is, when it is not the reader's: its prompts say so and take no answer. */
+  waitingFor?: string | undefined;
   /** Puts the project back to before a turn (task 1.13); absent: no restore buttons. */
   onRestore?: (turn: number) => void;
   /** Writes a reply's code block to a file (task 1.13); absent: blocks are read-only. */
@@ -278,6 +318,7 @@ export function SessionTranscript(props: SessionTranscriptProps) {
                 <TranscriptRow
                   item={item}
                   onPermission={props.onPermission}
+                  waitingFor={props.waitingFor}
                   onRestore={props.onRestore}
                   onApply={props.onApply}
                 />
@@ -293,6 +334,7 @@ export function SessionTranscript(props: SessionTranscriptProps) {
 function TranscriptRow(props: {
   item: TranscriptItem;
   onPermission?: (id: string, answer: PermissionAnswerKind) => void;
+  waitingFor?: string | undefined;
   onRestore?: (turn: number) => void;
   onApply?: (block: CodeBlock) => void;
 }) {
@@ -349,7 +391,14 @@ function TranscriptRow(props: {
     case "tool":
       return <ToolCard item={item} className="mr-8" />;
     case "permission":
-      return <PermissionPrompt item={item} onAnswer={props.onPermission} className="mr-8" />;
+      return (
+        <PermissionPrompt
+          item={item}
+          onAnswer={props.onPermission}
+          waitingFor={props.waitingFor}
+          className="mr-8"
+        />
+      );
     case "error":
       return (
         <p

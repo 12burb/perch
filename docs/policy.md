@@ -38,7 +38,7 @@ that will not parse is treated as empty rather than as a locked door.
 
 | Rule | Where it is asked |
 |---|---|
-| `models.*` | before a bot's turn — the brain it is about to use, in the channel it was asked in |
+| `models.*` | before a bot's turn — the brain it is about to use, in the channel it was asked in; when a coding session is opened or forked, and before every turn in one — its model, on its project, and in the channel it answers in when it has one; before a project's files go to an embedding model |
 | `budgets.*` | the bot's own budget, capped to the lower of the two |
 | `bots.*` | a bot tagging another: whether it may here, and how far a chain may go |
 | `git.protectedBranches` | `POST .../git/push`, before the runner is asked |
@@ -51,6 +51,34 @@ what an agent may do and never loosen it (ADR-0070).
 A refusal is a `451` with the rule in its details, and a `policy.violation` on the bus, which is what
 puts it in the audit log. A bot refused in a channel says so in the channel, in the thread it was
 asked in, rather than answering.
+
+## Which model a session is asked about
+
+A session is held to the workspace's lists, its project's (by the project's key) and, when it was
+opened from a chat or reports in one, its channel's — **all at once**. What any of them denies is
+denied, and a channel and a project that each have an `allow` list both have to have it. A channel or
+project with an `allow` list of its own has it in place of the workspace's; the workspace's `deny`
+holds everywhere.
+
+It does not matter what opened it: the pane, the board, a race, a run for the night, an agent bot,
+the editor's ⌘K, a commit message, the MCP server. The rule is asked again on every turn, so one
+written this afternoon stops a session opened this morning. A refused turn leaves the session as it
+was and the text in the composer.
+
+Two things to know when writing one:
+
+- A session on the engine's own choice — no brain, whatever the CLI is signed in to — is asked about
+  as **`engine/default`**. Perch does not know which model that is, so an `allow` list that does not
+  name it refuses it, and a `deny` list for a provider does not catch it. To keep a project on local
+  models, use `allow`. On an ACP agent or a CLI, a model named without a brain is a label and nothing
+  the agent is told, so that session is asked about under both names.
+- The policy is asked about the model a session was *given*. OpenCode and Hermes are started on that
+  model; the other agents get the brain's key and choose among the provider's models by their own
+  settings. A rule about a provider holds for them, one about a single model does not.
+
+An embedding model reads all of a project's source, so it is held to the project's rule too: an index
+that may not use it is built without vectors and says so
+([repo intelligence](repo-intelligence.md#embeddings-are-optional)).
 
 ## Secret scanning
 
@@ -98,7 +126,9 @@ which rule decides.
 The workspace's document is the base; the project's narrows it.
 
 - Lists join: both layers' protected branches are protected, both layers' denied commands are denied.
-- Allow-lists shrink: a project can allow fewer models, never more.
+- Allow-lists shrink: a project can allow fewer models, never more. A model is asked of the
+  workspace's document first and of the project's own after it, so nothing a project writes lets in
+  what the workspace keeps out (ADR-0196).
 - Ceilings take the lower number.
 - `bots.toBots` stays off once either layer turns it off; `git.allowForcePush` cannot be turned on by
   a project the workspace did not turn it on for.

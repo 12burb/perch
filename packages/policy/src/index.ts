@@ -7,6 +7,7 @@
  */
 
 export * from "./document.ts";
+export * from "./env.ts";
 export * from "./secrets.ts";
 
 export const ROLES = ["owner", "admin", "member"] as const;

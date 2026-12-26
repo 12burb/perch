@@ -64,10 +64,15 @@ export class PolicyService {
   /** A project's policy is its workspace's, narrowed by its own. */
   async projectPolicy(project: Project): Promise<Policy> {
     const workspace = await this.workspacePolicy(project.workspaceId);
-    const own = await this.cached(`project:${project.id}`, async () =>
+    const own = await this.ownPolicy(project);
+    return Object.keys(own).length === 0 ? workspace : mergePolicies(workspace, own);
+  }
+
+  /** What a project's own document says, before its workspace's is layered under it. */
+  private ownPolicy(project: Project): Promise<Policy> {
+    return this.cached(`project:${project.id}`, async () =>
       parse(await this.yamlOf(project.workspaceId, project.id)),
     );
-    return Object.keys(own).length === 0 ? workspace : mergePolicies(workspace, own);
   }
 
   async policyFor(scope: PolicyScope): Promise<Policy> {
@@ -78,6 +83,15 @@ export class PolicyService {
 
   /** Allow or deny, with the rule that said so. Nothing is written and nothing is published. */
   async evaluate(scope: PolicyScope, request: PolicyRequest): Promise<PolicyDecision> {
+    if (request.kind === "model" && scope.project) {
+      // One document after the other rather than the two merged. Any member may write a project's,
+      // and two lists of patterns do not narrow each other by being compared as text, so a merged
+      // `**` would let back in what an admin keeps out (ADR-0196). The project in question is the
+      // scope's, whatever the request calls it.
+      const asked = { ...request, project: scope.project.key };
+      const workspace = evaluate(await this.workspacePolicy(scope.workspaceId), asked);
+      return workspace.allow ? evaluate(await this.ownPolicy(scope.project), asked) : workspace;
+    }
     return evaluate(await this.policyFor(scope), request);
   }
 

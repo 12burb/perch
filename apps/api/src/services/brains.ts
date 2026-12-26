@@ -295,6 +295,12 @@ export class BrainsService {
     return row && row.workspaceId === workspaceId ? row : null;
   }
 
+  /** Whether this person (or bot) may run on this brain: its key is the workspace's, or theirs. */
+  async usable(profile: ModelProfile, userId: string): Promise<boolean> {
+    if (!profile.credentialId) return true;
+    return (await this.credentialFor(profile.workspaceId, userId, profile.credentialId)) !== null;
+  }
+
   setDefault(workspaceId: string, id: string, kind: ProfileDefault): Promise<ModelProfile | null> {
     return makeDefault(this.deps.db, workspaceId, id, kind);
   }

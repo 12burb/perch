@@ -216,7 +216,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   // the first against the provider's REST API, the second through the MCP gateway.
   const deploys = new DeployService({ db, bus, connections });
   // What Perch knows about a repository: the index behind @codebase (task 2.17).
-  const repoIndex = new RepoIndexService({ db: db.db, bus, brains, log });
+  const repoIndex = new RepoIndexService({ db: db.db, bus, brains, policy, log });
   const dbBrowser = new DbBrowser({ connections, gateway: mcp });
   const sessions = new SessionService(
     {
@@ -227,6 +227,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       flags,
       brains,
       mcp,
+      policy,
       vault,
       log,
       // Eyes on a preview, when there is one to look at and a command to look with (task 3.21).

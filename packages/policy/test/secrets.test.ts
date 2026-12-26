@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mask, redact, redactDeep, scanDiff, scanText } from "../src/secrets.ts";
+import { mask, redact, redactDeep, redactStream, scanDiff, scanText } from "../src/secrets.ts";
 
 /**
  * Task 2.12 (spec §5.7 "secret scanning on every agent diff before commit"): what it catches, what
@@ -119,5 +119,68 @@ describe("redaction", () => {
     expect(clean.cost).toBe(1);
     // Nothing to hide is the same object's worth of work and no change.
     expect(redactDeep(event, [])).toEqual(event);
+  });
+});
+
+describe("redaction of text that arrives in pieces", () => {
+  const url = "postgres://perch:h8Zq2LmZ@db:5432/perch";
+  const secrets = [
+    { key: "DATABASE_URL", value: url },
+    { key: "DB_PASSWORD", value: "h8Zq2LmZ" },
+    { key: "SHORT", value: "ab" },
+  ];
+
+  /** Every piece as it is let go of, and what was still held when the text ended. */
+  function stream(deltas: string[], list = secrets) {
+    const out: string[] = [];
+    let held = "";
+    for (const delta of deltas) {
+      const next = redactStream(held, delta, list);
+      out.push(next.text);
+      held = next.held;
+    }
+    return { out, held, whole: out.join("") + redact(held, list) };
+  }
+  const pieces = (text: string, size: number) =>
+    Array.from({ length: Math.ceil(text.length / size) }, (_, i) =>
+      text.slice(i * size, (i + 1) * size),
+    );
+
+  test("however the text is cut, what comes out is what redacting it whole gives", () => {
+    const text = `at ${url}, or the password alone: h8Zq2LmZ. And ${url}${url}.`;
+    const wanted =
+      "at [redacted: DATABASE_URL], or the password alone: [redacted: DB_PASSWORD]. " +
+      "And [redacted: DATABASE_URL][redacted: DATABASE_URL].";
+    expect(redact(text, secrets)).toBe(wanted);
+    for (let size = 1; size <= text.length; size += 1) {
+      expect(stream(pieces(text, size)).whole, `${size} at a time`).toBe(wanted);
+    }
+  });
+
+  test("only what could still begin a value is held, and nothing else waits", () => {
+    // Ordinary words go straight through, each in its own piece.
+    expect(stream(["The build ", "is green", "."]).out).toEqual(["The build ", "is green", "."]);
+    // A tail that begins one is held, and let go of as soon as it turns out to be something else.
+    expect(stream(["see post", "man for it"]).out).toEqual(["see ", "postman for it"]);
+    // With nothing to hide, nothing is looked at.
+    expect(redactStream("", "postgres://", [])).toEqual({ text: "postgres://", held: "" });
+  });
+
+  test("a value that begins like another is not let go of too early", () => {
+    const pair = [
+      { key: "SHORTER", value: "token-abc" },
+      { key: "LONGER", value: "token-abc-def" },
+    ];
+    // Whole already, and it could still be the longer one.
+    expect(redactStream("", "x token-abc", pair)).toEqual({ text: "x ", held: "token-abc" });
+    expect(stream(["x token-abc", "-def y"], pair).whole).toBe("x [redacted: LONGER] y");
+    expect(stream(["x token-abc", "-xyz"], pair).whole).toBe("x [redacted: SHORTER]-xyz");
+    expect(stream(["x token-abc"], pair).whole).toBe("x [redacted: SHORTER]");
+  });
+
+  test("a value that repeats itself does not hold the text up for ever", () => {
+    const { out, held } = stream(pieces("z".repeat(1_000), 3), [{ key: "Z", value: "zzzzzz" }]);
+    expect(held.length).toBeLessThan(6);
+    expect(out.join("")).not.toContain("z");
   });
 });

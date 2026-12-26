@@ -5,6 +5,7 @@
  * before an edit, the client's fs capabilities, usage in the prompt response, cancellation, and a
  * prompt that fails. What it does depends on the prompt's first word.
  */
+import { readFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -300,6 +301,18 @@ async function runTurn(
     case "key?":
       await say(`OPENAI_API_KEY=${process.env.OPENAI_API_KEY ?? "none"}`);
       return;
+    // Whose home the agent is in (ADR-0196), and what somebody's CLI login there would give it.
+    case "home?": {
+      const home = process.env.HOME ?? "";
+      let login = "none";
+      try {
+        login = readFileSync(`${home}/.codex/auth.json`, "utf8").trim();
+      } catch {
+        // nobody is signed in here
+      }
+      await say(`home: ${home}\nlogin: ${login}`);
+      return;
+    }
     // Task 1.17: the tools an MCP server gives the agent, used through whatever Perch injected.
     case "tools?": {
       const http = session.mcpServers.filter(

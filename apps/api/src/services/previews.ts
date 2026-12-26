@@ -377,6 +377,9 @@ export async function startPreview(
     });
     return { ...previewProcessSchema.parse(raw), port, serving: true };
   }
+  // All of it, an old proxy or NODE_OPTIONS included: a dev server is the project's own code on the
+  // project's own command, so its environment decides nothing the project does not already
+  // (ADR-0196).
   const env = await envFor({ db: deps.db, vault: deps.vault }, project);
   const raw = await runnerCall(link, "preview.start", {
     workspace_id: project.workspaceId,

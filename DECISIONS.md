@@ -1928,7 +1928,7 @@ separation inside the runner image is a later task. The `pty.data` notification 
 
 ## ADR-0074: Sessions: engines behind one interface, a transcript with a per-session seq
 
-- Status: accepted
+- Status: accepted; item 7 amended by ADR-0196
 - Date: 2026-09-14
 - Task: 1.8
 
@@ -3481,7 +3481,7 @@ thing. Migration 0018 adds the table.
 
 ## ADR-0101: The policy is evaluated where the context is, and the runner keeps its floor
 
-- Status: accepted
+- Status: accepted; amended by ADR-0196 (models)
 - Date: 2026-09-15
 - Task: 2.11
 
@@ -3571,7 +3571,7 @@ is a key committed from a terminal inside the runner, which is the shell's own b
 
 ## ADR-0103: A project's environment is write-only, and the transcript is redacted
 
-- Status: accepted
+- Status: accepted; items 2 and 6 amended by ADR-0196
 - Date: 2026-09-15
 - Task: 2.13
 
@@ -4557,7 +4557,7 @@ better answer for the common case, and can be added later without moving this.
 
 ## ADR-0122: An agent bot's session belongs to the thread it came from
 
-- Status: accepted
+- Status: accepted; amended by ADR-0196 (whom the session runs as, who answers it)
 - Date: 2026-09-16
 - Task: 3.7
 
@@ -7607,3 +7607,79 @@ membership, and nobody outside can steer it.
 
 **Not done.** A program somebody detached from its shell on purpose is not found by its shell;
 restarting the runner's container ends it, and `docs/security.md` says when to.
+## ADR-0196: A session is its owner's, and what it may say, carry and run on is checked where it happens
+
+**Status:** accepted; amends ADR-0074, ADR-0101, ADR-0103, ADR-0122 · **Task:** v0.4.0 review, sessions · **Spec:** §1.6, §3.2, §3.3, §5.3, §5.7, §7.6, ADR-0083, ADR-0171
+
+**Context.** Four rules were written down and held only in the ordinary case. A session's engine runs with
+its owner's uid, home, CLI logins, brain and connections, but every member could send it turns and
+answer its prompts, and the bridge signed all of that as the owner, so a local runner's owner check
+compared the owner with himself. A transcript was redacted event by event, while an agent's words
+arrive a few characters at a time. A project variable could not stand in for a provider key and could
+still say where the key was sent. And the policy's model lists were asked before a native bot's turn
+and nowhere else.
+
+**Decision.**
+
+- **Only a session's owner makes its engine act**: a turn, a permission answer, a restore, a rejected
+  hunk, the thinking level. Anybody else gets a 403 with `reason: "session_owner"`, from the service, so
+  every door has it. Reading, renaming and Stop stay every member's: none of them does anything as the
+  owner. The way to continue somebody else's session is to fork it, and a fork is the forker's in
+  every way. One whose brain is on its owner's own key gets the workspace's default for code, else the
+  engine's own, because a session cannot change its brain and that fork would never take a turn.
+- **The acting person is on the wire.** `Engine.send` and `respondPermission` take a user id and the bridge
+  sends it, so the runner's check is a second one behind the api's. `session.cancel` still goes as the
+  session's own: any member may press Stop, on a machine that would refuse them everything else.
+- **Turns Perch sends itself go as the owner, and only for the owner.** The testing loop follows the
+  owner's own round. The merge queue hands a failed branch back to its agent only when the agent's
+  owner queued it: the turn quotes what the branch's checks printed.
+- **An agent bot's session runs as the bot on a hosted runner.** The runner gives any id a uid and a home
+  (ADR-0171), so the bot's id is the identity: no person's files or logins are there. It has the
+  workspace connections granted to the bot, read each time so that revoking one takes effect at once,
+  and a brain on a workspace key; a brain on somebody's own key is refused with the reason. Its tests,
+  its commit and its push run as it does. Because an answer there acts with nobody's logins, anybody
+  who may write in the thread may still give it. The same goes for a session opened over the Bot API.
+- **On its owner's own machine it runs as the owner**, since that runner serves nobody else, and only the
+  owner answers its prompts, in the thread as in the pane. An `approve_deny` block may say `only: {id, name}`;
+  it is checked where a block is answered, before the card says it was. The in-process runner of
+  laptop mode is such a machine.
+- **The pane does not offer what would be refused.** On somebody else's session the composer gives way to whose
+  it is and "Fork to continue", and a prompt says who it waits for.
+- **Text is redacted across the join.** `redactStream` holds back only the end that could still become a listed
+  value; the rest goes out at once, and what is held is written before any other event and at the end
+  of the round. `record` no longer takes a text event, so the compiler keeps other ways in shut. The list also
+  covers the session's gateway bearer, the reason a round failed, and the round's trace.
+- **One list of names a project may not set** (`reservedEnv`): where a model provider is, an agent CLI's own
+  settings, proxies and trust, and what a program loads as it starts. Writing one is a 422 that names it.
+  Rows stored earlier are dropped for **sessions** and for **terminals**, which open in the home where people
+  sign their CLIs in. **A dev server Perch starts keeps them**: it is the project's own code on the project's own
+  command, so its environment decides nothing the project does not already. A command that needs a proxy
+  or `NODE_OPTIONS` sets it for itself, in the repository, where it is reviewed. `*_API_KEY` stays allowed, and
+  so does `ENV`, which half of all projects use for their stage and shells read only interactively in POSIX mode.
+- **The policy is asked for a model wherever a session gets one**: when it is opened or forked, whatever opened it,
+  and on every turn, inline rounds included. A refusal is the 451 and one `policy.violation`, and leaves an open
+  session as it was. A channel's rules and a project's hold together. The workspace's document is asked
+  first and the project's after it, not the two merged: any member may write a project's, and two lists of
+  patterns compared as text can come out wider. A brain named beside a model has to be that model's, and
+  a model named without a brain, on an agent that is never told it, is asked about as `engine/default` too. An
+  embedding model reads a project's whole source, so it is held to the same rule; the index is built without it.
+
+**Rejected.** Letting an owner share the driving of a session: it would lend out a uid, a home and
+every login in it, for which nobody has asked. A uid per sender inside one session: an engine is one process.
+Running a bot as itself on a local runner: that machine has one account, and it is its owner's. Dropping
+reserved names from the dev server too: it would break projects that have one stored, and protect nothing.
+Refusing every `*_BASE_URL`: most of them are a project's own.
+
+**What remains.**
+
+- On its owner's own machine an agent bot is still *prompted* by whoever is in the thread, as its owner. The
+  owner answers what the engine asks, but an engine that does not ask, or a tool the project lists as
+  `unattended` (ADR-0111), runs. Installing such a bot in a channel is trusting the channel that far; a hosted
+  runner is the place for one that is not.
+- On a hosted runner without isolation (ADR-0171), and in the shared mode, a home of one's own is a directory and not
+  a uid.
+- A session on the engine's own login is asked about as `engine/default`, because Perch cannot see what it runs. An
+  allow-list refuses it unless it names it; a deny-list cannot see through it. OpenCode and Hermes are started on
+  the session's model; the other agents choose among a provider's models by their own settings.
+- A secret the agent transforms, or breaks up with something other than text, is still not found (ADR-0103).
+- `mergePolicies` is unchanged for everything that is not a model.

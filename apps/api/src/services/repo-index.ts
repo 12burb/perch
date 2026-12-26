@@ -39,6 +39,7 @@ import {
   searchWords,
 } from "../repos/repo-index.ts";
 import type { BrainsService } from "./brains.ts";
+import type { PolicyService } from "./policy.ts";
 import { getProject } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
 
@@ -56,6 +57,8 @@ export type RepoIndexDeps = {
   db: Db;
   bus: Bus;
   brains: BrainsService;
+  /** Which models may read this project (ADR-0196). */
+  policy: Pick<PolicyService, "evaluate">;
   log: Logger;
 };
 
@@ -184,7 +187,7 @@ export class RepoIndexService {
       }
     }
 
-    const embedded = await this.addEmbeddings(project.workspaceId, input.userId, chunks);
+    const embedded = await this.addEmbeddings(project, input.userId, chunks);
     await replaceProjectIndex(this.deps.db, project.id, chunks);
 
     const result: IndexResult = {
@@ -224,18 +227,35 @@ export class RepoIndexService {
   }
 
   /**
+   * Whether the policy lets this model have the project's source (ADR-0196): embedding a repository
+   * sends all of it. Asked without a `policy.violation`, because nobody asked for the vectors: the
+   * index is made either way, and says why it has none.
+   */
+  private async mayRead(project: Project, profile: ModelProfile): Promise<boolean> {
+    const decision = await this.deps.policy.evaluate(
+      { workspaceId: project.workspaceId, project },
+      { kind: "model", ref: `${profile.provider}/${profile.modelId}`, profile: profile.name },
+    );
+    return decision.allow;
+  }
+
+  /**
    * The vectors, when the workspace has a brain for them. A provider that refuses does not fail the
    * index: the rows go in with no embedding and the words still find them.
    */
   private async addEmbeddings(
-    workspaceId: string,
+    project: Project,
     userId: string,
     chunks: IndexedChunk[],
   ): Promise<{ count: number; skipped?: string }> {
+    const { workspaceId } = project;
     if (chunks.length === 0) return { count: 0 };
     const profile = await this.embeddingProfile(workspaceId);
     if (!profile) {
       return { count: 0, skipped: "no brain is the workspace's embedding model" };
+    }
+    if (!(await this.mayRead(project, profile))) {
+      return { count: 0, skipped: "the policy keeps that embedding model out of this project" };
     }
     const credential = profile.credentialId
       ? await this.deps.brains.credentialFor(workspaceId, userId, profile.credentialId)
@@ -305,7 +325,7 @@ export class RepoIndexService {
     limit: number,
   ): Promise<Hit[]> {
     const profile = await this.embeddingProfile(input.project.workspaceId);
-    if (!profile) return [];
+    if (!profile || !(await this.mayRead(input.project, profile))) return [];
     try {
       const credential = profile.credentialId
         ? await this.deps.brains.credentialFor(

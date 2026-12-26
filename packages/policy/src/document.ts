@@ -275,24 +275,45 @@ function commandMatches(command: string, pattern: string): boolean {
   return command.toLowerCase().includes(pattern.toLowerCase());
 }
 
-/** What a scope allows and denies, once the channel's or project's own rules are layered on. */
+type ModelRule = { allow?: string[] | undefined; deny?: string[] | undefined };
+
+/**
+ * Every rule a model is held to here, each with its place in the document and what it speaks for.
+ * All of them hold at once: a session in a channel, on a project, is held to both (ADR-0196). A
+ * channel or a project with an allow-list of its own has it in place of the workspace's; what the
+ * workspace denies is denied everywhere.
+ */
 function modelRules(
   policy: Policy,
   request: Extract<PolicyRequest, { kind: "model" }>,
-): { allow?: string[] | undefined; deny?: string[] | undefined; where: string } {
-  const channel = request.channel ? policy.models?.channels?.[request.channel] : undefined;
-  const project = request.project ? policy.models?.projects?.[request.project] : undefined;
-  const own = channel ?? project;
-  const where = channel
-    ? `models.channels.${request.channel}`
-    : project
-      ? `models.projects.${request.project}`
-      : "models";
-  return {
-    allow: own?.allow ?? policy.models?.allow,
-    deny: [...(policy.models?.deny ?? []), ...(own?.deny ?? [])],
-    where: own ? where : "models",
-  };
+): (ModelRule & { where: string; whose: "workspace" | "channel" | "project" })[] {
+  const { models } = policy;
+  const channel = request.channel ? models?.channels?.[request.channel] : undefined;
+  const project = request.project ? ofProject(models?.projects, request.project) : undefined;
+  const own = channel?.allow ?? project?.allow;
+  return [
+    {
+      where: "models",
+      whose: "workspace",
+      deny: models?.deny,
+      ...(own ? {} : { allow: models?.allow }),
+    },
+    ...(channel
+      ? [{ ...channel, where: `models.channels.${request.channel}`, whose: "channel" as const }]
+      : []),
+    ...(project
+      ? [{ ...project, where: `models.projects.${request.project}`, whose: "project" as const }]
+      : []),
+  ];
+}
+
+/** A project's rule by its key, which is the same key in any case (`citext`). */
+function ofProject(
+  rules: Readonly<Record<string, ModelRule>> | undefined,
+  key: string,
+): ModelRule | undefined {
+  const wanted = key.toLowerCase();
+  return Object.entries(rules ?? {}).find(([one]) => one.toLowerCase() === wanted)?.[1];
 }
 
 /** Allow or deny, with the rule that said so. Anything the document is silent about is allowed. */
@@ -336,20 +357,24 @@ export function evaluate(policy: Policy, request: PolicyRequest): PolicyDecision
       return ALLOWED;
     }
     case "model": {
-      const { allow, deny, where } = modelRules(policy, request);
+      const rules = modelRules(policy, request);
       const names = [request.ref, ...(request.profile ? [request.profile] : [])];
-      if (names.some((name) => matchesAny(name, deny))) {
+      const denied = rules.find((rule) => names.some((name) => matchesAny(name, rule.deny)));
+      if (denied) {
         return {
           allow: false,
-          rule: `${where}.deny`,
+          rule: `${denied.where}.deny`,
           reason: `${request.ref} is not allowed here`,
         };
       }
-      if (allow && allow.length > 0 && !names.some((name) => matchesAny(name, allow))) {
+      const missing = rules.find(
+        ({ allow }) => allow && allow.length > 0 && !names.some((name) => matchesAny(name, allow)),
+      );
+      if (missing) {
         return {
           allow: false,
-          rule: `${where}.allow`,
-          reason: `${request.ref} is not on this ${request.channel ? "channel" : "workspace"}'s list of models`,
+          rule: `${missing.where}.allow`,
+          reason: `${request.ref} is not on this ${missing.whose}'s list of models`,
         };
       }
       return ALLOWED;

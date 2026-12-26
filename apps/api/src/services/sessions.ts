@@ -39,12 +39,13 @@ import {
   worktreeRemoveResultSchema,
 } from "@perch/events";
 import { proposedCode } from "@perch/events/code-blocks";
-import { type Redaction, redactDeep } from "@perch/policy";
+import { type Redaction, redact, redactDeep, redactStream } from "@perch/policy";
 import type { Vault } from "@perch/vault";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import type { Flags } from "../flags.ts";
+import { getChannel } from "../repos/channels.ts";
 import {
   addCost,
   appendEvent,
@@ -65,9 +66,11 @@ import { isInProcess, type RunnerRegistry } from "../runners/registry.ts";
 import { ids, tracer } from "../telemetry/tracing.ts";
 import type { BrainsService } from "./brains.ts";
 import type { McpGateway } from "./mcp.ts";
-import { envFor, secretsOf } from "./project-env.ts";
+import type { PolicyService } from "./policy.ts";
+import { envBesideCredentials, secretsOf } from "./project-env.ts";
 import { getProject, projectRunnerLink } from "./projects.ts";
 import { runnerCall, runnerError } from "./runners.ts";
+import { requireSessionOwner, runsAs } from "./session-owner.ts";
 
 export type SessionDeps = {
   db: Db;
@@ -79,6 +82,8 @@ export type SessionDeps = {
   brains: BrainsService;
   /** The MCP gateway (task 1.17): what a session may reach, and the tokens it reaches with. */
   mcp: McpGateway;
+  /** Which models may run here (task 2.11; ADR-0196). */
+  policy: Pick<PolicyService, "enforce">;
   /** Where a project's own environment is sealed (task 2.13). */
   vault: Vault;
   /**
@@ -101,6 +106,12 @@ export type SessionServiceOptions = {
 
 /** "Whatever the engine uses" until model profiles (brains, task 1.15) pick one. */
 export const ENGINE_DEFAULT_MODEL: ModelRef = { provider: "engine", modelId: "default" };
+
+/** Engines whose agent is never told a model: without a brain's key it is on its own login. */
+const CHOOSES_ITS_OWN: ReadonlySet<string> = new Set(["acp", "cli-harness"]);
+
+/** A model as the policy names it. */
+const refOf = (model: ModelRef) => `${model.provider}/${model.modelId}`;
 
 /** One answer on one hunk of the diff under review (task 1.13). */
 export type DiffDecision = {
@@ -235,6 +246,8 @@ export function inlineEditPrompt(input: {
 
 type Round = {
   engine: Engine;
+  /** Who sent the turn: a runner checks its owner against them (ADR-0196). */
+  userId: string;
   timer: Timer | null;
   /** The second timer: the one that ends a round its engine could not even be told to stop. */
   giveUp: Timer | null;
@@ -355,6 +368,8 @@ export class SessionService {
   private readonly known = new Set<string>();
   /** What must not turn up in each session's transcript (task 2.13). */
   private readonly secrets = new Map<string, Redaction[]>();
+  /** The end of a reply that could still turn out to be one of those (ADR-0196). */
+  private readonly held = new Map<string, string>();
   private readonly silenceMs: number;
   private readonly inlineMs: number;
 
@@ -409,13 +424,15 @@ export class SessionService {
         flag: "cli_harness",
       });
     }
+    // Which model, and whether it may run here, before anything is made for it.
+    const model = await this.modelFor(input);
+    await this.allowModel({ ...input, engine: engineId, model }, input.by);
     const link = await projectRunnerLink(this.deps, input.project, input.userId);
     // A worktree of its own, before the row exists: a session that cannot get one has not started
     // (task 3.14). A project that is not a repository has none to give, and says so.
     const worktree = input.worktree
-      ? await this.worktree(link, input.project, input.userId, input.worktree)
+      ? await this.worktree(link, input.project, runsAs(input, link), input.worktree)
       : null;
-    const model = input.model ?? (await this.brainFor(input));
     const session = await insertSession(this.deps.db, {
       workspaceId: input.project.workspaceId,
       projectId: input.project.id,
@@ -436,7 +453,7 @@ export class SessionService {
       unattended: input.unattended ?? input.workItemId !== undefined,
       ...(worktree ? { worktree: worktree.branch, branch: worktree.branch } : {}),
     });
-    await this.grantConnections(session);
+    await this.grantConnections(session, link);
     await this.deps.bus.publish(
       "session.created",
       {
@@ -452,9 +469,9 @@ export class SessionService {
   }
 
   /**
-   * A session a bot opened over the Bot API (spec §7.3 `sessions.open`; task 2.19). It runs as the
-   * bot's owner — a bot is not a person and has no runner of its own — and says so in the actor, so
-   * the audit log records which bot asked.
+   * A session a bot opened over the Bot API (spec §7.3 `sessions.open`; task 2.19). It is the bot's
+   * owner's session — a bot is not a person and has no runner of its own — and the row says which
+   * bot it is for, which is what keeps it out of its owner's home on a hosted runner (ADR-0196).
    */
   async openForBot(
     bot: { id: string; ownerId: string },
@@ -465,6 +482,7 @@ export class SessionService {
     const session = await this.create({
       project,
       userId: bot.ownerId,
+      botId: bot.id,
       ...(input.engine ? { engine: input.engine } : {}),
       title: `Opened by a bot`,
       by,
@@ -485,15 +503,21 @@ export class SessionService {
     return (await updateSession(this.deps.db, session.id, { title })) ?? session;
   }
 
-  /** How hard this session thinks from the next round on (task 2.18). */
-  async setReasoning(session: CodingSession, reasoning: SessionReasoning): Promise<CodingSession> {
+  /** How hard this session thinks from the next round on (task 2.18): its owner's to say. */
+  async setReasoning(
+    session: CodingSession,
+    userId: string,
+    reasoning: SessionReasoning,
+  ): Promise<CodingSession> {
+    requireSessionOwner(session, userId);
     return (await updateSession(this.deps.db, session.id, { reasoning })) ?? session;
   }
 
   /**
    * A fork (task 1.12, ADR-0078): a new session on the same project, engine, model, and mode with
    * the transcript so far copied in, so the conversation branches from here. The engine's own
-   * memory starts fresh on the fork until adapters fork natively.
+   * memory starts fresh on the fork until adapters fork natively. It is the forker's in every way:
+   * their runner access, their home, their connections, and a brain they may use (ADR-0196).
    */
   async fork(session: CodingSession, userId: string, by: ActorContext): Promise<CodingSession> {
     if (this.rounds.has(session.id)) {
@@ -501,6 +525,8 @@ export class SessionService {
     }
     const project = await getProject(this.deps.db, session.workspaceId, session.projectId);
     if (!project) throw PerchError.notFound("project");
+    const model = await this.brainForFork(session, userId);
+    await this.allowModel({ project, userId, engine: session.engine, model }, by);
     const link = await projectRunnerLink(this.deps, project, userId);
     // It works where the session it copies worked: the checkpoints it inherits are of that
     // directory, and restoring one anywhere else would write it over somebody else's files.
@@ -514,11 +540,7 @@ export class SessionService {
       userId,
       engine: session.engine,
       agent: session.agent,
-      model: {
-        provider: session.modelProvider,
-        modelId: session.modelId,
-        ...(session.modelProfileId ? { profileId: session.modelProfileId } : {}),
-      },
+      model,
       mode: session.mode,
       title: session.title ? `${session.title} (fork)` : null,
       forkedFromId: session.id,
@@ -530,7 +552,7 @@ export class SessionService {
     // inherited turns and its next turn checkpoints as turn N+1 (ADR-0079).
     await copyCheckpoints(this.deps.db, session.id, fork.id);
     const fresh = (await getSession(this.deps.db, fork.id)) ?? fork;
-    await this.grantConnections(fresh);
+    await this.grantConnections(fresh, link);
     await this.deps.bus.publish(
       "session.created",
       {
@@ -546,7 +568,8 @@ export class SessionService {
   }
 
   /**
-   * Starts a round: the turn is recorded, the engine answers in the background.
+   * Starts a round: the turn is recorded, the engine answers in the background. Only the session's
+   * owner may: the engine runs with their logins, so anybody else forks (ADR-0196).
    *
    * `options.context` is material the engine should read before the turn — today the `@codebase`
    * block (task 2.17, ADR-0110). It never reaches the transcript: what a person sees themselves
@@ -566,6 +589,7 @@ export class SessionService {
       reasoning?: SessionReasoning;
     },
   ): Promise<{ seq: number; session: CodingSession }> {
+    requireSessionOwner(session, userId);
     if (session.status === "ended") throw PerchError.conflict("the session has ended");
     // The slot is claimed before the first await: two turns arriving together both used to pass
     // this check, start two rounds, and leave the survivor untracked (ADR-0165).
@@ -579,6 +603,9 @@ export class SessionService {
     let round: Round;
     const mode = options.mode ?? session.mode;
     try {
+      // Asked on every turn: a rule written since the session was opened holds for it too. A
+      // refusal leaves the session as it was, so the turn can be sent again once it is allowed.
+      await this.allowTurn(session, options.by);
       try {
         engine = await this.engineFor(session, userId);
       } catch (error) {
@@ -602,7 +629,7 @@ export class SessionService {
       ));
       await updateSession(this.deps.db, session.id, { turns: session.turns + 1 });
       updated = await this.setStatus(session, "running", null, options.by);
-      round = { engine, timer: null, giveUp: null, cancelled: false };
+      round = { engine, userId, timer: null, giveUp: null, cancelled: false };
       this.rounds.set(session.id, round);
     } finally {
       this.starting.delete(session.id);
@@ -648,13 +675,38 @@ export class SessionService {
     if (fresh?.status === "idle") await this.setStatus(fresh, "ended");
   }
 
+  /**
+   * The person whose answer this session's prompts wait for, or null when anybody in the thread it
+   * was opened from may answer: a bot's session on a hosted runner runs as the bot, so an answer
+   * there acts with nobody's logins (ADR-0196). A runner that cannot be asked leaves it with the
+   * owner.
+   */
+  async waitsFor(session: CodingSession): Promise<string | null> {
+    if (!session.botId || !session.channelId) return session.userId;
+    try {
+      const { link } = await this.linkFor(session, session.userId);
+      return runsAs(session, link) === session.userId ? session.userId : null;
+    } catch {
+      return session.userId;
+    }
+  }
+
+  /**
+   * Answers the permission a round is parked on. `inThread` is an answer given on the card in the
+   * chat a bot's session was opened from, by somebody who may write there; every other door — the
+   * pane, the inbox, an api token — is the owner's.
+   */
   async respondPermission(
     session: CodingSession,
     permissionId: string,
     answer: PermissionAnswer,
     userId: string,
     by: ActorContext,
+    options: { inThread?: boolean } = {},
   ): Promise<CodingSession> {
+    if (!options.inThread || (await this.waitsFor(session)) !== null) {
+      requireSessionOwner(session, userId);
+    }
     const pending = this.pending.get(session.id);
     const round = this.rounds.get(session.id);
     if (!pending || pending.id !== permissionId || !round) throw PerchError.notFound("permission");
@@ -662,7 +714,7 @@ export class SessionService {
     this.pending.delete(session.id);
     const running = await this.setStatus(session, "running", null, by);
     try {
-      await round.engine.respondPermission(session.id, permissionId, answer);
+      await round.engine.respondPermission(session.id, permissionId, answer, userId);
     } catch (error) {
       this.pending.set(session.id, pending);
       await this.setStatus(session, "needs_you", null, by);
@@ -677,7 +729,10 @@ export class SessionService {
     return running;
   }
 
-  /** Asks the engine to stop the round; the round then ends with the engine's done or error. */
+  /**
+   * Asks the engine to stop the round; the round then ends with the engine's done or error. Any
+   * member may: stopping an agent gives nobody anything of its owner's.
+   */
   async cancel(session: CodingSession): Promise<{ cancelled: boolean }> {
     const round = this.rounds.get(session.id);
     if (!round) return { cancelled: false };
@@ -738,6 +793,7 @@ export class SessionService {
     decisions: DiffDecision[],
     by: ActorContext,
   ): Promise<{ files: string[] }> {
+    requireSessionOwner(session, userId);
     if (this.rounds.has(session.id)) {
       throw PerchError.conflict("wait for the running round before changing its diff");
     }
@@ -794,6 +850,7 @@ export class SessionService {
     turn: number,
     by: ActorContext,
   ): Promise<{ turn: number; gitRef: string; files: string[] }> {
+    requireSessionOwner(session, userId);
     if (this.rounds.has(session.id)) {
       throw PerchError.conflict("wait for the running round before restoring");
     }
@@ -852,6 +909,7 @@ export class SessionService {
     if (this.rounds.has(session.id)) {
       throw PerchError.conflict("an inline edit is already running on this project");
     }
+    await this.allowTurn(session, input.by);
     let engine: Engine;
     try {
       engine = await this.engineFor(session, input.userId);
@@ -867,17 +925,29 @@ export class SessionService {
     );
     await updateSession(this.deps.db, session.id, { turns: session.turns + 1 });
     const running = await this.setStatus(session, "running", null, input.by);
-    const round: Round = { engine, timer: null, giveUp: null, cancelled: false };
+    const round: Round = {
+      engine,
+      userId: input.userId,
+      timer: null,
+      giveUp: null,
+      cancelled: false,
+    };
     this.rounds.set(session.id, round);
     let text = "";
     try {
       this.armInline(running, round);
-      for await (const event of engine.send(session.id, { text: prompt }, { mode: running.mode })) {
+      const options = { mode: running.mode, userId: input.userId };
+      for await (const event of engine.send(session.id, { text: prompt }, options)) {
+        if (event.type === "text") {
+          await this.hear(running, event.delta);
+          text += event.delta;
+          this.armInline(running, round);
+          continue;
+        }
         await this.record(running, event);
-        if (event.type === "text") text += event.delta;
-        else if (event.type === "permission") {
+        if (event.type === "permission") {
           // Nobody is watching this round, and the edit belongs in the buffer, not on disk.
-          await engine.respondPermission(session.id, event.id, "deny");
+          await engine.respondPermission(session.id, event.id, "deny", input.userId);
         } else if (event.type === "usage" && event.costUsd > 0) {
           await addCost(this.deps.db, session.id, event.costUsd);
         } else if (event.type === "done") {
@@ -890,6 +960,8 @@ export class SessionService {
       if (round.cancelled) {
         throw new PerchError("upstream_failed", "the agent did not answer in time");
       }
+      // An engine that stopped without saying `done` has said all it is going to.
+      await this.letGo(running);
     } catch (error) {
       // The runner reconnected and forgot the session. The inline lane is long-lived, so without
       // this it would stay broken forever; the next ⌘K re-opens it, as a pane round does.
@@ -987,6 +1059,107 @@ export class SessionService {
     return { provider: profile.provider, modelId: profile.modelId, profileId: profile.id };
   }
 
+  /**
+   * The model a new session was asked to run on. One that names a brain beside it has to be that
+   * brain's: the brain's key is what the engine gets, so a model said to be something else would
+   * be asked about under the wrong name.
+   */
+  private async modelFor(input: CreateSessionInput): Promise<ModelRef> {
+    if (!input.model) return this.brainFor(input);
+    const { profileId, provider, modelId } = input.model;
+    if (!profileId) return input.model;
+    const profile = await this.deps.brains.profileFor(input.project.workspaceId, profileId);
+    if (!profile) throw PerchError.notFound("model profile");
+    if (profile.provider !== provider || profile.modelId !== modelId) {
+      throw PerchError.validation(
+        `${profile.name} runs ${profile.provider}/${profile.modelId}, not ${provider}/${modelId}`,
+        { field: "model" },
+      );
+    }
+    return input.model;
+  }
+
+  /**
+   * Whether this model may run here (spec §5.7 "per-channel and per-project model allow-lists";
+   * ADR-0196): on this project, and in the channel the session answers in when it has one. A
+   * refusal is the policy's 451 and one `policy.violation`. A session on the engine's own choice is
+   * `engine/default`: Perch does not know what that is, and an allow-list that does not name it
+   * says no. One that only calls itself something, on an agent nobody tells, is asked about as both.
+   */
+  private async allowModel(
+    input: {
+      project: Project;
+      engine: string;
+      model: ModelRef;
+      userId: string;
+      botId?: string | null | undefined;
+      channelId?: string | null | undefined;
+    },
+    by: ActorContext,
+  ): Promise<void> {
+    const { project, model } = input;
+    const profile = model.profileId
+      ? await this.deps.brains.profileFor(project.workspaceId, model.profileId)
+      : null;
+    const channel = input.channelId ? await getChannel(this.deps.db, input.channelId) : null;
+    const refs = new Set([refOf(model)]);
+    if (!profile && CHOOSES_ITS_OWN.has(input.engine)) refs.add(refOf(ENGINE_DEFAULT_MODEL));
+    for (const ref of refs) {
+      await this.deps.policy.enforce(
+        {
+          workspaceId: project.workspaceId,
+          project,
+          subject: input.botId
+            ? { type: "bot", id: input.botId }
+            : { type: "user", id: input.userId },
+        },
+        {
+          kind: "model",
+          ref,
+          project: project.key,
+          ...(profile ? { profile: profile.name } : {}),
+          ...(channel?.name ? { channel: channel.name } : {}),
+        },
+        by,
+      );
+    }
+  }
+
+  /** The same, for one more turn on a session that is already open. */
+  private async allowTurn(session: CodingSession, by: ActorContext): Promise<void> {
+    const project = await getProject(this.deps.db, session.workspaceId, session.projectId);
+    if (!project) throw PerchError.notFound("project");
+    const model = {
+      provider: session.modelProvider,
+      modelId: session.modelId,
+      ...(session.modelProfileId ? { profileId: session.modelProfileId } : {}),
+    };
+    const { engine, userId, botId, channelId } = session;
+    await this.allowModel({ project, engine, model, userId, botId, channelId }, by);
+  }
+
+  /**
+   * The brain a fork runs on: the session's, unless its key is one person's and they are not the
+   * one forking. A session cannot change its brain, so carrying that one over would make a fork
+   * that never takes a turn; it gets what a new session of theirs would.
+   */
+  private async brainForFork(session: CodingSession, userId: string): Promise<ModelRef> {
+    const { brains } = this.deps;
+    const own = session.modelProfileId
+      ? await brains.profileFor(session.workspaceId, session.modelProfileId)
+      : null;
+    if (own && !(await brains.usable(own, userId))) {
+      const shared = await brains.defaultFor(session.workspaceId, "code");
+      if (!shared || !(await brains.usable(shared, userId))) return ENGINE_DEFAULT_MODEL;
+      return { provider: shared.provider, modelId: shared.modelId, profileId: shared.id };
+    }
+    return {
+      provider: session.modelProvider,
+      modelId: session.modelId,
+      ...(session.modelProfileId ? { profileId: session.modelProfileId } : {}),
+    };
+  }
+
   /** `{env}` for the engine when the session runs on a brain with a credential; `{}` otherwise. */
   /**
    * The MCP servers this session may reach (spec §7.5; task 1.17). A failure here costs the session
@@ -999,7 +1172,7 @@ export class SessionService {
     try {
       const servers = await this.deps.mcp.serversFor({
         workspaceId: session.workspaceId,
-        userId: session.userId,
+        userId: runsAs(session, link),
         sessionId: session.id,
         local: isInProcess(link),
       });
@@ -1039,8 +1212,12 @@ export class SessionService {
     return [{ name: "playwright", command: head, ...(args.length > 0 ? { args } : {}) }];
   }
 
-  /** Grants a fresh session its owner's own connections (ADR-0083); never fatal to the session. */
-  private async grantConnections(session: CodingSession): Promise<void> {
+  /**
+   * Grants a fresh session its owner's own connections (ADR-0083); never fatal to the session. One
+   * that runs as a bot gets none of a person's: what the bot was granted is what it has (ADR-0196).
+   */
+  private async grantConnections(session: CodingSession, link: RunnerLink): Promise<void> {
+    if (runsAs(session, link) !== session.userId) return;
     try {
       await this.deps.mcp.grantSession({
         workspaceId: session.workspaceId,
@@ -1060,12 +1237,21 @@ export class SessionService {
     userId: string,
   ): Promise<{ env?: Record<string, string> }> {
     // The project's own environment first (spec §5.7 "injected into runner, previews, sessions"),
-    // then the model's credential, which a project variable must not be able to stand in for.
+    // then the model's credential, which a project variable must not be able to stand in for, or
+    // send anywhere else (ADR-0196).
     const project = await getProject(this.deps.db, session.workspaceId, session.projectId);
-    const own = project ? await envFor({ db: this.deps.db, vault: this.deps.vault }, project) : {};
+    const own = project
+      ? await envBesideCredentials({ db: this.deps.db, vault: this.deps.vault }, project)
+      : {};
     const profile = session.modelProfileId
       ? await this.deps.brains.profileFor(session.workspaceId, session.modelProfileId)
       : null;
+    if (profile && userId !== session.userId && !(await this.deps.brains.usable(profile, userId))) {
+      throw PerchError.validation(
+        `a bot's session runs as the bot on a hosted runner, and the key behind ${profile.name} is one person's; give the bot a brain on a workspace key`,
+        { profile: profile.name },
+      );
+    }
     const credential = profile ? await this.deps.brains.engineEnv(profile, userId) : {};
     const env = { ...own, ...credential };
     return Object.keys(env).length > 0 ? { env } : {};
@@ -1168,7 +1354,7 @@ export class SessionService {
       const { link } = await this.linkFor(session, userId);
       const raw = await runnerCall(link, "session.checkpoint", {
         workspace_id: session.workspaceId,
-        user_id: userId,
+        user_id: runsAs(session, link),
         session_id: session.id,
         turn,
         project: session.projectId,
@@ -1188,6 +1374,7 @@ export class SessionService {
 
   private async engineFor(session: CodingSession, userId: string): Promise<Engine> {
     const { link } = await this.linkFor(session, userId);
+    const as = runsAs(session, link);
     let engine: Engine;
     try {
       engine = this.deps.engines.resolve(session.engine, { link });
@@ -1196,15 +1383,22 @@ export class SessionService {
     }
     // The credential goes into the engine's environment and nowhere else (AGENTS.md §1.6) — and
     // so it is on the list of what the transcript may not carry, before the engine can say a word.
-    const injected = await this.engineEnv(session, userId);
-    await this.secretsFor(session, injected.env ?? {});
+    const injected = await this.engineEnv(session, as);
+    const secrets = await this.secretsFor(session, injected.env ?? {});
     if (!this.known.has(session.id)) {
+      // Tools, without tokens: each server is Perch's gateway, each bearer Perch's own. Whoever
+      // reads one in the transcript could act through this session's connections, so the bearers
+      // are on the same list.
+      const tools = await this.mcpServers(session, link);
+      for (const server of tools.mcpServers ?? []) {
+        if ("token" in server) secrets.push({ key: "PERCH_GATEWAY_TOKEN", value: server.token });
+      }
       try {
         const created = await engine.createSession({
           sessionId: session.id,
           workspaceId: session.workspaceId,
           projectId: session.projectId,
-          userId: session.userId,
+          userId: as,
           ...(session.agent ? { agent: session.agent } : {}),
           model: {
             provider: session.modelProvider,
@@ -1215,8 +1409,7 @@ export class SessionService {
           // Its own checkout, when it has one (task 3.14).
           ...(session.worktree ? { worktree: session.worktree } : {}),
           ...injected,
-          // Tools, without tokens: each server is Perch's gateway, each bearer Perch's own.
-          ...(await this.mcpServers(session, link)),
+          ...tools,
         });
         if (created.engineSessionId && created.engineSessionId !== session.engineSessionId) {
           await updateSession(this.deps.db, session.id, {
@@ -1310,13 +1503,20 @@ export class SessionService {
         try {
           this.armSilence(session, round);
           for await (const event of round.engine.send(session.id, turn, {
+            userId: round.userId,
             mode,
             ...(reasoning === "auto" ? {} : { reasoning }),
           })) {
             // Abandoned meanwhile: the session has moved on, and what this round says is not its.
             if (this.rounds.get(session.id) !== round) return;
-            const { seq } = await this.record(session, event);
-            traceEvent(round_, tools, event);
+            if (event.type === "text") {
+              await this.hear(session, event.delta);
+              this.armSilence(session, round);
+              continue;
+            }
+            const { seq, event: written } = await this.record(session, event);
+            // A trace is exported, so it gets what the transcript got.
+            traceEvent(round_, tools, written);
             if (event.type === "permission") {
               if (unattended(background.unattended, event.tool)) {
                 // Answered by the project's own policy, and the transcript says so rather than
@@ -1326,7 +1526,9 @@ export class SessionService {
                   id: event.id,
                   output: `allowed without asking: ${event.tool} is unattended in this project`,
                 });
-                await round.engine.respondPermission(session.id, event.id, "allow").catch(() => {});
+                await round.engine
+                  .respondPermission(session.id, event.id, "allow", round.userId)
+                  .catch(() => {});
                 this.armSilence(session, round);
                 continue;
               }
@@ -1419,7 +1621,9 @@ export class SessionService {
   ): Promise<CodingSession> {
     const updated = await updateSession(this.deps.db, session.id, {
       status,
-      statusMessage: message,
+      // Read by the card in a channel, a notification and the Bot API: no more of a secret in it
+      // than in the transcript.
+      statusMessage: message === null ? null : redact(message, this.secrets.get(session.id) ?? []),
       ...(status === "ended" ? { endedAt: new Date() } : {}),
     });
     if (status === "ended") {
@@ -1427,6 +1631,7 @@ export class SessionService {
       // secret values) and any permission nobody answered are let go of.
       this.known.delete(session.id);
       this.secrets.delete(session.id);
+      this.held.delete(session.id);
       this.pending.delete(session.id);
     }
     await this.deps.bus.publish(
@@ -1437,15 +1642,49 @@ export class SessionService {
     return updated ?? session;
   }
 
-  /** Persists an event at the next seq and republishes it (spec §3.3). */
-  private async record(
+  /**
+   * A piece of what the agent is saying. A value split over two pieces is in neither, so the end of
+   * the text that could still be the start of one waits for the next piece (ADR-0196).
+   */
+  private async hear(session: CodingSession, delta: string): Promise<void> {
+    const secrets = this.secrets.get(session.id) ?? [];
+    const { text, held } = redactStream(this.held.get(session.id) ?? "", delta, secrets);
+    if (held) this.held.set(session.id, held);
+    else this.held.delete(session.id);
+    if (text) await this.store(session, { type: "text", delta: text });
+  }
+
+  /** What was waiting for a next piece, now that something else came instead. */
+  private async letGo(session: CodingSession): Promise<void> {
+    const held = this.held.get(session.id);
+    if (!held) return;
+    this.held.delete(session.id);
+    const text = redact(held, this.secrets.get(session.id) ?? []);
+    await this.store(session, { type: "text", delta: text });
+  }
+
+  /**
+   * Everything a session records except the agent's own words, which arrive in pieces and go
+   * through `hear`: those come first when some are still waiting, so the order is what was said.
+   */
+  private async record<E extends Exclude<SessionEvent, { type: "text" }>>(
     session: CodingSession,
-    raw: SessionEvent,
+    raw: E,
     by?: ActorContext,
-  ): Promise<{ seq: number; ts: Date }> {
+  ): Promise<{ seq: number; ts: Date; event: E }> {
+    await this.letGo(session);
     // A project's own secrets never land in the record: what is written says which name it was
     // (task 2.13). The engine still runs with the real values; only the transcript is cleaned.
     const event = redactDeep(raw, this.secrets.get(session.id) ?? []);
+    return { ...(await this.store(session, event, by)), event };
+  }
+
+  /** Persists an event at the next seq and republishes it (spec §3.3). */
+  private async store(
+    session: CodingSession,
+    event: SessionEvent,
+    by?: ActorContext,
+  ): Promise<{ seq: number; ts: Date }> {
     const stored = await appendEvent(this.deps.db, session.id, event);
     const base = { workspaceId: session.workspaceId, sessionId: session.id, seq: stored.seq };
     const wide = { ...(by ?? {}), topics: this.wide(session) };

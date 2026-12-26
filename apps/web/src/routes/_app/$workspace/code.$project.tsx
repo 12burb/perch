@@ -10,7 +10,7 @@ import { projectNamed } from "../../../code/links.ts";
 import { SessionPane } from "../../../code/session-pane.tsx";
 import { useTerminalQueue } from "../../../code/terminal-store.ts";
 import { api, unwrap } from "../../../lib/api.ts";
-import { projectsQuery, sessionsQuery } from "../../../lib/queries.ts";
+import { meQuery, projectsQuery, sessionsQuery } from "../../../lib/queries.ts";
 import { useAppShell } from "../../../shell/app-shell.tsx";
 import { ModePage } from "../../../shell/mode-page.tsx";
 import { useOpenDrawer } from "../../../shell/open-drawer.ts";
@@ -149,13 +149,14 @@ function ProjectCode() {
   const actions = useMemo(() => project?.actions ?? [], [project]);
 
   /**
-   * The session a ⌘K prompt action talks to: the newest one this project has, or a new one. The
-   * pane takes the queued action once it is mounted.
+   * The session a ⌘K prompt action talks to: this person's newest one here, or a new one. Somebody
+   * else's would refuse the turn (ADR-0196). The pane takes the queued action once it is mounted.
    */
   const openNewestSession = useCallback(async () => {
     if (!workspaceId || !projectId) return;
+    const me = await queryClient.ensureQueryData(meQuery);
     const listed = await queryClient.fetchQuery(sessionsQuery(workspaceId, projectId));
-    const open = listed.find((one) => one.status !== "ended");
+    const open = listed.find((one) => one.status !== "ended" && one.user_id === me.id);
     if (open) {
       openSession(open.id);
       return;
@@ -193,11 +194,21 @@ function ProjectCode() {
           onOpenSession={(id) => openSession(id)}
           actions={actions}
           onRunCommand={showTerminal}
+          onNeedOwnSession={openNewestSession}
         />
       ),
     });
     return () => setPanel(null);
-  }, [workspaceId, projectId, sessionId, setPanel, openSession, actions, showTerminal]);
+  }, [
+    workspaceId,
+    projectId,
+    sessionId,
+    setPanel,
+    openSession,
+    openNewestSession,
+    actions,
+    showTerminal,
+  ]);
 
   /**
    * The same actions in ⌘K (task 2.18's acceptance: "a custom action runs from the session pane and

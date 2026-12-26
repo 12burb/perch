@@ -489,6 +489,9 @@ export class WorkService {
         worktree: branchOf(project.key, item.number),
       });
     } catch (error) {
+      // A model the policy keeps out is not a missing worktree: asking again would only refuse it,
+      // and report it, twice (ADR-0196).
+      if (error instanceof PerchError && error.code === "policy_violation") throw error;
       this.deps.log.warn(
         { err: error, workItemId: item.id, projectId: project.id },
         "no worktree for this item; the session works in the project directory",

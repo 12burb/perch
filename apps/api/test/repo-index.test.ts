@@ -308,6 +308,39 @@ describe("repo intelligence (task 2.17)", () => {
     expect(found.body.hits[0]?.path).toBe("src/webhooks.ts");
   }, 60_000);
 
+  test("a project kept on other models is not sent to the embedding brain (ADR-0196)", async () => {
+    // Indexing sends every file the project has, so it is held to the project's rule as well.
+    const rule = (yaml: string) =>
+      call(`/api/workspaces/${ws}/policy`, { method: "PUT", json: { yaml } });
+    const { key } = (
+      (await call(`/api/workspaces/${ws}/projects/${project}`)) as { body: { key: string } }
+    ).body;
+    const reindex = async () =>
+      (
+        (await call(`/api/workspaces/${ws}/projects/${project}/index`, {
+          method: "POST",
+          json: { wait: true },
+        })) as { body: Indexed }
+      ).body;
+    expect((await rule(`models: { projects: { ${key}: { deny: ["*/embed-*"] } } }`)).status).toBe(
+      200,
+    );
+    embedCalls = 0;
+    const kept = await reindex();
+    expect(kept.chunks).toBeGreaterThan(0);
+    expect(kept.embedded).toBe(0);
+    expect(kept.embedding_skipped).toContain("policy");
+    // Nor is a question about it; the words still answer.
+    const found = (await call(
+      `/api/workspaces/${ws}/projects/${project}/codebase?q=retry budget`,
+    )) as { body: { hits: Hit[] } };
+    expect(found.body.hits[0]?.path).toBe("src/retry.ts");
+    expect(embedCalls).toBe(0);
+
+    await rule("version: 1");
+    expect((await reindex()).embedded).toBeGreaterThan(0);
+  }, 60_000);
+
   test("a reindex forgets a file that was deleted since the last one", async () => {
     // The commit an index is keyed by does not move between passes (it is the setup-time head,
     // or "working"), so the pass itself has to replace what the project had.

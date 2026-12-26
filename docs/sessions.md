@@ -19,6 +19,9 @@ wanted). A selected session (`?session=<id>` on the project route) opens the pan
   (`PermissionPrompt`), errors; virtualized, a live region for screen readers.
 - The composer in session mode with a Plan/Build switch; Enter sends, Esc cancels a running
   round; a usage footer sums tokens and cost from `usage` events.
+- On a session that is somebody else's: whose it is and **Fork to continue** where the composer
+  would be, and permission prompts that say who they are waiting for. See
+  [whose session it is](#whose-session-it-is-adr-0196).
 - Rename, fork, close. A fork (`POST /api/sessions/{s}/fork`) is a new session on the same
   project, engine, model, and mode with the transcript so far copied in (ADR-0078); the engine's
   own memory starts fresh until adapters fork natively.
@@ -39,6 +42,33 @@ A turn the api refuses (a round already running, a budget, a policy) keeps what 
 composer and the context chips on it; they go only with a turn that was accepted. A quick action
 fired from ⌘K waits for the session: while it loads, and while a round runs or waits on you; it
 is sent when the session is free.
+
+## Whose session it is (ADR-0196)
+
+An engine runs as a person: with their uid and home on a hosted runner, on their own machine when
+the project is there, and with their CLI logins, their brain's key and their connections. So a
+session is its owner's to drive:
+
+| | The owner | Any other member of the workspace |
+|---|---|---|
+| Read the transcript and the diff, follow it live | yes | yes |
+| Stop a round | yes | yes |
+| Rename it, fork it | yes | yes |
+| Send a turn, answer a permission | yes | `403`, `details.reason: "session_owner"` |
+| Restore a turn, reject hunks, change how hard it thinks | yes | `403`, the same |
+
+**To continue somebody else's session, fork it.** The fork is yours: it has the transcript so far
+and runs as you, in your home and with your connections. If the original was on a brain whose key is
+its owner's own, the fork takes the workspace's default for code, or the engine's own model when you
+could not use that one either. A project that lives on somebody's own machine still runs for that
+person only, fork or not.
+
+Perch sends turns of its own into a session (the testing loop, the merge queue handing a failed
+branch back); they go as the owner. The merge queue does that only for a branch the session's owner
+queued: anybody else's failed branch is on its card and on the board, and the owner decides.
+
+A session an agent bot opened is prompted by whoever is in the thread, so whom it runs as is a
+question of its own: see [agent bots](bots.md#whom-it-runs-as).
 
 ## `@codebase` (task 2.17)
 
@@ -74,6 +104,10 @@ The **Brain** picker in the new-session form names the model: a brain is a provi
 and the credential to reach it, set up in workspace settings (see [Brains](./brains.md)). Leave it
 on *The workspace default* and the session takes the brain marked **Default for code**, and failing
 that the instance's `ENGINE_DEFAULT_MODEL`.
+
+The workspace's policy has the last word on which models a project may use, when the session is
+opened and on every turn ([policy](policy.md#which-model-a-session-is-asked-about)). A session on the
+engine's own choice is asked about as `engine/default`.
 
 The **Agent** field is a different question: which program runs the engine — an ACP agent
 (`gemini`, `codex`, `claude`, `goose`, `opencode`, `qwen`, `cline`) or, on the cli-harness lane,
@@ -259,8 +293,10 @@ carries the channel, the thread and the bot on its row, which is the whole of th
 session does not know it is being watched, and the thread hears about it by subscribing to the same
 `session.permission_requested`, `session.done` and `session.error` events everything else does.
 
-It runs as the bot's **owner** — a bot is not a person and has no runner — while the actor on every
-event says which bot asked, so the audit log records both.
+It is the bot's **owner's** session — a bot is not a person and has no runner — while the actor on
+every event says which bot asked, so the audit log records both. Whom it *runs* as depends on the
+runner: the owner on their own machine, the bot itself on a hosted one
+([agent bots](bots.md#whom-it-runs-as)).
 
 ## A session that runs overnight (task 3.17)
 
@@ -402,20 +438,21 @@ so lists and the inbox can follow without subscribing to every session. Subscrib
 | `POST /api/workspaces/{ws}/projects/{p}/sessions` `{engine?, model?, mode?, title?, prompt?}` | Opens a session (`prompt` sends the first turn right away) |
 | `GET /api/workspaces/{ws}/projects/{p}/sessions` | The project's sessions, newest first |
 | `GET /api/sessions/{s}` | The session: status, model, turns, `last_seq`, cost |
-| `POST /api/sessions/{s}/turns` `{text, attachments?, mode?}` | Starts a round → `202 {seq, session}` |
-| `POST /api/sessions/{s}/permissions/{id}` `{answer}` | Answers a waiting permission |
+| `POST /api/sessions/{s}/turns` `{text, attachments?, mode?}` | Starts a round → `202 {seq, session}` (the owner) |
+| `POST /api/sessions/{s}/permissions/{id}` `{answer}` | Answers a waiting permission (the owner) |
 | `POST /api/sessions/{s}/cancel` | Stops the running round → `{cancelled}` |
-| `PATCH /api/sessions/{s}` `{title}` | Renames the session |
+| `PATCH /api/sessions/{s}` `{title?, reasoning?}` | Renames the session; `reasoning` is the owner's to change |
 | `POST /api/sessions/{s}/fork` | A new session with the transcript, turn count, and checkpoints so far → `201 Session` (`forked_from_id` set) |
 | `GET /api/sessions/{s}/events?after_seq&limit` | Replays the transcript |
 | `POST /api/workspaces/{ws}/projects/{p}/inline-edit` `{path, selection, instruction, language?}` | Rewrites a selection for the editor's ⌘K → `{replacement, session_id}`; writes nothing (task 1.14) |
 | `GET /api/sessions/{s}/checkpoints` | The checkpoint taken before each turn |
 | `GET /api/sessions/{s}/diff?turn` | One turn's diff, or the whole session's → `{turn, from_turn, to_turn, files: FileDiff[]}` |
-| `POST /api/sessions/{s}/diff/apply` `{turn?, decisions}` | Accepts and rejects hunks; rejects reverse-apply as one patch → `{files}` |
-| `POST /api/sessions/{s}/checkpoints/{turn}/restore` | Puts the project back to before the turn → `{turn, git_ref, files}` |
+| `POST /api/sessions/{s}/diff/apply` `{turn?, decisions}` | Accepts and rejects hunks; rejects reverse-apply as one patch → `{files}` (the owner) |
+| `POST /api/sessions/{s}/checkpoints/{turn}/restore` | Puts the project back to before the turn → `{turn, git_ref, files}` (the owner) |
 
 Every route authorizes `sessions.read` / `sessions.create` / `sessions.update` in the session's
-workspace (every member has them); strangers get 404. A session has a `kind`: `agent` for the ones
+workspace (every member has them); strangers get 404. The routes marked *the owner* also refuse
+every member but the one whose session it is (ADR-0196). A session has a `kind`: `agent` for the ones
 the Sessions list shows, `inline` for the editor's ⌘K lane, which is hidden and stays off the
 workspace topic (ADR-0080). `model` defaults to
 `{provider: "engine", model_id: "default"}`, meaning whatever the engine is configured with, until
@@ -427,7 +464,8 @@ model profiles (brains, task 1.15) choose one.
   and a model reference; provider keys reach engines through the gateway or the runner's own
   configuration, never through the api's transcript.
 - Runner-hosted engines are driven through the runner protocol with a per-request capability
-  token; a local runner only runs sessions for its owner (spec §3.2).
+  token; a local runner only runs sessions for its owner (spec §3.2). A turn and an answer carry
+  whoever is acting, so the runner's own check stands behind the api's (ADR-0196).
 - Transcripts are workspace data: reading one needs a membership, and the audit log records who
   answered a permission.
 

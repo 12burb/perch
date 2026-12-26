@@ -489,6 +489,10 @@ export class MergeQueueService {
     if (failure !== "conflict" && failure !== "checks") return;
     const session = await getSession(this.db, entry.sessionId);
     if (!session || session.status === "ended") return;
+    // The turn runs with the session owner's logins, and what it says is what a branch's own checks
+    // printed. Only the owner queueing it asks for that; for anybody else the card and the board
+    // say it did not land, and the owner decides (ADR-0196).
+    if (session.userId !== entry.requestedBy) return;
     const ask =
       failure === "conflict"
         ? `Your branch \`${entry.branch}\` will not rebase onto \`${entry.base}\`. Resolve the conflict and commit, and it goes back in the queue.\n\n${detail}`

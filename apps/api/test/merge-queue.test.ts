@@ -7,8 +7,10 @@ import { schema } from "@perch/db";
 import { FakeEngine } from "@perch/engines";
 import type { ApiToRunnerMethod, RunnerCallOptions, RunnerCallParams } from "@perch/events";
 import { createInProcessRunner, type InProcessRunner } from "@perch/runner";
+import { like } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { enqueue, getEntry, listQueue, updateEntry } from "../src/repos/merge.ts";
+import { findProject } from "../src/repos/projects.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { MergeQueueService } from "../src/services/merge-queue.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -515,6 +517,42 @@ describe("the merge queue (task 3.15)", () => {
       [...new Set(asked.filter((one) => one.branch === branch).map((one) => one.userId))].sort();
     expect(as("perch/robins")).toEqual([robin]);
     expect(as("perch/wrens")).toEqual([wren]);
+  }, 180_000);
+
+  test("a failed branch goes back to its agent only when the agent's own person queued it (ADR-0196)", async () => {
+    // What the agent is told is what the branch's checks printed, and it acts as its owner.
+    const robin = ((await call("/api/me")) as { body: { id: string } }).body.id;
+    const [wren] = await booted.db.db
+      .select()
+      .from(schema.users)
+      .where(like(schema.users.email, "wren-queue-%"));
+    const row = await findProject(booted.db.db, ws, project);
+    if (!wren || !row) throw new Error("the tests before this one made both");
+    const opened = (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, {
+      method: "POST",
+      json: { engine: "fake" },
+    })) as { body: { id: string } };
+    const turns = async () =>
+      ((await call(`/api/sessions/${opened.body.id}`)) as { body: { turns: number } }).body.turns;
+
+    const failWith = async (branch: string, userId: string) => {
+      branchWith(branch, `${branch.split("/")[1]}.txt`, "not ok\n");
+      await booted.mergeQueue.add({
+        project: row,
+        branch,
+        userId,
+        sessionId: opened.body.id,
+        by: { actor: { type: "user", id: userId }, meta: {} },
+      });
+      await until(async () =>
+        (await queue()).some((one) => one.branch === branch && one.state === "failed"),
+      );
+      await booted.mergeQueue.settled(120_000);
+    };
+    await failWith("perch/by-wren", wren.id);
+    expect(await turns()).toBe(0);
+    await failWith("perch/by-robin", robin);
+    expect(await turns()).toBe(1);
   }, 180_000);
 
   test("after a restart the queue picks itself up without anything new being queued (X-data-13, A-sm-16)", async () => {

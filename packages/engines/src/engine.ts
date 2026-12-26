@@ -54,8 +54,16 @@ export type EngineSession = {
   engineSessionId?: string;
 };
 
-/** `reasoning` is how hard to think for this round (task 2.18); an engine that cannot say so ignores it. */
-export type SendOptions = { mode?: SessionMode; reasoning?: ReasoningLevel };
+export type SendOptions = {
+  /**
+   * Who is sending this turn. A runner on somebody's own machine checks it against that person, so
+   * it is the acting person and never "whoever the session belongs to" (ADR-0196).
+   */
+  userId: string;
+  mode?: SessionMode;
+  /** How hard to think for this round (task 2.18); an engine that cannot say so ignores it. */
+  reasoning?: ReasoningLevel;
+};
 
 export interface Engine {
   /** acp, opencode, cli-harness, native, hermes, cli, native-code, or a test engine's name. */
@@ -63,11 +71,13 @@ export interface Engine {
   readonly capabilities: EngineCapabilities;
   createSession(params: CreateSessionParams): Promise<EngineSession>;
   /** One round: the events end with `done` or `error`. */
-  send(sessionId: string, input: UserTurn, options?: SendOptions): AsyncIterable<EngineEvent>;
+  send(sessionId: string, input: UserTurn, options: SendOptions): AsyncIterable<EngineEvent>;
+  /** `userId` is who answered, for the same check as a turn's sender. */
   respondPermission(
     sessionId: string,
     permissionId: string,
     answer: PermissionAnswer,
+    userId: string,
   ): Promise<void>;
   cancel(sessionId: string): Promise<void>;
   /** Forget a session's state once the api ended it. */
