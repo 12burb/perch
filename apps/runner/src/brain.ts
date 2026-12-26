@@ -1,0 +1,32 @@
+/**
+ * What a session's brain is to the engines that have to be told (ADR-0204): the model it names, and
+ * the endpoint it is on for an agent that takes neither from its environment.
+ */
+import type { RunnerRequestParams } from "@perch/events";
+
+type SessionParams = Pick<RunnerRequestParams<"session.create">, "model" | "env">;
+
+/** A model as a session names it: the provider's own id, and whose it is. */
+export type SessionModel = { provider: string; modelId: string };
+
+/** The model a session names, or nothing: `engine` and `default` leave it to the agent. */
+export function modelOf(params: SessionParams): SessionModel | undefined {
+  const { provider, modelId } = params.model;
+  return provider === "engine" || provider === "default" ? undefined : { provider, modelId };
+}
+
+/** Where a brain's calls go, in OpenAI's dialect, and the key they are made with when there is one. */
+export type Endpoint = { baseUrl: string; key?: string };
+
+/**
+ * The endpoint of a brain on OpenAI or on one of the workspace's own. The base URL is what says
+ * that the brain has a credential: the api sends it with one and refuses it from a project's own
+ * environment, whose `OPENAI_API_KEY` is the project's and not this brain's to spend (ADR-0196).
+ */
+export function endpointOf(params: SessionParams): Endpoint | undefined {
+  const { provider } = params.model;
+  const baseUrl = params.env?.OPENAI_BASE_URL;
+  if (!baseUrl || (provider !== "openai" && provider !== "custom")) return undefined;
+  const key = params.env?.OPENAI_API_KEY;
+  return { baseUrl, ...(key ? { key } : {}) };
+}

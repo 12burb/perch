@@ -25,6 +25,7 @@ import {
   describeError,
   resolveAgentLaunch,
 } from "./acp.ts";
+import { modelOf } from "./brain.ts";
 import { CLI_HARNESS, CliHarnessSession, type CliHarnessSpec } from "./cli-harness.ts";
 import { worktreeAt } from "./git.ts";
 import { HERMES_AGENT, hermesEnv, hermesInstalled, resolveHermes } from "./hermes.ts";
@@ -91,6 +92,8 @@ export interface HostedSession {
     mode?: RunnerRequestParams<"session.send">["mode"],
     reasoning?: RunnerRequestParams<"session.send">["reasoning"],
   ): Promise<void>;
+  /** Perch's MCP servers from the next round on (ADR-0139). */
+  setMcpServers?(servers: SessionMcpServer[]): void;
   answerPermission(
     permissionId: string,
     answer: RunnerRequestParams<"session.permission">["answer"],
@@ -264,11 +267,7 @@ export class SessionManager {
     const cwd = this.cwdOf(params);
     const env = this.envOf(params);
     const sessionId = params.session_id;
-    const provider = params.model.provider;
-    const model =
-      provider === "engine" || provider === "default"
-        ? undefined
-        : { providerID: provider, modelID: params.model.modelId };
+    const model = modelOf(params);
     let session: HostedSession & { engineSessionId: string };
     try {
       session = await this.opencode.open({
@@ -277,7 +276,9 @@ export class SessionManager {
         env,
         user: params.user_id,
         mode: params.mode,
-        ...(model ? { model } : {}),
+        ...(model ? { model: { providerID: model.provider, modelID: model.modelId } } : {}),
+        ...(params.env ? { brain: params.env } : {}),
+        ...(params.mcp_servers?.length ? { mcpServers: params.mcp_servers } : {}),
         emit: (event) => this.emitEvent(sessionId, event),
       });
     } catch (error) {
@@ -427,6 +428,7 @@ export class SessionManager {
       throw new RunnerRpcError(JSON_RPC_ERRORS.internal, "a round is already running");
     }
     live.lastUsed = Date.now();
+    if (params.mcp_servers) live.session.setMcpServers?.(params.mcp_servers);
     void live.session
       .runTurn(params.turn.text, params.mode, params.reasoning)
       .catch((error: unknown) => {
@@ -471,7 +473,7 @@ export class SessionManager {
   async closeAll(): Promise<void> {
     clearInterval(this.reaper);
     for (const id of [...this.sessions.keys()]) await this.close(id);
-    this.opencode.closeAll();
+    await this.opencode.closeAll();
   }
 }
 

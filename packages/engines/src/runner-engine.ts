@@ -114,6 +114,7 @@ export function runnerEngine(options: RunnerEngineOptions): RunnerEngine {
           turn: input,
           ...(opts.mode ? { mode: opts.mode } : {}),
           ...(opts.reasoning ? { reasoning: opts.reasoning } : {}),
+          ...(opts.mcpServers ? { mcp_servers: opts.mcpServers } : {}),
         });
         for (;;) {
           let next = session.queue.shift();

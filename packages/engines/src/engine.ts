@@ -63,6 +63,12 @@ export type SendOptions = {
   mode?: SessionMode;
   /** How hard to think for this round (task 2.18); an engine that cannot say so ignores it. */
   reasoning?: ReasoningLevel;
+  /**
+   * The session's MCP servers from this round on, when they are not what `createSession` or an
+   * earlier round was given: a preview that came up since, a connection somebody granted or took
+   * away (ADR-0139, ADR-0204).
+   */
+  mcpServers?: SessionMcpServer[];
 };
 
 export interface Engine {

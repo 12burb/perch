@@ -1,5 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineEvent, RunnerNotification } from "@perch/events";
@@ -7,7 +14,10 @@ import { OpenCodeHost, opencodeBinary, opencodeUrl, serverKey } from "../src/ope
 import { runnerPolicy } from "../src/policy.ts";
 import { projectDir } from "../src/projects.ts";
 import { SessionManager } from "../src/sessions.ts";
+import { startMcpServer } from "./fixtures/mcp-server.ts";
+import { STEP_USAGE, startModelServer } from "./fixtures/model-server.ts";
 import { type FakeOpenCode, startFakeOpenCode } from "./fixtures/opencode-server.ts";
+import { pinnedOpenCode } from "./helpers/opencode.ts";
 import { removeTree } from "./helpers/tmp.ts";
 
 /**
@@ -101,13 +111,18 @@ describe("the OpenCode adapter (task 1.10)", () => {
       "usage",
       "done",
     ]);
-    expect(first[1]).toMatchObject({ type: "tool_call", id: "call_edit", name: "edit" });
+    expect(first[1]).toMatchObject({
+      type: "tool_call",
+      id: "call_edit",
+      name: "edit",
+      args: { newString: "written by opencode\n" },
+    });
     const result = first[2] as Extract<EngineEvent, { type: "tool_result" }>;
-    expect(result.output).toBe("Edited notes.txt");
+    expect(result.output).toBe("Edit applied successfully.");
     expect(result.diff).toEqual([
       {
         path: "notes.txt",
-        patch: "--- /dev/null\n+++ b/notes.txt\n@@ -1,0 +1,1 @@\n+written by opencode\n",
+        patch: "--- /dev/null\n+++ b/notes.txt\n@@ -0,0 +1,1 @@\n+written by opencode\n",
         additions: 1,
         deletions: 0,
         status: "added",
@@ -117,7 +132,11 @@ describe("the OpenCode adapter (task 1.10)", () => {
       "written by opencode\n",
     );
     expect(first[4]).toEqual({ type: "usage", input: 10, output: 4, costUsd: 0.01 });
-    expect(fake.prompts.at(-1)).toMatchObject({ agent: "build", text: "edit the notes" });
+    expect(fake.prompts.at(-1)).toMatchObject({
+      agent: "build",
+      text: "edit the notes",
+      tools: { question: false },
+    });
 
     events = [];
     await manager.send({ ...ctx, session_id: id, turn: { text: "mode?" }, mode: "plan" });
@@ -125,7 +144,7 @@ describe("the OpenCode adapter (task 1.10)", () => {
     expect(eventsOf(id)[0]).toEqual({ type: "text", delta: "plan" });
     expect(fake.prompts.at(-1)).toMatchObject({ agent: "plan" });
 
-    // Changes a turn made outside a reported tool show up as a diff tool call from the session diff.
+    // Changes a turn made outside a reported tool show up as a diff tool call from the turn's own diff.
     events = [];
     await manager.send({ ...ctx, session_id: id, turn: { text: "extra" } });
     await until(() => ended(id));
@@ -157,7 +176,10 @@ describe("the OpenCode adapter (task 1.10)", () => {
     await until(() => asked().length === 2);
     await manager.permission({ ...ctx, session_id: id, permission_id: "perm-b", answer: "deny" });
     await until(() => ended(id));
-    expect(eventsOf(id)[2]).toEqual({ type: "text", delta: "once reject" });
+    expect(fake.replies.slice(-2).map((one) => [one.permissionID, one.response])).toEqual([
+      ["perm-a", "once"],
+      ["perm-b", "reject"],
+    ]);
   }, 30_000);
 
   test("permissions: allow lands the edit, deny does not; a model picks the provider", async () => {
@@ -169,8 +191,8 @@ describe("the OpenCode adapter (task 1.10)", () => {
     expect(eventsOf(id).at(-1)).toMatchObject({
       type: "permission",
       id: "perm-1",
-      tool: "Edit notes.txt",
-      args: { type: "edit" },
+      tool: "edit",
+      args: { patterns: ["notes.txt"] },
     });
     await expect(
       manager.permission({ ...ctx, session_id: id, permission_id: "nope", answer: "allow" }),
@@ -180,8 +202,8 @@ describe("the OpenCode adapter (task 1.10)", () => {
     expect(fake.replies.at(-1)).toMatchObject({ permissionID: "perm-1", response: "always" });
     expect(eventsOf(id).map((e) => e.type)).toEqual([
       "text",
-      "permission",
       "tool_call",
+      "permission",
       "tool_result",
       "text",
       "usage",
@@ -200,7 +222,7 @@ describe("the OpenCode adapter (task 1.10)", () => {
     expect(denied).toMatchObject({
       type: "tool_result",
       id: "call_edit",
-      output: "permission denied",
+      output: "The user rejected permission to use this specific tool call.",
     });
     expect(eventsOf(id).at(-1)?.type).toBe("done");
     await manager.close(id);
@@ -237,6 +259,40 @@ describe("the OpenCode adapter (task 1.10)", () => {
       .map((e) => e.delta)
       .join("");
     expect(text).toBe("Hello from fake OpenCode");
+    await manager.close(id);
+  }, 30_000);
+
+  test("a provider that will not answer ends the round with what it said", async () => {
+    const id = "0190f2d0-0000-7000-8000-0000000000fa";
+    await open(id);
+    events = [];
+    await manager.send({ ...ctx, session_id: id, turn: { text: "stuck" } });
+    await until(() => ended(id));
+    expect(eventsOf(id).at(-1)).toEqual({
+      type: "error",
+      message: "the model did not answer: Cannot connect to API",
+    });
+    await manager.close(id);
+  }, 30_000);
+
+  test("on a server somebody else runs, a model it lacks is refused and a session's tools are not handed over", async () => {
+    await expect(
+      open("0190f2d0-0000-7000-8000-0000000000fb", {
+        model: { provider: "ollama", modelId: "qwen3-coder" },
+      }),
+    ).rejects.toThrow(/does not offer ollama\/qwen3-coder/);
+    const id = "0190f2d0-0000-7000-8000-0000000000fc";
+    const github = { name: "github", url: "https://perch.example/mcp/1", token: "tok-1" };
+    await open(id, { mcp_servers: [github] });
+    events = [];
+    await manager.send({ ...ctx, session_id: id, turn: { text: "hello" } });
+    await until(() => ended(id));
+    expect(eventsOf(id)[1]).toMatchObject({
+      type: "tool_result",
+      output:
+        "This session has no tools from github: OpenCode is a server of its own here, which other sessions are on too",
+    });
+    expect(eventsOf(id).at(-1)).toEqual({ type: "done" });
     await manager.close(id);
   }, 30_000);
 
@@ -327,26 +383,355 @@ describe("the OpenCode adapter (task 1.10)", () => {
   });
 });
 
-/** With the real binary on PATH: `opencode serve` starts, a session opens, a keyless prompt fails cleanly. */
-describe.skipIf(!opencodeBinary())("the OpenCode adapter with the real binary", () => {
-  test("serve, open, and a prompt without credentials", async () => {
-    const live = new SessionManager({ root, policy: runnerPolicy(), notify, agents: {} });
-    const id = "0190f2d0-0000-7000-8000-00000000ff01";
-    try {
-      const created = await open.call(null, id);
-      expect(created.agent?.id).toBe("opencode");
-      events = [];
-      await live.send({
-        ...ctx,
-        session_id: id,
-        turn: { text: "Reply with the word pong." },
-      });
-      await until(() => ended(id), 120_000);
-      expect(existsSync(root)).toBe(true);
-    } finally {
-      await live.closeAll();
-    }
+/**
+ * The adapter against the OpenCode the runner image ships, with a stand-in for the model alone: what
+ * the server emits, asks and reports here is OpenCode's own, so a release that says it another way
+ * shows up as a failing test and not as a session that hangs.
+ */
+const REAL = pinnedOpenCode();
+describe.skipIf(REAL === null)("the adapter with the pinned OpenCode", () => {
+  let live: SessionManager;
+  let home = "";
+  let made = 0;
+  const models: { close(): void }[] = [];
+
+  beforeAll(() => {
+    home = mkdtempSync(join(tmpdir(), "perch-opencode-home-"));
+    live = new SessionManager({
+      root,
+      policy: runnerPolicy(),
+      notify,
+      agents: {},
+      opencode: { binary: REAL ?? "" },
+    });
+  });
+  afterAll(async () => {
+    await live.closeAll();
+    for (const model of models) model.close();
+    removeTree(home);
+  }, 30_000);
+
+  /** A project of its own, whose opencode.json has the model of this test as provider `fake`. */
+  function project(
+    answer: Parameters<typeof startModelServer>[0],
+    config: Record<string, unknown> = {},
+  ) {
+    const model = startModelServer(answer);
+    models.push(model);
+    const id = `0190f2d0-0000-7000-8000-0000000ee${String(++made).padStart(3, "0")}`;
+    const dir = projectDir(root, WS, id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "hello.txt"), "hello\nworld\n");
+    writeFileSync(
+      join(dir, "opencode.json"),
+      JSON.stringify({
+        provider: {
+          fake: {
+            npm: "@ai-sdk/openai-compatible",
+            options: { baseURL: model.url, apiKey: "sk-of-the-project" },
+            models: { "fake-model": { cost: { input: 1, output: 1 } } },
+          },
+        },
+        ...config,
+      }),
+    );
+    const git = (...args: string[]) =>
+      Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir });
+    git("init", "-q");
+    git("add", ".");
+    git("commit", "-qm", "start");
+    return { id, dir, model };
+  }
+
+  /** One session on it; `turn` runs a round to its end and answers with its events. */
+  async function session(
+    on: { id: string },
+    extra: Partial<Parameters<SessionManager["create"]>[0]> = {},
+  ) {
+    const id = `0190f2d0-0000-7000-8000-0000000ff${String(++made).padStart(3, "0")}`;
+    await live.create({
+      ...ctx,
+      session_id: id,
+      project: on.id,
+      engine: "opencode",
+      model: { provider: "fake", modelId: "fake-model" },
+      mode: "build",
+      ...extra,
+      env: {
+        HOME: home,
+        OPENCODE_DISABLE_MODELS_FETCH: "1",
+        // Nothing here leaves the machine: whatever else it asks the network for is refused.
+        HTTP_PROXY: "http://127.0.0.1:9",
+        HTTPS_PROXY: "http://127.0.0.1:9",
+        NO_PROXY: "127.0.0.1",
+        ...extra.env,
+      },
+    });
+    const send = (text: string, more: Partial<Parameters<SessionManager["send"]>[0]> = {}) =>
+      live.send({ ...ctx, session_id: id, turn: { text }, ...more });
+    return {
+      id,
+      send,
+      turn: async (text: string, ms = 60_000, more: Parameters<typeof send>[1] = {}) => {
+        events = events.filter((one) => one.session !== id);
+        await send(text, more);
+        await until(() => ended(id), ms);
+        return eventsOf(id);
+      },
+    };
+  }
+  const said = (list: EngineEvent[]) =>
+    list.flatMap((event) => (event.type === "text" ? [event.delta] : [])).join("");
+
+  test("what is said is the model's words, in pieces, and never the person's own", async () => {
+    const answer = "Here is what I would do about it, in one sentence.";
+    const on = project(() => ({ text: answer }));
+    const { turn } = await session(on);
+    const round = await turn("what would you do?");
+    expect(said(round)).toBe(answer);
+    expect(round.filter((event) => event.type === "text").length).toBeGreaterThan(1);
+    expect(round.at(-1)).toEqual({ type: "done" });
+  }, 90_000);
+
+  test("a tool the project asks about reaches the person, and the answer goes back", async () => {
+    const run = { command: "echo hi > made.txt", description: "make a file" };
+    const on = project(
+      (_, index) =>
+        index % 2 === 0 ? { tools: [{ name: "bash", args: run }] } : { text: "Made." },
+      { permission: { bash: "ask" } },
+    );
+    const { id, send } = await session(on);
+    const asked = () => eventsOf(id).find((event) => event.type === "permission");
+    await send("make a file");
+    await until(() => asked() !== undefined || ended(id), 30_000);
+    expect(asked()).toMatchObject({
+      type: "permission",
+      tool: "bash",
+      args: { command: run.command, patterns: [run.command] },
+    });
+    expect(existsSync(join(on.dir, "made.txt"))).toBe(false);
+    const { id: permission } = asked() as Extract<EngineEvent, { type: "permission" }>;
+    await live.permission({
+      ...ctx,
+      session_id: id,
+      permission_id: permission,
+      answer: "allow",
+    });
+    await until(() => ended(id), 30_000);
+    expect(said(eventsOf(id))).toBe("Made.");
+    expect(readFileSync(join(on.dir, "made.txt"), "utf8")).toBe("hi\n");
+  }, 90_000);
+
+  test("the agent has no tool to ask questions with, since nobody could be shown one", async () => {
+    const on = project((_, index) =>
+      index === 0
+        ? {
+            tools: [
+              {
+                name: "question",
+                args: { questions: [{ question: "Which?", header: "Which", options: [] }] },
+              },
+            ],
+          }
+        : { text: "Which one do you want?" },
+    );
+    const { turn } = await session(on);
+    const round = await turn("make something", 30_000);
+    expect(on.model.requests[0]?.tools).toContain("bash");
+    expect(on.model.requests[0]?.tools).not.toContain("question");
+    // Asked anyway, it is told there is no such tool, and says it in words.
+    expect(said(round)).toBe("Which one do you want?");
+  }, 60_000);
+
+  test("what a turn did is on its cards: the arguments, every file, and all of its steps", async () => {
+    const at = (name: string) => join(on.dir, name);
+    const on: ReturnType<typeof project> = project((_, index) => {
+      if (index === 0) {
+        const args = { filePath: at("app.txt"), content: "one\ntwo\n" };
+        return { tools: [{ name: "write", args }] };
+      }
+      if (index === 1) {
+        const args = { command: "echo hi > made.txt", description: "make a file" };
+        return { tools: [{ name: "bash", args }] };
+      }
+      if (index === 2) {
+        const args = { filePath: at("hello.txt"), oldString: "hello", newString: "goodbye" };
+        return { tools: [{ name: "edit", args }] };
+      }
+      return { text: "All three." };
+    });
+    const { turn } = await session(on);
+    const round = await turn("three files please");
+    const calls = round.flatMap((event) => (event.type === "tool_call" ? [event] : []));
+    expect(calls.map((call) => call.name)).toEqual(["write", "bash", "edit", "diff"]);
+    expect(calls[0]?.args).toMatchObject({ filePath: at("app.txt") });
+    expect(calls[1]?.args).toMatchObject({ command: "echo hi > made.txt" });
+    const files = round.flatMap((event) =>
+      event.type === "tool_result" ? (event.diff ?? []) : [],
+    );
+    expect(files).toEqual([
+      {
+        path: "app.txt",
+        patch: "--- /dev/null\n+++ b/app.txt\n@@ -1,0 +1,2 @@\n+one\n+two\n",
+        additions: 2,
+        deletions: 0,
+        status: "added",
+      },
+      {
+        path: "hello.txt",
+        patch: "--- a/hello.txt\n+++ b/hello.txt\n@@ -1,2 +1,2 @@\n-hello\n+goodbye\n world\n",
+        additions: 1,
+        deletions: 1,
+        status: "modified",
+      },
+      {
+        path: "made.txt",
+        patch: "--- /dev/null\n+++ b/made.txt\n@@ -0,0 +1,1 @@\n+hi\n",
+        additions: 1,
+        deletions: 0,
+        status: "added",
+      },
+    ]);
+    const usage = round.find((event) => event.type === "usage");
+    expect(usage).toMatchObject({ input: STEP_USAGE.input * 4, output: STEP_USAGE.output * 4 });
+    expect((usage as { costUsd: number }).costUsd).toBeCloseTo(0.00404, 6);
+    // The next turn starts from there: it says what it did, not what the one before it did.
+    const next = await turn("and now nothing");
+    expect(next.map((event) => event.type).filter((type) => type !== "text")).toEqual([
+      "usage",
+      "done",
+    ]);
+  }, 90_000);
+
+  test("a subagent's work is counted, and its words stay in the tool that ran it", async () => {
+    const on = project((request) => {
+      const last = JSON.stringify(request.messages.at(-1));
+      if (last.includes("look around")) return { text: "The helper's own words." };
+      if (request.messages.at(-1)?.role === "tool") return { text: "It looked." };
+      const args = { description: "look", prompt: "look around", subagent_type: "general" };
+      return { tools: [{ name: "task", args }] };
+    });
+    const { turn } = await session(on);
+    const round = await turn("send somebody");
+    expect(said(round)).toBe("It looked.");
+    expect(round.find((event) => event.type === "usage")).toMatchObject({
+      input: STEP_USAGE.input * 3,
+    });
+  }, 90_000);
+
+  test("a model that cannot be reached ends the round, and says why", async () => {
+    const on = project(() => ({ status: 503, error: "the model is overloaded" }));
+    const { turn } = await session(on);
+    const started = Date.now();
+    const round = await turn("hello?", 50_000);
+    expect(round.at(-1)).toMatchObject({
+      type: "error",
+      message: expect.stringContaining("the model is overloaded"),
+    });
+    expect(Date.now() - started).toBeLessThan(45_000);
+  }, 90_000);
+
+  test("a session's MCP servers are its own, with its bearer, and come and go between rounds", async () => {
+    const github = startMcpServer();
+    models.push(github);
+    const on = project((request) =>
+      request.tools.includes("github_list_issues") && request.messages.at(-1)?.role === "user"
+        ? { tools: [{ name: "github_list_issues", args: {} }] }
+        : { text: `tools: ${request.tools.filter((name) => name.includes("_")).join(", ")}` },
+    );
+    const given = { name: "github", url: github.url, token: "tok-of-the-session" };
+    const has = await session(on, { mcp_servers: [given] });
+    const other = await session(on);
+    const round = await has.turn("what is open?");
+    expect(round.find((event) => event.type === "tool_result")).toMatchObject({
+      output: "#1 It hangs",
+    });
+    expect(new Set(github.bearers)).toEqual(new Set(["Bearer tok-of-the-session"]));
+    // The other session on the same project, by the same person, is not offered them.
+    expect(said(await other.turn("what have you got?"))).toBe("tools: ");
+    // One that comes up later is there from the next round, with the conversation as it was.
+    const before = on.model.requests.at(-1)?.messages.length ?? 0;
+    const eyes = {
+      name: "eyes",
+      command: process.execPath,
+      args: [join(import.meta.dir, "fixtures", "stdio-mcp.ts")],
+    };
+    const later = await other.turn("and now?", 60_000, { mcp_servers: [eyes] });
+    expect(said(later)).toMatch(/^tools: eyes_/);
+    expect(on.model.requests.at(-1)?.messages.length).toBeGreaterThan(before);
+    expect(said(await other.turn("and without?", 60_000, { mcp_servers: [] }))).toBe("tools: ");
+    // One that does not answer costs the session its tools, and says so.
+    const gone = { name: "gone", url: "http://127.0.0.1:9/mcp", token: "t" };
+    const without = await other.turn("still there?", 60_000, { mcp_servers: [gone] });
+    expect(without[1]).toMatchObject({
+      type: "tool_result",
+      output: expect.stringContaining("The tools of gone are not available: "),
+    });
+    expect(without.at(-1)).toEqual({ type: "done" });
   }, 180_000);
+
+  test("a server answers to nobody but the runner, and leaves with it in the middle of a round", async () => {
+    const urls: string[] = [];
+    const host = new OpenCodeHost({
+      binary: REAL ?? "",
+      log: (line) => urls.push(...(line.match(/http:\/\/127\.0\.0\.1:\d+/) ?? [])),
+    });
+    const on = project(() => ({ status: 503, error: "the model is overloaded" }));
+    const one = await host.open({
+      sessionId: "alone",
+      cwd: on.dir,
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: home,
+        OPENCODE_DISABLE_MODELS_FETCH: "1",
+        HTTPS_PROXY: "http://127.0.0.1:9",
+        NO_PROXY: "127.0.0.1",
+      },
+      user: null,
+      mode: "build",
+      model: { providerID: "fake", modelID: "fake-model" },
+      emit: () => {},
+    });
+    const [url = ""] = urls;
+    expect((await fetch(`${url}/session`)).status).toBe(401);
+    const round = one.runTurn("hello?").catch(() => {});
+    await until(() => on.model.requests.length > 0, 60_000);
+    const scratch = () =>
+      readdirSync(tmpdir()).filter((name) => name.startsWith("perch-opencode-"));
+    const during = scratch();
+    await host.closeAll();
+    // What it unpacked for itself went with it.
+    expect(during.filter((name) => !scratch().includes(name)).length).toBeGreaterThan(0);
+    await expect(fetch(`${url}/session`)).rejects.toThrow();
+    await round;
+  }, 120_000);
+
+  test("a prompt without credentials says so instead of hanging", async () => {
+    // OpenCode's own free models are a provider like any other, and off this machine.
+    const on = project(() => ({ text: "" }), { provider: {}, disabled_providers: ["opencode"] });
+    const { turn } = await session(on, { model: { provider: "engine", modelId: "default" } });
+    const round = await turn("Reply with the word pong.");
+    expect(round.at(-1)?.type).toBe("error");
+  }, 90_000);
+
+  test("brains on Ollama and on an endpoint of one's own reach it, the second with its key", async () => {
+    const on = project(() => ({ text: "Here." }));
+    const ollama = await session(on, {
+      model: { provider: "ollama", modelId: "qwen3-coder:30b" },
+      env: { OLLAMA_HOST: on.model.url.replace(/\/v1$/, "") },
+    });
+    expect(said(await ollama.turn("anyone?"))).toBe("Here.");
+    expect(on.model.requests.at(-1)?.model).toBe("qwen3-coder:30b");
+    const custom = await session(on, {
+      model: { provider: "custom", modelId: "acme/coder" },
+      env: { OPENAI_BASE_URL: on.model.url, OPENAI_API_KEY: "sk-the-endpoints-own" },
+    });
+    expect(said(await custom.turn("anyone?"))).toBe("Here.");
+    expect(on.model.requests.at(-1)).toMatchObject({
+      model: "acme/coder",
+      authorization: "Bearer sk-the-endpoints-own",
+    });
+  }, 90_000);
 });
 
 /** Two sessions opened in the same moment, against a stand-in `opencode serve` that is really spawned. */
@@ -401,7 +786,7 @@ console.log("opencode server listening on http://127.0.0.1:" + port);
     try {
       await Promise.all([host.open(session("one")), host.open(session("two"))]);
       expect(running()).toHaveLength(1);
-      host.closeAll();
+      await host.closeAll();
       await until(() => running().length === 0);
     } finally {
       for (const pid of running()) process.kill(pid);
