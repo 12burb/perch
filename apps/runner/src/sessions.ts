@@ -26,7 +26,7 @@ import {
   resolveAgentLaunch,
 } from "./acp.ts";
 import { CLI_HARNESS, CliHarnessSession, type CliHarnessSpec } from "./cli-harness.ts";
-import { worktreePath } from "./git.ts";
+import { worktreeAt } from "./git.ts";
 import { HERMES_AGENT, hermesEnv, hermesInstalled, resolveHermes } from "./hermes.ts";
 import type { Notify } from "./notify.ts";
 import { OpenCodeHost, type OpenCodeOptions } from "./opencode.ts";
@@ -384,9 +384,9 @@ export class SessionManager {
     // path, and joining one on gives `…/perch/aviary-4/acp-fake` where the worktree is really at
     // `…/perch-aviary-4-acp-fake` — a session that never found its own checkout (task 3.14).
     const cwd = params.worktree
-      ? worktreePath(this.options.root, params.workspace_id, params.project, params.worktree)
+      ? worktreeAt(this.options.root, params.workspace_id, params.project, params.worktree)
       : dir;
-    if (!existsSync(cwd)) {
+    if (!cwd || !existsSync(cwd)) {
       throw new RunnerRpcError(
         JSON_RPC_ERRORS.invalidParams,
         params.worktree

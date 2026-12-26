@@ -5,7 +5,7 @@
  * log), or filled by uploads. After setup the runner reads back .perch/project.json and
  * devcontainer.json (JSONC) and runs the devcontainer's postCreateCommand.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { platform } from "node:os";
 import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import {
@@ -18,6 +18,7 @@ import {
 import { simpleGit } from "simple-git";
 import { childEnv } from "./env.ts";
 import { collect, killTree, shell } from "./exec.ts";
+import { readRegularFile } from "./files.ts";
 import {
   assertCredentialTransport,
   gitAuth,
@@ -90,7 +91,7 @@ export async function runGit(
 ): Promise<string> {
   // A workspace's repositories are its members' together (ADR-0171): see Isolation.git.
   const safe = isolation() ? ["-c", "safe.directory=*"] : [];
-  const run = asUser(options.user, ["git", ...safe, ...args], options.env);
+  const run = asUser(options.user, ["git", ...safe, ...args], options.env, options.cwd);
   const proc = Bun.spawn(run.argv, {
     cwd: options.cwd,
     env: run.env,
@@ -165,9 +166,48 @@ function parseJson(text: string, jsonc: boolean): { value: unknown } | { error: 
   }
 }
 
+/** The largest .perch/project.json or devcontainer.json that is read; a real one is a few lines. */
+const MAX_CONFIG_BYTES = 256 * 1024;
+
+type ConfigFile = { path: string } & ({ text: string } | { error: string });
+
+/**
+ * The first of `candidates` (paths in the project) that is there, read as a file of the project's
+ * own (ADR-0200). What is in it ends up in the project's record, which the whole workspace reads,
+ * so "the member could have opened it" is not enough: a link out of the project is refused, and so
+ * is anything that is not a file or is too large to be a config, each with its reason. Null when
+ * none is there.
+ */
+function readConfigFile(dir: string, candidates: string[], user: RunAs): ConfigFile | null {
+  return asUserFs(user, () => {
+    for (const path of candidates) {
+      try {
+        // The link itself, when it is one: a link that leads nowhere is worth saying too.
+        if (!lstatSync(join(dir, path), { throwIfNoEntry: false })) continue;
+        const { bytes, size } = readRegularFile(resolveInside(dir, path), {
+          maxBytes: MAX_CONFIG_BYTES,
+          inside: dir,
+          name: path,
+        });
+        if (size > MAX_CONFIG_BYTES) {
+          return { path, error: `it is larger than ${MAX_CONFIG_BYTES / 1024} KB` };
+        }
+        return { path, text: bytes.toString("utf8") };
+      } catch (error) {
+        const code = (error as { code?: unknown } | null)?.code;
+        // `.perch` or `.devcontainer` is itself a file: then there is no config in it.
+        if (code === "ENOTDIR") continue;
+        if (typeof code === "string") return { path, error: `it could not be read (${code})` };
+        return { path, error: error instanceof Error ? error.message : String(error) };
+      }
+    }
+    return null;
+  });
+}
+
 /**
  * .perch/project.json (JSON) and .devcontainer/devcontainer.json or .devcontainer.json (JSONC), read
- * with `user`'s filesystem credentials: either can be a link a member made (ADR-0171).
+ * with `user`'s filesystem credentials (ADR-0171) and only from inside the project (ADR-0200).
  */
 export async function readProjectFiles(
   dir: string,
@@ -179,23 +219,20 @@ export async function readProjectFiles(
     ProjectSetupResult,
     "config" | "configError" | "devcontainer" | "devcontainerError"
   > = { config: null, devcontainer: null };
-  const texts = asUserFs(user, () => {
-    const configPath = join(dir, ".perch", "project.json");
-    const config = existsSync(configPath) ? readFileSync(configPath, "utf8") : null;
-    const found = [
-      join(dir, ".devcontainer", "devcontainer.json"),
-      join(dir, ".devcontainer.json"),
-    ].find((p) => existsSync(p));
-    return { config, found, devcontainer: found ? readFileSync(found, "utf8") : null };
-  });
-  if (texts.config !== null) {
-    const parsed = parseJson(texts.config, false);
-    if ("error" in parsed) out.configError = `.perch/project.json: ${parsed.error}`;
+  const config = readConfigFile(dir, [".perch/project.json"], user);
+  if (config) {
+    const parsed = "error" in config ? config : parseJson(config.text, false);
+    if ("error" in parsed) out.configError = `${config.path}: ${parsed.error}`;
     else out.config = parsed.value;
   }
-  if (texts.found && texts.devcontainer !== null) {
-    const parsed = parseJson(texts.devcontainer, true);
-    if ("error" in parsed) out.devcontainerError = `${relative(dir, texts.found)}: ${parsed.error}`;
+  const devcontainer = readConfigFile(
+    dir,
+    [".devcontainer/devcontainer.json", ".devcontainer.json"],
+    user,
+  );
+  if (devcontainer) {
+    const parsed = "error" in devcontainer ? devcontainer : parseJson(devcontainer.text, true);
+    if ("error" in parsed) out.devcontainerError = `${devcontainer.path}: ${parsed.error}`;
     else out.devcontainer = parsed.value;
   }
   return out;
@@ -226,7 +263,7 @@ export async function runPostCreate(
   // A devcontainer's command is written for a POSIX shell, on Windows too, where Git brings one.
   const { argv, group } =
     platform() === "win32" ? { argv: ["sh", "-c", command], group: false } : shell(command);
-  const run = asUser(user, argv, childEnv(process.env, { CI: "1", PERCH: "1" }));
+  const run = asUser(user, argv, childEnv(process.env, { CI: "1", PERCH: "1" }), dir);
   const proc = Bun.spawn(run.argv, {
     cwd: dir,
     stdin: "ignore",
@@ -271,7 +308,7 @@ export async function projectConfig(
 
 /** simple-git in a directory, as `user` (ADR-0171). */
 function gitIn(dir: string, user: RunAs) {
-  const run = asUserGit(user, cloneEnv(process.env, {}));
+  const run = asUserGit(user, cloneEnv(process.env, {}), dir);
   return simpleGit({ baseDir: dir, ...run.options }).env(run.env);
 }
 

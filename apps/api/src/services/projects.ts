@@ -19,6 +19,7 @@ import type { Queue } from "@perch/jobs";
 import { stackById, stackFiles } from "@perch/templates";
 import type { Vault } from "@perch/vault";
 import { inArray } from "drizzle-orm";
+import { z } from "zod";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import type { Logger } from "../logging.ts";
@@ -379,6 +380,26 @@ export async function reloadProjectConfig(
   return updated;
 }
 
+/** What Perch does something with in a devcontainer.json; anything else in one is not looked at. */
+const devcontainerSchema = z.object({
+  name: z.string().max(200).optional().catch(undefined),
+  postCreateCommand: z
+    .union([z.string(), z.array(z.string())])
+    .optional()
+    .catch(undefined),
+});
+
+/**
+ * The part of a devcontainer.json Perch uses, or null when it is not one. The project's record is
+ * the whole workspace's to read, so it holds no more of a file than it needs (ADR-0200); a row
+ * written before that is narrowed on its way out by the same rule.
+ */
+export function devcontainerOf(value: unknown): Record<string, unknown> | null {
+  const parsed = devcontainerSchema.safeParse(value);
+  if (!parsed.success) return null;
+  return Object.fromEntries(Object.entries(parsed.data).filter(([, one]) => one !== undefined));
+}
+
 /** The two checked-in files as columns: what setup and reload both do with them. */
 function readConfigFiles(
   project: Project,
@@ -393,12 +414,7 @@ function readConfigFiles(
       : `.perch/project.json: ${parsed.error.issues
           .map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`)
           .join("; ")}`;
-  const devcontainer =
-    typeof result.devcontainer === "object" &&
-    result.devcontainer !== null &&
-    !Array.isArray(result.devcontainer)
-      ? (result.devcontainer as Record<string, unknown>)
-      : null;
+  const devcontainer = devcontainerOf(result.devcontainer);
   void project;
   return {
     config,
@@ -418,12 +434,7 @@ export function applySetupResult(project: Project, result: ProjectSetupResult) {
       : `.perch/project.json: ${parsed.error.issues
           .map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`)
           .join("; ")}`;
-  const devcontainer =
-    typeof result.devcontainer === "object" &&
-    result.devcontainer !== null &&
-    !Array.isArray(result.devcontainer)
-      ? (result.devcontainer as Record<string, unknown>)
-      : null;
+  const devcontainer = devcontainerOf(result.devcontainer);
   const notes: string[] = [];
   if (result.devcontainerError) notes.push(result.devcontainerError);
   if (result.postCreate && result.postCreate.exitCode !== 0) {

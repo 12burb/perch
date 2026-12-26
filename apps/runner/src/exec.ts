@@ -205,6 +205,7 @@ export async function exec(
     params.user_id,
     argv,
     childEnv(process.env, { PERCH: "1", CI: process.env.CI ?? "1" }),
+    cwd,
   );
   const proc = Bun.spawn(run.argv, {
     cwd,

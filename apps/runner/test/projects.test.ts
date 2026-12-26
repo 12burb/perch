@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { simpleGit } from "simple-git";
 import { defaultHandlers, implementedMethods } from "../src/handlers.ts";
 import {
@@ -185,6 +193,89 @@ describe("projects on a runner", () => {
     expect(files.devcontainer).toEqual({ image: "x" });
     expect(files.devcontainerError).toBeUndefined();
   });
+
+  test.skipIf(process.platform === "win32")(
+    "readProjectFiles does not leave the project through a link, and says so",
+    async () => {
+      const outside = tmp("perch-outside-");
+      writeFileSync(join(outside, "login.json"), '{"login":"somebodys-own"}');
+      const dir = tmp("perch-files-");
+      mkdirSync(join(dir, ".perch"));
+      mkdirSync(join(dir, ".devcontainer"));
+      // Relative, as a repository would carry it: it needs to know nobody's name.
+      const link = relative(join(dir, ".devcontainer"), join(outside, "login.json"));
+      symlinkSync(link, join(dir, ".devcontainer", "devcontainer.json"));
+      symlinkSync(link, join(dir, ".perch", "project.json"));
+      const files = await readProjectFiles(dir);
+      expect(files.devcontainer).toBeNull();
+      expect(files.devcontainerError).toMatch(/^\.devcontainer\/devcontainer\.json: .*link/);
+      expect(files.config).toBeNull();
+      expect(files.configError).toMatch(/^\.perch\/project\.json: .*link/);
+      expect(JSON.stringify(files)).not.toContain("somebodys-own");
+      // A directory on the way that is a link is the same thing.
+      rmSync(join(dir, ".devcontainer"), { recursive: true });
+      writeFileSync(join(outside, "devcontainer.json"), '{"login":"somebodys-own"}');
+      symlinkSync(outside, join(dir, ".devcontainer"));
+      expect(JSON.stringify(await readProjectFiles(dir))).not.toContain("somebodys-own");
+      // One that stays in the project is a file of the project's.
+      rmSync(join(dir, ".devcontainer"));
+      writeFileSync(join(dir, "shared.json"), '{"name":"ours"}');
+      symlinkSync("shared.json", join(dir, ".devcontainer.json"));
+      expect((await readProjectFiles(dir)).devcontainer).toEqual({ name: "ours" });
+    },
+  );
+
+  test("readProjectFiles reads a file, not a directory or a dump, and says which it met", async () => {
+    const dir = tmp("perch-files-");
+    mkdirSync(join(dir, ".perch", "project.json"), { recursive: true });
+    writeFileSync(join(dir, ".devcontainer.json"), `{"name":"${"x".repeat(300 * 1024)}"}`);
+    const files = await readProjectFiles(dir);
+    expect(files.config).toBeNull();
+    expect(files.configError).toMatch(/^\.perch\/project\.json: .*not a file/);
+    expect(files.devcontainer).toBeNull();
+    expect(files.devcontainerError).toMatch(/^\.devcontainer\.json: .*larger than 256 KB/);
+  });
+
+  /**
+   * What a path that never ends or never answers does is stop the event loop, this test's too, so
+   * each read is made by a process of its own that can be given up on.
+   */
+  test.skipIf(process.platform === "win32")(
+    "a pipe or a device where a file should be does not stop the runner",
+    async () => {
+      const dir = tmp("perch-files-");
+      mkdirSync(join(dir, ".perch"));
+      const config = join(dir, ".perch", "project.json");
+      const probe = join(dir, "probe.ts");
+      const module = (name: string) => JSON.stringify(join(import.meta.dir, "..", "src", name));
+      writeFileSync(
+        probe,
+        [
+          `import { readProjectFiles } from ${module("projects.ts")};`,
+          `const files = await readProjectFiles(${JSON.stringify(dir)});`,
+          "console.log(JSON.stringify(files));",
+        ].join("\n"),
+      );
+      const read = () => {
+        const proc = Bun.spawnSync([process.execPath, probe], {
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 8_000,
+          killSignal: "SIGKILL",
+        });
+        return proc.exitCode === 0 ? JSON.parse(proc.stdout.toString()) : null;
+      };
+      expect(Bun.spawnSync(["mkfifo", config]).exitCode).toBe(0);
+      expect(read()).toMatchObject({
+        config: null,
+        configError: expect.stringMatching(/not a file/),
+      });
+      rmSync(config);
+      symlinkSync("/dev/zero", config);
+      expect(read()).toMatchObject({ config: null, configError: expect.stringMatching(/link/) });
+    },
+    30_000,
+  );
 
   test("an empty project is a fresh repository on the requested default branch", async () => {
     const root = tmp("perch-projects-");

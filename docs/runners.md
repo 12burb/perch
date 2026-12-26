@@ -178,7 +178,7 @@ each one resolves paths inside the project directory and goes through the policy
 | `git.commit` | `{project, message, paths?, author?}` | `{commit, branch, summary}`; all changes when `paths` is omitted |
 | `git.push` | `{project, branch?, auth?}` | `{pushed, remote, branch, output}`; `auth` as for a clone (token or ssh key) |
 | `git.branch` | `{project, name?, create?}` | `{current, branches, created?}`; switches or creates when `name` is given |
-| `worktree.create` | `{project, branch, base?}` | `{path, branch}` at `<project>.worktrees/<branch>` |
+| `worktree.create` | `{project, branch, base?}` | `{path, branch}` at `<project>.worktrees/<branch>`; one that is there already is answered when git lists it as this project's, and refused otherwise |
 | `worktree.remove` | `{project, branch}` | `{removed}` |
 | `ports.list` | | `{ports: [{port, pid?}]}` (Linux: /proc/net/tcp; macOS: lsof; Windows: netstat) |
 | `exec` | `{command, cwd, timeout}` | `{exitCode, stdout, stderr, timedOut, durationMs}` (1 MiB caps; the process tree is killed at the budget) |
@@ -250,7 +250,9 @@ the agent as root, and on Linux with root the agent starts nothing as root:
   `setpriv --reuid=<uid> --regid=1000 --clear-groups --inh-caps=-all --bounding-set=-all
   --no-new-privs --` in front of it: shells, `exec`, dev servers, `postCreateCommand`, MCP servers,
   ACP, OpenCode and cli-harness agents, git, ripgrep. simple-git's git goes through
-  `/usr/local/bin/perch-as`, which does the same from a uid in its environment. A child that is
+  `/usr/local/bin/perch-as`, which does the same from a uid in its environment. A child enters its
+  working directory after that, as the member (ADR-0200): root changing into it first would follow a
+  link past the 0700 of somebody's home, and leave the child standing inside. A child that is
   nobody's (a version probe, the screenshot browser, which may be looking at another member's page
   without its sandbox) runs as uid 1000. The runner's own read-only queries of the machine (ports,
   a pid's children) run as the agent; `apps/runner/test/env.test.ts` lists them and fails on any
@@ -258,7 +260,17 @@ the agent as root, and on Linux with root the agent starts nothing as root:
 - **What the runner reads and writes for a member** — `fs.*`, an agent's file requests, a
   project's `.perch/project.json` — it reads and writes with that member's filesystem credentials
   (`setfsuid`/`setfsgid`), so a link a member made leads the root agent nowhere the member could not
-  go themselves.
+  go themselves. The two config files go into the project's record, which the whole workspace
+  reads, so for them that is not enough: a link out of the project is refused whoever asks.
+- **It reads files and waits for nothing** (ADR-0200). A pipe, a device or a directory where a file
+  should be is an answer ("not a file"), not something to wait on: the runner is one process for
+  everybody in the workspace.
+- **A directory the runner makes, it makes.** A project's directory and `<project>.worktrees` are
+  root's; whatever a member has put at a new project's path is refused rather than taken over, and
+  a worktree is created, removed or worked in only where both names are real directories, with
+  `worktree.create` answering an existing one only when git lists it as this project's. A directory
+  git will not remove is removed with the member's own rights, so only what they could have removed
+  themselves goes.
 - **A workspace's projects are its members' together.** `/data/projects/<workspace>` is root's,
   group 1000, mode 3775; every project directory the runner makes is group 1000 and setgid, the
   runner's umask is 002, and repositories are `core.sharedRepository=group`, so what one member

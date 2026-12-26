@@ -70,10 +70,16 @@ applies them:
   from `engine`). An invalid or unparsable file leaves `config` at `{}` and explains why in
   `config_error`.
 - `devcontainer.json` (`.devcontainer/devcontainer.json` or `.devcontainer.json`, JSONC: comments
-  and trailing commas allowed) is stored in `devcontainer`. Its `postCreateCommand` (string or
-  array) runs once after a clone or an upload with a 10-minute budget; a non-zero exit is reported in
-  `status_message` and the project is still `ready`. The image and features it names are honored
-  when the supervisor builds per-project images (later task).
+  and trailing commas allowed) is read for what Perch uses of it, its `name` and its
+  `postCreateCommand`; those two are kept in `devcontainer`, and the rest of the file stays in the
+  repository. The `postCreateCommand` (string or array) runs once after a clone or an upload with a
+  10-minute budget; a non-zero exit is reported in `status_message` and the project is still
+  `ready`. The image and features it names are honored when the supervisor builds per-project images
+  (later task).
+
+Both have to be files in the project, of 256 KB at the most. A link that leads out of the project, a
+directory, a pipe or a larger file is not read, and the reason is in `config_error` or
+`status_message`; a link from one place in the project to another is fine.
 
 `head` is the checkout's commit and `default_branch` the branch git checked out (a clone's default
 branch, or the branch you asked for).

@@ -407,7 +407,7 @@ export class CliHarnessSession {
       mode: mode ?? this.options.mode,
       resume: this.cliSessionId,
     });
-    const run = asUser(this.options.user, [spec.command, ...args], this.options.env);
+    const run = asUser(this.options.user, [spec.command, ...args], this.options.env, cwd);
     const [file = spec.command, ...rest] = run.argv;
     const proc = spawn(file, rest, {
       cwd,

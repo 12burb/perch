@@ -137,6 +137,7 @@ export class PreviewManager {
         params.user_id,
         shellFor(params.command),
         childEnv(process.env, { ...(params.env ?? {}), PERCH: "1", FORCE_COLOR: "0" }),
+        cwd,
       );
       proc = Bun.spawn(run.argv, {
         cwd,

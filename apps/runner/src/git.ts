@@ -4,8 +4,8 @@
  * pushes (credentials the same way a clone gets them: helper or key file, never argv). Every write
  * goes through the policy hook.
  */
-import { existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, rmSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import {
   BRANCH_NAME,
   JSON_RPC_ERRORS,
@@ -23,8 +23,17 @@ import {
   riskyTransportConfig,
   runnerStateDir,
 } from "./git-auth.ts";
-import { asUserFs, asUserGit, CREDENTIALED_GIT, type RunAs, userTempDir } from "./identity.ts";
+import {
+  assertRealDir,
+  asUserFs,
+  asUserGit,
+  CREDENTIALED_GIT,
+  prepareWorktreesDir,
+  type RunAs,
+  userTempDir,
+} from "./identity.ts";
 import type { Notify } from "./notify.ts";
+import { realish } from "./paths.ts";
 import { enforce, type RunnerPolicy } from "./policy.ts";
 import { cloneEnv, gitAuth, projectDir, runGit, worktreesDir } from "./projects.ts";
 
@@ -46,7 +55,7 @@ function dirOf(options: GitOptions, params: { workspace_id: string; project: str
 
 /** simple-git in a directory, as the member who asked (ADR-0171). */
 function gitAt(dir: string, user: RunAs, env: Record<string, string> = {}): SimpleGit {
-  const run = asUserGit(user, cloneEnv(process.env, env));
+  const run = asUserGit(user, cloneEnv(process.env, env), dir);
   return simpleGit({ baseDir: dir, ...run.options }).env(run.env);
 }
 
@@ -276,6 +285,45 @@ export function worktreePath(
   return join(worktreesDir(projectDir(root, workspaceId, projectId)), safe);
 }
 
+/**
+ * The directory a branch's worktree is in, when there is one there; null when nothing is. The name
+ * beside the project and the one in it are both names a member can take, so neither is followed
+ * when it is a link: what it leads to is not this project's (ADR-0200). Whether git knows the
+ * worktree is for whoever is about to rely on it to ask (`worktreeCreate`).
+ */
+export function worktreeAt(
+  root: string,
+  workspaceId: string,
+  projectId: string,
+  branch: string,
+): string | null {
+  const path = worktreePath(root, workspaceId, projectId, branch);
+  for (const dir of [dirname(path), path]) {
+    if (!lstatSync(dir, { throwIfNoEntry: false })) return null;
+    assertRealDir(dir);
+  }
+  return path;
+}
+
+/** One of the repository's worktrees, as `git worktree list` tells it. */
+type ListedWorktree = { path: string; branch: string | null };
+
+async function listWorktrees(git: SimpleGit): Promise<ListedWorktree[]> {
+  const raw = await git.raw(["worktree", "list", "--porcelain"]);
+  const out: ListedWorktree[] = [];
+  for (const line of raw.split("\n")) {
+    if (line.startsWith("worktree ")) {
+      out.push({ path: line.slice("worktree ".length).trim(), branch: null });
+      continue;
+    }
+    const last = out.at(-1);
+    if (last && line.startsWith("branch refs/heads/")) {
+      last.branch = line.slice("branch refs/heads/".length).trim();
+    }
+  }
+  return out;
+}
+
 /** A worktree beside the project (`<project>.worktrees/<branch>`), creating the branch from base. */
 export async function worktreeCreate(
   options: GitOptions,
@@ -292,24 +340,31 @@ export async function worktreeCreate(
   const path = worktreePath(options.root, params.workspace_id, params.project, params.branch);
   // Asking twice is asking where it is (task 3.15): the merge queue needs the directory a branch
   // is checked out in, and making a second one for the same branch is what git would refuse.
-  if (existsSync(path)) {
+  if (worktreeAt(options.root, params.workspace_id, params.project, params.branch)) {
+    // Only git's own: a directory somebody made under that name is not a checkout of this project,
+    // and a session sent there would be working on whatever it holds.
+    const listed = (await listWorktrees(git)).find(
+      (one) => relative(realish(one.path), realish(path)) === "",
+    );
+    if (!listed) {
+      throw new Error(
+        `${path} is in the way: it is not a worktree of this project; move it or remove it`,
+      );
+    }
     // Two branches can flatten to one directory name (`feat/x`, `feat-x`). The second one is told
     // so: handed the first one's checkout, its work would be committed to the wrong branch.
-    const there = (
-      await gitAt(path, params.user_id)
-        .raw(["branch", "--show-current"])
-        .catch(() => "")
-    ).trim();
     if (
-      there !== params.branch &&
-      worktreePath(options.root, params.workspace_id, params.project, there) === path
+      listed.branch !== null &&
+      listed.branch !== params.branch &&
+      worktreePath(options.root, params.workspace_id, params.project, listed.branch) === path
     ) {
       throw new Error(
-        `the worktree directory for ${params.branch} already holds the branch ${there}; rename one of them`,
+        `the worktree directory for ${params.branch} already holds the branch ${listed.branch}; rename one of them`,
       );
     }
     return { path, branch: params.branch };
   }
+  prepareWorktreesDir(dirname(path));
   const existing = (await git.branchLocal()).all.includes(params.branch);
   const args = existing
     ? ["worktree", "add", "--end-of-options", path, params.branch]
@@ -336,12 +391,14 @@ export async function worktreeRemove(
     project: params.project,
     branch: params.branch,
   });
-  const path = worktreePath(options.root, params.workspace_id, params.project, params.branch);
-  if (!existsSync(path)) return { removed: false };
+  const path = worktreeAt(options.root, params.workspace_id, params.project, params.branch);
+  if (!path) return { removed: false };
   try {
     await gitAt(dir, params.user_id).raw(["worktree", "remove", "--force", path]);
   } catch {
-    rmSync(path, { recursive: true, force: true });
+    // Something git would not remove, and so nothing Perch can say whose it is: it goes only if
+    // the member could have removed it themselves (ADR-0200).
+    asUserFs(params.user_id, () => rmSync(path, { recursive: true, force: true }));
     await gitAt(dir, params.user_id).raw(["worktree", "prune"]);
   }
   return { removed: true };
@@ -349,13 +406,7 @@ export async function worktreeRemove(
 
 /** The directory a branch is checked out in, when one of this project's worktrees has it. */
 async function worktreeFor(git: SimpleGit, branch: string): Promise<string | null> {
-  const raw = await git.raw(["worktree", "list", "--porcelain"]);
-  let path: string | null = null;
-  for (const line of raw.split("\n")) {
-    if (line.startsWith("worktree ")) path = line.slice("worktree ".length).trim();
-    if (line.trim() === `branch refs/heads/${branch}`) return path;
-  }
-  return null;
+  return (await listWorktrees(git)).find((one) => one.branch === branch)?.path ?? null;
 }
 
 /**

@@ -9,6 +9,7 @@ import {
   readFileSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -445,6 +446,202 @@ describe.skipIf(!rootOnLinux)(
       } finally {
         host.stop();
       }
+    }, 60_000);
+
+    /** Who owns a directory and with what mode: what must not change under somebody. */
+    function ownership(path: string): { uid: number; gid: number; mode: number } {
+      const stats = statSync(path);
+      return { uid: stats.uid, gid: stats.gid, mode: stats.mode & 0o7777 };
+    }
+
+    /** A checkout of its own for one test, with a commit, so git can make worktrees of it. */
+    async function checkoutWithCommit(project: string): Promise<string> {
+      const ctx = { workspace_id: WS, cap: "test", project, user_id: ALICE } as const;
+      await services.handlers["project.setup"]?.({ ...ctx, source: { kind: "empty" } });
+      await services.handlers["fs.write"]?.({ ...ctx, path: "README.md", content: "# hi\n" });
+      await services.handlers["git.commit"]?.({
+        ...ctx,
+        message: "first",
+        author: { name: "Alice", email: "alice@perch.test" },
+      });
+      return join(projects, WS, project);
+    }
+
+    test("a new project's directory is made, never taken over: a link at its path is refused", async () => {
+      const project = "0190f2d0-0000-7000-8000-0000000000e1";
+      iso.member(ALICE);
+      iso.prepareWorkspaceDir(join(projects, WS));
+      const home = join(homes, ALICE);
+      const before = ownership(home);
+      const path = join(projects, WS, project);
+      // The workspace's directory is every member's to put things in, this name included.
+      expect(as(BOB, ["ln", "-s", home, path]).exitCode).toBe(0);
+      expect(() => iso.prepareProjectDir(path)).toThrow(/something is already there/);
+      expect(ownership(home)).toEqual(before);
+      asUserFs(BOB, () => unlinkSync(path));
+
+      // The same through project.setup, with a process of Bob's putting the link back all the time.
+      const racing = asUser(
+        BOB,
+        ["sh", "-c", `while :; do ln -s "${home}" "${path}" 2>/dev/null; done`],
+        { PATH },
+      );
+      const racer = Bun.spawn(racing.argv, { env: racing.env, stdout: "ignore", stderr: "ignore" });
+      try {
+        for (let i = 0; i < 10; i++) {
+          await Promise.resolve(
+            services.handlers["project.setup"]?.({
+              workspace_id: WS,
+              cap: "test",
+              user_id: BOB,
+              project,
+              source: { kind: "empty" },
+            }),
+          ).catch(() => undefined);
+          expect(ownership(home)).toEqual(before);
+        }
+      } finally {
+        racer.kill("SIGKILL");
+        await racer.exited;
+      }
+      expect(as(BOB, ["ls", home]).exitCode).not.toBe(0);
+    }, 60_000);
+
+    test("a link where a project's worktrees go is refused, and what it leads to is left alone", async () => {
+      const project = "0190f2d0-0000-7000-8000-0000000000e2";
+      const checkout = await checkoutWithCommit(project);
+      const ctx = { workspace_id: WS, cap: "test", project } as const;
+      const home = join(homes, ALICE);
+      expect(
+        as(ALICE, ["sh", "-c", 'mkdir -p "$HOME/notes" && echo mine > "$HOME/notes/a.txt"'])
+          .exitCode,
+      ).toBe(0);
+      const before = ownership(home);
+      expect(as(BOB, ["ln", "-s", home, `${checkout}.worktrees`]).exitCode).toBe(0);
+      for (const user_id of [BOB, ALICE]) {
+        await expect(
+          Promise.resolve(
+            services.handlers["worktree.create"]?.({ ...ctx, user_id, branch: "notes" }),
+          ),
+        ).rejects.toThrow(/not a directory/);
+        await expect(
+          Promise.resolve(
+            services.handlers["worktree.remove"]?.({ ...ctx, user_id, branch: "notes" }),
+          ),
+        ).rejects.toThrow(/not a directory/);
+      }
+      expect(readFileSync(join(home, "notes", "a.txt"), "utf8")).toBe("mine\n");
+      expect(ownership(home)).toEqual(before);
+    }, 60_000);
+
+    test("a worktree git does not know is removed with the member's own rights, never root's", async () => {
+      const project = "0190f2d0-0000-7000-8000-0000000000e3";
+      const checkout = await checkoutWithCommit(project);
+      const ctx = { workspace_id: WS, cap: "test", project } as const;
+      const made = (await services.handlers["worktree.create"]?.({
+        ...ctx,
+        user_id: ALICE,
+        branch: "perch/one",
+      })) as { path: string };
+      // The directory the worktrees are in is the runner's: a member can put a worktree in it and
+      // cannot swap it for a link.
+      expect(ownership(`${checkout}.worktrees`)).toEqual({
+        uid: 0,
+        gid: PERCH_GID,
+        mode: 0o2775,
+      });
+      expect(as(ALICE, ["mv", `${checkout}.worktrees`, `${checkout}.moved`]).exitCode).not.toBe(0);
+      // Alice's own private directory where a worktree would be: git refuses it, and so does the
+      // kernel when the runner goes on to remove it for Bob.
+      const own = join(`${checkout}.worktrees`, "private");
+      expect(
+        as(ALICE, ["sh", "-c", `mkdir -m 700 "${own}" && echo mine > "${own}/a.txt"`]).exitCode,
+      ).toBe(0);
+      await expect(
+        Promise.resolve(
+          services.handlers["worktree.remove"]?.({ ...ctx, user_id: BOB, branch: "private" }),
+        ),
+      ).rejects.toThrow();
+      expect(readFileSync(join(own, "a.txt"), "utf8")).toBe("mine\n");
+      // One Alice made, Bob closes: the ordinary case still works between members.
+      expect(
+        await services.handlers["worktree.remove"]?.({
+          ...ctx,
+          user_id: BOB,
+          branch: "perch/one",
+        }),
+      ).toEqual({ removed: true });
+      expect(existsSync(made.path)).toBe(false);
+    }, 60_000);
+
+    test("a child starts in its directory with its member's rights: a link into a home leads nowhere", async () => {
+      const project = "0190f2d0-0000-7000-8000-0000000000e4";
+      const checkout = await checkoutWithCommit(project);
+      const ctx = { workspace_id: WS, cap: "test", project } as const;
+      // Alice's home is 0700; what is inside it has the ordinary, group-writable modes.
+      expect(
+        as(ALICE, [
+          "sh",
+          "-c",
+          'umask 002; mkdir -p "$HOME/repo" && cd "$HOME/repo" && git init -q . && echo mine > a.txt',
+        ]).exitCode,
+      ).toBe(0);
+      const repo = join(homes, ALICE, "repo");
+      expect(as(BOB, ["cat", join(repo, "a.txt")]).exitCode).not.toBe(0);
+      expect(as(BOB, ["ln", "-s", repo, join(checkout, "peek")]).exitCode).toBe(0);
+      const reached: string[] = [];
+      const said = (await Promise.resolve(
+        services.handlers.exec?.({
+          ...ctx,
+          user_id: BOB,
+          cwd: `${WS}/${project}/peek`,
+          command: "cat a.txt; echo bob > b.txt",
+          timeout: 10_000,
+        }),
+      ).catch(() => null)) as { stdout: string } | null;
+      if (said?.stdout.includes("mine")) reached.push("exec");
+      // A shell, the same.
+      const opened = await services.ptys
+        .open({
+          ...ctx,
+          user_id: BOB,
+          user: BOB,
+          cols: 80,
+          rows: 24,
+          cwd: `${WS}/${project}/peek`,
+        })
+        .catch(() => null);
+      if (opened) {
+        const pair = createStreamPair();
+        let output = "";
+        pair.a.onMessage((data) => {
+          output += data;
+        });
+        services.ptys.attachToken(opened.stream_token, pair.b);
+        pair.a.send('cat a.txt; echo "d"one\r');
+        const deadline = Date.now() + 3_000;
+        while (!output.includes("done") && Date.now() < deadline) await Bun.sleep(50);
+        services.ptys.close(opened.pty_id);
+        if (output.includes("mine")) reached.push("pty");
+      }
+      // And git, through a worktree that is a link.
+      await services.handlers["worktree.create"]?.({ ...ctx, user_id: BOB, branch: "real" });
+      expect(as(BOB, ["ln", "-s", repo, join(`${checkout}.worktrees`, "peek")]).exitCode).toBe(0);
+      const listed = await Promise.resolve(
+        services.handlers["session.checkpoint"]?.({
+          ...ctx,
+          user_id: BOB,
+          session_id: "0190f2d0-0000-7000-8000-0000000000f4",
+          turn: 1,
+          worktree: "peek",
+        }),
+      ).then(
+        () => true,
+        () => false,
+      );
+      if (listed) reached.push("git");
+      expect(reached).toEqual([]);
+      expect(existsSync(join(repo, "b.txt"))).toBe(false);
     }, 60_000);
 
     test("a project from before isolation is made the workspace's on the runner's start", () => {
