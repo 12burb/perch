@@ -7,16 +7,20 @@
  * and never reaches the runner's disk, a transcript, or a log line (AGENTS.md §1.6).
  */
 import { apiBaseOf, type FetchLike } from "@perch/connect";
-import type { Project } from "@perch/db";
+import type { CodingSession, Db, Project } from "@perch/db";
 import { gitBranchResultSchema, gitPushResultSchema, type RunnerLink } from "@perch/events";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
+import { findUserById } from "../repos/users.ts";
+import type { RunnerRegistry } from "../runners/registry.ts";
 import type { ConnectionsService, GitCredential } from "./connections.ts";
 import type { PolicyService } from "./policy.ts";
 import type { PreflightResult, PreflightService } from "./preflight.ts";
+import { getProject, projectRunnerLink } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
 import type { SessionService } from "./sessions.ts";
+import type { ShipInput, Shipped } from "./ship.ts";
 
 export type OpenPullRequestInput = {
   project: Project;
@@ -386,7 +390,8 @@ export type PullRequestSummary = {
   url: string;
   state: string;
   draft: boolean;
-  head: { branch: string; sha: string };
+  /** `repo` is the `owner/name` the branch is in, a fork's own; null for a fork that is gone. */
+  head: { branch: string; sha: string; repo: string | null };
   base: { branch: string };
   author: string;
   updatedAt: string;
@@ -419,7 +424,10 @@ export type ReviewVerdict = "approve" | "request_changes" | "comment";
 export type PullRequestsDeps = {
   connections: ConnectionsService;
   log: Logger;
-  sessions: Pick<SessionService, "create" | "sendTurn">;
+  sessions: Pick<SessionService, "create" | "sendTurn" | "settle" | "did" | "fellShort">;
+  runners: { db: Db; registry: RunnerRegistry };
+  /** Commits what a session left in its worktree and pushes it, through every gate a push has. */
+  ship: (input: ShipInput) => Promise<Shipped>;
   fetch?: FetchLike;
 };
 
@@ -430,6 +438,12 @@ export type PullRequestWhere = {
 };
 
 export class PullRequestsService {
+  /**
+   * The sessions answering a review, and where each answer goes. Kept here and not on the row: a
+   * round does not outlive this process either (ADR-0177), and its answer is sent as it ends.
+   */
+  private readonly answering = new Map<string, PullRequestWhere & { number: number }>();
+
   constructor(private readonly deps: PullRequestsDeps) {}
 
   /** One request to the provider, with the connection's own delegated token. */
@@ -545,7 +559,8 @@ export class PullRequestsService {
    *
    * The branch has to be on this runner already. A pull request whose branch this checkout has
    * never seen would otherwise get a session working on an empty branch cut from `main`, which
-   * looks like it is working and is not.
+   * looks like it is working and is not. Nor is one from a fork answered here: a branch of the same
+   * name in this checkout is another branch.
    */
   async address(
     where: PullRequestWhere,
@@ -555,6 +570,17 @@ export class PullRequestsService {
     const pr = await this.get(where, number);
     if (pr.comments.length === 0) {
       throw PerchError.validation("there is nothing to address: this review left no comments");
+    }
+    const slug = repoSlug(where.project.repoUrl ?? "");
+    const here = `${slug?.owner}/${slug?.repo}`;
+    if (pr.head.repo?.toLowerCase() !== here.toLowerCase()) {
+      const from = pr.head.repo;
+      throw PerchError.validation(
+        from
+          ? `#${pr.number} comes from ${from}, and this project is ${here}: its ${pr.head.branch} is not a branch the agent can work on here`
+          : `the repository #${pr.number} comes from is gone, so there is no branch to work on`,
+        { head: from },
+      );
     }
     const branches = gitBranchResultSchema.parse(
       await runnerCall(input.link, "git.branch", {
@@ -580,15 +606,69 @@ export class PullRequestsService {
       title: `Address review on #${pr.number}`,
       ...(input.engine ? { engine: input.engine } : {}),
     });
-    await this.deps.sessions.sendTurn(
-      session,
-      where.userId,
-      { text: reviewTurn(pr) },
-      {
-        by: input.by,
-      },
-    );
+    // Before the turn, not after: a round can be over before `sendTurn` returns.
+    this.answering.set(session.id, { ...where, number: pr.number });
+    try {
+      const turn = { text: reviewTurn(pr) };
+      await this.deps.sessions.sendTurn(session, where.userId, turn, { by: input.by });
+    } catch (error) {
+      this.answering.delete(session.id);
+      throw error;
+    }
     return { sessionId: session.id, comments: pr.comments.length, branch: pr.head.branch };
+  }
+
+  /**
+   * The push that is the answer (ADR-0203): when a round that addressed a review ends, what it left
+   * is committed by whoever asked, pushed to the pull request's branch through the same gates as
+   * any push, and the session is over. What stops it is said there, and it stays open: one more
+   * turn, and the next round's end tries again. True when the session is not to be settled here.
+   */
+  async afterRound(session: CodingSession): Promise<boolean> {
+    const answer = this.answering.get(session.id);
+    if (!answer || !session.worktree) return false;
+    const { userId, connectionId, number } = answer;
+    const { db } = this.deps.runners;
+    let said: string;
+    try {
+      // As it is now: what it asks of a push may have changed since the button was pressed.
+      const project = await getProject(db, session.workspaceId, session.projectId);
+      if (!project) throw PerchError.notFound("project");
+      const link = await projectRunnerLink(this.deps.runners, project, userId);
+      const person = await findUserById(db, userId);
+      if (!person) throw PerchError.notFound("user");
+      const shipped = await this.deps.ship({
+        project,
+        link,
+        userId,
+        branch: session.worktree,
+        author: { name: person.name, email: person.email },
+        message: `Address the review on #${number}`,
+        connectionId,
+        pullRequest: null,
+        signIn: true,
+        by: { actor: { type: "user", id: userId }, meta: {} },
+      });
+      if (shipped.pushed) {
+        said = [`Pushed to ${shipped.branch}.`, shipped.note].filter(Boolean).join(" ");
+      } else if (shipped.changed === 0 && !shipped.refused) {
+        said = "The agent changed nothing, so nothing was pushed.";
+      } else {
+        throw PerchError.conflict(shipped.note ?? "it was not pushed");
+      }
+    } catch (error) {
+      this.deps.log.warn({ err: error, sessionId: session.id, number }, "an answer was not pushed");
+      const why = error instanceof Error ? error.message : String(error);
+      await this.deps.sessions.fellShort(
+        session,
+        `The answer to #${number} was not pushed: ${why}`,
+      );
+      return true;
+    }
+    this.answering.delete(session.id);
+    await this.deps.sessions.did(session, "git push", said);
+    await this.deps.sessions.settle(session, said);
+    return true;
   }
 }
 
@@ -608,7 +688,7 @@ export function reviewTurn(pr: PullRequestDetail): string {
         `- ${one.path}${one.line === null ? "" : `:${one.line}`} — ${one.author}: ${one.body.trim()}`,
     ),
     "",
-    "Change the code to answer them. Do not reply in the pull request; the push is the answer.",
+    "Change the code to answer them. Do not reply in the pull request; the push is the answer, and Perch makes it when you are done.",
   ];
   return lines.join("\n");
 }
@@ -616,7 +696,10 @@ export function reviewTurn(pr: PullRequestDetail): string {
 function summaryOf(raw: unknown): PullRequestSummary | null {
   if (!raw || typeof raw !== "object") return null;
   const row = raw as Record<string, unknown>;
-  const head = row.head as { ref?: unknown; sha?: unknown } | undefined;
+  const head = row.head as
+    | { ref?: unknown; sha?: unknown; repo?: { full_name?: unknown } | null }
+    | undefined;
+  const repo = head?.repo?.full_name;
   const base = row.base as { ref?: unknown } | undefined;
   const user = row.user as { login?: unknown } | undefined;
   if (typeof row.number !== "number" || typeof head?.ref !== "string") return null;
@@ -626,7 +709,11 @@ function summaryOf(raw: unknown): PullRequestSummary | null {
     url: typeof row.html_url === "string" ? row.html_url : "",
     state: typeof row.state === "string" ? row.state : "open",
     draft: row.draft === true,
-    head: { branch: head.ref, sha: typeof head.sha === "string" ? head.sha : "" },
+    head: {
+      branch: head.ref,
+      sha: typeof head.sha === "string" ? head.sha : "",
+      repo: typeof repo === "string" ? repo : null,
+    },
     base: { branch: typeof base?.ref === "string" ? base.ref : "" },
     author: typeof user?.login === "string" ? user.login : "",
     updatedAt: typeof row.updated_at === "string" ? row.updated_at : "",

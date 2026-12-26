@@ -107,17 +107,26 @@ changes that does not say what to change is not a request.
 its own, opens it in the panel, and says so under the button; the first turn is the review — every comment with its file and line, plus what the
 reviewers said, in the order they said it. It ends:
 
-> Change the code to answer them. Do not reply in the pull request; the push is the answer.
+> Change the code to answer them. Do not reply in the pull request; the push is the answer, and Perch
+> makes it when you are done.
 
 That is the whole shape of it. Perch does not post a reply comment on the agent's behalf, because a
 reply that is not a change is noise in somebody's inbox. The push is what answers a review.
 
-The session is **unattended** (ADR-0133): nobody is sitting in front of it, so it settles when it is
-done rather than holding a runner open.
+When the agent is done, what it changed is committed under your name and pushed to the pull request's
+branch, on the connection you picked. The gates are those of any other push: the secret scan, the
+workspace's policy, and the project's [preflight](inspector.md#preflight-before-push-task-321). Under the
+button and in the session's transcript it says that it went, or why it did not. When it did not, the work
+is still in the session's directory, and one more turn in the session tries again.
+
+The session is **unattended** (ADR-0133): nobody is sitting in front of it, so it settles when the answer
+is pushed rather than holding a runner open. When the api restarts while the agent is at work the session
+is an error like any other, and nothing is pushed; press the button again.
 
 A pull request whose branch this checkout has never seen is refused with a `422` naming the branch.
 The alternative would be a session working on an empty branch cut from `main`, which looks like it
-is working and is not.
+is working and is not. So is one that comes from a fork: a branch here that has the same name is not the
+one the reviewers read, and Perch cannot push to the fork's.
 
 ## The API
 

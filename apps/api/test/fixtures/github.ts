@@ -39,6 +39,8 @@ export type StandInPull = {
   title: string;
   branch: string;
   sha: string;
+  /** Where the branch is, when that is a fork; null for a fork that is gone. */
+  from?: string | null;
   base?: string;
   author?: string;
   body?: string;
@@ -337,7 +339,11 @@ function wirePull(row: StandInPull) {
     state: "open",
     draft: false,
     body: row.body ?? "",
-    head: { ref: row.branch, sha: row.sha },
+    head: {
+      ref: row.branch,
+      sha: row.sha,
+      repo: row.from === null ? null : { full_name: row.from ?? "o/r" },
+    },
     base: { ref: row.base ?? "main" },
     user: { login: row.author ?? "robin" },
     updated_at: new Date().toISOString(),

@@ -697,9 +697,25 @@ export class SessionService {
   }
 
   /** End a session nothing is going to send another turn to (task 3.18's failure path). */
-  async settle(session: CodingSession): Promise<void> {
+  async settle(session: CodingSession, said: string | null = null): Promise<void> {
     const fresh = await getSession(this.deps.db, session.id);
-    if (fresh?.status === "idle") await this.setStatus(fresh, "ended");
+    if (fresh?.status === "idle") await this.setStatus(fresh, "ended", said);
+  }
+
+  /** What Perch did with a session's work once its round was over, beside what the agent did. */
+  async did(session: CodingSession, name: string, output: string): Promise<void> {
+    const id = `perch-${crypto.randomUUID()}`;
+    await this.record(session, { type: "tool_call", id, name, args: {} });
+    await this.record(session, { type: "tool_result", id, output });
+  }
+
+  /**
+   * The same, when it could not be done: the transcript and the row say why, and the session is
+   * left where its owner can say what to do about it.
+   */
+  async fellShort(session: CodingSession, why: string): Promise<void> {
+    await this.record(session, { type: "error", message: why });
+    await this.setStatus(session, "error", why);
   }
 
   /**

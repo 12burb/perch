@@ -126,6 +126,26 @@ async function until(check: () => boolean | Promise<boolean>, ms = 60_000): Prom
   throw new Error("it never happened");
 }
 
+type SessionBody = { status: string; status_message: string | null };
+
+async function sessionOf(id: string): Promise<SessionBody> {
+  return ((await call(`/api/sessions/${id}`)) as { body: SessionBody }).body;
+}
+
+/** The session, once its round and what follows it are over. */
+async function untilOver(id: string): Promise<SessionBody> {
+  await until(async () => ["ended", "error"].includes((await sessionOf(id)).status));
+  return sessionOf(id);
+}
+
+/** The button: hands a pull request's review to the agent. */
+async function address(number = 7) {
+  return (await call(`/api/workspaces/${ws}/projects/${project}/pull-requests/${number}/address`, {
+    method: "POST",
+    json: { connection_id: connection, engine: "fixer" },
+  })) as { status: number; text: string; body: { session_id: string } };
+}
+
 describe("the Pull Requests page (task 3.20)", () => {
   test("a cloned project, a branch, and a review waiting on it", async () => {
     const stamp = Date.now();
@@ -300,21 +320,105 @@ describe("the Pull Requests page (task 3.20)", () => {
     // It worked on the pull request's own branch, in a worktree of its own.
     await until(() => readFileSync(join(worktree(BRANCH), "answer.txt"), "utf8").trim() === "42");
 
-    // The push is the answer: what it wrote, committed on the branch and sent to the remote.
-    git(worktree(BRANCH), "commit", "-am", "42");
-    const pushed = await call(`/api/workspaces/${ws}/projects/${project}/git/push`, {
-      method: "POST",
-      json: { branch: BRANCH, connection_id: connection },
-    });
-    expect(pushed.status, pushed.text).toBe(200);
+    // The push is the answer, and nobody had to make it: when the session is over, what the agent
+    // wrote is committed by whoever asked, and is on the branch the pull request is for.
+    const over = await untilOver(asked.body.session_id);
+    expect(over).toMatchObject({ status: "ended", status_message: `Pushed to ${BRANCH}.` });
+    expect(git(github.bare, "show", `${BRANCH}:answer.txt`).trim()).toBe("42");
+    expect(git(github.bare, "log", "-1", "--format=%an: %s", BRANCH).trim()).toBe(
+      "Robin: Address the review on #7",
+    );
+    // Not as another pull request, and the transcript says that it went.
+    expect(github.seen.some((one) => one.path.endsWith("/pulls") && one.method === "POST")).toBe(
+      false,
+    );
+    const after = (await call(`/api/sessions/${asked.body.session_id}/events`)) as {
+      body: { events: { event: { type: string; output?: string } }[] };
+    };
+    expect(after.body.events.map((one) => one.event.output)).toContain(`Pushed to ${BRANCH}.`);
 
-    // And the remote really has it, on the branch the pull request is for.
-    const onTheRemote = execFileSync("git", ["show", `${BRANCH}:answer.txt`], {
-      cwd: github.bare,
-      encoding: "utf8",
+    // Asked again with nothing left to change, it pushes nothing and says so.
+    const again = await address();
+    expect(again.status, again.text).toBe(201);
+    expect(await untilOver(again.body.session_id)).toMatchObject({
+      status: "ended",
+      status_message: "The agent changed nothing, so nothing was pushed.",
     });
-    expect(onTheRemote.trim()).toBe("42");
   }, 300_000);
+
+  test("an answer that cannot be pushed says why, and the next turn tries again", async () => {
+    const seven = github.pulls.get(7);
+    if (!seven) throw new Error("no pull request 7");
+    github.pulls.set(7, {
+      ...seven,
+      comments: [{ id: 12, path: "answer.txt", line: 1, body: "it should be 43", author: "wren" }],
+    });
+    const protect = (yaml: string) =>
+      call(`/api/workspaces/${ws}/policy`, { method: "PUT", json: { yaml } });
+    const yaml = `version: 1\ngit:\n  protectedBranches: ["${BRANCH}"]\n`;
+    expect((await protect(yaml)).status).toBe(200);
+    let sessionId = "";
+    try {
+      sessionId = (await address()).body.session_id;
+      const refused = await untilOver(sessionId);
+      expect(refused.status).toBe("error");
+      expect(refused.status_message).toContain("The answer to #7 was not pushed");
+      expect(refused.status_message).toContain(BRANCH);
+    } finally {
+      await protect("");
+    }
+    expect(git(github.bare, "show", `${BRANCH}:answer.txt`).trim()).toBe("42");
+    // The work is committed where it was done; one more word in the session sends it.
+    const more = await call(`/api/sessions/${sessionId}/turns`, {
+      method: "POST",
+      json: { text: "it should be 43, and it may go now" },
+    });
+    expect(more.status, more.text).toBe(202);
+    await until(async () => (await sessionOf(sessionId)).status === "ended");
+    expect(git(github.bare, "show", `${BRANCH}:answer.txt`).trim()).toBe("43");
+  }, 120_000);
+
+  test("a pull request from a fork is refused, whatever its branch is called", async () => {
+    // Somebody's `topic` in a fork, and a branch of the same name here that has nothing to do with it.
+    git(checkout(), "branch", "topic");
+    const sessions = async () =>
+      (
+        (await call(`/api/workspaces/${ws}/projects/${project}/sessions`)) as {
+          body: { sessions: unknown[] };
+        }
+      ).body.sessions.length;
+    const before = await sessions();
+    for (const [from, reason] of [
+      ["someone/r", "comes from someone/r"],
+      [null, "is gone"],
+    ] as const) {
+      github.pulls.set(12, {
+        number: 12,
+        title: "From a fork",
+        branch: "topic",
+        sha: "0".repeat(40),
+        from,
+        comments: [{ id: 41, path: "README.md", line: 1, body: "please", author: "wren" }],
+      });
+      const refused = await address(12);
+      expect(refused.status, refused.text).toBe(422);
+      expect(refused.text).toContain(reason);
+    }
+    expect(await sessions()).toBe(before);
+    // The repository's own name may be spelled in either case.
+    github.pulls.set(12, {
+      number: 12,
+      title: "Not from a fork",
+      branch: "topic",
+      sha: "0".repeat(40),
+      from: "O/R",
+      comments: [{ id: 41, path: "README.md", line: 1, body: "should be 1", author: "wren" }],
+    });
+    const taken = await address(12);
+    expect(taken.status, taken.text).toBe(201);
+    await untilOver(taken.body.session_id);
+    github.pulls.delete(12);
+  }, 120_000);
 
   test("a protected branch is refused as the branch that would be pushed, by every way to push", async () => {
     const checkout = join(projectsDir, ws, project);

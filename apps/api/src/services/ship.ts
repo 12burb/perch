@@ -175,8 +175,13 @@ export type ShipDeps = {
 export type ShipInput = WorkInput & {
   /** Without one, the work is committed on its branch and left for somebody to push. */
   connectionId?: string | undefined;
-  title?: string | undefined;
-  body?: string | undefined;
+  /** What to open the pull request with; null when the branch is one's already. */
+  pullRequest: { title: string; body?: string | undefined } | null;
+  /**
+   * Whether a machine that is not given the connection's token may push with its own git sign-in:
+   * for its owner, who asked, as Open PR does. Never for a bot, which anybody may have asked.
+   */
+  signIn?: boolean;
 };
 
 export type Shipped = {
@@ -224,8 +229,7 @@ export async function ship(deps: ShipDeps, input: ShipInput): Promise<Shipped> {
   let checked: PreflightResult | null;
   let credentials: PushCredential[];
   try {
-    // What the machine is signed in to is somebody's own, and nobody is here to say it may be used.
-    credentials = (await pushCredentials(deps, input)).filter((one) => one !== null);
+    credentials = (await pushCredentials(deps, input)).filter((one) => one || input.signIn);
     if (credentials.length === 0) {
       return { ...out, note: "committed on its branch; no connection to push with" };
     }
@@ -255,6 +259,7 @@ export async function ship(deps: ShipDeps, input: ShipInput): Promise<Shipped> {
   out.branch = pushed.branch;
   if (checked && !checked.passed) out.note = `preflight found something: ${whatFailed(checked)}`;
   const say = (note: string) => ({ ...out, note: [note, out.note].filter(Boolean).join("\n") });
+  if (!input.pullRequest) return out;
   if (!input.connectionId) return say("pushed; no connection to open a pull request with");
 
   try {
@@ -262,8 +267,8 @@ export async function ship(deps: ShipDeps, input: ShipInput): Promise<Shipped> {
       project: input.project,
       userId: input.userId,
       connectionId: input.connectionId,
-      title: input.title ?? input.message.split("\n")[0] ?? "A change from Perch",
-      ...(input.body ? { body: input.body } : {}),
+      title: input.pullRequest.title,
+      ...(input.pullRequest.body ? { body: input.pullRequest.body } : {}),
       head: out.branch,
     });
     return out;

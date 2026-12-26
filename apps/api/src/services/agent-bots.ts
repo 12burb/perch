@@ -343,8 +343,7 @@ export class AgentBotsService {
           branch: worktree,
           message: `${said}\n\nOpened from a chat by @${where.bot.handle}.`,
           ...(await this.pushConnection(where.bot, project, as, link)),
-          title: said,
-          body: `Asked for in Perch, done by @${where.bot.handle}.`,
+          pullRequest: { title: said, body: `Asked for in Perch, done by @${where.bot.handle}.` },
           by: { actor: { type: "bot", id: where.bot.id }, meta: {} },
         },
       );

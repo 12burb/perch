@@ -9,12 +9,25 @@
 import "@perch/ui/i18n/code";
 import { Badge, Button, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
-import { connectionsQuery, pullRequestQuery, pullRequestsQuery } from "../lib/queries.ts";
+import {
+  connectionsQuery,
+  pullRequestQuery,
+  pullRequestsQuery,
+  sessionQuery,
+} from "../lib/queries.ts";
 
 function said(error: unknown): string {
   return error instanceof RequestFailed ? error.message : t("common.error");
+}
+
+/** How often the panel looks whether the agent is done, when the session's own pane does not say. */
+const ANSWER_EVERY_MS = 2_000;
+
+/** Whether a session has said all it will about the review it was given. */
+function isOver(status: string | undefined): boolean {
+  return status === "ended" || status === "error";
 }
 
 /** Green, red, or still going. */
@@ -33,9 +46,14 @@ export function PullRequestsPanel(props: {
   const [connectionId, setConnectionId] = useState("");
   const [open, setOpen] = useState<number | null>(null);
   const [note, setNote] = useState("");
-  /** Said once the agent's session started, so the button never succeeds in silence. */
-  const [started, setStarted] = useState<string | null>(null);
+  /** The session answering the review: said while it works and when it is done, never in silence. */
+  const [started, setStarted] = useState<{ sessionId: string; branch: string } | null>(null);
   const queryClient = useQueryClient();
+  const answer = useQuery({
+    ...sessionQuery(started?.sessionId ?? ""),
+    refetchInterval: (query) => (isOver(query.state.data?.status) ? false : ANSWER_EVERY_MS),
+  });
+  const over = started !== null && isOver(answer.data?.status);
 
   const list = useQuery(pullRequestsQuery(props.workspaceId, props.projectId, connectionId));
   const one = useQuery(
@@ -46,6 +64,14 @@ export function PullRequestsPanel(props: {
     queryClient.invalidateQueries({
       queryKey: ["pull-requests", props.workspaceId, props.projectId],
     });
+
+  // The answer is a push, so the checks and the comments shown beside it are the ones from before it.
+  useEffect(() => {
+    if (!over) return;
+    void queryClient.invalidateQueries({
+      queryKey: ["pull-requests", props.workspaceId, props.projectId],
+    });
+  }, [over, queryClient, props.workspaceId, props.projectId]);
 
   const review = useMutation({
     mutationFn: async (verdict: "approve" | "request_changes" | "comment") =>
@@ -83,7 +109,7 @@ export function PullRequestsPanel(props: {
       void queryClient.invalidateQueries({
         queryKey: ["sessions", props.workspaceId, props.projectId],
       });
-      setStarted(t("pr.addressStarted", { branch: made.branch }));
+      setStarted({ sessionId: made.session_id, branch: made.branch });
       props.onOpenSession?.(made.session_id);
     },
   });
@@ -238,15 +264,25 @@ export function PullRequestsPanel(props: {
                 </Button>
                 <Button
                   size="sm"
-                  disabled={address.isPending || pr.comments.length === 0}
+                  disabled={
+                    address.isPending || (started !== null && !over) || pr.comments.length === 0
+                  }
                   onClick={() => address.mutate()}
                 >
                   {t("pr.address")}
                 </Button>
               </span>
               {started ? (
-                <span role="status" className="text-sm text-fg-muted">
-                  {started}
+                <span
+                  role={answer.data?.status === "error" ? "alert" : "status"}
+                  data-testid="pr-answer"
+                  className={`break-words text-sm ${
+                    answer.data?.status === "error" ? "text-danger" : "text-fg-muted"
+                  }`}
+                >
+                  {over
+                    ? (answer.data?.status_message ?? t("pr.addressDone"))
+                    : t("pr.addressStarted", { branch: started.branch })}
                 </span>
               ) : null}
               {review.error || address.error ? (
