@@ -280,6 +280,10 @@ what has actually been spent. A bot over its budget **says so** where it was ask
 quiet, and the refusal is on its ledger. A run that overruns what was left finishes — the money is
 already spent — and says so under its answer; the next one is refused.
 
+A run that fails half-way or that somebody stops is paid for as well: the steps it had taken by then are
+on its row and in the workspace's ledger ([`brains.md`](brains.md#the-ledger)), and it is never logged as
+an answer. What a bot spends counts against its owner's budget and the workspace's too.
+
 ## What a turn looks like
 
 1. The bot posts a placeholder in the thread of the message that named it (spec §5.4: "always reply
