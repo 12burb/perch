@@ -25,6 +25,7 @@ import {
   botsQuery,
   checkpointsQuery,
   fsKey,
+  fsReadQuery,
   membersQuery,
   meQuery,
   type SessionEventRecord,
@@ -36,6 +37,7 @@ import { useActionQueue } from "./action-store.ts";
 import { type ContextChip, useContextChips, withChips } from "./context-store.ts";
 import { type Dropped, NOTHING, replaceable, useDiscardQuestion } from "./discard.tsx";
 import { editorFor, useEditorStore } from "./editor-store.ts";
+import { asIn } from "./file-text.ts";
 import { useTerminalQueue } from "./terminal-store.ts";
 import { reduceTranscript, type TranscriptRecord } from "./transcript.ts";
 import { type FeedPage, TranscriptFeed } from "./transcript-feed.ts";
@@ -528,9 +530,14 @@ export function SessionPane(props: SessionPaneProps) {
       act(async () => {
         const target = block.path ?? editorFor(useEditorStore.getState(), props.projectId).active;
         if (!target) throw new Error(t("session.applyNoTarget"));
-        const content = block.code.endsWith("\n") ? block.code : `${block.code}\n`;
+        const code = block.code.endsWith("\n") ? block.code : `${block.code}\n`;
         const dropped = await ask([target]);
         if (!dropped) return;
+        // An agent writes "\n"; in a file from Windows that would be a change to every line.
+        const now = await queryClient
+          .fetchQuery(fsReadQuery(props.workspaceId, props.projectId, target))
+          .catch(() => null);
+        const content = now?.encoding === "utf8" ? asIn(now.content, code) : code;
         const written = unwrap(
           await api.PUT("/api/workspaces/{ws}/projects/{project}/fs/write", {
             params: { path: { ws: props.workspaceId, project: props.projectId } },
@@ -545,7 +552,7 @@ export function SessionPane(props: SessionPaneProps) {
         setScope("all");
         setView("changes");
       }),
-    [act, ask, props.projectId, props.workspaceId, filesChanged],
+    [act, ask, queryClient, props.projectId, props.workspaceId, filesChanged],
   );
 
   useEffect(() => {

@@ -148,7 +148,8 @@ screen readers, with line numbers in the gutter and adds and removes in the two 
 - Rejecting, and applying a code block, write to the project's files. When the editor holds unsaved
   changes to one of them Perch asks first, names the file, and does nothing until you agree to lose
   them. What you type after that stays, and its next save says that the file has changed. A session in
-  a worktree of its own changes the files there, so it leaves your tabs alone.
+  a worktree of its own changes the files there, so it leaves your tabs alone. An applied block takes
+  the line endings of the file it replaces.
 - Each decision carries the `@@` header the client saw. If the diff moved on since (another turn,
   an edit in the editor), the api answers 409 and the view reloads rather than patching blind.
 - **Restore** on any turn in the transcript puts the project back to before that turn, after a

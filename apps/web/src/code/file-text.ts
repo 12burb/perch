@@ -30,6 +30,12 @@ function withBreaksOf(file: string, text: string): string {
   return text.replaceAll("\n", cr > both ? "\r" : "\r\n");
 }
 
+/** Text somebody else wrote, with the line endings of the file it is to replace. */
+export function asIn(file: string, text: string): string {
+  const plain = withPlainBreaks(text);
+  return file.includes("\r") ? withBreaksOf(file, plain) : plain;
+}
+
 const CR = 13;
 const LF = 10;
 

@@ -23,6 +23,9 @@ afterAll(() => {
   mock.module("@perch/ui/composer", () => composer);
   mock.module("@perch/ui/session", () => session);
 });
+/** What the transcript's code block holds. */
+const APPLIED = { code: "applied", path: "a.ts" };
+let block = APPLIED;
 mock.module("@perch/ui/composer", () => ({ Composer: () => <textarea aria-label="composer" /> }));
 mock.module("@perch/ui", () => ({ ...ui, Dialog: PlainDialog }));
 mock.module("@perch/ui/diff", () => ({
@@ -50,7 +53,7 @@ mock.module("@perch/ui/session", () => ({
       <pre>
         {props.waitingFor ?? "you"} {props.onRestore ? "restore" : "no-restore"}
       </pre>
-      <button type="button" onClick={() => props.onApply?.({ code: "applied", path: "a.ts" })}>
+      <button type="button" onClick={() => props.onApply?.(block)}>
         apply
       </button>
     </>
@@ -273,6 +276,53 @@ test("applying a code block asks too, and typing that began after the answer sta
       loaded: true,
     });
   });
+});
+
+test("a code block takes the line endings of the file it goes into, and brings none to a new one", async () => {
+  const files: Record<string, string> = { "a.ts": "one\r\ntwo\r\n", "b.ts": "one line" };
+  const written: Record<string, string> = {};
+  const answer = (data: object, status = 200) => ({
+    ...(status === 200 ? { data } : { error: data }),
+    response: new Response(null, { status }),
+  });
+  const get = api.GET;
+  const put = api.PUT;
+  Reflect.set(
+    api,
+    "GET",
+    async (route: string, init: { params: { query?: { path?: string } } }) => {
+      const content = files[init.params.query?.path ?? ""];
+      if (!route.endsWith("/fs/read")) return get(route as never, init as never);
+      return content === undefined
+        ? answer({ error: { code: "upstream_failed", message: "no such file" } }, 502)
+        : answer({ content, encoding: "utf8", size: content.length, truncated: false });
+    },
+  );
+  Reflect.set(
+    api,
+    "PUT",
+    async (_route: string, init: { body: { path: string; content: string } }) => {
+      written[init.body.path] = init.body.content;
+      return answer({ bytes: 1, version: "v2" });
+    },
+  );
+  try {
+    for (const path of ["a.ts", "b.ts", "new.ts"]) {
+      block = { path, code: "one\nthree\n" };
+      const page = await pane({ me: "ann" });
+      await fire(button(page, "apply"), "onClick");
+      await leave(page);
+    }
+    // Windows endings stay, so the change is the line that changed and not all of them.
+    expect(written).toEqual({
+      "a.ts": "one\r\nthree\r\n",
+      "b.ts": "one\nthree\n",
+      "new.ts": "one\nthree\n",
+    });
+  } finally {
+    block = APPLIED;
+    Reflect.set(api, "PUT", put);
+  }
 });
 
 test("a session in a worktree of its own leaves the tabs, and asks nothing about them", async () => {

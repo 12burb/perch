@@ -8099,7 +8099,8 @@ the tabs alone. `agents-draft` writes over an AGENTS.md only with `replace: true
 
 *A file is saved as it was opened.* The editor holds every line break as one character, so the file's
 text is kept beside its document and every edit is carried over to it: untouched lines keep their
-endings, in a mixed file too, and a new one gets the ending most lines have. The byte-order mark is the
+endings, in a mixed file too, and a new one gets the ending most lines have. A code block that is applied
+takes the endings of the file it replaces. The byte-order mark is the
 runner's: a read leaves it out, since whoever parses the text would trip over it, and a write of text
 puts it back where there was one.
 
@@ -8115,7 +8116,6 @@ the form and refused by the api.
 **What is left.** A tab with unsaved changes is not told that its file has changed until it is saved.
 Between the runner's comparison and its rename there is a moment in which another process can write, and
 an agent's own writes compare nothing. A file over 2 MiB has no version; it is read-only in the editor.
-Apply writes the block's own line endings.
 
 **Evidence.** `apps/runner/test/fs.test.ts`, `apps/api/test/project-fs.test.ts`,
 `apps/api/test/element-edit.test.ts`, `apps/api/test/repo-index.test.ts`, `apps/web/test/` (editor-store,
