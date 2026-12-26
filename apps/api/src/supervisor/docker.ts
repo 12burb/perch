@@ -10,6 +10,8 @@ export const RUNNER_LABELS = {
   role: "dev.perch.role",
   workspace: "dev.perch.workspace",
   runner: "dev.perch.runner",
+  /** Which Perch it belongs to: several may share one daemon (ADR-0205). */
+  instance: "dev.perch.instance",
 } as const;
 export const RUNNER_ROLE = "runner";
 
@@ -39,6 +41,8 @@ export type ContainerSummary = {
   name: string;
   labels: Record<string, string>;
   running: boolean;
+  /** The id of the image it was made from: a tag's name says nothing about which build it was. */
+  imageId: string;
 };
 
 export type SelfInfo = {
@@ -48,8 +52,10 @@ export type SelfInfo = {
 
 export interface DockerClient {
   ping(): Promise<void>;
-  /** Pulls the image when it is not present. */
-  ensureImage(image: string): Promise<void>;
+  /** The id of the image a reference names here, or null when it is not present. */
+  imageId(image: string): Promise<string | null>;
+  /** Pulls the image, whether or not one of that name is present. */
+  pullImage(image: string): Promise<void>;
   ensureVolume(name: string): Promise<void>;
   /** Every container carrying the runner role label, running or not. */
   listRunners(): Promise<ContainerSummary[]>;
@@ -60,6 +66,17 @@ export interface DockerClient {
   inspect(id: string): Promise<ContainerSummary | null>;
   /** The named volumes and networks of this process's own container (compose), or nothing outside Docker. */
   self(): Promise<SelfInfo>;
+}
+
+/**
+ * Whether a reference names one build for good: a digest, or a version tag (`0.4.0`, `v0.4.0-rc.1`).
+ * `latest`, a branch's name or no tag at all is whatever was pushed last, so having one says nothing
+ * about having the current one (ADR-0205).
+ */
+export function isPinned(image: string): boolean {
+  if (image.includes("@sha256:")) return true;
+  const tag = /:([^:/]+)$/.exec(image)?.[1];
+  return tag !== undefined && /^v?\d+\.\d+/.test(tag);
 }
 
 /** `cpus=2,memory=4g,pids=512` (spec §8 PERCH_RUNNER_LIMITS). */
@@ -154,6 +171,7 @@ function summarize(info: Docker.ContainerInspectInfo): ContainerSummary {
     name: info.Name.replace(/^\//, ""),
     labels: info.Config.Labels ?? {},
     running: info.State.Running,
+    imageId: info.Image,
   };
 }
 
@@ -181,13 +199,15 @@ export function dockerodeClient(
     async ping() {
       await docker.ping();
     },
-    async ensureImage(image) {
+    async imageId(image) {
       try {
-        await docker.getImage(image).inspect();
-        return;
-      } catch {
-        // Not present locally.
+        return (await docker.getImage(image).inspect()).Id;
+      } catch (error) {
+        if ((error as { statusCode?: number }).statusCode === 404) return null;
+        throw error;
       }
+    },
+    async pullImage(image) {
       const stream = await docker.pull(image);
       await new Promise<void>((resolve, reject) =>
         docker.modem.followProgress(stream, (err) => (err ? reject(err) : resolve())),
@@ -210,6 +230,7 @@ export function dockerodeClient(
         name: (c.Names[0] ?? "").replace(/^\//, ""),
         labels: c.Labels ?? {},
         running: c.State === "running",
+        imageId: c.ImageID,
       }));
     },
     async create(spec) {
@@ -231,6 +252,9 @@ export function dockerodeClient(
           NanoCpus: spec.limits.nanoCpus,
           Memory: spec.limits.memoryBytes,
           PidsLimit: spec.limits.pids,
+          // The agent is not an init: without one in front of it, what a member's processes leave
+          // behind is reaped by nobody and counts against the limit above for ever (ADR-0205).
+          Init: true,
           RestartPolicy: { Name: "unless-stopped" },
           Mounts: mountsFor(spec.mounts, api, mountpoints) as unknown as Docker.MountConfig,
           ...(spec.network ? { NetworkMode: spec.network } : {}),
@@ -245,8 +269,9 @@ export function dockerodeClient(
       try {
         await docker.getContainer(id).stop({ t: timeoutSeconds });
       } catch (error) {
-        // 304: already stopped.
-        if ((error as { statusCode?: number }).statusCode !== 304) throw error;
+        // 304: already stopped. 404: somebody removed it by hand.
+        const status = (error as { statusCode?: number }).statusCode;
+        if (status !== 304 && status !== 404) throw error;
       }
     },
     async remove(id) {

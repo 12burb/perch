@@ -12,9 +12,19 @@ export const SUPERVISOR_QUEUE = "supervisor.ensure";
  */
 export const SUPERVISOR_BACKUP_QUEUE = "supervisor.backup";
 
-/** Enqueues a runner for a workspace (null: the shared runner); the supervisor picks it up. */
-export function requestRunner(queue: Queue, workspaceId: string | null): Promise<Job> {
-  return queue.enqueue({ queue: SUPERVISOR_QUEUE, payload: { workspaceId } });
+/**
+ * Enqueues a runner for a workspace (null: the shared runner); the supervisor picks it up. `restart`
+ * says that the one it may find running has not answered for as long as one takes to come back.
+ */
+export function requestRunner(
+  queue: Queue,
+  workspaceId: string | null,
+  options: { restart?: boolean } = {},
+): Promise<Job> {
+  return queue.enqueue({
+    queue: SUPERVISOR_QUEUE,
+    payload: { workspaceId, ...(options.restart ? { restart: true } : {}) },
+  });
 }
 
 /** Asks the supervisor to add the project volumes to a backup directory it can also see. */

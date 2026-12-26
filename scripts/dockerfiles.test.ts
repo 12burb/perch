@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parse } from "yaml";
+import { ALIVE_FILE, sayAlive } from "../apps/api/src/supervisor/alive.ts";
 
 /**
  * What the images run is what their makers signed (ADR-0168, ADR-0170): no script fetched from
@@ -143,6 +145,8 @@ describe("the compose file", () => {
     ports?: string[];
     expose?: string[];
     environment?: Record<string, string>;
+    image?: string;
+    healthcheck?: { test?: string[]; disable?: boolean };
   };
   const { services } = parse(readFileSync(join(root, "deploy", "docker-compose.yml"), "utf8")) as {
     services: Record<string, Service>;
@@ -180,6 +184,34 @@ describe("the compose file", () => {
       expect(own, name).toContain("reverse_proxy api:3000\n");
       expect(own, name).not.toContain(listener);
     }
+  });
+
+  test("a service that does not run the api is not asked whether the api is well (ADR-0205)", async () => {
+    const others = Object.entries(services).filter(
+      ([, service]) => service.image?.includes("/perch-api:") && service.command?.[0] !== "api",
+    );
+    expect(others.map(([name]) => name)).toEqual(["supervisor"]);
+    for (const [name, { healthcheck }] of others) {
+      // None of its own would be the image's, which asks the api.
+      expect(healthcheck, name).toBeDefined();
+      expect(JSON.stringify(healthcheck), name).not.toContain("/api/health");
+    }
+    // It asks how old the file is that the supervisor touches, and its answer follows from that.
+    const [shell, script = ""] = services.supervisor?.healthcheck?.test ?? [];
+    expect(shell).toBe("CMD-SHELL");
+    expect(script).toContain(` ${ALIVE_FILE} `);
+    if (process.platform === "win32") return;
+    const file = join(mkdtempSync(join(tmpdir(), "perch-alive-")), "alive");
+    // As the container's shell gets it: compose reads `$$` as a dollar sign.
+    const asked = script.replaceAll("$$", "$").replace(ALIVE_FILE, file);
+    const well = () => Bun.spawnSync(["sh", "-c", asked], { stderr: "ignore" }).exitCode === 0;
+    expect(well()).toBe(false);
+    sayAlive(file);
+    for (let i = 0; i < 100 && !existsSync(file); i++) await Bun.sleep(10);
+    expect(well()).toBe(true);
+    const old = Date.now() / 1_000 - 600;
+    utimesSync(file, old, old);
+    expect(well()).toBe(false);
   });
 
   test("nothing else mounts the socket or starts as root on purpose (spec §1.6)", () => {
