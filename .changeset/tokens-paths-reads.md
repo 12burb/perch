@@ -35,4 +35,5 @@ Perch outside the project through a link, and a pipe or a device in a project no
 runner. Perch keeps only the `name` and `postCreateCommand` of a devcontainer.json.
 
 The `perch` and `perch-desktop` programs no longer read `.env` or `bunfig.toml` from the folder they
-are started in. If you kept Perch's own settings in such a file, load it in your shell first.
+are started in. If you kept Perch's own settings in such a file, load it in your shell first; `perch`
+says so when it finds `PERCH_*` settings in a `.env` it did not read.

@@ -111,6 +111,7 @@ describe.skipIf(!hasWebBuild)("perch binary (task 0.15)", () => {
         stderr: "pipe",
       });
       expect(inHostile.stdout.toString().trim()).toBe("0.0.0-test");
+      expect(inHostile.stderr.toString()).toBe("");
       expect(existsSync(marker)).toBe(false);
       const { PORT: _port, PERCH_DATA_DIR: _dataDir, ...ownEnv } = process.env;
       const where = Bun.spawnSync([binary, "doctor", "--json"], {
@@ -123,6 +124,11 @@ describe.skipIf(!hasWebBuild)("perch binary (task 0.15)", () => {
       expect(where.stdout.toString()).toContain("data");
       expect(where.stdout.toString()).not.toContain(theirs.replaceAll("\\", "\\\\"));
       expect(where.stdout.toString()).not.toMatch(/\bport 1\b/);
+      // Not silently: up to v0.4.0 that file was where some people's data directory was set. What it
+      // sets is named and never quoted, and the report itself stays JSON.
+      expect(where.stderr.toString()).toMatch(/\.env is not read, and it sets PERCH_DATA_DIR\b/);
+      expect(where.stderr.toString()).not.toContain(theirs);
+      JSON.parse(where.stdout.toString());
       expect(existsSync(marker)).toBe(false);
 
       const doctor = Bun.spawnSync([binary, "doctor", "--data-dir", dataDir], {
@@ -134,6 +140,8 @@ describe.skipIf(!hasWebBuild)("perch binary (task 0.15)", () => {
       expect(said, said).not.toContain("web build missing");
       // Nor left behind: what code bots and pattern triggers run in.
       expect(said, said).toMatch(/^ok\s+bot sandbox\s+runs$/m);
+      // And nothing about a .env where there is none.
+      expect(doctor.stderr.toString()).not.toContain(".env");
 
       const proc = Bun.spawn(
         [binary, "dev", "--port", "0", "--data-dir", dataDir, "--log-level", "warn"],
@@ -169,6 +177,7 @@ describe.skipIf(!hasWebBuild)("perch binary (task 0.15)", () => {
         proc.kill("SIGTERM");
         await proc.exited;
       }
+      expect(await new Response(proc.stderr).text()).toContain(".env is not read");
     } finally {
       rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
       rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

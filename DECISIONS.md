@@ -7981,7 +7981,10 @@ a second layer it sees what the text does not say, such as a view that calls a f
 **The binaries read nothing where they are started.** A program from `bun build --compile` runs the
 current folder's `bunfig.toml` preload and loads its `.env`. ADR-0195 turned both off in the image;
 `scripts/compile-flags.ts` does it for `perch` and `perch-desktop`, and names `tsconfig.json` and
-`package.json`, which are off by default. Running from a checkout still reads `.env`.
+`package.json`, which are off by default. Running from a checkout still reads `.env`. Whoever had
+`PERCH_DATA_DIR` in one gets an empty Perch in `~/.perch`, so the commands that go by such settings say on
+stderr which `PERCH_*` names the file has that they were not given (`apps/cli/src/dotenv.ts`): names only,
+never a value, and only from a plain file.
 
 **Rejected.** Comparing with `project.repoUrl` alone: it is not where a push goes. An `origins` field on the
 existing `token` kind: an older runner would push without looking. A capability flag for it: the
