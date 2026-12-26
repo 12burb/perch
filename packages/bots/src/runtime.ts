@@ -123,11 +123,13 @@ export type BotRunResult = BotRunSpent & {
 
 /**
  * A run that ended before its answer did: the provider failed, or somebody stopped it. The steps it
- * had taken are paid for all the same, so it carries what they came to; what went wrong is `cause`.
+ * had taken are paid for all the same, so it carries what they came to, and as much of the answer as
+ * there was; what went wrong is `cause`.
  */
 export class BotRunFailed extends Error {
   constructor(
     readonly spent: BotRunSpent,
+    readonly text: string,
     cause: unknown,
   ) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
@@ -169,8 +171,8 @@ export async function runBot(input: BotRunInput): Promise<BotRunResult> {
     };
   };
 
+  let text = "";
   try {
-    let text = "";
     let last = 0;
     for await (const delta of answer.textStream) {
       text += delta;
@@ -195,6 +197,6 @@ export async function runBot(input: BotRunInput): Promise<BotRunResult> {
       ...(over ? { stopped: "this run went over what was left of the budget" } : {}),
     };
   } catch (error) {
-    throw new BotRunFailed(spent(), error);
+    throw new BotRunFailed(spent(), text.trim(), error);
   }
 }

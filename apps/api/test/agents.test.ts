@@ -326,6 +326,12 @@ describe("agent presence (task 3.19)", () => {
     const stopped = runs.body.runs.find((one) => one.id === bot?.id);
     expect(stopped?.status).not.toBe("running");
     expect(String(stopped?.error ?? "")).toContain("stopped");
+    // In the room, what it had written stays, and does not pass for the whole of it.
+    const said = await booted.db.db
+      .select({ blocks: schema.messages.blocks })
+      .from(schema.messages)
+      .where(eq(schema.messages.authorId, bot?.bot?.id ?? ""));
+    expect(said).toMatchObject([{ blocks: [{ text: "working\n\n_stopped by a person._" }] }]);
     // It had begun to answer, and what it had written by then is on the bill (ADR-0206).
     const spent = await booted.db.db
       .select()

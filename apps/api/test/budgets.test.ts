@@ -340,7 +340,9 @@ describe("budgets and the ledger (task 4.2)", () => {
     await dropBudgets();
     const { run, said } = await ask("fall over, please");
     expect(run.status).toBe("error");
-    expect(said).toBe("this bot could not answer");
+    // What it had written is still there, and says that it is not the whole of it.
+    expect(said).toBe("On it.\n\n_this answer was cut off._");
+    expect(run.error).toBe("this bot could not answer");
     expect(run.outputTokens).toBe(2);
     expect(Number(run.costUsd)).toBeGreaterThan(0);
     const rows = await booted.db.db

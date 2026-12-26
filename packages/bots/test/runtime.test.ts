@@ -360,7 +360,8 @@ describe("what a run used is what it is charged for", () => {
     expect((error as BotRunFailed).message).toBe("overloaded");
     // Nobody wrote half an answer into the message as if it were the whole of it.
     expect(finished).toBeNull();
-    const { spent } = error as BotRunFailed;
+    const { spent, text } = error as BotRunFailed;
+    expect(text).toBe("Take some twigs");
     // The first step is what the provider said; the second is an estimate, and so is the sum.
     expect(spent.inputTokens).toBeGreaterThan(200_000);
     expect(spent.outputTokens).toBe(10_004);

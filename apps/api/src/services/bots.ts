@@ -2096,15 +2096,19 @@ export class BotsService {
       const used = failed instanceof BotRunFailed ? failed.spent : null;
       const error = failed instanceof BotRunFailed ? failed.cause : failed;
       // A run somebody stopped is not a run that broke, and the row should say which it was.
-      const why = this.stopping.get(run.id)?.signal.aborted
+      const stopped = this.stopping.get(run.id)?.signal.aborted === true;
+      const why = stopped
         ? "stopped by a person"
         : error instanceof PerchError
           ? error.message
           : "this bot could not answer";
       this.deps.log.error({ err: error, botId: bot.id }, "bot run failed");
       if (used && ranOn) await this.pay(bot, run, ranOn, used, input.by);
-      if (placeholder) await this.rewrite(bot, channel, placeholder, why);
-      else if (!input.quiet) await this.say(bot, channel, input.message, why, input.askedBy);
+      // What it had written was already being read: it stays, and says that it is not the whole.
+      const partial = failed instanceof BotRunFailed ? failed.text : "";
+      const said = partial ? withNote(partial, stopped ? why : "this answer was cut off") : why;
+      if (placeholder) await this.rewrite(bot, channel, placeholder, said);
+      else if (!input.quiet) await this.say(bot, channel, input.message, said, input.askedBy);
       const ended = await finishRun(this.deps.db, run.id, {
         status: "error",
         error: why,
@@ -2555,7 +2559,7 @@ function botActor(botId: string): ActorContext {
   return { actor: { type: "bot", id: botId }, meta: {} };
 }
 
-/** A run that overran its budget says so under its answer rather than quietly. */
+/** A run that overran its budget, or that ended too soon, says so under its answer. */
 function withNote(text: string, stopped: string | undefined): string {
   return stopped ? `${text}\n\n_${stopped}._` : text;
 }
