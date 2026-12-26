@@ -241,15 +241,18 @@ export function burndownQuery(cycleId: string) {
 }
 
 /** What a workspace has spent, and the ceilings on it (task 4.2). */
+/** What was spent in the last thirty days, which is what Spending says that it shows. */
 export function usageQuery(workspaceId: string, groupBy: "model" | "provider" | "actor" | "day") {
   return queryOptions({
     queryKey: ["workspace", workspaceId, "usage", groupBy],
-    queryFn: async () =>
-      unwrap(
+    queryFn: async () => {
+      const from = new Date(Date.now() - 30 * 86_400_000).toISOString();
+      return unwrap(
         await api.GET("/api/workspaces/{ws}/usage", {
-          params: { path: { ws: workspaceId }, query: { group_by: groupBy } },
+          params: { path: { ws: workspaceId }, query: { group_by: groupBy, from } },
         }),
-      ),
+      );
+    },
   });
 }
 

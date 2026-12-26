@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { UsageSection } from "../src/components/usage-section.tsx";
+import { api } from "../src/lib/api.ts";
 import { budgetsQuery, usageQuery } from "../src/lib/queries.ts";
 import { mount } from "./mini-dom.ts";
 
@@ -34,4 +35,22 @@ test("a list of only the most expensive says that it is one", async () => {
   const note = "These are the 2 that cost the most. The total counts all of them.";
   expect(await show(true)).toContain(note);
   expect(await show(false)).not.toContain(note);
+});
+
+test("the last 30 days, as the total is called, is what is asked for", async () => {
+  const get = spyOn(api, "GET").mockResolvedValue({
+    data: { group_by: "model", total_usd: 0, slices: [], truncated: false },
+    response: new Response(),
+  } as never);
+  try {
+    await new QueryClient().fetchQuery(usageQuery("w", "model"));
+    const [, asked] = get.mock.calls[0] as unknown as [
+      string,
+      { params: { query: { from?: string } } },
+    ];
+    const from = Date.parse(asked.params.query.from ?? "");
+    expect(Math.abs(Date.now() - 30 * 86_400_000 - from)).toBeLessThan(60_000);
+  } finally {
+    get.mockRestore();
+  }
 });
