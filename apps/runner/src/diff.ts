@@ -1,7 +1,8 @@
 /**
  * A unified diff between two texts (task 1.9): what an ACP agent reports as a `diff` content block
- * (path, oldText, newText) becomes the spec's FileDiff (a patch with additions and deletions). A
- * plain LCS over lines; files here are source files, not gigabytes.
+ * (path, oldText, newText) becomes the spec's FileDiff (a patch with additions and deletions). An
+ * agent hands over whole files, a lockfile of 50,000 lines included, and this runs in the runner's
+ * own process: it has to stay small whatever it is given.
  */
 
 export type UnifiedDiff = { patch: string; additions: number; deletions: number };
@@ -15,39 +16,85 @@ function splitLines(text: string): string[] {
   return lines;
 }
 
-/** Edit script between two line arrays (LCS by dynamic programming; O(n·m) memory, fine for source files). */
+/**
+ * How many lines may differ before looking for what the two texts still share stops being worth it:
+ * the search keeps a row per difference, so this bounds it at some 16 MB whatever the files are.
+ */
+const MAX_DIFFERENCES = 2_000;
+
+/**
+ * Edit script between two line arrays. The lines they begin and end with alike are set aside first,
+ * which is nearly all of a large file with one change in it, and the rest is Myers' greedy search:
+ * its cost grows with the number of differences and not with the size of the files. Two texts with
+ * more than `MAX_DIFFERENCES` are one block out and one block in.
+ */
 function edits(a: string[], b: string[]): Op[] {
-  const n = a.length;
-  const m = b.length;
-  // lcs[i][j] = length of the LCS of a[i..] and b[j..]
-  const lcs: Uint32Array[] = [];
-  for (let i = 0; i <= n; i++) lcs.push(new Uint32Array(m + 1));
-  for (let i = n - 1; i >= 0; i--) {
-    const row = lcs[i] as Uint32Array;
-    const next = lcs[i + 1] as Uint32Array;
-    for (let j = m - 1; j >= 0; j--) {
-      row[j] = a[i] === b[j] ? (next[j + 1] ?? 0) + 1 : Math.max(next[j] ?? 0, row[j + 1] ?? 0);
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (
+    tail < a.length - head &&
+    tail < b.length - head &&
+    a[a.length - 1 - tail] === b[b.length - 1 - tail]
+  ) {
+    tail++;
+  }
+  const same = (line: string): Op => ({ kind: " ", line });
+  return [
+    ...a.slice(0, head).map(same),
+    ...changes(a.slice(head, a.length - tail), b.slice(head, b.length - tail)),
+    ...a.slice(a.length - tail).map(same),
+  ];
+}
+
+function changes(a: string[], b: string[]): Op[] {
+  const block = (): Op[] => [
+    ...a.map((line): Op => ({ kind: "-", line })),
+    ...b.map((line): Op => ({ kind: "+", line })),
+  ];
+  if (a.length === 0 || b.length === 0) return block();
+  // reached[d][k + d]: how far into `a` a path with d differences gets on diagonal k = i - j.
+  const reached: Int32Array[] = [];
+  let found = false;
+  for (let d = 0; !found; d++) {
+    if (d > MAX_DIFFERENCES) return block();
+    const before = reached[d - 1];
+    const row = new Int32Array(2 * d + 1);
+    for (let k = -d; k <= d && !found; k += 2) {
+      let i = before ? step(before, d, k).from : 0;
+      if (before && !step(before, d, k).added) i++;
+      let j = i - k;
+      while (i < a.length && j < b.length && a[i] === b[j]) {
+        i++;
+        j++;
+      }
+      row[k + d] = i;
+      found = i >= a.length && j >= b.length;
     }
+    reached.push(row);
   }
   const ops: Op[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < n && j < m) {
-    if (a[i] === b[j]) {
-      ops.push({ kind: " ", line: a[i] as string });
-      i++;
-      j++;
-    } else if ((lcs[i + 1]?.[j] ?? 0) >= (lcs[i]?.[j + 1] ?? 0)) {
-      ops.push({ kind: "-", line: a[i] as string });
-      i++;
-    } else {
-      ops.push({ kind: "+", line: b[j] as string });
-      j++;
+  let i = a.length;
+  let j = b.length;
+  for (let d = reached.length - 1; d > 0; d--) {
+    const { from, added } = step(reached[d - 1] as Int32Array, d, i - j);
+    const start = added ? from : from + 1;
+    while (i > start) {
+      ops.push({ kind: " ", line: a[--i] as string });
+      j--;
     }
+    if (added) ops.push({ kind: "+", line: b[--j] as string });
+    else ops.push({ kind: "-", line: a[--i] as string });
   }
-  while (i < n) ops.push({ kind: "-", line: a[i++] as string });
-  while (j < m) ops.push({ kind: "+", line: b[j++] as string });
-  return ops;
+  while (i > 0) ops.push({ kind: " ", line: a[--i] as string });
+  return ops.reverse();
+}
+
+/** The path a d-th difference on diagonal k is best made from: a line of `b` more, or one of `a` less. */
+function step(before: Int32Array, d: number, k: number): { from: number; added: boolean } {
+  const at = (diagonal: number) => before[diagonal + d - 1] ?? 0;
+  const added = k === -d || (k !== d && at(k - 1) < at(k + 1));
+  return { from: at(added ? k + 1 : k - 1), added };
 }
 
 /** A unified diff with `context` lines around each change (git's default of 3). */
