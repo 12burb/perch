@@ -111,7 +111,32 @@ export function toSettings(request: ChatRequest): {
   };
 }
 
-export type CompletionUsage = { input: number; output: number; cached?: number };
+export type CompletionUsage = {
+  input: number;
+  output: number;
+  cached?: number;
+  /** Whether this is Perch's estimate, because the provider did not say. */
+  estimated?: boolean;
+};
+
+/** `usage`, in OpenAI's words, with one of Perch's own where it had to guess. */
+function usageBody(usage: CompletionUsage): Record<string, unknown> {
+  return {
+    prompt_tokens: usage.input,
+    completion_tokens: usage.output,
+    total_tokens: usage.input + usage.output,
+    ...(usage.cached ? { prompt_tokens_details: { cached_tokens: usage.cached } } : {}),
+    ...(usage.estimated ? { estimated: true } : {}),
+  };
+}
+
+export type FinishReason = "stop" | "length" | "content_filter";
+
+/** Why an answer ended, from the AI SDK's word for it to OpenAI's. */
+export function finishOf(reason: string): FinishReason {
+  if (reason === "length") return "length";
+  return reason === "content-filter" ? "content_filter" : "stop";
+}
 
 /** An id in OpenAI's shape, because clients log it and some of them parse the prefix. */
 export function completionId(): string {
@@ -124,7 +149,7 @@ export function completionBody(input: {
   model: string;
   text: string;
   usage: CompletionUsage;
-  finish?: "stop" | "length" | "content_filter";
+  finish?: FinishReason;
   created?: number;
 }): Record<string, unknown> {
   return {
@@ -140,14 +165,7 @@ export function completionBody(input: {
         finish_reason: input.finish ?? "stop",
       },
     ],
-    usage: {
-      prompt_tokens: input.usage.input,
-      completion_tokens: input.usage.output,
-      total_tokens: input.usage.input + input.usage.output,
-      ...(input.usage.cached
-        ? { prompt_tokens_details: { cached_tokens: input.usage.cached } }
-        : {}),
-    },
+    usage: usageBody(input.usage),
   };
 }
 
@@ -157,7 +175,7 @@ export function chunkBody(input: {
   model: string;
   delta?: string;
   role?: "assistant";
-  finish?: "stop" | "length" | "content_filter" | null;
+  finish?: FinishReason | null;
   usage?: CompletionUsage;
   created?: number;
 }): Record<string, unknown> {
@@ -177,15 +195,7 @@ export function chunkBody(input: {
         finish_reason: input.finish ?? null,
       },
     ],
-    ...(input.usage
-      ? {
-          usage: {
-            prompt_tokens: input.usage.input,
-            completion_tokens: input.usage.output,
-            total_tokens: input.usage.input + input.usage.output,
-          },
-        }
-      : {}),
+    ...(input.usage ? { usage: usageBody(input.usage) } : {}),
   };
 }
 
@@ -198,7 +208,7 @@ export function sse(body: Record<string, unknown> | "[DONE]"): string {
 export function embeddingsBody(input: {
   model: string;
   vectors: readonly (readonly number[])[];
-  usage: { input: number };
+  usage: { input: number; estimated?: boolean };
   format?: "float" | "base64";
 }): Record<string, unknown> {
   return {
@@ -209,7 +219,11 @@ export function embeddingsBody(input: {
       embedding: input.format === "base64" ? base64Floats(vector) : [...vector],
     })),
     model: input.model,
-    usage: { prompt_tokens: input.usage.input, total_tokens: input.usage.input },
+    usage: {
+      prompt_tokens: input.usage.input,
+      total_tokens: input.usage.input,
+      ...(input.usage.estimated ? { estimated: true } : {}),
+    },
   };
 }
 

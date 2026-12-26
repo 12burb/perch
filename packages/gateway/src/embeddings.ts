@@ -11,6 +11,7 @@
  * column was made the same way, which `fit` guarantees.
  */
 import { baseUrlFor } from "./providers.ts";
+import { type CallUsage, NO_USAGE, settle, tokensIn } from "./usage.ts";
 
 /** Just enough of fetch to make a request; the global is assignable, and so is a test's stub. */
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -22,6 +23,8 @@ export class EmbeddingError extends Error {
   constructor(
     message: string,
     readonly status?: number,
+    /** What was used, when the provider did the work and its answer was no good. */
+    readonly usage?: CallUsage,
   ) {
     super(message);
     this.name = "EmbeddingError";
@@ -78,6 +81,18 @@ function readVectors(body: unknown): number[][] {
   return rows.map((row) => fit(row.embedding));
 }
 
+/** What the provider says it read. Most say so; for one that does not it is an estimate. */
+function usageOf(body: unknown, input: readonly string[]): CallUsage {
+  const said = (body as { usage?: { prompt_tokens?: unknown; total_tokens?: unknown } } | null)
+    ?.usage;
+  const count = said?.prompt_tokens ?? said?.total_tokens;
+  if (typeof count === "number" && count > 0) {
+    return { input: count, output: 0, cached: 0, estimated: false };
+  }
+  const guess = input.reduce((sum, text) => sum + tokensIn(text.length), 0);
+  return settle(null, { input: guess, output: 0 });
+}
+
 /**
  * Where a provider answers the OpenAI-compatible request. Google's is a path of its own beside the
  * API its adapter speaks; everybody else's is under the base URL.
@@ -88,7 +103,14 @@ function embeddingsUrl(provider: string, base: string): string {
 
 /** One batch of text, as vectors, in the order it went in. */
 export async function embed(request: EmbedRequest): Promise<number[][]> {
-  if (request.input.length === 0) return [];
+  return (await embedCounted(request)).vectors;
+}
+
+/** The same, with what it used: for whoever writes the ledger. */
+export async function embedCounted(
+  request: EmbedRequest,
+): Promise<{ vectors: number[][]; usage: CallUsage }> {
+  if (request.input.length === 0) return { vectors: [], usage: NO_USAGE };
   const base = baseUrlFor(request.provider, request.baseUrl);
   if (!base) throw new EmbeddingError("this credential has no base URL to ask");
   const call: FetchLike = request.fetch ?? fetch;
@@ -127,11 +149,14 @@ export async function embed(request: EmbedRequest): Promise<number[][]> {
   } catch {
     throw new EmbeddingError(`${base} did not answer JSON`);
   }
+  const usage = usageOf(body, request.input);
   const vectors = readVectors(body);
   if (vectors.length !== request.input.length) {
     throw new EmbeddingError(
       `asked ${base} for ${request.input.length} embeddings and got ${vectors.length}`,
+      undefined,
+      usage,
     );
   }
-  return vectors;
+  return { vectors, usage };
 }

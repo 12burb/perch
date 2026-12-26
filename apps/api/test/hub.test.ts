@@ -3,6 +3,7 @@ import { catalog, hubCounts } from "@perch/hub";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
+import { usageIfAsked } from "./fixtures/usage.ts";
 
 /**
  * The Hub (task 4.12).
@@ -29,10 +30,11 @@ const reply = "Here is what happened today, briefly.";
 beforeAll(async () => {
   model = Bun.serve({
     port: 0,
-    fetch(request) {
+    async fetch(request) {
       const url = new URL(request.url);
       if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "stub-1" }] });
       if (!url.pathname.endsWith("/chat/completions")) return new Response("no", { status: 404 });
+      const body = await request.json();
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           const send = (payload: unknown) =>
@@ -50,7 +52,7 @@ beforeAll(async () => {
             created: 1,
             model: "stub-1",
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            usage: { prompt_tokens: 80, completion_tokens: 12, total_tokens: 92 },
+            ...usageIfAsked(body, 80, 12),
           });
           controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           controller.close();

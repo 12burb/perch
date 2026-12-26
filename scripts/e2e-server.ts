@@ -63,6 +63,7 @@ const SCRIPTED: Record<string, string> = {
 /** One streamed answer in the OpenAI shape: text pieces, or a tool call, then a finish reason. */
 function streamed(
   parts: { text?: string; delta?: Record<string, unknown>; finish: string }[],
+  usage: Record<string, unknown>,
 ): Response {
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -82,7 +83,7 @@ function streamed(
         send({
           ...head,
           choices: [{ index: 0, delta: {}, finish_reason: part.finish }],
-          usage: { prompt_tokens: 40, completion_tokens: 12, total_tokens: 52 },
+          ...usage,
         });
       }
       controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
@@ -105,7 +106,12 @@ const provider = Bun.serve({
       const body = (await request.json()) as {
         messages?: { role: string; content?: unknown }[];
         tools?: { function?: { name?: string } }[];
+        stream_options?: { include_usage?: boolean };
       };
+      // As the real ones: a stream says what it used only when it was asked to.
+      const usage = body.stream_options?.include_usage
+        ? { usage: { prompt_tokens: 40, completion_tokens: 12, total_tokens: 52 } }
+        : {};
       const last = [...(body.messages ?? [])].reverse().find((one) => one.role === "user");
       const asked = typeof last?.content === "string" ? last.content : "";
       const system = body.messages?.find((one) => one.role === "system");
@@ -125,30 +131,34 @@ const provider = Bun.serve({
       );
       const answered = (body.messages ?? []).find((one) => one.role === "tool");
       if (wanted && !answered) {
-        return streamed([
-          {
-            delta: {
-              tool_calls: [
-                {
-                  index: 0,
-                  id: "call_1",
-                  type: "function",
-                  function: { name: wanted, arguments: "{}" },
-                },
-              ],
+        return streamed(
+          [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_1",
+                    type: "function",
+                    function: { name: wanted, arguments: "{}" },
+                  },
+                ],
+              },
+              finish: "tool_calls",
             },
-            finish: "tool_calls",
-          },
-        ]);
+          ],
+          usage,
+        );
       }
       if (answered) {
         const said =
           typeof answered.content === "string"
             ? answered.content
             : JSON.stringify(answered.content);
-        return streamed([
-          { text: `What the database says: ${said}`.slice(0, 900), finish: "stop" },
-        ]);
+        return streamed(
+          [{ text: `What the database says: ${said}`.slice(0, 900), finish: "stop" }],
+          usage,
+        );
       }
 
       // A lead tags the desk, which is what makes a chain in the browser (task 2.7); the desk,
@@ -175,7 +185,7 @@ const provider = Bun.serve({
             created: 1,
             model: "gpt-test-mini",
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            usage: { prompt_tokens: 40, completion_tokens: 12, total_tokens: 52 },
+            ...usage,
           });
           controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           controller.close();

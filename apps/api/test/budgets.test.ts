@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { type BotRun, schema } from "@perch/db";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
+import { usageIfAsked } from "./fixtures/usage.ts";
 
 /**
  * Task 4.2 (spec §10's Phase 4 line, §7.1 `usage?from&to&group_by`): budgets and the ledger the
@@ -68,7 +71,7 @@ beforeAll(async () => {
       const url = new URL(request.url);
       if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "gpt-4o" }] });
       if (!url.pathname.endsWith("/chat/completions")) return new Response("no", { status: 404 });
-      await request.json();
+      const body = await request.json();
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           const send = (payload: unknown) =>
@@ -80,13 +83,18 @@ beforeAll(async () => {
             model: "gpt-4o",
             choices: [{ index: 0, delta: { content: "On it." }, finish_reason: null }],
           });
+          if (JSON.stringify(body).includes("fall over")) {
+            send({ error: { message: "overloaded, try later", type: "server_error" } });
+            controller.close();
+            return;
+          }
           send({
             id: "1",
             object: "chat.completion.chunk",
             created: 1,
             model: "gpt-4o",
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            usage: { prompt_tokens: 1_000, completion_tokens: 1_000, total_tokens: 2_000 },
+            ...usageIfAsked(body, 1_000, 1_000),
           });
           controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           controller.close();
@@ -293,4 +301,51 @@ describe("budgets and the ledger (task 4.2)", () => {
       return calls === 2 ? calls : null;
     });
   }, 120_000);
+
+  /** Asks the bot something, and waits for what became of it. */
+  async function ask(text: string): Promise<{ run: BotRun; said: string }> {
+    const asked = (await call(`/api/workspaces/${ws}/channels/${channelId}/messages`, {
+      method: "POST",
+      json: { blocks: [{ type: "text", text: `@ada ${text}` }] },
+    })) as { status: number; body: { id: string } };
+    expect(asked.status).toBe(201);
+    const run = await until(async () => {
+      const [row] = await booted.db.db
+        .select()
+        .from(schema.botRuns)
+        .where(eq(schema.botRuns.triggerRef, asked.body.id));
+      return row && row.status !== "running" ? row : null;
+    });
+    const said = (await messages(asked.body.id)).find((one) => one.author_type === "bot");
+    return { run, said: said?.blocks[0]?.text ?? "" };
+  }
+
+  async function dropBudgets(): Promise<void> {
+    const { budgets } = (await call(`/api/workspaces/${ws}/budgets`)).body as {
+      budgets: { id: string }[];
+    };
+    for (const { id } of budgets) {
+      await call(`/api/workspaces/${ws}/budgets/${id}`, { method: "DELETE" });
+    }
+  }
+
+  test("a run whose provider fails half-way says so, and is paid for", async () => {
+    await dropBudgets();
+    const { run, said } = await ask("fall over, please");
+    expect(run.status).toBe("error");
+    expect(said).toBe("this bot could not answer");
+    expect(run.outputTokens).toBe(2);
+    expect(Number(run.costUsd)).toBeGreaterThan(0);
+    const rows = await booted.db.db
+      .select()
+      .from(schema.usageEvents)
+      .where(eq(schema.usageEvents.botRunId, run.id));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      actorId: botId,
+      inputTokens: run.inputTokens,
+      outputTokens: 2,
+      costUsd: run.costUsd,
+    });
+  }, 60_000);
 });

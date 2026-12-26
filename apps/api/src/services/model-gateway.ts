@@ -19,7 +19,7 @@ import type {
   UsageEvent,
   VirtualKey,
 } from "@perch/db";
-import { costOf, type LanguageModel, modelFor } from "@perch/gateway";
+import { type CallUsage, costOf, type LanguageModel, modelFor } from "@perch/gateway";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
@@ -235,6 +235,8 @@ export class ModelGatewayService {
     inputTokens: number;
     outputTokens: number;
     cachedTokens?: number;
+    /** The tokens are an estimate, because the provider did not say (ADR-0206). */
+    estimated?: boolean;
     costUsd: number;
     by: ActorContext;
   }): Promise<UsageEvent> {
@@ -253,6 +255,7 @@ export class ModelGatewayService {
         inputTokens: row.inputTokens,
         outputTokens: row.outputTokens,
         costUsd: Number(row.costUsd),
+        ...(input.estimated ? { estimated: true } : {}),
       },
       { ...input.by, topics: [`ws:${input.workspaceId}`] },
     );
@@ -260,8 +263,8 @@ export class ModelGatewayService {
   }
 
   /** What a call cost, from its tokens — the same table a bot run is priced with. */
-  cost(modelId: string, usage: { input: number; output: number }): number {
-    return costOf(modelId, usage);
+  cost(model: { provider: string; modelId: string }, usage: CallUsage): number {
+    return costOf(model, usage);
   }
 
   /**
@@ -272,7 +275,7 @@ export class ModelGatewayService {
     key: ResolvedKey,
     profile: ModelProfile,
     texts: readonly string[],
-  ): Promise<number[][]> {
+  ): Promise<{ vectors: number[][]; usage: CallUsage }> {
     return await this.deps.brains.embed(profile, key.speaker ?? "", texts);
   }
 

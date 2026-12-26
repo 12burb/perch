@@ -6,6 +6,7 @@ import type { Booted } from "../src/boot.ts";
 import { getBotToolCall, insertBotToolCall } from "../src/repos/bots.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
+import { usageIfAsked } from "./fixtures/usage.ts";
 
 /**
  * Task 3.6 (spec §5.3 "MCP attach (any MCP server)", §3.5 "tool marked requires_permission returns
@@ -75,7 +76,10 @@ function upstreamServer(): Server {
 }
 
 /** One OpenAI streaming completion: either text, or a call to a tool. */
-function completion(step: { text: string } | { tool: string; args: unknown }): Response {
+function completion(
+  step: { text: string } | { tool: string; args: unknown },
+  body: unknown,
+): Response {
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       const send = (payload: unknown) =>
@@ -112,7 +116,7 @@ function completion(step: { text: string } | { tool: string; args: unknown }): R
       send({
         ...head,
         choices: [{ index: 0, delta: {}, finish_reason: "text" in step ? "stop" : "tool_calls" }],
-        usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 },
+        ...usageIfAsked(body, 120, 30),
       });
       controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
       controller.close();
@@ -159,7 +163,7 @@ beforeAll(async () => {
         tools?: { function?: { name?: string } }[];
       };
       asked.push(JSON.stringify(body));
-      return completion(script.shift() ?? { text: "Nothing to add." });
+      return completion(script.shift() ?? { text: "Nothing to add." }, body);
     },
   });
   modelUrl = `http://127.0.0.1:${model.port}/v1`;

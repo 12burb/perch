@@ -264,7 +264,7 @@ export class RepoIndexService {
     for (let at = 0; at < chunks.length; at += EMBED_BATCH) {
       const slice = chunks.slice(at, at + EMBED_BATCH);
       try {
-        const vectors = await this.deps.brains.embed(
+        const { vectors } = await this.deps.brains.embed(
           profile,
           userId,
           slice.map((one) =>
@@ -321,7 +321,8 @@ export class RepoIndexService {
     if (!profile || !(await this.mayRead(input.project, profile))) return [];
     if (!(await this.deps.brains.usable(profile, input.userId))) return [];
     try {
-      const [vector] = await this.deps.brains.embed(profile, input.userId, [input.query]);
+      const { vectors } = await this.deps.brains.embed(profile, input.userId, [input.query]);
+      const [vector] = vectors;
       if (!vector) return [];
       return await searchVector(this.deps.db, {
         projectId: input.project.id,

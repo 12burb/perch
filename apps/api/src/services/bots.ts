@@ -17,6 +17,8 @@ import {
   type BotEvents,
   type BotHost,
   type BotReply,
+  BotRunFailed,
+  type BotRunSpent,
   budgetLeft,
   type ChainState,
   type ChatLine,
@@ -58,6 +60,7 @@ import type {
   Db,
   Message,
   MessageBlock,
+  ModelProfile,
   ThreadFactValue,
 } from "@perch/db";
 import type { ModelMessage } from "@perch/gateway";
@@ -1985,8 +1988,10 @@ export class BotsService {
     if (bot.spec.engine) return await this.runAgent(bot, channel, input, run);
 
     let placeholder: Message | null = null;
+    let ranOn: ModelProfile | null = null;
     try {
       const profile = await this.brainFor(bot, input.install ?? null);
+      ranOn = profile;
       // What this room allows (spec §5.7 "this channel: local models only"; task 2.11).
       const onTheList = await this.deps.policy.check(
         { workspaceId: channel.workspaceId, subject: { type: "bot", id: bot.id } },
@@ -2026,6 +2031,7 @@ export class BotsService {
             signal: stopper.signal,
             bot: { id: bot.id, name: bot.name, handle: bot.handle, spec: bot.spec },
             model,
+            provider: profile.provider,
             modelId: profile.modelId,
             messages,
             tools,
@@ -2045,6 +2051,8 @@ export class BotsService {
           }),
       );
 
+      await this.pay(bot, run, profile, result, input.by);
+
       // The answer is already in the message; only a note about an overrun needs another write.
       const said = withNote(result.text, result.stopped);
       if (placeholder && result.stopped) {
@@ -2062,20 +2070,6 @@ export class BotsService {
         outputTokens: result.outputTokens,
         costUsd: result.costUsd,
         modelId: profile.modelId,
-      });
-      // The same ledger the gateway writes: what a workspace spent is one query, whoever spent it
-      // (task 4.2).
-      await this.deps.usage?.record({
-        workspaceId: channel.workspaceId,
-        actorType: "bot",
-        actorId: bot.id,
-        botRunId: run.id,
-        provider: profile.provider,
-        modelId: profile.modelId,
-        inputTokens: result.inputTokens,
-        outputTokens: result.outputTokens,
-        costUsd: result.costUsd,
-        by: input.by,
       });
       if (input.chain) {
         await finishHop(this.deps.db, input.chain.id, {
@@ -2098,7 +2092,9 @@ export class BotsService {
       // bot says to another is offered here instead — once, when it is finished (spec §5.4).
       if (placeholder) await this.offerReply(channel, placeholder, bot, said, input.askedBy);
       return { run: ended ?? run, text: said };
-    } catch (error) {
+    } catch (failed) {
+      const used = failed instanceof BotRunFailed ? failed.spent : null;
+      const error = failed instanceof BotRunFailed ? failed.cause : failed;
       // A run somebody stopped is not a run that broke, and the row should say which it was.
       const why = this.stopping.get(run.id)?.signal.aborted
         ? "stopped by a person"
@@ -2106,11 +2102,27 @@ export class BotsService {
           ? error.message
           : "this bot could not answer";
       this.deps.log.error({ err: error, botId: bot.id }, "bot run failed");
+      if (used && ranOn) await this.pay(bot, run, ranOn, used, input.by);
       if (placeholder) await this.rewrite(bot, channel, placeholder, why);
       else if (!input.quiet) await this.say(bot, channel, input.message, why, input.askedBy);
-      const ended = await finishRun(this.deps.db, run.id, { status: "error", error: why });
+      const ended = await finishRun(this.deps.db, run.id, {
+        status: "error",
+        error: why,
+        ...(used && ranOn
+          ? {
+              inputTokens: used.inputTokens,
+              outputTokens: used.outputTokens,
+              costUsd: used.costUsd,
+              modelId: ranOn.modelId,
+            }
+          : {}),
+      });
       if (input.chain) {
-        await finishHop(this.deps.db, input.chain.id, { status: "error", breakerReason: why });
+        await finishHop(this.deps.db, input.chain.id, {
+          status: "error",
+          breakerReason: why,
+          ...(used ? { tokens: used.inputTokens + used.outputTokens, costUsd: used.costUsd } : {}),
+        });
       }
       await this.deps.bus.publish(
         "bot.run_failed",
@@ -2121,6 +2133,34 @@ export class BotsService {
     } finally {
       this.stopping.delete(run.id);
     }
+  }
+
+  /**
+   * The same ledger the gateway writes: what a workspace spent is one query, whoever spent it
+   * (task 4.2), and however the run that spent it ended (ADR-0206).
+   */
+  private async pay(
+    bot: Bot,
+    run: BotRun,
+    profile: ModelProfile,
+    used: BotRunSpent,
+    by: ActorContext,
+  ): Promise<void> {
+    if (used.inputTokens + used.outputTokens === 0) return;
+    await this.deps.usage?.record({
+      workspaceId: run.workspaceId,
+      actorType: "bot",
+      actorId: bot.id,
+      botRunId: run.id,
+      provider: profile.provider,
+      modelId: profile.modelId,
+      inputTokens: used.inputTokens,
+      outputTokens: used.outputTokens,
+      cachedTokens: used.cachedTokens,
+      estimated: used.estimated,
+      costUsd: used.costUsd,
+      by,
+    });
   }
 
   /** The brain this run uses: the bot's own (`BrainsService.namedBy`), else the default for chat. */

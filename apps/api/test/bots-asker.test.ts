@@ -3,6 +3,7 @@ import type { Booted } from "../src/boot.ts";
 import { keepMemory } from "../src/repos/bots.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
+import { usageIfAsked } from "./fixtures/usage.ts";
 
 /**
  * ADR-0198: a bot acts for the person who asked it. Dana and Casey are both ordinary members and
@@ -35,7 +36,7 @@ const sent: { bot: string; body: string }[] = [];
 const DM_SAID = "the salary is a private matter";
 const ROOM_SAID = "the reorg is on Monday";
 
-function completion(step: Step): Response {
+function completion(step: Step, asked: unknown): Response {
   const head = { id: "1", object: "chat.completion.chunk", created: 1, model: "stub-1" };
   const frames: unknown[] = [];
   if ("text" in step) {
@@ -58,7 +59,7 @@ function completion(step: Step): Response {
   frames.push({
     ...head,
     choices: [{ index: 0, delta: {}, finish_reason: "text" in step ? "stop" : "tool_calls" }],
-    usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+    ...usageIfAsked(asked, 10, 5),
   });
   const body = frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("");
   return new Response(`${body}data: [DONE]\n\n`, {
@@ -73,10 +74,11 @@ beforeAll(async () => {
     async fetch(request) {
       const url = new URL(request.url);
       if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "stub-1" }] });
-      const body = JSON.stringify(await request.json());
+      const asked = await request.json();
+      const body = JSON.stringify(asked);
       const bot = /You are (\w+), a bot/.exec(body)?.[1] ?? "";
       sent.push({ bot, body });
-      return completion(scripts.get(bot)?.shift() ?? { text: "Nothing to add." });
+      return completion(scripts.get(bot)?.shift() ?? { text: "Nothing to add." }, asked);
     },
   });
   modelUrl = `http://127.0.0.1:${model.port}/v1`;

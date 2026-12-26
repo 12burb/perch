@@ -6,6 +6,7 @@ import { savePolicy } from "../src/repos/policy.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { capped } from "../src/services/bots.ts";
 import { bootTestApp } from "../src/testing.ts";
+import { usageIfAsked } from "./fixtures/usage.ts";
 
 /**
  * Task 2.11 (spec §5.7 policy engine, §7.1 `.../policy`, `.../policy/evaluate`). The acceptance is
@@ -27,7 +28,7 @@ beforeAll(async () => {
       const url = new URL(request.url);
       if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "stub-1" }] });
       if (!url.pathname.endsWith("/chat/completions")) return new Response("no", { status: 404 });
-      await request.json();
+      const body = await request.json();
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           const send = (payload: unknown) =>
@@ -45,7 +46,7 @@ beforeAll(async () => {
             created: 1,
             model: "stub-1",
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            usage: { prompt_tokens: 4, completion_tokens: 3, total_tokens: 7 },
+            ...usageIfAsked(body, 4, 3),
           });
           controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           controller.close();

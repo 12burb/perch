@@ -1,20 +1,23 @@
 import { describe, expect, test } from "bun:test";
 import {
   baseUrlFor,
+  CallFailed,
   CatalogError,
   complete,
+  costOf,
   detectOllama,
   type FetchLike,
   listModels,
   modelFor,
   PROVIDERS,
   providerInfo,
+  streamCompletion,
 } from "../src/index.ts";
 
 /**
  * Task 1.15: the catalog is what a provider says it has, asked over the OpenAI-compatible model
  * list, so a key, an aggregator, and a laptop's Ollama all go through one path (ADR-0081). The rest
- * is what happens once a model is picked: where it is asked.
+ * is what happens once a model is picked: where it is asked, and what the answer is said to have used.
  */
 
 function server(handler: (url: string, init?: RequestInit) => Response | Promise<Response>) {
@@ -176,5 +179,110 @@ describe("what a brain asks its provider", () => {
       expect(call.url).toBe(url);
       expect(call.body.stop).toEqual(["END"]);
     }
+  });
+});
+
+describe("what an answer used, and whether it is one", () => {
+  const messages = [{ role: "user" as const, content: "how do I build a nest?" }];
+
+  /** A provider that answers every call with this, as it is. */
+  function answering(provider: string, body: string, type: string) {
+    return modelFor({
+      provider,
+      modelId: "m-1",
+      baseUrl: "https://models.example.com/v1",
+      apiKey: "sk-test",
+      fetch: async () => new Response(body, { headers: { "content-type": type } }),
+    });
+  }
+
+  const events = (list: { type: string }[]) =>
+    list.map((one) => `event: ${one.type}\ndata: ${JSON.stringify(one)}\n\n`).join("");
+  const begins = [
+    {
+      type: "message_start",
+      message: {
+        id: "1",
+        type: "message",
+        role: "assistant",
+        model: "m-1",
+        content: [],
+        stop_reason: null,
+        usage: { input_tokens: 9, output_tokens: 1 },
+      },
+    },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "text_delta", text: "Take some twigs" },
+    },
+  ];
+
+  /** Everything a stream said before it ended or broke, and what it broke with. */
+  async function heard(answer: ReturnType<typeof streamCompletion>) {
+    let text = "";
+    try {
+      for await (const delta of answer.textStream) text += delta;
+      return { text, error: null };
+    } catch (error) {
+      return { text, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  test("a connection that ends before the answer does is not an answer", async () => {
+    // Anthropic's stream says that it is over; this one just stops, and the SDK alone lets it pass.
+    const cut = streamCompletion({
+      model: answering("anthropic", events(begins), "text/event-stream"),
+      messages,
+    });
+    expect(await heard(cut)).toEqual({
+      text: "Take some twigs",
+      error: "the provider stopped before the answer was finished",
+    });
+    expect(cut.usage()).toEqual({ input: 6, output: 4, cached: 0, estimated: true });
+    const whole = streamCompletion({
+      model: answering(
+        "anthropic",
+        events([
+          ...begins,
+          { type: "content_block_stop", index: 0 },
+          {
+            type: "message_delta",
+            delta: { stop_reason: "max_tokens", stop_sequence: null },
+            usage: { output_tokens: 5 },
+          },
+          { type: "message_stop" },
+        ] as { type: string }[]),
+        "text/event-stream",
+      ),
+      messages,
+    });
+    expect(await heard(whole)).toEqual({ text: "Take some twigs", error: null });
+    expect(whole.finishReason()).toBe("length");
+    expect(whole.usage()).toEqual({ input: 9, output: 5, cached: 0, estimated: false });
+  });
+
+  test("an answer nobody can read was still made", async () => {
+    const garbled = answering("custom", '{"choices": "none of these"}', "application/json");
+    const error = await complete({ model: garbled, messages }).catch((failed: unknown) => failed);
+    expect(error).toBeInstanceOf(CallFailed);
+    expect((error as CallFailed).usage).toEqual({
+      input: 6,
+      output: 0,
+      cached: 0,
+      estimated: true,
+    });
+  });
+
+  test("a price is the provider's: cached input costs less, and a model at home nothing", () => {
+    const used = { input: 1_000_000, output: 1_000_000 };
+    const cloud = { provider: "mistral", modelId: "mistral-large-latest" };
+    expect(costOf(cloud, used)).toBe(8);
+    expect(costOf({ provider: "ollama", modelId: "mistral-large:123b" }, used)).toBe(0);
+    const claude = { provider: "anthropic", modelId: "claude-sonnet-4-5" };
+    expect(costOf(claude, { ...used, cached: 900_000 })).toBeCloseTo(0.3 + 0.27 + 15, 6);
+    // A model with no price for it is charged for its cached input like for any other.
+    expect(costOf(cloud, { ...used, cached: 900_000 })).toBe(8);
   });
 });

@@ -18,10 +18,11 @@ import type {
   ProviderCredential,
 } from "@perch/db";
 import {
+  type CallUsage,
   CatalogError,
   type CatalogModel,
   detectOllama,
-  embed,
+  embedCounted,
   type LanguageModel,
   listModels,
   modelFor,
@@ -417,7 +418,7 @@ export class BrainsService {
   }
 
   /**
-   * Text as vectors on this brain. A credential that is somebody else's is a
+   * Text as vectors on this brain, with what it used. A credential that is somebody else's is a
    * refusal, as it is for a chat: going on without it would send the text to the provider's own
    * address instead of the one the brain is for.
    */
@@ -425,13 +426,13 @@ export class BrainsService {
     profile: ModelProfile,
     userId: string,
     input: readonly string[],
-  ): Promise<number[][]> {
+  ): Promise<{ vectors: number[][]; usage: CallUsage }> {
     if (!profile.credentialId) {
-      return embed({ provider: profile.provider, model: profile.modelId, input });
+      return embedCounted({ provider: profile.provider, model: profile.modelId, input });
     }
     const credential = await this.credentialFor(profile.workspaceId, userId, profile.credentialId);
     if (!credential) throw PerchError.validation(NOT_YOURS, { profile: profile.name });
-    return embed({
+    return embedCounted({
       provider: credential.provider,
       model: profile.modelId,
       input,

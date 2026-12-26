@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
+import { usageIfAsked } from "./fixtures/usage.ts";
 
 /**
  * Task 3.10 (spec §5.4 "orchestrator tags specialists … fan-out (parallel; wait for all/first/
@@ -37,7 +38,7 @@ const MOVES = new Map<string, Move[]>();
 /** Every request the model was sent, which is what a bot was told. */
 const asked: string[] = [];
 
-function completion(step: Move): Response {
+function completion(step: Move, body: unknown): Response {
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const send = (payload: unknown) =>
@@ -79,7 +80,7 @@ function completion(step: Move): Response {
       send({
         ...head,
         choices: [{ index: 0, delta: {}, finish_reason: "text" in step ? "stop" : "tool_calls" }],
-        usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 },
+        ...usageIfAsked(body, 100, 10),
       });
       controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
       controller.close();
@@ -102,7 +103,7 @@ beforeAll(async () => {
       const moves = MOVES.get(handle) ?? [{ text: "Nothing to add." }];
       const step = moves.length > 1 ? (moves.shift() ?? moves[0]) : moves[0];
       if (step?.after) await Bun.sleep(step.after);
-      return completion(step ?? { text: "Nothing to add." });
+      return completion(step ?? { text: "Nothing to add." }, body);
     },
   });
   modelUrl = `http://127.0.0.1:${model.port}/v1`;

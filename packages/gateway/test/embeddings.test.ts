@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { EMBEDDING_DIMENSIONS, EmbeddingError, embed, fit } from "../src/embeddings.ts";
+import {
+  EMBEDDING_DIMENSIONS,
+  EmbeddingError,
+  embed,
+  embedCounted,
+  fit,
+} from "../src/embeddings.ts";
 
 /**
  * Task 2.17 (ADR-0110). `repo_index.embedding` is one width for everyone, so every vector that
@@ -120,6 +126,27 @@ describe("embed", () => {
       },
     });
     expect(asked).toBe("https://generativelanguage.googleapis.com/v1beta/openai/embeddings");
+  });
+
+  test("what it used is the provider's count, or an estimate when there is none", async () => {
+    const ask = (usage: Record<string, unknown>, vectors = 2) =>
+      embedCounted({
+        provider: "openai",
+        model: "m",
+        input: ["twigs", "and some moss"],
+        apiKey: KEY,
+        fetch: async () =>
+          respond({
+            data: Array.from({ length: vectors }, (_, index) => ({ index, embedding: [1] })),
+            ...usage,
+          }),
+      });
+    const said = await ask({ usage: { prompt_tokens: 5, total_tokens: 5 } });
+    expect(said.usage).toMatchObject({ input: 5, output: 0, estimated: false });
+    expect((await ask({})).usage).toMatchObject({ input: 6, output: 0, estimated: true });
+    // Work that was done and came back wrong is on the bill as well.
+    const short = await failure(ask({ usage: { prompt_tokens: 5 } }, 1));
+    expect(short.usage).toMatchObject({ input: 5, estimated: false });
   });
 
   test("nothing in asks nothing of the provider", async () => {

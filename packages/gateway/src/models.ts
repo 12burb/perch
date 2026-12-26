@@ -19,7 +19,7 @@ import type { LanguageModel, ModelMessage } from "ai";
 export type { LanguageModel, ModelMessage };
 
 import type { FetchLike } from "./embeddings.ts";
-import { baseUrlFor } from "./providers.ts";
+import { baseUrlFor, providerInfo } from "./providers.ts";
 
 export type ModelRequest = {
   provider: string;
@@ -46,6 +46,8 @@ export function modelFor(request: ModelRequest): LanguageModel {
     createOpenAICompatible({
       name: request.provider,
       baseURL,
+      // A stream says what it used only when it is asked to, and nobody can bill what it did not.
+      includeUsage: true,
       // Ollama and friends want no key at all; the compatible adapter sends none when it has none.
       ...(apiKey ? { apiKey } : {}),
       ...call,
@@ -81,8 +83,8 @@ function platformFetch(call: FetchLike): typeof fetch {
   );
 }
 
-/** Dollars per million tokens, in and out. */
-export type ModelPrice = { in: number; out: number };
+/** Dollars per million tokens, in and out; `cached` for the input a provider had in its cache. */
+export type ModelPrice = { in: number; out: number; cached?: number };
 
 /**
  * What a call costs, for the ledger a budget is checked against. Prices move, so this is a floor
@@ -90,21 +92,27 @@ export type ModelPrice = { in: number; out: number };
  * does (ADR-0096). The table is small on purpose — the families a Perch is most likely to run.
  */
 export const PRICES: Readonly<Record<string, ModelPrice>> = {
-  "gpt-4o": { in: 2.5, out: 10 },
-  "gpt-4o-mini": { in: 0.15, out: 0.6 },
-  "gpt-4.1": { in: 2, out: 8 },
-  "gpt-4.1-mini": { in: 0.4, out: 1.6 },
-  "gpt-5": { in: 1.25, out: 10 },
-  "gpt-5-mini": { in: 0.25, out: 2 },
-  "o3-mini": { in: 1.1, out: 4.4 },
-  "claude-opus-4": { in: 15, out: 75 },
-  "claude-sonnet-4": { in: 3, out: 15 },
-  "claude-haiku-4": { in: 0.8, out: 4 },
-  "grok-4": { in: 3, out: 15 },
-  "grok-3-mini": { in: 0.3, out: 0.5 },
-  "gemini-2.5-pro": { in: 1.25, out: 10 },
-  "gemini-2.5-flash": { in: 0.3, out: 2.5 },
+  "gpt-4o": { in: 2.5, out: 10, cached: 1.25 },
+  "gpt-4o-mini": { in: 0.15, out: 0.6, cached: 0.075 },
+  "gpt-4.1": { in: 2, out: 8, cached: 0.5 },
+  "gpt-4.1-mini": { in: 0.4, out: 1.6, cached: 0.1 },
+  "gpt-5": { in: 1.25, out: 10, cached: 0.125 },
+  "gpt-5-mini": { in: 0.25, out: 2, cached: 0.025 },
+  "o3-mini": { in: 1.1, out: 4.4, cached: 0.55 },
+  "claude-opus-4": { in: 15, out: 75, cached: 1.5 },
+  "claude-sonnet-4": { in: 3, out: 15, cached: 0.3 },
+  "claude-haiku-4": { in: 0.8, out: 4, cached: 0.08 },
+  "grok-4": { in: 3, out: 15, cached: 0.75 },
+  "grok-3-mini": { in: 0.3, out: 0.5, cached: 0.075 },
+  "gemini-2.5-pro": { in: 1.25, out: 10, cached: 0.125 },
+  "gemini-2.5-flash": { in: 0.3, out: 2.5, cached: 0.03 },
   "mistral-large": { in: 2, out: 6 },
+  // Embedding models answer with vectors, which nobody charges for.
+  "text-embedding-3-small": { in: 0.02, out: 0 },
+  "text-embedding-3-large": { in: 0.13, out: 0 },
+  "text-embedding-ada-002": { in: 0.1, out: 0 },
+  "gemini-embedding-001": { in: 0.15, out: 0 },
+  "mistral-embed": { in: 0.1, out: 0 },
 };
 
 export function priceOf(modelId: string): ModelPrice | null {
@@ -120,10 +128,23 @@ export function priceOf(modelId: string): ModelPrice | null {
   return best?.price ?? null;
 }
 
-/** What those tokens cost, in dollars. Rounded to the cent's millionth, like the column. */
-export function costOf(modelId: string, usage: { input: number; output: number }): number {
-  const price = priceOf(modelId);
+/**
+ * What those tokens cost, in dollars. Rounded to the cent's millionth, like the column. The provider
+ * is part of the question: the same weights are a bill in somebody's cloud and nothing on a machine
+ * of one's own.
+ */
+export function costOf(
+  model: { provider: string; modelId: string },
+  usage: { input: number; output: number; cached?: number },
+): number {
+  if (providerInfo(model.provider)?.local) return 0;
+  const price = priceOf(model.modelId);
   if (!price) return 0;
-  const dollars = (usage.input * price.in + usage.output * price.out) / 1_000_000;
+  const cached = Math.min(usage.cached ?? 0, usage.input);
+  const dollars =
+    ((usage.input - cached) * price.in +
+      cached * (price.cached ?? price.in) +
+      usage.output * price.out) /
+    1_000_000;
   return Math.round(dollars * 1e6) / 1e6;
 }

@@ -155,8 +155,39 @@ function chat(token: string, model: string, more: Record<string, unknown> = {}):
   return v1("/v1/chat/completions", { token, json: { model, messages: HELLO, ...more } });
 }
 
+type StreamChunk = {
+  choices?: { delta: { content?: string }; finish_reason: string | null }[];
+  usage?: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    prompt_tokens_details?: { cached_tokens: number };
+    estimated?: boolean;
+  };
+  error?: { message: string; type: string };
+};
+
+/** What a streamed answer said: its pieces put together, why it ended, and what it used. */
+async function streamed(res: Response) {
+  const lines = (await res.text())
+    .split("\n")
+    .filter((line) => line.startsWith("data: "))
+    .map((line) => line.slice(6));
+  const chunks = lines
+    .filter((line) => line !== "[DONE]")
+    .map((line) => JSON.parse(line) as StreamChunk);
+  return {
+    text: chunks.map((one) => one.choices?.[0]?.delta.content ?? "").join(""),
+    finish: chunks.map((one) => one.choices?.[0]?.finish_reason ?? null).filter((one) => one),
+    usage: chunks.find((one) => one.usage)?.usage,
+    error: chunks.find((one) => one.error)?.error,
+    done: lines.includes("[DONE]"),
+  };
+}
+
 beforeAll(async () => {
-  // An OpenAI-compatible provider, which is what a workspace credential points at.
+  // An OpenAI-compatible provider, which is what a workspace credential points at. It follows the
+  // contract to the letter where it matters for money: a stream says what it used only when the
+  // request asked for that, in a chunk of its own after the last piece of the answer.
   provider = Bun.serve({
     port: 0,
     async fetch(request) {
@@ -167,24 +198,38 @@ beforeAll(async () => {
         asked.push(JSON.stringify(body.input));
         return Response.json({
           data: body.input.map((_, index) => ({ index, embedding: [1, index] })),
+          ...(body.model.includes("mute")
+            ? {}
+            : { usage: { prompt_tokens: 7 * body.input.length, total_tokens: 7 } }),
         });
       }
       if (!url.pathname.endsWith("/chat/completions")) return new Response("no", { status: 404 });
       const body = (await request.json()) as {
+        model: string;
         messages: { role: string; content: unknown }[];
         stream?: boolean;
+        stream_options?: { include_usage?: boolean };
       };
       asked.push(JSON.stringify(body.messages));
+      // What a model does is in its name, so that a test can pick one that goes wrong.
+      const does = (what: string) => body.model.includes(what);
+      const finish = does("length") ? "length" : does("filter") ? "content_filter" : "stop";
+      const usage = {
+        prompt_tokens: 120,
+        completion_tokens: 30,
+        total_tokens: 150,
+        ...(does("cached") ? { prompt_tokens_details: { cached_tokens: 80 } } : {}),
+      };
       if (!body.stream) {
         return Response.json({
           id: "1",
           object: "chat.completion",
           created: 1,
-          model: "stub-1",
+          model: body.model,
           choices: [
-            { index: 0, message: { role: "assistant", content: reply }, finish_reason: "stop" },
+            { index: 0, message: { role: "assistant", content: reply }, finish_reason: finish },
           ],
-          usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 },
+          ...(does("mute") ? {} : { usage }),
         });
       }
       const chunks = reply.match(/.{1,8}/g) ?? [""];
@@ -192,24 +237,30 @@ beforeAll(async () => {
         async start(controller) {
           const send = (payload: unknown) =>
             controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`));
+          const chunk = { id: "1", object: "chat.completion.chunk", created: 1, model: body.model };
+          const overloaded = { error: { message: "overloaded, try later", type: "server_error" } };
+          if (does("refuses")) {
+            send(overloaded);
+            controller.close();
+            return;
+          }
           for (const delta of chunks) {
             if (pace > 0) await Bun.sleep(pace);
             send({
-              id: "1",
-              object: "chat.completion.chunk",
-              created: 1,
-              model: "stub-1",
+              ...chunk,
               choices: [{ index: 0, delta: { content: delta }, finish_reason: null }],
             });
+            // Two ways to die in the middle: saying so, and the connection just ending.
+            if (does("breaks")) send(overloaded);
+            if (does("breaks") || does("drops")) {
+              controller.close();
+              return;
+            }
           }
-          send({
-            id: "1",
-            object: "chat.completion.chunk",
-            created: 1,
-            model: "stub-1",
-            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 },
-          });
+          send({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: finish }] });
+          if (body.stream_options?.include_usage && !does("mute")) {
+            send({ ...chunk, choices: [], usage });
+          }
           controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           controller.close();
         },
@@ -636,6 +687,147 @@ async function rowsOf(key: { spent: () => Promise<UsageEvent[]> }, count: number
   return rows;
 }
 
+describe("what a call used is what it is charged for", () => {
+  beforeAll(async () => {
+    // One brain for each thing the stand-in can do, all of them priced as gpt-4o is.
+    for (const one of ["gpt-4o", "gpt-4o-mute", "gpt-4o-cached", "gpt-4o-breaks", "gpt-4o-drops"]) {
+      await brain({ name: one, model_id: one });
+    }
+    for (const one of ["gpt-4o-length", "gpt-4o-filter"]) await brain({ name: one, model_id: one });
+    await brain({
+      name: "breaks-then-chat",
+      model_id: "gpt-4o-breaks-midway",
+      fallbacks: ["chat"],
+    });
+    await brain({ name: "refuses", model_id: "gpt-4o-refuses" });
+    await brain({ name: "refuses-then-paid", model_id: "gpt-4o-refuses", fallbacks: ["gpt-4o"] });
+  }, 60_000);
+
+  test("a streamed answer costs what the provider says, and a spent budget stops the next one", async () => {
+    const key = await mint({ budget: { limit_usd: 0.0001, period: "total" } });
+    const first = await chat(key.token, "gpt-4o", { stream: true });
+    expect(first.status).toBe(200);
+    const said = await streamed(first);
+    expect(said).toMatchObject({ text: reply, finish: ["stop"], done: true });
+    expect(said.usage).toMatchObject({ prompt_tokens: 120, completion_tokens: 30 });
+    expect(said.usage?.estimated).toBeUndefined();
+    const [row] = await rowsOf(key, 1);
+    // 120 in and 30 out of gpt-4o, at $2.50 and $10 a million.
+    expect(row).toMatchObject({ inputTokens: 120, outputTokens: 30, costUsd: "0.000600" });
+    const second = await chat(key.token, "gpt-4o", { stream: true });
+    expect(second.status).toBe(402);
+    expect(((await second.json()) as { error: { code: string } }).error.code).toBe(
+      "budget_exceeded",
+    );
+  }, 60_000);
+
+  test("usage nobody reported is estimated, and said to be", async () => {
+    const heard: { usageEventId: string; estimated?: boolean | undefined }[] = [];
+    const stop = booted.bus.subscribe("usage.recorded", (event) => {
+      heard.push(event.payload);
+    });
+    try {
+      const key = await mint();
+      const live = await streamed(await chat(key.token, "gpt-4o-mute", { stream: true }));
+      expect(live.usage?.estimated).toBe(true);
+      const whole = await chat(key.token, "gpt-4o-mute");
+      expect(whole.headers.get("perch-usage")).toBe("estimated");
+      expect(((await whole.json()) as StreamChunk).usage?.estimated).toBe(true);
+      const known = await chat(key.token, "gpt-4o");
+      expect(known.headers.get("perch-usage")).toBeNull();
+      const [one, two, three] = await rowsOf(key, 3);
+      for (const row of [one, two]) {
+        // Four characters to a token, both ways: the question, and the answer that came.
+        expect(row?.inputTokens).toBe(Math.ceil((HELLO[0]?.content.length ?? 0) / 4));
+        expect(row?.outputTokens).toBe(Math.ceil(reply.length / 4));
+        expect(Number(row?.costUsd)).toBeGreaterThan(0);
+      }
+      const said = (id?: string) => heard.find((event) => event.usageEventId === id)?.estimated;
+      expect([said(one?.id), said(two?.id), said(three?.id)]).toEqual([true, true, undefined]);
+    } finally {
+      stop();
+    }
+  }, 60_000);
+
+  test("an answer that breaks in the middle is an error, and what came of it is paid for", async () => {
+    for (const model of ["gpt-4o-breaks", "gpt-4o-drops"]) {
+      const key = await mint();
+      const res = await chat(key.token, model, { stream: true });
+      expect(res.status).toBe(200);
+      const said = await streamed(res);
+      expect(said.text).toBe(reply.slice(0, 8));
+      expect(said.error?.type).toBe("api_error");
+      if (model === "gpt-4o-breaks") expect(said.error?.message).toContain("overloaded");
+      // Neither of the two things a client takes for a finished answer.
+      expect(said.finish).toEqual([]);
+      expect(said.done).toBe(false);
+      const [row] = await rowsOf(key, 1);
+      expect(row?.inputTokens).toBeGreaterThan(0);
+      expect(row?.outputTokens).toBe(2);
+    }
+  }, 60_000);
+
+  test("a stream that starts with a refusal goes on to the fallback, one that broke midway does not", async () => {
+    const key = await mint();
+    const res = await chat(key.token, "refuses-then-paid", { stream: true });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("perch-provider")).toBe("custom");
+    expect(await streamed(res)).toMatchObject({ text: reply, finish: ["stop"], done: true });
+    // The one that refused used nothing, so only the one that answered is on the bill.
+    const [row] = await rowsOf(key, 1);
+    expect(row).toMatchObject({ modelId: "gpt-4o", inputTokens: 120 });
+    // Half an answer has been read already: starting again somewhere else would garble it.
+    const broken = await streamed(await chat(key.token, "breaks-then-chat", { stream: true }));
+    expect(broken.error?.message).toContain("overloaded");
+    expect(broken.text).toBe(reply.slice(0, 8));
+  }, 60_000);
+
+  test("when the provider is down a streamed request falls back as well", async () => {
+    const key = await mint();
+    const res = await chat(key.token, "flaky", { stream: true });
+    expect(res.status).toBe(200);
+    expect(await streamed(res)).toMatchObject({ text: reply, finish: ["stop"], done: true });
+  }, 60_000);
+
+  test("when nobody in the chain will answer, a streamed request is a 502 with the reason", async () => {
+    const key = await mint();
+    const res = await chat(key.token, "refuses", { stream: true });
+    expect(res.status).toBe(502);
+    const body = (await res.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe("upstream_failed");
+    expect(body.error.message).toContain("overloaded");
+    expect(await key.spent()).toHaveLength(0);
+  }, 60_000);
+
+  test("why an answer ended is what the provider said, streamed or not", async () => {
+    const { token } = await mint();
+    for (const [model, finish] of [
+      ["gpt-4o-length", "length"],
+      ["gpt-4o-filter", "content_filter"],
+      ["gpt-4o", "stop"],
+    ] as const) {
+      expect((await streamed(await chat(token, model, { stream: true }))).finish).toEqual([finish]);
+      const whole = (await (await chat(token, model)).json()) as StreamChunk;
+      expect(whole.choices?.[0]?.finish_reason).toBe(finish);
+    }
+  }, 60_000);
+
+  test("tokens from the provider's cache are counted as such, and cost what cached ones do", async () => {
+    const key = await mint();
+    const live = await streamed(await chat(key.token, "gpt-4o-cached", { stream: true }));
+    expect(live.usage?.prompt_tokens_details).toEqual({ cached_tokens: 80 });
+    const whole = await chat(key.token, "gpt-4o-cached");
+    expect(((await whole.json()) as StreamChunk).usage?.prompt_tokens_details).toEqual({
+      cached_tokens: 80,
+    });
+    for (const row of await rowsOf(key, 2)) {
+      expect(row).toMatchObject({ inputTokens: 120, cachedTokens: 80, outputTokens: 30 });
+      // 40 at $2.50, 80 at $1.25 and 30 at $10 a million; all at full price it was $0.0006.
+      expect(row.costUsd).toBe("0.000500");
+    }
+  }, 60_000);
+});
+
 describe("whose credentials a key reaches", () => {
   let theirs: Awaited<ReturnType<typeof join>>;
 
@@ -749,5 +941,45 @@ describe("whose credentials a key reaches", () => {
     }
     // A name is matched the way a call matches it, whatever its case.
     await mint({ models: ["CHAT"] });
+  }, 60_000);
+});
+
+describe("embeddings at /v1", () => {
+  test("an unknown model is a 404, and an answer carries every header a chat's does", async () => {
+    const key = await mint({ budget: { limit_usd: 1, period: "total" } });
+    const missing = await v1("/v1/embeddings", {
+      token: key.token,
+      json: { model: "nope", input: "hello" },
+    });
+    expect(missing.status).toBe(404);
+    expect(((await missing.json()) as { error: { code: string } }).error.code).toBe(
+      "model_not_found",
+    );
+
+    await brain({ name: "vectors", model_id: "text-embedding-3-small" });
+    await brain({ name: "vectors-mute", model_id: "text-embedding-3-small-mute" });
+    const res = await v1("/v1/embeddings", {
+      token: key.token,
+      json: { model: "vectors", input: ["one", "two"] },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("perch-provider")).toBe("custom");
+    // What the provider says it read, rather than a guess at it.
+    expect(res.headers.get("perch-input-tokens")).toBe("14");
+    expect(res.headers.get("perch-output-tokens")).toBe("0");
+    expect(res.headers.get("perch-cost-usd")).toBe("0.000000");
+    expect(res.headers.get("perch-budget-remaining")).toBe("1");
+    expect(res.headers.get("perch-usage")).toBeNull();
+    const mute = await v1("/v1/embeddings", {
+      token: key.token,
+      json: { model: "vectors-mute", input: "a".repeat(400) },
+    });
+    expect(mute.headers.get("perch-input-tokens")).toBe("100");
+    expect(mute.headers.get("perch-usage")).toBe("estimated");
+    // $0.02 a million tokens.
+    expect((await rowsOf(key, 2)).map((row) => [row.inputTokens, row.costUsd])).toEqual([
+      [14, "0.000000"],
+      [100, "0.000002"],
+    ]);
   }, 60_000);
 });

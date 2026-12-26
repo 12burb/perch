@@ -3,10 +3,12 @@ export const packageName = "@perch/gateway";
 
 export {
   type Answer,
+  CallFailed,
   type CallInput,
   type CallSettings,
-  type CallUsage,
   complete,
+  type StreamedAnswer,
+  type StreamInput,
   streamCompletion,
 } from "./call.ts";
 export {
@@ -22,6 +24,7 @@ export {
   EmbeddingError,
   type EmbedRequest,
   embed,
+  embedCounted,
   fit,
 } from "./embeddings.ts";
 export type { LanguageModel, ModelMessage } from "./models.ts";
@@ -44,6 +47,8 @@ export {
   embeddingsBody,
   embeddingsRequestSchema,
   errorBody,
+  type FinishReason,
+  finishOf,
   modelBody,
   sse,
   toMessages,
@@ -56,3 +61,4 @@ export {
   type ProviderKind,
   providerInfo,
 } from "./providers.ts";
+export { type CallUsage, NO_USAGE } from "./usage.ts";
