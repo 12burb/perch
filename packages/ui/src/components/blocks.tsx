@@ -15,6 +15,7 @@ import "../i18n/chat.ts";
 import { type ReactNode, useId, useState } from "react";
 import { t } from "../i18n/index.ts";
 import { cn } from "../utils.ts";
+import { exactly, whenSaid } from "../when.ts";
 import { Badge, Button, Input, Label, Textarea } from "./primitives.tsx";
 
 /** A block as the wire has it: the kind, and whatever that kind carries. */
@@ -97,19 +98,17 @@ export function answerOf(block: ChatBlock): BlockAnswer | null {
   };
 }
 
-function when(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-}
-
 /** Who answered, and when. The one line every answered block ends with. */
 function Answered(props: { answer: BlockAnswer; detail?: string }) {
   const name = props.answer.byName ?? t("chat.someone");
   return (
-    <p data-testid="block-answer" className="mt-1 text-sm text-fg-muted">
+    <p
+      data-testid="block-answer"
+      title={exactly(props.answer.at)}
+      className="mt-1 text-sm text-fg-muted"
+    >
       {props.detail ? `${props.detail} · ` : ""}
-      {t("block.answeredBy", { name, at: when(props.answer.at) })}
+      {t("block.answeredBy", { name, at: whenSaid(props.answer.at) })}
     </p>
   );
 }
