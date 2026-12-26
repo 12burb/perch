@@ -585,6 +585,65 @@ describe("agent bots (task 3.7)", () => {
     expect(said.some((row) => row.blocks.some((one) => one.type === "session_card"))).toBe(false);
   }, 60_000);
 
+  test("the project is the one a message names, else the first the bot lists", async () => {
+    // Made in this order, so the newest is not the one listed first.
+    for (const name of ["webapp", "web"]) {
+      const made = await call(`/api/workspaces/${ws}/projects`, owner.cookie, {
+        method: "POST",
+        json: { name },
+      });
+      expect(made.status, made.text).toBe(201);
+    }
+    const bot = (await call(`/api/workspaces/${ws}/bots`, owner.cookie, {
+      method: "POST",
+      json: {
+        handle: "scout",
+        name: "Scout",
+        visibility: "workspace",
+        spec: {
+          engine: "acp",
+          projects: ["webapp", "web"],
+          pullRequest: false,
+          triggers: [{ on: "mention" }],
+        },
+      },
+    })) as { status: number; body: { id: string } };
+    expect(bot.status).toBe(201);
+    await call(`/api/workspaces/${ws}/bots/${bot.body.id}/install`, owner.cookie, {
+      method: "POST",
+      json: { channel_id: channel },
+    });
+    const answer = async (text: string) => {
+      const asked = (await call(
+        `/api/workspaces/${ws}/channels/${channel}/messages`,
+        owner.cookie,
+        { method: "POST", json: { text: `<@scout> ${text}` } },
+      )) as { body: MessageBody };
+      await booted.bots.settled();
+      return (await thread(asked.body.id)).flatMap((row) => row.blocks);
+    };
+    for (const [text, project] of [
+      ["hello", "webapp"],
+      ["hello, on WebApp please", "webapp"],
+      ["hello on web", "web"],
+      ["hello from the web-thing", "webapp"],
+      ["hello, web or webapp", "webapp"],
+    ] as const) {
+      const card = (await answer(text)).find((one) => one.type === "session_card");
+      expect(card?.text, text).toBe(project);
+    }
+
+    // One that lists none has nothing to work on, and does not take whatever is there.
+    const patched = await call(`/api/workspaces/${ws}/bots/${bot.body.id}`, owner.cookie, {
+      method: "PATCH",
+      json: { spec: { engine: "acp", triggers: [{ on: "mention" }] } },
+    });
+    expect(patched.status, patched.text).toBe(200);
+    const none = await answer("hello");
+    expect(JSON.stringify(none)).toContain("no project to work on");
+    expect(none.some((one) => one.type === "session_card")).toBe(false);
+  }, 90_000);
+
   test("what a session's cards quote names no bot, and nobody", async () => {
     // A tool's title and the reason a round failed are the agent's words, or whatever it read
     // (ADR-0198). They are in Dawn's posts, and they are not Dawn asking Dusk for something.

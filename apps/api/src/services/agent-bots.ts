@@ -76,13 +76,19 @@ export class AgentBotsService {
     said: string,
   ): Promise<Project> {
     const all = await listProjects(this.deps.db, workspaceId);
-    const mine = wanted.length === 0 ? all : all.filter((row) => matches(row, wanted));
-    if (mine.length === 0) throw PerchError.validation("this bot has no project to work on");
-    const lowered = said.toLowerCase();
-    // "on perch-web" or just the name anywhere in the ask: the one somebody named wins.
-    const named = mine.find((row) => lowered.includes(row.name.toLowerCase()));
-    const chosen = named ?? mine[0];
-    if (!chosen) throw PerchError.validation("this bot has no project to work on");
+    // In the bot's order, not the list's: the first is its default.
+    const mine = wanted.flatMap((one) => all.filter((row) => isCalled(row, one)));
+    // "on perch-web" or just the name anywhere in the ask: the one somebody named wins, and of two
+    // the longer, which is the more exact.
+    const named = mine
+      .filter((row) => names(said, row.name))
+      .sort((a, b) => b.name.length - a.name.length);
+    const chosen = named[0] ?? mine[0];
+    if (!chosen) {
+      throw PerchError.validation(
+        "this bot has no project to work on; its owner can name one in its spec (projects)",
+      );
+    }
     return chosen;
   }
 
@@ -491,9 +497,13 @@ export class AgentBotsService {
   }
 }
 
-/** Whether a project is one of the names or ids a bot's spec listed. */
-function matches(project: Project, wanted: readonly string[]): boolean {
-  return wanted.some(
-    (one) => one === project.id || one.toLowerCase() === project.name.toLowerCase(),
-  );
+/** Whether a project is the one a name or an id in a bot's spec means. */
+function isCalled(project: Project, wanted: string): boolean {
+  return wanted === project.id || wanted.toLowerCase() === project.name.toLowerCase();
+}
+
+/** Whether something said has this name in it as a word: `web` is not in `webapp`, or in `web-app`. */
+function names(said: string, name: string): boolean {
+  const literal = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{N}_-])${literal}(?![\\p{L}\\p{N}_-])`, "iu").test(said);
 }

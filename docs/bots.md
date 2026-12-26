@@ -359,7 +359,8 @@ triggers:
 
 `@dawn edit the header to add a dark-mode toggle` opens a session on Aviary, which is the bot's
 owner's — a bot has no runner of its own — and posts a **session card** in the thread with a link
-straight into Code mode. Naming a project in the message picks it; otherwise the bot's first one.
+straight into Code mode. Naming one of its projects in the message picks that one; otherwise it is the
+first in its list. A bot that lists none says so instead of taking one.
 
 While it works, everything a person would have to answer comes to them where they asked:
 
