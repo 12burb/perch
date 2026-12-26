@@ -133,12 +133,18 @@ describe("git methods (task 1.5)", () => {
     expect(inHead()).toEqual(["D\tc.txt", "R100\ta.txt\trenamed.txt"]);
     expect(git(dir, "status", "--porcelain")).toBe("A  b.txt");
 
+    // So is one whose removal is staged already, which git has no name for to stage again.
+    git(dir, "rm", "-q", "renamed.txt");
+    await gitCommit(opts, { ...ctx, message: "gone", author, paths: ["renamed.txt"] });
+    expect(inHead()).toEqual(["D\trenamed.txt"]);
+    expect(git(dir, "status", "--porcelain")).toBe("A  b.txt");
+
     // A name is a name and not a pattern.
     writeFileSync(join(dir, "d.txt"), "d\n");
     await expect(
       gitCommit(opts, { ...ctx, message: "all of them", author, paths: ["*.txt"] }),
     ).rejects.toThrow();
-    expect(git(dir, "log", "-1", "--format=%s")).toBe("third");
+    expect(git(dir, "log", "-1", "--format=%s")).toBe("gone");
   }, 30_000);
 
   test("during a merge git commits only the whole, and the answer says so", async () => {

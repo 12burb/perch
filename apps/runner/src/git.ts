@@ -186,9 +186,13 @@ async function commitOnly(
   paths: readonly string[],
 ): Promise<CommitResult> {
   const literal = (path: string) => `:(literal)${path}`;
+  const status = await git.status();
   // `git status` tells a staged rename as one row under the new name; the old one goes with it.
-  const from = (await git.status()).renamed.filter((one) => paths.includes(one.to));
-  await git.add(["--", ...paths.map(literal)]);
+  const from = status.renamed.filter((one) => paths.includes(one.to));
+  // A file whose removal is staged is in neither place `git add` looks; the commit finds it in HEAD.
+  const removed = new Set(status.files.filter((one) => one.index === "D").map((one) => one.path));
+  const add = paths.filter((path) => !removed.has(path));
+  if (add.length > 0) await git.add(["--", ...add.map(literal)]);
   const only = [...paths, ...from.map((one) => one.from)].map(literal);
   try {
     return await git.commit(message, ["--only", "--", ...only]);
