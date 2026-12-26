@@ -1,13 +1,15 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { schema } from "@perch/db";
 import { createInProcessRunner } from "@perch/runner";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { repoIndexJobHandlers } from "../src/jobs/repo-index.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { REPO_INDEX_QUEUE } from "../src/services/repo-index.ts";
-import { bootTestApp } from "../src/testing.ts";
+import { bootTestApp, TEST_ADMIN } from "../src/testing.ts";
 
 /**
  * Task 2.17 (spec §5.7 "codebase index (symbols + embeddings in pgvector) behind @codebase;
@@ -339,6 +341,36 @@ describe("repo intelligence (task 2.17)", () => {
 
     await rule("version: 1");
     expect((await reindex()).embedded).toBeGreaterThan(0);
+  }, 60_000);
+
+  test("a question goes to nobody when the embedding brain is on somebody else's credential", async () => {
+    const [profile] = await booted.db.db
+      .select()
+      .from(schema.modelProfiles)
+      .where(eq(schema.modelProfiles.workspaceId, ws));
+    const mine = eq(schema.providerCredentials.id, profile?.credentialId ?? "");
+    const { db } = booted.db;
+    const [admin] = await db
+      .select()
+      .from(schema.users)
+      .where(eq(schema.users.email, TEST_ADMIN.email));
+    await db
+      .update(schema.providerCredentials)
+      .set({ scope: "user", ownerId: admin?.id ?? "" })
+      .where(mine);
+    const calls = spyOn(globalThis, "fetch");
+    try {
+      const found = (await call(
+        `/api/workspaces/${ws}/projects/${project}/codebase?q=retry budget`,
+      )) as { body: { hits: Hit[] } };
+      expect(found.body.hits[0]?.path).toBe("src/retry.ts");
+      // Neither to the credential's own server nor to the provider's usual address.
+      const asked = calls.mock.calls.map(([url]) => String(url));
+      expect(asked.filter((url) => url.endsWith("/embeddings"))).toEqual([]);
+    } finally {
+      calls.mockRestore();
+      await db.update(schema.providerCredentials).set({ scope: "workspace" }).where(mine);
+    }
   }, 60_000);
 
   test("a reindex forgets a file that was deleted since the last one", async () => {

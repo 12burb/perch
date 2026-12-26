@@ -30,6 +30,7 @@ import {
 } from "@perch/gateway";
 import type { Context } from "hono";
 import type { AppEnv, Deps } from "../context.ts";
+import { PerchError } from "../errors.ts";
 import type { Chosen, ResolvedKey } from "../services/model-gateway.ts";
 
 /** The body sizes a gateway accepts: a prompt, not an upload. */
@@ -49,11 +50,6 @@ function refuse(
   code?: string,
 ) {
   return c.json(errorBody({ message, type, ...(code ? { code } : {}) }), status);
-}
-
-/** Who a key speaks as when a credential asks. A key that is nobody gets nobody's credentials. */
-function speakerOf(key: ResolvedKey): string {
-  return key.subjectType === "user" && key.subjectId ? key.subjectId : "";
 }
 
 export function registerV1(app: OpenAPIHono<AppEnv>, deps: Deps): void {
@@ -117,6 +113,23 @@ export function registerV1(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     return remaining === null ? verdict.remainingUsd : Math.min(remaining, verdict.remainingUsd);
   };
 
+  /** A model that could not be had: not this key's to name, or Perch's own trouble reaching it. */
+  const noModel = (c: Context<AppEnv>, error: unknown, name: string) => {
+    if (error instanceof PerchError && error.status < 500) {
+      return refuse(
+        c,
+        404,
+        `${name} is not a model this key may use`,
+        "invalid_request_error",
+        "model_not_found",
+      );
+    }
+    if (error instanceof PerchError) {
+      return refuse(c, 502, error.message, "api_error", "upstream_failed");
+    }
+    throw error;
+  };
+
   app.get("/v1/models", async (c: Context<AppEnv>) => {
     const key = await keyed(c);
     if (key instanceof Response) return key;
@@ -156,19 +169,13 @@ export function registerV1(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const remaining = await afford(c, key);
     if (remaining instanceof Response) return remaining;
 
-    let first: Chosen;
+    let chain: Chosen[];
     try {
-      first = await deps.modelGateway.choose(key, body.model, speakerOf(key));
+      const first = await deps.modelGateway.choose(key, body.model);
+      chain = await deps.modelGateway.chain(key, first);
     } catch (error) {
-      return refuse(
-        c,
-        404,
-        error instanceof Error ? error.message : `${body.model} is not a model this key may use`,
-        "invalid_request_error",
-        "model_not_found",
-      );
+      return noModel(c, error, body.model);
     }
-    const chain = await deps.modelGateway.chain(key, first, speakerOf(key));
     const { system, messages } = toMessages(body);
     const settings = toSettings(body);
     const id = completionId();
@@ -335,12 +342,8 @@ export function registerV1(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     if (remaining instanceof Response) return remaining;
     const texts = typeof body.input === "string" ? [body.input] : body.input;
     try {
-      const { vectors, profile } = await deps.modelGateway.embed({
-        key,
-        name: body.model,
-        texts,
-        userId: speakerOf(key),
-      });
+      const profile = await deps.modelGateway.named(key, body.model);
+      const vectors = await deps.modelGateway.embed(key, profile, texts);
       // Embeddings are priced per input token and nobody reports them; the ledger records the
       // call with what it knows, which is how many texts went in.
       const input = texts.reduce((sum, text) => sum + Math.ceil(text.length / 4), 0);
@@ -369,6 +372,7 @@ export function registerV1(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         }),
       );
     } catch (error) {
+      if (error instanceof PerchError) return noModel(c, error, body.model);
       deps.log.warn({ err: error }, "an embeddings call failed");
       return refuse(
         c,

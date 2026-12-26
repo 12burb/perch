@@ -13,7 +13,7 @@ import {
   type ProviderCredential,
   schema,
 } from "@perch/db";
-import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, ne, or, sql } from "drizzle-orm";
 
 const { modelProfiles, providerCredentials } = schema;
 
@@ -55,6 +55,28 @@ export function listCredentials(
       ),
     )
     .orderBy(asc(providerCredentials.provider), asc(providerCredentials.label));
+}
+
+/**
+ * The credentials here that are somebody's own, and not this person's: what a caller has to do
+ * without. Null is a caller who is nobody in particular, to whom every personal one is another's.
+ */
+export async function othersCredentials(
+  db: Db,
+  workspaceId: string,
+  userId: string | null,
+): Promise<Set<string>> {
+  const rows = await db
+    .select({ id: providerCredentials.id })
+    .from(providerCredentials)
+    .where(
+      and(
+        eq(providerCredentials.workspaceId, workspaceId),
+        eq(providerCredentials.scope, "user"),
+        ...(userId ? [ne(providerCredentials.ownerId, userId)] : []),
+      ),
+    );
+  return new Set(rows.map((row) => row.id));
 }
 
 export async function getCredential(db: Db, id: string): Promise<ProviderCredential | null> {

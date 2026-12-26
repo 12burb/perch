@@ -15,7 +15,7 @@
 import type { Bus } from "@perch/bus";
 import type { Db, ModelProfile, Project, RepoChunk } from "@perch/db";
 import { fsListResultSchema, fsReadResultSchema, type RunnerLink } from "@perch/events";
-import { EmbeddingError, embed } from "@perch/gateway";
+import { EmbeddingError } from "@perch/gateway";
 import {
   agentsDraft,
   chunkFile,
@@ -257,29 +257,22 @@ export class RepoIndexService {
     if (!(await this.mayRead(project, profile))) {
       return { count: 0, skipped: "the policy keeps that embedding model out of this project" };
     }
-    const credential = profile.credentialId
-      ? await this.deps.brains.credentialFor(workspaceId, userId, profile.credentialId)
-      : null;
-    if (profile.credentialId && !credential) {
+    if (!(await this.deps.brains.usable(profile, userId))) {
       return { count: 0, skipped: "that embedding brain's credential is not this caller's to use" };
     }
-    const apiKey = credential ? await this.deps.brains.secretOf(credential) : null;
     let count = 0;
     for (let at = 0; at < chunks.length; at += EMBED_BATCH) {
       const slice = chunks.slice(at, at + EMBED_BATCH);
       try {
-        const vectors = await embed({
-          provider: credential?.provider ?? profile.provider,
-          model: profile.modelId,
-          input: slice.map((one) =>
+        const vectors = await this.deps.brains.embed(
+          profile,
+          userId,
+          slice.map((one) =>
             one.symbol
               ? `${one.path} ${one.symbol}\n${one.content}`
               : `${one.path}\n${one.content}`,
           ),
-          ...(credential?.baseUrl ? { baseUrl: credential.baseUrl } : {}),
-          ...(apiKey ? { apiKey } : {}),
-          ...(credential ? { fetch: this.deps.brains.fetchFor(credential) } : {}),
-        });
+        );
         for (let i = 0; i < slice.length; i++) {
           const chunk = slice[i];
           const vector = vectors[i];
@@ -326,23 +319,9 @@ export class RepoIndexService {
   ): Promise<Hit[]> {
     const profile = await this.embeddingProfile(input.project.workspaceId);
     if (!profile || !(await this.mayRead(input.project, profile))) return [];
+    if (!(await this.deps.brains.usable(profile, input.userId))) return [];
     try {
-      const credential = profile.credentialId
-        ? await this.deps.brains.credentialFor(
-            input.project.workspaceId,
-            input.userId,
-            profile.credentialId,
-          )
-        : null;
-      const apiKey = credential ? await this.deps.brains.secretOf(credential) : null;
-      const [vector] = await embed({
-        provider: credential?.provider ?? profile.provider,
-        model: profile.modelId,
-        input: [input.query],
-        ...(credential?.baseUrl ? { baseUrl: credential.baseUrl } : {}),
-        ...(apiKey ? { apiKey } : {}),
-        ...(credential ? { fetch: this.deps.brains.fetchFor(credential) } : {}),
-      });
+      const [vector] = await this.deps.brains.embed(profile, input.userId, [input.query]);
       if (!vector) return [];
       return await searchVector(this.deps.db, {
         projectId: input.project.id,

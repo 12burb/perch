@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { schema } from "@perch/db";
+import { schema, type UsageEvent } from "@perch/db";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
@@ -63,6 +63,98 @@ async function v1(path: string, init: { token?: string; json?: unknown } = {}) {
   return res;
 }
 
+/** Somebody else in the workspace: their id, and the cookie that makes `call` theirs. */
+async function join(name: string): Promise<{ id: string; cookie: string }> {
+  const owner = cookie;
+  const email = `${name.toLowerCase()}-gateway@perch.test`;
+  const invite = (await call(`/api/workspaces/${ws}/invites`, {
+    method: "POST",
+    json: { email, role: "admin" },
+  })) as { body: { accept_url: string } };
+  const signed = await fetch(`${base}/api/auth/sign-up/email`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: base },
+    body: JSON.stringify({ name, email, password: "correct horse battery staple" }),
+  });
+  const theirs = cookiesFrom(signed);
+  try {
+    cookie = theirs;
+    const id = ((await call("/api/me")).body as { id: string }).id;
+    const token = invite.body.accept_url.split("/invite/")[1] ?? "";
+    expect((await call(`/api/invites/${token}/accept`, { method: "POST" })).status).toBe(200);
+    return { id, cookie: theirs };
+  } finally {
+    cookie = owner;
+  }
+}
+
+/** The same as whoever's cookie it is, for as long as `work` takes. */
+async function as<T>(theirs: string, work: () => Promise<T>): Promise<T> {
+  const mine = cookie;
+  cookie = theirs;
+  try {
+    return await work();
+  } finally {
+    cookie = mine;
+  }
+}
+
+/** A brain on the stand-in, whose model's name says what the stand-in does. */
+async function brain(json: {
+  name: string;
+  model_id: string;
+  provider?: string;
+  credential_id?: string;
+  fallbacks?: string[];
+}): Promise<string> {
+  const made = await call(`/api/workspaces/${ws}/model-profiles`, {
+    method: "POST",
+    json: { provider: "custom", credential_id: goodId, ...json },
+  });
+  expect(made.status, made.text).toBe(201);
+  return (made.body as { id: string }).id;
+}
+
+/** A credential of whoever is calling, for them alone. */
+async function personalCredential(label: string): Promise<string> {
+  const made = await call(`/api/workspaces/${ws}/credentials`, {
+    method: "POST",
+    json: { provider: "custom", kind: "endpoint", scope: "user", label, base_url: providerUrl },
+  });
+  expect(made.status, made.text).toBe(201);
+  return (made.body as { id: string }).id;
+}
+
+/** A key, and the id its spending is filed under. */
+async function mint(
+  json: Record<string, unknown> = {},
+): Promise<{ token: string; id: string; spent: () => Promise<UsageEvent[]> }> {
+  const minted = await call(`/api/workspaces/${ws}/virtual-keys`, {
+    method: "POST",
+    json: { name: "A key", subject_type: "external", ...json },
+  });
+  expect(minted.status, minted.text).toBe(201);
+  const body = minted.body as { key: string; virtual_key: { id: string } };
+  const { id } = body.virtual_key;
+  return {
+    token: body.key,
+    id,
+    spent: () =>
+      booted.db.db
+        .select()
+        .from(schema.usageEvents)
+        .where(eq(schema.usageEvents.virtualKeyId, id))
+        .orderBy(schema.usageEvents.ts),
+  };
+}
+
+const HELLO = [{ role: "user", content: "How do I build a nest?" }];
+
+/** One chat with a model, streamed or not. */
+function chat(token: string, model: string, more: Record<string, unknown> = {}): Promise<Response> {
+  return v1("/v1/chat/completions", { token, json: { model, messages: HELLO, ...more } });
+}
+
 beforeAll(async () => {
   // An OpenAI-compatible provider, which is what a workspace credential points at.
   provider = Bun.serve({
@@ -70,6 +162,13 @@ beforeAll(async () => {
     async fetch(request) {
       const url = new URL(request.url);
       if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "stub-1" }] });
+      if (url.pathname.endsWith("/embeddings")) {
+        const body = (await request.json()) as { model: string; input: string[] };
+        asked.push(JSON.stringify(body.input));
+        return Response.json({
+          data: body.input.map((_, index) => ({ index, embedding: [1, index] })),
+        });
+      }
       if (!url.pathname.endsWith("/chat/completions")) return new Response("no", { status: 404 });
       const body = (await request.json()) as {
         messages: { role: string; content: unknown }[];
@@ -436,75 +535,22 @@ describe("the gateway at /v1 (task 4.1)", () => {
   }, 60_000);
 
   test("a key for a person or a bot answers only while they are in the workspace (ADR-0199)", async () => {
-    const owner = cookie;
-    const email = "robin-gateway@perch.test";
-    const invite = (await call(`/api/workspaces/${ws}/invites`, {
-      method: "POST",
-      json: { email, role: "admin" },
-    })) as { body: { accept_url: string } };
-    const signed = await fetch(`${base}/api/auth/sign-up/email`, {
-      method: "POST",
-      headers: { "content-type": "application/json", origin: base },
-      body: JSON.stringify({ name: "Robin", email, password: "correct horse battery staple" }),
+    const { id: robin, cookie: robins } = await join("Robin");
+    // Robin's own provider key, behind a brain only a key that Robin minted for themselves can use.
+    const forRobin = await as(robins, async () => {
+      const credential_id = await personalCredential("Robin's");
+      await brain({ name: "robins", model_id: "stub-1", credential_id });
+      return (await mint({ subject_type: "user", subject_id: robin })).token;
     });
-    cookie = cookiesFrom(signed);
-    const robin = ((await call("/api/me")).body as { id: string }).id;
-    const token = invite.body.accept_url.split("/invite/")[1] ?? "";
-    expect((await call(`/api/invites/${token}/accept`, { method: "POST" })).status).toBe(200);
-    // Robin's own provider key, behind a brain only a key that speaks for Robin can use.
-    const personal = (await call(`/api/workspaces/${ws}/credentials`, {
-      method: "POST",
-      json: {
-        provider: "custom",
-        kind: "endpoint",
-        scope: "user",
-        label: "Robin's",
-        base_url: providerUrl,
-      },
-    })) as { body: { id: string } };
-    expect(
-      (
-        await call(`/api/workspaces/${ws}/model-profiles`, {
-          method: "POST",
-          json: {
-            name: "robins",
-            provider: "custom",
-            model_id: "stub-1",
-            credential_id: personal.body.id,
-          },
-        })
-      ).status,
-    ).toBe(201);
-    cookie = owner;
 
-    const mint = async (subject_type: string, subject_id?: string) => {
-      const minted = await call(`/api/workspaces/${ws}/virtual-keys`, {
-        method: "POST",
-        json: {
-          name: `for a ${subject_type}`,
-          subject_type,
-          ...(subject_id ? { subject_id } : {}),
-        },
-      });
-      expect(minted.status).toBe(201);
-      return (minted.body as { key: string }).key;
-    };
     const bot = (
       (await call(`/api/workspaces/${ws}/bots`, {
         method: "POST",
         json: { name: "Scout", handle: "scout" },
       })) as { status: number; text: string; body: { id: string } }
     ).body.id;
-    const [forRobin, forBot, forNobody] = [
-      await mint("user", robin),
-      await mint("bot", bot),
-      await mint("external"),
-    ];
-    const chat = (one: string, model: string) =>
-      v1("/v1/chat/completions", {
-        token: one,
-        json: { model, messages: [{ role: "user", content: "hello" }] },
-      });
+    const forBot = (await mint({ subject_type: "bot", subject_id: bot })).token;
+    const forNobody = (await mint()).token;
     expect((await chat(forRobin, "robins")).status).toBe(200);
     expect((await chat(forBot, "chat")).status).toBe(200);
 
@@ -575,5 +621,133 @@ describe("the gateway at /v1 (task 4.1)", () => {
     expect(body.error.code).toBe("budget_exceeded");
     expect(body.error.type).toBe("insufficient_quota");
     expect(res.headers.get("perch-budget-remaining")).toBe("0");
+  }, 60_000);
+});
+
+/** Every ledger row of a key, once there are `count` of them. */
+async function rowsOf(key: { spent: () => Promise<UsageEvent[]> }, count: number) {
+  const deadline = Date.now() + 5_000;
+  let rows = await key.spent();
+  while (rows.length < count && Date.now() < deadline) {
+    await Bun.sleep(25);
+    rows = await key.spent();
+  }
+  expect(rows).toHaveLength(count);
+  return rows;
+}
+
+describe("whose credentials a key reaches", () => {
+  let theirs: Awaited<ReturnType<typeof join>>;
+
+  beforeAll(async () => {
+    theirs = await join("Finch");
+    // Finch's own provider key behind two brains: one alone on its model, and one that shares it
+    // with a workspace brain further down the alphabet.
+    await as(theirs.cookie, async () => {
+      const credential_id = await personalCredential("Finch's");
+      await brain({ name: "finches", model_id: "finch-only", credential_id });
+      await brain({ name: "aa-finches", model_id: "shared-model", credential_id });
+    });
+    await brain({ name: "zz-shared", model_id: "shared-model" });
+  }, 60_000);
+
+  test("a key somebody else minted in a person's name does not reach that person's own credential", async () => {
+    const byAdmin = await mint({ subject_type: "user", subject_id: theirs.id });
+    const byThemselves = await as(theirs.cookie, () =>
+      mint({ subject_type: "user", subject_id: theirs.id }),
+    );
+    const before = asked.length;
+    const refused = await chat(byAdmin.token, "finches");
+    expect(refused.status).toBe(404);
+    expect(asked).toHaveLength(before);
+    // It is still their key everywhere else: it answers, and the spending is filed under them.
+    expect((await chat(byAdmin.token, "chat")).status).toBe(200);
+    expect((await rowsOf(byAdmin, 1))[0]).toMatchObject({ actorType: "user", actorId: theirs.id });
+    expect((await chat(byThemselves.token, "finches")).status).toBe(200);
+  }, 60_000);
+
+  test("a model id goes to the brain the key can use, and the list leaves out the one it cannot", async () => {
+    const { token } = await mint();
+    expect((await chat(token, "custom/shared-model")).status).toBe(200);
+    expect((await chat(token, "shared-model", { stream: true })).status).toBe(200);
+    const listed = (await (await v1("/v1/models", { token })).json()) as { data: { id: string }[] };
+    const ids = listed.data.map((one) => one.id);
+    expect(ids).toContain("zz-shared");
+    expect(ids).not.toContain("aa-finches");
+    expect(ids).not.toContain("finches");
+  }, 60_000);
+
+  test("text for a personal embedding brain goes nowhere at all", async () => {
+    const { token } = await mint();
+    const before = asked.length;
+    const res = await v1("/v1/embeddings", {
+      token,
+      json: { model: "finches", input: "not for anybody else" },
+    });
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe("model_not_found");
+    expect(asked).toHaveLength(before);
+  }, 60_000);
+
+  test("a credential that cannot be read is the gateway's failure, not a model that is not there", async () => {
+    const made = await call(`/api/workspaces/${ws}/credentials`, {
+      method: "POST",
+      json: {
+        provider: "custom",
+        kind: "endpoint",
+        scope: "workspace",
+        label: "Scrambled",
+        base_url: providerUrl,
+        secret: "sk-will-be-scrambled",
+      },
+    });
+    const { id } = made.body as { id: string };
+    await brain({ name: "scrambled", model_id: "stub-1", credential_id: id });
+    await booted.db.db
+      .update(schema.providerCredentials)
+      .set({ ciphertext: new Uint8Array(48) })
+      .where(eq(schema.providerCredentials.id, id));
+    const { token } = await mint();
+    for (const res of [
+      await chat(token, "scrambled"),
+      await v1("/v1/embeddings", { token, json: { model: "scrambled", input: "hello" } }),
+    ]) {
+      expect(res.status).toBe(502);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(
+        "upstream_failed",
+      );
+    }
+  }, 60_000);
+
+  test("a key is not minted for somebody who is not here, or for a brain that is not", async () => {
+    const nobody = crypto.randomUUID();
+    const elsewhere = (
+      (await call("/api/workspaces", { method: "POST", json: { name: "Another Nest" } })).body as {
+        id: string;
+      }
+    ).id;
+    const theirBot = (
+      (await call(`/api/workspaces/${elsewhere}/bots`, {
+        method: "POST",
+        json: { name: "Away", handle: "away" },
+      })) as { body: { id: string } }
+    ).body.id;
+    for (const wrong of [
+      { subject_type: "user", subject_id: nobody },
+      { subject_type: "bot", subject_id: nobody },
+      { subject_type: "bot", subject_id: theirBot },
+      { subject_type: "runner", subject_id: nobody },
+      { subject_type: "external", subject_id: theirs.id },
+      { subject_type: "external", models: ["chat", "no-such-brain"] },
+    ]) {
+      const res = await call(`/api/workspaces/${ws}/virtual-keys`, {
+        method: "POST",
+        json: { name: "Wrong", ...wrong },
+      });
+      expect(res.status, JSON.stringify(wrong)).toBe(422);
+      if ("models" in wrong) expect(res.text).toContain("no-such-brain");
+    }
+    // A name is matched the way a call matches it, whatever its case.
+    await mint({ models: ["CHAT"] });
   }, 60_000);
 });

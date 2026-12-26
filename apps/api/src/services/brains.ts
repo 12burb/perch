@@ -21,6 +21,7 @@ import {
   CatalogError,
   type CatalogModel,
   detectOllama,
+  embed,
   type LanguageModel,
   listModels,
   modelFor,
@@ -410,11 +411,36 @@ export class BrainsService {
   }
 
   /**
+   * Text as vectors on this brain. A credential that is somebody else's is a
+   * refusal, as it is for a chat: going on without it would send the text to the provider's own
+   * address instead of the one the brain is for.
+   */
+  async embed(
+    profile: ModelProfile,
+    userId: string,
+    input: readonly string[],
+  ): Promise<number[][]> {
+    if (!profile.credentialId) {
+      return embed({ provider: profile.provider, model: profile.modelId, input });
+    }
+    const credential = await this.credentialFor(profile.workspaceId, userId, profile.credentialId);
+    if (!credential) throw PerchError.validation(NOT_YOURS, { profile: profile.name });
+    return embed({
+      provider: credential.provider,
+      model: profile.modelId,
+      input,
+      baseUrl: credential.baseUrl,
+      apiKey: await this.secret(credential),
+      fetch: this.fetchFor(credential),
+    });
+  }
+
+  /**
    * What makes the requests on this credential. A base URL a member typed is checked on every call
    * and every redirect, not only when it was saved: its name can move and its server can redirect
    * (ADR-0173). The operator's own URLs and the providers' defaults use the platform's fetch.
    */
-  fetchFor(credential: ProviderCredential): FetchLike | undefined {
+  private fetchFor(credential: ProviderCredential): FetchLike | undefined {
     const { provider, baseUrl } = credential;
     if (!baseUrl || this.operatorConfigured(provider, baseUrl)) return this.deps.fetch;
     return outboundFetch({
@@ -422,14 +448,6 @@ export class BrainsService {
       transport: this.deps.fetch,
       ...OUTBOUND_WORK,
     });
-  }
-
-  /**
-   * The credential's key, decrypted for one call. Public so the repo index can embed with the
-   * workspace's brain (task 2.17); it is handed to a provider request and nowhere else.
-   */
-  async secretOf(row: ProviderCredential): Promise<string> {
-    return this.secret(row);
   }
 
   private policy(): OutboundPolicy {
