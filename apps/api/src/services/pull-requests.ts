@@ -67,7 +67,7 @@ export async function pushCredential(
     connectionId,
   );
   if (!connection) throw PerchError.notFound("connection");
-  return deps.connections.gitCredential(connection, project.repoUrl, link.id);
+  return deps.connections.gitCredential(connection, project.repoUrl, link.id, "push");
 }
 
 /** What a runner from before `kind: "connection"` answers a push that has one (ADR-0200). */
@@ -173,7 +173,7 @@ export async function openPullRequest(
   // On a member's own machine the push goes out on that machine's git sign-in, and the token stays
   // here for the provider's API: opening the pull request is the api's to do either way.
   const credential = (await deps.connections.mayHold(connection, input.link.id))
-    ? await deps.connections.gitCredential(connection, project.repoUrl, input.link.id)
+    ? await deps.connections.gitCredential(connection, project.repoUrl, input.link.id, "push")
     : null;
   const token =
     credential?.token ?? (await deps.connections.repositoryToken(connection, project.repoUrl));

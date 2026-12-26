@@ -47,6 +47,18 @@ repositories. What the project's `repo_url` says makes no difference to where th
 push goes to whatever the checkout's `origin` is, and the runner checks that too, just before it
 pushes.
 
+**https and ssh addresses.** A token goes over https, so a clone on a connection needs the
+repository's https address. After that the two are one repository: a project whose address is the ssh
+one (cloned with the deploy key, say) can be pushed and have pull requests opened on a connection, as
+long as `origin` in the checkout is the https one. When it is not, the refusal says so; in the
+project's terminal, `git remote set-url origin https://github.com/you/nest.git` changes it.
+
+A host name that only an ssh config knows, such as `git@github.com-work:you/nest.git`, is refused:
+Perch cannot tell which host it stands for. Give the project the repository's https address instead,
+with **Change address** in the [Git panel](./git.md#the-repositorys-address). To push such a project
+on a connection as well, clone it again from that address: the runner sends a credential only to the
+host it cloned from.
+
 **A machine a member connected** (`perch runner connect`) is another host as well: what it is sent
 is its owner's to read. It is given the token of its owner's own connections. A clone on the
 workspace's connection, or with the workspace's deploy key, runs on the workspace's runner instead,

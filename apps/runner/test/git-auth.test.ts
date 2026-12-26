@@ -151,6 +151,26 @@ describe("what a credentialed git run is told (the https case)", () => {
     expect(auth.config.join("\n")).not.toContain(TOKEN);
   });
 
+  test("a connection's push that would go over ssh is told what to do about it", () => {
+    const connection = {
+      kind: "connection" as const,
+      token: TOKEN,
+      origins: ["https://api.octocorp.ghe.com", "https://octocorp.ghe.com"],
+    };
+    // The same host by the other way in: the remote is what has to change, and to which address.
+    expect(() => assertPushRemote(connection, "git@octocorp.ghe.com:o/r.git", null)).toThrow(
+      /goes over https.*git remote set-url origin https:\/\/octocorp\.ghe\.com\//,
+    );
+    // A host this connection is not for, or a name for one that only an ssh config knows.
+    expect(() => assertPushRemote(connection, "git@ghe-work:o/r.git", null)).toThrow(
+      /not sent there.*ghe-work is a name from an ssh config.*https address/,
+    );
+    // Neither is any help where the remote is somewhere else altogether.
+    expect(() => assertPushRemote(connection, "https://evil.example/r.git", null)).toThrow(
+      /its token is not sent there$/,
+    );
+  });
+
   test("a repository's own proxy, CA or TLS setting is refused; a global or system one is not a member's", () => {
     const listing = [
       "system\tsafe.directory=*",

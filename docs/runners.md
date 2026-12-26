@@ -161,7 +161,8 @@ verification or a pinned address for the transport.
 
 A push on a connection says more (ADR-0200): its `origins` come from the connection, and every URL
 the push would reach has to be on one of them, whether or not this runner has a record of the
-project. It is a `kind` of its own so that a runner from before it refuses the request rather than
+project. That is what decides, not the address the api has for the project; an `origin` that is an ssh
+one is refused with the command that makes it the https one. It is a `kind` of its own so that a runner from before it refuses the request rather than
 pushing without looking; the api then answers that the runner is out of date.
 
 ## fs, git, ports, and exec on a runner (task 1.5)

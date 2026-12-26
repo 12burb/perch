@@ -7927,6 +7927,10 @@ program is started in. ADR-0171 had written the first one down as the api's to d
 - **One helper, before the mint.** `ConnectionsService.gitCredential` serves clones, pushes, Open PR and
   an agent bot's shipping, `repositoryToken` the calls about pull requests. A wrong host, or a provider
   with no `git_hosts`, is a 422 naming both sides. A clone gets it before there is a project.
+- **A clone goes to the project's address, and a push does not.** So a clone wants the https one, and for a
+  push or Open PR the project may be known by its ssh address, as after a clone with the deploy key: the right
+  host is enough, and the runner looks at the URL git really pushes to. A name out of somebody's ssh config
+  (`github.com-work`) is a host like any other to Perch, and stays refused; the message says so.
 - **The runner holds the push to it.** A push reaches the checkout's remote, which a member changes in
   a terminal. `git.push` takes `auth: {kind: "connection", token, origins}` (additive to §7.6) and every
   push URL has to be on one of the origins, which ends ADR-0171's trust on first use. It is a kind of
