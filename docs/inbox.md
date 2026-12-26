@@ -56,4 +56,7 @@ POST /api/inbox/{id}/resolve
 POST /api/inbox/{id}/snooze   { until?: <RFC 3339> }
 ```
 
+Opening an item goes to the thing itself: a mention opens the channel at the message that names you, in
+its thread when it is a reply; a paused thread and a bot's question open the thread they are in.
+
 Items arrive live on the `inbox:<user>` WS topic, which is that person's alone.

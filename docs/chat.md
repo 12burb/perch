@@ -108,11 +108,54 @@ so a client also knows its message when it sees it in the flow before it has had
 (ADR-0208). Without a `client_id` every `POST` is a new message, as it always was. Storing a message,
 counting its reply and counting its mentions are one transaction: an error means nothing was said.
 
+### What happens between Send and sent
+
+In the web app a message goes into an outbox first, and leaves it when the api has answered with the
+message it became (`apps/web/src/chat/outbox.ts`). It is in the flow all that time, at the end, saying
+how it stands: sending, not sent yet, or refused with the reason; the last two have Try again, Edit
+(back into the box) and Discard, which asks. The outbox is in the browser's storage, under the person
+who wrote it, so it outlives a change of channel, a reload and a closed tab.
+
+- **In order.** A channel's messages go one at a time. When there is no answer the first one waits and
+  the rest wait behind it. A refusal is about one message, and the next one goes.
+- **Once.** Each carries its `client_id`, so trying again is safe, from another tab as well.
+- **By itself.** What had no answer is tried again when the browser or the socket is back, when the
+  page is looked at again, and in between after 3 seconds, doubling to a minute. An api that answers
+  and fails gives the message back after four tries.
+- **Not much later.** When a page is opened more than an hour after Send, nothing is sent unasked: the
+  message is shown, and its author says whether it still goes.
+- **In one chat.** In a new chat with a bot, the first message to arrive is the one the others hang
+  off, so what is said before it has arrived waits for it.
+
+An attachment is uploaded first and is a message from then on; the upload itself is not kept.
+
 ### The address of a message
 
 `/<workspace>/home/<channel>?message=<id>` opens a channel at a message, and in its thread when it is
 a reply; `?thread=<root id>` opens the channel with that thread beside it. It is what an inbox item, a
 push notification, a message's unfurl card and "Open full" in search point at.
+
+### Reading along
+
+The web app has a *window* of a conversation: a run of messages with nothing missing inside it. It
+opens at the end with the newest 100, reads 100 more as the reader comes near the top, and keeps what
+is on screen where it is. A thread is read the same way, and shows the message it answers once it has
+been read that far back. A link to an old message opens the part around it, and "Jump to the latest"
+goes to the end.
+
+Events say which message changed, not what it says now, so the app reads the messages they name, by id
+and all of a burst in one request; more than a hundred at once are one reading of what is on screen.
+A gap the socket cannot replay has every query on screen read once, and so has whatever was read before
+the socket's first subscription was confirmed: something may have been said in between.
+
+### What a message may say
+
+Text is Markdown: the renderer a README gets (`apps/web/src/code/markdown.tsx`), so HTML is shown and
+never run. A line break is one. Links lead to `http`, `https` and `mailto` addresses and to paths in
+this Perch; anything else is only its words. An image is a link to the image, because loading it would
+tell whoever posted it who had read the message. A fenced block whose first line names a file
+(` ```ts src/app.ts `, with `:12` for a line) has **Open in IDE** in a channel that belongs to a
+project; one that names none has nothing to open.
 
 ### Threads
 
@@ -132,7 +175,9 @@ message's history with it: `…/edits` of a deleted message is empty, and a rewr
 the second changes nothing, takes nothing off the thread's count, and publishes nothing (ADR-0174).
 
 An **archived** channel is a record. Nobody edits a message in it, and only an admin
-(`messages.moderate`) takes one down; everybody else is answered 409.
+(`messages.moderate`) takes one down; everybody else is answered 409. The app says that it is archived
+and offers neither a composer nor anything else that would be refused; saving a message for later still
+works.
 
 ### Pins, bookmarks, and what is unread
 
@@ -145,7 +190,9 @@ points at stops being listed when you can no longer read it there. It is a page,
 The unread count is every message in the channel's flow that arrived after the one you last read —
 not your own, not deleted ones, and **not replies in a thread**, because a reply is not in the flow
 and reading the channel could never clear it. Reading is the client saying where it has got to:
-`POST …/read` with the last message it has shown you.
+`POST …/read` with the last message it has shown you. Shown means on screen: the web app says it when
+the end of the conversation is in view in a tab that is, so a channel left open in the background, or
+read further up, keeps what arrived meanwhile as unread.
 
 ### Mentions
 
@@ -258,7 +305,7 @@ nobody has posted yet is its uploader's alone.
 
 Every Perch object has an identifier (spec §1), and pasting one in a message turns it into a card:
 `session:8f2c`, `project:NEST`, `channel:general`, `message:<id>`, or the same thing longhand as a
-`perch://` link. The client collects the identifiers on screen and asks
+`perch://` link. The client collects the identifiers on screen, the newest twenty, and asks
 `POST /api/workspaces/{ws}/unfurl` once for the page; the api answers with a card for each — a
 title, a line under it, and where it lives — and with nothing at all for anything the caller could
 not have opened anyway. A private channel unfurls for the people in it and for nobody else, and an
@@ -324,7 +371,7 @@ in, and — for files — the messages in those channels that point at them. Nar
 the code lane, because an index belongs to a project rather than to a conversation.
 
 The Search tab draws the results with the matched words marked, and opens one as a **peek** with
-"Open full" to the channel it was said in, because leaving the page loses the list of results. A code
+"Open full" to the message where it was said, because leaving the page loses the list of results. A code
 hit is a link instead: it opens the file at the line, in Code mode.
 
 A search of 100,000 messages answers in about 50 ms (the acceptance is 150 ms). Two queries do it:

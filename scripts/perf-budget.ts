@@ -208,7 +208,11 @@ export function sampleEnvelopes(): Array<{ type: string; bytes: number }> {
  * forget: a file with a scroll container and a `.map(` that is not registered fails the audit.
  */
 export const LIST_SURFACES = [
-  { file: "apps/web/src/chat/transcript.tsx", list: "a channel's messages, and a thread's", how: "virtualized" },
+  {
+    file: "apps/web/src/chat/transcript.tsx",
+    list: "a channel's messages, and a thread's",
+    how: "virtualized",
+  },
   {
     file: "apps/web/src/chat/search.tsx",
     list: "search results, in every lane",

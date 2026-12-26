@@ -227,7 +227,7 @@ export async function getMessageRow(
 const CLIENT_PART = 17;
 const clientPart = (id: string) => id.slice(-CLIENT_PART).toLowerCase();
 
-/** How far a client's clock may be behind before a message it sends again is not recognized. */
+/** How far ahead a client's clock may be for a message it sends again days later to be recognized. */
 const CLOCK_SLACK_MS = 24 * 3600 * 1000;
 
 /** When a UUIDv7 was made, by the clock of whoever made it. */
