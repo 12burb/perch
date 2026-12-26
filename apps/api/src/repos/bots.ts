@@ -16,7 +16,7 @@ import type {
   NewBotToolCall,
 } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, asc, desc, eq, gte, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, ne, notExists, or, type SQL, sql } from "drizzle-orm";
 
 const {
   bots,
@@ -274,6 +274,35 @@ export async function listRuns(db: Db, botId: string, limit = 50): Promise<BotRu
     .limit(Math.min(Math.max(limit, 1), 200));
 }
 
+/**
+ * What a run's `triggerRef` may be shown as to somebody who opens only `visible` channels: the
+ * message or the room it names when it is in one of those, and nothing otherwise. A schedule's is
+ * its cron, which the bot's spec says anyway.
+ */
+export async function shownTriggerRefs(
+  db: Db,
+  runs: BotRun[],
+  visible: string[],
+): Promise<Map<string, string | null>> {
+  const refs = runs.flatMap((run) =>
+    run.triggerRef && !["schedule", "channel_join"].includes(run.trigger) ? [run.triggerRef] : [],
+  );
+  const said =
+    refs.length > 0 && visible.length > 0
+      ? await db
+          .select({ id: messages.id })
+          .from(messages)
+          .where(and(inArray(messages.id, refs), inArray(messages.channelId, visible)))
+      : [];
+  const shown = new Set([...visible, ...said.map((row) => row.id)]);
+  return new Map(
+    runs.map((run) => {
+      const open = run.trigger === "schedule" || shown.has(run.triggerRef ?? "");
+      return [run.id, open ? run.triggerRef : null];
+    }),
+  );
+}
+
 /** What this bot has spent since a moment, and how many times it has run since another. */
 export async function spending(
   db: Db,
@@ -321,6 +350,9 @@ export async function keepMemory(
 /**
  * What the bot kept, nearest first. With an embedding that is cosine distance; without one it is
  * the words themselves, which is what a Perch with no embedding model has (ADR-0096).
+ *
+ * A `global` memory whose message was said in a room not everybody can open is found only from that
+ * room, `channelId` (ADR-0198). They are no longer written; this is for the ones that already were.
  */
 export async function recallMemories(
   db: Db,
@@ -328,13 +360,26 @@ export async function recallMemories(
     botId: string;
     query: string;
     scopes: string[];
+    channelId: string;
     embedding?: number[] | null;
     limit: number;
   },
 ): Promise<BotMemory[]> {
   const limit = Math.min(Math.max(input.limit, 1), 20);
-  const where = [eq(botMemories.botId, input.botId)];
+  const where: (SQL | undefined)[] = [eq(botMemories.botId, input.botId)];
   if (input.scopes.length > 0) where.push(inArray(botMemories.scope, input.scopes));
+  const elsewhere = db
+    .select({ id: messages.id })
+    .from(messages)
+    .innerJoin(channels, eq(channels.id, messages.channelId))
+    .where(
+      and(
+        eq(messages.id, botMemories.sourceMessageId),
+        ne(channels.type, "public"),
+        ne(channels.id, input.channelId),
+      ),
+    );
+  where.push(or(ne(botMemories.scope, "global"), notExists(elsewhere)));
   if (input.embedding) {
     return db
       .select()

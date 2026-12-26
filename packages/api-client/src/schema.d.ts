@@ -16070,7 +16070,7 @@ export type components = {
             };
             /** @enum {string} */
             status: "active" | "paused" | "disabled";
-            /** @description Where it has been installed */
+            /** @description Where it has been installed, of the channels you can open */
             channels: string[];
             created_at: string;
         };

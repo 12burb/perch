@@ -21,6 +21,7 @@ import {
   listBots,
   listRuns,
   pendingBotToolCalls,
+  shownTriggerRefs,
 } from "../repos/bots.ts";
 import { scheduledJobsFor } from "../repos/jobs.ts";
 import { getMessage } from "../repos/messages.ts";
@@ -52,7 +53,9 @@ const botSchema = z
     orchestrator: z.boolean(),
     budget: budgetSchema,
     status: z.enum(["active", "paused", "disabled"]),
-    channels: z.array(z.uuid()).openapi({ description: "Where it has been installed" }),
+    channels: z.array(z.uuid()).openapi({
+      description: "Where it has been installed, of the channels you can open",
+    }),
     created_at: z.string(),
   })
   .openapi("Bot");
@@ -643,7 +646,15 @@ const nestInstallRoute = createRoute({
 });
 
 export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
-  const body = async (bot: Bot) => ({
+  /** The channels this person can open, which are the ones they are shown a bot in (ADR-0198). */
+  const roomsOf = async (ws: string, userId: string) =>
+    new Set(await visibleChannelIds(deps.db.db, ws, userId));
+
+  /**
+   * A bot, as one person sees it. The rooms they cannot open are left out: private channels, and
+   * other people's chats with it, which are not the bot's owner's to know about either.
+   */
+  const body = async (bot: Bot, rooms: ReadonlySet<string>) => ({
     id: bot.id,
     handle: bot.handle,
     name: bot.name,
@@ -654,7 +665,9 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     orchestrator: bot.orchestrator,
     budget: bot.budget,
     status: bot.status,
-    channels: (await deps.bots.installsOf(bot.id)).map((install) => install.channelId),
+    channels: (await deps.bots.installsOf(bot.id))
+      .map((install) => install.channelId)
+      .filter((id) => rooms.has(id)),
     created_at: bot.createdAt.toISOString(),
   });
 
@@ -688,8 +701,10 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   app.openapi(listRoute, async (c) => {
     const { ws } = c.req.valid("param");
     await authorize(c, deps, "bots.read", { type: "workspace", id: ws });
-    const rows = await listBots(deps.db.db, ws, currentUser(c).id);
-    return c.json({ bots: await Promise.all(rows.map(body)) }, 200);
+    const user = currentUser(c);
+    const rows = await listBots(deps.db.db, ws, user.id);
+    const rooms = await roomsOf(ws, user.id);
+    return c.json({ bots: await Promise.all(rows.map((bot) => body(bot, rooms))) }, 200);
   });
 
   app.openapi(createRouteDef, async (c) => {
@@ -711,13 +726,15 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       ...(input.orchestrator === undefined ? {} : { orchestrator: input.orchestrator }),
       by: actorOf(c),
     });
-    return c.json(await body(bot), 201);
+    return c.json(await body(bot, await roomsOf(ws, currentUser(c).id)), 201);
   });
 
   app.openapi(getRoute, async (c) => {
     const { ws, bot: id } = c.req.valid("param");
     await authorize(c, deps, "bots.read", { type: "workspace", id: ws });
-    return c.json(await body(await visible(ws, id, currentUser(c).id)), 200);
+    const user = currentUser(c);
+    const bot = await visible(ws, id, user.id);
+    return c.json(await body(bot, await roomsOf(ws, user.id)), 200);
   });
 
   app.openapi(patchRoute, async (c) => {
@@ -736,7 +753,7 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       ...(input.status === undefined ? {} : { status: input.status }),
       ...(input.orchestrator === undefined ? {} : { orchestrator: input.orchestrator }),
     });
-    return c.json(await body(updated), 200);
+    return c.json(await body(updated, await roomsOf(ws, currentUser(c).id)), 200);
   });
 
   app.openapi(deleteRoute, async (c) => {
@@ -755,7 +772,7 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     // Putting a bot somewhere is putting it in a channel you are in yourself.
     const channel = await channelFor(deps, ws, input.channel_id, user.id);
     await deps.bots.install(bot, channel, actorOf(c));
-    return c.json(await body(bot), 200);
+    return c.json(await body(bot, await roomsOf(ws, user.id)), 200);
   });
 
   app.openapi(uninstallRoute, async (c) => {
@@ -764,7 +781,7 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const bot = await mine(c, ws, id);
     const channel = await channelFor(deps, ws, channelId, currentUser(c).id);
     await deps.bots.uninstall(bot, channel, actorOf(c));
-    return c.json(await body(bot), 200);
+    return c.json(await body(bot, await roomsOf(ws, currentUser(c).id)), 200);
   });
 
   app.openapi(dmRoute, async (c) => {
@@ -869,9 +886,15 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { ws, bot: id } = c.req.valid("param");
     const { limit } = c.req.valid("query");
     await authorize(c, deps, "bots.read", { type: "workspace", id: ws });
-    const bot = await visible(ws, id, currentUser(c).id);
+    const user = currentUser(c);
+    const bot = await visible(ws, id, user.id);
     const rows = await listRuns(deps.db.db, bot.id, limit ?? 50);
-    return c.json({ runs: rows.map(runBody) }, 200);
+    const open = await visibleChannelIds(deps.db.db, ws, user.id);
+    const refs = await shownTriggerRefs(deps.db.db, rows, open);
+    return c.json(
+      { runs: rows.map((row) => runBody({ ...row, triggerRef: refs.get(row.id) ?? null })) },
+      200,
+    );
   });
 
   app.openapi(listTokensRoute, async (c) => {

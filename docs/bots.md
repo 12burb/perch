@@ -30,6 +30,10 @@ and a bot cannot take a person's.
 | `POST …/bots/{bot}/test` `{text, channel_id}` | ask it something without saying it in the channel |
 | `GET …/bots/{bot}/runs` | what it has done, and what each turn cost |
 
+A bot's `channels` are the ones **you** can open. A private channel you are not in, and somebody
+else's chat with the bot, are left out for everybody, the bot's owner and admins included; a run set
+off in one of those is on the ledger without saying where (`trigger_ref: null`).
+
 Installing a bot makes it a **member of the channel**: it reads what is said there and writes as
 itself, with its own name and a `BOT` badge beside it. Taking it out takes the membership with it.
 
@@ -95,7 +99,32 @@ its persona.
 
 **Memory.** `window` is how much of the thread it is shown. `remember` and `recall` keep short facts
 between turns; with an embedding model configured they are matched by meaning, and without one by
-the words themselves (ADR-0096).
+the words themselves (ADR-0096). What a bot is told in a public channel it can recall anywhere. What
+it is told in a private channel, a chat or a group it recalls only there.
+
+## Who a bot acts for
+
+A bot acts for **the person who asked it** (ADR-0198): whoever wrote the message or put the reaction
+there. When a bot tags another one, the second acts for the person the first was acting for, however
+long the chain gets.
+
+It matters when a bot is in more rooms than the person is. In the room it was asked in, it reads and
+writes as it always has. Anywhere else, `chat_read` and `chat_post` need three things:
+
+- the bot is installed there;
+- the person could do it themselves: open the channel to have it read, be in it to have something
+  posted;
+- it is a channel. A DM or a group is never read or written from another room, not even by the person
+  whose chat it is.
+
+A bot that may not is told there is no such channel, whichever of the three it was; only a public
+channel the person has not joined says so. With **nobody behind the turn** (a schedule, a webhook,
+the bot's own arrival, or a tag from a bot that runs outside Perch) it has the room it is in and the
+public channels it is installed in.
+
+This is about what one member can get out of a shared bot. Whoever writes a bot's persona still
+decides what it does with what it hears, so putting a bot in a private channel, or chatting with
+one, trusts its owner.
 
 ## A bot that lives in a repository
 
@@ -217,6 +246,8 @@ triggers:
     catch_up: true             # the default
     catch_up_grace_minutes: 60
 ```
+
+A schedule can run in its owner's own chat with the bot. It never runs in somebody else's.
 
 **The zone matters.** `0 9 * * 1-5` is nine o'clock where the person who wrote it lives, which is a
 different instant in January than in July. Perch reads the expression in the bot's `timezone` and
