@@ -99,6 +99,33 @@ describe("watching the credentials of open sockets", () => {
     await watch.stop();
   });
 
+  test("many sessions ending at once are one look, and it finds the ones nobody named", async () => {
+    let asked = 0;
+    const counting = new Proxy(booted.db.db, {
+      get(target, name, receiver) {
+        if (name === "select") asked += 1;
+        return Reflect.get(target, name, receiver);
+      },
+    });
+    const watch = watching(60_000, counting);
+    const closed: string[] = [];
+    const [gone, kept] = [await session(), await session()];
+    watch.hold(gone, () => closed.push("gone"));
+    watch.hold(kept, () => closed.push("kept"));
+    await booted.db.db.delete(schema.authSession).where(eq(schema.authSession.id, gone.id));
+    for (let i = 0; i < 100; i += 1) watch.lookSoon();
+    const until = Date.now() + 5_000;
+    while (closed.length < 1 && Date.now() < until) await Bun.sleep(5);
+    expect(closed).toEqual(["gone"]);
+    expect(asked).toBe(1);
+    // Once it has stopped, nothing more is asked of a database that is about to close.
+    watch.lookSoon();
+    await watch.stop();
+    watch.lookSoon();
+    await Bun.sleep(20);
+    expect(asked).toBe(1);
+  });
+
   test("a database that does not answer closes nobody's socket, and lets no op through", async () => {
     const down = new Proxy({} as Db, {
       get: () => () => {

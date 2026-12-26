@@ -541,6 +541,39 @@ describe("the end of a credential", () => {
     expect(res.status).toBe(403);
   }, 30_000);
 
+  test("signing out everywhere closes every socket at once, however many old sessions there are", async () => {
+    const [person] = await booted.db.db
+      .select({ authUserId: schema.users.authUserId })
+      .from(schema.users)
+      .where(eq(schema.users.id, ada.id));
+    if (!person) throw new Error("no such user");
+    // Ones that ran out stay in the table, and better-auth names no more than a hundred of the
+    // sessions it ends. These come before the live ones.
+    await booted.db.db
+      .delete(schema.authSession)
+      .where(eq(schema.authSession.userId, person.authUserId));
+    await booted.db.db.insert(schema.authSession).values(
+      Array.from({ length: 130 }, () => ({
+        id: crypto.randomUUID(),
+        token: crypto.randomUUID(),
+        userId: person.authUserId,
+        expiresAt: new Date(Date.now() - 86_400_000),
+      })),
+    );
+    const [lost, here] = [
+      await signIn("ada-ends@example.test"),
+      await signIn("ada-ends@example.test"),
+    ];
+    const [theirs, hers] = [await listening({ cookie: lost }), await listening({ cookie: here })];
+    const bos = await listening({ cookie: bo.cookie });
+    expect((await auth("revoke-sessions", here)).status).toBe(200);
+    expect(await theirs.within(1_000)).toBe(1008);
+    expect(await hers.within(1_000)).toBe(1008);
+    expect(await bos.within(100)).toBeUndefined();
+    await bos.client.close();
+    ada = { ...ada, cookie: await signIn("ada-ends@example.test") };
+  }, 30_000);
+
   test("a credential that went without anybody saying so is found out by the next op", async () => {
     const token = await mint();
     const cookie = await signIn("ada-ends@example.test");

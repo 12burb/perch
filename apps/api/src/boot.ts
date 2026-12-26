@@ -155,7 +155,11 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     env,
     db,
     log,
-    onSessionEnded: (id) => credentials.ended("session", id),
+    onSessionEnded: (id) => {
+      credentials.ended("session", id);
+      // Not every session that ended with it is named here (auth.ts), so the others are looked for.
+      credentials.lookSoon();
+    },
   });
   const runners = new RunnerRegistry(bus);
   const engines = new EngineRegistry();

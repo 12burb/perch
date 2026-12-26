@@ -44,18 +44,16 @@ const keyOf = (credential: Pick<Credential, "kind" | "id">) =>
 export class CredentialWatch {
   private readonly holders = new Map<string, Set<Holder>>();
   private readonly timer: Timer;
-  private looking: Promise<void> = Promise.resolve();
+  /** Looks at every open socket that are under way, and the one about to be. */
+  private readonly looks = new Set<Promise<void>>();
+  private soon: Timer | null = null;
+  private stopped = false;
 
   constructor(
     private readonly deps: { db: Db; log: Logger },
     options: { everyMs?: number } = {},
   ) {
-    this.timer = setInterval(() => {
-      this.looking = this.lookAtAll().catch((error: unknown) => {
-        // A database that does not answer is not a reason to close everybody's socket.
-        this.deps.log.warn({ err: error }, "open sockets' credentials could not be looked at");
-      });
-    }, options.everyMs ?? EVERY_MS);
+    this.timer = setInterval(() => this.look(), options.everyMs ?? EVERY_MS);
     this.timer.unref?.();
   }
 
@@ -119,6 +117,15 @@ export class CredentialWatch {
     for (const holder of [...(this.holders.get(keyOf({ kind, id })) ?? [])]) holder.end();
   }
 
+  /** Looks at every open socket's credential in a moment: however many ask at once, one look. */
+  lookSoon(): void {
+    if (this.stopped) return;
+    this.soon ??= setTimeout(() => {
+      this.soon = null;
+      this.look();
+    }, 0);
+  }
+
   /** Looks at every credential an open socket holds, in one query a kind. */
   async lookAtAll(): Promise<void> {
     const held = [...this.holders.values()].flatMap((holders) => [...holders]);
@@ -127,10 +134,22 @@ export class CredentialWatch {
     for (const holder of held) if (!good.has(keyOf(holder.credential))) holder.end();
   }
 
-  /** Stops looking; resolves when a look already under way has let go of the database. */
+  /** Stops looking; resolves when what is already under way has let go of the database. */
   async stop(): Promise<void> {
+    this.stopped = true;
     clearInterval(this.timer);
-    await this.looking;
+    if (this.soon) clearTimeout(this.soon);
+    await Promise.all(this.looks);
+  }
+
+  private look(): void {
+    const look = this.lookAtAll()
+      .catch((error: unknown) => {
+        // A database that does not answer is not a reason to close everybody's socket.
+        this.deps.log.warn({ err: error }, "open sockets' credentials could not be looked at");
+      })
+      .finally(() => this.looks.delete(look));
+    this.looks.add(look);
   }
 
   private async good(credentials: readonly Credential[]): Promise<Set<string>> {

@@ -7815,7 +7815,9 @@ nothing closed it when the session or token that let it in was over.
   `pty.close` keeps its meaning, and is what an older runner is asked. Signing out or revoking a token
   closes the terminal and leaves the shell its grace period, since the person is still a member.
 - **A socket holds on to its credential** (`CredentialWatch`). better-auth's own hook on a session's
-  deletion and the token route end it at once, and a token's expiry is a timer. Otherwise the row is
+  deletion and the token route end it at once, and a token's expiry is a timer. better-auth names at
+  most a hundred of the sessions it ends together, old ones included, so the hook also has every open
+  socket looked at, once for however many it is called for. Otherwise the row is
   looked at before a client's op is acted on, and for all open sockets once a minute in one query a
   kind. Delivering an event asks nothing. It is the row and never the cookie, which better-auth keeps
   readable as signed in for five minutes, so an upgrade is refused on that basis too. A terminal
