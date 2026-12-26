@@ -23,6 +23,7 @@ import { costOf, embed, type LanguageModel, modelFor } from "@perch/gateway";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
+import { getBot } from "../repos/bots.ts";
 import { listProfiles } from "../repos/brains.ts";
 import {
   findVirtualKeyByHash,
@@ -30,7 +31,9 @@ import {
   spentByKey,
   touchVirtualKey,
 } from "../repos/virtual-keys.ts";
+import { findMembership } from "../repos/workspaces.ts";
 import type { BrainsService } from "./brains.ts";
+import { getRunner, mayServe } from "./runners.ts";
 
 export type ModelGatewayDeps = {
   db: DbHandle;
@@ -97,8 +100,9 @@ export class ModelGatewayService {
   }
 
   /**
-   * The key behind a `Bearer pk_…`, or null. Expired, revoked and unknown are one answer on
-   * purpose: a caller learns whether their key works, not which of the three it is.
+   * The key behind a `Bearer pk_…`, or null. Expired, revoked, unknown and speaking for somebody
+   * who is not here any more are one answer on purpose: a caller learns whether their key works,
+   * not which of them it is.
    */
   async resolve(key: string): Promise<ResolvedKey | null> {
     if (!key.startsWith(KEY_PREFIX)) return null;
@@ -107,6 +111,7 @@ export class ModelGatewayService {
     const now = new Date();
     if (row.revokedAt) return null;
     if (row.expiresAt && row.expiresAt.getTime() < now.getTime()) return null;
+    if (!(await this.subjectIsHere(row))) return null;
     if (!row.lastUsedAt || now.getTime() - row.lastUsedAt.getTime() > 60_000) {
       await touchVirtualKey(this.db, row.id, now);
     }
@@ -116,6 +121,26 @@ export class ModelGatewayService {
       subjectType: row.subjectType,
       subjectId: row.subjectId,
     };
+  }
+
+  /**
+   * Whether whoever a key speaks for is in the workspace right now (ADR-0199). Asked on every call,
+   * as an api token's membership is, so leaving ends the key without anybody having to revoke it. An
+   * external key is nobody in particular: revoking it is the only way it ends.
+   */
+  private async subjectIsHere(row: VirtualKey): Promise<boolean> {
+    if (row.subjectType === "external") return true;
+    if (!row.subjectId) return false;
+    if (row.subjectType === "user") {
+      return (await findMembership(this.db, row.workspaceId, row.subjectId)) !== null;
+    }
+    if (row.subjectType === "bot") {
+      return (await getBot(this.db, row.subjectId))?.workspaceId === row.workspaceId;
+    }
+    const runner = await getRunner(this.db, row.subjectId);
+    // The shared runner belongs to no workspace and serves every one.
+    if (runner?.workspaceId && runner.workspaceId !== row.workspaceId) return false;
+    return await mayServe(this.db, runner);
   }
 
   /** What is left of a key's budget, or null when it has no ceiling. */

@@ -435,6 +435,100 @@ describe("the gateway at /v1 (task 4.1)", () => {
     expect(res.status, await res.clone().text()).toBe(200);
   }, 60_000);
 
+  test("a key for a person or a bot answers only while they are in the workspace (ADR-0199)", async () => {
+    const owner = cookie;
+    const email = "robin-gateway@perch.test";
+    const invite = (await call(`/api/workspaces/${ws}/invites`, {
+      method: "POST",
+      json: { email, role: "admin" },
+    })) as { body: { accept_url: string } };
+    const signed = await fetch(`${base}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({ name: "Robin", email, password: "correct horse battery staple" }),
+    });
+    cookie = cookiesFrom(signed);
+    const robin = ((await call("/api/me")).body as { id: string }).id;
+    const token = invite.body.accept_url.split("/invite/")[1] ?? "";
+    expect((await call(`/api/invites/${token}/accept`, { method: "POST" })).status).toBe(200);
+    // Robin's own provider key, behind a brain only a key that speaks for Robin can use.
+    const personal = (await call(`/api/workspaces/${ws}/credentials`, {
+      method: "POST",
+      json: {
+        provider: "custom",
+        kind: "endpoint",
+        scope: "user",
+        label: "Robin's",
+        base_url: providerUrl,
+      },
+    })) as { body: { id: string } };
+    expect(
+      (
+        await call(`/api/workspaces/${ws}/model-profiles`, {
+          method: "POST",
+          json: {
+            name: "robins",
+            provider: "custom",
+            model_id: "stub-1",
+            credential_id: personal.body.id,
+          },
+        })
+      ).status,
+    ).toBe(201);
+    cookie = owner;
+
+    const mint = async (subject_type: string, subject_id?: string) => {
+      const minted = await call(`/api/workspaces/${ws}/virtual-keys`, {
+        method: "POST",
+        json: {
+          name: `for a ${subject_type}`,
+          subject_type,
+          ...(subject_id ? { subject_id } : {}),
+        },
+      });
+      expect(minted.status).toBe(201);
+      return (minted.body as { key: string }).key;
+    };
+    const bot = (
+      (await call(`/api/workspaces/${ws}/bots`, {
+        method: "POST",
+        json: { name: "Scout", handle: "scout" },
+      })) as { status: number; text: string; body: { id: string } }
+    ).body.id;
+    const [forRobin, forBot, forNobody] = [
+      await mint("user", robin),
+      await mint("bot", bot),
+      await mint("external"),
+    ];
+    const chat = (one: string, model: string) =>
+      v1("/v1/chat/completions", {
+        token: one,
+        json: { model, messages: [{ role: "user", content: "hello" }] },
+      });
+    expect((await chat(forRobin, "robins")).status).toBe(200);
+    expect((await chat(forBot, "chat")).status).toBe(200);
+
+    expect(
+      (await call(`/api/workspaces/${ws}/members/${robin}`, { method: "DELETE" })).status,
+    ).toBe(204);
+    expect(
+      (await call(`/api/workspaces/${ws}/bots/${bot}`, { method: "DELETE" })).status,
+    ).toBeLessThan(300);
+    const before = asked.length;
+    for (const one of [forRobin, forBot]) {
+      const refused = await chat(one, "chat");
+      expect(refused.status).toBe(401);
+      expect(((await refused.json()) as { error: { code: string } }).error.code).toBe(
+        "invalid_api_key",
+      );
+      expect((await v1("/v1/models", { token: one })).status).toBe(401);
+    }
+    expect((await chat(forRobin, "robins")).status).toBe(401);
+    expect(asked).toHaveLength(before);
+    // One that is nobody in particular never depended on anybody being here.
+    expect((await chat(forNobody, "chat")).status).toBe(200);
+  }, 60_000);
+
   test("two brains by one name are a conflict", async () => {
     const again = await call(`/api/workspaces/${ws}/model-profiles`, {
       method: "POST",

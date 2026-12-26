@@ -74,6 +74,7 @@ import {
   upsertGrant,
   upsertOauthClient,
 } from "../repos/connections.ts";
+import { findMembership } from "../repos/workspaces.ts";
 
 export type ConnectionsDeps = {
   db: Db;
@@ -425,6 +426,10 @@ export class ConnectionsService {
         "finish connecting in a browser signed in to Perch as the person who started it",
         { reason: "authorization_started_by_someone_else" },
       );
+    }
+    // Starting it was a member's to do, and so is finishing it (ADR-0199).
+    if (!(await findMembership(this.deps.db, pending.workspaceId, pending.userId))) {
+      throw PerchError.notFound("workspace");
     }
     const by: ActorContext = { actor: { type: "user", id: pending.userId }, meta: input.meta };
     const manifest = this.manifest(pending.provider);
