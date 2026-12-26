@@ -146,6 +146,7 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
       resized: ptys.resize(params.pty_id, params.cols, params.rows),
     }),
     "pty.close": async (params) => ({ closed: ptys.close(params.pty_id) }),
+    "pty.end": (params) => ptys.end(params),
     "project.setup": (params) => setupProject(projects, params),
     "project.remove": (params) => removeProject(projects, params),
     "project.config": (params) => projectConfig(projects, params),

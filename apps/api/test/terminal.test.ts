@@ -1,9 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { schema } from "@perch/db";
+import { JSON_RPC_ERRORS, RunnerRpcError } from "@perch/events";
 import { connectRunner, createInProcessRunner } from "@perch/runner";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { deleteMembership } from "../src/repos/workspaces.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -256,4 +260,272 @@ describe("project terminal (task 1.7)", () => {
       await agent.close();
     }
   }, 60_000);
+});
+
+/** A terminal lasts as long as the membership and the credential behind it (ADR-0199). */
+describe("the end of a terminal", () => {
+  const win = process.platform === "win32";
+  let una: { cookie: string };
+  let bo: { cookie: string; id: string };
+  let ws = "";
+  let project = "";
+  let checkout = "";
+
+  /** The in-process runner's link, whose calls a test can hold up or answer itself. */
+  const link = () => {
+    const runner = booted.runners.list().find((one) => one.workspaceId === null);
+    if (!runner) throw new Error("no in-process runner");
+    return runner.link;
+  };
+  type Call = ReturnType<typeof link>["call"];
+  async function through<T>(wrap: (call: Call) => Call, run: () => Promise<T>): Promise<T> {
+    const real = link().call;
+    link().call = wrap(real);
+    try {
+      return await run();
+    } finally {
+      link().call = real;
+    }
+  }
+
+  const joinAgain = async () => {
+    const invite = (await call(`/api/workspaces/${ws}/invites`, una.cookie, {
+      method: "POST",
+      json: { email: "bo-term@perch.test" },
+    })) as { body: { accept_url: string } };
+    const token = invite.body.accept_url.split("/invite/")[1] ?? "";
+    const path = `/api/invites/${token}/accept`;
+    expect((await call(path, bo.cookie, { method: "POST" })).status).toBe(200);
+  };
+  const remove = async () =>
+    (await call(`/api/workspaces/${ws}/members/${bo.id}`, una.cookie, { method: "DELETE" })).status;
+  const signIn = async () =>
+    cookiesFrom(
+      await fetch(`${base}/api/auth/sign-in/email`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: base },
+        body: JSON.stringify({
+          email: "bo-term@perch.test",
+          password: "correct horse battery staple",
+        }),
+      }),
+    );
+  const signOut = (cookie: string) =>
+    fetch(`${base}/api/auth/sign-out`, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json", origin: base },
+      body: "{}",
+    });
+  const within = <T>(what: Promise<T>, ms: number) => Promise.race([what, Bun.sleep(ms)]);
+  /** Goes on by itself until it is killed, or the test's directory has gone. */
+  const beat = (file: string) => `(while date +%s%N >> ${file}; do sleep 0.05; done) &\r`;
+  const size = (file: string) => {
+    const path = join(checkout, file);
+    return existsSync(path) ? statSync(path).size : 0;
+  };
+  const begins = async (file: string) => {
+    const until = Date.now() + 15_000;
+    while (size(file) === 0 && Date.now() < until) await Bun.sleep(25);
+    expect(size(file)).toBeGreaterThan(0);
+  };
+  const stops = async (file: string) => {
+    const until = Date.now() + 5_000;
+    for (let before = -1; before !== size(file); await Bun.sleep(300)) {
+      before = size(file);
+      if (Date.now() > until) return false;
+    }
+    return true;
+  };
+
+  beforeAll(async () => {
+    una = await signUp("Una", "una-term-ends@perch.test");
+    bo = await (async () => {
+      const { cookie } = await signUp("Bo", "bo-term@perch.test");
+      return { cookie, id: ((await call("/api/me", cookie)) as { body: { id: string } }).body.id };
+    })();
+    ws = await workspace(una.cookie, "Ending Nest");
+    project = await readyProject(una.cookie, ws, "Shell");
+    checkout = join(dirs[0] ?? "", ws, project);
+  }, 60_000);
+
+  test.skipIf(win)(
+    "removing somebody closes their terminals and ends what runs in them, open drawer or not",
+    async () => {
+      await joinAgain();
+      const mine = terminal(terminalUrl(ws, project), una.cookie);
+      const [open, closed] = [
+        terminal(terminalUrl(ws, project), bo.cookie),
+        terminal(terminalUrl(ws, project), bo.cookie),
+      ];
+      for (const one of [mine, open, closed]) await one.openFrame();
+      open.send({ t: "i", d: beat("open") });
+      closed.send({ t: "i", d: beat("closed") });
+      mine.send({ t: "i", d: beat("mine") });
+      for (const file of ["open", "closed", "mine"]) await begins(file);
+      // The drawer is shut and the shell kept for a while, as after any reload.
+      closed.close();
+      await closed.closed;
+
+      expect(await remove()).toBe(204);
+      expect(await within(open.closed, 1_000)).toBe(1008);
+      expect(await stops("open")).toBe(true);
+      expect(await stops("closed")).toBe(true);
+      expect(await stops("mine")).toBe(false);
+      expect(mine.ws.readyState).toBe(1);
+      mine.send({ t: "i", d: "exit\r" });
+      await mine.closed;
+    },
+    60_000,
+  );
+
+  test.each([
+    ["", false],
+    [", signed out a moment before", true],
+  ])(
+    "a removal that lands while the shell is being opened leaves none behind%s",
+    async (_, out) => {
+      await joinAgain();
+      const cookie = await signIn();
+      const calls: string[] = [];
+      let opening: () => void = () => {};
+      const asked = new Promise<void>((resolve) => {
+        opening = resolve;
+      });
+      let go: () => void = () => {};
+      const gate = new Promise<void>((resolve) => {
+        go = resolve;
+      });
+      await through(
+        (real) => async (method, params, options) => {
+          if (method === "pty.open") {
+            opening();
+            await gate;
+          }
+          const answer = await real(method, params, options);
+          calls.push(method);
+          return answer;
+        },
+        async () => {
+          const term = terminal(terminalUrl(ws, project), cookie);
+          await asked;
+          if (out) await signOut(cookie);
+          expect(await remove()).toBe(204);
+          expect(await within(term.closed, 1_000)).toBe(1008);
+          go();
+          const until = Date.now() + 5_000;
+          while (calls.length < 3 && Date.now() < until) await Bun.sleep(10);
+          // Ended once when they left, and once more for the shell that was not there yet.
+          expect(calls).toEqual(["pty.end", "pty.open", "pty.end"]);
+          expect(term.frames.filter((frame) => frame.t === "open")).toEqual([]);
+        },
+      );
+    },
+    30_000,
+  );
+
+  test("a removal between the door and the socket is seen before any shell starts", async () => {
+    await joinAgain();
+    const calls: string[] = [];
+    await through(
+      (real) => async (method, params, options) => {
+        calls.push(method);
+        return await real(method, params, options);
+      },
+      async () => {
+        // The membership goes after the door has let them by, and nobody is told.
+        const real = booted.credentials.hold.bind(booted.credentials);
+        booted.credentials.hold = (credential, close) => {
+          void deleteMembership(booted.db.db, ws, bo.id);
+          return real(credential, close);
+        };
+        try {
+          const term = terminal(terminalUrl(ws, project), bo.cookie);
+          expect(await within(term.closed, 2_000)).toBe(1008);
+        } finally {
+          booted.credentials.hold = real;
+        }
+        expect(calls).not.toContain("pty.open");
+      },
+    );
+  }, 30_000);
+
+  test("an older runner is asked for the shell by its id, which it does know how to end", async () => {
+    await joinAgain();
+    const calls: [string, unknown][] = [];
+    await through(
+      (real) => async (method, params, options) => {
+        if (method === "pty.end") {
+          throw new RunnerRpcError(JSON_RPC_ERRORS.methodNotFound, "unknown method pty.end");
+        }
+        if (method.startsWith("pty.")) calls.push([method, (params as { pty_id?: string }).pty_id]);
+        return await real(method, params, options);
+      },
+      async () => {
+        const term = terminal(terminalUrl(ws, project), bo.cookie);
+        const { pty_id } = await term.openFrame();
+        expect(await remove()).toBe(204);
+        expect(await within(term.closed, 1_000)).toBe(1008);
+        const until = Date.now() + 5_000;
+        while (calls.length < 2 && Date.now() < until) await Bun.sleep(10);
+        expect(calls.at(-1)).toEqual(["pty.close", pty_id]);
+      },
+    );
+  }, 30_000);
+
+  test("signing out closes the terminal and keeps the shell, for the person to come back to", async () => {
+    await joinAgain();
+    const cookie = await signIn();
+    const first = terminal(terminalUrl(ws, project), cookie);
+    const { pty_id } = await first.openFrame();
+    first.send({ t: "i", d: "echo perch-before-sign-out\r" });
+    await first.waitFor("perch-before-sign-out");
+    await signOut(cookie);
+    expect(await within(first.closed, 1_000)).toBe(1008);
+    // The old cookie opens nothing, though it still reads as signed in for a few minutes.
+    const again = await fetch(terminalUrl(ws, project).replace(/^ws/, "http"), {
+      headers: { cookie, upgrade: "websocket" },
+    });
+    expect(again.status).toBe(403);
+    const second = terminal(terminalUrl(ws, project, `?pty_id=${pty_id}`), await signIn());
+    expect((await second.openFrame()).reattached).toBe(true);
+    await second.waitFor("perch-before-sign-out");
+    second.close();
+    await second.closed;
+  }, 60_000);
+
+  test("a token that went without a word is found out by the next key pressed", async () => {
+    const made = (await call("/api/me/tokens", una.cookie, {
+      method: "POST",
+      json: { name: "terminal", scopes: ["write"] },
+    })) as { body: { id: string; token: string } };
+    const Ctor = WebSocket as unknown as new (
+      url: string,
+      options: { headers: Record<string, string> },
+    ) => WebSocket;
+    const socket = new Ctor(terminalUrl(ws, project), {
+      headers: { authorization: `Bearer ${made.body.token}` },
+    });
+    let said = "";
+    socket.addEventListener("message", (event) => {
+      said += String(event.data);
+    });
+    const closed = new Promise<number>((resolve) =>
+      socket.addEventListener("close", (event) => resolve(event.code)),
+    );
+    const until = Date.now() + 10_000;
+    while (!said.includes('"open"') && Date.now() < until) await Bun.sleep(20);
+    // Keys come through in the order they were pressed, however the looks in between fall.
+    const typed = "echo perch-$((40 + 2))-in-order\r";
+    for (const key of typed) socket.send(JSON.stringify({ t: "i", d: key }));
+    while (!said.includes("perch-42-in-order") && Date.now() < until) await Bun.sleep(20);
+    expect(said).toContain("perch-42-in-order");
+
+    await booted.db.db.delete(schema.apiTokens).where(eq(schema.apiTokens.id, made.body.id));
+    // A look a moment old will do between one key and the next.
+    await Bun.sleep(1_100);
+    socket.send(JSON.stringify({ t: "i", d: "echo not-typed > not-typed\r" }));
+    expect(await within(closed, 1_000)).toBe(1008);
+    await Bun.sleep(200);
+    expect(size("not-typed")).toBe(0);
+  }, 30_000);
 });

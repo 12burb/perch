@@ -391,6 +391,15 @@ describe.skipIf(!rootOnLinux)(
             const listed = as(member, ["tmux", "-L", tmuxSessionName(member, checkout), "ls"]);
             expect(listed.exitCode).toBe(0);
           }
+          // One of them leaves the workspace: their server goes, by their own uid's hand, and only
+          // theirs. Somebody this runner never ran anything for is not given an account over it.
+          const serves = (member: string) =>
+            as(member, ["tmux", "-L", tmuxSessionName(member, checkout), "ls"]).exitCode === 0;
+          await manager.end({ workspace_id: WS, user_id: ALICE, cap: "test" });
+          expect(members.map(serves)).toEqual([false, true]);
+          const stranger = crypto.randomUUID();
+          await manager.end({ workspace_id: WS, user_id: stranger, cap: "test" });
+          expect(iso.knownMembers()).not.toContain(stranger);
         } finally {
           manager.closeAll();
           for (const member of members) {

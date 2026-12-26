@@ -22,7 +22,17 @@ export type TerminalProps = {
   onOpenPath: (path: string, line?: number) => void;
 };
 
-type Status = "connecting" | "connected" | "reattached" | "ended" | "disconnected" | "error";
+type Status =
+  | "connecting"
+  | "connected"
+  | "reattached"
+  | "ended"
+  | "disconnected"
+  | "refused"
+  | "error";
+
+/** The api's close code for a terminal whose sign-in or membership has ended (ADR-0199). */
+const ACCESS_ENDED = 1008;
 
 type ServerFrame =
   | { t: "open"; pty_id: string; reattached: boolean }
@@ -150,11 +160,11 @@ export function TerminalDrawer(props: TerminalProps) {
         setMessage(frame.message);
       }
     };
-    socket.onclose = () => {
+    socket.onclose = (event) => {
       if (socketRef.current !== socket) return;
-      setStatus((current) =>
-        current === "ended" || current === "error" ? current : "disconnected",
-      );
+      // The shell's id is kept either way: signed in again, the person comes back to it.
+      const closed = event.code === ACCESS_ENDED ? "refused" : "disconnected";
+      setStatus((current) => (current === "ended" || current === "error" ? current : closed));
     };
   }, []);
 
@@ -220,6 +230,7 @@ export function TerminalDrawer(props: TerminalProps) {
     reattached: t("terminal.reattached"),
     ended: t("terminal.ended"),
     disconnected: t("terminal.disconnected"),
+    refused: t("terminal.refused"),
     error: message ?? t("common.error"),
   };
 
@@ -241,7 +252,7 @@ export function TerminalDrawer(props: TerminalProps) {
             {t("terminal.restart")}
           </Button>
         ) : null}
-        {status === "disconnected" ? (
+        {status === "disconnected" || status === "refused" ? (
           <Button size="sm" variant="ghost" onClick={() => setGeneration((n) => n + 1)}>
             {t("terminal.reconnect")}
           </Button>
