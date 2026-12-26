@@ -248,6 +248,9 @@ function Blocks(props: {
   );
 }
 
+/** For what is opened to be used at once. As a ref it runs when the element comes, and not again. */
+const takeFocus = (el: HTMLElement | null) => el?.focus();
+
 /** The emoji the picker offers first. Everything else arrives with the full picker in Phase 3. */
 const QUICK = ["\u{1F44D}", "\u{1F389}", "\u{1F440}", "\u2764\uFE0F", "\u{1F604}", "\u{1F680}"];
 
@@ -485,9 +488,10 @@ function MessageItem(props: {
             if (event.key === "Escape") putPickerAway();
           }}
         >
-          {QUICK.map((emoji) => (
+          {QUICK.map((emoji, index) => (
             <button
               key={emoji}
+              ref={index === 0 ? takeFocus : undefined}
               type="button"
               className={`rounded px-1 text-md hover:bg-surface-2 ${menu ? "min-h-touch min-w-touch" : ""}`}
               aria-label={t("chat.reactWithEmoji", { emoji })}
@@ -512,7 +516,7 @@ function MessageItem(props: {
 type UnsentActions = {
   name: string;
   onAgain: (unsent: Unsent) => void;
-  onEdit: (unsent: Unsent) => void;
+  onEdit: ((unsent: Unsent) => void) | undefined;
   onDiscard: (unsent: Unsent) => void;
 };
 
@@ -566,8 +570,8 @@ function UnsentItem(props: {
                 {t("chat.tryAgain")}
               </Button>
             )}
-            {unsent.file ? null : (
-              <Button size="sm" variant="ghost" onClick={() => actions.onEdit(unsent)}>
+            {unsent.file || !actions.onEdit ? null : (
+              <Button size="sm" variant="ghost" onClick={() => actions.onEdit?.(unsent)}>
                 {t("chat.edit")}
               </Button>
             )}
@@ -916,7 +920,8 @@ function focusBack(input: {
   messageId: string;
 }): void {
   const active = document.activeElement;
-  if (active && active !== document.body && !input.closing?.contains(active)) return;
+  const held = active?.isConnected && active !== document.body;
+  if (held && !input.closing?.contains(active)) return;
   const shown = (el: HTMLElement | null | undefined) =>
     el?.isConnected && el.getClientRects().length > 0 ? el : null;
   const about = input.within?.querySelector<HTMLElement>(`[data-message-id="${input.messageId}"]`);
@@ -1251,13 +1256,31 @@ export function ChannelTranscript(props: {
     },
     onError: failed,
   });
+  /** The buttons of a message that was not sent go when one is pressed: its flow has the focus then. */
+  const backToFlowOf = (one: Unsent) =>
+    setTimeout(() =>
+      focusBack({
+        closing: null,
+        opener: null,
+        within: one.threadRootId && !chat ? threadBox.current : container.current,
+        messageId: "",
+      }),
+    );
   const unsentActions: UnsentActions = {
     name: me.data?.name ?? "",
-    onAgain: (one) => outbox.tryAgain(one.clientId),
-    onEdit: (one) => {
-      outbox.discard(one.clientId);
-      putBack(one.threadRootId && !chat ? `thread-${one.threadRootId}` : flowDraft, one.text);
+    onAgain: (one) => {
+      outbox.tryAgain(one.clientId);
+      backToFlowOf(one);
     },
+    // Back into the box it was written in, and only where there is one.
+    onEdit: writes
+      ? (one) => {
+          outbox.discard(one.clientId);
+          putBack(one.threadRootId && !chat ? `thread-${one.threadRootId}` : flowDraft, one.text, {
+            focus: true,
+          });
+        }
+      : undefined,
     onDiscard: setDiscarding,
   };
 
@@ -1410,10 +1433,13 @@ export function ChannelTranscript(props: {
     const active = document.activeElement;
     opener.current = active instanceof HTMLElement ? active : null;
   };
+  /** The reply a link led to is behind the reader once another thread is opened, or this one closed. */
+  const leaveReply = () => setTarget((led) => (led?.inThread ? null : led));
   const isMine = (row: MessageRow) => row.author_type === "user" && row.author_id === myId;
   const actions: RowActions = {
     onReply: (row) => {
       remember();
+      leaveReply();
       setThreadAround(null);
       setThreadRoot(row.thread_root_id ?? row.id);
     },
@@ -1453,7 +1479,11 @@ export function ChannelTranscript(props: {
     });
     setHistoryOf(null);
   };
+  useEffect(() => {
+    if (historyOf) historyBox.current?.focus();
+  }, [historyOf]);
   const closeThread = () => {
+    leaveReply();
     focusBack({
       closing: threadBox.current,
       opener: opener.current,
@@ -1597,8 +1627,12 @@ export function ChannelTranscript(props: {
       {historyOf ? (
         <section
           ref={historyBox}
+          tabIndex={-1}
           aria-label={t("chat.historyHeading")}
           className="border-t border-border p-2 text-sm"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") closeHistory();
+          }}
         >
           <h3 className="font-semibold">{t("chat.historyHeading")}</h3>
           <ul aria-label={t("chat.historyHeading")} className="flex flex-col gap-1 pt-1">
@@ -1734,7 +1768,10 @@ export function ChannelTranscript(props: {
         words={t("chat.discardWords")}
         action={t("chat.discard")}
         onConfirm={() => {
-          if (discarding) outbox.discard(discarding.clientId);
+          if (discarding) {
+            outbox.discard(discarding.clientId);
+            backToFlowOf(discarding);
+          }
           setDiscarding(null);
         }}
         onClose={() => setDiscarding(null)}

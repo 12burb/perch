@@ -809,8 +809,73 @@ describe("a message's actions", () => {
     expect(focused()?.textContent).toBe("Reply");
 
     await press("React");
+    expect(focused()?.getAttribute("aria-label")).toBe("React with \u{1F44D}");
+    const picker = () =>
+      page.all("div").find((one) => one.getAttribute("aria-label") === "React with");
+    await fire(picker(), "onKeyDown", { key: "Escape" });
+    expect(picker()).toBeUndefined();
+    expect(focused()?.textContent).toBe("React");
+    await press("React");
     await fire(button(page, "React with \u{1F44D}"), "onClick");
     expect(focused()?.textContent).toBe("React");
+    await leave(page);
+  });
+
+  test("what a message said before is opened with the keyboard in it, and closed the same way", async () => {
+    perch.add({ edited_at: "2026-09-15T09:05:00.000Z" });
+    const page = await open(room());
+    button(page, "(edited)")?.focus();
+    await fire(button(page, "(edited)"), "onClick");
+    await wait();
+    expect(focused()?.getAttribute("aria-label")).toBe("Edit history");
+    await fire(focused() ?? undefined, "onKeyDown", { key: "Escape" });
+    expect(focused()?.textContent).toBe("(edited)");
+    await leave(page);
+  });
+
+  test("after a link into one thread, the next one opened is one to write in", async () => {
+    const first = perch.add({ text: "the question" });
+    const reply = perch.add({ thread_root_id: first.id, text: "an answer" });
+    perch.add({ text: "another question" });
+    const page = await open(room({ linked: { message: reply.id } }));
+    await until(() => focused()?.getAttribute("data-message-id") === reply.id);
+    await fire(button(page, "Close thread"), "onClick");
+    button(page, "Reply", 1)?.focus();
+    await fire(button(page, "Reply", 1), "onClick");
+    await wait();
+    expect(focused()?.getAttribute("aria-label")).toBe("Reply in this thread");
+    await leave(page);
+  });
+
+  test("what is done with a message that was not sent leaves the keyboard on the page", async () => {
+    perch.add();
+    const refusal = new RequestFailed(422, { error: { code: "validation", message: "not that" } });
+    let refused = true;
+    perch.post = async () => {
+      if (refused) throw refusal;
+      await Bun.sleep(150);
+    };
+    const page = await open(room());
+    const refuse = async () => {
+      refused = true;
+      await send(composer(page), "again and again");
+      await until(() => unsent(page)?.textContent.includes("not that") ?? false);
+      refused = false;
+    };
+    await refuse();
+    button(page, "Edit")?.focus();
+    await fire(button(page, "Edit"), "onClick");
+    await wait();
+    expect(unsent(page)).toBeUndefined();
+    expect(composer(page)?.value).toBe("again and again");
+    expect(focused()?.getAttribute("aria-label")).toBe("Say something in #general");
+
+    await refuse();
+    button(page, "Try again")?.focus();
+    await fire(button(page, "Try again"), "onClick");
+    await wait();
+    expect(focused()?.getAttribute("role")).toBe("log");
+    await until(() => messages(page).length === 2);
     await leave(page);
   });
 

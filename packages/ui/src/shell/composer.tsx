@@ -134,12 +134,15 @@ function waitingAt(key: string): string {
 }
 
 /** The boxes on screen, by place: where a refused message goes back to. */
-const boxes = new Map<string, (refused: string) => void>();
+const boxes = new Map<string, (refused: string, focus: boolean) => void>();
 
-/** Puts words back where they were typed: in that place's box, or in its draft when it has gone. */
-export function putBack(draftKey: string, text: string): void {
+/**
+ * Puts words back where they were typed: in that place's box, or in its draft when it has gone. With
+ * `focus` the caret goes with them, for somebody who asked for them back to go on writing.
+ */
+export function putBack(draftKey: string, text: string, how: { focus?: boolean } = {}): void {
   const box = boxes.get(draftKey);
-  if (box) box(text);
+  if (box) box(text, how.focus ?? false);
   else writeDraft(draftKey, joined(text, readDraft(draftKey)));
 }
 
@@ -190,7 +193,10 @@ export function Composer(props: ComposerProps) {
   useEffect(() => {
     // The orphans are in the box now, and so in the draft; only this page's own are still waited for.
     writeSending(place, onTheirWay.get(place) ?? []);
-    const giveBack = (refused: string) => setText((current) => joined(refused, current));
+    const giveBack = (refused: string, focus: boolean) => {
+      setText((current) => joined(refused, current));
+      if (focus) textareaRef.current?.focus();
+    };
     boxes.set(place, giveBack);
     return () => {
       if (boxes.get(place) === giveBack) boxes.delete(place);
