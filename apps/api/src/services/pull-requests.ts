@@ -208,6 +208,26 @@ function refusalOf(answer: unknown): { reason: string; exists: boolean } {
   };
 }
 
+/** The repository a pull request is opened on, and the connection it is opened through. */
+async function repositoryOf(
+  connections: ConnectionsService,
+  input: { project: Project; userId: string; connectionId: string },
+) {
+  const { repoUrl, workspaceId } = input.project;
+  if (!repoUrl) {
+    throw PerchError.validation("this project has no repository to open a pull request against");
+  }
+  const slug = repoSlug(repoUrl);
+  if (!slug) {
+    throw PerchError.validation("this project's repository URL has no owner and name", {
+      repo_url: repoUrl,
+    });
+  }
+  const connection = await connections.connectionFor(workspaceId, input.userId, input.connectionId);
+  if (!connection) throw PerchError.notFound("connection");
+  return { repoUrl, slug, connection };
+}
+
 export async function openPullRequest(
   deps: {
     connections: ConnectionsService;
@@ -216,47 +236,44 @@ export async function openPullRequest(
   },
   input: OpenPullRequestInput,
 ): Promise<PullRequest> {
-  const { project } = input;
-  if (!project.repoUrl) {
-    throw PerchError.validation("this project has no repository to open a pull request against");
-  }
-  const slug = repoSlug(project.repoUrl);
-  if (!slug) {
-    throw PerchError.validation("this project's repository URL has no owner and name", {
-      repo_url: project.repoUrl,
-    });
-  }
-  const connection = await deps.connections.connectionFor(
-    project.workspaceId,
-    input.userId,
-    input.connectionId,
-  );
-  if (!connection) throw PerchError.notFound("connection");
-  const manifest = deps.connections.manifest(connection.provider);
+  const { project, link, userId } = input;
+  const { repoUrl, connection } = await repositoryOf(deps.connections, input);
   // On a member's own machine the push goes out on that machine's git sign-in, and the token stays
   // here for the provider's API: opening the pull request is the api's to do either way.
-  const credential = (await deps.connections.mayHold(connection, input.link.id))
-    ? await deps.connections.gitCredential(connection, project.repoUrl, input.link.id, "push")
+  const credential = (await deps.connections.mayHold(connection, link.id))
+    ? await deps.connections.gitCredential(connection, repoUrl, link.id, "push")
     : null;
-  const token =
-    credential?.token ?? (await deps.connections.repositoryToken(connection, project.repoUrl));
+  const token = credential?.token ?? (await deps.connections.repositoryToken(connection, repoUrl));
 
   const branch = await pushableBranch(deps, { ...input, branch: input.head });
   // Push first: a pull request for a branch the remote has never seen is not a pull request.
-  const pushed = await pushBranch({
-    project,
-    link: input.link,
-    userId: input.userId,
-    branch,
-    credential,
-  });
-  const head = pushed.branch;
+  const pushed = await pushBranch({ project, link, userId, branch, credential });
+  return createPullRequest(deps, { ...input, head: pushed.branch, token });
+}
 
+/**
+ * Asks the provider to open a pull request for a branch the remote has. When the branch has one
+ * already, the push has just brought it up to date, and it is the answer.
+ */
+export async function createPullRequest(
+  deps: { connections: ConnectionsService; fetch?: FetchLike },
+  input: Pick<
+    OpenPullRequestInput,
+    "project" | "userId" | "connectionId" | "title" | "body" | "base"
+  > & {
+    head: string;
+    /** The connection's token, when the push has just been given one. */
+    token?: string | undefined;
+  },
+): Promise<PullRequest> {
+  const { head, project } = input;
+  const { repoUrl, slug, connection } = await repositoryOf(deps.connections, input);
+  const manifest = deps.connections.manifest(connection.provider);
   const base = apiBaseOf(manifest, connection.metadata.apiBase);
   const at = {
     name: manifest.name,
     repo: `${base}/repos/${slug.owner}/${slug.repo}`,
-    token,
+    token: input.token ?? (await deps.connections.repositoryToken(connection, repoUrl)),
     fetch: deps.fetch,
   };
   let answer: { number?: unknown; html_url?: unknown } | null;
@@ -271,7 +288,6 @@ export async function openPullRequest(
       },
     });
   } catch (error) {
-    // The branch has one already, and the push has just brought it up to date: that is the answer.
     if (!(error instanceof PerchError) || error.details?.reason !== ALREADY_OPEN) throw error;
     const query = new URLSearchParams({ state: "open", head: `${slug.owner}:${head}` });
     const rows = await askProvider<unknown>(at, `/pulls?${query}`);

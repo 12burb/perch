@@ -10,6 +10,7 @@ import {
   gitMerge,
   gitPush,
   gitStatus,
+  worktreeCommit,
   worktreeCreate,
   worktreeRemove,
 } from "./git.ts";
@@ -164,6 +165,7 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     "git.merge": (params) => gitMerge(git, params),
     "worktree.create": (params) => worktreeCreate(git, params),
     "worktree.remove": (params) => worktreeRemove(git, params),
+    "worktree.commit": (params) => worktreeCommit(git, params),
     exec: (params) => exec(git, params),
   };
   return {

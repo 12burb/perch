@@ -41,7 +41,8 @@ const SPEC_API_TO_RUNNER =
 
 /**
  * Methods beyond the spec's list, each with an ADR: project.setup / project.remove (ADR-0069),
- * git.apply (ADR-0079), preview.screenshot (ADR-0108), pty.end (ADR-0199).
+ * git.apply (ADR-0079), preview.screenshot (ADR-0108), pty.end (ADR-0199), worktree.commit
+ * (ADR-0203).
  */
 const ADDITIVE_API_TO_RUNNER = [
   "project.setup",
@@ -59,6 +60,8 @@ const ADDITIVE_API_TO_RUNNER = [
   "preview.status",
   // Everything one person has open in a workspace's terminals, when they leave it (ADR-0199).
   "pty.end",
+  // What a session left in its worktree, put on its branch (ADR-0203).
+  "worktree.commit",
 ];
 /**
  * Events beyond the spec's catalog, each with an ADR: session.turn / session.status (ADR-0074),

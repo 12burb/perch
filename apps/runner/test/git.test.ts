@@ -18,6 +18,7 @@ import {
   gitMerge,
   gitPush,
   gitStatus,
+  worktreeCommit,
   worktreeCreate,
   worktreeRemove,
 } from "../src/git.ts";
@@ -208,6 +209,79 @@ describe("git methods (task 1.5)", () => {
       branch: "feature",
     });
     expect(git(remote, "rev-parse", "refs/heads/feature")).toBe(git(dir, "rev-parse", "HEAD"));
+  }, 30_000);
+});
+
+describe("what a session left in its worktree (ADR-0203)", () => {
+  /** A project with a commit, a file of somebody's own beside it, and a branch in a worktree. */
+  async function working() {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy() };
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    await gitCommit(opts, { ...ctx, message: "first", author });
+    writeFileSync(join(dir, "mine.txt"), "half done\n");
+    const branch = "dawn/fix";
+    const { path } = await worktreeCreate(opts, { ...ctx, branch, base: "main" });
+    return { dir, opts, branch, path };
+  }
+
+  test("is committed on its branch, and the project's own directory is left alone", async () => {
+    const { dir, opts, branch, path } = await working();
+    const commit = () => worktreeCommit(opts, { ...ctx, branch, message: "a fix", author });
+    expect(await commit()).toEqual({ commit: null });
+    writeFileSync(join(path, "a.txt"), "two\n");
+    writeFileSync(join(path, "new.txt"), "new\n");
+    expect((await gitStatus(opts, { ...ctx, worktree: branch })).files).toHaveLength(2);
+
+    const { commit: made } = await commit();
+    expect(made).toBe(git(path, "rev-parse", "HEAD"));
+    expect(git(dir, "show", "--name-only", "--format=%an", branch)).toBe(
+      `${author.name}\n\na.txt\nnew.txt`,
+    );
+    expect(await commit()).toEqual({ commit: null });
+    expect(await gitStatus(opts, { ...ctx, worktree: branch })).toMatchObject({
+      branch,
+      clean: true,
+    });
+    expect(git(dir, "status", "--porcelain")).toBe("?? mine.txt");
+    expect(git(dir, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+    expect(git(dir, "rev-list", "--count", "main")).toBe("1");
+  }, 30_000);
+
+  test("is not committed anywhere else, nor with a conflict in it", async () => {
+    const { opts, branch, path } = await working();
+    const commit = (name: string) => worktreeCommit(opts, { ...ctx, branch: name, message: "x" });
+    await expect(commit("dawn/none")).rejects.toThrow(/worktree dawn\/none does not exist/);
+
+    // The agent moved its directory to a branch of its own choosing.
+    git(path, "checkout", "-q", "-b", "elsewhere");
+    writeFileSync(join(path, "a.txt"), "theirs\n");
+    await expect(commit(branch)).rejects.toThrow(/is on elsewhere/);
+    git(path, "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qam", "theirs");
+    git(path, "checkout", "-q", branch);
+    writeFileSync(join(path, "a.txt"), "ours\n");
+    expect((await commit(branch)).commit).not.toBeNull();
+    expect(Bun.spawnSync(["git", "merge", "elsewhere"], { cwd: path }).exitCode).not.toBe(0);
+    await expect(commit(branch)).rejects.toThrow(/a\.txt.*conflict/);
+  }, 30_000);
+
+  test("is compared with where its branch left the other, up to a size", async () => {
+    const { dir, opts, branch, path } = await working();
+    git(dir, "add", "a.txt");
+    writeFileSync(join(dir, "later.txt"), "landed since\n");
+    await gitCommit(opts, { ...ctx, message: "main went on", author, paths: ["later.txt"] });
+    writeFileSync(join(path, "new.txt"), "new\n");
+    const against = { ...ctx, ref: "main", worktree: branch };
+    const tip = await gitDiff(opts, against);
+    expect(tip.files.map((one) => one.path)).toEqual(["later.txt", "new.txt"]);
+    const parted = await gitDiff(opts, { ...against, merge_base: true });
+    expect(parted.files).toEqual([{ path: "new.txt", additions: 1, deletions: 0, binary: false }]);
+    await worktreeCommit(opts, { ...ctx, branch, message: "new", author });
+    expect(await gitDiff(opts, { ...against, merge_base: true })).toEqual(parted);
+
+    await expect(gitDiff(opts, { ...against, merge_base: true, max_bytes: 20 })).rejects.toThrow(
+      /more than/,
+    );
   }, 30_000);
 });
 

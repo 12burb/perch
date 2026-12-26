@@ -13,7 +13,7 @@
 import type { BotEvents, InteractionReceived } from "@perch/bots";
 import type { Bus, Unsubscribe } from "@perch/bus";
 import type { Bot, Channel, CodingSession, Connection, Db, MessageBlock, Project } from "@perch/db";
-import type { RunnerLink } from "@perch/events";
+import { gitBranchResultSchema, gitStatusResultSchema, type RunnerLink } from "@perch/events";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
@@ -29,6 +29,7 @@ import type { RunnerRegistry } from "../runners/registry.ts";
 import type { ConnectionsService } from "./connections.ts";
 import type { PolicyService } from "./policy.ts";
 import { getProject, projectRunnerLink } from "./projects.ts";
+import { runnerCall } from "./runners.ts";
 import { runsAs } from "./session-owner.ts";
 import type { SessionService } from "./sessions.ts";
 import { branchName, ship } from "./ship.ts";
@@ -36,13 +37,18 @@ import { branchName, ship } from "./ship.ts";
 /** What the permission card in a thread asks, so the answer finds its way back to the engine. */
 export const SESSION_PERMISSION_ACTION = "session.permission";
 
+const NOTHING_CHANGED = "Done. Nothing changed on disk.";
+const NOT_SHIPPED = "Done, but not shipped.";
+const LEFT_BEHIND =
+  "this session worked in the project's own directory, where others work too, so committing is left to you: the Git panel does it. A new ask gets a branch and a directory of its own, once the project has a first commit";
+
 export type AgentBotsDeps = {
   db: Db;
   bus: Bus;
   botEvents: BotEvents;
   sessions: Pick<
     SessionService,
-    "create" | "sendTurn" | "respondPermission" | "get" | "waitsFor" | "wasEnded"
+    "create" | "sendTurn" | "respondPermission" | "get" | "waitsFor" | "wasEnded" | "dropWorktree"
   >;
   connections: ConnectionsService;
   policy: PolicyService;
@@ -55,6 +61,9 @@ export type AgentBotsDeps = {
 type InThread = { session: CodingSession; bot: Bot; channel: Channel };
 
 export class AgentBotsService {
+  /** What is being done with a session's directory, so that two things never are at once. */
+  private readonly busy = new Map<string, Promise<void>>();
+
   constructor(private readonly deps: AgentBotsDeps) {}
 
   /**
@@ -93,17 +102,33 @@ export class AgentBotsService {
     // asked for it, so the audit log records both (the same rule as the Bot API's sessions.open).
     // On a hosted runner it still runs as the bot and never as its owner (ADR-0196).
     const by: ActorContext = { actor: { type: "bot", id: input.bot.id }, meta: {} };
-    const session = await this.deps.sessions.create({
+    const title = (input.title ?? input.prompt).slice(0, 120) || `${input.bot.name} at work`;
+    // A directory and a branch of its own, from the default branch (spec §5.7; ADR-0203): what it
+    // ships is what it did there, and never what somebody has lying in the project's directory. The
+    // end of the name is what keeps two asks in the same words apart.
+    const own = crypto.randomUUID().slice(0, 8);
+    const wanted = {
       project,
       userId: input.bot.ownerId,
       ...(input.engine ? { engine: input.engine } : {}),
       ...(input.modelProfileId ? { modelProfileId: input.modelProfileId } : {}),
-      title: (input.title ?? input.prompt).slice(0, 120) || `${input.bot.name} at work`,
+      title,
       channelId: input.channel.id,
       threadRootId: input.threadRootId,
       botId: input.bot.id,
       by,
-    });
+    };
+    let session: CodingSession;
+    try {
+      const worktree = `${branchName(input.bot.handle, title)}-${own}`;
+      session = await this.deps.sessions.create({ ...wanted, worktree });
+    } catch (error) {
+      // A project without a commit has no branch to start one from. Its first files are worth
+      // asking for all the same; they are left where they are written, and nothing ships them.
+      if (error instanceof PerchError && error.code === "policy_violation") throw error;
+      if (!(await this.isUnborn(project, input.bot.ownerId))) throw error;
+      session = await this.deps.sessions.create(wanted);
+    }
     // The turn runs in the background; what a person sees now is the card.
     void this.deps.sessions
       .sendTurn(session, input.bot.ownerId, { text: input.prompt || "have a look" }, { by })
@@ -121,6 +146,21 @@ export class AgentBotsService {
     };
   }
 
+  /** Whether a project's repository has no branch at all, which is one without a commit. */
+  private async isUnborn(project: Project, userId: string): Promise<boolean> {
+    try {
+      const link = await projectRunnerLink(this.deps.runners, project, userId);
+      const raw = await runnerCall(link, "git.branch", {
+        workspace_id: project.workspaceId,
+        user_id: userId,
+        project: project.id,
+      });
+      return gitBranchResultSchema.parse(raw).branches.length === 0;
+    } catch {
+      return false;
+    }
+  }
+
   /** The sessions of a bot that was just deleted, which ended with it. */
   async ended(sessions: readonly CodingSession[], why: string, by: ActorContext): Promise<void> {
     for (const session of sessions) {
@@ -128,7 +168,31 @@ export class AgentBotsService {
         // Its row is ended already; the next one still has a round to stop.
         this.deps.log.warn({ err: error, sessionId: session.id }, "letting go of a session failed");
       });
+      this.next(session.id, "giving back a directory", () => this.giveBack(session));
     }
+  }
+
+  /**
+   * Gives an ended session's directory back once its work is on its branch, which stays. One with
+   * something uncommitted in it — the bot was told to leave its work there, or the commit was
+   * refused — is the only place that work is, and is left.
+   */
+  private async giveBack(session: CodingSession): Promise<void> {
+    if (!session.worktree || !session.channelId) return;
+    const { workspaceId, projectId } = session;
+    const project = await getProject(this.deps.db, workspaceId, projectId);
+    if (!project) return;
+    const link = await projectRunnerLink(this.deps.runners, project, session.userId);
+    const raw = await runnerCall(link, "git.status", {
+      workspace_id: workspaceId,
+      user_id: runsAs(session, link),
+      project: projectId,
+      worktree: session.worktree,
+    });
+    // A runner that does not know the field answers for the project's directory instead.
+    const { branch, files } = gitStatusResultSchema.parse(raw);
+    if (branch !== session.worktree || files.length > 0) return;
+    await this.deps.sessions.dropWorktree(session, session.userId);
   }
 
   /** Where a person opens it: the project in Code mode with this session in the panel (§4). */
@@ -222,9 +286,10 @@ export class AgentBotsService {
 
   /**
    * The turn is over (spec §5.3 "finishes with a diff_card, Open in IDE, and a PR link"). What the
-   * agent left behind is committed on a branch of its own, pushed when there is a connection to
-   * push with, and opened as a pull request — through the same gates a person's commit goes
-   * through, secret scan included (task 2.12).
+   * agent left behind is committed on the session's own branch, pushed when there is a connection
+   * to push with, and opened as a pull request — through the same gates a person's commit goes
+   * through, secret scan included (task 2.12). A later turn goes to the same branch and the same
+   * pull request.
    */
   private async finished(sessionId: string): Promise<void> {
     const where = await this.inThread(sessionId);
@@ -249,10 +314,14 @@ export class AgentBotsService {
       // Shipped as the session ran: a bot on a hosted runner pushes with what the workspace has
       // connected, never with its owner's own account (ADR-0196).
       const as = runsAs(where.session, link);
+      const { worktree } = where.session;
+      if (!worktree) {
+        await this.leftBehind(where, project, link, as);
+        return;
+      }
       const said = where.session.title ?? "a change";
       const shipped = await ship(
         {
-          db: this.deps.db,
           policy: this.deps.policy,
           connections: this.deps.connections,
           log: this.deps.log,
@@ -262,7 +331,7 @@ export class AgentBotsService {
           link,
           userId: as,
           author: { name: where.bot.name, email: `${where.bot.handle}@bots.perch.local` },
-          branch: branchName(where.bot.handle, said),
+          branch: worktree,
           message: `${said}\n\nOpened from a chat by @${where.bot.handle}.`,
           ...(await this.pushConnection(where.bot, project, as, link)),
           title: said,
@@ -270,9 +339,10 @@ export class AgentBotsService {
           by: { actor: { type: "bot", id: where.bot.id }, meta: {} },
         },
       );
-      const summary =
-        shipped.changed === 0
-          ? "Done. Nothing changed on disk."
+      const summary = shipped.refused
+        ? NOT_SHIPPED
+        : shipped.changed === 0
+          ? NOTHING_CHANGED
           : `Done. ${shipped.changed} file${shipped.changed === 1 ? "" : "s"} on ${shipped.branch}.`;
       await this.post(where, [
         {
@@ -289,10 +359,36 @@ export class AgentBotsService {
     } catch (error) {
       const said = error instanceof PerchError ? error.message : "that change would not ship";
       this.deps.log.warn({ err: error, sessionId }, "an agent bot's work did not ship");
-      await this.post(where, [
-        { type: "diff_card", sessionId, summary: "Done, but not shipped.", text: said },
-      ]);
+      await this.post(where, [{ type: "diff_card", sessionId, summary: NOT_SHIPPED, text: said }]);
     }
+  }
+
+  /**
+   * The end of a session without a directory of its own: its project had no commit to start a branch
+   * from, or it was opened before agent bots had one. It wrote where everybody does, and whose work
+   * is whose there nobody can tell, so committing it is a person's to do.
+   */
+  private async leftBehind(
+    where: InThread,
+    project: Project,
+    link: RunnerLink,
+    as: string,
+  ): Promise<void> {
+    const raw = await runnerCall(link, "git.status", {
+      workspace_id: project.workspaceId,
+      user_id: as,
+      project: project.id,
+    });
+    const changed = gitStatusResultSchema.parse(raw).files.length > 0;
+    await this.post(where, [
+      {
+        type: "diff_card",
+        sessionId: where.session.id,
+        summary: changed ? NOT_SHIPPED : NOTHING_CHANGED,
+        ...(changed ? { text: LEFT_BEHIND } : {}),
+        url: await this.sessionUrl(project, where.session.id),
+      },
+    ]);
   }
 
   /**
@@ -344,6 +440,17 @@ export class AgentBotsService {
     ]);
   }
 
+  /** What is to be done with a session's directory, after what is being done with it now. */
+  private next(sessionId: string, what: string, run: () => Promise<void>): void {
+    const turn = (this.busy.get(sessionId) ?? Promise.resolve()).then(run).catch((error) => {
+      this.deps.log.warn({ err: error, sessionId }, `agent bots: ${what} failed`);
+    });
+    this.busy.set(sessionId, turn);
+    void turn.then(() => {
+      if (this.busy.get(sessionId) === turn) this.busy.delete(sessionId);
+    });
+  }
+
   private guard(what: string, run: () => Promise<void>): void {
     void run().catch((error: unknown) => {
       // A card that fails is a card somebody does not see, never the session that caused it.
@@ -357,7 +464,16 @@ export class AgentBotsService {
         this.guard("a permission", () => this.askedPermission(event.payload));
       }),
       this.deps.bus.subscribe("session.done", (event) => {
-        this.guard("finishing", () => this.finished(event.payload.sessionId));
+        const { sessionId } = event.payload;
+        this.next(sessionId, "finishing", () => this.finished(sessionId));
+      }),
+      this.deps.bus.subscribe("session.status", (event) => {
+        const { sessionId, status } = event.payload;
+        if (status !== "ended") return;
+        this.next(sessionId, "giving back a directory", async () => {
+          const session = await getSession(this.deps.db, sessionId);
+          if (session?.botId) await this.giveBack(session);
+        });
       }),
       this.deps.bus.subscribe("session.error", (event) => {
         this.guard("an error", () => this.failed(event.payload.sessionId, event.payload.message));

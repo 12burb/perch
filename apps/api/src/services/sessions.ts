@@ -1374,14 +1374,17 @@ export class SessionService {
     }
   }
 
-  /** Give a worktree back once nobody is working in it (task 3.14). Best effort, and quiet. */
+  /**
+   * Give a worktree back once nobody is working in it (task 3.14). Best effort, and quiet. It goes
+   * as it was made, by whom the session ran as.
+   */
   async dropWorktree(session: CodingSession, userId: string): Promise<boolean> {
     if (!session.worktree) return false;
     try {
       const { project, link } = await this.linkFor(session, userId);
       const raw = await runnerCall(link, "worktree.remove", {
         workspace_id: project.workspaceId,
-        user_id: userId,
+        user_id: runsAs(session, link),
         project: project.id,
         branch: session.worktree,
       });

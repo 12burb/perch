@@ -58,6 +58,7 @@ export {
   gitDiff,
   gitPush,
   gitStatus,
+  worktreeCommit,
   worktreeCreate,
   worktreeRemove,
 } from "./git.ts";

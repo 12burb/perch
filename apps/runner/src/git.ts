@@ -14,7 +14,7 @@ import {
   splitPatches,
 } from "@perch/events";
 import { type CommitResult, type SimpleGit, simpleGit } from "simple-git";
-import { diffRange } from "./checkpoints.ts";
+import { diffRange, repoDir } from "./checkpoints.ts";
 import {
   assertPushRemote,
   type RemoteOrigin,
@@ -78,7 +78,8 @@ function identity(author?: { name: string; email: string }): Record<string, stri
 }
 
 export async function gitStatus(options: GitOptions, params: RunnerRequestParams<"git.status">) {
-  const status = await gitAt(dirOf(options, params), params.user_id).status();
+  const dir = params.worktree ? repoDir(options.root, params) : dirOf(options, params);
+  const status = await gitAt(dir, params.user_id).status();
   return {
     branch: status.current,
     tracking: status.tracking,
@@ -107,6 +108,8 @@ export async function gitDiff(options: GitOptions, params: RunnerRequestParams<"
       from: params.ref,
       ...(params.to ? { to: params.to } : {}),
       ...(params.worktree ? { worktree: params.worktree } : {}),
+      ...(params.merge_base ? { mergeBase: true } : {}),
+      ...(params.max_bytes ? { maxBytes: params.max_bytes } : {}),
     });
   }
   const git = gitAt(dirOf(options, params), params.user_id);
@@ -436,6 +439,36 @@ export async function worktreeRemove(
     await gitAt(dir, params.user_id).raw(["worktree", "prune"]);
   }
   return { removed: true };
+}
+
+/**
+ * Everything a branch's worktree holds, committed on that branch (ADR-0203): what a session left
+ * behind, wherever nobody is there to press Commit. Never the project's own directory, and never a
+ * branch the agent moved the worktree to, which could be anybody's.
+ */
+export async function worktreeCommit(
+  options: GitOptions,
+  params: RunnerRequestParams<"worktree.commit">,
+): Promise<{ commit: string | null }> {
+  const dir = repoDir(options.root, { ...params, worktree: params.branch });
+  enforce(options.policy, { kind: "git.commit", project: params.project, paths: [] });
+  const git = gitAt(dir, params.user_id, identity(params.author));
+  const status = await git.status();
+  if (status.detached || status.current !== params.branch) {
+    throw new RunnerRpcError(
+      JSON_RPC_ERRORS.invalidParams,
+      `the worktree of ${params.branch} is on ${status.detached ? "no branch" : status.current} now; switch it back to ${params.branch} first`,
+    );
+  }
+  if (status.conflicted.length > 0) {
+    throw new RunnerRpcError(
+      JSON_RPC_ERRORS.invalidParams,
+      `${status.conflicted.join(", ")} still ${status.conflicted.length === 1 ? "has a conflict" : "have conflicts"} to settle`,
+    );
+  }
+  if (status.isClean()) return { commit: null };
+  const { commit } = await commitAll(git, params.message);
+  return { commit: commit || null };
 }
 
 /** The directory a branch is checked out in, when one of this project's worktrees has it. */

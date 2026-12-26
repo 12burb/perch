@@ -210,7 +210,7 @@ export const apiToRunnerParams = {
     regex: z.boolean().optional(),
     ignoreCase: z.boolean().optional(),
   }),
-  "git.status": z.object({ ...ctx, project: z.uuid() }),
+  "git.status": z.object({ ...ctx, project: z.uuid(), ...inWorktree }),
   /**
    * `ref` alone: the working tree (untracked files included, ignores honored) against the ref;
    * with `to`: one ref against another (ADR-0079). Neither: the working tree against HEAD, tracked
@@ -221,6 +221,10 @@ export const apiToRunnerParams = {
     project: z.uuid(),
     ref: z.string().optional(),
     to: z.string().optional(),
+    /** Additive (ADR-0203): from where the two parted, so what `ref` gained since is left out. */
+    merge_base: z.boolean().optional(),
+    /** Additive (ADR-0203): a longer diff is refused, rather than sent or cut short. */
+    max_bytes: z.number().int().positive().optional(),
     ...inWorktree,
   }),
   /** Additive (ADR-0079): a unified patch applied to the working tree, forward or in reverse. */
@@ -329,6 +333,18 @@ export const apiToRunnerParams = {
     base: z.string().optional(),
   }),
   "worktree.remove": z.object({ ...ctx, project: z.uuid(), branch: branchName }),
+  /**
+   * Everything a branch's worktree holds, committed on that branch (ADR-0203). A method of its own
+   * rather than a `worktree` on `git.commit`: a runner from before it would drop the field and
+   * commit the project's own directory, and this one it refuses.
+   */
+  "worktree.commit": z.object({
+    ...ctx,
+    project: z.uuid(),
+    branch: branchName,
+    message: z.string().min(1),
+    author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
+  }),
   "ports.list": z.object({ ...ctx }),
   "http.open": z.object({
     ...ctx,
@@ -574,6 +590,8 @@ export const worktreeCreateResultSchema = z
   .object({ path: z.string(), branch: z.string() })
   .strict();
 export const worktreeRemoveResultSchema = z.object({ removed: z.boolean() }).strict();
+/** The commit it made, or null when there was nothing left to commit. */
+export const worktreeCommitResultSchema = z.object({ commit: z.string().nullable() }).strict();
 
 /** What landing a branch did, or why it could not (task 3.15). */
 export const gitMergeResultSchema = z

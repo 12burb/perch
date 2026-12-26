@@ -366,10 +366,18 @@ While it works, everything a person would have to answer comes to them where the
 - **Permissions.** An engine that wants to do something it has to ask about gets an Approve / Deny
   card in the thread. Answering it answers the engine — there is no second place to go. Who may
   answer depends on [whom it runs as](#whom-it-runs-as).
-- **The end.** When the turn finishes, what the agent left behind is put on a branch of its own,
-  read for secrets (the same gate a person's commit goes through), committed, pushed, and opened as
-  a pull request. The thread gets a **diff card**: what changed, Open in IDE, and the pull request.
-  A turn that failed gets one too, with the reason and the way into the session.
+- **The end.** When the turn finishes, what the agent left behind is read for secrets (the same gate a
+  person's commit goes through), committed on the session's branch, pushed, and opened as a pull
+  request. The thread gets a **diff card**: what changed, Open in IDE, and the pull request. One more
+  turn in the session goes to the same branch and the same pull request. A turn that failed gets a card
+  too, with the reason and the way into the session.
+
+Each session works in a **directory and on a branch of its own**, a git worktree beside the project's
+directory like [a work item's](work.md#a-directory-of-its-own), made from the default branch. Two asks at
+once never see each other's files, and what somebody has half done in the project's own directory is
+never in a bot's pull request. The directory is given back when the session ends, or its bot is deleted,
+once everything in it is on the branch; the branch stays. A project without a first commit has nothing to
+start a branch from: there the bot writes in the project's own directory, commits nothing, and says so.
 
 Nothing is silently skipped. A project with no repository, a workspace with no connection to push
 with, or a change with something that looks like a credential in it all stop where they stop, and

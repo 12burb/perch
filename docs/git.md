@@ -59,10 +59,12 @@ origin …` changes in the terminal.
 
 ## All four at once (task 3.7)
 
-An agent bot has nobody to press four buttons for it, so when its session finishes the same four
-steps run in one go: a branch of its own, the secret scan, the commit, the push, and the pull
-request. The gates are the same gates — a change with something that looks like a credential in it
-is not committed, and a push is checked against the workspace's policy — and each step that cannot
+An agent bot has nobody to press four buttons for it, so when its session finishes the same steps
+run in one go: the secret scan, the commit, the push, and the pull request. They run in the session's own
+directory and on its own branch ([agent bots](./bots.md#agent-bots)); the project's directory is not
+committed and not switched. The gates are the same gates — a change with something that looks like a
+credential in it, or one too large to be read for one (4 MB of text), is not committed, and a push is
+checked against the workspace's policy — and each step that cannot
 happen stops there and says so on the card rather than being skipped quietly. A bot that names no
 `connection`, or only its provider, uses one that is for the repository's host and whose token the
 project's machine [may hold](connections.md#where-its-token-goes-with-git); without one the work is

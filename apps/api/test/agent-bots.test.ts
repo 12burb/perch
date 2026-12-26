@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { JSON_RPC_ERRORS, RunnerRpcError } from "@perch/events";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
 import { insertMessage } from "../src/repos/messages.ts";
+import { findProject } from "../src/repos/projects.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { type StandInGitHub, startStandInGitHub } from "./fixtures/github.ts";
@@ -122,6 +124,55 @@ async function waitForBlock(rootId: string, type: string, ms = 60_000): Promise<
   }
 }
 
+/** Every block of this type in the thread, once there are that many. */
+async function waitForBlocks(rootId: string, type: string, count: number): Promise<Block[]> {
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    const found = (await thread(rootId))
+      .flatMap((message) => message.blocks)
+      .filter((one) => one.type === type);
+    if (found.length >= count) return found;
+    if (Date.now() > deadline) throw new Error(`${found.length} ${type}, not ${count}`);
+    await Bun.sleep(100);
+  }
+}
+
+/** Asks for a change that needs a yes, says yes, and hands back the thread and its first card. */
+async function askFor(text: string): Promise<{ rootId: string; diff: Block }> {
+  const asked = (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, owner.cookie, {
+    method: "POST",
+    json: { text },
+  })) as { body: MessageBody };
+  const rootId = asked.body.id;
+  const permission = await waitForBlock(rootId, "approve_deny");
+  const at = (await thread(rootId)).find((row) =>
+    row.blocks.some((one) => one.id === permission.id),
+  );
+  await call(`/api/workspaces/${ws}/messages/${at?.id}/interactions`, owner.cookie, {
+    method: "POST",
+    json: { block_id: permission.id, values: { decision: "approved" } },
+  });
+  return { rootId, diff: await waitForBlock(rootId, "diff_card") };
+}
+
+const checkout = () => join(projectsDir, ws, projectId);
+
+function git(cwd: string, ...args: string[]): string {
+  const out = Bun.spawnSync(["git", ...args], { cwd });
+  if (out.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${out.stderr.toString()}`);
+  return out.stdout.toString().trim();
+}
+
+/** The branch a session works on, and the directory it does it in. */
+async function workOf(sessionId = ""): Promise<{ branch: string; dir: string }> {
+  const { body } = (await call(`/api/sessions/${sessionId}`, owner.cookie)) as {
+    body: { branch: string | null; worktree: string | null };
+  };
+  const branch = body.worktree ?? "";
+  expect(body.branch).toBe(branch);
+  return { branch, dir: join(`${checkout()}.worktrees`, branch.replace(/\//g, "-")) };
+}
+
 describe("agent bots (task 3.7)", () => {
   test("a bot with an engine and a project is installed in a channel", async () => {
     const stamp = Date.now();
@@ -203,6 +254,8 @@ describe("agent bots (task 3.7)", () => {
   }, 120_000);
 
   test("the acceptance: a mention becomes a session, a permission, a diff card and a PR", async () => {
+    // Somebody is in the middle of something in the project's own directory.
+    writeFileSync(join(checkout(), "half-done.txt"), "do not ship this\n");
     // The fake agent reads the first word of what it is asked; `edit` is the lane that asks for a
     // permission and then writes a file, which is the shape of the acceptance.
     const asked = (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, owner.cookie, {
@@ -279,7 +332,161 @@ describe("agent bots (task 3.7)", () => {
     expect(github.seen.some((one) => one.path.endsWith("/pulls") && one.method === "POST")).toBe(
       true,
     );
+
+    // It worked in a directory and on a branch of its own: what is on it is what it did, and the
+    // project's directory is as it was, the half-done file included.
+    const first = await workOf(card.sessionId);
+    expect(first.branch).toMatch(/^dawn\/edit-notes-txt-/);
+    expect(git(github.bare, "diff", "--name-only", `main..${first.branch}`)).toBe("notes.txt");
+    expect(git(checkout(), "status", "--porcelain")).toBe("?? half-done.txt");
+    expect(git(checkout(), "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+
+    // Asked again in the same words, it starts from the default branch, not from its last answer.
+    const again = await askFor("<@dawn> edit notes.txt to add a dark-mode toggle");
+    expect(again.diff.prNumber).toBe(8);
+    const second = await workOf(again.diff.sessionId);
+    expect(second.branch).not.toBe(first.branch);
+    expect(git(github.bare, "rev-list", "--count", `main..${second.branch}`)).toBe("1");
+    expect(git(checkout(), "status", "--porcelain")).toBe("?? half-done.txt");
   }, 180_000);
+
+  test("one more turn in its session goes to the same pull request", async () => {
+    const { rootId, diff } = await askFor("<@dawn> edit the notes, and I will want more");
+    expect(diff.prNumber).toBe(9);
+    const { branch } = await workOf(diff.sessionId);
+    const turn = async (text: string) => {
+      const deadline = Date.now() + 30_000;
+      for (;;) {
+        const sent = await call(`/api/sessions/${diff.sessionId}/turns`, owner.cookie, {
+          method: "POST",
+          json: { text },
+        });
+        if (sent.status !== 409) return expect(sent.status, sent.text).toBe(202);
+        if (Date.now() > deadline) throw new Error(sent.text);
+        await Bun.sleep(50);
+      }
+    };
+    await turn("seed the notes");
+    const more = (await waitForBlocks(rootId, "diff_card", 2))[1];
+    expect(more).toMatchObject({ prNumber: 9, summary: `Done. 1 file on ${branch}.` });
+    expect(git(github.bare, "rev-list", "--count", `main..${branch}`)).toBe("2");
+    expect(git(github.bare, "show", `${branch}:notes.txt`)).toContain("line 30");
+
+    // And one that only answers a question ships nothing.
+    await turn("hello there");
+    const last = (await waitForBlocks(rootId, "diff_card", 3))[2];
+    expect(last?.summary).toBe("Done. Nothing changed on disk.");
+    expect(git(github.bare, "rev-list", "--count", `main..${branch}`)).toBe("2");
+  }, 120_000);
+
+  test("a key is not shipped, and nothing is out of the project's own directory", async () => {
+    // Nor is what would not get past the scanner, whose file is still where the agent wrote it.
+    const planted = `AKIA${"IOSFODNN7QQWERTY"}`;
+    const { rootId, diff: clean } = await askFor("<@dawn> edit the notes, then the keys");
+    const { branch, dir } = await workOf(clean.sessionId);
+    writeFileSync(join(dir, "keys.txt"), `${planted}\n`);
+    const session = await booted.sessions.get(clean.sessionId ?? "");
+    if (!session) throw new Error("no session");
+    await booted.bus.publish("session.done", { workspaceId: ws, sessionId: session.id, seq: 1 });
+    const stopped = (await waitForBlocks(rootId, "diff_card", 2))[1];
+    expect(stopped?.summary).toBe("Done, but not shipped.");
+    expect(stopped?.text).toContain("keys.txt, so nothing was committed");
+    expect(git(dir, "status", "--porcelain")).toBe("?? keys.txt");
+    expect(git(github.bare, "rev-list", "--count", `main..${branch}`)).toBe("1");
+
+    const at = git(checkout(), "rev-parse", "HEAD");
+    const untouched = () => {
+      expect(git(checkout(), "rev-parse", "HEAD")).toBe(at);
+      expect(git(checkout(), "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+      expect(git(checkout(), "status", "--porcelain")).toContain("?? half-done.txt");
+    };
+    // A runner from before it knew how: it would read a directory it was not told about as this one.
+    const link = booted.runners.list()[0]?.link;
+    if (!link) throw new Error("no runner attached");
+    const real = link.call;
+    link.call = async (method, params, options) => {
+      if (method !== "worktree.commit") return await real(method, params, options);
+      throw new RunnerRpcError(JSON_RPC_ERRORS.methodNotFound, `unknown method ${method}`);
+    };
+    try {
+      const { diff } = await askFor("<@dawn> edit the notes on an old runner");
+      expect(diff.summary).toBe("Done, but not shipped.");
+      expect(diff.text).toContain("update the runner");
+      untouched();
+    } finally {
+      link.call = real;
+    }
+
+    // And a session from before agent bots had a directory of their own.
+    const project = await findProject(booted.db.db, ws, projectId);
+    const root = (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, owner.cookie, {
+      method: "POST",
+      json: { text: "a thread from last week" },
+    })) as { body: MessageBody };
+    if (!project) throw new Error("no project");
+    const by = { actor: { type: "bot" as const, id: botId }, meta: {} };
+    const old = await booted.sessions.create({
+      project,
+      userId: owner.id,
+      engine: "acp",
+      botId,
+      channelId: channel,
+      threadRootId: root.body.id,
+      by,
+    });
+    await booted.sessions.sendTurn(old, owner.id, { text: "seed the notes" }, { by });
+    const said = await waitForBlock(root.body.id, "diff_card");
+    expect(said.summary).toBe("Done, but not shipped.");
+    expect(said.text).toContain("the project's own directory");
+    untouched();
+    rmSync(join(checkout(), "notes.txt"));
+  }, 120_000);
+
+  test("a session's directory goes with the session, once its work is on the branch", async () => {
+    const bots: Record<string, string> = {};
+    for (const [handle, pullRequest] of [
+      ["rook", true],
+      ["kite", false],
+    ] as const) {
+      const made = (await call(`/api/workspaces/${ws}/bots`, owner.cookie, {
+        method: "POST",
+        json: {
+          handle,
+          name: handle,
+          visibility: "workspace",
+          spec: {
+            engine: "acp",
+            projects: ["Aviary"],
+            connection: connectionId,
+            pullRequest,
+            triggers: [{ on: "mention" }],
+          },
+        },
+      })) as { status: number; text: string; body: { id: string } };
+      expect(made.status, made.text).toBe(201);
+      bots[handle] = made.body.id;
+      await call(`/api/workspaces/${ws}/bots/${made.body.id}/install`, owner.cookie, {
+        method: "POST",
+        json: { channel_id: channel },
+      });
+    }
+    const shipped = await workOf((await askFor("<@rook> edit the notes")).diff.sessionId);
+    const left = await workOf((await askFor("<@kite> edit the notes")).diff.sessionId);
+    for (const one of [shipped, left]) expect(existsSync(join(one.dir, "notes.txt"))).toBe(true);
+    for (const id of Object.values(bots)) {
+      const gone = await call(`/api/workspaces/${ws}/bots/${id}`, owner.cookie, {
+        method: "DELETE",
+      });
+      expect(gone.status).toBeLessThan(300);
+    }
+    const deadline = Date.now() + 30_000;
+    while (existsSync(shipped.dir) && Date.now() < deadline) await Bun.sleep(50);
+    expect(existsSync(shipped.dir)).toBe(false);
+    expect(git(checkout(), "show", `${shipped.branch}:notes.txt`)).toContain("the agent");
+    // Kite was told to leave its work in the session, so this is the only place it is.
+    await Bun.sleep(500);
+    expect(existsSync(join(left.dir, "notes.txt"))).toBe(true);
+  }, 120_000);
 
   test("a card that sets an agent bot off is data in its prompt, never the prompt", async () => {
     // ADR-0198: what a delivery says was written outside, and the session runs as the bot's owner.
@@ -509,11 +716,6 @@ describe("agent bots (task 3.7)", () => {
           api_base: elsewhere.url,
         });
         expect(other.status, other.text).toBe(201);
-        // The agent writes the same line again; something new has to be there to ship.
-        await call(`/api/workspaces/${nest}/projects/${project.body.id}/fs/write`, owner.cookie, {
-          method: "PUT",
-          json: { path: "more.md", content: "more\n" },
-        });
         const second = await shipped("edit them once more");
         expect(second.text).toContain(`is for ${elsewhere.url}`);
         expect(second.text).toContain("not pushed");
