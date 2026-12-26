@@ -215,7 +215,7 @@ function isAbout(topic: string, queryKey: readonly unknown[]): boolean {
  * Reads once more what a page had read before a topic was first confirmed. A page asks over REST as
  * it opens, and hears events only from a few round trips later: whatever was published in between
  * is in neither. A read that is still out may have been answered from before it as well, so it is
- * read again when it has landed.
+ * read again when it has landed; and one that failed is made again, now that Perch answers.
  */
 function readAgain(queryClient: QueryClient, topic: string): void {
   const about = queryClient
@@ -224,7 +224,7 @@ function readAgain(queryClient: QueryClient, topic: string): void {
   for (const query of about) {
     const again = () => queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true });
     if (query.state.fetchStatus === "fetching") void query.fetch().then(again, again);
-    else if (query.state.dataUpdatedAt > 0) void again();
+    else if (query.state.status !== "pending") void again();
   }
 }
 

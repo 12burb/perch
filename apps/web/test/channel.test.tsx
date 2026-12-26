@@ -13,7 +13,7 @@ import { Announcer } from "../src/chat/announce.ts";
 import { BotChat } from "../src/chat/bot-chat.tsx";
 import { getOutbox, resetOutbox } from "../src/chat/sending.ts";
 import { ChannelTranscript } from "../src/chat/transcript.tsx";
-import { api } from "../src/lib/api.ts";
+import { api, RequestFailed } from "../src/lib/api.ts";
 import {
   type BotRow,
   channelMembersQuery,
@@ -496,6 +496,52 @@ describe("reading a conversation", () => {
     await leave(gone);
   });
 
+  test("read on from an old message to the end, it stays at the end of all that is said", async () => {
+    for (let i = 0; i < 200; i += 1) perch.add();
+    const page = await open(room({ linked: { message: idOf(120) } }));
+    await until(() => focused()?.getAttribute("data-message-id") === idOf(120));
+    const toEnd = async (last: string) => {
+      for (let i = 0; i < 40 && !page.text().includes(last); i += 1) {
+        await scroll(flow(page), 1e9);
+        await settled();
+      }
+    };
+    await toEnd("message 200");
+    expect(button(page, "Jump to the latest")).toBeUndefined();
+    // More at once than is read by name: what is on screen is read again, from the link to the end.
+    const said = Array.from({ length: 450 }, () => perch.add());
+    await act(async () => said.forEach(created));
+    await settled();
+    await toEnd("message 650");
+    expect(page.text()).toContain("message 650");
+    const has = (n: number) =>
+      messages(page).some((one) => one.getAttribute("data-message-id") === idOf(n));
+    // And without a gap where the end had been.
+    for (let i = 0; i < 100 && !has(201); i += 1) {
+      await scroll(flow(page), (flow(page)?.scrollTop ?? 0) - 600);
+    }
+    expect(has(200) && has(201) && has(202)).toBe(true);
+    await leave(page);
+  });
+
+  test("a link further up in what is there already does not say that the end was seen", async () => {
+    for (let i = 0; i < 90; i += 1) perch.add();
+    const { answer } = perch;
+    // The end of the channel is here before it is known where the message is.
+    perch.answer = async (method, path, init) => {
+      if (init.params?.query?.ids) await Bun.sleep(150);
+      return answer(method, path, init);
+    };
+    const page = await open(room({ linked: { message: idOf(30) } }));
+    await until(() => focused()?.getAttribute("data-message-id") === idOf(30));
+    await settled();
+    expect(perch.reads).toEqual([]);
+    await scroll(flow(page), 1e9);
+    await until(() => perch.reads.length > 0);
+    expect(perch.reads).toEqual([idOf(90)]);
+    await leave(page);
+  });
+
   test("a link to a reply opens its thread", async () => {
     const root = perch.add({ text: "the question" });
     const reply = perch.add({ thread_root_id: root.id, text: "<@dana> what do you think?" });
@@ -575,6 +621,81 @@ describe("saying something", () => {
     expect(unsent(back)).toBeUndefined();
     expect(store.size).toBe(0);
     await leave(back);
+  });
+
+  test("the reader is taken to the end for what they say, and for nothing else", async () => {
+    for (let i = 0; i < 150; i += 1) perch.add();
+    // Refused some time ago, and still here for its author to decide about.
+    getOutbox().open(DANA);
+    perch.post = async () => {
+      throw new RequestFailed(422, { error: { code: "validation", message: "not that" } });
+    };
+    getOutbox().say({
+      userId: DANA,
+      workspaceId: W,
+      channelId: C,
+      threadRootId: null,
+      chat: null,
+      text: "refused",
+      file: null,
+    });
+    await until(() => getOutbox().snapshot()[0]?.state === "refused");
+    resetOutbox();
+
+    const page = await open(room({ linked: { message: idOf(60) } }));
+    await until(() => focused()?.getAttribute("data-message-id") === idOf(60));
+    const at = flow(page)?.scrollTop ?? 0;
+    expect(at).toBeGreaterThan(0);
+    // The outbox is a chunk of its own, and may come after the messages.
+    await act(async () => getOutbox().open(DANA));
+    await settled();
+    expect(flow(page)?.scrollTop).toBe(at);
+
+    perch.post = () => Bun.sleep(300);
+    await send(composer(page), "fine");
+    await until(() => (flow(page)?.scrollTop ?? 0) > at);
+    expect(flow(page)?.scrollTop).toBeGreaterThan(at);
+    // Gone up to read again before it had arrived.
+    await scroll(flow(page), 1_200);
+    await until(() => perch.rows.length === 151 && getOutbox().snapshot().length === 2);
+    await settled();
+    await settled();
+    expect(flow(page)?.scrollTop).toBe(1_200);
+    await leave(page);
+  });
+
+  test("a reply that was refused after its thread was closed is not out of sight", async () => {
+    const root = perch.add({ text: "the question" });
+    const page = await open(room());
+    let refuse = () => {};
+    perch.post = () =>
+      new Promise((_, reject) => {
+        refuse = () =>
+          reject(new RequestFailed(422, { error: { code: "x", message: "not that" } }));
+      });
+    await fire(button(page, "Reply"), "onClick");
+    await send(box(page, "Reply in this thread"), "the answer");
+    await fire(button(page, "Close thread"), "onClick");
+    expect(button(page, "A reply here has not been sent.")).toBeUndefined();
+    await act(async () => refuse());
+    await until(() => button(page, "A reply here has not been sent.") !== undefined);
+    await fire(button(page, "A reply here has not been sent."), "onClick");
+    await wait();
+    expect(unsent(page)?.textContent).toContain("the answer");
+    expect(getOutbox().snapshot()[0]?.threadRootId).toBe(root.id);
+    await leave(page);
+  });
+
+  test("a channel that could not be read says so above what waits to be sent in it", async () => {
+    perch.answer = async () => {
+      throw new TypeError("Failed to fetch");
+    };
+    const page = await open(room());
+    await send(composer(page), "written anyway");
+    await until(() => page.text().includes("Not sent yet"));
+    expect(page.text()).toContain("These messages could not be read.");
+    expect(button(page, "Try again")).toBeDefined();
+    await leave(page);
   });
 
   test("the answer that was lost and the event that was not are one message", async () => {

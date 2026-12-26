@@ -114,18 +114,21 @@ In the web app a message goes into an outbox first, and leaves it when the api h
 message it became (`apps/web/src/chat/outbox.ts`). It is in the flow all that time, at the end, saying
 how it stands: sending, not sent yet, or refused with the reason; the last two have Try again, Edit
 (back into the box) and Discard, which asks. The outbox is in the browser's storage, under the person
-who wrote it, so it outlives a change of channel, a reload and a closed tab.
+who wrote it, so it outlives a change of channel, a reload and a closed tab. A reply is shown in its
+thread; when one was not sent, the message it answers says so in the channel as well.
 
 - **In order.** A channel's messages go one at a time. When there is no answer the first one waits and
   the rest wait behind it. A refusal is about one message, and the next one goes.
 - **Once.** Each carries its `client_id`, so trying again is safe, from another tab as well.
 - **By itself.** What had no answer is tried again when the browser or the socket is back, when the
-  page is looked at again, and in between after 3 seconds, doubling to a minute. An api that answers
+  page is looked at again, and in between after 3 seconds, doubling to a minute. A proxy that says there
+  is no Perch behind it (502, 503, 504), as during an upgrade, is no answer either. An api that answers
   and fails gives the message back after four tries.
 - **Not much later.** When a page is opened more than an hour after Send, nothing is sent unasked: the
   message is shown, and its author says whether it still goes.
 - **In one chat.** In a new chat with a bot, the first message to arrive is the one the others hang
-  off, so what is said before it has arrived waits for it.
+  off, so what is said before it has arrived waits for it, and an attachment whose upload ends later
+  still joins it.
 
 An attachment is uploaded first and is a message from then on; the upload itself is not kept.
 

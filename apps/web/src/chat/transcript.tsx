@@ -290,6 +290,8 @@ type RowActions = {
   viewerId: string;
   /** Whether this reader may say something here: a reaction, a pin and a reply are that too. */
   writes: boolean;
+  /** The messages with a reply of this reader's that has not been sent, which only its thread shows. */
+  notAnswered: ReadonlySet<string>;
   onReact: (message: MessageRow, emoji: string, on: boolean) => void;
   onEdit: (message: MessageRow) => void;
   onDelete: (message: MessageRow) => void;
@@ -391,6 +393,15 @@ function MessageItem(props: {
           onClick={() => actions.onReply(row)}
         >
           {t("chat.replies", { count: row.reply_count })}
+        </button>
+      ) : null}
+      {!props.inThread && actions.notAnswered.has(row.id) ? (
+        <button
+          type="button"
+          className="block text-left text-sm text-danger underline"
+          onClick={() => actions.onReply(row)}
+        >
+          {t("chat.unsentReply")}
         </button>
       ) : null}
 
@@ -514,6 +525,8 @@ function isBehind(unsent: Unsent, all: readonly Unsent[]): boolean {
 
 /** Tried without an answer. Being tried again by itself is no news, and does not change it. */
 const isStuck = (unsent: Unsent) => unsent.stuck && unsent.state !== "refused";
+/** Its author should know: it is not simply on its way. */
+const isNews = (unsent: Unsent) => isStuck(unsent) || unsent.state === "refused";
 
 function standingOf(unsent: Unsent, behind: boolean): string {
   if (behind) return t("chat.unsentBehind");
@@ -530,7 +543,7 @@ function UnsentItem(props: {
   home: CodeHome;
 }) {
   const { unsent, actions } = props;
-  const waits = props.behind || isStuck(unsent) || unsent.state === "refused";
+  const waits = props.behind || isNews(unsent);
   return (
     <article data-testid="unsent" className="rounded px-2 py-1">
       <div className="flex items-baseline gap-2">
@@ -609,11 +622,7 @@ function useAnnouncements(
   /** One's own messages are not read back, but one that did not arrive is news. */
   const stood = useRef(new Map<string, string>());
   useEffect(() => {
-    const now = new Map(
-      unsent
-        .filter((one) => isStuck(one) || one.state === "refused")
-        .map((one) => [one.clientId, standingOf(one, false)]),
-    );
+    const now = new Map(unsent.filter(isNews).map((one) => [one.clientId, standingOf(one, false)]));
     for (const [id, standing] of now) if (stood.current.get(id) !== standing) say(standing);
     stood.current = now;
   }, [unsent, say]);
@@ -649,7 +658,15 @@ function Flow(props: {
   const items = useMemo(() => itemsOf(rows, props.unsent), [rows, props.unsent]);
   const newer = held?.newer ?? false;
   const parentRef = useRef<HTMLDivElement>(null);
-  const [atEnd, setAtEnd] = useState(target === null);
+  const [wasAtEnd, setAtEnd] = useState(target === null);
+  // A link leads away from the end, as far as anybody knows before it has been followed. In this very
+  // render: the list decides in it whether to go along with what has arrived.
+  const [ledTo, setLedTo] = useState(target);
+  const atEnd = wasAtEnd && (target === null || target === ledTo);
+  if (ledTo !== target) {
+    setLedTo(target);
+    setAtEnd(atEnd);
+  }
   const [widening, setWidening] = useState(false);
   // A page that is added below is not something that has just been said: it is not followed.
   const wasNewer = useRef(newer);
@@ -663,7 +680,7 @@ function Flow(props: {
     overscan: 8,
     getItemKey: (index) => items[index]?.key ?? index,
     anchorTo: "end",
-    followOnAppend: !newer && !wasNewer.current,
+    followOnAppend: atEnd && !newer && !wasNewer.current,
     scrollEndThreshold: NEAR_END,
   });
 
@@ -701,7 +718,8 @@ function Flow(props: {
     el.addEventListener("scroll", look, { passive: true });
     return () => el.removeEventListener("scroll", look);
   }, [look]);
-  useEffect(() => onEnd?.(atEnd && !newer), [onEnd, atEnd, newer]);
+  const endSeen = held !== undefined && atEnd && !newer;
+  useEffect(() => onEnd?.(endSeen), [onEnd, endSeen]);
 
   /** What this flow was last scrolled to on purpose: its end when it opened, or a message. */
   const placed = useRef<string | null>(null);
@@ -728,11 +746,15 @@ function Flow(props: {
     el.focus({ preventScroll: true });
   });
 
-  // What one says oneself is always seen going out, wherever one had scrolled to.
-  const lastSaid = props.unsent.at(-1)?.clientId;
+  // What one says oneself is always seen going out, wherever one had scrolled to. What was left from
+  // before is in the list as well, and nobody is taken away from what they read for that.
+  const saidAt = props.unsent.at(-1)?.at ?? 0;
+  const seenOut = useRef(Date.now());
   useEffect(() => {
-    if (lastSaid) virtualizer.scrollToEnd();
-  }, [lastSaid, virtualizer]);
+    if (saidAt <= seenOut.current) return;
+    seenOut.current = saidAt;
+    virtualizer.scrollToEnd();
+  }, [saidAt, virtualizer]);
   // A thread that opens or a composer that grows takes from this box's height, not from its end; and
   // whoever was at the end when the connection went is at the end of what was said meanwhile.
   const height = virtualizer.scrollRect?.height ?? 0;
@@ -745,8 +767,18 @@ function Flow(props: {
   }, [height, lastKey, virtualizer]);
 
   const lines = useAnnouncements(held, rows, props.unsent, props.actions.viewerId);
+  const notRead =
+    !held && props.onReadAgain ? (
+      <div className="p-2 text-center text-sm text-fg-subtle">
+        <p role="alert">{t("chat.notRead")}</p>
+        <Button size="sm" className="mt-2" onClick={props.onReadAgain}>
+          {t("chat.tryAgain")}
+        </Button>
+      </div>
+    ) : null;
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
+      {notRead}
       <div
         ref={parentRef}
         role="log"
@@ -761,18 +793,7 @@ function Flow(props: {
       >
         {items.length === 0 ? (
           <div className="py-6 text-center text-sm text-fg-subtle">
-            {held ? (
-              t("chat.noMessages")
-            ) : props.onReadAgain ? (
-              <>
-                <p role="alert">{t("chat.notRead")}</p>
-                <Button size="sm" className="mt-2" onClick={props.onReadAgain}>
-                  {t("chat.tryAgain")}
-                </Button>
-              </>
-            ) : (
-              t("common.loading")
-            )}
+            {held ? t("chat.noMessages") : notRead ? null : t("common.loading")}
           </div>
         ) : (
           <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
@@ -1013,6 +1034,15 @@ export function ChannelTranscript(props: {
         .filter(missingFrom(thread)),
     ];
   }, [saying, myId, channelId, chat, threadRoot, window, thread, outbox]);
+  const notAnswered = useMemo(
+    () =>
+      new Set(
+        saying
+          .filter((one) => one.userId === myId && one.channelId === channelId && isNews(one))
+          .flatMap((one) => one.threadRootId ?? []),
+      ),
+    [saying, myId, channelId],
+  );
 
   /** Puts messages that were read one by one, or answered with, where they are on screen. */
   const land = useCallback(
@@ -1409,6 +1439,7 @@ export function ChannelTranscript(props: {
     acting,
     viewerId: myId,
     writes,
+    notAnswered,
     canEdit: (row) => !props.archived && isMine(row) && editable(row),
     // An archived channel is changed only by whoever answers for it (the api says the same).
     canDelete: (row) => props.canModerate || (!props.archived && isMine(row)),

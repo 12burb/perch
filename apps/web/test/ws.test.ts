@@ -201,6 +201,30 @@ describe("the /api/ws client", () => {
     for (const off of offs) off();
   });
 
+  test("what could not be read while Perch was away is read when it answers", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let away = true;
+    const observer = new QueryObserver(queryClient, {
+      queryKey: ["workspace", TOPIC.slice(3), "messages"],
+      queryFn: async () => {
+        if (away) throw new TypeError("Failed to fetch");
+        return "read";
+      },
+    });
+    socket.stop();
+    socket = new PerchSocket("ws://perch.test/api/ws");
+    const offs = [refetchOnResync(socket, queryClient), observer.subscribe(() => {})];
+    await Bun.sleep(5);
+    expect(observer.getCurrentResult().isError).toBe(true);
+    away = false;
+    api.publish("message.created");
+    socket.subscribe(TOPIC);
+    socket.start();
+    await Bun.sleep(100);
+    expect(observer.getCurrentResult().data).toBe("read");
+    for (const off of offs) off();
+  });
+
   test("a topic nothing was ever published on had nothing to miss", async () => {
     const queryClient = new QueryClient();
     socket.stop();

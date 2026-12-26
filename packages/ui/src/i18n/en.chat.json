@@ -76,6 +76,7 @@
   "chat.unsentHeld": "Not sent yet. It goes out by itself when Perch answers again.",
   "chat.unsentRefused": "Not sent: {reason}",
   "chat.unsentNever": "This was never sent.",
+  "chat.unsentReply": "A reply here has not been sent.",
   "chat.unsentBehind": "Not sent yet: it waits for the message before it.",
   "chat.loadingMore": "Loading more…",
   "chat.notRead": "These messages could not be read.",
