@@ -51,6 +51,17 @@ export async function deleteRunner(db: Db, id: string): Promise<boolean> {
   return rows.length > 0;
 }
 
+/** Removes the machines somebody connected to a workspace; their tokens go with them (cascade). */
+export async function deleteRunnersOf(
+  db: Db,
+  workspaceId: string,
+  ownerUserId: string,
+): Promise<void> {
+  await db
+    .delete(runners)
+    .where(and(eq(runners.workspaceId, workspaceId), eq(runners.ownerUserId, ownerUserId)));
+}
+
 export async function updateRunner(
   db: Db,
   id: string,

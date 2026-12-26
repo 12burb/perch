@@ -4,6 +4,7 @@ import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import { leaveEveryChannel } from "../repos/channels.ts";
 import { deleteInvitesBeyond, deleteInvitesOf } from "../repos/invites.ts";
+import { deleteRunnersOf } from "../repos/runners.ts";
 import { findUserById } from "../repos/users.ts";
 import {
   countOwners,
@@ -196,8 +197,9 @@ export async function changeMemberRole(
  * Removes a member (or lets one leave). The last owner cannot be removed.
  *
  * What the membership gave goes in the same transaction (ADR-0199): their place in every channel, so
- * an invite back is not a key to the private ones, and the invites that would let them back in, sent
- * to them or by them. Everything that is open right now ends on `member.removed`.
+ * an invite back is not a key to the private ones; the invites that would let them back in, sent to
+ * them or by them; and the machines of their own that serve the workspace, with the tokens those
+ * connect with. Everything that is open right now ends on `member.removed`.
  */
 export async function removeMember(
   db: Db,
@@ -208,6 +210,7 @@ export async function removeMember(
   const channels = await lettingGo(db, input, async (tx) => {
     const person = await findUserById(tx, userId);
     if (person) await deleteInvitesOf(tx, workspaceId, person);
+    await deleteRunnersOf(tx, workspaceId, userId);
     await deleteMembership(tx, workspaceId, userId);
     return await leaveEveryChannel(tx, workspaceId, userId);
   });
