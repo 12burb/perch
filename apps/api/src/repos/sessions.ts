@@ -330,6 +330,15 @@ export function workingSessions(db: Db, workspaceId: string): Promise<CodingSess
     .limit(200);
 }
 
+/** Every session that has worked on this item, newest first (task 3.14). */
+export async function sessionsForWorkItem(db: Db, workItemId: string): Promise<CodingSession[]> {
+  return db
+    .select()
+    .from(codingSessions)
+    .where(eq(codingSessions.workItemId, workItemId))
+    .orderBy(desc(codingSessions.createdAt));
+}
+
 /**
  * The sessions, besides `except`, that work in this worktree and have not ended: a fork goes on in
  * the directory of the session it copied, and a branch is one directory whoever opens a session on it.
@@ -351,13 +360,4 @@ export async function sessionsInWorktree(
         ...(except ? [ne(codingSessions.id, except)] : []),
       ),
     );
-}
-
-/** Every session that has worked on this item, newest first (task 3.14). */
-export async function sessionsForWorkItem(db: Db, workItemId: string): Promise<CodingSession[]> {
-  return db
-    .select()
-    .from(codingSessions)
-    .where(eq(codingSessions.workItemId, workItemId))
-    .orderBy(desc(codingSessions.createdAt));
 }

@@ -41,8 +41,7 @@ const SPEC_API_TO_RUNNER =
 
 /**
  * Methods beyond the spec's list, each with an ADR: project.setup / project.remove (ADR-0069),
- * git.apply (ADR-0079), git.commit_branch (ADR-0203), preview.screenshot (ADR-0108), pty.end
- * (ADR-0199).
+ * git.apply (ADR-0079), preview.screenshot (ADR-0108), pty.end (ADR-0199).
  */
 const ADDITIVE_API_TO_RUNNER = [
   "project.setup",
