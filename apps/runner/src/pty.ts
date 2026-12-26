@@ -223,6 +223,9 @@ export class PtyManager {
     } else {
       shell = this.spawn(params);
     }
+    // Until its stream is there, and that may be never: one nobody can reach is not kept, or the
+    // runner would say for good that it has a terminal open (ADR-0205).
+    if (!shell.stream) this.startGrace(shell);
     const token = crypto.randomUUID();
     const timer = setTimeout(() => {
       this.pending.delete(token);
@@ -319,6 +322,12 @@ export class PtyManager {
     return shell;
   }
 
+  private startGrace(shell: Shell): void {
+    if (shell.graceTimer) clearTimeout(shell.graceTimer);
+    shell.graceTimer = setTimeout(() => this.close(shell.id), this.options.graceMs ?? 600_000);
+    shell.graceTimer.unref?.();
+  }
+
   private attach(shell: Shell, stream: RunnerStream): void {
     shell.detachStream?.();
     if (shell.graceTimer) clearTimeout(shell.graceTimer);
@@ -332,8 +341,7 @@ export class PtyManager {
       shell.stream = null;
       shell.detachStream = null;
       // Keep the shell for a while: a reload or a closed drawer comes back for it.
-      shell.graceTimer = setTimeout(() => this.close(shell.id), this.options.graceMs ?? 600_000);
-      shell.graceTimer.unref?.();
+      this.startGrace(shell);
     });
     shell.detachStream = () => {
       offMessage();
