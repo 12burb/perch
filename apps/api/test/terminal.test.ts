@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { schema } from "@perch/db";
@@ -7,6 +7,7 @@ import { JSON_RPC_ERRORS, RunnerRpcError } from "@perch/events";
 import { connectRunner, createInProcessRunner } from "@perch/runner";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { upsertEnvRow } from "../src/repos/project-env.ts";
 import { deleteMembership } from "../src/repos/workspaces.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -209,6 +210,45 @@ describe("project terminal (task 1.7)", () => {
     third.close();
     await third.closed;
   }, 60_000);
+
+  test.skipIf(process.platform === "win32")(
+    "a stored variable that a shell or a pager would run as a command runs in nobody's terminal",
+    async () => {
+      const owner = await signUp("Pia", "pia-term@perch.test");
+      const ws = await workspace(owner.cookie, "Prompt Nest");
+      const project = await readyProject(owner.cookie, ws, "Shell");
+      const dir = mkdtempSync(join(tmpdir(), "perch-term-prompt-"));
+      dirs.push(dir);
+      // Rows from before the names were refused (ADR-0196): each makes a file if anything runs it.
+      const stored = {
+        PLAIN: "arrived",
+        PS0: `$(touch ${dir}/ps0)`,
+        PROMPT_COMMAND: `touch ${dir}/prompt`,
+        LESS: `+!touch ${dir}/less`,
+      };
+      for (const [key, value] of Object.entries(stored)) {
+        await upsertEnvRow(booted.db.db, {
+          projectId: project,
+          key,
+          ciphertext: await booted.vault.encrypt(value, `project-env:${project}:${key}`),
+        });
+      }
+      const term = terminal(terminalUrl(ws, project), owner.cookie);
+      await term.opened;
+      await term.openFrame();
+      // Whatever $SHELL is here, bash is the one that expands PS0 before it runs a line.
+      term.send({ t: "i", d: "bash --norc -i\r" });
+      term.send({ t: "i", d: "echo first-$PLAIN\r" });
+      await term.waitFor("first-arrived");
+      term.send({ t: "i", d: "echo less=[$LESS] second-$PLAIN\r" });
+      await term.waitFor("] second-arrived");
+      expect(readdirSync(dir)).toEqual([]);
+      expect(term.output).toContain("less=[] second-arrived");
+      term.close();
+      await term.closed;
+    },
+    60_000,
+  );
 
   test("a stranger and a project that is not ready are refused before any shell starts", async () => {
     const owner = await signUp("Vic", "vic-term@perch.test");

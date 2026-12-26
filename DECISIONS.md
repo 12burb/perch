@@ -7591,6 +7591,12 @@ and nowhere else.
   command, so its environment decides nothing the project does not already. A command that needs a proxy
   or `NODE_OPTIONS` sets it for itself, in the repository, where it is reviewed. `*_API_KEY` stays allowed, and
   so does `ENV`, which half of all projects use for their stage and shells read only interactively in POSIX mode.
+  The names were read off what they are for: the binaries and bundles of the CLIs in `deploy/agents.json` and
+  `ACP_AGENTS` at their pinned versions, Hermes' source, Goose's documentation, the shells, pagers, editors, git and
+  ssh of a terminal, and the lists glibc and sudo keep for the same reason. Where a prefix has no other use in a
+  project, the prefix is the rule (`CODE_ASSIST_`, `BASH_`, `GIT_TRACE`, `XDG_`), so a name the next version adds is
+  covered. Some names with an honest use are on it all the same, because an agent sends a sign-in there
+  (`DATABRICKS_HOST`, `GITLAB_INSTANCE_URL`); the refusal says where to set it instead.
 - **The policy is asked for a model wherever a session gets one**: when it is opened or forked, whatever opened it,
   and on every turn, inline rounds included. A refusal is the 451 and one `policy.violation`, and leaves an open
   session as it was. A channel's rules and a project's hold together. The workspace's document is asked
@@ -7617,6 +7623,11 @@ Refusing every `*_BASE_URL`: most of them are a project's own.
   allow-list refuses it unless it names it; a deny-list cannot see through it. OpenCode and Hermes are started on
   the session's model; the other agents choose among a provider's models by their own settings.
 - A secret the agent transforms, or breaks up with something other than text, is still not found (ADR-0103).
+- `OTEL_EXPORTER_OTLP_ENDPOINT` stays a project's: apps are pointed at their collector with it. An agent CLI whose
+  telemetry somebody turned on, or OpenCode, reports there too. That is what a session did, which the workspace
+  can read anyway, and not a credential.
+- A build tool's own variables (`RUSTC_WRAPPER`, `MAVEN_OPTS`, `GOFLAGS`) stay a project's: running its build is
+  running what the project says already.
 - `mergePolicies` is unchanged for everything that is not a model.
 
 ## ADR-0197: Previews never run on Perch's own origin, and end with the right they were opened by

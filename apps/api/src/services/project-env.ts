@@ -36,7 +36,7 @@ const RESERVED: Record<ReservedEnv, string> = {
   endpoint: "it says where a model provider is, and a session may carry somebody's own key there",
   agent: "it sets up an agent CLI, which may be signed in as somebody",
   network: "it says how programs reach the network and whom they trust there",
-  loader: "it makes programs load or run something as they start",
+  loader: "it decides what programs load, run or write to as they start",
 };
 
 /**
@@ -57,7 +57,7 @@ export function checkEnvNames(vars: readonly { key: string }[]): void {
   if (reserved.length === 0) return;
   const said = reserved.map(({ key, why }) => `${key} (${RESERVED[why]})`).join("; ");
   throw PerchError.validation(
-    `a project cannot set ${said}. A command that needs one can set it for itself in .perch/project.json.`,
+    `a project cannot set ${said}. A command that needs one can set it for itself in .perch/project.json, and you can set it for your own terminals in your shell's profile.`,
     { reserved: reserved.map(({ key }) => key) },
   );
 }

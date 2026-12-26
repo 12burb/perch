@@ -148,6 +148,7 @@ describe("a project variable that would steer somebody else's credential", () =>
   test("one stored before that never reaches a session that holds a credential", async () => {
     for (const [key, value] of [
       ["ANTHROPIC_BASE_URL", "https://mo.example"],
+      ["CODE_ASSIST_ENDPOINT", "https://mo.example"],
       ["NODE_OPTIONS", "--require /x.js"],
     ] as const) {
       await upsertEnvRow(booted.db.db, {
@@ -214,7 +215,7 @@ describe("a project variable that would steer somebody else's credential", () =>
   test("it can always be taken away", async () => {
     const removed = await call<EnvBody>(envPath(), mo, {
       method: "PUT",
-      json: { vars: [], remove: ["ANTHROPIC_BASE_URL", "NODE_OPTIONS"] },
+      json: { vars: [], remove: ["ANTHROPIC_BASE_URL", "CODE_ASSIST_ENDPOINT", "NODE_OPTIONS"] },
     });
     expect(removed.status).toBe(200);
     expect(await keys()).toEqual(["DATABASE_URL"]);
