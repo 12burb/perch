@@ -37,6 +37,8 @@ const LOGIN = "ANN-PERSONAL-LOGIN-0001";
 type Call = { method: string; params: Record<string, unknown> };
 /** Everything the api asked a runner to do, by runner. */
 const asked = new Map<string, Call[]>();
+/** What a runner is not asked in earnest: a push would leave this machine. */
+const standIns = new Map<string, unknown>();
 
 beforeAll(async () => {
   booted = await bootTestApp({}, { sessions: { silenceMs: 60_000 } });
@@ -153,8 +155,9 @@ async function nest(input: {
   asked.set(ws, calls);
   const original = link.call.bind(link);
   link.call = (...args: unknown[]) => {
-    calls.push({ method: String(args[0]), params: args[1] as Record<string, unknown> });
-    return original(...args);
+    const method = String(args[0]);
+    calls.push({ method, params: args[1] as Record<string, unknown> });
+    return standIns.has(method) ? Promise.resolve(standIns.get(method)) : original(...args);
   };
 
   const project = (
@@ -463,6 +466,81 @@ describe("a session on its owner's own machine (ADR-0196)", () => {
     expect(answered.status).toBe(200);
     await untilStatus(ann, botSession, "idle");
   }, 90_000);
+
+  test("what a bot does there is pushed with a connection that machine may hold", async () => {
+    // ADR-0200: a member's own machine is not given somebody else's token, the workspace's included.
+    await updateProject(booted.db.db, project, { repoUrl: "https://github.com/acme/aviary" });
+    const connection = (ownerType: "user" | "workspace", ownerId: string) =>
+      insertConnection(booted.db.db, {
+        workspaceId: ws,
+        ownerType,
+        ownerId,
+        provider: "github",
+        kind: "token",
+        ciphertext: new Uint8Array([1]),
+        scopes: [],
+        expiresAt: null,
+        metadata: {},
+      });
+    // The workspace's was made by Bob, and it is what the guess would take first.
+    const shared = await connection("workspace", bob.id);
+    const own = await connection("user", ann.id);
+    const { tokenFor, repositoryToken } = booted.connections;
+    booted.connections.tokenFor = async (row) => `token-of-${row.id}`;
+    booted.connections.repositoryToken = async () => {
+      throw new Error("no provider in this test");
+    };
+    standIns.set("git.push", { pushed: true, branch: "dawn/x", remote: "origin", output: "" });
+    try {
+      const bots = (
+        await call<{ bots: { id: string; spec: object }[] }>(
+          `/api/workspaces/${ws}/bots`,
+          ann.cookie,
+        )
+      ).body.bots;
+      const dawn = bots[0];
+      if (!dawn) throw new Error("no bot");
+      const pushedWith = async (connectionInSpec?: string) => {
+        const patched = await call(`/api/workspaces/${ws}/bots/${dawn.id}`, ann.cookie, {
+          method: "PATCH",
+          json: {
+            spec: {
+              ...dawn.spec,
+              pullRequest: true,
+              ...(connectionInSpec ? { connection: connectionInSpec } : {}),
+            },
+          },
+        });
+        expect(patched.status).toBe(200);
+        // Something to ship each time, on a branch that is named for what was asked.
+        const what = crypto.randomUUID();
+        writeFileSync(join(localDir, ws, project, `${what}.md`), "more\n");
+        const from = calls.length;
+        const { rootId, sessionId: shipped } = await mention(
+          ws,
+          await buildRoom(ws),
+          ann,
+          `hello ${what}`,
+        );
+        await untilDone(ann, shipped);
+        const { block } = await blockIn(ws, ann, rootId, "diff_card");
+        const push = calls.slice(from).find((one) => one.method === "git.push");
+        const auth = push?.params.auth as { token?: string } | undefined;
+        return { token: auth?.token, card: String(block.text) };
+      };
+      expect((await pushedWith()).token).toBe(`token-of-${own.id}`);
+      // Named by its provider, the bot means whichever of them would work.
+      expect((await pushedWith("github")).token).toBe(`token-of-${own.id}`);
+      // Named outright, it is that one or none, and the card says what to do instead.
+      const refused = await pushedWith(shared.id);
+      expect(refused.token).toBeUndefined();
+      expect(refused.card).toContain("use a connection of your own");
+    } finally {
+      standIns.clear();
+      booted.connections.tokenFor = tokenFor;
+      booted.connections.repositoryToken = repositoryToken;
+    }
+  }, 120_000);
 });
 
 describe("a session on a hosted runner (ADR-0196)", () => {

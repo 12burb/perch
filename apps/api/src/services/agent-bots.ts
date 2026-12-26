@@ -12,7 +12,8 @@
 
 import type { BotEvents, InteractionReceived } from "@perch/bots";
 import type { Bus, Unsubscribe } from "@perch/bus";
-import type { Bot, Channel, CodingSession, Db, MessageBlock, Project } from "@perch/db";
+import type { Bot, Channel, CodingSession, Connection, Db, MessageBlock, Project } from "@perch/db";
+import type { RunnerLink } from "@perch/events";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
@@ -258,7 +259,7 @@ export class AgentBotsService {
           author: { name: where.bot.name, email: `${where.bot.handle}@bots.perch.local` },
           branch: branchName(where.bot.handle, said),
           message: `${said}\n\nOpened from a chat by @${where.bot.handle}.`,
-          ...(await this.pushConnection(where.bot, project, as)),
+          ...(await this.pushConnection(where.bot, project, as, link)),
           title: said,
           body: `Asked for in Perch, done by @${where.bot.handle}.`,
           by: { actor: { type: "bot", id: where.bot.id }, meta: {} },
@@ -290,33 +291,34 @@ export class AgentBotsService {
   }
 
   /**
-   * What to push with. The bot may say, which is what an admin who cares will do; otherwise a
-   * connection that is for the repository's own host, and otherwise the only one there is for git
-   * at all. That last one is for the card: it is not for this host, so its token stays where it is
-   * and the card says which host it is for (`ship`), which is more use than "no connection".
+   * What to push with: a connection for the repository's own host whose token the runner may hold
+   * (ADR-0200: a member's own machine holds its owner's and nobody else's), the workspace's before a
+   * person's. The bot may say which, by id or by provider, and then it is one of those. Failing
+   * that it is the nearest there is, for the card: its token stays where it is, and the card says
+   * which host it is for or whose machine this is (`ship`), which is more use than "no connection".
    */
   private async pushConnection(
     bot: Bot,
     project: Project,
     userId: string,
+    link: RunnerLink,
   ): Promise<{ connectionId?: string }> {
     if (!project.repoUrl) return {};
-    const rows = (await listConnections(this.deps.db, project.workspaceId, userId)).filter(
-      (row) => row.status === "active",
-    );
-    const said = bot.spec.connection;
-    if (said) {
-      const named = rows.find((row) => row.id === said || row.provider === said);
-      return named ? { connectionId: named.id } : {};
-    }
     const { connections } = this.deps;
     const repoUrl = project.repoUrl;
-    const forGit = rows.filter((row) => connections.hostsRepositories(row));
-    const sameHost = forGit.filter((row) => connections.isForRepository(row, repoUrl));
+    const said = bot.spec.connection;
+    const rows = (await listConnections(this.deps.db, project.workspaceId, userId)).filter(
+      (row) =>
+        row.status === "active" &&
+        (said ? row.id === said || row.provider === said : connections.hostsRepositories(row)),
+    );
+    const sameHost = rows.filter((row) => connections.isForRepository(row, repoUrl));
+    const held: Connection[] = [];
+    for (const row of sameHost) if (await connections.mayHold(row, link.id)) held.push(row);
+    const first = (some: Connection[]) =>
+      some.find((row) => row.ownerType === "workspace") ?? some[0];
     const chosen =
-      sameHost.find((row) => row.ownerType === "workspace") ??
-      sameHost[0] ??
-      (forGit.length === 1 ? forGit[0] : undefined);
+      first(held) ?? first(sameHost) ?? (said || rows.length === 1 ? rows[0] : undefined);
     return chosen ? { connectionId: chosen.id } : {};
   }
 

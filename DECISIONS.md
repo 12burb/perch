@@ -7885,8 +7885,9 @@ program is started in. ADR-0171 had written the first one down as the api's to d
   owner's to read. It gets the tokens of its owner's connections and nobody else's. A clone with the
   workspace's connection or deploy key runs on a runner of the workspace's; Open PR there pushes with
   the machine's git sign-in while the token stays in the api.
-- **An agent bot's guess** takes a connection that is for the repository's host, and "the only one"
-  counts among git providers. That last one is never for the host by then: it is what lets the card say
+- **An agent bot's guess** takes a connection that is for the repository's host and whose token the runner
+  may hold, so on its owner's machine a connection of the owner's goes before a workspace one somebody else
+  made. A provider's name in its spec is a guess of the same kind. "The only one" counts among git providers. That last one is never for the host by then: it is what lets the card say
   which host it is for.
 
 **The database panel calls only functions that read.** The rule was the first word and a list of words
