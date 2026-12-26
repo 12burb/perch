@@ -12,7 +12,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useMemo, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { connectionsQuery, gitBranchesQuery, gitStatusQuery } from "../lib/queries.ts";
-import { useDiscardQuestion } from "./discard.tsx";
+import { type Dropped, useDiscardQuestion } from "./discard.tsx";
 import { refreshAfterGit } from "./git-refresh.ts";
 import { RepoAddress } from "./repo-address.tsx";
 
@@ -75,7 +75,7 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
   const chosen = selected ?? paths;
   const only = selected ? { paths: selected } : {};
 
-  const refresh = (options: { checkout?: boolean } = {}) =>
+  const refresh = (options: Parameters<typeof refreshAfterGit>[3] = {}) =>
     refreshAfterGit(queryClient, props.workspaceId, props.projectId, options);
 
   const draft = useMutation({
@@ -176,18 +176,18 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
   });
 
   const branch = useMutation({
-    mutationFn: async (input: { name: string; create: boolean }) =>
+    mutationFn: async ({ name, create }: { name: string; create: boolean; dropped?: Dropped }) =>
       unwrap(
         await api.POST("/api/workspaces/{ws}/projects/{project}/git/branches", {
           params: { path: { ws: props.workspaceId, project: props.projectId } },
-          body: input,
+          body: { name, create },
         }),
       ),
-    onSuccess: async (_made, input) => {
+    onSuccess: async (_made, { create, dropped }) => {
       setError(null);
       setNewBranch("");
       // Switching to a branch that exists changes the files: the tree and the open buffers follow.
-      await refresh({ checkout: !input.create });
+      await refresh({ checkout: !create, ...(dropped ? { dropped } : {}) });
     },
     onError: (err: unknown) => setError(message(err)),
   });
@@ -195,7 +195,8 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
   const { ask, question } = useDiscardQuestion(props.projectId);
   /** Every tab is loaded again from the other branch, so what is not saved would go with this one. */
   const switchTo = async (name: string) => {
-    if (await ask()) branch.mutate({ name, create: false });
+    const dropped = await ask();
+    if (dropped) branch.mutate({ name, create: false, dropped });
   };
 
   if (status.isError) {

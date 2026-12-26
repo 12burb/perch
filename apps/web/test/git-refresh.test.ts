@@ -66,6 +66,16 @@ describe("refreshAfterGit", () => {
     await refreshAfterGit(client, WS, P, { checkout: true });
     expect(editorFor(useEditorStore.getState(), P).files[0]?.loaded).toBe(false);
   });
+
+  test("what somebody typed while the branch was on its way stays", async () => {
+    const client = seeded();
+    useEditorStore.getState().edit(P, "README.md", "typed meanwhile");
+    await refreshAfterGit(client, WS, P, { checkout: true });
+    expect(editorFor(useEditorStore.getState(), P).files[0]).toMatchObject({
+      loaded: true,
+      content: "typed meanwhile",
+    });
+  });
 });
 
 describe("the Git panel", async () => {
@@ -204,6 +214,8 @@ describe("the Git panel", async () => {
     await pick();
     await at.press("Discard and go on");
     expect(at.sent).toEqual([{ route: "branches", body: { name: "next", create: false } }]);
+    // Agreed to, so the tab is loaded from the other branch.
+    expect(editorFor(useEditorStore.getState(), P).files[0]?.loaded).toBe(false);
     await at.done();
   });
 });
