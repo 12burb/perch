@@ -86,8 +86,11 @@ that was read only in part has no version, and neither has one from a runner old
 import { EditorGroup } from "@perch/ui"; // tabs + breadcrumbs + the tabpanel; the editor is the child
 ```
 
-`apps/web/src/code/` holds the rest: `code-editor.tsx` (CodeMirror), `markdown.tsx` (the
-renderer), `file-tree.tsx`, `editor-store.ts` (open files per project, zustand), `editor-pane.tsx`.
+`apps/web/src/code/` holds the rest: `code-editor.tsx` (CodeMirror), `file-text.ts` (the file's own
+text behind it, line endings and all), `markdown.tsx` (the renderer), `file-tree.tsx`,
+`editor-store.ts` (open files per project, zustand), `editor-pane.tsx`, `disk-refresh.ts` (the tabs
+follow the disk), `conflict-dialog.tsx` (a save that was refused) and `discard.tsx` (the question
+before a write that would take unsaved typing with it).
 
 ## ⌘K inline edit (task 1.14)
 
