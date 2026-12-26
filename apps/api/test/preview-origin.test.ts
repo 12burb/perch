@@ -1,0 +1,178 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { type PreviewWorld, startPreviewWorld, until } from "./fixtures/preview-world.ts";
+
+/**
+ * Path mode has an origin of its own (ADR-0197). A previewed page is somebody's program running in
+ * the viewer's browser, so it must never run where Perch's own pages do: these tests ask for a
+ * preview the way the web app does, at the address the api gives, and check what is served there and
+ * what is not.
+ */
+
+let world: PreviewWorld;
+let booted: PreviewWorld["booted"];
+/** Perch's own listener, and the origin the api gives preview addresses on. */
+let base = "";
+let previews = "";
+let cookie = "";
+let ws = "";
+let devPort = 0;
+
+beforeAll(async () => {
+  world = await startPreviewWorld();
+  ({ base, booted, cookie, devPort, previews, ws } = world);
+}, 60_000);
+
+afterAll(async () => {
+  await world.stop();
+});
+
+describe("a path preview runs on an origin of its own", () => {
+  test("the address the api gives is not on Perch's origin, and the page is there", async () => {
+    expect(previews).not.toBe(base);
+    // The same host, so the same site: the browser goes on sending the cookies that let a member in.
+    expect(new URL(previews).hostname).toBe("localhost");
+    const page = await fetch(`${previews}/p/${ws}/${devPort}/`, { headers: { cookie } });
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain("hello from the dev server");
+  });
+
+  test("Perch's own listener serves none of it: a navigation is sent on, the rest is refused", async () => {
+    const path = `/p/${ws}/${devPort}/index.html?tab=1`;
+    for (const headers of [
+      { cookie, "sec-fetch-mode": "navigate" },
+      // An older browser, or one on plain http, does not say; a link still has to work.
+      { cookie } as Record<string, string>,
+    ]) {
+      const moved = await fetch(`${base}${path}`, { headers, redirect: "manual" });
+      expect(moved.status).toBe(302);
+      expect(moved.headers.get("location")).toBe(`${previews}${path}`);
+      expect(await moved.text()).not.toContain("hello from the dev server");
+    }
+    const asked: RequestInit[] = [
+      { headers: { cookie, "sec-fetch-mode": "cors" } },
+      { headers: { cookie, "sec-fetch-mode": "no-cors" } },
+      { headers: { cookie }, method: "POST", body: "x" },
+    ];
+    for (const init of asked) {
+      const refused = await fetch(`${base}${path}`, { ...init, redirect: "manual" });
+      expect(refused.status).toBe(403);
+      expect(await refused.text()).not.toContain("hello from the dev server");
+    }
+    const upgrade = await fetch(`${base}/p/${ws}/${devPort}/hmr`, {
+      headers: { cookie, connection: "Upgrade", upgrade: "websocket" },
+      redirect: "manual",
+    });
+    expect(upgrade.status).toBe(403);
+  });
+
+  test("and the preview listener serves nothing else of Perch, whatever the Host", async () => {
+    for (const host of [new URL(previews).host, "127.0.0.1:1", "perch.localhost"]) {
+      for (const path of [
+        "/",
+        "/api/me",
+        "/api/health",
+        "/api/auth/get-session",
+        "/mcp/x",
+        "/v1/models",
+      ]) {
+        const res = await fetch(`${previews}${path}`, { headers: { cookie, host } });
+        expect(res.status, `${host} ${path}`).toBe(404);
+        expect(await res.text()).not.toContain("wren-origin@perch.test");
+      }
+      const wrote = await fetch(`${previews}/api/workspaces`, {
+        method: "POST",
+        headers: { cookie, host, origin: previews, "content-type": "application/json" },
+        body: JSON.stringify({ name: "Made by a preview page" }),
+      });
+      expect(wrote.status).toBe(404);
+    }
+    const mine = await world.call<{ workspaces: { name: string }[] }>("/api/workspaces", cookie);
+    expect(mine.body.workspaces.map((one) => one.name)).toEqual(["Origin Nest"]);
+    // A name that is not this instance's is refused there as it is on Perch's own listener.
+    const rebound = await fetch(`${previews}/p/${ws}/${devPort}/`, {
+      headers: { cookie, host: "attacker.example" },
+    });
+    expect(rebound.status).toBe(403);
+  });
+
+  test("a dev server's answer reaches no cookie of Perch's, and only its own path", async () => {
+    const answer = await fetch(`${previews}/p/${ws}/${devPort}/plant`, { headers: { cookie } });
+    expect(answer.status).toBe(200);
+    // Every port of a host shares its cookies, so a name Perch reads is dropped and the rest stay
+    // with the host they came from.
+    expect(answer.headers.getSetCookie()).toEqual(["theme=dark; Path=/; HttpOnly"]);
+    expect(answer.headers.get("service-worker-allowed")).toBeNull();
+    expect(answer.headers.get("clear-site-data")).toBeNull();
+    const seen = await fetch(`${previews}/p/${ws}/${devPort}/whoami`, { headers: { cookie } });
+    expect(await seen.json()).toEqual({ cookie: null });
+  });
+});
+
+describe("getting in without Perch's cookie", () => {
+  /** The listing as the Preview tab has it: an address, and a ticket for it. */
+  async function ticket(): Promise<string> {
+    return (await world.list()).ports.find((one) => one.port === devPort)?.ticket ?? "";
+  }
+
+  test("the tab's ticket is let in once and kept for that preview alone", async () => {
+    const at = `/p/${ws}/${devPort}`;
+    const opened = await fetch(`${previews}${at}/?perch_preview=${await ticket()}`);
+    expect(opened.status).toBe(200);
+    // A member's pane: the page has the inspector in it, on the preview's own origin.
+    expect(await opened.text()).toContain(`${at}/__perch/inspector.js`);
+    const [kept = "", ...more] = opened.headers.getSetCookie();
+    expect(more).toEqual([]);
+    expect(kept).toStartWith("perch_preview_ticket=");
+    expect(kept).toContain(`; Path=${at};`);
+    expect(kept).toContain("; HttpOnly; SameSite=Lax; ");
+    const jar = kept.split(";")[0] ?? "";
+    const next = await fetch(`${previews}${at}/next`, { headers: { cookie: jar } });
+    expect(next.status).toBe(200);
+    // It is a ticket for one port, and nothing at all to Perch.
+    const other = await fetch(`${previews}/p/${ws}/${devPort + 1}/`, { headers: { cookie: jar } });
+    expect(other.status).toBe(403);
+    const me = await fetch(`${base}/api/me`, { headers: { cookie: jar } });
+    expect(me.status).toBe(403);
+    expect((await fetch(`${previews}${at}/`)).status).toBe(403);
+  });
+
+  test("on a hostname of its own, behind TLS, the ticket survives the frame", async () => {
+    const port = Number(new URL(previews).port);
+    // What PERCH_PREVIEW_URL makes of it: the api itself still hears plain http from the proxy.
+    booted.previews.listening(port, "https://previews.example.dev");
+    try {
+      const opened = await fetch(
+        `${previews}/p/${ws}/${devPort}/?perch_preview=${await ticket()}`,
+        { headers: { host: "previews.example.dev" } },
+      );
+      expect(opened.status).toBe(200);
+      expect(opened.headers.getSetCookie().join()).toMatch(
+        /; HttpOnly; SameSite=None; Expires=[^;]+; Secure; Partitioned$/,
+      );
+      // On Perch's own host the frame is same-site, and the cookie goes nowhere else.
+      booted.previews.listening(port, "https://localhost:8443");
+      const beside = await fetch(`${previews}/p/${ws}/${devPort}/?perch_preview=${await ticket()}`);
+      expect(beside.headers.getSetCookie().join()).toMatch(
+        /; HttpOnly; SameSite=Lax; Expires=[^;]+; Secure$/,
+      );
+    } finally {
+      booted.previews.listening(port, previews);
+    }
+  });
+
+  test("two shared previews open in one browser keep out of each other's way", async () => {
+    const link = await world.share(cookie);
+    const opened = await fetch(`${previews}/p/${ws}/${devPort}/?perch_share=${link.token}`);
+    expect(opened.headers.getSetCookie().join()).toContain(`; Path=/p/${ws}/${devPort};`);
+  });
+
+  test("the preview listener is not itself a port to preview", async () => {
+    const own = Number(new URL(previews).port);
+    await until("the runner has seen it", () =>
+      booted.runners.forWorkspace(ws).some((one) => one.ports.some((each) => each.port === own)),
+    );
+    expect((await world.list()).ports.map((one) => one.port)).not.toContain(own);
+    const itself = await fetch(`${previews}/p/${ws}/${own}/`, { headers: { cookie } });
+    expect(itself.status).toBe(403);
+  });
+});

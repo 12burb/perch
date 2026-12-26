@@ -43,7 +43,8 @@ workspace** asked for through the Preview pane. A share link never carries it (Â
 preview is the dev server's page and nothing else.
 
 The script is nonce-bound: the proxy mints a nonce per response, the script signs every message with
-it, and the pane only believes messages that came from the iframe it is showing. If the dev server
+it, and the pane only believes messages that came from the iframe it is showing while that is still on
+the preview's own origin, which is never Perch's (ADR-0197). If the dev server
 sets its own `Content-Security-Policy`, Perch adds that one nonce to it rather than relaxing the
 rule.
 

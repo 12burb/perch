@@ -43,7 +43,11 @@ const shareParam = z.object({ id: z.uuid() });
 const portSchema = z
   .object({
     port: z.number().int(),
-    url: z.url(),
+    /** On an origin that is not Perch's (ADR-0197); null while this instance has none for previews. */
+    url: z.url().nullable().openapi({
+      description:
+        "Where to open the preview: an origin of its own, never Perch's. Null while the instance has no address for previews (PERCH_PREVIEW_URL or PERCH_PREVIEW_DOMAIN).",
+    }),
     /** Empty when the port is configured but nothing is serving it yet. */
     runner_id: z.string(),
     configured: z.boolean(),

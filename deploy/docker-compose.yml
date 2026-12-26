@@ -11,8 +11,13 @@ services:
       - "80:80"
       - "443:443"
       - "443:443/udp"
+      # Previews: the same host and certificate on a port of their own, so that a previewed page is
+      # not on Perch's origin (ADR-0197). A firewall in front has to let this one through too.
+      - "8443:8443"
+      - "8443:8443/udp"
     environment:
       PERCH_PUBLIC_URL: ${PERCH_PUBLIC_URL}
+      PERCH_PREVIEW_URL: ${PERCH_PREVIEW_URL:-${PERCH_PUBLIC_URL}:8443}
       PERCH_PREVIEW_DOMAIN: ${PERCH_PREVIEW_DOMAIN:-}
       CADDY_DNS_PROVIDER: ${CADDY_DNS_PROVIDER:-}
       CADDY_DNS_TOKEN: ${CADDY_DNS_TOKEN:-}
@@ -36,6 +41,9 @@ services:
       PERCH_BACKUP_DIR: ${PERCH_BACKUP_DIR:-/data/backups}
       # Caddy is the proxy in front: its X-Forwarded-For is believed, a runner container's is not.
       PERCH_TRUSTED_PROXIES: ${PERCH_TRUSTED_PROXIES:-caddy}
+      # Where browsers find previews, and the port Caddy finds them on (the Caddyfile names it too).
+      PERCH_PREVIEW_URL: ${PERCH_PREVIEW_URL:-${PERCH_PUBLIC_URL}:8443}
+      PERCH_PREVIEW_PORT: "7373"
     volumes:
       - files:/data/files
       - backups:/data/backups
@@ -53,6 +61,7 @@ services:
       start_period: 30s
     expose:
       - "3000"
+      - "7373"
 
   supervisor:
     image: ghcr.io/12burb/perch-api:${PERCH_IMAGE_TAG:-latest}

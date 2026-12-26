@@ -759,6 +759,34 @@ export function previewsQuery(workspaceId: string, projectId: string) {
   });
 }
 
+/**
+ * Whether this browser can reach the origin previews run on (ADR-0197). It is another port or
+ * another host than Perch's, so Perch being here says nothing about it: a container started without
+ * its second port published has a Preview tab and no previews. Any answer will do, and `no-cors`
+ * lets one count without its being ours to read.
+ */
+export function previewReachQuery(origin: string) {
+  return queryOptions({
+    queryKey: ["preview-reach", origin],
+    queryFn: async () => {
+      try {
+        await fetch(`${origin}/`, {
+          mode: "no-cors",
+          credentials: "omit",
+          cache: "no-store",
+          signal: AbortSignal.timeout(8_000),
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    enabled: origin !== "",
+    // Asked again while the answer is no: whoever publishes the port is looking at this tab.
+    refetchInterval: (query) => (query.state.data === false ? 5_000 : false),
+  });
+}
+
 /** What changed in a project's working tree (task 1.20). */
 export function gitStatusQuery(workspaceId: string, projectId: string) {
   return queryOptions({

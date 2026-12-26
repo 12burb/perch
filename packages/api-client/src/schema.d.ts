@@ -15824,8 +15824,11 @@ export type components = {
         };
         PreviewPort: {
             port: number;
-            /** Format: uri */
-            url: string;
+            /**
+             * Format: uri
+             * @description Where to open the preview: an origin of its own, never Perch's. Null while the instance has no address for previews (PERCH_PREVIEW_URL or PERCH_PREVIEW_DOMAIN).
+             */
+            url: string | null;
             runner_id: string;
             configured: boolean;
             ticket: string;

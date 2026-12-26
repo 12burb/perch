@@ -4,6 +4,7 @@
  */
 import { accessSync, constants, existsSync, mkdirSync, statSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { DEFAULT_PREVIEW_PORT } from "@perch/api/env";
 import { loadPatternEngine, testPattern } from "@perch/bots/sandbox";
 import { createDb } from "@perch/db";
 import { DataDirInUse, type LockHolder, lockDataDir } from "../data-lock.ts";
@@ -43,6 +44,8 @@ export async function collectChecks(options: {
   dataDir: string;
   port: number;
   host: string;
+  /** Where previews go (ADR-0197). */
+  previewPort?: number;
 }): Promise<Check[]> {
   const checks: Check[] = [];
   const layout = laptopLayout(options.dataDir);
@@ -131,6 +134,19 @@ export async function collectChecks(options: {
         : "in use (pass --port to perch dev)",
   });
 
+  const previewPort = options.previewPort ?? DEFAULT_PREVIEW_PORT;
+  const previewsFree = !ownPort && (await portFree(previewPort, options.host));
+  checks.push({
+    name: `port ${previewPort} (previews)`,
+    ok: ownPort || previewsFree,
+    required: false,
+    detail: ownPort
+      ? "for the Perch that is running"
+      : previewsFree
+        ? "free"
+        : "in use: previews go to a free port instead (--preview-port chooses one)",
+  });
+
   // Code bots and pattern triggers run in a wasm engine that a build can leave behind; asking it
   // something is what says it is here.
   await loadPatternEngine();
@@ -200,6 +216,7 @@ export async function runDoctor(argv: string[]): Promise<number> {
         (process.env.PERCH_CONTAINER_IMAGE ? CONTAINER_PORT : (process.env.PORT ?? 3000)),
     ),
     host: values.host ?? "127.0.0.1",
+    previewPort: Number(process.env.PERCH_PREVIEW_PORT || DEFAULT_PREVIEW_PORT),
   });
   console.log(values.json ? JSON.stringify({ checks }, null, 2) : formatChecks(checks));
   return checks.some((c) => c.required && !c.ok) ? 1 : 0;

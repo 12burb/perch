@@ -711,7 +711,7 @@ re-verifies the spike per platform on dispatch.
 
 ## ADR-0036: Spike 0.4.8 — Caddy wildcard is deferred; path-mode previews are the default
 
-- Status: accepted (spike outcome: deferred; fallback is the default)
+- Status: accepted (spike outcome: deferred; fallback is the default); amended by ADR-0197 (path mode has an origin of its own)
 - Date: 2026-09-13
 - Task: 0.4.8
 
@@ -2481,7 +2481,7 @@ should point a connection at `https://api.githubcopilot.com/mcp/` and confirm be
 
 ## ADR-0084: Previews are a proxy with two doors, and a ticket to get through either
 
-- Status: accepted
+- Status: accepted; amended by ADR-0197 (path mode has an origin of its own; Vite needs more than one line there)
 - Date: 2026-09-15
 - Task: 1.18
 
@@ -6926,7 +6926,7 @@ token as far as it can.
 
 ## ADR-0172: The request edge — tokens keep their scopes everywhere, cookies come from Perch's own pages, and nothing secret is logged
 
-**Status:** accepted · **Task:** code review, batch api-edge-auth · **Spec:** §1.6, §6 (`api_tokens`), §7.1, §7.2, §7.8, §8, §9.1; amends ADR-0162, extends ADR-0045, ADR-0046, ADR-0057
+**Status:** accepted; amended by ADR-0197 (path-mode previews no longer share Perch's origin) · **Task:** code review, batch api-edge-auth · **Spec:** §1.6, §6 (`api_tokens`), §7.1, §7.2, §7.8, §8, §9.1; amends ADR-0162, extends ADR-0045, ADR-0046, ADR-0057
 
 The review found the HTTP and WebSocket edge trusting more than it should in eleven places. This
 records what each check now is, and the few choices the spec did not make.
@@ -7477,7 +7477,7 @@ only when somebody looked it up.
 
 ## ADR-0195: Perch in one container is laptop mode on the runner's toolchain
 
-**Status:** accepted; amends ADR-0175 · **Task:** D.2 · **Spec:** §1.6, §2, §3.1, §8, ADR-0062, ADR-0170, ADR-0171
+**Status:** accepted; amends ADR-0175; amended by ADR-0197 (a second port, 7373) · **Task:** D.2 · **Spec:** §1.6, §2, §3.1, §8, ADR-0062, ADR-0170, ADR-0171
 
 **Context.** The maintainer asked for Perch in a docker instance. Docker meant the four-container team
 deployment; there was nothing to `docker run`. Laptop mode is already everything in one process, so
@@ -7539,3 +7539,75 @@ Perch would keep the volume for as long as the heartbeat is believed.
 account is a shell beside `master.key`. The documented command publishes the port on 127.0.0.1 only.
 A setup code and invite-only sign-ups for a Perch that listens wider are the next step if people run
 it that way.
+
+## ADR-0197: Previews never run on Perch's own origin, and end with the right they were opened by
+
+**Status:** accepted; amends ADR-0036, ADR-0084, ADR-0172 and ADR-0195 · **Task:** code review, previews · **Spec:** §1.6, §5.6, §7.1, §8
+
+**Context.** Path mode, the default, served previews at `/p/<workspace>/<port>/` on Perch's own
+origin. A previewed page is somebody's program running in the browser of whoever looks at it, and there
+it had that person's Perch: ADR-0172 left this open. Who may open a preview was also asked only when it
+was opened, so a share outlived its maker's membership and a socket outlived anybody's.
+
+**Decision.**
+
+- **A second listener in the same process.** Path mode keeps its paths and moves to a port of its own.
+  An origin includes its port, so the page is cross-origin to Perch; the site is the same, so cookies
+  keep working inside the frame in every browser. The listener has the two preview routes and nothing
+  else (`apps/api/src/preview-app.ts`), behind the same host, client-address and logging rules.
+- **Perch's own listener serves no path preview.** Opening an old address redirects to the new one, so
+  links already sent out work; anything but a navigation is refused. The update check of a service worker
+  that an earlier preview left on Perch's origin is answered with one that unregisters itself.
+- **`PERCH_PREVIEW_PORT`** is 7373 in every mode, and the desktop app uses its own port plus one. In
+  laptop mode a port nobody named gives way to a free one with a warning. A named one that is taken is
+  an error, and so is the default one behind a `PERCH_PREVIEW_URL`, which would otherwise go on leading
+  to whatever has the port. The container names its port, since a free one is not published.
+- **`PERCH_PREVIEW_URL`** is the origin browsers use. Laptop mode works it out from the public URL and
+  the port. A team instance has no default in code, because only its operator knows what stands in
+  front: compose gives it the public host on 8443, both Caddyfiles serve that, and `perch init` writes
+  it. With neither it nor a preview domain, previews are refused on both listeners with the setting's
+  name, and the listing's `url` is null.
+- **It cannot be Perch's origin by mistake.** The same origin in both settings stops the start, and so
+  does the web dev server's port in laptop mode, which ADR-0172 trusts. `previewUrl` makes no such
+  address. The preview listener refuses a request whose Host is Perch's own, which is what a proxy that
+  leads `/p/` there would send; the price is that a proxy has to keep the port in `Host`.
+- **What a dev server answers stays with its preview**, on both lanes: no `Set-Cookie` by a name Perch
+  uses, no `Domain`, no `Clear-Site-Data`, and in path mode no `Service-Worker-Allowed`. Cookies and
+  authorization still never go upstream. Redirects through the tunnel are moved under the prefix, as
+  they were on the direct lane.
+- **Admission** is the ticket, a share, or Perch's session cookie where it arrives, which lets a member
+  look and does nothing more. In path mode the ticket's and the share's cookies have the preview's path,
+  so two previews keep out of each other's way. On a hostname of its own over https they are
+  `SameSite=None; Secure; Partitioned`, because two names under a tunnel provider's domain are two sites.
+- **What was opened ends with the right to it.** Sockets, and answers of no stated length such as event
+  streams, are kept by whose right opened them and closed on `member.removed` and
+  `preview.share_revoked`. A share needs its maker to be a member, on use and in the list; it is not
+  revoked, so it works again if they come back before it expires.
+- **The Preview tab says when it cannot reach the origin**, and names the port: a container started with
+  only its first port published is the ordinary case. It asks for anything at that origin and takes any
+  answer for yes.
+- **The inspector** already named the pane's origin to the page. The pane now also checks that a message
+  comes from the preview's.
+
+**What is left.** Cookies know hosts and not ports. A page's script can set a cookie on the host, or on a
+parent domain it shares with Perch, that Perch is then sent. A browser sends the longer path first, and
+better-auth takes the first of two by one name (checked, on http and on https). Its cookies are signed and `HttpOnly`, so nobody else's
+session can be made, read or overwritten, but a page could put its author's own session in front of the
+viewer's. The `__Secure-` prefix over https only keeps out pages on http. A preview origin on a domain
+Perch is not under closes this. Path previews also share one origin with each other, and only a preview
+domain separates them. `docs/security.md` says both. Perch's own cookies keep their scope: narrowing
+them is a change to sign-in, not to previews.
+
+Path mode never carried Vite's hot reload with `base` or `server.hmr.path` alone, as ADR-0084 said it
+would: Vite expects the prefix that the proxy takes off. `docs/previews.md` has a configuration that
+works, and an end-to-end test runs it.
+
+**Rejected.** `<port>--<slug>.localhost` names, and `localhost` against `127.0.0.1`: Safari and WKWebView
+do not resolve the first, and drop the cookies of the second in a frame. A CSP `sandbox` without
+`allow-same-origin` on Perch's origin: module scripts, storage and the cookies of every subresource
+break. Trying the listener's port before the boot, to know it earlier: something else can take it in
+between.
+
+**Evidence.** `apps/api/test/preview-origin.test.ts`, `apps/api/test/preview-listener.test.ts`,
+`packages/preview/test/preview.test.ts`, and in a browser `e2e/preview-origin.e2e.ts`, at a desktop and
+a phone viewport. The shipped `Caddyfile` was run with Caddy 2.11.4 over TLS in front of `perch dev`.

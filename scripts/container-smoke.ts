@@ -2,8 +2,9 @@
 /**
  * The one-container smoke (ADR-0195): against a running `docker run … ghcr.io/12burb/perch`, a
  * stranger finishes the wizard, signs in, starts a starter project and types into a terminal in it.
- * The project's preview says Perch has left its port free, which on one machine is not a given. The
- * terminal is what says the container is put together right: which user it is, whose home, what a
+ * The project's preview says Perch has left its port free, which on one machine is not a given, and
+ * that the image's second port is published: previews are served there and never on the first
+ * (ADR-0197). The terminal is what says the container is put together right: which user it is, whose home, what a
  * project's commands inherit, and that the agent CLIs are there.
  *
  * With `--again`, against the same volume after the container was stopped or killed: the admin
@@ -94,10 +95,27 @@ for (let waited = 0; !(served.running && served.serving); waited += 1) {
   await Bun.sleep(1_000);
   served = (await call<Served>(`${previews}/start`, { cookie, body: {} })).data;
 }
-const { ports } = (await call<{ ports: Array<{ url: string }> }>(previews, { cookie })).data;
-const preview = await (await fetch(ports[0]?.url ?? "", { headers: { cookie } })).text();
+type Listed = { ports: Array<{ url: string | null; configured: boolean }> };
+const { ports } = (await call<Listed>(previews, { cookie })).data;
+const address = ports.find((one) => one.configured)?.url ?? "";
+if (!address || new URL(address).origin === new URL(base).origin) {
+  throw new Error(`the preview has no address of its own: ${address || "none"}`);
+}
+const preview = await (await fetch(address, { headers: { cookie } })).text();
 if (!preview.includes("<title>Bun API</title>"))
   throw new Error(`the preview is not the project's: ${preview}`);
+
+// The two ports are two origins, and each keeps to its own: no preview beside Perch, where a page
+// could act as whoever looks at it, and no Perch beside the previews.
+const onPerch = `${base}${new URL(address).pathname}`;
+const fetched = await fetch(onPerch, { headers: { cookie, "sec-fetch-mode": "cors" } });
+if (fetched.status !== 403) throw new Error(`Perch's own port served a preview: ${fetched.status}`);
+const opened = await fetch(onPerch, { headers: { cookie }, redirect: "manual" });
+if (opened.status !== 302 || opened.headers.get("location") !== address) {
+  throw new Error(`Perch's own port did not send a preview on: ${opened.status}`);
+}
+const beside = await fetch(`${new URL(address).origin}/api/me`, { headers: { cookie } });
+if (beside.status !== 404) throw new Error(`the preview port answers /api/me: ${beside.status}`);
 
 // What a project's commands see. The words are built by the shell, so the echo of what was typed
 // is not taken for the answer.

@@ -17,6 +17,9 @@ export function dataDirFrom(flag: string | undefined): string {
  */
 export const CONTAINER_PORT = 7372;
 
+/** And where its path-mode previews are, on an origin of their own (ADR-0197): the image's other port. */
+export const CONTAINER_PREVIEW_PORT = 7373;
+
 export function laptopLayout(dataDir: string) {
   return {
     dataDir,

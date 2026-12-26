@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { STACKS } from "@perch/templates";
 import { containerArgv, dataDirProblem } from "../src/container.ts";
 import { lockDataDir, lockFile } from "../src/data-lock.ts";
-import { CONTAINER_PORT } from "../src/paths.ts";
+import { CONTAINER_PORT, CONTAINER_PREVIEW_PORT } from "../src/paths.ts";
 
 /**
  * The one-container image's entrypoint (ADR-0195): what follows the image's name becomes a perch
@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 describe("what follows the image's name", () => {
-  const serving = ["--host", "0.0.0.0", "--port", "7372"];
+  const serving = ["--host", "0.0.0.0", "--port", "7372", "--preview-port", "7373"];
 
   test("nothing is perch dev, on every address the container has", () => {
     expect(containerArgv([], {})).toEqual(["dev", ...serving]);
@@ -38,6 +38,16 @@ describe("what follows the image's name", () => {
       "--public-url",
       "http://localhost:8080",
     ]);
+  });
+
+  test("previews have the image's other port, or the one PERCH_PREVIEW_PORT names (ADR-0197)", () => {
+    const at = (env: Record<string, string>) => {
+      const argv = containerArgv([], env);
+      return argv[argv.indexOf("--preview-port") + 1];
+    };
+    expect(at({})).toBe("7373");
+    expect(at({ PERCH_PREVIEW_PORT: "" })).toBe("7373");
+    expect(at({ PERCH_PREVIEW_PORT: "8001" })).toBe("8001");
   });
 
   test("flags are perch dev's and come last, so they win over the image's own", () => {
@@ -64,6 +74,7 @@ describe("what follows the image's name", () => {
 
   test("Perch is not on a port a starter project's dev server wants", () => {
     expect(STACKS.map((stack) => stack.port)).not.toContain(CONTAINER_PORT);
+    expect(STACKS.map((stack) => stack.port)).not.toContain(CONTAINER_PREVIEW_PORT);
   });
 });
 
@@ -103,7 +114,7 @@ describe.skipIf(process.platform === "win32")("the container's process", () => {
   }
 
   test("a stop while the first boot is still making the database lets it finish, then exits 0", async () => {
-    const proc = start(["--port", "0", "--log-level", "silent"]);
+    const proc = start(["--port", "0", "--preview-port", "0", "--log-level", "silent"]);
     // The directory is taken before the database is made in it.
     const deadline = Date.now() + 30_000;
     while (!existsSync(lockFile(dataDir)) && Date.now() < deadline) await Bun.sleep(5);

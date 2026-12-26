@@ -111,7 +111,8 @@ describe("Perch in one container (ADR-0195)", () => {
   test("its port and its health check are where the entrypoint has Perch listen", () => {
     const paths = readFileSync(join(root, "apps", "cli", "src", "paths.ts"), "utf8");
     const port = /CONTAINER_PORT = (\d+);/.exec(paths)?.[1];
-    expect(one).toContain(`EXPOSE ${port}\n`);
+    const previews = /CONTAINER_PREVIEW_PORT = (\d+);/.exec(paths)?.[1];
+    expect(one).toContain(`EXPOSE ${port} ${previews}\n`);
     expect(one).toContain(`http://127.0.0.1:${port}/api/health`);
   });
 
@@ -139,6 +140,9 @@ describe("the compose file", () => {
     entrypoint?: string[];
     command?: string[];
     volumes?: string[];
+    ports?: string[];
+    expose?: string[];
+    environment?: Record<string, string>;
   };
   const { services } = parse(readFileSync(join(root, "deploy", "docker-compose.yml"), "utf8")) as {
     services: Record<string, Service>;
@@ -155,6 +159,27 @@ describe("the compose file", () => {
     expect(script).toBe(
       'exec setpriv --reuid=1000 --regid=1000 --groups="$$(stat -c %g /var/run/docker.sock)" -- bun apps/api/src/index.ts "$$@"',
     );
+  });
+
+  test("previews have an origin of their own, from Caddy's port to the api's (ADR-0197)", () => {
+    const { api, caddy } = services;
+    const address = api?.environment?.PERCH_PREVIEW_URL;
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: compose fills this in, not JavaScript
+    expect(address).toBe("${PERCH_PREVIEW_URL:-${PERCH_PUBLIC_URL}:8443}");
+    // Caddy serves the address the api gives out, on a port the host has.
+    expect(caddy?.environment?.PERCH_PREVIEW_URL).toBe(address ?? "");
+    expect(caddy?.ports).toContain("8443:8443");
+    const listener = String(api?.environment?.PERCH_PREVIEW_PORT);
+    expect(api?.expose).toEqual(["3000", listener]);
+    for (const name of ["Caddyfile", "Caddyfile.preview"]) {
+      const caddyfile = readFileSync(join(root, "deploy", name), "utf8");
+      const [, block = ""] = /^\{\$PERCH_PREVIEW_URL\} \{\n([^}]*)^\}/m.exec(caddyfile) ?? [];
+      expect(block, name).toContain(`reverse_proxy api:${listener}\n`);
+      // And Perch's own site never leads there.
+      const [, own = ""] = /^\{\$PERCH_PUBLIC_URL\} \{\n([^}]*)^\}/m.exec(caddyfile) ?? [];
+      expect(own, name).toContain("reverse_proxy api:3000\n");
+      expect(own, name).not.toContain(listener);
+    }
   });
 
   test("nothing else mounts the socket or starts as root on purpose (spec §1.6)", () => {

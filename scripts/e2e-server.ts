@@ -9,7 +9,8 @@
  * reaching the internet; for task 2.6 a streaming `POST /v1/chat/completions` so a bot in a channel
  * really answers; and for task 2.17 a `POST /v1/embeddings` so a codebase index has vectors. A real
  * Vite dev server runs on E2E_VITE_PORT (3997) so the preview spec (task 1.18) proves HMR through
- * the proxy against the thing itself, not a stand-in.
+ * the proxy against the thing itself, not a stand-in. Path-mode previews have their own listener on
+ * E2E_PREVIEW_PORT (3996, ADR-0197).
  *
  * For the Phase 1 exit criterion (task 1.22) it also starts a stand-in GitHub — the repository the
  * loop clones, pushes to, and opens a pull request on — and a stand-in `opencode serve`, so the
@@ -430,6 +431,8 @@ const api = Bun.spawn(
     dataDir,
     "--log-level",
     process.env.PERCH_LOG_LEVEL ?? "warn",
+    "--preview-port",
+    process.env.E2E_PREVIEW_PORT ?? "3996",
     "--preview-domain",
     process.env.E2E_PREVIEW_DOMAIN ?? "perch.localhost",
   ],

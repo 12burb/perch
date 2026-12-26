@@ -1,10 +1,12 @@
 /**
  * The preview proxy (spec §5.6, §7.1 `GET /p/{ws}/{port}/*`; task 1.18).
  *
- * Two doors to the same room. **Path mode** is `/p/{ws}/{port}/…` on Perch's own origin and works
- * with no DNS at all. **Wildcard mode** is `<port>--<workspace>.<PERCH_PREVIEW_DOMAIN>`, matched on
- * the Host header before anything else is routed, which gives the dev server an origin of its own —
- * its cookies, its storage, its service worker.
+ * Two doors to the same room, and neither is on Perch's own origin, where a previewed page could do
+ * whatever the person looking at it can. **Path mode** is `/p/{ws}/{port}/…` on a listener of its own
+ * (`preview-app.ts`, ADR-0197) and works with no DNS at all. **Wildcard mode** is
+ * `<port>--<workspace>.<PERCH_PREVIEW_DOMAIN>`, matched on the Host header before anything else is
+ * routed, which gives the dev server an origin of its own — its cookies, its storage, its service
+ * worker.
  *
  * Getting in takes either a Perch session that belongs to the workspace or a share token for that
  * exact port (§5.6: expiring, revocable, and never with the inspector). Everything else is passed
@@ -12,7 +14,6 @@
  *
  * Outside the OpenAPI document on purpose: the contract here is the dev server's, not Perch's.
  */
-import type { OpenAPIHono } from "@hono/zod-openapi";
 import type { Workspace } from "@perch/db";
 import { inspectorClient } from "@perch/inspector";
 import {
@@ -31,7 +32,7 @@ import {
   verifyPreviewTicket,
   withInspector,
 } from "@perch/preview";
-import type { Context, MiddlewareHandler } from "hono";
+import type { Context, Hono, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 import type { WSContext } from "hono/ws";
 import { authenticate } from "../auth/middleware.ts";
@@ -45,21 +46,19 @@ import {
   tunnelRequest,
   tunnelSocket,
 } from "../services/preview-tunnel.ts";
-import type { OpenedBy } from "../services/previews.ts";
+import { type OpenedBy, previewsOff } from "../services/previews.ts";
 import type { WsServer } from "../ws/server.ts";
 
 /**
- * Whether this request is for a preview rather than for Perch. The framing and isolation headers
- * Perch sets for itself (X-Frame-Options, COOP/COEP) would keep a preview out of the Preview tab's
- * own iframe, and they are not the dev server's to inherit anyway (spec §5.6 relaxes them for
+ * Whether this request is for a preview hostname rather than for Perch. The framing and isolation
+ * headers Perch sets for itself (X-Frame-Options, COOP/COEP) would keep a preview out of the Preview
+ * tab's own iframe, and they are not the dev server's to inherit anyway (spec §5.6 relaxes them for
  * previews); the shell skips them here.
  */
 export function isPreviewRequest(
   host: string | null | undefined,
-  pathname: string,
   previewDomain: string | null | undefined,
 ): boolean {
-  if (parsePreviewPath(pathname)) return true;
   return parsePreviewHost(host, previewDomain) !== null;
 }
 
@@ -86,7 +85,14 @@ type Resolved = {
 
 type KeepShare = { name: string; token: string; expiresAt: Date };
 
-export function registerPreview(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer?: WsServer): void {
+/** One preview request, whichever door it came through. */
+type Door = (
+  c: Context<AppEnv>,
+  next: () => Promise<void>,
+  target: PreviewTarget,
+) => Promise<Response | undefined>;
+
+function previewDoor(deps: Deps, wsServer?: WsServer): Door {
   const resolved = new WeakMap<Request, Resolved>();
 
   /** HMR and anything else the dev server speaks over a socket (spec §5.6 "WS passthrough"). */
@@ -252,12 +258,24 @@ export function registerPreview(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer?:
     });
   }
 
+  /** How far a preview's cookie goes, and whether it has to survive a frame on another site. */
+  function cookieReach(c: Context<AppEnv>, prefix: string | undefined): CookieReach {
+    // On a preview hostname the whole host is one preview.
+    if (!prefix) {
+      const secure = isHttps(c.req.url);
+      return { path: "/", secure, crossSite: secure, partitioned: false };
+    }
+    // In path mode the scheme is the one browsers use, which a proxy in front has already ended. On
+    // Perch's own host the frame is same-site whatever the port; on another it may not be, since two
+    // names under a tunnel provider's domain are two sites.
+    const origin = deps.previews.origin ?? c.req.url;
+    const secure = isHttps(origin);
+    const crossSite = secure && new URL(origin).hostname !== new URL(deps.env.publicUrl).hostname;
+    return { path: prefix, secure, crossSite, partitioned: crossSite };
+  }
+
   /** One preview request: a socket upgrade, or a proxied round trip. */
-  async function handle(
-    c: Context<AppEnv>,
-    next: () => Promise<void>,
-    target: PreviewTarget,
-  ): Promise<Response | undefined> {
+  return async (c, next, target) => {
     const found = await resolve(c, target);
     // The inspector's own script, on the preview's origin so nothing about it is cross-origin. It
     // is served from here rather than from the dev server, which has never heard of it.
@@ -275,7 +293,7 @@ export function registerPreview(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer?:
     }
     try {
       const proxied = found.tunnel
-        ? await tunnelRequest(found.tunnel, c.req.raw, found.path)
+        ? await tunnelRequest(found.tunnel, c.req.raw, found.path, found.prefix)
         : await proxyRequest({
             target: found.target as ProxyTarget,
             path: found.path,
@@ -296,12 +314,7 @@ export function registerPreview(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer?:
       if (found.keepShare) {
         answer.headers.append(
           "set-cookie",
-          previewCookie(
-            found.keepShare.name,
-            found.keepShare.token,
-            found.keepShare.expiresAt,
-            c.req.url,
-          ),
+          previewCookie(found.keepShare, cookieReach(c, found.prefix)),
         );
       }
       return answer;
@@ -313,33 +326,90 @@ export function registerPreview(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer?:
       }
       throw error;
     }
-  }
+  };
+}
 
+/**
+ * Previews on Perch's own listener: those with a hostname each, and for the rest only the way to
+ * where they are.
+ */
+export function registerPreview(app: Hono<AppEnv>, deps: Deps, wsServer?: WsServer): void {
   // Wildcard mode is decided on the Host header, so it has to run before any path routing: a
   // preview hostname's "/" is the dev server's "/", not Perch's.
-  const byHost: MiddlewareHandler<AppEnv> = async (c, next) => {
-    const target = parsePreviewHost(
-      c.req.header("host"),
-      deps.env.previewDomain,
-      new URL(c.req.url).pathname,
-      new URL(c.req.url).search,
-    );
-    if (!target) return next();
-    await authenticate(deps)(c, async () => {});
-    return handle(c, next, target);
-  };
+  if (deps.env.previewDomain) {
+    const handle = previewDoor(deps, wsServer);
+    const byHost: MiddlewareHandler<AppEnv> = async (c, next) => {
+      const url = new URL(c.req.url);
+      const target = parsePreviewHost(
+        c.req.header("host"),
+        deps.env.previewDomain,
+        url.pathname,
+        url.search,
+      );
+      if (!target) return next();
+      await authenticate(deps)(c, async () => {});
+      return handle(c, next, target);
+    };
+    app.use("*", byHost);
+  }
 
-  const byPath: MiddlewareHandler<AppEnv> = async (c, next) => {
+  // Path mode was here once, and links to it are still about (ADR-0197). Somebody opening one is
+  // sent on. A page fetching one is refused: whatever it got would be on Perch's own origin.
+  app.all("/p/*", async (c) => {
     const url = new URL(c.req.url);
     const target = parsePreviewPath(url.pathname, url.search);
     if (!target) throw PerchError.notFound("preview");
+    c.header("cache-control", "no-store");
+    if (c.req.method === "GET" && c.req.header("service-worker") === "script") {
+      c.header("content-type", "text/javascript; charset=utf-8");
+      c.header("service-worker-allowed", "/");
+      return c.body(LEAVING_WORKER);
+    }
+    if (!isNavigation(c)) {
+      throw PerchError.forbidden("previews are not served on Perch's own address", {
+        reason: "preview_origin",
+      });
+    }
+    const moved = await deps.previews.movedTo(target);
+    if (moved) return c.redirect(moved, 302);
+    throw deps.env.previewDomain ? PerchError.notFound("preview") : previewsOff();
+  });
+}
+
+/** Path mode's previews, for the listener that serves them and nothing else (`preview-app.ts`). */
+export function registerPathPreviews(app: Hono<AppEnv>, deps: Deps, wsServer?: WsServer): void {
+  const handle = previewDoor(deps, wsServer);
+  const byPath: MiddlewareHandler<AppEnv> = async (c, next) => {
+    // Closed until somebody says where it is: this listener cannot tell that it is not on Perch's
+    // own origin.
+    if (!deps.previews.origin) throw previewsOff();
+    const url = new URL(c.req.url);
+    const target = parsePreviewPath(url.pathname, url.search);
+    if (!target) throw PerchError.notFound("preview");
+    // Perch's session cookie does reach another port of its host. It says that a member is looking,
+    // and that is all it does here: this listener has nothing else to do as them.
+    await authenticate(deps)(c, async () => {});
     return handle(c, next, target);
   };
-
-  if (deps.env.previewDomain) app.use("*", byHost);
-  app.use("/p/*", authenticate(deps));
   app.all("/p/:ws/:port", byPath);
   app.all("/p/:ws/:port/*", byPath);
+}
+
+/**
+ * What a service worker's update check is given at an old preview address. A page previewed while
+ * path mode was on Perch's origin may have left a worker there, which would go on answering for
+ * these addresses, or for all of Perch. This version of it takes itself away.
+ */
+const LEAVING_WORKER = `self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (event) => event.waitUntil(self.registration.unregister()));
+`;
+
+/** Somebody opening an address, rather than a page fetching one. Older browsers do not say. */
+function isNavigation(c: Context<AppEnv>): boolean {
+  if (c.req.method !== "GET" && c.req.method !== "HEAD") return false;
+  if (c.req.header("upgrade")) return false;
+  const mode = c.req.header("sec-fetch-mode");
+  return mode === undefined || mode === "navigate";
 }
 
 /** Who got in, and what to remember them by: the user the request then acts as (§7.6). */
@@ -402,23 +472,31 @@ async function admitted(
   };
 }
 
+function isHttps(url: string): boolean {
+  return new URL(url).protocol === "https:";
+}
+
+type CookieReach = { path: string; secure: boolean; crossSite: boolean; partitioned: boolean };
+
 /**
- * A preview cookie — a share's or a member's ticket — scoped to the origin it was opened on.
+ * A preview cookie — a share's or a member's ticket — scoped to the preview it was opened on. Path
+ * mode's previews share an origin, so there the path is what keeps two of them apart.
  *
- * The Preview tab frames the preview, so over HTTPS the cookie must survive a third-party context:
- * `SameSite=None; Secure`. Plain HTTP cannot have that (a browser drops `None` without `Secure`),
- * so it gets `Lax`, which is enough when the preview domain sits under the same registrable domain
+ * The Preview tab frames the preview, so on another site the cookie must survive a third-party
+ * context: `SameSite=None; Secure`, and `Partitioned` where path mode has a host of its own, for the
+ * browsers that take nothing else there. Plain HTTP cannot have that (a browser drops `None` without
+ * `Secure`), so it gets `Lax`, which is enough when the preview is under the same registrable domain
  * as Perch — the layout §8's Caddyfile assumes, and the one the docs recommend.
  */
-function previewCookie(name: string, token: string, expiresAt: Date, requestUrl: string): string {
-  const secure = new URL(requestUrl).protocol === "https:";
+function previewCookie(keep: KeepShare, reach: CookieReach): string {
   return [
-    `${name}=${token}`,
-    "Path=/",
+    `${keep.name}=${keep.token}`,
+    `Path=${reach.path}`,
     "HttpOnly",
-    secure ? "SameSite=None" : "SameSite=Lax",
-    `Expires=${expiresAt.toUTCString()}`,
-    ...(secure ? ["Secure"] : []),
+    reach.crossSite ? "SameSite=None" : "SameSite=Lax",
+    `Expires=${keep.expiresAt.toUTCString()}`,
+    ...(reach.secure ? ["Secure"] : []),
+    ...(reach.partitioned ? ["Partitioned"] : []),
   ].join("; ");
 }
 

@@ -2,7 +2,8 @@
 /**
  * The compose smoke (spec §8, task 0.13's "fresh VM" criterion in CI): against a running stack, the
  * instance reports setup incomplete, the wizard endpoint creates the admin, and the admin signs in and
- * reads /api/me and the workspace.
+ * reads /api/me and the workspace. Previews have an origin of their own through the same Caddy, and
+ * neither serves what is the other's (ADR-0197).
  *
  * With `--since <epoch ms>` it also times one leg of the launch bar (task 4.13): from the moment
  * the workflow ran `docker compose up` to a signed-in admin, which is the first of a stranger's two
@@ -55,7 +56,7 @@ const cookie = signIn.headers
   .join("; ");
 const me = await json<{ email: string }>(await fetch(`${base}/api/me`, { headers: { cookie } }));
 if (me.email !== "admin@example.test") throw new Error(`unexpected /api/me: ${JSON.stringify(me)}`);
-const workspaces = await json<{ workspaces: Array<{ slug: string; role: string }> }>(
+const workspaces = await json<{ workspaces: Array<{ id: string; slug: string; role: string }> }>(
   await fetch(`${base}/api/workspaces`, { headers: { cookie } }),
 );
 if (workspaces.workspaces[0]?.slug !== "smoke" || workspaces.workspaces[0]?.role !== "owner") {
@@ -63,6 +64,19 @@ if (workspaces.workspaces[0]?.slug !== "smoke" || workspaces.workspaces[0]?.role
 }
 const web = await fetch(`${base}/`);
 if (!(await web.text()).includes('<div id="root">')) throw new Error("the web app is not served");
+
+// Where Perch sends a preview, and what is there: the second port `perch init` gave Caddy, with
+// previews on it and nothing of Perch. There is no runner here, so there is no preview to open.
+const path = `/p/${workspaces.workspaces[0]?.id}/5173/`;
+const sent = await fetch(`${base}${path}`, { headers: { cookie }, redirect: "manual" });
+const address = sent.headers.get("location") ?? "";
+if (sent.status !== 302 || !address.endsWith(path) || address.startsWith(`${base}/`)) {
+  throw new Error(`previews have no origin of their own: ${sent.status} ${address}`);
+}
+const stranger = await fetch(address);
+if (stranger.status !== 403) throw new Error(`the preview port answered ${stranger.status}`);
+const beside = await fetch(`${new URL(address).origin}/api/me`, { headers: { cookie } });
+if (beside.status !== 404) throw new Error(`the preview port answers /api/me: ${beside.status}`);
 
 // A backup, taken through the endpoint the instance's admin uses (task 4.4). The workflow then
 // restores it into an empty database, which is the half no request can prove.
@@ -81,7 +95,7 @@ if (!backups.backups.some((one) => one.id === backup.id)) {
 }
 
 console.log(
-  `compose smoke: setup, sign-in, /api/me, workspace, the web app, and a backup (${backup.id}, ${backup.rows} rows in ${backups.directory}) all answer`,
+  `compose smoke: setup, sign-in, /api/me, workspace, the web app, an origin for previews, and a backup (${backup.id}, ${backup.rows} rows in ${backups.directory}) all answer`,
 );
 
 // The launch bar's first leg, measured where it happens (task 4.13).

@@ -17,7 +17,7 @@ import { BlockList, isIP } from "node:net";
 import type { Context, MiddlewareHandler } from "hono";
 import { getConnInfo } from "hono/bun";
 import type { AppEnv } from "../context.ts";
-import type { Env } from "../env.ts";
+import { type Env, WEB_DEV_ORIGINS } from "../env.ts";
 import { PerchError } from "../errors.ts";
 
 type EdgeEnv = Pick<Env, "publicUrl" | "mode" | "previewDomain" | "allowedHosts" | "runner">;
@@ -30,7 +30,7 @@ const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 /** Origins Perch's own pages load from: the public URL's, and in laptop mode the Vite dev server's. */
 export function trustedOrigins(env: Pick<Env, "publicUrl" | "mode">): readonly string[] {
   const own = new URL(env.publicUrl).origin;
-  return env.mode === "laptop" ? [own, "http://localhost:5173", "http://127.0.0.1:5173"] : [own];
+  return env.mode === "laptop" ? [own, ...WEB_DEV_ORIGINS] : [own];
 }
 
 type RequestView = { header(name: string): string | undefined; url: string };
@@ -123,15 +123,53 @@ function isRunnerLane(path: string): boolean {
   return path === "/api/runner" || path.startsWith("/api/runner/stream/");
 }
 
+function refuseHost(): PerchError {
+  return PerchError.forbidden("this instance does not answer to that host name", {
+    reason: "host_not_allowed",
+  });
+}
+
 /** Refuses a request addressed to a name this instance does not answer to (DNS rebinding). */
 export function hostGuard(env: EdgeEnv): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     const host = c.req.header("host");
     // No Host header means no browser sent it; everything a browser sends carries one.
     if (host !== undefined && !isRunnerLane(c.req.path) && !hostAllowed(host, env)) {
-      throw PerchError.forbidden("this instance does not answer to that host name", {
-        reason: "host_not_allowed",
-      });
+      throw refuseHost();
+    }
+    await next();
+  };
+}
+
+/** Whether a Host header names the origin itself: the same name and, spelled out or not, port. */
+function isHostOf(host: string, origin: string): boolean {
+  const url = new URL(origin);
+  const port = /:(\d+)$/.exec(host.trim())?.[1] ?? (url.protocol === "https:" ? "443" : "80");
+  const own = url.port || (url.protocol === "https:" ? "443" : "80");
+  return hostnameOf(host) === hostnameOf(url.host) && port === own;
+}
+
+/**
+ * The same rule on the preview listener (ADR-0197), which also answers to the name previews have.
+ * A request the browser sent to Perch's own address is refused: a proxy that hands `/p/` of Perch's
+ * host to this listener would put previews back on Perch's origin.
+ */
+export function previewHostGuard(
+  env: EdgeEnv,
+  origin: () => string | undefined,
+): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    const host = c.req.header("host");
+    if (host !== undefined) {
+      if (isHostOf(host, env.publicUrl)) {
+        throw PerchError.forbidden(
+          "previews do not run on Perch's own address; a proxy in front of them must pass the Host header on with its port",
+          { reason: "preview_origin" },
+        );
+      }
+      const at = origin();
+      const own = at !== undefined && hostnameOf(host) === hostnameOf(new URL(at).host);
+      if (!own && !hostAllowed(host, env)) throw refuseHost();
     }
     await next();
   };

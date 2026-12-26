@@ -4,8 +4,9 @@
  * Two shapes reach the same runner port. **Wildcard mode**, when `PERCH_PREVIEW_DOMAIN` is set:
  * `https://<port>--<workspace>.<domain>`, one hostname per port, which is what gives a dev server
  * its own origin — cookies, storage, and service workers scoped to it, the way the real deployment
- * will be. **Path mode**, always available: `/p/<workspace>/<port>/…` on Perch's own origin, which
- * needs no DNS and no certificate but shares the origin with Perch.
+ * will be. **Path mode**, which needs no DNS: `/p/<workspace>/<port>/…` on one origin that every
+ * preview shares and Perch does not (ADR-0197). A previewed page is somebody's program, and on
+ * Perch's own origin it could do whatever the person looking at it can.
  *
  * `<workspace>` is a slug in a hostname and an id in a path, and both are accepted in both places:
  * a link that came from somewhere else should work.
@@ -99,6 +100,8 @@ export function parsePreviewRequest(
 export type PreviewUrlOptions = {
   publicUrl: string;
   previewDomain?: string | null;
+  /** Path mode's own origin (`PERCH_PREVIEW_URL`). Without one there is no path mode. */
+  previewOrigin?: string | null;
   /** Preferred in a hostname; falls back to the id when a workspace somehow has no slug. */
   workspaceSlug?: string | null;
   workspaceId: string;
@@ -106,11 +109,23 @@ export type PreviewUrlOptions = {
   path?: string;
 };
 
+/** The origin path-mode previews run on, or null: never a URL on Perch's own origin. */
+function pathOrigin(options: PreviewUrlOptions): string | null {
+  if (!options.previewOrigin) return null;
+  try {
+    const { origin } = new URL(options.previewOrigin);
+    return origin === "null" || origin === new URL(options.publicUrl).origin ? null : origin;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Where to point a browser at a port. Wildcard mode when the instance has a preview domain and the
- * workspace has a hostname-safe slug; path mode otherwise — never a URL the instance cannot serve.
+ * workspace has a hostname-safe slug; path mode otherwise. Null when the instance can serve
+ * neither: the one other origin there is belongs to Perch.
  */
-export function previewUrl(options: PreviewUrlOptions): string {
+export function previewUrl(options: PreviewUrlOptions): string | null {
   const path = pathOf(options.path ?? "/");
   const domain = options.previewDomain?.trim().replace(/^\.+|\.+$/g, "");
   const slug = options.workspaceSlug?.toLowerCase();
@@ -128,13 +143,15 @@ export function previewUrl(options: PreviewUrlOptions): string {
     }
     return `${scheme}://${options.port}--${slug}.${domain}${port}${path}`;
   }
-  const base = options.publicUrl.replace(/\/+$/, "");
-  return `${base}/p/${options.workspaceId}/${options.port}${path === "/" ? "/" : path}`;
+  const origin = pathOrigin(options);
+  return origin ? `${origin}/p/${options.workspaceId}/${options.port}${path}` : null;
 }
 
 /** Where a share link lives: the same URL with the share's token on it. */
-export function shareUrl(options: PreviewUrlOptions & { token: string }): string {
-  const url = new URL(previewUrl(options));
+export function shareUrl(options: PreviewUrlOptions & { token: string }): string | null {
+  const address = previewUrl(options);
+  if (!address) return null;
+  const url = new URL(address);
   url.searchParams.set(SHARE_QUERY, options.token);
   return url.toString();
 }

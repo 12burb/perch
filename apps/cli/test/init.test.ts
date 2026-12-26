@@ -46,6 +46,25 @@ describe("perch init (task 0.13)", () => {
     expect(files.caddyfile).toContain("dns {$CADDY_DNS_PROVIDER} {$CADDY_DNS_TOKEN}");
   });
 
+  test("previews get an origin of their own beside Perch's, in every file that needs it (ADR-0197)", () => {
+    const files = renderInit(base, secrets);
+    expect(files.env).toContain("\nPERCH_PREVIEW_URL=https://perch.example.com:8443\n");
+    const wildcard = renderInit({ ...base, previewDomain: "preview.example.com" }, secrets);
+    expect(wildcard.env).toContain("\nPERCH_PREVIEW_URL=https://perch.example.com:8443\n");
+    for (const { caddyfile } of [files, wildcard]) {
+      expect(caddyfile).toContain("{$PERCH_PREVIEW_URL} {");
+      expect(caddyfile).toContain("reverse_proxy api:7373");
+    }
+    const named = renderInit({ ...base, previewUrl: "https://previews.example.dev/" }, secrets);
+    expect(named.env).toContain("\nPERCH_PREVIEW_URL=https://previews.example.dev\n");
+    // The same address twice is the one thing it must not be.
+    const twice = { ...base, publicUrl: "https://perch.example.com:8443" };
+    expect(() => renderInit(twice, secrets)).toThrow("--preview-url");
+    expect(() => renderInit({ ...base, previewUrl: base.publicUrl }, secrets)).toThrow(
+      "--preview-url",
+    );
+  });
+
   test("writes the three files with a private .env and refuses to overwrite without --force", () => {
     const dir = mkdtempSync(join(tmpdir(), "perch-init-"));
     try {

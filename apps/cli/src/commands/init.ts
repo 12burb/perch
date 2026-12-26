@@ -18,6 +18,8 @@ const HELP = `perch init [options]
 Options:
   --dir <path>              where to write the files (default: ./perch)
   --public-url <url>        PERCH_PUBLIC_URL, the URL people will use (https://perch.example.com)
+  --preview-url <url>       PERCH_PREVIEW_URL, the origin previews run on: another port or host than
+                            the public URL's (default: the public URL's host on port 8443)
   --preview-domain <host>   PERCH_PREVIEW_DOMAIN for wildcard previews (optional)
   --dns-provider <name>     Caddy DNS-challenge provider for the wildcard (default: cloudflare)
   --dns-token <token>       the provider token (optional; can be added to .env later)
@@ -31,6 +33,8 @@ Options:
 export type InitOptions = {
   dir: string;
   publicUrl: string;
+  /** Where previews run (ADR-0197): port 8443 of the public URL's host when unset. */
+  previewUrl?: string;
   previewDomain?: string;
   dnsProvider: string;
   dnsToken?: string;
@@ -65,6 +69,17 @@ export function initSecrets(dir: string): InitSecrets {
   };
 }
 
+/** The origin previews get: the one asked for, or the public URL's host on the port Caddy has for them. */
+function previewOrigin(options: InitOptions): string {
+  const own = new URL(options.publicUrl);
+  const url = new URL(options.previewUrl ?? own.origin);
+  if (options.previewUrl === undefined) url.port = "8443";
+  if (url.origin !== own.origin) return url.origin;
+  throw new Error(
+    `previews cannot run on Perch's own address (${own.origin}): pass --preview-url with another port or host`,
+  );
+}
+
 /** Renders the three files; pure so tests can check the exact output. */
 export function renderInit(
   options: InitOptions,
@@ -74,6 +89,9 @@ export function renderInit(
   const lines = [
     "# Written by perch init. Keep this file private; PERCH_MASTER_KEY encrypts every credential.",
     `PERCH_PUBLIC_URL=${url.origin}`,
+    "# Previews run on an origin of their own: the same host on Caddy's other port, which a firewall in",
+    "# front has to let through, or a hostname that leads to the same Caddy.",
+    `PERCH_PREVIEW_URL=${previewOrigin(options)}`,
     `PERCH_MASTER_KEY=${secrets.masterKey}`,
     `POSTGRES_PASSWORD=${secrets.postgresPassword}`,
     `PERCH_IMAGE_TAG=${options.imageTag}`,
@@ -88,7 +106,9 @@ export function renderInit(
       `CADDY_DNS_TOKEN=${options.dnsToken ?? ""}`,
     );
   } else {
-    lines.push("# PERCH_PREVIEW_DOMAIN=preview.example.com  (unset: previews use path mode)");
+    lines.push(
+      "# PERCH_PREVIEW_DOMAIN=preview.example.com  (unset: every preview is at the URL above)",
+    );
   }
   lines.push(
     "# PERCH_SMTP_URL=smtp://user:pass@host:587    (unset: no mail; invite links are shown to the inviter)",
@@ -134,6 +154,7 @@ export async function runInit(argv: string[]): Promise<number> {
     options: {
       dir: { type: "string" },
       "public-url": { type: "string" },
+      "preview-url": { type: "string" },
       "preview-domain": { type: "string" },
       "dns-provider": { type: "string" },
       "dns-token": { type: "string" },
@@ -157,10 +178,9 @@ export async function runInit(argv: string[]): Promise<number> {
     console.error(`--public-url is required (or run perch init in a terminal)\n\n${HELP}`);
     return 2;
   }
-  try {
-    new URL(publicUrl);
-  } catch {
-    console.error(`not a URL: ${publicUrl}`);
+  for (const given of [publicUrl, values["preview-url"]]) {
+    if (given === undefined || URL.canParse(given)) continue;
+    console.error(`not a URL: ${given}`);
     return 2;
   }
   const previewDomain =
@@ -173,6 +193,7 @@ export async function runInit(argv: string[]): Promise<number> {
   const options: InitOptions = {
     dir: values.dir ?? "./perch",
     publicUrl,
+    ...(values["preview-url"] ? { previewUrl: values["preview-url"] } : {}),
     ...(previewDomain ? { previewDomain } : {}),
     dnsProvider: values["dns-provider"] ?? "cloudflare",
     ...(values["dns-token"] ? { dnsToken: values["dns-token"] } : {}),

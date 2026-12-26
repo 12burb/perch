@@ -20,6 +20,8 @@ const VITE_PORT = Number(process.env.E2E_VITE_PORT ?? "3997");
 const VITE_DIR = process.env.E2E_VITE_DIR ?? join(tmpdir(), "perch-e2e-preview-app");
 const DOMAIN = process.env.E2E_PREVIEW_DOMAIN ?? "perch.localhost";
 const APP_PORT = new URL(process.env.E2E_BASE_URL ?? "http://perch.localhost:3999").port;
+/** Path mode's listener (scripts/e2e-server.ts), on the host Perch is on. */
+const PATH_ORIGIN = `http://${DOMAIN}:${process.env.E2E_PREVIEW_PORT ?? "3996"}`;
 
 test("a dev server runs in the Preview tab, hot-reloads, and shares by link", async ({
   page,
@@ -80,19 +82,22 @@ test("a dev server runs in the Preview tab, hot-reloads, and shares by link", as
   expect(sockets.some((url) => url.includes(`${VITE_PORT}--${slug}.${DOMAIN}`))).toBe(true);
   expect(sockets.some((url) => url.includes(`127.0.0.1:${VITE_PORT}`))).toBe(false);
 
-  // Path mode: the same dev server on Perch's own origin, which needs no DNS at all. Fetched from
-  // the page, because only the browser has the resolver rules that stand in for wildcard DNS.
+  // Path mode: the same dev server with no DNS at all, on an origin that is not Perch's (ADR-0197).
+  // Asked for at the address it used to have there, which sends a browser on and tells a page no.
   const pathMode = await page.evaluate(async (port: number) => {
     const ws = (await (await fetch("/api/workspaces")).json()) as {
       workspaces: { id: string }[];
     };
-    const id = ws.workspaces[0]?.id ?? "";
-    const res = await fetch(`/p/${id}/${port}/`);
-    return { id, status: res.status, body: (await res.text()).slice(0, 400) };
+    const path = `/p/${ws.workspaces[0]?.id ?? ""}/${port}/`;
+    return { path, fetched: (await fetch(path)).status };
   }, VITE_PORT);
-  expect(pathMode.id).not.toBe("");
-  expect(pathMode.status).toBe(200);
-  expect(pathMode.body).toContain('id="app"');
+  expect(pathMode.fetched).toBe(403);
+  const pathPage = await page.context().newPage();
+  const opened = await pathPage.goto(pathMode.path);
+  expect(opened?.status()).toBe(200);
+  expect(pathPage.url()).toBe(`${PATH_ORIGIN}${pathMode.path}`);
+  await expect(pathPage.locator("#app")).toBeAttached();
+  await pathPage.close();
 
   if (info.project.name !== "mobile") {
     // The viewport presets size the frame rather than the window (spec §5.6).

@@ -6,6 +6,13 @@
 	reverse_proxy api:3000
 }
 
+# Previews with no hostname of their own run on PERCH_PREVIEW_URL: this host on port 8443 unless it is
+# set (ADR-0197). They have their own listener on the api. Never send any path of the site above to it.
+{$PERCH_PREVIEW_URL} {
+	encode zstd gzip
+	reverse_proxy api:7373
+}
+
 *.{$PERCH_PREVIEW_DOMAIN} {
 	encode zstd gzip
 	tls {
