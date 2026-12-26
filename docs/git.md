@@ -108,6 +108,10 @@ Everything the panel does is a route, so a script can do it too:
 | `POST .../git/push` | `{branch?, connection_id?}` |
 | `POST .../pull-request` | `{connection_id, title, body?, head?, base?}` |
 
+Both of the last two answer `422` for a repository on another host than the connection's, `409` when
+the runner is too old to be told which host that is (`details.reason` is `runner_outdated`) or cannot be
+reached, and `451` for a branch the policy protects.
+
 ## Not here yet
 
 The Pull Requests page with inline comments and "ask the agent to address review" is Phase 3;

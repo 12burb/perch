@@ -56,9 +56,12 @@ browser ──ws /api/workspaces/{ws}/projects/{p}/terminal──▶ api ──J
 
 5. The socket closes with `1008` when the session or api token that opened it ends, or the person's
    membership does. The credential's row is looked at when the terminal opens, when something is typed
-   (a look up to a second old will do), and once a minute. When somebody leaves, the api asks every
+   (a look up to a second old will do), and once a minute. While the database does not answer, an open
+   terminal goes on and every key arrives; the first look that is answered counts again. When somebody leaves, the api asks every
    runner of the workspace for `pty.end`: open shells, ones waiting to be reopened, and tmux sessions a
-   restarted runner has forgotten. A removal that lands while a shell is starting ends that one too.
+   restarted runner has forgotten. A removal that lands while a shell is starting ends that one too. A
+   runner that is away at that moment, or does not get it done, is asked again when it registers,
+   whether or not the api has restarted in between, unless the person is a member again by then.
 
 Query parameters: `cols` and `rows` (2–500 / 2–300, default 80×24) and `pty_id`. Unknown or exited
 `pty_id`s start a fresh shell. Closing the drawer does not kill the shell.
@@ -85,7 +88,10 @@ Query parameters: `cols` and `rows` (2–500 / 2–300, default 80×24) and `pty
   everything one person has in one workspace, tmux included.
 - `apps/api/test/terminal.test.ts`: the route in laptop mode (reattach after a reconnect, resize,
   exit → `x`), a stranger gets 404, a local runner over a real stream socket; removal, sign-out and a
-  revoked token while a terminal is open or opening.
+  revoked token while a terminal is open or opening; typing while the database is away; a removal
+  while the runner is.
+- `apps/api/test/leavers-shells.test.ts`: what a runner still has to end when it registers, across a
+  restart of the api and calls that fail.
 - `e2e/terminal.e2e.ts`: the acceptance criterion at both viewports — run a command, reload, see the
   same shell and its scrollback, click a printed path and land in the editor; axe clean.
 

@@ -212,7 +212,7 @@ const pushRoute = createRoute({
   },
   responses: {
     200: { description: "Pushed", content: { "application/json": { schema: pushSchema } } },
-    ...errorResponses(403, 404, 409, 451, 502),
+    ...errorResponses(403, 404, 409, 422, 451, 502),
   },
 });
 

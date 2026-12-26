@@ -186,7 +186,8 @@ What a membership gave ends when it does, whether somebody is removed or leaves 
 - the computers of their own they had connected to it, with the tokens those connect with.
 
 Everything open at that moment ends too: their terminals and every shell behind them, tmux included
-([`terminal.md`](terminal.md)), what their sockets were listening to, and their computers' links.
+([`terminal.md`](terminal.md)), what their sockets were listening to, and their computers' links. A
+runner that is not connected just then ends their shells as soon as it is back.
 
 What is only worth something to a member is asked about each time it is used, so it needs no
 revoking: api tokens, a session's tokens for the MCP gateway, a virtual key that speaks as them, a bot

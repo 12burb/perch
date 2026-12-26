@@ -57,6 +57,7 @@ import { PullRequestsService } from "./services/pull-requests.ts";
 import { RaceService } from "./services/races.ts";
 import { RepoIndexService } from "./services/repo-index.ts";
 import { SessionService, type SessionServiceOptions } from "./services/sessions.ts";
+import { LeaversShells } from "./services/shells.ts";
 import { SpecBotsService } from "./services/spec-bots.ts";
 import { TestingLoopService } from "./services/testing-loop.ts";
 import { VirtualKeysService } from "./services/virtual-keys.ts";
@@ -155,9 +156,14 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     env,
     db,
     log,
-    onSessionEnded: (id) => credentials.ended("session", id),
+    onSessionEnded: (id) => {
+      credentials.ended("session", id);
+      // Not every session that ended with it is named here (auth.ts), so the others are looked for.
+      credentials.lookSoon();
+    },
   });
   const runners = new RunnerRegistry(bus);
+  const shells = new LeaversShells({ db: db.db, bus, registry: runners, log });
   const engines = new EngineRegistry();
   // The ACP adapter lives on the project's runner (task 1.9): one bridge per runner link. So do
   // OpenCode (1.10), the cli-harness lane (1.11), and Hermes (3.8) — the runner decides which of
@@ -373,6 +379,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     auth,
     credentials,
     runners,
+    shells,
     engines,
     sessions,
     brains,
@@ -468,6 +475,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       stopWork();
       stopRaces();
       stopBackground();
+      shells.stop();
       testingLoop.close();
       sessions.close();
       await credentials.stop();

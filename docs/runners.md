@@ -213,7 +213,7 @@ rather than on the control channel (spec §7.6: "data streams as extra sockets a
 | `pty.input` | `{pty_id, data}` | `{written}` (the stream carries input too; this is the fallback) |
 | `pty.resize` | `{pty_id, cols, rows}` | `{resized}` |
 | `pty.close` | `{pty_id}` | `{closed}`; the tmux session behind it stays |
-| `pty.end` | `{}` | `{ended}`: every shell this person has in this workspace, with what runs in it and the tmux servers behind them, at once (ADR-0199) |
+| `pty.end` | `{}` | `{ended}`: every shell this person has in this workspace, with what runs in it and the tmux servers behind them, at once (ADR-0199). Asked when they leave, and when a runner that was away then registers |
 
 Runner → api notification: `pty.exit {pty_id, code}`. After `pty.open` the runner opens
 `GET /api/runner/stream/{stream_token}` (a WebSocket, its connect token as the bearer, the same

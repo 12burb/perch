@@ -1,8 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { schema } from "@perch/db";
+import { createBus } from "@perch/bus";
+import { newId, schema } from "@perch/db";
+import { createPostgresTestDb } from "@perch/db/testing";
 import type { BusEvent } from "@perch/events";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { findMembership } from "../src/repos/workspaces.ts";
+import { acceptInvite, cancelInvite, createInvite } from "../src/services/invites.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /**
@@ -221,6 +225,47 @@ describe("what an invite is good for (ADR-0199)", () => {
     expect(events[0]?.payload).toEqual({ workspaceId: ws, inviteId: made.id });
   });
 
+  test("cancelling takes its turn with whoever is accepting: it holds the workspace first", async () => {
+    const ada = await signUp("Ada", "ada-turns@example.test");
+    const ws = await workspace(ada, "Turns");
+    const made = await invite(ws, ada, "cy-turns@example.test", "admin");
+    // PGlite has one connection, so nobody waits here. What a transaction locked last is still
+    // written on the row. A bus of its own: the audit log's rows point at the workspace too.
+    const lockedBy = async () => {
+      const [row] = await booted.db.db
+        .select({ xmax: sql<string>`${schema.workspaces}.xmax::text` })
+        .from(schema.workspaces)
+        .where(eq(schema.workspaces.id, ws));
+      return row?.xmax;
+    };
+    const before = await lockedBy();
+    const by = { actor: { type: "user" as const, id: ada.id }, meta: {} };
+    await cancelInvite(booted.db.db, createBus(), { workspaceId: ws, inviteId: made.id, by });
+    expect(await lockedBy()).not.toBe(before);
+  });
+
+  test("an invite that goes while it is being accepted lets nobody in", async () => {
+    const ada = await signUp("Ada", "ada-gone@example.test");
+    const cy = await signUp("Cy", "cy-gone@example.test");
+    const ws = await workspace(ada, "Gone");
+    const made = await invite(ws, ada, cy.email, "admin");
+    // Between the invite being read and being marked as used, however it came to be deleted.
+    await booted.db.db.execute(sql`
+      create function invite_goes() returns trigger language plpgsql as $$
+      begin delete from invites where workspace_id = new.workspace_id; return new; end $$`);
+    await booted.db.db.execute(sql`
+      create trigger invite_goes after insert on memberships
+      for each row execute function invite_goes()`);
+    try {
+      expect((await accept(made.token, cy)).status).toBe(404);
+    } finally {
+      await booted.db.db.execute(sql`drop function invite_goes cascade`);
+    }
+    expect((await call(`/api/workspaces/${ws}`, cy.cookie)).status).toBe(404);
+    // Nothing of that attempt was kept: the invite is there, and is as good as it was.
+    expect((await accept(made.token, cy)).body.role).toBe("admin");
+  });
+
   test("an invite grants no more than whoever sent it could grant now", async () => {
     const ada = await signUp("Ada", "ada-demote@example.test");
     const bo = await signUp("Bo", "bo-demote@example.test");
@@ -266,4 +311,60 @@ describe("what an invite is good for (ADR-0199)", () => {
     expect(refused.body.error.details?.reason).toBe("inviter");
     expect((await call(`/api/workspaces/${ws}`, ed.cookie)).status).toBe(404);
   });
+});
+
+/** Two people at once takes two connections: Postgres, where PERCH_TEST_DATABASE_URL names one. */
+describe("an invite cancelled as it is being accepted", () => {
+  test.skipIf(!process.env.PERCH_TEST_DATABASE_URL)(
+    "either the link was stopped or the person is in, never both",
+    async () => {
+      const handle = await createPostgresTestDb();
+      if (!handle) throw new Error("no Postgres to test on");
+      const { db } = handle;
+      const bus = createBus();
+      const person = async (name: string) => {
+        const email = `${name}@race.test`;
+        await db.insert(schema.authUser).values({ id: name, name, email });
+        const [user] = await db
+          .insert(schema.users)
+          .values({ id: newId(), authUserId: name, email, handle: name, name })
+          .returning();
+        if (!user) throw new Error("no user");
+        return { user, by: { actor: { type: "user" as const, id: user.id }, meta: {} } };
+      };
+      try {
+        const ada = await person("ada");
+        const workspaceId = newId();
+        await db.insert(schema.workspaces).values({ id: workspaceId, name: "Race", slug: "race" });
+        await db
+          .insert(schema.memberships)
+          .values({ workspaceId, userId: ada.user.id, role: "owner" });
+        const both: string[] = [];
+        for (let i = 0; i < 60; i += 1) {
+          const cy = await person(`cy${i}`);
+          const { invite, token } = await createInvite(db, bus, {
+            workspaceId,
+            email: cy.user.email,
+            role: "admin",
+            inviter: { id: ada.user.id, role: "owner" },
+            publicUrl: BASE,
+            by: ada.by,
+          });
+          const [accepted, cancelled] = await Promise.allSettled([
+            acceptInvite(db, bus, { token, user: cy.user, by: cy.by }),
+            Bun.sleep(i % 6).then(() =>
+              cancelInvite(db, bus, { workspaceId, inviteId: invite.id, by: ada.by }),
+            ),
+          ]);
+          const member = await findMembership(db, workspaceId, cy.user.id);
+          expect(member !== null).toBe(accepted.status === "fulfilled");
+          if (member && cancelled.status === "fulfilled") both.push(cy.user.handle);
+        }
+        expect(both).toEqual([]);
+      } finally {
+        await handle.close();
+      }
+    },
+    60_000,
+  );
 });

@@ -7798,8 +7798,10 @@ nothing closed it when the session or token that let it in was over.
   out workspaces the person is not in. The rows are kept: a removal is often undone.
 - **An invite is somebody's word.** `invites.invited_by` (migration 0041) records whose. It goes with
   them, and with a role that can no longer give it, and accepting asks once more what the sender may
-  give today. Accepting takes the same row lock as removing, so the two take turns, and ends the other
-  invites for that address. An invite for a member is a 409: changing their role is what was meant.
+  give today. Accepting, cancelling and removing take the same row lock, so they take turns and an
+  invite that was cancelled let nobody in; marking an invite used is refused when it is not there to be
+  used. Accepting ends the other invites for that address. An invite for a member is a 409: changing
+  their role is what was meant.
   The list and the cancel route are under `members.invite`; the link is shown once, as before. Invites
   from before the column have no sender to ask about and run out within their week.
 - **`invite.created` and `invite.cancelled`** are additive to §7.7, with ids and the role. The address is
@@ -7812,12 +7814,27 @@ nothing closed it when the session or token that let it in was over.
   uid: which processes those are is something their programs have a say in, and the agent is root.
   `pty.close` keeps its meaning, and is what an older runner is asked. Signing out or revoking a token
   closes the terminal and leaves the shell its grace period, since the person is still a member.
+- **A runner that is away then does it when it is back.** The transaction that removes somebody also
+  writes down, for each runner that may have shells of theirs, that it has them to end, and that is
+  crossed off when the runner says it has. A call that failed or was cut off is still there, and so is
+  one an older runner did not know. Whatever is left is asked for when the runner registers. Somebody
+  who is a member again by then is asked about first and keeps what they have, and a shell of theirs is
+  not opened while the end of the old ones is under way. The note is a one-off row of the job queue
+  with a key of its own: the queue is what already holds work across a restart of the api, a backup
+  leaves its one-off jobs out, and no table is added. No worker polls for it, since only the runner's
+  registering says there is somebody to ask. A runner that is removed takes its notes with it. The
+  in-process runner has none: it is away only when the api is.
 - **A socket holds on to its credential** (`CredentialWatch`). better-auth's own hook on a session's
-  deletion and the token route end it at once, and a token's expiry is a timer. Otherwise the row is
+  deletion and the token route end it at once, and a token's expiry is a timer. better-auth names at
+  most a hundred of the sessions it ends together, old ones included, so the hook also has every open
+  socket looked at, once for however many it is called for. Otherwise the row is
   looked at before a client's op is acted on, and for all open sockets once a minute in one query a
   kind. Delivering an event asks nothing. It is the row and never the cookie, which better-auth keeps
   readable as signed in for five minutes, so an upgrade is refused on that basis too. A terminal
-  accepts a look up to a second old, because its ops are keystrokes. This is in the process and not on
+  accepts a look up to a second old, because its ops are keystrokes. **A look that could not be made is
+  "not known", which is not "no".** No socket closes for it. Any other op is answered with an error; a
+  key goes through, because one left out of the middle of a line leaves the shell another command to
+  run, and the next look that answers still closes the terminal. The watch is in the process and not on
   the bus: sessions and tokens belong to no workspace, and the minute's look covers a second process.
 - **Checked on both sides of a wait.** Where an answer from the database or a runner stands between
   letting somebody in and being on the list that a removal looks through, the question is asked again
@@ -7828,7 +7845,9 @@ stays, unreachable, and who may open one is a decision of its own. Revoking keys
 transaction: more writes for the same answer, and a removal made by mistake could not be undone. A bus
 event for the end of a session: §7.7 is workspace events, and every member would hear it. Ending the
 person's coding sessions: a run may be the team's work, its tools already stop answering without the
-membership, and nobody outside can steer it.
+membership, and nobody outside can steer it. Working out what a runner still has to end from the audit
+log's removals since it was last seen: the log is pruned where somebody asked for that, a runner's last
+heartbeat says nothing of a call that failed before it, and what has been done would not be recorded.
 
 **Not done.** A program somebody detached from its shell on purpose is not found by its shell;
 restarting the runner's container ends it, and `docs/security.md` says when to.
@@ -7855,7 +7874,8 @@ program is started in. ADR-0171 had written the first one down as the api's to d
   a terminal. `git.push` takes `auth: {kind: "connection", token, origins}` (additive to §7.6) and every
   push URL has to be on one of the origins, which ends ADR-0171's trust on first use. It is a kind of
   its own because a field would be dropped in silence by a runner from before it; an unknown kind is
-  refused, and the api says the runner is out of date.
+  refused, and the api says the runner is out of date: a 409, `runner_outdated`. The API document lists
+  it and the 422 for pushing and for Open PR.
 - **One reading of a URL on both ends** (`packages/events/src/git-remote.ts`). Case, the default port and
   the root dot make no difference; what two programs could take for two hosts is read as none.
 - **A member's own machine is another host.** Any member may connect one, and what it is sent is its

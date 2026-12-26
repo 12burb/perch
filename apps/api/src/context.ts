@@ -35,6 +35,7 @@ import type { PullRequestsService } from "./services/pull-requests.ts";
 import type { RaceService } from "./services/races.ts";
 import type { RepoIndexService } from "./services/repo-index.ts";
 import type { SessionService } from "./services/sessions.ts";
+import type { LeaversShells } from "./services/shells.ts";
 import type { SpecBotsService } from "./services/spec-bots.ts";
 import type { TestingLoopService } from "./services/testing-loop.ts";
 import type { VirtualKeysService } from "./services/virtual-keys.ts";
@@ -73,6 +74,8 @@ export type Deps = {
   /** Closes a socket when the session or api token that opened it ends (ADR-0199). */
   credentials: CredentialWatch;
   runners: RunnerRegistry;
+  /** Ends the shells of whoever leaves a workspace, on a runner that was away too (ADR-0199). */
+  shells: LeaversShells;
   /** The engines sessions can open on (task 1.8). */
   engines: EngineRegistry;
   sessions: SessionService;
