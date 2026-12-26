@@ -191,19 +191,17 @@ export class AgentBotsService {
     const { db } = this.deps;
     // Somebody who forked it goes on in the same directory.
     if ((await sessionsInWorktree(db, projectId, session.worktree, session.id)).length > 0) return;
-    const project = await getProject(this.deps.db, workspaceId, projectId);
+    const project = await getProject(db, workspaceId, projectId);
     if (!project) return;
     const link = await projectRunnerLink(this.deps.runners, project, session.userId);
-    const raw = await runnerCall(link, "git.status", {
-      workspace_id: workspaceId,
-      user_id: runsAs(session, link),
-      project: projectId,
-      worktree: session.worktree,
-    });
+    // As the session ran: on a hosted runner the directory is the bot's, and nothing is done there
+    // as its owner (ADR-0196).
+    const at = { workspace_id: workspaceId, user_id: runsAs(session, link), project: projectId };
+    const raw = await runnerCall(link, "git.status", { ...at, worktree: session.worktree });
     // A runner that does not know the field answers for the project's directory instead.
     const { branch, files } = gitStatusResultSchema.parse(raw);
     if (branch !== session.worktree || files.length > 0) return;
-    await this.deps.sessions.dropWorktree(session, session.userId);
+    await runnerCall(link, "worktree.remove", { ...at, branch });
   }
 
   /** Where a person opens it: the project in Code mode with this session in the panel (§4). */

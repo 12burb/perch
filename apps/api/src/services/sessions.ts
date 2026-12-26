@@ -1397,7 +1397,7 @@ export class SessionService {
       const { project, link } = await this.linkFor(session, userId);
       const raw = await runnerCall(link, "worktree.remove", {
         workspace_id: project.workspaceId,
-        user_id: runsAs(session, link),
+        user_id: userId,
         project: project.id,
         branch: session.worktree,
       });
