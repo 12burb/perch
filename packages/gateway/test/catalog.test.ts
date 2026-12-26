@@ -275,6 +275,34 @@ describe("what an answer used, and whether it is one", () => {
     });
   });
 
+  test("an answer its provider ended with an error is not one, streamed or not", async () => {
+    // An aggregator says it this way when whoever it had asked went away half-way.
+    const choice = { index: 0, finish_reason: "error" };
+    const head = { id: "1", created: 1, model: "m-1" };
+    const said = { role: "assistant", content: "Take some twigs" };
+    const whole = JSON.stringify({ ...head, choices: [{ ...choice, message: said }] });
+    const error = await complete({
+      model: answering("openrouter", whole, "application/json"),
+      messages,
+    }).catch((failed: unknown) => failed);
+    expect(error).toBeInstanceOf(CallFailed);
+    const used = { input: 6, output: 4, cached: 0, estimated: true };
+    expect((error as CallFailed).usage).toEqual(used);
+    const live = streamCompletion({
+      model: answering(
+        "openrouter",
+        `data: ${JSON.stringify({ ...head, choices: [{ ...choice, delta: said }] })}\n\n`,
+        "text/event-stream",
+      ),
+      messages,
+    });
+    expect(await heard(live)).toEqual({
+      text: "Take some twigs",
+      error: "the provider ended the answer with an error",
+    });
+    expect(live.usage()).toEqual(used);
+  });
+
   test("a price is the provider's: cached input costs less, and a model at home nothing", () => {
     const used = { input: 1_000_000, output: 1_000_000 };
     const cloud = { provider: "mistral", modelId: "mistral-large-latest" };

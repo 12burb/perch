@@ -95,10 +95,12 @@ function usageOf(body: unknown, input: readonly string[]): CallUsage {
 
 /**
  * Where a provider answers the OpenAI-compatible request. Google's is a path of its own beside the
- * API its adapter speaks; everybody else's is under the base URL.
+ * API its adapter speaks, unless the credential's base URL is that path already; everybody else's is
+ * under the base URL.
  */
 function embeddingsUrl(provider: string, base: string): string {
-  return provider === "google" ? `${base}/openai/embeddings` : `${base}/embeddings`;
+  const beside = provider === "google" && !base.endsWith("/openai");
+  return beside ? `${base}/openai/embeddings` : `${base}/embeddings`;
 }
 
 /** One batch of text, as vectors, in the order it went in. */

@@ -40,6 +40,13 @@ export class CallFailed extends Error {
   }
 }
 
+/** Some providers end an answer by saying that it failed, with whatever there was of it. */
+function endedBadly(finish: string, raw: string | undefined): boolean {
+  return finish === "error" || raw === "error";
+}
+
+const ENDED_BADLY = "the provider ended the answer with an error";
+
 /** One answer, whole. */
 export async function complete(input: CallInput): Promise<Answer> {
   const prompt = tokensIn(promptChars(input));
@@ -52,11 +59,11 @@ export async function complete(input: CallInput): Promise<Answer> {
       ...(input.signal ? { abortSignal: input.signal } : {}),
     });
     const wrote = result.text.length + (result.reasoningText?.length ?? 0);
-    return {
-      text: result.text,
-      usage: settle(result.usage, { input: prompt, output: tokensIn(wrote) }),
-      finishReason: result.finishReason,
-    };
+    const usage = settle(result.usage, { input: prompt, output: tokensIn(wrote) });
+    if (endedBadly(result.finishReason, result.rawFinishReason)) {
+      throw new CallFailed(usage, new Error(ENDED_BADLY));
+    }
+    return { text: result.text, usage, finishReason: result.finishReason };
   } catch (error) {
     // An answer that arrived and could not be read was still made: the prompt went in, and how much
     // came out nobody can say.
@@ -120,7 +127,7 @@ export function streamCompletion(input: StreamInput): StreamedAnswer {
           // A provider that ends an answer says why. One whose stream just stopped has not.
           const cut = finish === "other" && part.rawFinishReason === undefined;
           if (cut) throw new Error("the provider stopped before the answer was finished");
-          if (finish === "error") throw new Error("the provider ended the answer with an error");
+          if (endedBadly(finish, part.rawFinishReason)) throw new Error(ENDED_BADLY);
         }
       }
       if (input.signal?.aborted) throw asError(input.signal.reason);

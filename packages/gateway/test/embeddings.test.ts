@@ -114,18 +114,25 @@ describe("embed", () => {
   });
 
   test("Google's are asked for where Google answers this request", async () => {
-    let asked = "";
-    await embed({
-      provider: "google",
-      model: "gemini-embedding-001",
-      input: ["one"],
-      apiKey: KEY,
-      fetch: async (url) => {
-        asked = url;
-        return respond({ data: [{ index: 0, embedding: [1] }] });
-      },
-    });
-    expect(asked).toBe("https://generativelanguage.googleapis.com/v1beta/openai/embeddings");
+    const askedAt = async (baseUrl?: string) => {
+      let asked = "";
+      await embed({
+        provider: "google",
+        model: "gemini-embedding-001",
+        input: ["one"],
+        apiKey: KEY,
+        ...(baseUrl ? { baseUrl } : {}),
+        fetch: async (url) => {
+          asked = url;
+          return respond({ data: [{ index: 0, embedding: [1] }] });
+        },
+      });
+      return asked;
+    };
+    const there = "https://generativelanguage.googleapis.com/v1beta/openai/embeddings";
+    expect(await askedAt()).toBe(there);
+    // The base URL Google names for this, which a credential made for embeddings already has.
+    expect(await askedAt("https://generativelanguage.googleapis.com/v1beta/openai/")).toBe(there);
   });
 
   test("what it used is the provider's count, or an estimate when there is none", async () => {
