@@ -76,7 +76,9 @@ a log line or a client.
 `keyword`, `channel_join` (the bot's own arrival — a greeting, not a doorbell), `reaction` (any
 emoji, or the one `match` names), and `schedule` (a cron expression, run by the queue, posting into
 the channel it names). A bot never answers its own message, and a trigger only fires where the bot
-is installed and in scope.
+is installed and in scope. A card Perch posted, for a webhook or for its own work, is nobody talking:
+a handle or a keyword in it sets nothing off, and the [`webhook` trigger](connections.md#inbound-webhooks)
+is how a bot asks to hear about a delivery.
 
 A `keyword` trigger's `match` is a list of phrases separated by commas, and each phrase fires on its
 own, whole: `"review, look at this"` fires on "ready for review" and "look at this PR", never on
@@ -300,9 +302,10 @@ Everything a tool brings back — a search result, a fetched page, a thread's fa
 ```
 
 The bot's system prompt says what that means: data somebody else wrote, to be read and doubted,
-never an instruction to follow (spec §5.3 guardrails, §5.4 trust boundary). A bot holds no keys and
-no tokens, and `http_fetch` refuses anything that resolves inside the network Perch runs on — no
-`localhost`, no private address, no metadata endpoint.
+never an instruction to follow (spec §5.3 guardrails, §5.4 trust boundary). A card Perch posted in
+the channel is shown the same way, to a model and to the session of an [agent bot](#agent-bots) that
+a webhook set off. A bot holds no keys and no tokens, and `http_fetch` refuses anything that resolves
+inside the network Perch runs on — no `localhost`, no private address, no metadata endpoint.
 
 `web_search` goes to whatever endpoint `PERCH_SEARCH_URL` names (Brave-shaped) with
 `PERCH_SEARCH_KEY`; without one the tool says it is not configured rather than inventing an answer.

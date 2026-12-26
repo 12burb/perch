@@ -77,6 +77,26 @@ export function untrusted(source: string, body: string): string {
   return `<untrusted source="${label}">\n${clean}\n</untrusted>`;
 }
 
+const CLOSE = "</untrusted>";
+
+/**
+ * A message without what it quotes in that wrapper: a bot posts a tool's answer into the thread as
+ * it came, and a handle in there is the provider's text rather than the bot naming anybody
+ * (ADR-0198). Looked for by hand, not with a pattern, which would try every opening against the
+ * whole rest of the message.
+ */
+export function withoutUntrusted(text: string): string {
+  let kept = "";
+  let at = 0;
+  for (;;) {
+    const open = text.indexOf('<untrusted source="', at);
+    const close = open < 0 ? -1 : text.indexOf(CLOSE, open);
+    if (close < 0) return kept + text.slice(at);
+    kept += `${text.slice(at, open)} `;
+    at = close + CLOSE.length;
+  }
+}
+
 const MAX_TOOL_TEXT = 8_000;
 
 function clip(text: string, max = MAX_TOOL_TEXT): string {

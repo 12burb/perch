@@ -24,15 +24,28 @@ export const BOT_EVENTS = [
 ] as const;
 export type BotEventName = (typeof BOT_EVENTS)[number];
 
-/** Who did it. A bot is told the kind, never a credential (AGENTS §1.6). */
-export const botActorSchema = z
-  .object({
-    type: z.enum(["user", "bot"]),
-    id: z.uuid(),
-    name: z.string().optional(),
-    handle: z.string().optional(),
-  })
-  .strict();
+const memberActorSchema = <T extends "user" | "bot">(type: T) =>
+  z
+    .object({
+      type: z.literal(type),
+      id: z.uuid(),
+      name: z.string().optional(),
+      handle: z.string().optional(),
+    })
+    .strict();
+const userActorSchema = memberActorSchema("user");
+
+/**
+ * Who did it. A bot is told the kind, never a credential (AGENTS §1.6). `system` is Perch itself,
+ * which posts a card for a webhook delivery or for its own work: there is nobody to name, so there
+ * is no id. The row knows whose endpoint or race it was; that person did not say what is on the
+ * card, and a bot told that they did would take a stranger's words for theirs (ADR-0198).
+ */
+export const botActorSchema = z.discriminatedUnion("type", [
+  userActorSchema,
+  memberActorSchema("bot"),
+  z.object({ type: z.literal("system"), name: z.string() }).strict(),
+]);
 export type BotActor = z.infer<typeof botActorSchema>;
 
 /**

@@ -66,6 +66,19 @@ describe("triggers (task 2.6)", () => {
     ).toBe("mention");
   });
 
+  test("a card Perch posted is not somebody saying a bot's name (ADR-0198)", () => {
+    const card = { authorType: "system" as const };
+    const wren = bot({
+      triggers: [{ on: "mention" }, { on: "keyword", match: "deploy" }, { on: "dm" }],
+    });
+    expect(firesOn(wren, said("<@wren> deploy it", card))).toBeNull();
+    expect(firesOn(wren, said("<@wren> deploy it", { ...card, channelType: "dm" }))).toBeNull();
+    // The `webhook` trigger is how a bot asks to hear about one.
+    const hooked = bot({ triggers: [{ on: "webhook", match: "github" }] });
+    const push = { kind: "webhook" as const, channelId: "c1", provider: "github", event: "push" };
+    expect(firesOn(hooked, push)?.on).toBe("webhook");
+  });
+
   test("dm fires in a conversation, not in a room", () => {
     const wren = bot({ triggers: [{ on: "dm" }] });
     expect(firesOn(wren, said("hello", { channelType: "dm" }))?.on).toBe("dm");

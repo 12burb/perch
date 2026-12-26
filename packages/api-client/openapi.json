@@ -6067,7 +6067,10 @@
             ]
           },
           "author_id": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "uuid"
           },
           "text": {

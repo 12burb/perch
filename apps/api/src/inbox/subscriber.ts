@@ -226,7 +226,9 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
       guard("a mention", async () => {
         const { workspaceId, messageId } = event.payload;
         const message = await getMessage(db, messageId);
-        if (!message) return;
+        // A card Perch posted is nobody talking: a commit message is not a way into an inbox
+        // (ADR-0198).
+        if (!message || message.authorType === "system") return;
         const handles = mentionedHandles(message.blocks);
         if (handles.length === 0) return;
         const channel = await getChannel(db, message.channelId);

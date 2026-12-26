@@ -79,6 +79,7 @@ export class AgentBotsService {
     projects: readonly string[];
     engine: string;
     prompt: string;
+    title?: string;
   }): Promise<{ sessionId: string; project: string; status: string; url: string }> {
     const project = await this.projectFor(input.channel.workspaceId, input.projects, input.prompt);
     // A bot has no runner of its own: the session is its owner's, and the actor says which bot
@@ -88,7 +89,7 @@ export class AgentBotsService {
       project,
       userId: input.bot.ownerId,
       ...(input.engine ? { engine: input.engine } : {}),
-      title: input.prompt.slice(0, 120) || `${input.bot.name} at work`,
+      title: (input.title ?? input.prompt).slice(0, 120) || `${input.bot.name} at work`,
       channelId: input.channel.id,
       threadRootId: input.threadRootId,
       botId: input.bot.id,

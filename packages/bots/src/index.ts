@@ -72,6 +72,7 @@ export {
   type ToolSet,
   toolsFor,
   untrusted,
+  withoutUntrusted,
 } from "./tools.ts";
 export {
   firesOn,

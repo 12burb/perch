@@ -58,7 +58,8 @@ async function pushFor(
   signal: AbortSignal,
 ): Promise<void> {
   const message = await getMessage(deps.db.db, messageId);
-  if (!message) return;
+  // A card Perch posted is nobody talking, so it names nobody (ADR-0198).
+  if (!message || message.authorType === "system") return;
   const handles = mentionedHandles(message.blocks);
   if (handles.length === 0) return;
   const channel = await getChannel(deps.db.db, message.channelId);

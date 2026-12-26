@@ -76,10 +76,20 @@ export type BotHistoryMessage = {
   ts: string;
   thread_ts: string | null;
   author_type: "user" | "bot" | "system";
-  author_id: string;
+  /** Null for a card Perch posted (`system`): nobody in the workspace said it. */
+  author_id: string | null;
   text: string;
   blocks: { type: string }[];
 };
+
+/**
+ * Who an event says did it: the `user` of a `message.created` or a `reaction.added`, and the
+ * `mentioned_by` of an `app_mention`. `system` is Perch itself, posting a card for a webhook delivery
+ * or for its own work; it has no id, and what the card says may be somebody outside's words.
+ */
+export type BotActor =
+  | { type: "user" | "bot"; id: string; name?: string; handle?: string }
+  | { type: "system"; name: string };
 
 /** A work item as `work.create` answers with it. */
 export type BotWorkItem = {

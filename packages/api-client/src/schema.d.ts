@@ -16383,7 +16383,7 @@ export type components = {
             /** @enum {string} */
             author_type: "user" | "bot" | "system";
             /** Format: uuid */
-            author_id: string;
+            author_id: string | null;
             text: string;
             blocks: ({
                 type: string;
