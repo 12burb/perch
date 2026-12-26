@@ -30,7 +30,9 @@ from the name when omitted. Every route needs `projects.read` / `projects.create
   GitLab and others accept any username with a token).
 - **Connection** (`auth: {kind: "connection", connection_id}`): the service this workspace is already
   connected to (see [`connections.md`](connections.md)) mints a token for that one clone, which is
-  handed to git the same way a pasted one is and forgotten afterwards. Nothing is stored in the
+  handed to git the same way a pasted one is and forgotten afterwards. The repository has to be on a
+  host the connection is for; anything else is a `422` and no project
+  ([where its token goes](connections.md#where-its-token-goes-with-git)). Nothing is stored in the
   project, and nobody types a token twice. In Code mode this is the "A connected service" choice
   under Authentication.
 - **Deploy key** (`auth: {kind: "deploy_key"}`, for `ssh://` and `git@host:owner/repo.git` remotes):
@@ -146,4 +148,6 @@ runner that holds it.
 The api picks a connected runner the member may use: the workspace's own hosted runner first, then
 the shared or in-process one, then the member's own machines (a local runner serves only its owner).
 With none connected it asks the supervisor for one (`supervisor.ensure`) and waits up to two
-minutes before marking the project `error` ("no runner is available").
+minutes before marking the project `error` ("no runner is available"). A clone with a credential of
+the workspace's (its connection, its deploy key) leaves the member's own machines out: the
+workspace's credentials are not given to one person's computer (ADR-0200).

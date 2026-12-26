@@ -71,7 +71,11 @@ invite link.
 
 ## Upgrades, backups, previews
 
-- Upgrade: change `PERCH_IMAGE_TAG` in `.env`, `docker compose pull && docker compose up -d`; migrations run
+- Upgrade: change `PERCH_IMAGE_TAG` in `.env`, `docker compose pull && docker compose up -d`. The runner is
+  not a compose service, so compose does not pull it: `docker pull ghcr.io/12burb/perch-runner:<tag>`, then
+  `docker stop $(docker ps -q --filter label=dev.perch.role=runner)` once nobody is in a session, and the next thing that
+  needs a runner starts the new one. Until then the old runner keeps working, except for a push through a
+  connection, which it refuses because it cannot be held to the connection's host (ADR-0200). Migrations run
   on boot under an advisory lock (ADR-0039). On `SIGTERM` the api stops taking requests first, gives
   the ones already running up to five seconds, then stops its jobs worker and closes. The api that
   starts next settles what the restart cut off: a project setup is failed, a coding session or bot

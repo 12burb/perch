@@ -18,22 +18,21 @@ import {
   gitBranchResultSchema,
   gitCommitResultSchema,
   gitDiffResultSchema,
-  gitPushResultSchema,
   gitStatusResultSchema,
   type RunnerLink,
 } from "@perch/events";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
-import type { ConnectionsService } from "./connections.ts";
+import type { ConnectionsService, GitCredential } from "./connections.ts";
 import type { PolicyService } from "./policy.ts";
-import { openPullRequest, type PullRequest } from "./pull-requests.ts";
+import { openPullRequest, type PullRequest, pushBranch, pushCredential } from "./pull-requests.ts";
 import { runnerCall } from "./runners.ts";
 
 export type ShipDeps = {
   db: Db;
   policy: Pick<PolicyService, "secretsIn" | "violated" | "enforce">;
-  connections: Pick<ConnectionsService, "connectionFor" | "tokenFor">;
+  connections: Pick<ConnectionsService, "connectionFor" | "gitCredential">;
   log: Logger;
 };
 
@@ -63,20 +62,6 @@ export type Shipped = {
   /** Why it stopped where it did, when it stopped short of a pull request. */
   note: string | null;
 };
-
-/** The push credential, minted for this one push (ADR-0070). */
-async function pushCredential(
-  deps: ShipDeps,
-  workspaceId: string,
-  userId: string,
-  connectionId: string | undefined,
-): Promise<{ kind: "token"; token: string; username?: string } | null> {
-  if (!connectionId) return null;
-  const connection = await deps.connections.connectionFor(workspaceId, userId, connectionId);
-  if (!connection) throw PerchError.notFound("connection");
-  const token = await deps.connections.tokenFor(connection);
-  return { kind: "token", token, username: "x-access-token" };
-}
 
 /** A branch name a git will take: what somebody asked, with everything else turned into a dash. */
 export function branchName(prefix: string, said: string): string {
@@ -165,19 +150,28 @@ export async function ship(deps: ShipDeps, input: ShipInput): Promise<Shipped> {
     { kind: "git.push", branch: out.branch },
     input.by,
   );
-  const auth = await pushCredential(
-    deps,
-    input.project.workspaceId,
-    input.userId,
-    input.connectionId,
-  );
-  const pushed = gitPushResultSchema.parse(
-    await runnerCall(input.link, "git.push", {
-      ...base,
-      branch: out.branch,
-      ...(auth ? { auth } : {}),
-    }),
-  );
+  let credential: GitCredential | null;
+  try {
+    credential = await pushCredential(deps, {
+      project: input.project,
+      link: input.link,
+      userId: input.userId,
+      connectionId: input.connectionId,
+    });
+  } catch (error) {
+    // A connection that is not for this repository's host, or not for this runner: the work is on
+    // its branch, and whoever reads the card can push it with one that is.
+    if (!(error instanceof PerchError)) throw error;
+    if (error.code !== "validation" && error.code !== "forbidden") throw error;
+    return { ...out, note: `committed on its branch, not pushed: ${error.message}` };
+  }
+  const pushed = await pushBranch({
+    project: input.project,
+    link: input.link,
+    userId: input.userId,
+    branch: out.branch,
+    credential,
+  });
   out.pushed = true;
   out.branch = pushed.branch;
 

@@ -158,6 +158,11 @@ the runner's other state where no member can write; a project that was never clo
 its first credentialed push's host), or a repository whose own config sets a proxy, a CA, TLS
 verification or a pinned address for the transport.
 
+A push on a connection says more (ADR-0200): its `origins` come from the connection, and every URL
+the push would reach has to be on one of them, whether or not this runner has a record of the
+project. It is a `kind` of its own so that a runner from before it refuses the request rather than
+pushing without looking; the api then answers that the runner is out of date.
+
 ## fs, git, ports, and exec on a runner (task 1.5)
 
 Every runner answers these §7.6 methods through `defaultHandlers()` (apps/runner/src/handlers.ts);
@@ -176,7 +181,7 @@ each one resolves paths inside the project directory and goes through the policy
 | `session.checkpoint` | `{session_id, turn, project}` | `{git_ref}`; snapshots the working tree as a parentless commit under `refs/perch/checkpoints/<session>/<turn>` (ADR-0079). Line-ending conversion is off in this lane, so a snapshot and a restore do not rewrite a file's endings |
 | `session.restore` | `{session_id, turn, project, git_ref?}` | `{git_ref, files}`; rewrites what differs from that checkpoint and deletes what did not exist then. `git_ref` names the commit (a fork's checkpoints live under the session it copied); without it the session's own ref is resolved |
 | `git.commit` | `{project, message, paths?, author?}` | `{commit, branch, summary}`; all changes when `paths` is omitted |
-| `git.push` | `{project, branch?, auth?}` | `{pushed, remote, branch, output}`; `auth` as for a clone (token or ssh key) |
+| `git.push` | `{project, branch?, auth?}` | `{pushed, remote, branch, output}`; `auth` as for a clone (token or ssh key), or `{kind: "connection", token, username?, origins}`: a connection's token and the origins (`https://github.com`) it may be shown to |
 | `git.branch` | `{project, name?, create?}` | `{current, branches, created?}`; switches or creates when `name` is given |
 | `worktree.create` | `{project, branch, base?}` | `{path, branch}` at `<project>.worktrees/<branch>`; one that is there already is answered when git lists it as this project's, and refused otherwise |
 | `worktree.remove` | `{project, branch}` | `{removed}` |

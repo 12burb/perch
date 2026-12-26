@@ -269,8 +269,9 @@ export class AgentBotsService {
 
   /**
    * What to push with. The bot may say, which is what an admin who cares will do; otherwise a
-   * connection for the repository's own host, and otherwise the workspace's only one — a guess
-   * that can only be right when there is nothing else it could have meant.
+   * connection that is for the repository's own host, and otherwise the only one there is for git
+   * at all. That last one is for the card: it is not for this host, so its token stays where it is
+   * and the card says which host it is for (`ship`), which is more use than "no connection".
    */
   private async pushConnection(
     bot: Bot,
@@ -286,12 +287,14 @@ export class AgentBotsService {
       const named = rows.find((row) => row.id === said || row.provider === said);
       return named ? { connectionId: named.id } : {};
     }
-    const host = hostOf(project.repoUrl);
-    const sameHost = rows.filter((row) => host.includes(row.provider));
+    const { connections } = this.deps;
+    const repoUrl = project.repoUrl;
+    const forGit = rows.filter((row) => connections.hostsRepositories(row));
+    const sameHost = forGit.filter((row) => connections.isForRepository(row, repoUrl));
     const chosen =
       sameHost.find((row) => row.ownerType === "workspace") ??
       sameHost[0] ??
-      (rows.length === 1 ? rows[0] : undefined);
+      (forGit.length === 1 ? forGit[0] : undefined);
     return chosen ? { connectionId: chosen.id } : {};
   }
 
@@ -338,14 +341,4 @@ function matches(project: Project, wanted: readonly string[]): boolean {
   return wanted.some(
     (one) => one === project.id || one.toLowerCase() === project.name.toLowerCase(),
   );
-}
-
-function hostOf(repoUrl: string): string {
-  const scp = /^[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):/.exec(repoUrl.trim());
-  if (scp?.[1]) return scp[1].toLowerCase();
-  try {
-    return new URL(repoUrl).hostname.toLowerCase();
-  } catch {
-    return "";
-  }
 }

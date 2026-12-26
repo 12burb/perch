@@ -30,6 +30,29 @@ refused on its shape before Perch asks anyone anything.
 Server, a GitLab of your own. An empty box means the public one. It is stored with the connection,
 so every call Perch makes on it — the check above, a clone, a push, a pull request — goes there.
 
+### Where its token goes with git
+
+A workspace's connection is one credential that everybody in the workspace works through, and
+anybody may name a repository. So its token goes with git to the hosts the connection is **for**,
+and nowhere else (ADR-0200):
+
+- the service's own hosts, as its connector lists them in `git_hosts` (github.com for GitHub);
+- for a connection with an **API base** of its own, that host instead, with the same scheme and
+  port. When the API is on `api.` in front of the forge's name, as in `api.octocorp.ghe.com`, the
+  name without it counts too.
+
+A clone, push, pull request or an agent bot's push for a repository anywhere else is a `422` that
+names both hosts, before a token is minted; so is a connection to a service that hosts no
+repositories. What the project's `repo_url` says makes no difference to where the token may go: a
+push goes to whatever the checkout's `origin` is, and the runner checks that too, just before it
+pushes.
+
+**A machine a member connected** (`perch runner connect`) is another host as well: what it is sent
+is its owner's to read. It is given the token of its owner's own connections. A clone on the
+workspace's connection, or with the workspace's deploy key, runs on the workspace's runner instead,
+and a push from such a machine needs a connection of your own, or none, which pushes with that
+machine's git sign-in. **Open PR** works there either way: Perch opens the pull request itself.
+
 An API base or MCP server you type is fetched by Perch's api, from the api's own network, so on a
 team instance it has to be a **public address** (ADR-0173): a URL whose host is, or resolves to,
 loopback, a private range, link-local (the cloud metadata address among them), carrier-grade NAT
@@ -285,10 +308,13 @@ Beyond the obvious fields:
 | `oauth.authorize_params` | what a provider needs on its authorize URL beyond the standard parameters — Google's `access_type=offline`, Atlassian's `audience`. The flow's own parameters (`state`, `redirect_uri`, `code_challenge`, …) are ignored here, so a manifest cannot redirect a person's code somewhere else |
 | `webhook.timestamp_prefix` | a provider whose timestamp rides inside the signature header — Stripe's `t=<ts>,v1=<hex>` |
 | `webhook.id_header` | absent when the provider puts the delivery id in the body rather than a header — Slack, Stripe |
+| `git_hosts` | where the provider's repositories are cloned from, as `host` or `host:port`: the only places a connection's token is given to git for. A forge of your own (GitLab, Gitea, Forgejo) needs it, `git_hosts: [gitlab.com]`; a provider without it is not one for git |
+| `db.read_only_params` | query parameters that put the provider's MCP server in a read-only mode of its own, for the [database panel](./shipping.md#database) — Supabase's `read_only: "true"` |
 | `account_field` | where the test call's answer says who the connection speaks as; a dotted path, for a provider that wraps it — Cloudflare's `result.id`, X's `data.username` |
 
 `api_base` and `mcp_url` can be overridden per connection, which is how a self-hosted Sentry or
-GitLab uses the same manifest as the hosted one.
+GitLab uses the same manifest as the hosted one. An `api_base` of a connection's own also says where
+its repositories are, in place of `git_hosts`.
 
 ## Inbound webhooks
 

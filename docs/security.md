@@ -152,7 +152,10 @@ container holds that workspace's files and nobody else's (ADR-0171):
 - **Credentials in git.** A clone or push holding a connection token or the deploy key runs no
   repository hook, asks no credential helper but Perch's, and Perch's answers for the remote's own
   host only; a push whose effective URL leads to another host than the project came from, or whose
-  repository config sets its own proxy or CA, is refused before git runs.
+  repository config sets its own proxy or CA, is refused before git runs. A connection's token goes
+  only to the hosts that connection is for, whoever names the repository, and only to runners that
+  are the workspace's or the connection owner's own machine (ADR-0200,
+  [where its token goes](connections.md#where-its-token-goes-with-git)).
 - **The runner's token.** The agent is root and nothing it starts is, so no child can read its
   environment. Each container carries a fresh connect token, and minting it revokes every older
   token of that runner, so a token read out of a container that has since been replaced cannot

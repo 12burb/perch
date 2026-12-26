@@ -246,6 +246,18 @@ export const apiToRunnerParams = {
           token: z.string().min(1),
         }),
         z.object({ kind: z.literal("ssh"), privateKey: z.string().min(1) }),
+        /**
+         * A connection's token, with the origins (`https://github.com`) it may be shown to: what
+         * the push is about to reach has to be one of them. A kind of its own rather than a field
+         * of `token`, so that a runner from before it refuses the push instead of not looking
+         * (ADR-0200).
+         */
+        z.object({
+          kind: z.literal("connection"),
+          username: z.string().min(1).optional(),
+          token: z.string().min(1),
+          origins: z.array(z.string().min(1)).min(1),
+        }),
       ])
       .optional(),
   }),

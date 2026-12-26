@@ -40,6 +40,7 @@ export {
   accountFrom,
   apiBaseOf,
   type DbManifest,
+  gitOriginsOf,
   keyIsTheProviders,
   lanesOf,
   type Manifest,

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MANIFESTS } from "@perch/connectors";
 import { checkManifest, reportLines } from "../src/harness.ts";
+import { gitOriginsOf, parseManifest } from "../src/manifest.ts";
 
 /**
  * Task 3.11: every connector this build ships, put through the harness. A manifest is a YAML file
@@ -32,6 +33,54 @@ describe("the connector manifests (task 3.11)", () => {
     ) as { connectors: { id: string; manifest: string }[] };
     expect(index.connectors.map((one) => one.id).sort()).toEqual(Object.keys(MANIFESTS).sort());
     for (const one of index.connectors) expect(one.manifest).toBe(`${one.id}/manifest.yaml`);
+  });
+
+  test("git gets a connection's token for the provider's own hosts, and for no others (ADR-0200)", () => {
+    const origins = (id: string, override?: string) =>
+      gitOriginsOf(parseManifest(MANIFESTS[id] ?? ""), override);
+    expect(origins("github")).toContain("https://github.com");
+    // A provider that hosts no repositories has none, whatever its api_base is.
+    for (const id of Object.keys(MANIFESTS).filter((one) => one !== "github")) {
+      expect(origins(id), id).toEqual([]);
+      expect(origins(id, "https://github.com"), id).toEqual([]);
+    }
+    // An installation of its own is for its own host, and not for the public one any more.
+    expect(origins("github", "https://ghe.example.com/api/v3")).toEqual([
+      "https://ghe.example.com",
+    ]);
+    expect(origins("github", "http://127.0.0.1:4000")).toEqual(["http://127.0.0.1:4000"]);
+    expect(origins("github", "https://api.octocorp.ghe.com")).toEqual([
+      "https://api.octocorp.ghe.com",
+      "https://octocorp.ghe.com",
+    ]);
+    expect(origins("github", "not a url")).toEqual([]);
+  });
+
+  test("a forge of somebody's own is a manifest with its git hosts in it", () => {
+    const gitlab = (hosts: string) => `
+id: gitlab
+name: GitLab
+auth: [token]
+api_base: https://gitlab.com/api/v4
+test_path: /user
+${hosts}`;
+    const manifest = parseManifest(gitlab("git_hosts: [gitlab.com]"));
+    expect(gitOriginsOf(manifest)).toEqual(["https://gitlab.com"]);
+    expect(gitOriginsOf(manifest, "https://git.example.com:8443/gitlab/api/v4")).toEqual([
+      "https://git.example.com:8443",
+    ]);
+    expect(gitOriginsOf(parseManifest(gitlab("")))).toEqual([]);
+    for (const wrong of [
+      "https://gitlab.com",
+      "GitLab.com",
+      "gitlab.com/group",
+      "user@gitlab.com",
+      "*.gitlab.com",
+      "gitlab.com.",
+      "",
+    ]) {
+      expect(() => parseManifest(gitlab(`git_hosts: ["${wrong}"]`)), wrong).toThrow(/git host/);
+    }
   });
 
   test("a provider that signs nothing is said out loud, not waved through", async () => {
