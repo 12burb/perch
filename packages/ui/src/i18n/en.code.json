@@ -258,6 +258,8 @@
   "git.selectAll": "Select all",
   "git.selectNone": "Select none",
   "git.stagedCount": "{count} selected",
+  "git.selectedNone": "Nothing is selected. Tick what this commit is about, or select all.",
+  "git.selectionGone": "What you selected has no changes any more. Tick something else, or select all.",
   "git.message": "Commit message",
   "git.draft": "Write it for me",
   "git.drafting": "Writing…",

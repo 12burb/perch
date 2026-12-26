@@ -7,9 +7,13 @@ small: what changed, what to include, a message, and the two buttons that get it
 ## What changed
 
 Every file git reports as changed, with what kind of change it is. Tick the ones this commit is
-about; tick nothing and the commit takes everything. That is the whole of "staging" here — Perch
-does not keep an index of its own, it passes the paths to `git commit`, so what you see is what
-lands.
+about; in a panel where nothing was ever ticked the commit takes everything. That is the whole of
+"staging" here — Perch does not keep an index of its own, it passes the paths to `git commit`, so what
+you see is what lands.
+
+Once you have chosen, only you make it everything again. **Select none**, unticking the last file, or
+an agent that puts the one you ticked back as it was leaves nothing selected: Commit and **Write it for
+me** wait, with a line that says why, until you tick something or press **Select all**.
 
 ## The message
 
@@ -24,8 +28,8 @@ The draft lands in the box, where it is yours to edit. Nothing is committed unti
 
 The picker switches branches; the box beside it makes one. Both run in the project's own checkout on
 its runner, so a session working there sees the same branch you do. Switching reloads the file tree
-and every open editor tab from the branch now checked out; an unsaved edit in a tab is dropped with
-the old branch's text, rather than saved onto the new one.
+and every open editor tab from the branch now checked out. An unsaved edit in a tab would go with the
+old branch's text, so the panel asks first and names the files.
 
 ## Push, and Open PR
 
