@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PerchBot, PerchBotError } from "@perch/bot-sdk";
+import { schema } from "@perch/db";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -661,6 +663,69 @@ describe("the Bot API stays inside its workspace", () => {
     await until(() => off.closed() !== 0);
     expect(off.closed()).toBe(1008);
     expect(off.heard).toEqual([]);
+  }, 60_000);
+
+  test("a token is good for as long as whoever made it is in the workspace (ADR-0199)", async () => {
+    const email = `di-botapi-${Date.now()}@perch.test`;
+    const signed = await fetch(`${base}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({ name: "Di", email, password: "correct horse battery staple" }),
+    });
+    const di = cookiesFrom(signed);
+    const invite = (await call(`/api/workspaces/${ws}/invites`, {
+      method: "POST",
+      json: { email },
+    })) as { body: { accept_url: string } };
+    const link = invite.body.accept_url.split("/invite/")[1] ?? "";
+    expect((await as(di, `/api/invites/${link}/accept`, { method: "POST" })).status).toBe(200);
+    const id = ((await as(di, "/api/me")) as { body: Id }).body.id;
+
+    // Any member may have a bot of their own and mint it a token. Nobody else sees a private one,
+    // so nobody else could revoke that token either; once it is everybody's, an admin mints one too.
+    const theirs = await botWithToken(di, ws, "dis-bot", ["chat:read", "channels:read"], channelId);
+    await booted.db.db
+      .update(schema.bots)
+      .set({ visibility: "workspace" })
+      .where(eq(schema.bots.id, theirs.id));
+    const admins = (await call(`/api/workspaces/${ws}/bots/${theirs.id}/tokens`, {
+      method: "POST",
+      json: { name: "kept", scopes: ["channels:read"] },
+    })) as { status: number; body: { token: string } };
+    expect(admins.status).toBe(201);
+    const list = async (one: string) =>
+      (
+        await fetch(`${base}/api/bot/conversations.list`, {
+          headers: { authorization: `Bearer ${one}` },
+        })
+      ).status;
+    expect(await list(theirs.token)).toBe(200);
+    const heard: string[] = [];
+    const socket = new WebSocket(
+      `${base.replace("http", "ws")}/api/bot/socket?token=${theirs.token}`,
+    );
+    const hello = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<number>();
+    socket.onmessage = (event) => {
+      heard.push((JSON.parse(String(event.data)) as { type: string }).type);
+      hello.resolve();
+    };
+    socket.onclose = (event) => closed.resolve(event.code);
+    await hello.promise;
+
+    expect((await call(`/api/workspaces/${ws}/members/${id}`, { method: "DELETE" })).status).toBe(
+      204,
+    );
+    expect(await list(theirs.token)).toBe(401);
+    const said = await call(`/api/workspaces/${ws}/channels/${channelId}/messages`, {
+      method: "POST",
+      json: { text: "now that Di has gone" },
+    });
+    expect(said.status).toBe(201);
+    expect(await closed.promise).toBe(1008);
+    expect(heard).toEqual(["hello"]);
+    // The bot is the workspace's: it stays, and so does the token somebody still here made for it.
+    expect(await list(admins.body.token)).toBe(200);
   }, 60_000);
 
   test("a mention the native runtime hears is one an outside bot hears too", async () => {
