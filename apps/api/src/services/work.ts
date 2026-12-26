@@ -39,6 +39,7 @@ import {
   workItemByNumber,
   workItemForSession,
 } from "../repos/work.ts";
+import type { KeptWork } from "./keep-work.ts";
 import type { SessionService } from "./sessions.ts";
 
 export type WorkDeps = {
@@ -93,6 +94,14 @@ const FOLLOWS: Record<string, WorkItemState | undefined> = {
   ended: "in_review",
 };
 
+/** Who moved it, when it was nobody. */
+const SYSTEM: ActorContext = { actor: { type: "system" }, meta: {} };
+
+/** The states an item is finished in: a person's word, which nothing on the bus takes back. */
+function over(state: WorkItemState): boolean {
+  return state === "done" || state === "cancelled";
+}
+
 /** `KEY-123`: the project's key and the item's number (spec §7.8). */
 export function identifierOf(projectKey: string, number: number): string {
   return `${projectKey.toUpperCase()}-${number}`;
@@ -121,8 +130,9 @@ function working(sessions: SessionService, session: CodingSession, ended?: strin
  * Gives worktrees back without pulling one out from under a round (A-sm-24). `rows` are sessions
  * that worked in them, fresh from the database; a worktree is a branch, and sessions can share one
  * (every session of a work item works on the item's branch). A worktree nobody is working in goes
- * now. One with a round still going is not touched: that round is cancelled, and the worktree goes
- * when the last round in it reaches the bus as `ended` or `error` — the board's and the races'
+ * now, once what is only in it has been committed; one whose work cannot be stays (ADR-0202). One
+ * with a round still going is not touched: that round is cancelled, and the worktree goes when the
+ * last round in it reaches the bus as `ended` or `error` — the board's and the races'
  * `session.status` subscribers call this again then, naming the session that just `ended`. (Every
  * session opened for an item or a race is unattended, so a cancelled round settles to `ended`.)
  */
@@ -353,10 +363,12 @@ export class WorkService {
     }
     if (reassigned) await this.announceAssignee(updated, by);
     // Closed means nobody is working in it: the worktree goes back (task 3.14) — once the agent
-    // still in it, if there is one, has been stopped (A-sm-24). The branch and its commits stay: a
-    // checkout is a place to work, not the work.
-    if (movedTo === "done" || movedTo === "cancelled") await this.releaseWorktrees(updated);
-    return updated;
+    // still in it, if there is one, has been stopped (A-sm-24). The branch and its commits stay, and
+    // what was only in the directory is committed to it first (ADR-0202): a checkout is a place to
+    // work, not the work.
+    if (!movedTo || !over(movedTo)) return updated;
+    await this.releaseWorktrees(updated);
+    return (await getWorkItem(this.db, updated.id)) ?? updated;
   }
 
   /** What is waiting to be triaged (spec §4 "Intake triage queue"; task 3.26). */
@@ -440,6 +452,27 @@ export class WorkService {
     } catch (error) {
       this.deps.log.error({ err: error, sessionId }, "a closed item's worktree was not released");
     }
+  }
+
+  /**
+   * What became of the work in one of the item's worktrees (ADR-0202). Work that is only there is
+   * said on the item, with the reason and the place, until a later look finds it on a branch.
+   */
+  async workKept(session: CodingSession, kept: KeptWork): Promise<void> {
+    if (!session.workItemId) return;
+    const item = await getWorkItem(this.db, session.workItemId);
+    if (!item) return;
+    let next: WorkItem["uncommitted"] = null;
+    if (kept.kind === "left") {
+      const { kind: _left, ...where } = kept;
+      next = where;
+    } else if (item.uncommitted?.branch !== session.worktree) {
+      // Another worktree of the item's, a race entrant's say: what is left in that one still is.
+      return;
+    }
+    if (JSON.stringify(next) === JSON.stringify(item.uncommitted)) return;
+    const updated = await updateWorkItem(this.db, item.id, { uncommitted: next });
+    if (updated) await this.changed(updated, ["uncommitted"], SYSTEM);
   }
 
   /**
@@ -611,10 +644,23 @@ export class WorkService {
         ...(options.clearSession ? { sessionId: null } : {}),
       });
       if (!updated) return;
-      await this.moved(updated, item.state, state, { actor: { type: "system" }, meta: {} });
+      await this.moved(updated, item.state, state, SYSTEM);
     } catch (error) {
       this.deps.log.error({ err: error, sessionId }, "a work item could not follow its session");
     }
+  }
+
+  private async changed(item: WorkItem, changes: string[], by: ActorContext): Promise<void> {
+    await this.deps.bus.publish(
+      "work_item.updated",
+      {
+        workspaceId: item.workspaceId,
+        projectId: item.projectId,
+        workItemId: item.id,
+        changes,
+      },
+      by,
+    );
   }
 
   private async moved(
@@ -623,19 +669,19 @@ export class WorkService {
     to: WorkItemState,
     by: ActorContext,
   ): Promise<void> {
-    const payload = {
-      workspaceId: item.workspaceId,
-      projectId: item.projectId,
-      workItemId: item.id,
-    };
-    await this.deps.bus.publish("work_item.updated", { ...payload, changes: ["state"] }, by);
-    if (from !== to) {
-      await this.deps.bus.publish(
-        "work_item.state_changed",
-        { ...payload, state: to, previousState: from },
-        by,
-      );
-    }
+    await this.changed(item, ["state"], by);
+    if (from === to) return;
+    await this.deps.bus.publish(
+      "work_item.state_changed",
+      {
+        workspaceId: item.workspaceId,
+        projectId: item.projectId,
+        workItemId: item.id,
+        state: to,
+        previousState: from,
+      },
+      by,
+    );
   }
 
   private async announceAssignee(item: WorkItem, by: ActorContext): Promise<void> {
@@ -687,6 +733,7 @@ export function viewWorkItem(item: WorkItem, projectKey: string) {
     thread_root_id: item.threadRootId,
     session_id: item.sessionId,
     pr_url: item.prUrl,
+    uncommitted: item.uncommitted,
     created_at: item.createdAt.toISOString(),
     updated_at: item.updatedAt.toISOString(),
   };
