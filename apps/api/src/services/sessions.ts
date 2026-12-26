@@ -65,7 +65,7 @@ import { isInProcess, type RunnerRegistry } from "../runners/registry.ts";
 import { ids, tracer } from "../telemetry/tracing.ts";
 import type { BrainsService } from "./brains.ts";
 import type { McpGateway } from "./mcp.ts";
-import { envFor, secretsOf } from "./project-env.ts";
+import { envBesideCredentials, secretsOf } from "./project-env.ts";
 import { getProject, projectRunnerLink } from "./projects.ts";
 import { runnerCall, runnerError } from "./runners.ts";
 import { requireSessionOwner, runsAs } from "./session-owner.ts";
@@ -1141,9 +1141,12 @@ export class SessionService {
     userId: string,
   ): Promise<{ env?: Record<string, string> }> {
     // The project's own environment first (spec §5.7 "injected into runner, previews, sessions"),
-    // then the model's credential, which a project variable must not be able to stand in for.
+    // then the model's credential, which a project variable must not be able to stand in for, or
+    // send anywhere else (ADR-0196).
     const project = await getProject(this.deps.db, session.workspaceId, session.projectId);
-    const own = project ? await envFor({ db: this.deps.db, vault: this.deps.vault }, project) : {};
+    const own = project
+      ? await envBesideCredentials({ db: this.deps.db, vault: this.deps.vault }, project)
+      : {};
     const profile = session.modelProfileId
       ? await this.deps.brains.profileFor(session.workspaceId, session.modelProfileId)
       : null;

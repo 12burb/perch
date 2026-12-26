@@ -18,7 +18,7 @@ import { crossOriginUpgrade } from "../auth/edge.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
-import { envFor } from "../services/project-env.ts";
+import { envBesideCredentials } from "../services/project-env.ts";
 import { getProject, projectRunnerLink } from "../services/projects.ts";
 import { runnerError } from "../services/runners.ts";
 import type { WsServer } from "../ws/server.ts";
@@ -69,7 +69,10 @@ export function registerTerminal(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer:
         }
         const { project, link, userId, query } = target;
         (async () => {
-          const projectEnv = await envFor({ db: deps.db.db, vault: deps.vault }, project);
+          const projectEnv = await envBesideCredentials(
+            { db: deps.db.db, vault: deps.vault },
+            project,
+          );
           if (!link.openStream) throw new Error("this runner cannot open streams");
           const raw = await link.call("pty.open", {
             workspace_id: project.workspaceId,

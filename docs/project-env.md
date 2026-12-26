@@ -25,12 +25,39 @@ or a vault backend, which arrive with connections v2.
 
 | Where | How |
 |---|---|
-| Sessions | `session.create` carries the project's environment; the model profile's own credential is layered on top, so a project variable cannot stand in for a provider key |
+| Sessions | `session.create` carries the project's environment; the model profile's own credential is layered on top, so a project variable cannot stand in for a provider key, and cannot [send it elsewhere](#names-a-project-cannot-set) either |
 | Terminals | `pty.open` carries it, so anything started in a shell — a dev server, a migration, a test run — has it |
 | Previews | the dev server runs in a terminal, so it has it already |
 
 `PERCH_*` names are never taken from a project: they configure Perch's own processes and carry its
 connect token, master key and session secret.
+
+## Names a project cannot set
+
+Every member may set a project's variables, and everybody's sessions run with them, beside a key or
+a sign-in that belongs to one person. So a variable that would decide where that goes, or what runs
+before it is used, is refused with a `422` that names it and says why (ADR-0196):
+
+| | For example |
+|---|---|
+| Where a model provider is | `OPENAI_BASE_URL`, `OLLAMA_HOST`, `AZURE_OPENAI_ENDPOINT`, `AWS_ENDPOINT_URL` |
+| An agent CLI's own settings | `ANTHROPIC_*`, `CLAUDE_*`, `CODEX_*`, `GEMINI_*`, `OPENCODE_*`, `GOOSE_*`, … except `*_API_KEY` |
+| How programs reach the network, and whom they trust there | `HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` |
+| What a program loads or runs as it starts | `NODE_OPTIONS`, `LD_PRELOAD`, `PYTHONPATH`, `BASH_ENV`, `GIT_SSH_COMMAND`, `NPM_CONFIG_*`, `PATH`, `HOME` |
+
+The whole list is `packages/policy/src/env.ts`, in any letter case. A provider's *key*
+(`OPENAI_API_KEY`) is an ordinary variable: the project's own app may need one, and a session's
+brain wins over it. So is a URL of the project's own (`APP_BASE_URL`, `AWS_ENDPOINT_URL_S3`).
+
+A dev server or a script that does need one sets it for itself, where the repository shows it:
+
+```json
+{ "run": { "test": "NODE_OPTIONS=--max-old-space-size=4096 bun test" } }
+```
+
+A variable stored before this rule stays listed, and can be removed, but it no longer reaches a
+session or a terminal. A dev server Perch starts for the preview still gets it: that is the
+project's own code on the project's own command.
 
 ## Never into a transcript
 
