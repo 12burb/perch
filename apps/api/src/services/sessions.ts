@@ -109,8 +109,11 @@ export type SessionServiceOptions = {
 /** "Whatever the engine uses" until model profiles (brains, task 1.15) pick one. */
 export const ENGINE_DEFAULT_MODEL: ModelRef = { provider: "engine", modelId: "default" };
 
-/** Engines whose agent is never told a model: without a key from the brain it is on its own login. */
-const CHOOSES_ITS_OWN: ReadonlySet<string> = new Set(["acp", "cli-harness"]);
+/**
+ * Engines whose agent has a sign-in of its own: without a key from the brain it is on that, and whose
+ * account the model then runs on is nothing Perch can see.
+ */
+const SIGNS_ITSELF_IN: ReadonlySet<string> = new Set(["acp", "cli-harness"]);
 
 /** What a turn on a session that is over is told. */
 const ENDED = () => PerchError.conflict("the session has ended; fork it to go on");
@@ -371,6 +374,9 @@ export class SessionService {
   private readonly starting = new Set<string>();
   /** Sessions this process has opened on their engine (engines forget across api restarts). */
   private readonly known = new Set<string>();
+  /** The MCP servers each session was last told of, by name, and ones it has yet to be (ADR-0204). */
+  private readonly told = new Map<string, string>();
+  private readonly untold = new Map<string, SessionMcpServer[]>();
   /** What must not turn up in each session's transcript (task 2.13). */
   private readonly secrets = new Map<string, Redaction[]>();
   /** The end of a reply that could still turn out to be one of those (ADR-0196). */
@@ -990,7 +996,11 @@ export class SessionService {
     let text = "";
     try {
       this.armInline(running, round);
-      const options = { mode: running.mode, userId: input.userId };
+      const options = {
+        mode: running.mode,
+        userId: input.userId,
+        ...this.newServers(session.id),
+      };
       for await (const event of engine.send(session.id, { text: prompt }, options)) {
         if (event.type === "text") {
           await this.hear(running, event.delta);
@@ -1138,7 +1148,7 @@ export class SessionService {
    * ADR-0196): on this project, and in the channel the session answers in when it has one. A
    * refusal is the policy's 451 and one `policy.violation`. A session on the engine's own choice is
    * `engine/default`: Perch does not know what that is, and an allow-list that does not name it
-   * says no. An agent nobody tells the model, on a brain that hands it no key, is asked about as
+   * says no. An agent with a sign-in of its own, on a brain that hands it no key, is asked about as
    * both, and the brain's name on the list is not a word for the second.
    */
   private async allowModel(
@@ -1160,7 +1170,7 @@ export class SessionService {
     const asked = new Map([[refOf(model), profile?.name]]);
     const ownLogin = refOf(ENGINE_DEFAULT_MODEL);
     if (
-      CHOOSES_ITS_OWN.has(input.engine) &&
+      SIGNS_ITSELF_IN.has(input.engine) &&
       !asked.has(ownLogin) &&
       !(profile && (await this.deps.brains.handsKey(profile)))
     ) {
@@ -1224,13 +1234,16 @@ export class SessionService {
 
   /** `{env}` for the engine when the session runs on a brain with a credential; `{}` otherwise. */
   /**
-   * The MCP servers this session may reach (spec §7.5; task 1.17). A failure here costs the session
-   * its tools, not its turn: an agent that cannot list a provider's issues is still an agent.
+   * The MCP servers this session may reach (spec §7.5; task 1.17), as it is now: asked on every
+   * turn. A failure here costs the session its tools, not its turn: an agent that cannot list a
+   * provider's issues is still an agent. It answers null then, which is not the same as none. The
+   * inline lane has none: nobody watches it, and it is asked for words.
    */
   private async mcpServers(
     session: CodingSession,
     link: RunnerLink,
-  ): Promise<{ mcpServers?: SessionMcpServer[] }> {
+  ): Promise<SessionMcpServer[] | null> {
+    if (session.kind === "inline") return [];
     try {
       const servers = await this.deps.mcp.serversFor({
         workspaceId: session.workspaceId,
@@ -1238,12 +1251,18 @@ export class SessionService {
         sessionId: session.id,
         local: isInProcess(link),
       });
-      const all = [...servers, ...(await this.eyes(session))];
-      return all.length > 0 ? { mcpServers: all } : {};
+      return [...servers, ...(await this.eyes(session))];
     } catch (error) {
       this.deps.log.warn({ err: error, sessionId: session.id }, "mcp servers unavailable");
-      return {};
+      return null;
     }
+  }
+
+  /** What an open session is to be told of with its next turn, handed out once. */
+  private newServers(sessionId: string): { mcpServers?: SessionMcpServer[] } {
+    const mcpServers = this.untold.get(sessionId);
+    this.untold.delete(sessionId);
+    return mcpServers ? { mcpServers } : {};
   }
 
   /**
@@ -1308,6 +1327,7 @@ export class SessionService {
     const profile = session.modelProfileId
       ? await this.deps.brains.profileFor(session.workspaceId, session.modelProfileId)
       : null;
+    if (profile) await this.deps.brains.standing(profile);
     if (profile && userId !== session.userId && !(await this.deps.brains.usable(profile, userId))) {
       throw PerchError.validation(
         `a bot's session runs as the bot on a hosted runner, and the key behind ${profile.name} is one person's. The bot's owner can name a brain on a workspace key in its spec (brain.profile), or an admin can make one the default for code.`,
@@ -1449,14 +1469,21 @@ export class SessionService {
     // so it is on the list of what the transcript may not carry, before the engine can say a word.
     const injected = await this.engineEnv(session, as);
     const secrets = await this.secretsFor(session, injected.env ?? {});
-    if (!this.known.has(session.id)) {
-      // Tools, without tokens: each server is Perch's gateway, each bearer Perch's own. Whoever
-      // reads one in the transcript could act through this session's connections, so the bearers
-      // are on the same list.
-      const tools = await this.mcpServers(session, link);
-      for (const server of tools.mcpServers ?? []) {
+    // Tools, without tokens: each server is Perch's gateway, each bearer Perch's own.
+    const servers = await this.mcpServers(session, link);
+    const names = JSON.stringify((servers ?? []).map((server) => server.name).sort());
+    const open = this.known.has(session.id);
+    // An open session is told only of a change, by name: every bearer here is a new one.
+    const changed = open ? servers !== null && names !== this.told.get(session.id) : true;
+    if (changed) {
+      // Whoever reads a bearer in the transcript could act through this session's connections, so
+      // they are on the same list.
+      for (const server of servers ?? []) {
         if ("token" in server) secrets.push({ key: "PERCH_GATEWAY_TOKEN", value: server.token });
       }
+    }
+    if (open && changed) this.untold.set(session.id, servers ?? []);
+    if (!open) {
       try {
         const created = await engine.createSession({
           sessionId: session.id,
@@ -1473,7 +1500,7 @@ export class SessionService {
           // Its own checkout, when it has one (task 3.14).
           ...(session.worktree ? { worktree: session.worktree } : {}),
           ...injected,
-          ...tools,
+          ...(servers?.length ? { mcpServers: servers } : {}),
         });
         if (created.engineSessionId && created.engineSessionId !== session.engineSessionId) {
           await updateSession(this.deps.db, session.id, {
@@ -1485,6 +1512,7 @@ export class SessionService {
       }
       this.known.add(session.id);
     }
+    if (changed) this.told.set(session.id, names);
     return engine;
   }
 
@@ -1570,6 +1598,7 @@ export class SessionService {
             userId: round.userId,
             mode,
             ...(reasoning === "auto" ? {} : { reasoning }),
+            ...this.newServers(session.id),
           })) {
             // Abandoned meanwhile: the session has moved on, and what this round says is not its.
             if (this.rounds.get(session.id) !== round) return;
@@ -1708,6 +1737,8 @@ export class SessionService {
    */
   private forget(sessionId: string): void {
     this.known.delete(sessionId);
+    this.told.delete(sessionId);
+    this.untold.delete(sessionId);
     this.secrets.delete(sessionId);
     this.held.delete(sessionId);
     this.pending.delete(sessionId);
