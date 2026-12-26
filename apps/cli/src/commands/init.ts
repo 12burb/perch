@@ -3,6 +3,10 @@
  * the telemetry choice), the pinned docker-compose.yml, and the Caddyfile (with the preview wildcard
  * when a preview domain is given) into a directory. Interactive when a TTY is attached and a value
  * is missing; otherwise the flags are required.
+ *
+ * In a directory that is a deployment already it is about that one, never a second beside it: the
+ * compose file names its project, so on one host a second one takes the first one's containers and
+ * volumes, with secrets that open neither.
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -16,7 +20,8 @@ import { CLI_VERSION } from "../version.ts";
 const HELP = `perch init [options]
 
 Options:
-  --dir <path>              where to write the files (default: ./perch)
+  --dir <path>              where to write the files (default: ./perch, or the current directory when
+                            it is a deployment already)
   --public-url <url>        PERCH_PUBLIC_URL, the URL people will use (https://perch.example.com)
   --preview-url <url>       PERCH_PREVIEW_URL, the origin previews run on: another port or host than
                             the public URL's (default: the public URL's host on port 8443)
@@ -26,7 +31,8 @@ Options:
   --telemetry               opt in to the daily anonymous ping (off by default; the wizard asks too)
   --image-tag <tag>         perch image tag to pin (default: this CLI's version)
   --force                   overwrite files that already exist; an existing .env keeps its
-                            PERCH_MASTER_KEY and POSTGRES_PASSWORD, and is copied to .env.old
+                            PERCH_MASTER_KEY and POSTGRES_PASSWORD, and is copied to .env.old. A
+                            deployment whose .env lacks one of them is left alone
   --yes                     never prompt; fail when a required value is missing
   -h, --help                show this help`;
 
@@ -51,22 +57,85 @@ function randomPassword(): string {
 
 export type InitSecrets = { masterKey: string; postgresPassword: string };
 
+function textOf(path: string): string {
+  return existsSync(path) ? readFileSync(path, "utf8") : "";
+}
+
+/**
+ * What a directory's .env sets the two secrets to; empty where it does not. As it is written there,
+ * quotes and all, so that written back it means the same to compose, which takes the last of two.
+ */
+function secretsIn(dir: string): InitSecrets {
+  const text = textOf(join(resolve(dir), ".env"));
+  const written = (name: string) => {
+    const line = new RegExp(`^[ \\t]*(?:export[ \\t]+)?${name}[ \\t]*=(.*)$`, "gm");
+    const value = [...text.matchAll(line)].at(-1)?.[1]?.trim() ?? "";
+    // Nothing, or nothing in quotes, with or without a comment after it.
+    return /^(["']?)\1\s*(#.*)?$/.test(value) ? "" : value;
+  };
+  return { masterKey: written("PERCH_MASTER_KEY"), postgresPassword: written("POSTGRES_PASSWORD") };
+}
+
+const COMPOSE_FILES = [
+  "docker-compose.yml",
+  "docker-compose.yaml",
+  "compose.yml",
+  "compose.yaml",
+] as const;
+
+/** Whether a directory is a Perch deployment: a compose file of Perch's, or one beside its key. */
+function isDeployment(dir: string): boolean {
+  const files = COMPOSE_FILES.map((name) => join(resolve(dir), name)).filter(existsSync);
+  if (files.length === 0) return false;
+  return files.some((file) => /perch-api/.test(textOf(file))) || secretsIn(dir).masterKey !== "";
+}
+
 /**
  * The two secrets a deployment cannot change its mind about: the vault is sealed with the one, and
  * the database volume was initialised with the other. A directory that already has them keeps them,
- * so `--force` refreshes a deployment's files rather than locking it out of its own data.
+ * so `--force` refreshes a deployment's files rather than locking it out of its own data. A
+ * deployment that does not say what they are gets no new ones either, since its data would not open
+ * with them.
  */
 export function initSecrets(dir: string): InitSecrets {
-  const path = join(resolve(dir), ".env");
-  const text = existsSync(path) ? readFileSync(path, "utf8") : "";
-  const existing = (name: string) => {
-    const value = new RegExp(`^${name}=(.*)$`, "m").exec(text)?.[1]?.trim() ?? "";
-    return value.replace(/^(["'])(.*)\1$/, "$2");
-  };
+  const { masterKey, postgresPassword } = secretsIn(dir);
+  const missing = [
+    ...(masterKey ? [] : ["PERCH_MASTER_KEY"]),
+    ...(postgresPassword ? [] : ["POSTGRES_PASSWORD"]),
+  ];
+  if (missing.length > 0 && isDeployment(dir)) {
+    throw new Error(
+      `${resolve(dir)} is a Perch deployment, and its .env does not set ${missing.join(" or ")}. A new one would not open the data it has: put the old value back in ${join(resolve(dir), ".env")} and run this again. For a new deployment, name another directory with --dir`,
+    );
+  }
   return {
-    masterKey: existing("PERCH_MASTER_KEY") || generateMasterKey(),
-    postgresPassword: existing("POSTGRES_PASSWORD") || randomPassword(),
+    masterKey: masterKey || generateMasterKey(),
+    postgresPassword: postgresPassword || randomPassword(),
   };
+}
+
+/** An http(s) address; null when it is none, `host:port` without a scheme included. */
+function addressOf(value: string): URL | null {
+  const url = URL.canParse(value) ? new URL(value) : null;
+  return url && /^https?:$/.test(url.protocol) ? url : null;
+}
+
+/** The ports the compose file opens on the host. */
+const PUBLISHED = new Set([...compose.matchAll(/^ +- "(\d+):\d+"$/gm)].map((match) => match[1]));
+
+/** What there is left to do for addresses on ports the compose file does not open. */
+function portsToPublish(addresses: readonly string[]): string {
+  const ports = addresses.map((address) => {
+    const { port, protocol } = new URL(address);
+    return port || (protocol === "https:" ? "443" : "80");
+  });
+  return [...new Set(ports)]
+    .filter((port) => !PUBLISHED.has(port))
+    .map(
+      (port) =>
+        `\n\nport ${port} is not one docker-compose.yml opens: publish it on its caddy service ("${port}:${port}"), and let it through the firewall.`,
+    )
+    .join("");
 }
 
 /** The origin previews get: the one asked for, or the public URL's host on the port Caddy has for them. */
@@ -122,18 +191,18 @@ export function renderInit(
 
 export function writeInit(options: InitOptions, files: InitFiles): string[] {
   const dir = resolve(options.dir);
-  mkdirSync(dir, { recursive: true });
   const targets: Array<[string, string]> = [
     [".env", files.env],
     ["docker-compose.yml", files.compose],
     ["Caddyfile", files.caddyfile],
   ];
+  // Before any is written: half a deployment, with a new key in it, is worse than none.
+  const inTheWay = targets.map(([name]) => join(dir, name)).find(existsSync);
+  if (inTheWay && !options.force) throw new Error(`${inTheWay} exists; pass --force to overwrite`);
+  mkdirSync(dir, { recursive: true });
   const written: string[] = [];
   for (const [name, content] of targets) {
     const path = join(dir, name);
-    if (existsSync(path) && !options.force) {
-      throw new Error(`${path} exists; pass --force to overwrite`);
-    }
     // What else was set in it (mail, sign-in, limits) is the operator's to carry over.
     if (name === ".env" && existsSync(path)) copyFileSync(path, `${path}.old`);
     writeFileSync(path, content, { mode: name === ".env" ? 0o600 : 0o644 });
@@ -170,6 +239,17 @@ export async function runInit(argv: string[]): Promise<number> {
     console.log(HELP);
     return 0;
   }
+  const here = isDeployment(".");
+  const dir = values.dir ?? (here ? "." : "./perch");
+  // Its files alone may be a checkout's; with a secret beside them it is somebody's Perch.
+  const { masterKey, postgresPassword } = secretsIn(".");
+  const inUse = here && Boolean(masterKey || postgresPassword);
+  if (inUse && resolve(dir) !== resolve(".") && !isDeployment(dir)) {
+    console.error(
+      `${resolve(".")} is a Perch deployment, and one in ${resolve(dir)} would take its containers and volumes over with other secrets. To renew this one, run perch init here without --dir. To write files for another host, run it from another directory`,
+    );
+    return 2;
+  }
   const interactive = !values.yes && process.stdin.isTTY;
   const publicUrl =
     values["public-url"] ??
@@ -178,10 +258,20 @@ export async function runInit(argv: string[]): Promise<number> {
     console.error(`--public-url is required (or run perch init in a terminal)\n\n${HELP}`);
     return 2;
   }
-  for (const given of [publicUrl, values["preview-url"]]) {
-    if (given === undefined || URL.canParse(given)) continue;
-    console.error(`not a URL: ${given}`);
+  if (!addressOf(publicUrl)) {
+    console.error(`--public-url is a whole address (https://perch.example.com): ${publicUrl}`);
     return 2;
+  }
+  const previewUrl = values["preview-url"];
+  if (previewUrl !== undefined) {
+    const url = addressOf(previewUrl);
+    // The api asks the same of PERCH_PREVIEW_URL, and does not start without it.
+    if (url?.pathname !== "/" || url.search || url.hash) {
+      console.error(
+        `--preview-url is a scheme, a host and a port, with no path (https://perch.example.com:8443): ${previewUrl}`,
+      );
+      return 2;
+    }
   }
   const previewDomain =
     values["preview-domain"] ??
@@ -191,9 +281,9 @@ export async function runInit(argv: string[]): Promise<number> {
     telemetry = confirm("Send a daily anonymous ping (docs/telemetry.md lists every field)?");
   }
   const options: InitOptions = {
-    dir: values.dir ?? "./perch",
+    dir,
     publicUrl,
-    ...(values["preview-url"] ? { previewUrl: values["preview-url"] } : {}),
+    ...(previewUrl ? { previewUrl } : {}),
     ...(previewDomain ? { previewDomain } : {}),
     dnsProvider: values["dns-provider"] ?? "cloudflare",
     ...(values["dns-token"] ? { dnsToken: values["dns-token"] } : {}),
@@ -203,8 +293,9 @@ export async function runInit(argv: string[]): Promise<number> {
   };
   try {
     const written = writeInit(options, renderInit(options));
+    const enter = resolve(dir) === resolve(".") ? "" : `cd ${dir} && `;
     console.log(
-      `wrote\n  ${written.join("\n  ")}\n\nnext: cd ${options.dir} && docker compose up -d, then open ${new URL(publicUrl).origin} to finish setup.`,
+      `wrote\n  ${written.join("\n  ")}${portsToPublish([publicUrl, previewOrigin(options)])}\n\nnext: ${enter}docker compose up -d, then open ${new URL(publicUrl).origin} to finish setup.`,
     );
     return 0;
   } catch (error) {

@@ -7,7 +7,7 @@ the typed `@perch/api-client` for everything under `/api`, and `src/lib/ws.ts` (
 `usePresence`) for the §7.2 WebSocket.
 
 ```sh
-bun run --filter @perch/web dev      # Vite on :5173, /api proxied to the api on :3000
+bun run --filter @perch/web dev      # Vite on :5173, /api proxied to the api of `bun run dev` on :3000
 bun run --filter @perch/web build    # dist/ (served by apps/api when present)
 bun run e2e                          # Playwright against the built app (see the root README)
 E2E_SCREENSHOTS=1 bun run e2e        # also refreshes docs/screenshots/0.12 (1440 px and 390 px)

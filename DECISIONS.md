@@ -7648,6 +7648,12 @@ was opened, so a share outlived its maker's membership and a socket outlived any
   front: compose gives it the public host on 8443, both Caddyfiles serve that, and `perch init` writes
   it. With neither it nor a preview domain, previews are refused on both listeners with the setting's
   name, and the listing's `url` is null.
+- **Taking the new files cannot cost a deployment its data.** Every compose deployment without a preview
+  domain runs `perch init --force` for this once, and it is run where the deployment is. There the
+  command is about that deployment and not about a `./perch` inside it: the compose file fixes its
+  project's name, so on one host a second set of files takes over the first one's containers and volumes.
+  The two secrets are written back as they were written, and a deployment whose `.env` lacks one is left
+  alone, with nothing written. An address the api would refuse is refused here too.
 - **It cannot be Perch's origin by mistake.** The same origin in both settings stops the start, and so
   does the port of Perch's own web dev server in laptop mode. `previewUrl` makes no such
   address. The preview listener refuses a request whose Host is Perch's own, which is what a proxy that
@@ -7713,9 +7719,9 @@ between.
 
 **Evidence.** `apps/api/test/preview-origin.test.ts`, `apps/api/test/preview-listener.test.ts`,
 `apps/api/test/preview-rights.test.ts`, `packages/preview/test/preview.test.ts`,
-`apps/web/test/preview-pane.test.tsx`, and in a browser `e2e/preview-origin.e2e.ts` and
-`e2e/preview.e2e.ts`, at a desktop and a phone viewport. The shipped `Caddyfile` was run with Caddy
-2.11.4 over TLS in front of `perch dev`.
+`apps/web/test/preview-pane.test.tsx`, `apps/cli/test/init.test.ts`, and in a browser
+`e2e/preview-origin.e2e.ts` and `e2e/preview.e2e.ts`, at a desktop and a phone viewport. The shipped
+`Caddyfile` was run with Caddy 2.11.4 over TLS in front of `perch dev`.
 
 ## ADR-0198: A bot acts for the person who asked, a card asks nothing, and a socket reads what its token may
 

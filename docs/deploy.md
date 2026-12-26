@@ -26,7 +26,12 @@ perch init --dir ./perch --public-url https://perch.example.com
 
 `--force` writes over files that are there, to take a newer compose file, say. The existing `.env`'s
 `PERCH_MASTER_KEY` and `POSTGRES_PASSWORD` are kept, since the vault and the database are locked with
-them, and the old file is left as `.env.old` for whatever else was set in it.
+them, and the old file is left as `.env.old` for whatever else was set in it. In a directory that is a
+deployment already, `perch init` is about that deployment: it needs no `--dir`, does not write a second
+one from there, and stops with nothing written when the `.env` lacks one of the two secrets.
+
+The compose file opens ports 80, 443 and 8443. With another one in `--public-url` or `--preview-url`,
+publish it on the `caddy` service as well; `perch init` says so.
 
 Every variable is documented in [`../.env.example`](../.env.example). `DATABASE_URL` is derived by compose
 from `POSTGRES_PASSWORD`; set it explicitly to use an external Postgres (16+ with `vector` and `citext`).
@@ -102,9 +107,14 @@ the others for that address, and an invite never gives more than its sender coul
   change it (`/p/<workspace>/<port>/`, ADR-0036, ADR-0197).
 - **A deployment made before previews had an address of their own** has to be given one. New images with
   the old files start and work, but show no previews, and the Preview tab says so. Take the new
-  `docker-compose.yml` and `Caddyfile` (`perch init --force` in the same directory, which keeps the two
-  secrets and leaves the old `.env` as `.env.old`; carry over what else you had set), open port 8443,
-  and run `docker compose up -d`. If you keep your own files instead: set
+  `docker-compose.yml` and `Caddyfile` with this release's CLI, in the directory your `.env` is in:
+
+  ```sh
+  perch init --force --dir . --public-url https://<your host>
+  ```
+
+  That keeps the two secrets and leaves the old `.env` as `.env.old`; carry over what else you had set in
+  it. Then open port 8443 and run `docker compose up -d`. If you keep your own files instead: set
   `PERCH_PREVIEW_URL=https://<your host>:8443` in `.env`, publish 8443 on `caddy`, and add the
   `{$PERCH_PREVIEW_URL}` site from [`deploy/Caddyfile`](../deploy/Caddyfile). Share links already sent
   out go on working.
