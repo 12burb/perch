@@ -13,12 +13,7 @@
 
 import type { OpenAPIHono } from "@hono/zod-openapi";
 import type { Project } from "@perch/db";
-import {
-  JSON_RPC_ERRORS,
-  type PtyOpenResult,
-  ptyOpenResultSchema,
-  type RunnerLink,
-} from "@perch/events";
+import { type PtyOpenResult, ptyOpenResultSchema, type RunnerLink } from "@perch/events";
 import type { Context, MiddlewareHandler } from "hono";
 import type { WSContext } from "hono/ws";
 import { z } from "zod";
@@ -79,37 +74,11 @@ function send(ws: WSContext<unknown>, frame: Record<string, unknown>): void {
   if (ws.readyState === 1) ws.send(JSON.stringify(frame));
 }
 
-/**
- * Ends every shell a person has in a workspace on one runner: open, waiting to be reopened, and the
- * tmux sessions behind them. A runner from before `pty.end` is asked for the ones known by id.
- */
-async function endShells(
-  link: RunnerLink,
-  who: { workspaceId: string; userId: string },
-  ptyIds: readonly string[],
-): Promise<void> {
-  const ctx = { workspace_id: who.workspaceId, user_id: who.userId };
-  try {
-    await link.call("pty.end", ctx);
-  } catch (error) {
-    if ((error as { code?: unknown } | null)?.code !== JSON_RPC_ERRORS.methodNotFound) throw error;
-    for (const pty_id of ptyIds) await link.call("pty.close", { ...ctx, pty_id });
-  }
-}
-
 export function registerTerminal(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer: WsServer): void {
   const services = projectDeps(deps);
   // The upgrade factory sees the request only; the resolved target rides beside it.
   const targets = new WeakMap<Request, Target>();
   const terminals = new Set<OpenTerminal>();
-
-  /** Asked for and not waited on: a machine that is slow or gone keeps nobody from being removed. */
-  const end = (link: RunnerLink, who: { workspaceId: string; userId: string }, ptyIds: string[]) =>
-    void endShells(link, who, ptyIds).catch((error: unknown) => {
-      // Somebody's own machine serves nobody else, so it has none of this person's to end.
-      if ((error as { code?: unknown } | null)?.code === JSON_RPC_ERRORS.forbidden) return;
-      deps.log.warn({ err: error, runnerId: link.id, ...who }, "a leaver's shells were not ended");
-    });
 
   deps.bus.subscribe("member.removed", (event) => {
     const { workspaceId, userId } = event.payload;
@@ -117,13 +86,14 @@ export function registerTerminal(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer:
       ({ target }) => target.userId === userId && target.project.workspaceId === workspaceId,
     );
     for (const terminal of theirs) terminal.leave();
-    // Every runner of the workspace, whether or not a drawer is open: a shell outlives its drawer.
+    // Every runner of the workspace, whether or not a drawer is open: a shell outlives its drawer. It
+    // is asked and not waited for: a machine that is slow or gone keeps nobody from being removed.
     for (const { link } of deps.runners.forWorkspace(workspaceId)) {
       const known = theirs
         .filter(({ target }) => target.link.id === link.id)
         .map(({ ptyId }) => ptyId())
         .filter((id) => id !== null);
-      end(link, { workspaceId, userId }, known);
+      void deps.shells.end(link, { workspaceId, userId }, known);
     }
   });
 
@@ -169,6 +139,7 @@ export function registerTerminal(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer:
           return;
         }
         const { project, link, userId, query } = target;
+        const who = { workspaceId: project.workspaceId, userId };
         const cut = (why: "credential" | "left", reason: string) => {
           // Leaving is the one that ends the shell too, whichever of the two came first.
           if (over !== "left") over = why;
@@ -194,6 +165,8 @@ export function registerTerminal(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer:
             project,
           );
           if (!link.openStream) throw new Error("this runner cannot open streams");
+          // Somebody who has come back does not open a shell into the end of the ones they had.
+          await deps.shells.ended(link, who);
           if (over) return;
           const raw = await link.call("pty.open", {
             workspace_id: project.workspaceId,
@@ -210,7 +183,7 @@ export function registerTerminal(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer:
           opened = result;
           // They were removed while it was starting: ending their shells then did not find this one.
           if (over === "left") {
-            end(link, { workspaceId: project.workspaceId, userId }, [result.pty_id]);
+            void deps.shells.endUnlessBack(link, who, [result.pty_id]);
             return;
           }
           const s = await link.openStream(result.stream_token);

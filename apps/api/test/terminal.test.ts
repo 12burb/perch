@@ -1,14 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { schema } from "@perch/db";
 import { JSON_RPC_ERRORS, RunnerRpcError } from "@perch/events";
-import { connectRunner, createInProcessRunner } from "@perch/runner";
+import { connectRunner, createInProcessRunner, tmuxSessionName } from "@perch/runner";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { shellsOwed } from "../src/repos/shells.ts";
 import { deleteMembership } from "../src/repos/workspaces.ts";
 import { type RunningServer, serve } from "../src/server.ts";
+import { createRunner, mintRunnerToken } from "../src/services/runners.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /**
@@ -288,15 +290,17 @@ describe("the end of a terminal", () => {
     }
   }
 
-  const joinAgain = async () => {
-    const invite = (await call(`/api/workspaces/${ws}/invites`, una.cookie, {
+  const inviteAndJoin = async (where: string, email: string, cookie: string) => {
+    const invite = (await call(`/api/workspaces/${where}/invites`, una.cookie, {
       method: "POST",
-      json: { email: "bo-term@perch.test" },
+      json: { email },
     })) as { body: { accept_url: string } };
     const token = invite.body.accept_url.split("/invite/")[1] ?? "";
-    const path = `/api/invites/${token}/accept`;
-    expect((await call(path, bo.cookie, { method: "POST" })).status).toBe(200);
+    expect((await call(`/api/invites/${token}/accept`, cookie, { method: "POST" })).status).toBe(
+      200,
+    );
   };
+  const joinAgain = () => inviteAndJoin(ws, "bo-term@perch.test", bo.cookie);
   const remove = async () =>
     (await call(`/api/workspaces/${ws}/members/${bo.id}`, una.cookie, { method: "DELETE" })).status;
   const signIn = async (email = "bo-term@perch.test") =>
@@ -317,7 +321,7 @@ describe("the end of a terminal", () => {
   /** Goes on by itself until it is killed, or the test's directory has gone. */
   const beat = (file: string) => `(while date +%s%N >> ${file}; do sleep 0.05; done) &\r`;
   const size = (file: string) => {
-    const path = join(checkout, file);
+    const path = isAbsolute(file) ? file : join(checkout, file);
     return existsSync(path) ? statSync(path).size : 0;
   };
   const begins = async (file: string) => {
@@ -468,6 +472,89 @@ describe("the end of a terminal", () => {
       },
     );
   }, 30_000);
+
+  test.skipIf(win || !Bun.which("tmux"))(
+    "a removal while the runner is away is carried out when it is back, and only on who is still out",
+    async () => {
+      const cy = await (async () => {
+        const { cookie } = await signUp("Cy", "cy-term@perch.test");
+        const me = (await call("/api/me", cookie)) as { body: { id: string } };
+        return { cookie, id: me.body.id };
+      })();
+      const nest = await workspace(una.cookie, "Away Nest");
+      await inviteAndJoin(nest, "bo-term@perch.test", bo.cookie);
+      await inviteAndJoin(nest, "cy-term@perch.test", cy.cookie);
+      const row = await createRunner(booted.db.db, {
+        workspaceId: nest,
+        kind: "hosted",
+        name: "hosted",
+      });
+      const { token } = await mintRunnerToken(booted.db.db, row.id);
+      const projectsDir = mkdtempSync(join(tmpdir(), "perch-term-away-"));
+      dirs.push(projectsDir);
+      const agent = connectRunner({
+        apiUrl: base,
+        token,
+        name: "hosted",
+        kind: "hosted",
+        portsIntervalMs: 0,
+        reconnect: { minMs: 4_000, maxMs: 4_000 },
+        handlerOptions: { projects: { root: projectsDir }, pty: { graceMs: 60_000 } },
+      });
+      const servers: string[] = [];
+      try {
+        await agent.registered();
+        const away = await readyProject(una.cookie, nest, "Away");
+        const dir = join(projectsDir, nest, away);
+        const me = (await call("/api/me", una.cookie)) as { body: { id: string } };
+        const people = { una: { ...una, id: me.body.id }, bo, cy };
+        const tmux = (id: string) => tmuxSessionName(id, dir);
+        const running = (id: string) =>
+          Bun.spawnSync(["tmux", "-L", tmux(id), "ls"], { stderr: "ignore" }).exitCode === 0;
+        for (const [name, person] of Object.entries(people)) {
+          servers.push(tmux(person.id));
+          const term = terminal(terminalUrl(nest, away), person.cookie);
+          await term.openFrame();
+          // tmux has drawn its screen: what is typed from here on reaches the shell in it.
+          await term.waitFor("\u001b[?1049h");
+          await Bun.sleep(300);
+          term.send({ t: "i", d: beat(name) });
+          await begins(join(dir, name));
+          term.close();
+          await term.closed;
+        }
+
+        // The link drops, as when the api restarts. Both are removed before it is back, and Cy is
+        // asked in again.
+        await booted.runners.detach(row.id);
+        for (const { id } of [bo, cy]) {
+          const path = `/api/workspaces/${nest}/members/${id}`;
+          expect((await call(path, una.cookie, { method: "DELETE" })).status).toBe(204);
+        }
+        await inviteAndJoin(nest, "cy-term@perch.test", cy.cookie);
+        expect(booted.runners.get(row.id)).toBeUndefined();
+        expect(running(bo.id)).toBe(true);
+
+        const until = Date.now() + 20_000;
+        while (running(bo.id) && Date.now() < until) await Bun.sleep(50);
+        expect(running(bo.id)).toBe(false);
+        expect(await stops(join(dir, "bo"))).toBe(true);
+        for (const name of ["una", "cy"] as const) {
+          expect(running(people[name].id)).toBe(true);
+          const before = size(join(dir, name));
+          await Bun.sleep(300);
+          expect(size(join(dir, name))).toBeGreaterThan(before);
+        }
+        expect(await shellsOwed(booted.db.db, row.id)).toEqual([]);
+      } finally {
+        await agent.close();
+        for (const name of servers) {
+          Bun.spawnSync(["tmux", "-L", name, "kill-server"], { stderr: "ignore" });
+        }
+      }
+    },
+    90_000,
+  );
 
   test("signing out closes the terminal and keeps the shell, for the person to come back to", async () => {
     await joinAgain();

@@ -22,6 +22,7 @@ import {
   listRunnersVisibleTo,
   revokeRunnerToken as revokeRow,
 } from "../repos/runners.ts";
+import { forgetShells } from "../repos/shells.ts";
 import { findMembership } from "../repos/workspaces.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import { hashToken } from "./tokens.ts";
@@ -235,5 +236,6 @@ export async function removeRunner(
   runnerId: string,
 ): Promise<boolean> {
   await registry.detach(runnerId);
+  await forgetShells(db, runnerId);
   return deleteRunner(db, runnerId);
 }
