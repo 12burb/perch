@@ -45,6 +45,7 @@ import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import type { Flags } from "../flags.ts";
+import { getChannel } from "../repos/channels.ts";
 import {
   addCost,
   appendEvent,
@@ -65,6 +66,7 @@ import { isInProcess, type RunnerRegistry } from "../runners/registry.ts";
 import { ids, tracer } from "../telemetry/tracing.ts";
 import type { BrainsService } from "./brains.ts";
 import type { McpGateway } from "./mcp.ts";
+import type { PolicyService } from "./policy.ts";
 import { envBesideCredentials, secretsOf } from "./project-env.ts";
 import { getProject, projectRunnerLink } from "./projects.ts";
 import { runnerCall, runnerError } from "./runners.ts";
@@ -80,6 +82,8 @@ export type SessionDeps = {
   brains: BrainsService;
   /** The MCP gateway (task 1.17): what a session may reach, and the tokens it reaches with. */
   mcp: McpGateway;
+  /** Which models may run here (task 2.11; ADR-0196). */
+  policy: Pick<PolicyService, "enforce">;
   /** Where a project's own environment is sealed (task 2.13). */
   vault: Vault;
   /**
@@ -102,6 +106,12 @@ export type SessionServiceOptions = {
 
 /** "Whatever the engine uses" until model profiles (brains, task 1.15) pick one. */
 export const ENGINE_DEFAULT_MODEL: ModelRef = { provider: "engine", modelId: "default" };
+
+/** Engines whose agent is never told a model: without a brain's key it is on its own login. */
+const CHOOSES_ITS_OWN: ReadonlySet<string> = new Set(["acp", "cli-harness"]);
+
+/** A model as the policy names it. */
+const refOf = (model: ModelRef) => `${model.provider}/${model.modelId}`;
 
 /** One answer on one hunk of the diff under review (task 1.13). */
 export type DiffDecision = {
@@ -414,13 +424,15 @@ export class SessionService {
         flag: "cli_harness",
       });
     }
+    // Which model, and whether it may run here, before anything is made for it.
+    const model = await this.modelFor(input);
+    await this.allowModel({ ...input, engine: engineId, model }, input.by);
     const link = await projectRunnerLink(this.deps, input.project, input.userId);
     // A worktree of its own, before the row exists: a session that cannot get one has not started
     // (task 3.14). A project that is not a repository has none to give, and says so.
     const worktree = input.worktree
       ? await this.worktree(link, input.project, runsAs(input, link), input.worktree)
       : null;
-    const model = input.model ?? (await this.brainFor(input));
     const session = await insertSession(this.deps.db, {
       workspaceId: input.project.workspaceId,
       projectId: input.project.id,
@@ -513,13 +525,14 @@ export class SessionService {
     }
     const project = await getProject(this.deps.db, session.workspaceId, session.projectId);
     if (!project) throw PerchError.notFound("project");
+    const model = await this.brainForFork(session, userId);
+    await this.allowModel({ project, userId, engine: session.engine, model }, by);
     const link = await projectRunnerLink(this.deps, project, userId);
     // It works where the session it copies worked: the checkpoints it inherits are of that
     // directory, and restoring one anywhere else would write it over somebody else's files.
     const worktree = session.worktree
       ? await this.worktree(link, project, userId, session.worktree)
       : null;
-    const model = await this.brainForFork(session, userId);
     const fork = await insertSession(this.deps.db, {
       workspaceId: session.workspaceId,
       projectId: session.projectId,
@@ -590,6 +603,9 @@ export class SessionService {
     let round: Round;
     const mode = options.mode ?? session.mode;
     try {
+      // Asked on every turn: a rule written since the session was opened holds for it too. A
+      // refusal leaves the session as it was, so the turn can be sent again once it is allowed.
+      await this.allowTurn(session, options.by);
       try {
         engine = await this.engineFor(session, userId);
       } catch (error) {
@@ -893,6 +909,7 @@ export class SessionService {
     if (this.rounds.has(session.id)) {
       throw PerchError.conflict("an inline edit is already running on this project");
     }
+    await this.allowTurn(session, input.by);
     let engine: Engine;
     try {
       engine = await this.engineFor(session, input.userId);
@@ -1040,6 +1057,85 @@ export class SessionService {
     const profile = named ?? (await this.deps.brains.defaultFor(workspaceId, "code"));
     if (!profile) return ENGINE_DEFAULT_MODEL;
     return { provider: profile.provider, modelId: profile.modelId, profileId: profile.id };
+  }
+
+  /**
+   * The model a new session was asked to run on. One that names a brain beside it has to be that
+   * brain's: the brain's key is what the engine gets, so a model said to be something else would
+   * be asked about under the wrong name.
+   */
+  private async modelFor(input: CreateSessionInput): Promise<ModelRef> {
+    if (!input.model) return this.brainFor(input);
+    const { profileId, provider, modelId } = input.model;
+    if (!profileId) return input.model;
+    const profile = await this.deps.brains.profileFor(input.project.workspaceId, profileId);
+    if (!profile) throw PerchError.notFound("model profile");
+    if (profile.provider !== provider || profile.modelId !== modelId) {
+      throw PerchError.validation(
+        `${profile.name} runs ${profile.provider}/${profile.modelId}, not ${provider}/${modelId}`,
+        { field: "model" },
+      );
+    }
+    return input.model;
+  }
+
+  /**
+   * Whether this model may run here (spec §5.7 "per-channel and per-project model allow-lists";
+   * ADR-0196): on this project, and in the channel the session answers in when it has one. A
+   * refusal is the policy's 451 and one `policy.violation`. A session on the engine's own choice is
+   * `engine/default`: Perch does not know what that is, and an allow-list that does not name it
+   * says no. One that only calls itself something, on an agent nobody tells, is asked about as both.
+   */
+  private async allowModel(
+    input: {
+      project: Project;
+      engine: string;
+      model: ModelRef;
+      userId: string;
+      botId?: string | null | undefined;
+      channelId?: string | null | undefined;
+    },
+    by: ActorContext,
+  ): Promise<void> {
+    const { project, model } = input;
+    const profile = model.profileId
+      ? await this.deps.brains.profileFor(project.workspaceId, model.profileId)
+      : null;
+    const channel = input.channelId ? await getChannel(this.deps.db, input.channelId) : null;
+    const refs = new Set([refOf(model)]);
+    if (!profile && CHOOSES_ITS_OWN.has(input.engine)) refs.add(refOf(ENGINE_DEFAULT_MODEL));
+    for (const ref of refs) {
+      await this.deps.policy.enforce(
+        {
+          workspaceId: project.workspaceId,
+          project,
+          subject: input.botId
+            ? { type: "bot", id: input.botId }
+            : { type: "user", id: input.userId },
+        },
+        {
+          kind: "model",
+          ref,
+          project: project.key,
+          ...(profile ? { profile: profile.name } : {}),
+          ...(channel?.name ? { channel: channel.name } : {}),
+        },
+        by,
+      );
+    }
+  }
+
+  /** The same, for one more turn on a session that is already open. */
+  private async allowTurn(session: CodingSession, by: ActorContext): Promise<void> {
+    const project = await getProject(this.deps.db, session.workspaceId, session.projectId);
+    if (!project) throw PerchError.notFound("project");
+    const model = {
+      provider: session.modelProvider,
+      modelId: session.modelId,
+      ...(session.modelProfileId ? { profileId: session.modelProfileId } : {}),
+    };
+    const { engine, userId, botId, channelId } = session;
+    await this.allowModel({ project, engine, model, userId, botId, channelId }, by);
   }
 
   /**

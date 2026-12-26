@@ -129,7 +129,7 @@ const eventRecordSchema = z
   .object({ seq: z.number().int(), ts: z.string(), event: sessionEventSchema })
   .openapi("SessionEventRecord");
 
-const sessionErrors = errorResponses(403, 404, 409, 422, 502);
+const sessionErrors = errorResponses(403, 404, 409, 422, 451, 502);
 
 const createSessionRoute = createRoute({
   method: "post",
@@ -409,7 +409,7 @@ const inlineEditRoute = createRoute({
         },
       },
     },
-    ...errorResponses(403, 404, 409, 422, 502),
+    ...errorResponses(403, 404, 409, 422, 451, 502),
   },
 });
 

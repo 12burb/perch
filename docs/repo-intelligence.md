@@ -92,6 +92,10 @@ pads whatever comes back before normalising it (ADR-0110). A provider that refus
 pass — the rows go in without vectors and the reply's `embedding_skipped` says why. The key never
 leaves the vault: the gateway makes the call, and the request is never repeated on failure.
 
+The policy's model rules apply here too (ADR-0196): where they keep the embedding model out of a
+project, nothing of that project is sent to it, neither its files nor a question about them. The index
+is built on words alone and `embedding_skipped` says it was the policy.
+
 ## `@codebase`
 
 Type `@codebase` anywhere in a turn:

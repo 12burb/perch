@@ -383,7 +383,7 @@ const sessionsOpenRoute = createRoute({
         },
       },
     },
-    ...errorResponses(403, 404, 409, 422, 429, 502),
+    ...errorResponses(403, 404, 409, 422, 429, 451, 502),
   },
 });
 

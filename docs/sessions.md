@@ -105,6 +105,10 @@ and the credential to reach it, set up in workspace settings (see [Brains](./bra
 on *The workspace default* and the session takes the brain marked **Default for code**, and failing
 that the instance's `ENGINE_DEFAULT_MODEL`.
 
+The workspace's policy has the last word on which models a project may use, when the session is
+opened and on every turn ([policy](policy.md#which-model-a-session-is-asked-about)). A session on the
+engine's own choice is asked about as `engine/default`.
+
 The **Agent** field is a different question: which program runs the engine — an ACP agent
 (`gemini`, `codex`, `claude`, `goose`, `opencode`, `qwen`, `cline`) or, on the cli-harness lane,
 which CLI. Leave it empty for the runner's default. Until brains landed the model's provider
