@@ -46,46 +46,103 @@ export function repoSlug(repoUrl: string): { owner: string; repo: string } | nul
   return owner && repo ? { owner, repo } : null;
 }
 
+/** What git is given for one push: a connection's token, the deploy key, or nothing of Perch's. */
+export type PushCredential = GitCredential | { privateKey: string } | null;
+
 /**
- * What a push authenticates with: a connection the member may use, minted for this one push
- * (ADR-0070), or null when nobody named one. The connection is asked whether the project's
- * repository is on a host it is for; `gitCredential` answers 422 when it is not (ADR-0200).
+ * What a push may go out on, in the order it is tried. A connection the member may use, minted for
+ * this one push (ADR-0070): it is asked whether the project's repository is on a host it is for, and
+ * `gitCredential` answers 422 when it is not (ADR-0200). For a project known by its ssh address the
+ * workspace's deploy key, because a token does not go over ssh. And when nobody named a connection,
+ * whatever git has where it runs. With `signIn`, a runner that is not given the token pushes with
+ * its owner's own git sign-in instead of not at all.
  */
-export async function pushCredential(
-  deps: { connections: Pick<ConnectionsService, "connectionFor" | "gitCredential"> },
+export async function pushCredentials(
+  deps: { connections: Pick<ConnectionsService, PushesWith> },
   input: {
     project: Project;
     link: RunnerLink;
     userId: string;
-    connectionId: string | undefined;
+    connectionId?: string | undefined;
+    signIn?: boolean;
   },
-): Promise<GitCredential | null> {
-  if (!input.connectionId) return null;
-  const { project, link, userId, connectionId } = input;
-  const connection = await deps.connections.connectionFor(
-    project.workspaceId,
-    userId,
-    connectionId,
-  );
-  if (!connection) throw PerchError.notFound("connection");
-  return deps.connections.gitCredential(connection, project.repoUrl, link.id, "push");
+): Promise<PushCredential[]> {
+  const { connections } = deps;
+  const { project, link } = input;
+  const out: PushCredential[] = [];
+  if (input.connectionId) {
+    const connection = await connections.connectionFor(
+      project.workspaceId,
+      input.userId,
+      input.connectionId,
+    );
+    if (!connection) throw PerchError.notFound("connection");
+    if (input.signIn && !(await connections.mayHold(connection, link.id))) return [null];
+    out.push(await connections.gitCredential(connection, project.repoUrl, link.id, "push"));
+  }
+  const privateKey = await connections.deployKeyFor(project, link.id);
+  if (privateKey) out.push({ privateKey });
+  if (!input.connectionId) out.push(null);
+  return out;
 }
+
+type PushesWith = "connectionFor" | "gitCredential" | "deployKeyFor" | "mayHold";
 
 /** What a runner from before `kind: "connection"` answers a push that has one (ADR-0200). */
 const NOT_UNDERSTOOD = "invalid params for git.push";
 
+type Push = { project: Project; link: RunnerLink; userId: string; branch: string };
+
 /**
- * Every push Perch makes for somebody. A connection's token goes to the runner with the origins it
- * is for, and the runner lets it reach no other, whatever the checkout's remote says by then. A
- * runner too old to be held to that refuses the request, and gets no token another way.
+ * Every push Perch makes for somebody, on the first of these that gets it there. Only the runner
+ * knows where the checkout's `origin` leads, and it refuses a credential that does not belong there
+ * before git is asked to send anything; then the next one has its turn. So it has after the key,
+ * which a repository may not know, or know for reading only.
  */
-export async function pushBranch(input: {
-  project: Project;
-  link: RunnerLink;
-  userId: string;
-  branch: string;
-  credential: GitCredential | null;
-}): Promise<{ remote: string; branch: string }> {
+export async function pushOn(
+  credentials: readonly PushCredential[],
+  input: Push,
+): Promise<{ remote: string; branch: string }> {
+  const errors: unknown[] = [];
+  const turnedAway = (error: unknown) => error instanceof PerchError && error.code === "validation";
+  for (const credential of credentials) {
+    const onKey = credential !== null && "privateKey" in credential;
+    try {
+      return await pushBranch({ ...input, credential });
+    } catch (error) {
+      errors.push(onKey ? aboutTheKey(error) : error);
+      if (!onKey && !turnedAway(error)) break;
+    }
+  }
+  // What git said about a push it tried says more than why another could not be tried.
+  throw errors.find((one) => !turnedAway(one)) ?? errors[0];
+}
+
+/** git's refusal of a push on the deploy key, with what the key needs when that is what it is. */
+function aboutTheKey(error: unknown): unknown {
+  if (!(error instanceof PerchError) || error.code !== "upstream_failed") return error;
+  if (!/read.only|denied|access rights|not granted/i.test(error.message)) return error;
+  return new PerchError(
+    error.code,
+    `${error.message} (this was on the workspace's deploy key, which needs write access to the repository for a push)`,
+  );
+}
+
+/**
+ * One push on one credential. A connection's token goes to the runner with the origins it is for,
+ * and the runner lets it reach no other, whatever the checkout's remote says by then. A runner too
+ * old to be held to that refuses the request, and gets no token another way.
+ */
+export async function pushBranch(
+  input: Push & { credential: PushCredential },
+): Promise<{ remote: string; branch: string }> {
+  const { credential } = input;
+  const auth =
+    credential === null
+      ? {}
+      : "privateKey" in credential
+        ? { auth: { kind: "ssh" as const, privateKey: credential.privateKey } }
+        : { auth: { kind: "connection" as const, ...credential } };
   try {
     return gitPushResultSchema.parse(
       await runnerCall(input.link, "git.push", {
@@ -93,7 +150,7 @@ export async function pushBranch(input: {
         user_id: input.userId,
         project: input.project.id,
         branch: input.branch,
-        ...(input.credential ? { auth: { kind: "connection", ...input.credential } } : {}),
+        ...auth,
       }),
     );
   } catch (error) {
@@ -242,15 +299,17 @@ export async function openPullRequest(
   const { repoUrl, connection } = await repositoryOf(deps.connections, input);
   // On a member's own machine the push goes out on that machine's git sign-in, and the token stays
   // here for the provider's API: opening the pull request is the api's to do either way.
-  const credential = (await deps.connections.mayHold(connection, link.id))
-    ? await deps.connections.gitCredential(connection, repoUrl, link.id, "push")
-    : null;
-  const token = credential?.token ?? (await deps.connections.repositoryToken(connection, repoUrl));
+  const credentials = await pushCredentials(deps, { ...input, signIn: true });
+  const [first] = credentials;
+  const token =
+    first && "token" in first
+      ? first.token
+      : await deps.connections.repositoryToken(connection, repoUrl);
 
   const branch = await pushableBranch(deps, { ...input, branch: input.head });
   const preflight = await deps.preflight.gate({ project, link, userId, branch });
   // Push first: a pull request for a branch the remote has never seen is not a pull request.
-  const pushed = await pushBranch({ project, link, userId, branch, credential });
+  const pushed = await pushOn(credentials, { project, link, userId, branch });
   const opened = await createPullRequest(deps, { ...input, head: pushed.branch, token });
   return { ...opened, preflight };
 }

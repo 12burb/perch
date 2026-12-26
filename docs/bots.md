@@ -394,7 +394,7 @@ Anybody in the thread can ask an agent bot for something, so what it can reach i
 | Runs as | the bot: a uid and a home of its own, where nobody is signed in | the owner, because that machine serves nobody else |
 | Brain | its own, else the workspace's default for code; the key has to be the workspace's, and one that is somebody's personal key is refused, and says so | its own, else the default for code; any its owner may use |
 | Connections | the workspace's, where they were granted to the bot | those, and its owner's own |
-| Pushes with | a workspace connection | a workspace connection, else its owner's own. A machine connected with `perch runner connect` is given [only the tokens of its owner's connections](connections.md#where-its-token-goes-with-git), so there it is one of theirs, and the card says so when there is none |
+| Pushes with | a workspace connection, or the workspace's [deploy key](git.md#push-and-open-pr) for a repository behind an ssh address | a workspace connection, else its owner's own. A machine connected with `perch runner connect` is given [only the tokens of its owner's connections](connections.md#where-its-token-goes-with-git), so there it is one of theirs, and the card says so when there is none |
 | Permission prompts | anybody who may write in the channel | the owner only; the card in the thread names them |
 
 A session an outside bot opens with `sessions.open` follows the same rules, except that it has no

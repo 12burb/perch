@@ -37,9 +37,10 @@ from the name when omitted. Every route needs `projects.read` / `projects.create
   under Authentication.
 - **Deploy key** (`auth: {kind: "deploy_key"}`, for `ssh://` and `git@host:owner/repo.git` remotes):
   every workspace has one Ed25519 key, minted on first read of `GET /api/workspaces/{ws}/deploy-key`.
-  Add the public key to the repository's deploy keys (read access is enough), then clone. The private
-  half is vault-encrypted at rest and decrypted only to hand the runner its key file for the clone
-  (`GIT_SSH_COMMAND` with `BatchMode=yes`; the file is deleted afterwards). Admins rotate it with
+  Add the public key to the repository's deploy keys, then clone. Read access is enough to clone;
+  [pushing](git.md#push-and-open-pr) goes on the same key and needs write access. The private
+  half is vault-encrypted at rest and decrypted only to hand the runner its key file for one clone or
+  one push (`GIT_SSH_COMMAND` with `BatchMode=yes`; the file is deleted afterwards). Admins rotate it with
   `POST …/deploy-key/rotate`; the old key stops working at once.
 
 A `repo_url` with embedded credentials (`https://user:token@…`), a `file://` URL, or a local path is

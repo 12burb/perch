@@ -49,9 +49,10 @@ pushes.
 
 **https and ssh addresses.** A token goes over https, so a clone on a connection needs the
 repository's https address. After that the two are one repository: a project whose address is the ssh
-one (cloned with the deploy key, say) can be pushed and have pull requests opened on a connection, as
-long as `origin` in the checkout is the https one. When it is not, the refusal says so; in the
-project's terminal, `git remote set-url origin https://github.com/you/nest.git` changes it.
+one (cloned with the deploy key, say) can be pushed and have pull requests opened on a connection. When
+`origin` in the checkout is the https one the push goes on the connection's token, and when it is the ssh one on
+the workspace's [deploy key](./git.md#push-and-open-pr). Without a deploy key the refusal says what to do;
+in the project's terminal, `git remote set-url origin https://github.com/you/nest.git` changes it.
 
 A host name that only an ssh config knows, such as `git@github.com-work:you/nest.git`, is refused:
 Perch cannot tell which host it stands for. Give the project the repository's https address instead,

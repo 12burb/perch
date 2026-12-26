@@ -32,7 +32,7 @@ the old branch's text, rather than saved onto the new one.
 
 ## Push, and Open PR
 
-Both need a **connection** (Workspace settings → Connections), and both borrow its credential for
+Both go through a **connection** (Workspace settings → Connections), and both borrow its credential for
 exactly one call: Perch mints a token, hands it to git or to the provider, and forgets it
 (AGENTS.md §1.6, [connections](./connections.md)). Push sends the current branch; Open PR pushes and
 then asks the provider to open the pull request, answering with its number and URL. A branch that has
@@ -44,8 +44,14 @@ The token goes only to the host the connection is for
 for a repository somewhere else is refused with both hosts named, whatever the project's
 `repo_url` says.
 
-Without a connection, Push still works for a remote that needs no credential, and Open PR is
-disabled with a line saying why.
+A project known by an **ssh address**, as after a clone with the workspace's
+[deploy key](./projects.md), is pushed on that key when its `origin` is the ssh one: a connection's token
+does not go over ssh. The key then needs write access in the repository's settings, and the answer says so
+when it has none. Open PR pushes the same way and opens the pull request with the connection. The key
+is never given to [a machine a member connected](./connections.md#where-its-token-goes-with-git).
+
+Without a connection, Push still works on the deploy key and for a remote that needs no credential of
+Perch's, and Open PR is disabled with a line saying why.
 
 ### The repository's address
 
@@ -68,7 +74,8 @@ checked against the workspace's policy — and each step that cannot
 happen stops there and says so on the card rather than being skipped quietly. A bot that names no
 `connection`, or only its provider, uses one that is for the repository's host and whose token the
 project's machine [may hold](connections.md#where-its-token-goes-with-git); without one the work is
-committed on its branch, and the card says why it was not pushed.
+committed on its branch, and the card says why it was not pushed. A project that goes on the deploy key is
+pushed without one, and only the pull request is left to open.
 
 ## The Pull Requests page (task 3.20)
 

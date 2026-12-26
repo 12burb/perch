@@ -25,14 +25,15 @@ import {
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
-import type { ConnectionsService, GitCredential } from "./connections.ts";
+import type { ConnectionsService } from "./connections.ts";
 import { type PolicyService, takes } from "./policy.ts";
 import { type PreflightResult, type PreflightService, whatFailed } from "./preflight.ts";
 import {
   createPullRequest,
   type PullRequest,
-  pushBranch,
-  pushCredential,
+  type PushCredential,
+  pushCredentials,
+  pushOn,
 } from "./pull-requests.ts";
 import { runnerCall } from "./runners.ts";
 
@@ -220,27 +221,23 @@ export async function ship(deps: ShipDeps, input: ShipInput): Promise<Shipped> {
   };
   if (out.refused) return out;
   if (work.files === 0 && work.commit === null) return { ...out, note: "nothing changed" };
-  if (!input.connectionId)
-    return { ...out, note: "committed on its branch; no connection to push with" };
-  if (!input.project.repoUrl) {
-    return { ...out, note: "committed on its branch; this project has no repository" };
-  }
-
-  await deps.policy.enforce(
-    { workspaceId: input.project.workspaceId, project: input.project },
-    { kind: "git.push", branch: out.branch },
-    input.by,
-  );
   let checked: PreflightResult | null;
-  let credential: GitCredential | null;
+  let credentials: PushCredential[];
   try {
+    // What the machine is signed in to is somebody's own, and nobody is here to say it may be used.
+    credentials = (await pushCredentials(deps, input)).filter((one) => one !== null);
+    if (credentials.length === 0) {
+      return { ...out, note: "committed on its branch; no connection to push with" };
+    }
+    if (!input.project.repoUrl) {
+      return { ...out, note: "committed on its branch; this project has no repository" };
+    }
+    await deps.policy.enforce(
+      { workspaceId: input.project.workspaceId, project: input.project },
+      { kind: "git.push", branch: out.branch },
+      input.by,
+    );
     checked = await deps.preflight.gate(input);
-    credential = await pushCredential(deps, {
-      project: input.project,
-      link: input.link,
-      userId: input.userId,
-      connectionId: input.connectionId,
-    });
   } catch (error) {
     // The project's own checks stop it, or a connection that is not for this repository's host or
     // not for this runner: the work is on its branch, and whoever reads the card takes it on.
@@ -248,16 +245,17 @@ export async function ship(deps: ShipDeps, input: ShipInput): Promise<Shipped> {
     if (!["conflict", "validation", "forbidden"].includes(error.code)) throw error;
     return { ...out, note: `committed on its branch, not pushed: ${error.message}` };
   }
-  const pushed = await pushBranch({
+  const pushed = await pushOn(credentials, {
     project: input.project,
     link: input.link,
     userId: input.userId,
     branch: out.branch,
-    credential,
   });
   out.pushed = true;
   out.branch = pushed.branch;
   if (checked && !checked.passed) out.note = `preflight found something: ${whatFailed(checked)}`;
+  const say = (note: string) => ({ ...out, note: [note, out.note].filter(Boolean).join("\n") });
+  if (!input.connectionId) return say("pushed; no connection to open a pull request with");
 
   try {
     out.pullRequest = await createPullRequest(deps, {
@@ -274,8 +272,7 @@ export async function ship(deps: ShipDeps, input: ShipInput): Promise<Shipped> {
     // worth losing the branch over.
     const said = error instanceof Error ? error.message : String(error);
     deps.log.warn({ err: error, projectId: input.project.id }, "a shipped branch got no PR");
-    const note = `pushed, but the pull request did not open: ${said}`;
-    return { ...out, note: [note, out.note].filter(Boolean).join("\n") };
+    return say(`pushed, but the pull request did not open: ${said}`);
   }
 }
 
