@@ -29,4 +29,7 @@ To run another version of Perch, change `PERCH_COMMIT` in `Dockerfile.vercel`.
   or 40 in all, close the door for ten minutes. The count is kept per running copy.
 - Everybody with the code shares one workspace and can use its terminals, so give it to people you trust.
 - Search engines are asked not to list it.
+- Perch gives previews an address of their own. The demo has one address, so the browser runs each
+  previewed page in a sandbox that cannot reach Perch. A page with several script files, live reload,
+  and picking an element in the preview may not work there.
 - Vercel's free plan has a monthly allowance shared by all of an account's projects.

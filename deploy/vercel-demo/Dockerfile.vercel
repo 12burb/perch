@@ -14,7 +14,7 @@ RUN ln -s bun /usr/local/bin/bunx && useradd --uid 1000 --create-home --shell /b
 
 FROM base AS build
 # The commit of github.com/12burb/perch the demo runs. Change it to update the demo.
-ARG PERCH_COMMIT=f506048fa1c6ed0a06792c3c76cbaf1c926db2a4
+ARG PERCH_COMMIT=7e05c8e68f7ec378c35d92bb6b2c5787d860d66b
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 WORKDIR /src
 RUN git init -q . \

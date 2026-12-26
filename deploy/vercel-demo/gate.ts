@@ -20,11 +20,15 @@ const PORT = Number(process.env.PORT ?? 80);
 const PERCH_PORT = Number(process.env.DEMO_PERCH_PORT ?? 3999);
 const MODEL_PORT = Number(process.env.DEMO_MODEL_PORT ?? 3998);
 const PERCH = `127.0.0.1:${PERCH_PORT}`;
+const PREVIEW_PORT = Number(process.env.DEMO_PREVIEW_PORT ?? 3997);
+const PREVIEWS = `127.0.0.1:${PREVIEW_PORT}`;
 const BOOT = process.env.DEMO_BOOT ?? `${import.meta.dir}/boot.ts`;
 const COOKIE = "perch_demo";
 /** The host may run this container more than once, or replace it, and each copy is a workspace of
  * its own. A page remembers which copy it came from, so that a tab left behind reloads. */
 const COPY_COOKIE = "perch_demo_copy";
+/** Lets a previewed page load what is under /p/, and nothing else: see `isolate`. */
+const PREVIEW_COOKIE = "perch_demo_preview";
 const COPY = randomBytes(8).toString("hex");
 const PASS_MS = 12 * 60 * 60_000;
 const MIN_CODE = 8;
@@ -43,17 +47,17 @@ const key = digest(`perch-demo\n${code}`);
 
 const sign = (expires: string) => createHmac("sha256", key).update(expires).digest("base64url");
 
-function newPass(): string {
+function newPass(kind = ""): string {
   const expires = String(Date.now() + PASS_MS);
-  return `${expires}.${sign(expires)}`;
+  return `${expires}.${sign(kind + expires)}`;
 }
 
-function holdsPass(request: Request): boolean {
+function holdsPass(request: Request, name = COOKIE, kind = ""): boolean {
   if (!usable) return false;
-  const raw = new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`).exec(request.headers.get("cookie") ?? "");
+  const raw = new RegExp(`(?:^|;\\s*)${name}=([^;]+)`).exec(request.headers.get("cookie") ?? "");
   const [expires, mac] = (raw?.[1] ?? "").split(".");
   if (!expires || !mac || !(Number(expires) > Date.now())) return false;
-  const want = Buffer.from(sign(expires));
+  const want = Buffer.from(sign(kind + expires));
   const got = Buffer.from(mac);
   return want.length === got.length && timingSafeEqual(want, got);
 }
@@ -192,6 +196,8 @@ async function launch(origin: string): Promise<Perch> {
     PERCH_DEMO_EMAIL: email,
     PERCH_DEMO_PASSWORD: password,
     PERCH_DEMO_PORT: String(PERCH_PORT),
+    PERCH_DEMO_PREVIEW_PORT: String(PREVIEW_PORT),
+    PERCH_DEMO_PREVIEW_URL: previewOrigin(origin),
     PERCH_DEMO_DATA: process.env.DEMO_DATA_DIR ?? `${home}/demo`,
     PERCH_DEMO_MODEL: `http://127.0.0.1:${MODEL_PORT}/v1`,
   };
@@ -252,8 +258,31 @@ async function signIn(origin: string, email: string, password: string): Promise<
 // ---------------------------------------------------------------------------------------------
 // The proxy
 
+/**
+ * Perch keeps previews on an origin of their own (ADR-0197), because a previewed page is somebody's
+ * program and must not have the viewer's Perch. The host gives this demo one address, so the gate
+ * keeps the two apart another way: it answers for Perch's preview listener under /p/, and tells the
+ * browser to run every page from there in a sandbox without an origin (`isolate`). Perch is given a
+ * preview address of its own that nobody can open, and `readdress` writes the demo's in its place.
+ */
+function previewOrigin(origin: string): string {
+  const { protocol, hostname } = new URL(origin);
+  return `${protocol}//${hostname}:7373`;
+}
+const isPreview = (pathname: string) => pathname.startsWith("/p/");
+const readdress = (text: string, up: Perch, here: string) =>
+  text.replaceAll(previewOrigin(up.origin), here);
+
+/** No `allow-same-origin`: such a page can neither read Perch nor send the visitor's pass to it. */
+function isolate(headers: Headers): void {
+  headers.append(
+    "content-security-policy",
+    "sandbox allow-scripts allow-forms allow-popups allow-modals",
+  );
+}
+
 /** Headers that are about the hop from the visitor to here, or that only the host may read. */
-function forwarded(request: Request, up: Perch): Headers {
+function forwarded(request: Request, up: Perch, preview: boolean): Headers {
   const headers = new Headers(request.headers);
   for (const name of [...headers.keys()]) {
     if (
@@ -263,12 +292,13 @@ function forwarded(request: Request, up: Perch): Headers {
     )
       headers.delete(name);
   }
-  const host = new URL(up.origin).host;
+  const origin = preview ? previewOrigin(up.origin) : up.origin;
+  const host = new URL(origin).host;
   headers.set("host", host);
   headers.set("cookie", up.cookie);
   headers.set("accept-encoding", "identity");
   // The browser's own origin check happened at the gate's cookie (SameSite=Lax) and here.
-  if (headers.has("origin")) headers.set("origin", up.origin);
+  if (headers.has("origin")) headers.set("origin", origin);
   return headers;
 }
 
@@ -277,16 +307,24 @@ function fromElsewhere(request: Request): boolean {
   const site = request.headers.get("sec-fetch-site");
   if (site && site !== "same-origin" && site !== "none" && !isPage(request)) return true;
   const origin = request.headers.get("origin");
-  return origin !== null && origin !== "null" && origin !== originOf(request);
+  return origin !== null && origin !== originOf(request);
+}
+
+/** What a sandboxed preview asks for comes from no origin at all, or from the address bar. */
+function mayPreview(request: Request): boolean {
+  const origin = request.headers.get("origin");
+  if (origin !== null && origin !== "null" && origin !== originOf(request)) return false;
+  return holdsPass(request) || holdsPass(request, PREVIEW_COOKIE, "preview ");
 }
 
 /** First in the page, so that it is in place before Perch's own scripts run. */
 const INJECT = '<head><script src="/__demo/client.js"></script>';
 
 async function proxy(request: Request, url: URL, up: Perch): Promise<Response> {
-  const upstream = await fetch(`http://${PERCH}${url.pathname}${url.search}`, {
+  const preview = isPreview(url.pathname);
+  const upstream = await fetch(`http://${preview ? PREVIEWS : PERCH}${url.pathname}${url.search}`, {
     method: request.method,
-    headers: forwarded(request, up),
+    headers: forwarded(request, up, preview),
     body: request.body,
     redirect: "manual",
   });
@@ -303,13 +341,27 @@ async function proxy(request: Request, url: URL, up: Perch): Promise<Response> {
   );
   for (const name of ["cdn-cache-control", "vercel-cdn-cache-control", "expires"])
     headers.delete(name);
-  const isApp =
-    /^text\/html/.test(headers.get("content-type") ?? "") && !url.pathname.startsWith("/p/");
+  const here = originOf(request);
+  if (preview) {
+    isolate(headers);
+    const to = headers.get("location");
+    if (to) headers.set("location", readdress(to, up, here));
+    return new Response(upstream.body, { status: upstream.status, headers });
+  }
+  const type = headers.get("content-type") ?? "";
+  if (/^application\/json/.test(type)) {
+    headers.delete("content-length");
+    return new Response(readdress(await upstream.text(), up, here) || null, {
+      status: upstream.status,
+      headers,
+    });
+  }
+  const isApp = /^text\/html/.test(type);
   if (!isApp) return new Response(upstream.body, { status: upstream.status, headers });
   headers.delete("content-length");
   headers.delete("etag");
   const body = (await upstream.text()).replace("<head>", INJECT);
-  const secure = originOf(request).startsWith("https:") ? "; Secure" : "";
+  const secure = here.startsWith("https:") ? "; Secure" : "";
   headers.set("set-cookie", `${COPY_COOKIE}=${COPY}; Path=/; HttpOnly; SameSite=Lax${secure}`);
   return new Response(body, { status: upstream.status, headers });
 }
@@ -319,6 +371,9 @@ type Link = {
   waiting: (string | Uint8Array)[];
   path: string;
   headers: Record<string, string>;
+  /** Text from Perch with the demo's own address in it. */
+  text: (message: string) => string;
+  host: string;
 };
 const links = new Set<ServerWebSocket<Link>>();
 
@@ -341,16 +396,16 @@ async function enter(request: Request): Promise<Response> {
   }
   const secure = originOf(request).startsWith("https:") ? "; Secure" : "";
   touched = Date.now();
-  return new Response(null, {
-    status: 303,
-    headers: dress(
-      new Headers({
-        location: "/",
-        "cache-control": "no-store",
-        "set-cookie": `${COOKIE}=${newPass()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${PASS_MS / 1000}${secure}`,
-      }),
-    ),
-  });
+  const headers = dress(new Headers({ location: "/", "cache-control": "no-store" }));
+  const kept = `HttpOnly; Max-Age=${PASS_MS / 1000}${secure}`;
+  headers.append("set-cookie", `${COOKIE}=${newPass()}; Path=/; SameSite=Lax; ${kept}`);
+  // A page without an origin sends no Lax cookie, and a browser takes SameSite=None over https only.
+  const site = secure ? "None" : "Lax";
+  headers.append(
+    "set-cookie",
+    `${PREVIEW_COOKIE}=${newPass("preview ")}; Path=/p/; SameSite=${site}; ${kept}`,
+  );
+  return new Response(null, { status: 303, headers });
 }
 
 const clientScript = await Bun.file(`${import.meta.dir}/client.js`).text();
@@ -376,9 +431,10 @@ Bun.serve<Link>({
     if (pathname === "/__demo/enter" && request.method === "POST") {
       return fromElsewhere(request) ? json({ error: "cross_origin" }, 403) : enter(request);
     }
-    if (!holdsPass(request))
+    const preview = isPreview(pathname);
+    if (preview ? !mayPreview(request) : !holdsPass(request))
       return isPage(request) ? html(codePage(), 401) : json({ error: "demo_code_required" }, 401);
-    if (fromElsewhere(request)) return json({ error: "cross_origin" }, 403);
+    if (!preview && fromElsewhere(request)) return json({ error: "cross_origin" }, 403);
 
     if (pathname === "/__demo/client.js") {
       const script = clientScript.replace("__IDLE_MS__", String(IDLE_MS));
@@ -400,7 +456,8 @@ Bun.serve<Link>({
         pathname === "/__demo/leave"
           ? new Response(null, { status: 303, headers: dress(new Headers({ location: "/" })) })
           : json({ success: true });
-      answer.headers.set("set-cookie", gone);
+      answer.headers.append("set-cookie", gone);
+      answer.headers.append("set-cookie", `${PREVIEW_COOKIE}=; Path=/p/; HttpOnly; Max-Age=0`);
       return answer;
     }
     if (pathname === "/__demo/ready") {
@@ -425,8 +482,17 @@ Bun.serve<Link>({
     else if ((copyOf(request) ?? COPY) !== COPY) return reload("demo_replaced");
 
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
-      const headers = Object.fromEntries(forwarded(request, perch));
-      const data: Link = { upstream: null, waiting: [], path: `${pathname}${url.search}`, headers };
+      const headers = Object.fromEntries(forwarded(request, perch, preview));
+      const up = perch;
+      const here = originOf(request);
+      const data: Link = {
+        upstream: null,
+        waiting: [],
+        path: `${pathname}${url.search}`,
+        headers,
+        text: preview ? (message) => message : (message) => readdress(message, up, here),
+        host: preview ? PREVIEWS : PERCH,
+      };
       const protocol = request.headers.get("sec-websocket-protocol")?.split(",")[0]?.trim();
       if (
         server.upgrade(request, {
@@ -451,15 +517,15 @@ Bun.serve<Link>({
     maxPayloadLength: 8 * 1024 * 1024,
     open(socket) {
       links.add(socket);
-      const { path, headers } = socket.data;
-      const upstream = new WebSocket(`ws://${PERCH}${path}`, { headers });
+      const { path, headers, host, text } = socket.data;
+      const upstream = new WebSocket(`ws://${host}${path}`, { headers });
       upstream.binaryType = "arraybuffer";
       socket.data.upstream = upstream;
       upstream.addEventListener("open", () => {
         for (const one of socket.data.waiting.splice(0)) upstream.send(one);
       });
       upstream.addEventListener("message", (event) => {
-        if (typeof event.data === "string") socket.send(event.data);
+        if (typeof event.data === "string") socket.send(text(event.data));
         else socket.send(new Uint8Array(event.data as ArrayBuffer));
       });
       upstream.addEventListener("close", (event) => {

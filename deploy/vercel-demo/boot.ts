@@ -43,6 +43,8 @@ const laptop = await startLaptop({
   port: Number(need("PERCH_DEMO_PORT")),
   host: "127.0.0.1",
   publicUrl: origin,
+  previewPort: Number(need("PERCH_DEMO_PREVIEW_PORT")),
+  previewUrl: need("PERCH_DEMO_PREVIEW_URL"),
   logLevel: "warn",
 });
 const { booted } = laptop;
