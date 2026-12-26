@@ -7,6 +7,7 @@ import { useFilesOnDisk } from "../../../code/disk-refresh.ts";
 import { EditorPane } from "../../../code/editor-pane.tsx";
 import { useEditorStore } from "../../../code/editor-store.ts";
 import { projectNamed } from "../../../code/links.ts";
+import { useOpenInEditor } from "../../../code/open-in-editor.ts";
 import { SessionPane } from "../../../code/session-pane.tsx";
 import { useTerminalQueue } from "../../../code/terminal-store.ts";
 import { api, unwrap } from "../../../lib/api.ts";
@@ -107,6 +108,8 @@ function ProjectCode() {
     openFile(projectId, file, line === undefined ? undefined : { line });
   }, [projectId, file, line, openFile]);
 
+  const openInEditor = useOpenInEditor({ shell, navigate, workspace: workspaceSlug, project });
+
   const showPreview = useCallback(
     (on: boolean, forPort?: number) => {
       void navigate({
@@ -195,6 +198,7 @@ function ProjectCode() {
           actions={actions}
           onRunCommand={showTerminal}
           onNeedOwnSession={openNewestSession}
+          onOpenPath={openInEditor}
         />
       ),
     });
@@ -206,6 +210,7 @@ function ProjectCode() {
     setPanel,
     openSession,
     openNewestSession,
+    openInEditor,
     actions,
     showTerminal,
   ]);
@@ -273,9 +278,7 @@ function ProjectCode() {
                   workspaceId={workspaceId}
                   projectId={projectId}
                   projectName={projectName}
-                  onOpenPath={(path, line) =>
-                    openFile(projectId, path, line === undefined ? undefined : { line })
-                  }
+                  onOpenPath={openInEditor}
                 />
               </Suspense>
             ),
@@ -338,7 +341,7 @@ function ProjectCode() {
                 <CodebasePanel
                   workspaceId={workspaceId}
                   projectId={projectId}
-                  onOpenPath={(path, at) => openFile(projectId, path, { line: at })}
+                  onOpenPath={openInEditor}
                 />
               </Suspense>
             ),
@@ -349,7 +352,7 @@ function ProjectCode() {
       />,
     );
     return () => setDrawer(null);
-  }, [openFile, openSession, projectId, projectName, setDrawer, workspaceId, drawerTab]);
+  }, [openInEditor, openSession, projectId, projectName, setDrawer, workspaceId, drawerTab]);
 
   if (!workspace) return null;
   if (projects.isSuccess && !project) {

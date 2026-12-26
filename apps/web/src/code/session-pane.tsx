@@ -147,6 +147,8 @@ export type SessionPaneProps = {
   onRunCommand?: () => void;
   /** A queued action is waiting and this session is somebody else's: open one it can go to. */
   onNeedOwnSession?: () => void;
+  /** Opens a file of the diff in the editor; without it the diff offers no Open. */
+  onOpenPath?: (path: string) => void;
 };
 
 /** One array, so the chip selector does not hand React a new one on every render. */
@@ -692,7 +694,7 @@ export function SessionPane(props: SessionPaneProps) {
             files={files}
             busy={reviewing || running}
             {...(mine ? { onDecide: decide, onDecideFile: decideFile } : {})}
-            onOpen={(path) => useEditorStore.getState().open(props.projectId, path)}
+            {...(props.onOpenPath ? { onOpen: props.onOpenPath } : {})}
           />
         </div>
       )}
