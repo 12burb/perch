@@ -27,6 +27,7 @@ import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import { getCycle, getModule } from "../repos/planning.ts";
 import { findProject, findProjectByKey } from "../repos/projects.ts";
+import { getRace } from "../repos/races.ts";
 import { getSession, sessionsForWorkItem } from "../repos/sessions.ts";
 import {
   type BoardOptions,
@@ -626,10 +627,15 @@ export class WorkService {
    * own status is already the answer — `running`, `needs_you`, `ended` — so the board follows it
    * rather than keeping a second opinion about the same thing.
    *
-   * `ended` lands in `in_review`, never `done`: an agent finishing is not a person agreeing.
+   * `ended` lands in `in_review`, never `done`: an agent finishing is not a person agreeing. Nor is
+   * a race being decided, which is the same answer from several of them.
    */
   start(): () => void {
-    return this.deps.bus.subscribe("session.status", (event) => {
+    const stopRaces = this.deps.bus.subscribe("race.decided", async (event) => {
+      const race = await getRace(this.db, event.payload.raceId);
+      if (race?.workItemId) await this.moveTo(race.workItemId, "in_review", SYSTEM);
+    });
+    const stopSessions = this.deps.bus.subscribe("session.status", (event) => {
       const status = event.payload.status;
       // A round in a closed item's worktree has ended: that worktree can go back now (A-sm-24).
       if (status === "ended" || status === "error")
@@ -640,6 +646,10 @@ export class WorkService {
         clearSession: event.payload.status === "ended",
       });
     });
+    return () => {
+      stopRaces();
+      stopSessions();
+    };
   }
 
   private async followSession(
@@ -667,6 +677,19 @@ export class WorkService {
     } catch (error) {
       this.deps.log.error({ err: error, sessionId }, "a work item could not follow its session");
     }
+  }
+
+  /**
+   * Moves an item that something other than its session or a person has an answer about: a branch
+   * that landed or did not, a race that was decided. Said on the bus as every other move is, or the
+   * boards that are open and the bots that watch would go on with where it was. A person's `done`
+   * and `cancelled` stand.
+   */
+  async moveTo(itemId: string, state: WorkItemState, by: ActorContext): Promise<void> {
+    const item = await getWorkItem(this.db, itemId);
+    if (!item || over(item.state) || item.state === state) return;
+    const updated = await updateWorkItem(this.db, item.id, { state });
+    if (updated) await this.moved(updated, item.state, state, by);
   }
 
   private async changed(item: WorkItem, changes: string[], by: ActorContext): Promise<void> {

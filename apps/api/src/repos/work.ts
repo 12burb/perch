@@ -197,12 +197,12 @@ export async function itemsInCycle(db: Db, cycleId: string): Promise<WorkItem[]>
     .orderBy(asc(workItems.number));
 }
 
-/** Moves a closed cycle's unfinished work on, and says how much there was. */
+/** Moves a closed cycle's unfinished work on, and says which items that was. */
 export async function carryOver(
   db: Db,
   cycleId: string,
   toCycleId: string | null,
-): Promise<number> {
+): Promise<string[]> {
   const rows = await db
     .update(workItems)
     .set({ cycleId: toCycleId, updatedAt: new Date() })
@@ -213,7 +213,23 @@ export async function carryOver(
       ),
     )
     .returning({ id: workItems.id });
-  return rows.length;
+  return rows.map((row) => row.id);
+}
+
+/** The items planned into a cycle or a module, for whoever is about to take that away. */
+export async function plannedIn(
+  db: Db,
+  where: { cycleId: string } | { moduleId: string },
+): Promise<string[]> {
+  const rows = await db
+    .select({ id: workItems.id })
+    .from(workItems)
+    .where(
+      "cycleId" in where
+        ? eq(workItems.cycleId, where.cycleId)
+        : eq(workItems.moduleId, where.moduleId),
+    );
+  return rows.map((row) => row.id);
 }
 
 export async function updateWorkItem(

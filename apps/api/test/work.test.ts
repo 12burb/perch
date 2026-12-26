@@ -7,6 +7,7 @@ import { schema } from "@perch/db";
 import { echoScript, FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
+import { insertRace } from "../src/repos/races.ts";
 import { sessionsForWorkItem } from "../src/repos/sessions.ts";
 import { claimWorkItem, insertWorkItem, listIntake, updateWorkItem } from "../src/repos/work.ts";
 import { type RunningServer, serve } from "../src/server.ts";
@@ -433,5 +434,35 @@ describe("work items and the board (task 3.13)", () => {
       json: { state: "done" },
     })) as { body: Dated };
     expect(Date.parse(closed.body.completed_at ?? "")).toBeGreaterThan(Date.parse(first ?? ""));
+  }, 60_000);
+
+  test("a race that is decided moves its item where the board and the bots hear it", async () => {
+    const by = (await booted.db.db.select().from(schema.users).limit(1))[0]?.id ?? "";
+    const item = await insertWorkItem(booted.db.db, {
+      workspaceId: ws,
+      projectId: project,
+      title: "Which bell is louder",
+      state: "running",
+      createdBy: by,
+    });
+    const race = await insertRace(booted.db.db, {
+      workspaceId: ws,
+      projectId: project,
+      prompt: "ring it",
+      workItemId: item.id,
+    });
+    const heard: string[] = [];
+    const stop = booted.bus.subscribe("work_item.state_changed", (event) => {
+      heard.push(`${event.payload.previousState} to ${event.payload.state}`);
+    });
+    const decided = { workspaceId: ws, projectId: project, raceId: race.id, winnerId: race.id };
+    await booted.bus.publish("race.decided", { ...decided, decidedBy: "person" });
+    expect((await itemNow(item.id)).state).toBe("in_review");
+    // Somebody has closed it since: that stands, whatever is decided after.
+    await updateWorkItem(booted.db.db, item.id, { state: "done" });
+    await booted.bus.publish("race.decided", { ...decided, decidedBy: "person" });
+    stop();
+    expect((await itemNow(item.id)).state).toBe("done");
+    expect(heard).toEqual(["running to in_review"]);
   }, 60_000);
 });

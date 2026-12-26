@@ -61,6 +61,20 @@ async function add(title: string, extra: Record<string, unknown> = {}): Promise<
   return made.body as Item;
 }
 
+/** What the board and the bots hear about items, until it is stopped. */
+function hearItems() {
+  const heard: { id: string; changes: string[] }[] = [];
+  const stop = booted.bus.subscribe("work_item.updated", (event) => {
+    heard.push({ id: event.payload.workItemId, changes: event.payload.changes ?? [] });
+  });
+  return {
+    stop: () => {
+      stop();
+      return heard;
+    },
+  };
+}
+
 async function finish(id: string): Promise<Item> {
   const done = await call(`/api/work-items/${id}`, { method: "PATCH", json: { state: "done" } });
   expect(done.status).toBe(200);
@@ -130,6 +144,29 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
       `/api/workspaces/${ws}/projects/${project}/work-items?module=${module.id}`,
     );
     expect((only.body as { items: Item[] }).items.map((one) => one.id)).toEqual([item.id]);
+  }, 60_000);
+
+  test("taking a cycle or a module away tells the board about the items that were in it", async () => {
+    const made = async (kind: "cycles" | "modules") =>
+      (
+        (
+          await call(`/api/workspaces/${ws}/projects/${project}/${kind}`, {
+            method: "POST",
+            json: { name: "Short-lived" },
+          })
+        ).body as { id: string }
+      ).id;
+    const [cycle, module] = [await made("cycles"), await made("modules")];
+    const item = await add("Hang the bell", { cycle_id: cycle, module_id: module });
+    const heard = hearItems();
+    expect((await call(`/api/cycles/${cycle}`, { method: "DELETE" })).status).toBe(204);
+    expect((await call(`/api/modules/${module}`, { method: "DELETE" })).status).toBe(204);
+    expect(heard.stop()).toEqual([
+      { id: item.id, changes: ["cycle"] },
+      { id: item.id, changes: ["module"] },
+    ]);
+    const now = (await call(`/api/work-items/${item.id}`)).body as Item;
+    expect([now.cycle_id, now.module_id]).toEqual([null, null]);
   }, 60_000);
 
   test("sub-items and relations are written from both ends", async () => {
@@ -382,6 +419,7 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
 
     // Closing hands back the burndown it ended on, and moves the unfinished work to Cycle 13 —
     // never to `done`, because a fortnight ending is not work being finished.
+    const heard = hearItems();
     const closed = await call(`/api/cycles/${cycle.id}/close`, {
       method: "POST",
       json: { into: next.id },
@@ -401,6 +439,8 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
     const carried = (await call(`/api/work-items/${three.id}`)).body as Item;
     expect(carried.cycle_id).toBe(next.id);
     expect(carried.state).toBe("backlog");
+    // And everybody else's board is told which item it was.
+    expect(heard.stop()).toEqual([{ id: three.id, changes: ["cycle"] }]);
     // The finished ones stayed where they were finished.
     expect(((await call(`/api/work-items/${one.id}`)).body as Item).cycle_id).toBe(cycle.id);
     // A closed cycle is closed by its own door, not by typing a status.
