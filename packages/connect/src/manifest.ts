@@ -49,6 +49,12 @@ const dbSchema = z
     /** The tool that runs one statement, and the argument it takes it in. */
     query_tool: z.string().min(1),
     query_arg: z.string().min(1).default("query"),
+    /**
+     * Query parameters that put the MCP server in a read-only mode of its own, added to its URL for
+     * the panel's calls only. A second layer: the panel refuses what does not read before it asks
+     * (ADR-0200).
+     */
+    read_only_params: z.record(z.string(), z.string()).default({}),
   })
   .strict();
 

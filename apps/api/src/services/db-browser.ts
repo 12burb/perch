@@ -9,8 +9,9 @@
  * a release.
  *
  * Read-only is enforced here rather than trusted upstream: a statement that is not plainly a read
- * is refused before the gateway is touched, because "the server is in read-only mode" is a promise
- * somebody else made.
+ * is refused before the gateway is touched (`read-only-sql.ts`), because "the server is in read-only
+ * mode" is a promise somebody else made. A provider that offers that mode is asked for it too: it
+ * sees what no reading of the statement can, such as what a view or an operator calls (ADR-0200).
  */
 import type { DbManifest, Manifest } from "@perch/connect";
 import type { Connection } from "@perch/db";
@@ -18,54 +19,13 @@ import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import type { ConnectionsService } from "./connections.ts";
 import type { McpGateway } from "./mcp.ts";
+import { sqlRefusal } from "./read-only-sql.ts";
 
 export type Column = { name: string; type: string; nullable: boolean };
 export type Table = { schema: string; name: string; rows: number | null; columns: Column[] };
 export type QueryResult = { columns: string[]; rows: Record<string, unknown>[] };
 
 export type DbBrowserDeps = { connections: ConnectionsService; gateway: McpGateway };
-
-/** A statement that only reads. Anything else is refused, whatever the server would have allowed. */
-const READ_STARTS = ["select", "with", "explain", "show", "table", "values"];
-/**
- * Words that make a statement write, wherever they appear. A CTE can hide an INSERT behind a WITH,
- * so the test is the whole statement and not only how it begins — at the price of refusing a SELECT
- * whose own identifiers spell one of these, which is a trade a read-only panel should take.
- */
-const WRITES =
-  /\b(into|insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|call|do|vacuum|analyze|analyse|merge|refresh|reindex|cluster|lock|comment|reset|set|begin|commit|rollback|savepoint|prepare|execute|listen|notify|discard)\b/i;
-
-/** A quoted string or name, or a comment, whichever starts first. */
-const QUOTED_OR_COMMENT = /'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n\r]*|\/\*[\s\S]*?\*\//g;
-
-/**
- * Comments out, so a write cannot hide behind a line comment or a block one. A comment marker inside
- * a quoted string is not a comment: taking `'/*'; drop table x; select '*\/'` for one would hide the
- * write the server then runs. Where this reading could part ways with the server's (an escaped
- * quote, a dollar quote, a comment in a comment) nothing is taken out, and the whole text is judged.
- */
-export function stripSqlComments(sql: string): string {
-  if (/[\\$]/.test(sql)) return sql;
-  let nested = false;
-  const bare = sql.replace(QUOTED_OR_COMMENT, (piece) => {
-    if (piece.startsWith("'") || piece.startsWith('"')) return piece;
-    if (piece.startsWith("/*") && piece.includes("/*", 2)) nested = true;
-    return " ";
-  });
-  return nested ? sql : bare;
-}
-
-export function isReadOnlySql(sql: string): boolean {
-  const bare = stripSqlComments(sql)
-    .trim()
-    .replace(/;+\s*$/, "");
-  if (!bare) return false;
-  // One statement: a read followed by a write is not a read.
-  if (bare.includes(";")) return false;
-  const first = bare.split(/\s+/)[0]?.toLowerCase() ?? "";
-  if (!READ_STARTS.includes(first)) return false;
-  return !WRITES.test(bare);
-}
 
 /** What the panel can do with this connection, or why it cannot. */
 export function dbOf(manifest: Manifest): DbManifest {
@@ -172,6 +132,7 @@ export class DbBrowser {
       allowList: [db.tables_tool, db.query_tool],
       tool: db.tables_tool,
       args: { [db.schemas_arg]: schemas },
+      params: db.read_only_params,
       by: input.by,
       callerId: input.userId,
     });
@@ -186,18 +147,19 @@ export class DbBrowser {
     by: ActorContext;
   }): Promise<QueryResult> {
     const db = dbOf(this.deps.connections.manifest(input.connection.provider));
-    if (!isReadOnlySql(input.sql)) {
-      throw new PerchError(
-        "policy_violation",
-        "the database panel reads; a statement that writes needs a session and a permission prompt",
-        { rule: "db.read_only" },
-      );
+    const refusal = sqlRefusal(input.sql);
+    if (refusal) {
+      throw new PerchError("policy_violation", refusal.message, {
+        rule: "db.read_only",
+        ...(refusal.function ? { function: refusal.function } : {}),
+      });
     }
     const result = await this.deps.gateway.call({
       connection: input.connection,
       allowList: [db.tables_tool, db.query_tool],
       tool: db.query_tool,
       args: { [db.query_arg]: input.sql },
+      params: db.read_only_params,
       by: input.by,
       callerId: input.userId,
     });

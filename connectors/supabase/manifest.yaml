@@ -16,7 +16,8 @@ token_prefix:
 test_path: /v1/projects
 mcp_url: https://mcp.supabase.com/mcp
 # The database panel (task 2.15) is the MCP gateway with these two tools; read-only is Perch's own
-# rule, checked before the call, not a mode the server is trusted to be in.
+# rule, checked before the call, not a mode the server is trusted to be in. The server is asked for
+# its own as well: with read_only=true it runs the panel's statements as a read-only Postgres user.
 db:
   tables_tool: list_tables
   schemas_arg: schemas
@@ -24,4 +25,6 @@ db:
     - public
   query_tool: execute_sql
   query_arg: query
+  read_only_params:
+    read_only: "true"
 webhook_signature: none

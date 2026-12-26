@@ -3,7 +3,8 @@ import { projects } from "@perch/db";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
-import { isReadOnlySql, readTables } from "../src/services/db-browser.ts";
+import { readTables } from "../src/services/db-browser.ts";
+import { isReadOnlySql, sqlRefusal } from "../src/services/read-only-sql.ts";
 import { bootTestApp } from "../src/testing.ts";
 import {
   type StandInSupabase,
@@ -303,6 +304,26 @@ describe("deploys and the database panel (task 2.15)", () => {
     expect(write.body.error?.message).toContain("permission prompt");
     // Refused before the provider was touched: the count did not move.
     expect(supabase.called.length).toBe(asked);
+
+    // A read by its first word that calls something the panel cannot vouch for: named, not run.
+    const call_ = (await call(`/api/workspaces/${ws}/connections/${supabaseId}/db/query`, cookie, {
+      method: "POST",
+      json: { sql: "select purge_old_birds(30)" },
+    })) as {
+      status: number;
+      body: { error?: { message?: string; details?: { rule?: string; function?: string } } };
+    };
+    expect(call_.status).toBe(451);
+    expect(call_.body.error?.message).toContain("purge_old_birds()");
+    expect(call_.body.error?.details).toEqual({
+      rule: "db.read_only",
+      function: "purge_old_birds",
+    });
+    expect(supabase.called.length).toBe(asked);
+
+    // What did go out asked the server for its own read-only mode, every time.
+    expect(supabase.asked.length).toBeGreaterThan(0);
+    expect(new Set(supabase.asked)).toEqual(new Set(["?read_only=true"]));
   }, 60_000);
 
   test("a statement is a read only when every part of it is", () => {
@@ -340,6 +361,123 @@ describe("deploys and the database panel (task 2.15)", () => {
     ]) {
       expect(isReadOnlySql(sql), sql).toBe(true);
     }
+  });
+
+  test("a statement that calls something the panel cannot vouch for is not a read (ADR-0200)", () => {
+    for (const [sql, called] of [
+      ["select setval('birds_id_seq', 1)", "setval"],
+      ["select nextval('birds_id_seq')", "nextval"],
+      ["select set_config('a', 'b', false)", "set_config"],
+      ["select lo_unlink(1)", "lo_unlink"],
+      ["select purge_old_birds()", "purge_old_birds"],
+      ["select net.http_post('https://example.com')", "net.http_post"],
+      ["select query_to_xml('delete from birds', true, true, '')", "query_to_xml"],
+      ["select log('hello')", "log"],
+      // Wherever a call can be: a source, a condition, a CTE, an argument, a plan.
+      ["select * from purge_old_birds(30)", "purge_old_birds"],
+      ["select * from birds, lateral purge(id) as p(n)", "purge"],
+      ["select * from rows from (count_up(1), purge(2)) as t(a, b)", "count_up"],
+      ["select 1 from birds where purge(id)", "purge"],
+      ["with x as (select purge(1)) select * from x", "purge"],
+      ["with x as (select 1), y as (select * from purge(1) as (n int)) select * from y", "purge"],
+      ["select * from a(1) as (n int), purge(1) as (n int)", "a"],
+      ["select count(purge(id)) from birds", "purge"],
+      ["select distinct on (id) purge(id) from birds", "purge"],
+      ["select x::numeric(purge(1))", "purge"],
+      ["values (purge(1))", "purge"],
+      ["explain select purge(1)", "purge"],
+      // However it is spelled.
+      ["select purge /* not (a call) */ (1)", "purge"],
+      ["select purge -- (\n (1)", "purge"],
+      ["select PURGE(1)", "purge"],
+      ['select "purge"(1)', "purge"],
+      ['select "Count"(1)', "Count"],
+      ['select "values"(1)', "values"],
+      ['select public . "purge" (1)', "public.purge"],
+      ["select public.count(1)", "public.count"],
+      ["select nest.pg_catalog.count(1)", "nest.pg_catalog.count"],
+      ["select ran\u212a(1)", "ran\u212a"],
+      ["select 1 operator(public.+) 2", "operator"],
+      ["select filter(1), over(2)", "filter"],
+      ["select rollup(1)", "rollup"],
+      ["select a, by(1) from birds", "by"],
+      ["select overlaps(1)", "overlaps"],
+      ["select join(1)", "join"],
+      ["select a from birds group by join(1)", "join"],
+      ["select like(1)", "like"],
+      ["select * from birds where not like(1)", "like"],
+      ["select distinct on (id) over(id) from birds", "over"],
+    ] as const) {
+      expect(sqlRefusal(sql)?.function, sql).toBe(called);
+      expect(sqlRefusal(sql)?.message, sql).toContain(`${called}()`);
+    }
+    // Locks are taken from everybody else, and what cannot be read for certain is not run.
+    for (const sql of [
+      "select * from birds for update",
+      "select * from birds for share",
+      "select * from birds for no key update",
+      "select * from birds for key share",
+      "select * into kept from birds",
+      "copy birds to '/tmp/birds'",
+      "select 'open",
+      "select /* open",
+      "select $a$ open $b$",
+      "select '\\'; delete from birds --'",
+      'select U&"p\\0075rge"(1)',
+      "select 1 /*! into kept */",
+      "select `purge`(1)",
+    ]) {
+      expect(isReadOnlySql(sql), sql).toBe(false);
+    }
+  });
+
+  test("and the ordinary questions somebody asks a database are", () => {
+    for (const sql of [
+      "select count(*), max(created_at) from birds",
+      "select pg_catalog.count(*) from birds",
+      "SELECT COUNT(DISTINCT name) FILTER (WHERE seen > 3) FROM birds",
+      "select date_trunc('day', created_at) as day, count(*) from birds group by 1 order by 1 desc",
+      "select name, row_number() over (partition by kind order by seen desc) from birds",
+      "select name, sum(seen) over w from birds window w as (partition by kind)",
+      "select * from birds where id in (1, 2) and not (seen = 0) or exists (select 1 from nests)",
+      "select * from birds where kind = any(array['a', 'b']) and name like ('%x%')",
+      "select coalesce(name, 'none'), nullif(a, 0), greatest(a, b), cast(a as numeric(10, 2))",
+      "select a::varchar(10), a::character varying(10), a::vector(3), a::extensions.vector(3)",
+      "select extract(epoch from now()), substring(name from 1 for 3), position('a' in name)",
+      "select created_at at time zone 'UTC', interval '1 day', timestamp(3) '2026-01-01' from birds",
+      "with a(x, y) as (values (1, 2)), b(z) as materialized (select x from a) select * from a, b",
+      "with recursive n(i) as (select 1 union all (select i + 1 from n where i < 5)) select i from n",
+      "select * from birds b join (select id from nests) as n using (id) left join (nests) on (true)",
+      "select t.a from (values (1), (2)) as t(a) where t.a between (1) and (2)",
+      "select * from birds cross join (select 1) as one where name not like ('%x%')",
+      "select k, v from jsonb_each_text('{}') as e(k, v)",
+      "select * from unnest(array[1, 2]) with ordinality as t(x, i)",
+      "select kind, count(*) from birds group by rollup (kind)",
+      "select kind, count(*) from birds group by grouping sets ((kind), ())",
+      "select (a, b) overlaps (c, d) from birds",
+      "select data -> 'a' ->> 'b', data #>> '{a,b}', data @> '{}' from birds",
+      "select percentile_cont(0.5) within group (order by seen) from birds",
+      "select string_agg(name, ', ' order by name) from birds",
+      "explain (format json) select * from birds",
+      "table birds",
+      "show server_version",
+      // Words that would write are only words in a string, in quotes, or after a dot.
+      "select * from log where event = 'delete' and note like '%; drop table%'",
+      'select "comment", n.set from notes n',
+      "select $$ purge(1); delete $$ as text",
+      "select E'it\\'s; delete' as text, 'C:\\dir' as path",
+      "select 1;",
+    ]) {
+      expect(sqlRefusal(sql)?.message ?? null, sql).toBeNull();
+    }
+  });
+
+  test("a refusal says what to do about an honest statement", () => {
+    expect(sqlRefusal("select comment from notes")?.message).toMatch(/"comment".*double quotes/);
+    expect(sqlRefusal("select * from (values (1)) v(a)")?.message).toContain('write "as v(…)"');
+    expect(sqlRefusal("select purge(1)")?.message).not.toContain('write "as');
+    expect(sqlRefusal("select purge(1)")?.message).toMatch(/count, lower.*permission prompt/);
+    expect(sqlRefusal("select 1; select 2")?.message).toMatch(/one statement/);
   });
 
   test("tables come back whichever shape the server listed them in", () => {
