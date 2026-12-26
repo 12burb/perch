@@ -226,8 +226,21 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   // The Deploy button and the database panel (task 2.15): both run on a connection's own token —
   // the first against the provider's REST API, the second through the MCP gateway.
   const deploys = new DeployService({ db, bus, connections });
+  // The gateway at /v1, and the keys it is reached with (task 4.1).
+  const modelGateway = new ModelGatewayService({ db, bus, log, brains });
+  const virtualKeys = new VirtualKeysService({ db, bus, log });
+  // What may be spent, counted from the same ledger the gateway writes (task 4.2).
+  const budgets = new BudgetsService({ db, bus, log });
   // What Perch knows about a repository: the index behind @codebase (task 2.17).
-  const repoIndex = new RepoIndexService({ db: db.db, bus, brains, policy, log });
+  const repoIndex = new RepoIndexService({
+    db: db.db,
+    bus,
+    brains,
+    policy,
+    budgets,
+    usage: modelGateway,
+    log,
+  });
   const dbBrowser = new DbBrowser({ connections, gateway: mcp });
   const sessions = new SessionService(
     {
@@ -260,11 +273,6 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     log,
     runners: { db: db.db, registry: runners },
   });
-  // The gateway at /v1, and the keys it is reached with (task 4.1).
-  const modelGateway = new ModelGatewayService({ db, bus, log, brains });
-  const virtualKeys = new VirtualKeysService({ db, bus, log });
-  // What may be spent, counted from the same ledger the gateway writes (task 4.2).
-  const budgets = new BudgetsService({ db, bus, log });
   // The instance's own backups (task 4.4): the database, the files beside it, and the vault key's
   // fingerprint, in a directory that can be carried somewhere else.
   // Who did what and when, and for how long it is remembered (task 4.5).

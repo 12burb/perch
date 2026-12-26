@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { schema } from "@perch/db";
 import { createInProcessRunner } from "@perch/runner";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { repoIndexJobHandlers } from "../src/jobs/repo-index.ts";
 import { type RunningServer, serve } from "../src/server.ts";
@@ -340,6 +340,68 @@ describe("repo intelligence (task 2.17)", () => {
     expect(embedCalls).toBe(0);
 
     await rule("version: 1");
+    expect((await reindex()).embedded).toBeGreaterThan(0);
+  }, 60_000);
+
+  test("embedding a repository and a question about it are in the ledger, and stop with the budget", async () => {
+    const me = ((await call("/api/me")) as { body: { id: string } }).body.id;
+    const rows = () =>
+      booted.db.db
+        .select()
+        .from(schema.usageEvents)
+        .where(
+          and(eq(schema.usageEvents.workspaceId, ws), eq(schema.usageEvents.modelId, "embed-test")),
+        )
+        .orderBy(schema.usageEvents.ts);
+    const reindex = async () =>
+      (
+        (await call(`/api/workspaces/${ws}/projects/${project}/index`, {
+          method: "POST",
+          json: { wait: true },
+        })) as { body: Indexed }
+      ).body;
+    const ask = async () =>
+      (
+        (await call(`/api/workspaces/${ws}/projects/${project}/codebase?q=retry budget`)) as {
+          body: { hits: Hit[] };
+        }
+      ).body.hits;
+
+    const before = (await rows()).length;
+    embedCalls = 0;
+    expect((await reindex()).embedded).toBeGreaterThan(0);
+    const indexed = (await rows()).slice(before);
+    // One row for each request the provider was sent, under whoever asked for the index.
+    expect(indexed).toHaveLength(embedCalls);
+    for (const row of indexed) {
+      expect(row).toMatchObject({ actorType: "user", actorId: me, provider: "ollama" });
+      expect(row.inputTokens).toBeGreaterThan(0);
+      expect(row.outputTokens).toBe(0);
+    }
+    await ask();
+    const question = (await rows()).slice(before + indexed.length);
+    expect(question).toHaveLength(1);
+    expect(question[0]?.inputTokens).toBe(Math.ceil("retry budget".length / 4));
+
+    // A ceiling that has been reached keeps the rest of the repository at home.
+    const set = (await call(`/api/workspaces/${ws}/budgets`, {
+      method: "PUT",
+      json: { subject_type: "workspace", limit_usd: 0, period: "month" },
+    })) as { status: number; body: { id: string } };
+    expect(set.status).toBe(200);
+    try {
+      embedCalls = 0;
+      const stopped = await reindex();
+      expect(stopped.chunks).toBeGreaterThan(0);
+      expect(stopped.embedded).toBe(0);
+      expect(stopped.embedding_skipped).toContain("budget");
+      // The words still answer.
+      expect((await ask())[0]?.path).toBe("src/retry.ts");
+      expect(embedCalls).toBe(0);
+      expect(await rows()).toHaveLength(before + indexed.length + 1);
+    } finally {
+      await call(`/api/workspaces/${ws}/budgets/${set.body.id}`, { method: "DELETE" });
+    }
     expect((await reindex()).embedded).toBeGreaterThan(0);
   }, 60_000);
 

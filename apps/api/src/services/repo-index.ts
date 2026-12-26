@@ -15,7 +15,7 @@
 import type { Bus } from "@perch/bus";
 import type { Db, ModelProfile, Project, RepoChunk } from "@perch/db";
 import { fsListResultSchema, fsReadResultSchema, type RunnerLink } from "@perch/events";
-import { EmbeddingError } from "@perch/gateway";
+import { type CallUsage, EmbeddingError } from "@perch/gateway";
 import {
   agentsDraft,
   chunkFile,
@@ -39,6 +39,8 @@ import {
   searchWords,
 } from "../repos/repo-index.ts";
 import type { BrainsService } from "./brains.ts";
+import type { BudgetsService } from "./budgets.ts";
+import type { ModelGatewayService } from "./model-gateway.ts";
 import type { PolicyService } from "./policy.ts";
 import { getProject } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
@@ -59,6 +61,9 @@ export type RepoIndexDeps = {
   brains: BrainsService;
   /** Which models may read this project (ADR-0196). */
   policy: Pick<PolicyService, "evaluate">;
+  /** What may still be spent, and where what was spent is written down (ADR-0206). */
+  budgets: Pick<BudgetsService, "check">;
+  usage: Pick<ModelGatewayService, "cost" | "record">;
   log: Logger;
 };
 
@@ -187,7 +192,7 @@ export class RepoIndexService {
       }
     }
 
-    const embedded = await this.addEmbeddings(project, input.userId, chunks);
+    const embedded = await this.addEmbeddings(project, input.userId, chunks, input.by);
     await replaceProjectIndex(this.deps.db, project.id, chunks);
 
     const result: IndexResult = {
@@ -239,14 +244,60 @@ export class RepoIndexService {
     return decision.allow;
   }
 
+  /** Why these texts may not be embedded for this person now, or null when they may (ADR-0148). */
+  private async overBudget(
+    workspaceId: string,
+    userId: string,
+    by: ActorContext,
+  ): Promise<string | null> {
+    const verdict = await this.deps.budgets.check(
+      workspaceId,
+      [{ type: "workspace" }, { type: "user", id: userId }],
+      by,
+    );
+    return verdict.ok ? null : verdict.reason;
+  }
+
+  /** One request to the embedding brain, and its row in the ledger: a model call like any other. */
+  private async embed(
+    profile: ModelProfile,
+    userId: string,
+    texts: readonly string[],
+    by: ActorContext,
+  ): Promise<number[][]> {
+    const record = (used: CallUsage) =>
+      this.deps.usage.record({
+        workspaceId: profile.workspaceId,
+        actorType: "user",
+        actorId: userId,
+        provider: profile.provider,
+        modelId: profile.modelId,
+        inputTokens: used.input,
+        outputTokens: used.output,
+        estimated: used.estimated,
+        costUsd: this.deps.usage.cost(profile, used),
+        by,
+      });
+    try {
+      const { vectors, usage } = await this.deps.brains.embed(profile, userId, texts);
+      await record(usage);
+      return vectors;
+    } catch (error) {
+      if (error instanceof EmbeddingError && error.usage) await record(error.usage);
+      throw error;
+    }
+  }
+
   /**
    * The vectors, when the workspace has a brain for them. A provider that refuses does not fail the
-   * index: the rows go in with no embedding and the words still find them.
+   * index: the rows go in with no embedding and the words still find them. Neither does a budget,
+   * which is asked before every request: a repository is many of them, and any one may be the last.
    */
   private async addEmbeddings(
     project: Project,
     userId: string,
     chunks: IndexedChunk[],
+    by: ActorContext,
   ): Promise<{ count: number; skipped?: string }> {
     const { workspaceId } = project;
     if (chunks.length === 0) return { count: 0 };
@@ -263,8 +314,10 @@ export class RepoIndexService {
     let count = 0;
     for (let at = 0; at < chunks.length; at += EMBED_BATCH) {
       const slice = chunks.slice(at, at + EMBED_BATCH);
+      const refused = await this.overBudget(workspaceId, userId, by);
+      if (refused) return { count, skipped: refused };
       try {
-        const { vectors } = await this.deps.brains.embed(
+        const vectors = await this.embed(
           profile,
           userId,
           slice.map((one) =>
@@ -272,6 +325,7 @@ export class RepoIndexService {
               ? `${one.path} ${one.symbol}\n${one.content}`
               : `${one.path}\n${one.content}`,
           ),
+          by,
         );
         for (let i = 0; i < slice.length; i++) {
           const chunk = slice[i];
@@ -317,12 +371,14 @@ export class RepoIndexService {
     input: { project: Project; userId: string; query: string },
     limit: number,
   ): Promise<Hit[]> {
-    const profile = await this.embeddingProfile(input.project.workspaceId);
+    const { workspaceId } = input.project;
+    const by: ActorContext = { actor: { type: "user", id: input.userId }, meta: {} };
+    const profile = await this.embeddingProfile(workspaceId);
     if (!profile || !(await this.mayRead(input.project, profile))) return [];
     if (!(await this.deps.brains.usable(profile, input.userId))) return [];
+    if (await this.overBudget(workspaceId, input.userId, by)) return [];
     try {
-      const { vectors } = await this.deps.brains.embed(profile, input.userId, [input.query]);
-      const [vector] = vectors;
+      const [vector] = await this.embed(profile, input.userId, [input.query], by);
       if (!vector) return [];
       return await searchVector(this.deps.db, {
         projectId: input.project.id,
