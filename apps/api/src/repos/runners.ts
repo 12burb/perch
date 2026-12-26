@@ -186,17 +186,15 @@ export async function revokeOtherRunnerTokens(
   return rows.length;
 }
 
-/** Puts a live token's end off; one that was revoked, or has ended, stays as it is. */
+/** Puts a token's end off; one that was revoked stays as it is. */
 export async function extendRunnerToken(db: Db, id: string, expiresAt: Date): Promise<void> {
-  const now = new Date();
   await db
     .update(runnerTokens)
-    .set({ expiresAt, updatedAt: now })
+    .set({ expiresAt, updatedAt: new Date() })
     .where(
       and(
         eq(runnerTokens.id, id),
         isNull(runnerTokens.revokedAt),
-        gt(runnerTokens.expiresAt, now),
         lt(runnerTokens.expiresAt, expiresAt),
       ),
     );

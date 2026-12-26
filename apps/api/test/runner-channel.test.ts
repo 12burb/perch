@@ -15,6 +15,7 @@ import {
   authenticateRunnerToken,
   callBudget,
   createRunner,
+  listRunnersForWorkspace,
   mintRunnerToken,
   RUNNER_TOKEN_TTL_MS,
   revokeRunnerToken,
@@ -535,12 +536,34 @@ describe("runner control channel (task 1.1)", () => {
     while ((await left()) < 3 * day && Date.now() < deadline) await Bun.sleep(50);
     expect(await left()).toBeGreaterThan(RUNNER_TOKEN_TTL_MS - 60_000);
 
-    // Away for longer than that it ends, and whoever starts it is told what happened.
+    // One that was connected for longer than its token had, before an api renewed any: what counts is
+    // when it was last there, so the upgrade that brings the renewal does not turn it away.
     await client.close();
+    const overdue = new Date(Date.now() - 5 * day);
     await booted.db.db
       .update(schema.runnerTokens)
-      .set({ expiresAt: new Date(Date.now() - 1_000) })
+      .set({ expiresAt: overdue })
       .where(eq(schema.runnerTokens.id, minted.row.id));
+    const [listed] = await listRunnersForWorkspace(booted.db.db, booted.runners, workspaceId).then(
+      (rows) => rows.filter((row) => row.id === runner.id),
+    );
+    expect(listed?.tokenExpiresAt?.getTime()).toBeGreaterThan(Date.now() + 29 * day);
+    const back = machine();
+    await back.registered();
+    expect(await left()).toBeGreaterThan(RUNNER_TOKEN_TTL_MS - 60_000);
+    await back.close();
+
+    // Away for longer than a month it ends, and whoever starts it is told what happened.
+    await until(() => !booted.runners.get(runner.id), 5_000);
+    await until(async () => (await runnerRow(runner.id)).status === "offline", 5_000);
+    await booted.db.db
+      .update(schema.runnerTokens)
+      .set({ expiresAt: overdue })
+      .where(eq(schema.runnerTokens.id, minted.row.id));
+    await booted.db.db
+      .update(schema.runners)
+      .set({ lastSeenAt: new Date(Date.now() - 31 * day) })
+      .where(eq(schema.runners.id, runner.id));
     await expect(machine().registered()).rejects.toThrow(/not connected for a month/);
     // Nothing brings back one that was revoked.
     await booted.db.db
@@ -579,6 +602,26 @@ describe("runner control channel (task 1.1)", () => {
     expect(said.filter((line) => line.startsWith("desk: error")).join()).toContain(
       'another machine connected with this token (\\"laptop\\")',
     );
-    await laptop.close();
+
+    // One from before runners said which machine they are: that is another one, too.
+    const Ctor = WebSocket as unknown as new (
+      url: string,
+      options: { headers: Record<string, string> },
+    ) => WebSocket;
+    const old = new Ctor(`${running.url.replace("http", "ws")}/api/runner`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    old.onopen = () =>
+      old.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "runner.register",
+          params: { name: "old", kind: "local", capabilities: {}, versions: {} },
+        }),
+      );
+    await until(() => laptop.status === "closed", 3_000);
+    await until(() => booted.runners.get(runner.id)?.link.info.name === "old", 3_000);
+    old.close();
   }, 20_000);
 });

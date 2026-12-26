@@ -8116,6 +8116,8 @@ token ended after a month however much it was used.
   one is not started in its place: whoever needs it does that.
 - **A connect token is renewed by use** and is for one machine. The month stays, as the time after which a
   machine nobody uses can no longer connect; the Environments page names the day while the machine is away.
+  It is counted from when the machine was last connected also where the token's own date is earlier, so a
+  machine that was connected for longer than that before this is not turned away by the upgrade.
   Runners say which process they are (`instance`), and the older of two machines is closed with code 4409,
   which a runner does not come back from. ADR-0163's rule that the newer registration wins is unchanged.
 - **Capability tokens are held to the api's clock**, sent in the answer to `runner.register` and carried on

@@ -87,6 +87,15 @@ export async function mayServe(db: Db, runner: Runner | null): Promise<boolean> 
 }
 
 /**
+ * When a connect token ends: on its own date, or a month after its machine was last connected where that
+ * is later, as it is for one that was connected for weeks before any api renewed it (ADR-0205).
+ */
+function tokenEnd(expiresAt: Date, lastSeenAt: Date | null): Date {
+  const month = (lastSeenAt?.getTime() ?? 0) + RUNNER_TOKEN_TTL_MS;
+  return new Date(Math.max(expiresAt.getTime(), month));
+}
+
+/**
  * What a connect token opens: the runner it belongs to and the token itself, or why nothing. Only a
  * token that has run out is told apart from one that was never any good: whoever has it had the
  * machine, and has to know what to do about it.
@@ -100,7 +109,8 @@ export async function runnerCredential(
   const found = await findRunnerTokenByHash(db, hashToken(token));
   if (!found || found.token.revokedAt) return "invalid";
   if (!(await mayServe(db, found.runner))) return "invalid";
-  return found.token.expiresAt.getTime() <= now.getTime() ? "expired" : found;
+  const ends = tokenEnd(found.token.expiresAt, found.runner.lastSeenAt);
+  return ends.getTime() <= now.getTime() ? "expired" : found;
 }
 
 /**
@@ -215,7 +225,7 @@ export async function listRunnersForWorkspace(
   workspaceId: string,
 ): Promise<RunnerView[]> {
   const rows = await listRunnersVisibleTo(db, workspaceId);
-  const ends = await tokenEndsOf(
+  const tokens = await tokenEndsOf(
     db,
     rows.filter((row) => row.kind !== "hosted").map((row) => row.id),
   );
@@ -227,6 +237,7 @@ export async function listRunnersForWorkspace(
   };
   return rows.map((row) => {
     const live = registry.get(row.id);
+    const ends = tokens.get(row.id);
     return {
       id: row.id,
       workspaceId: row.workspaceId,
@@ -236,7 +247,7 @@ export async function listRunnersForWorkspace(
       ownerUserId: row.ownerUserId,
       capabilities: row.capabilities,
       lastSeenAt: row.lastSeenAt,
-      tokenExpiresAt: ends.get(row.id) ?? null,
+      tokenExpiresAt: ends ? tokenEnd(ends, row.lastSeenAt) : null,
       createdAt: row.createdAt,
       connected: live !== undefined,
       load: live?.load ?? {},

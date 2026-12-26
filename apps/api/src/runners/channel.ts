@@ -259,11 +259,12 @@ export function createRunnerChannel(
     );
     session.link = link;
     // Another machine with the same token, not this one on a new socket: it is told so, or it would
-    // take its place back in a second, and so on for ever.
+    // take its place back in a second, and so on for ever. A runner too old to say which it is cannot
+    // be told; one that comes after a newer one is another.
     for (const other of sessions) {
       const theirs = other.link?.info.instance;
       if (other === session || other.runner.id !== session.runner.id || !theirs) continue;
-      if (params.data.instance && theirs !== params.data.instance) {
+      if (theirs !== params.data.instance) {
         other.log.warn({ name: params.data.name }, "another machine is using this runner's token");
         other.ws.close(RUNNER_REPLACED_CLOSE, replacedBy(params.data.name));
       }
