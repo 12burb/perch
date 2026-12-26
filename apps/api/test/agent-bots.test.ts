@@ -393,6 +393,14 @@ describe("agent bots (task 3.7)", () => {
     expect(stopped?.text).toContain("keys.txt, so nothing was committed");
     expect(git(dir, "status", "--porcelain")).toBe("?? keys.txt");
     expect(git(github.bare, "rev-list", "--count", `main..${branch}`)).toBe("1");
+    // Nor is what is too large to be read: what somebody installed, as often as not.
+    rmSync(join(dir, "keys.txt"));
+    writeFileSync(join(dir, "large.txt"), "a line of it\n".repeat(400_000));
+    await booted.bus.publish("session.done", { workspaceId: ws, sessionId: session.id, seq: 1 });
+    const unread = (await waitForBlocks(rootId, "diff_card", 3))[2];
+    expect(unread?.summary).toBe("Done, but not shipped.");
+    expect(unread?.text).toContain("could not be checked and is not committed");
+    expect(git(dir, "status", "--porcelain")).toBe("?? large.txt");
 
     const at = git(checkout(), "rev-parse", "HEAD");
     const untouched = () => {
