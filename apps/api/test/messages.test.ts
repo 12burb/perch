@@ -162,6 +162,98 @@ describe("messages (task 2.2)", () => {
     expect(newer.body.messages.map((m) => m.id)).toEqual([second.body.id]);
   });
 
+  test("a message sent again with its client id is the message that is already there", async () => {
+    const path = `/api/workspaces/${ws}/channels/${channel}/messages`;
+    const clientId = Bun.randomUUIDv7();
+    const said = { text: `did this arrive? <@${robin.handle}>`, client_id: clientId };
+    const send = (cookie: string, json: unknown) =>
+      call(path, cookie, { method: "POST", json }) as Promise<{
+        status: number;
+        body: MessageBody;
+      }>;
+    const mentions = async () =>
+      ((await call(`/api/workspaces/${ws}/channels`, robin.cookie)) as Channels).body.channels.find(
+        (one) => one.id === channel,
+      )?.mentions ?? 0;
+    const before = await mentions();
+    const told: string[] = [];
+    const stop = booted.bus.subscribe("message.created", (event) => {
+      told.push(event.payload.messageId);
+    });
+
+    // The answer was lost, so the client asks again; and once more, both at the same moment.
+    const first = await send(wren.cookie, said);
+    const again = await Promise.all([send(wren.cookie, said), send(wren.cookie, said)]);
+    stop();
+    expect([first, ...again].map((one) => one.status)).toEqual([201, 201, 201]);
+    expect(new Set([first, ...again].map((one) => one.body.id)).size).toBe(1);
+    expect(told).toEqual([first.body.id]);
+    expect(await mentions()).toBe(before + 1);
+    // The end of the id is the client's own, which is how it knows the message when it sees it.
+    expect(first.body.id.slice(19)).toBe(clientId.slice(19));
+
+    // It is still the same message after an edit, and nobody else's message is taken for it.
+    await call(`/api/workspaces/${ws}/messages/${first.body.id}`, wren.cookie, {
+      method: "PATCH",
+      json: { text: "it did" },
+    });
+    const late = await send(wren.cookie, said);
+    expect(late.body.id).toBe(first.body.id);
+    expect(late.body.blocks[0]?.text).toBe("it did");
+    const theirs = await send(robin.cookie, { ...said, text: "mine" });
+    expect(theirs.status).toBe(201);
+    expect(theirs.body.id).not.toBe(first.body.id);
+
+    // Not a time-ordered id: there is no telling how far back to look for the first one.
+    expect((await send(wren.cookie, { ...said, client_id: crypto.randomUUID() })).status).toBe(422);
+  });
+
+  test("messages are read by id, replies and all, and only out of the channel asked", async () => {
+    const root = await say(wren.cookie, "by id");
+    const reply = await say(robin.cookie, "me too", root.body.id);
+    const other = (await call(`/api/workspaces/${ws}/channels`, wren.cookie, {
+      method: "POST",
+      json: { type: "private", name: "by-id-elsewhere" },
+    })) as { body: { id: string } };
+    const elsewhere = (await call(
+      `/api/workspaces/${ws}/channels/${other.body.id}/messages`,
+      wren.cookie,
+      { method: "POST", json: { text: "not in general" } },
+    )) as { body: MessageBody };
+    const ids = [reply.body.id, elsewhere.body.id, root.body.id].join(",");
+    const found = (await call(
+      `/api/workspaces/${ws}/channels/${channel}/messages?ids=${ids}`,
+      wren.cookie,
+    )) as Listing;
+    expect(found.status).toBe(200);
+    expect(found.body.messages.map((one) => one.id)).toEqual([root.body.id, reply.body.id]);
+    expect(
+      (await call(`/api/workspaces/${ws}/channels/${channel}/messages?ids=nope`, wren.cookie))
+        .status,
+    ).toBe(422);
+  });
+
+  test("a long thread is read a page at a time, from its end to its first reply", async () => {
+    const root = await say(wren.cookie, "a long one");
+    const replies: string[] = [];
+    for (let i = 0; i < 7; i += 1) {
+      replies.push((await say(wren.cookie, `reply ${i}`, root.body.id)).body.id);
+    }
+    const page = async (query: string) => {
+      const res = (await call(
+        `/api/workspaces/${ws}/messages/${root.body.id}/thread?${query}`,
+        wren.cookie,
+      )) as Listing;
+      return res.body.messages.map((one) => one.id);
+    };
+    // The newest replies, with what they answer in front of them.
+    expect(await page("limit=3")).toEqual([root.body.id, ...replies.slice(4)]);
+    // Then the replies alone, further back each time.
+    expect(await page(`limit=3&before=${replies[4]}`)).toEqual(replies.slice(1, 4));
+    expect(await page(`limit=3&before=${replies[1]}`)).toEqual(replies.slice(0, 1));
+    expect(await page(`limit=3&after=${replies[2]}`)).toEqual(replies.slice(3, 6));
+  });
+
   test("editing keeps what it said before; only the author may", async () => {
     const posted = await say(wren.cookie, "a first draft");
     const edited = (await call(`/api/workspaces/${ws}/messages/${posted.body.id}`, wren.cookie, {

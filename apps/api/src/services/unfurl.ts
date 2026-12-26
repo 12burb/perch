@@ -14,6 +14,7 @@ import { findChannelByName, memberChannelIds } from "../repos/channels.ts";
 import { getMessage } from "../repos/messages.ts";
 import { findProject, findProjectByKey } from "../repos/projects.ts";
 import { getSession } from "../repos/sessions.ts";
+import { messagePath } from "./messages.ts";
 
 const { codingSessions, workspaces, users } = schema;
 
@@ -194,7 +195,7 @@ async function messageCard(
     kind: "message",
     title: author?.name ?? "Someone",
     subtitle: said.length > 140 ? `${said.slice(0, 137)}…` : said || card.title,
-    url: card.url,
+    url: messagePath(await slugOf(deps, who.workspaceId), message),
   };
 }
 

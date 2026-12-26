@@ -4,7 +4,7 @@
  * and a page cannot slip when two messages land in the same instant.
  */
 import type { Db, Message, MessageBlock, MessageEdit } from "@perch/db";
-import { schema } from "@perch/db";
+import { newId, schema } from "@perch/db";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
 import { storable } from "./storable.ts";
 
@@ -30,6 +30,8 @@ type ListOptions = {
   limit?: number | undefined;
   /** A thread's replies rather than the channel's own messages. */
   threadRootId?: string | undefined;
+  /** Just these messages of the channel, replies included: what an event said has changed. */
+  ids?: string[] | undefined;
 };
 
 function decorate(
@@ -64,9 +66,10 @@ export async function listMessages(
   userId: string,
   options: ListOptions = {},
 ): Promise<MessageRow[]> {
-  const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
+  const limit = Math.min(Math.max(options.limit ?? 50, options.ids?.length ?? 1), 200);
   const where = [eq(messages.channelId, channelId)];
-  if (options.threadRootId) where.push(eq(messages.threadRootId, options.threadRootId));
+  if (options.ids) where.push(inArray(messages.id, options.ids));
+  else if (options.threadRootId) where.push(eq(messages.threadRootId, options.threadRootId));
   else where.push(isNull(messages.threadRootId));
   if (options.before) where.push(lt(messages.id, options.before));
   if (options.after) where.push(gt(messages.id, options.after));
@@ -216,6 +219,52 @@ export async function getMessageRow(
   return decorated ?? null;
 }
 
+/**
+ * How much of a message's id its author's client made: the last two groups, which are random in a
+ * UUIDv7. The rest is the api's own time, so ids still sort by when a message was stored
+ * (ADR-0208).
+ */
+const CLIENT_PART = 17;
+const clientPart = (id: string) => id.slice(-CLIENT_PART).toLowerCase();
+
+/** How far a client's clock may be behind before a message it sends again is not recognized. */
+const CLOCK_SLACK_MS = 24 * 3600 * 1000;
+
+/** When a UUIDv7 was made, by the clock of whoever made it. */
+function madeAt(uuidv7: string): number {
+  return Number.parseInt(uuidv7.slice(0, 8) + uuidv7.slice(9, 13), 16);
+}
+
+/**
+ * The message this client id was already stored as, if it was. Asked inside the transaction that
+ * would insert it, and one at a time per client id: of two requests for one message the second waits
+ * for the first, and finds what it wrote.
+ */
+export async function alreadySent(
+  tx: Db,
+  input: { channelId: string; userId: string; clientId: string },
+): Promise<Message | null> {
+  const lock = `message:${input.channelId}:${input.userId}:${clientPart(input.clientId)}`;
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lock}, 0))`);
+  // No further back than the client made the id, which is what keeps this a look at one channel's
+  // latest messages (messages_channel_created_idx).
+  const since = new Date(Math.min(Date.now(), madeAt(input.clientId)) - CLOCK_SLACK_MS);
+  const [row] = await tx
+    .select()
+    .from(messages)
+    .where(
+      and(
+        eq(messages.channelId, input.channelId),
+        gt(messages.createdAt, since),
+        eq(messages.authorType, "user"),
+        eq(messages.authorId, input.userId),
+        sql`right(${messages.id}::text, ${CLIENT_PART}::int) = ${clientPart(input.clientId)}`,
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 export async function insertMessage(
   db: Db,
   values: {
@@ -225,11 +274,18 @@ export async function insertMessage(
     authorType: "user" | "bot" | "system";
     authorId: string;
     blocks: MessageBlock[];
+    /** The id its author's client gave it before it was sent: see `alreadySent`. */
+    clientId?: string | undefined;
   },
 ): Promise<Message> {
+  const { clientId, ...rest } = values;
   const [row] = await db
     .insert(messages)
-    .values({ ...values, blocks: storable(values.blocks) })
+    .values({
+      ...rest,
+      blocks: storable(values.blocks),
+      ...(clientId ? { id: `${newId().slice(0, -CLIENT_PART)}${clientPart(clientId)}` } : {}),
+    })
     .returning();
   if (!row) throw new Error("message insert returned no row");
   // A thread's root carries the count the channel shows beside it.

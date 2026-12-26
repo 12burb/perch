@@ -21,7 +21,7 @@ import type { FetchLike } from "../net/outbound.ts";
 import { findMember, getChannel } from "../repos/channels.ts";
 import { getMessage, usersByHandle } from "../repos/messages.ts";
 import { findMembership } from "../repos/workspaces.ts";
-import { mentionedHandles, spokenBlocks } from "../services/messages.ts";
+import { mentionedHandles, messagePath, spokenBlocks } from "../services/messages.ts";
 import { notify, type PushDeps, type PushMessage } from "../services/push.ts";
 
 const { users, workspaces } = schema;
@@ -83,7 +83,7 @@ async function pushFor(
   const note: PushMessage = {
     title: `${author?.name ?? "Someone"} in #${channel.name ?? "a channel"}`,
     body: preview(message.blocks),
-    url: `/${workspace?.slug ?? message.workspaceId}/home/${channel.id}`,
+    url: messagePath(workspace?.slug ?? message.workspaceId, message),
     // One notification per channel: ten mentions in a row replace each other on the phone.
     tag: `channel:${channel.id}`,
   };

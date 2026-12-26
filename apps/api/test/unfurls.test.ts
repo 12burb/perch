@@ -153,6 +153,7 @@ describe("unfurls (task 2.3)", () => {
       kind: "message",
       title: "Wren",
       subtitle: "starting on project:NEST in channel:general",
+      url: `/${slug}/home/${publicChannel}?message=${said.body.id}`,
     });
   }, 60_000);
 

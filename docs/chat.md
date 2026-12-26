@@ -84,8 +84,9 @@ path on this origin.
 | Route | Does |
 |---|---|
 | `GET …/channels/{c}/messages?before&after&limit` | a page, oldest first |
-| `POST …/channels/{c}/messages` | `{text \| blocks, thread_root_id?}` |
-| `GET …/messages/{m}/thread` | a thread: its root and everything hanging off it |
+| `GET …/channels/{c}/messages?ids=a,b,…` | these messages of the channel, replies included (at most 100) |
+| `POST …/channels/{c}/messages` | `{text \| blocks, thread_root_id?, client_id?}` |
+| `GET …/messages/{m}/thread?before&after&limit` | a thread: its root and its newest replies (200 unless `limit` says fewer); with `before` or `after`, that page of the replies alone |
 | `PATCH …/messages/{m}` | `{text \| blocks}` to edit, `{pinned}`, `{bookmarked}` |
 | `DELETE …/messages/{m}` | take it down |
 | `GET …/messages/{m}/edits` | what it said before |
@@ -95,6 +96,23 @@ path on this origin.
 Paging is by message id. Ids are UUIDv7 (ADR-0025), so `before` is "older than this" and `after` is
 "newer than this" with no cursor of its own, and two messages written in the same instant cannot
 make a page slip.
+
+### Sending the same message twice
+
+A request can be answered into a connection that is gone: the message is stored and its author's
+client hears an error. So a `POST` may carry a `client_id`, a UUIDv7 the client makes when the message
+is written. Sent again with the same one it answers with the message that is already there: one row,
+one mention, one `message.created`, however often it is sent and also when two of them arrive at the
+same moment. The stored id is the api's own time and the client id's last two groups (17 characters),
+so a client also knows its message when it sees it in the flow before it has had an answer
+(ADR-0208). Without a `client_id` every `POST` is a new message, as it always was. Storing a message,
+counting its reply and counting its mentions are one transaction: an error means nothing was said.
+
+### The address of a message
+
+`/<workspace>/home/<channel>?message=<id>` opens a channel at a message, and in its thread when it is
+a reply; `?thread=<root id>` opens the channel with that thread beside it. It is what an inbox item, a
+push notification, a message's unfurl card and "Open full" in search point at.
 
 ### Threads
 
