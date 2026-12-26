@@ -286,7 +286,7 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
         headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" },
       });
     }
-    if (c.req.header("upgrade")?.toLowerCase() === "websocket") {
+    if (isUpgrade(c)) {
       if (!upgrade) throw PerchError.conflict("this instance cannot proxy preview sockets");
       resolved.set(c.req.raw, found);
       return upgrade(c, next) as Promise<Response | undefined>;
@@ -386,6 +386,14 @@ export function registerPathPreviews(app: Hono<AppEnv>, deps: Deps, wsServer?: W
     const url = new URL(c.req.url);
     const target = parsePreviewPath(url.pathname, url.search);
     if (!target) throw PerchError.notFound("preview");
+    // Everything a preview serves is inside its own directory. Its address without the last slash is
+    // in the one above, which a workspace's previews share: a script served there could be a service
+    // worker over all of them, and a browser takes none from a redirect. Relative links want the
+    // slash too. A socket has no directory, and nothing follows a redirect to open one.
+    if (/^\/p\/[^/]+\/[^/]+$/.test(url.pathname) && !isUpgrade(c)) {
+      c.header("cache-control", "no-store");
+      return c.redirect(`${target.prefix}/${url.search}`, 308);
+    }
     // Perch's session cookie does reach another port of its host. It says that a member is looking,
     // and that is all it does here: this listener has nothing else to do as them.
     await authenticate(deps)(c, async () => {});
@@ -403,6 +411,11 @@ export function registerPathPreviews(app: Hono<AppEnv>, deps: Deps, wsServer?: W
 const LEAVING_WORKER = `self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.registration.unregister()));
 `;
+
+/** A socket being opened: HMR's, or the app's own. */
+function isUpgrade(c: Context<AppEnv>): boolean {
+  return c.req.header("upgrade")?.toLowerCase() === "websocket";
+}
 
 /** Somebody opening an address, rather than a page fetching one. Older browsers do not say. */
 function isNavigation(c: Context<AppEnv>): boolean {

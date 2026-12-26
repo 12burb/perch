@@ -106,6 +106,31 @@ describe("a path preview runs on an origin of its own", () => {
     const seen = await fetch(`${previews}/p/${ws}/${devPort}/whoami`, { headers: { cookie } });
     expect(await seen.json()).toEqual({ cookie: null });
   });
+
+  test("nothing is served one level up from a preview, where the others are", async () => {
+    // A script there would be in the directory all of a workspace's previews share, which is as far
+    // as a service worker may reach; and a page's relative links would leave its preview.
+    const before = world.asked.length;
+    const headers: Record<string, string> = { cookie };
+    const at = `/p/${ws}/${devPort}`;
+    for (const [asked, init, to] of [
+      [at, { headers }, at],
+      [at, { headers, method: "POST" }, at],
+      [at, { headers: { ...headers, "service-worker": "script" } }, at],
+      // A port spelled another way is no other address.
+      [`/p/${ws}/05173`, { headers }, `/p/${ws}/5173`],
+    ] as [string, RequestInit, string][]) {
+      const res = await fetch(`${previews}${asked}?a=1&b=%2F`, { ...init, redirect: "manual" });
+      expect(res.status, asked).toBe(308);
+      expect(res.headers.get("location")).toBe(`${to}/?a=1&b=%2F`);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(await res.text()).toBe("");
+    }
+    expect(world.asked.slice(before)).toEqual([]);
+    const followed = await fetch(`${previews}${at}?a=1`, { headers });
+    expect(followed.status).toBe(200);
+    expect(world.asked.slice(before)).toEqual(["/?a=1"]);
+  });
 });
 
 describe("getting in without Perch's cookie", () => {

@@ -7651,9 +7651,12 @@ was opened, so a share outlived its maker's membership and a socket outlived any
   address. The preview listener refuses a request whose Host is Perch's own, which is what a proxy that
   leads `/p/` there would send; the price is that a proxy has to keep the port in `Host`.
 - **What a dev server answers stays with its preview**, on both lanes: no `Set-Cookie` by a name Perch
-  uses, no `Domain`, no `Clear-Site-Data`, and in path mode no `Service-Worker-Allowed`. Cookies and
-  authorization still never go upstream. Redirects through the tunnel are moved under the prefix, as
-  they were on the direct lane.
+  uses, no `Domain`, no `Clear-Site-Data`, and in path mode no `Service-Worker-Allowed`. In path mode
+  nothing is served at `/p/<workspace>/<port>` either, only under it: that address is in the directory
+  which the workspace's previews share, and how far a service worker reaches goes by the directory its
+  script is in. It is a 308 to the same address with the slash, and a browser takes no worker from a
+  redirect. Cookies and authorization still never go upstream. Redirects through the tunnel are moved
+  under the prefix, as they were on the direct lane.
 - **Admission** is the ticket, a share, or Perch's session cookie where it arrives, which lets a member
   look and does nothing more. In path mode the ticket's and the share's cookies have the preview's path,
   so two previews keep out of each other's way. On a hostname of its own over https they are
