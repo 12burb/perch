@@ -440,6 +440,8 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   const stopInbox = startInboxSubscriber({ bus, db, log });
   // What a runner that was away has to remove of projects deleted meanwhile (ADR-0205).
   const stopRemovals = startRemovals({ db: db.db, bus, registry: runners, log });
+  // And the rounds it still has from before this process, which nobody follows any more.
+  const stopWatching = sessions.watchRunners();
   // A session an agent bot opened reports back into the thread it came from (task 3.7).
   const stopAgentBots = agentBots.start();
   // And the board follows the sessions doing its items, so nobody drags a card (task 3.13).
@@ -491,6 +493,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       stopBackground();
       shells.stop();
       stopRemovals();
+      stopWatching();
       testingLoop.close();
       sessions.close();
       await credentials.stop();

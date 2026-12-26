@@ -7,7 +7,7 @@
  */
 
 import { context, type Span, trace } from "@opentelemetry/api";
-import type { Bus } from "@perch/bus";
+import type { Bus, Unsubscribe } from "@perch/bus";
 import type {
   Bot,
   CodingSession,
@@ -407,6 +407,40 @@ export class SessionService {
   /** Whether a round is running (or waiting on a permission) for the session right now. */
   running(sessionId: string): boolean {
     return this.rounds.has(sessionId);
+  }
+
+  /**
+   * A runner outlives the api, and so does a round on it. One that an earlier api left was marked
+   * interrupted (ADR-0177): nobody follows it, or can answer what it asks, and one that waits for an
+   * answer would keep its runner's container up for good (ADR-0205). So a runner that registers is told
+   * to stop the rounds this process has none of.
+   */
+  watchRunners(): Unsubscribe {
+    const { bus, registry } = this.deps;
+    return bus.subscribe("runner.registered", (event) => {
+      const link = registry.get(event.payload.runnerId)?.link;
+      if (!link) return;
+      // Its first heartbeat follows at once, and names the sessions it has.
+      const off = link.onNotification((said) => {
+        if (said.method !== "runner.heartbeat") return;
+        off();
+        void this.stopUnfollowed(link, said.params.sessions).catch((error: unknown) => {
+          this.deps.log.warn({ err: error, runnerId: link.id }, "old rounds were not looked up");
+        });
+      });
+    });
+  }
+
+  /** A session without a round has nothing to stop, and stays open on its runner like the others. */
+  private async stopUnfollowed(link: RunnerLink, sessionIds: readonly string[]): Promise<void> {
+    for (const id of sessionIds) {
+      const session = await this.get(id);
+      if (!session || this.rounds.has(id) || this.starting.has(id)) continue;
+      const ctx = { workspace_id: session.workspaceId, user_id: session.userId };
+      await link.call("session.cancel", { ...ctx, session_id: id }).catch((error: unknown) => {
+        this.deps.log.warn({ err: error, sessionId: id }, "an old round was not stopped");
+      });
+    }
   }
 
   /** The permission waiting for an answer, when one is. */

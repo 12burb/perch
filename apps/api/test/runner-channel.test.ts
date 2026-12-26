@@ -8,6 +8,8 @@ import type { BusEvent } from "@perch/events";
 import { connectRunner } from "@perch/runner";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { insertProject } from "../src/repos/projects.ts";
+import { insertSession } from "../src/repos/sessions.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import {
   authenticateRunnerToken,
@@ -62,9 +64,9 @@ async function runnerRow(id: string) {
   return row;
 }
 
-async function until(predicate: () => boolean, ms: number): Promise<void> {
+async function until(predicate: () => boolean | Promise<boolean>, ms: number): Promise<void> {
   const started = Date.now();
-  while (!predicate()) {
+  while (!(await predicate())) {
     if (Date.now() - started > ms) throw new Error("timed out");
     await Bun.sleep(10);
   }
@@ -406,6 +408,90 @@ describe("runner control channel (task 1.1)", () => {
       await untilIdle(false);
       await link.call("preview.stop", { ...asked, project });
       await untilIdle(true);
+    } finally {
+      await client.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("a round an earlier api left waiting for an answer does not keep its runner busy for ever (ADR-0205)", async () => {
+    const { db } = booted.db;
+    const runner = await createRunner(db, { workspaceId, kind: "hosted", name: "left" });
+    const { token } = await mintRunnerToken(db, runner.id);
+    const root = mkdtempSync(join(tmpdir(), "perch-left-"));
+    const fixture = join(import.meta.dir, "..", "..", "runner", "test", "fixtures", "acp-agent.ts");
+    const user_id = (await db.select().from(schema.users).limit(1))[0]?.id ?? "";
+    const project = await insertProject(db, {
+      workspaceId,
+      key: "left",
+      name: "Left",
+      source: "empty",
+      createdBy: user_id,
+    });
+    mkdirSync(join(root, workspaceId, project.id), { recursive: true });
+    const session = await insertSession(db, {
+      workspaceId,
+      projectId: project.id,
+      runnerId: runner.id,
+      userId: user_id,
+      engine: "acp",
+      model: { provider: "engine", modelId: "default" },
+      mode: "build",
+      title: null,
+    });
+    const client = connectRunner({
+      apiUrl: running.url,
+      token,
+      name: "left",
+      kind: "hosted",
+      reconnect: { minMs: 20, maxMs: 50 },
+      portsIntervalMs: 0,
+      handlerOptions: {
+        projects: { root },
+        sessions: {
+          agents: { fake: { name: "Fake", command: process.execPath, args: [fixture] } },
+          defaultAgent: "fake",
+          idleMs: 2_000,
+        },
+      },
+    });
+    try {
+      await client.registered();
+      const link = booted.runners.get(runner.id)?.link;
+      if (!link) throw new Error("no link");
+      // What the api before this one had going, which this one has no round of.
+      let asked = false;
+      link.onNotification(({ method, params }) => {
+        asked ||=
+          method === "session.event" && "event" in params && params.event.type === "permission";
+      });
+      const ctx = { workspace_id: workspaceId, user_id, session_id: session.id };
+      await runnerCall(
+        link,
+        "session.create",
+        {
+          ...ctx,
+          project: project.id,
+          engine: "acp",
+          model: { provider: "engine", modelId: "default" },
+          mode: "build",
+        },
+        { timeoutMs: 20_000 },
+      );
+      await link.call("session.send", { ...ctx, turn: { text: "edit" } });
+      await until(() => asked, 10_000);
+      // Its runner's own limit does not end it: somebody may still answer.
+      await Bun.sleep(3_000);
+      expect(booted.runners.get(runner.id)?.sessions).toEqual([session.id]);
+
+      await link.close();
+      const now = () => {
+        const entry = booted.runners.get(runner.id);
+        return entry && entry.link !== link ? entry.sessions : undefined;
+      };
+      await until(() => now()?.[0] === session.id, 5_000);
+      await until(() => now()?.length === 0, 15_000);
+      await until(async () => (await runnerRow(runner.id)).idleSince !== null, 5_000);
     } finally {
       await client.close();
       rmSync(root, { recursive: true, force: true });

@@ -114,8 +114,9 @@ that mounts the Docker socket) runs the hosted runners:
   open (the agent closes one nobody has used for half an hour), no terminal, no server on a port, no
   call in flight. After `PERCH_RUNNER_IDLE_MINUTES` (30) of that the supervisor stops and removes the
   container, and whatever needs it next starts a new one. A dev server or a job left running in a
-  terminal keeps it up for as long as it runs. A runner that had work when it was last heard of keeps
-  its container for a day: it may be the api that is away.
+  terminal keeps it up for as long as it runs, and so does an agent that waits for somebody's answer; the
+  rounds that a restart of the api interrupted are stopped when the runner is back. A runner that had
+  work when it was last heard of keeps its container for a day: it may be the api that is away.
 - **One thing at a time.** Starting and stopping a workspace's container take turns, so a runner that is
   asked for while it is being stopped is there afterwards. A container that cannot be stopped is logged
   and tried again a minute later, and one that somebody removed is forgotten; neither holds up the rest.

@@ -8084,7 +8084,9 @@ token ended after a month however much it was used.
   started it: work left running on purpose is why somebody has a hosted runner. A session counts until the
   runner closes it, half an hour after its last round, so a container goes about an hour after somebody
   stops. A call counts too, and one that comes after nothing is said at once: the 15 s between two
-  heartbeats would be long enough to stop a container in the middle of it. A runner that was busy when
+  heartbeats would be long enough to stop a container in the middle of it. A round that an earlier api
+  left is work for nobody (ADR-0177), and one waiting for an answer would hold its container for good, so a
+  runner that registers is told to stop the rounds this api does not have. A runner that was busy when
   last heard of and is silent keeps its container for a day; it may be the api that is away.
 - **Whoever needs a runner starts it, and waits.** `projectRunnerLink`, the one place every caller gets a
   runner from, asks the supervisor and waits, 90 s at the most. That is a start (seconds), and 45 s
