@@ -116,6 +116,8 @@ export type BootOptions = {
   recover?: boolean;
   /** How often the merge queue looks for work nothing is moving (tests shorten it). */
   mergeQueueResumeMs?: number;
+  /** The same for a race. */
+  raceResumeMs?: number;
 };
 
 export type Booted = Deps & {
@@ -342,7 +344,16 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     ...(options.mergeQueueResumeMs ? { resumeEveryMs: options.mergeQueueResumeMs } : {}),
   });
   // The same task on several engines at once, compared and decided (task 3.16).
-  const races = new RaceService({ db, bus, log, sessions, mergeQueue, registry: runners });
+  const races = new RaceService({
+    db,
+    bus,
+    log,
+    sessions,
+    mergeQueue,
+    policy,
+    registry: runners,
+    ...(options.raceResumeMs ? { resumeEveryMs: options.raceResumeMs } : {}),
+  });
   // A run nobody is watching, reporting as one card and waking a phone only when it has to
   // (spec §5.7; task 3.17).
   const background = new BackgroundService({
@@ -450,11 +461,14 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   const stopBackground = background.watch();
   // Now that everything that follows a session is listening: what the last process left running is
   // ended and said so on the bus, so the board, races and cards move on (ADR-0177). Then the merge
-  // queue picks up what was waiting, and keeps an eye on it.
+  // queue picks up what was waiting, and keeps an eye on it; and races whose entrants had ended
+  // already, with nobody left to measure them, are seen through (ADR-0203).
   let stopMergeQueue = () => {};
+  let stopRecovering = () => {};
   if (recover) {
     await settleInterrupted({ db: db.db, bus, log });
     stopMergeQueue = mergeQueue.start();
+    stopRecovering = races.recover();
   }
   const ws = createWsServer({ bus, db: db.db, log, credentials });
   const runnerChannel = createRunnerChannel(
@@ -480,6 +494,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
      */
     close: async () => {
       stopMergeQueue();
+      stopRecovering();
       stopBots();
       stopBotApi();
       stopAudit();

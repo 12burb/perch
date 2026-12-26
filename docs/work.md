@@ -139,38 +139,50 @@ Sometimes the honest answer to "which engine should do this" is to ask both (spe
 comparison rather than an answer.
 
 ```
-POST /api/workspaces/{ws}/projects/{p}/races  {prompt, runners:[{engine,agent?}], work_item_id?}
+POST /api/workspaces/{ws}/projects/{p}/races  {prompt, runners:[{engine,agent?}], work_item_id?}  (an item of this project)
 GET  /api/workspaces/{ws}/projects/{p}/races
 GET  /api/races/{id}
 POST /api/races/{id}/pick/{entrant}
+POST /api/races/{id}/cancel
 ```
 
 Two engines at least — one is a session, not a race — and eight at most, because past that nobody
 is comparing. Each entrant is an ordinary coding session on a branch of its own, so a race costs
 nothing new to cancel, to watch, or to read the transcript of.
 
-When an entrant's session ends, Perch measures what it did: the diff against the branch it came
-off, what the session cost, and what the project's checks made of it — the same checks the merge
-queue would have held it to.
+An engine stops when the work is done, and most of them commit nothing. So when an entrant's session ends,
+Perch first **commits what it left** on the entrant's branch, by that engine, after the secret scan every
+commit gets. Then it measures: the diff against the branch it came off, what the session cost, and what
+the project's checks made of it — the same checks the merge queue would have held it to. What is compared is
+what would land. An entrant whose session failed, or whose work looks like it has a credential in it, has
+**failed**, and the card says why.
 
 | Decided by | When |
 |---|---|
-| **A person** | Somebody presses **Pick** on a row |
-| **The checks** | Every entrant has finished, and the project has checks |
+| **A person** | Somebody presses **Pick** on an entrant that has finished; one still working, or one that failed, is refused with a `409` |
+| **The checks** | Every entrant is done, and the project has checks |
 
 The checks pick the cheapest entrant that passes them, and the smallest diff breaks a tie: a race
-is won by the answer that works, and among those by the one that asked for the least. A project
+is won by the answer that works, and among those by the one that asked for the least. An entrant that
+changed nothing passes the checks too, and never wins by them. A project
 with no checks waits for a person — without them there is nothing to prefer one diff over another,
 and guessing would be worse than asking.
 
 Then one diff is applied and the rest are discarded. The winner's branch goes into the merge queue
-like any other branch, so it meets the same checks and the same one-at-a-time landing. Every other
+like any other branch, so it meets the same checks and the same one-at-a-time landing; when the queue
+does not take it, the race stays open and nobody has lost anything. Every other
 entrant gives its directory back and **keeps its branch**: what the engine that lost was thinking
 is still there to look at. An entrant still mid-round when somebody picks is stopped first, and its
-directory goes once its round has ended.
+directory goes once its round has ended and what it had written is on its branch. A directory whose work
+could not be committed is left where it is.
+
+A race can also end with nobody winning: **Call off** on the card stops whoever is still working, and a race
+whose entrants all failed is over by itself. The directories go and the branches stay, as above. A race
+that was going on when the api restarted is seen through afterwards: entrants that had ended are committed and
+measured, and a decision that was cut short is carried out.
 
 The thread gets one **race card**, rewritten in place — a row per engine with its diff, its cost
-and its checks, and a Pick on each while the race is open.
+and its checks, why it failed if it did, and a Pick on each that has finished while the race is open.
 
 ## The board
 

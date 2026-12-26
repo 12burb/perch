@@ -9,9 +9,23 @@
  * Almost none of this is new machinery. An entrant is an ordinary session in an ordinary worktree
  * (task 3.14), the checks are the merge queue's checks (task 3.15), and the winner lands through
  * the queue like any other branch. What a race adds is the bookkeeping and the decision.
+ *
+ * An engine stops when the work is done and commits nothing, so what it left in its worktree is put
+ * on its branch before anything is measured, landed or given back (ADR-0203). A branch is what the
+ * queue lands, and what stays of an entrant that lost.
  */
 import type { Bus } from "@perch/bus";
-import type { Db, DbHandle, MessageBlock, Project, Race, RaceEntrant, WorkItem } from "@perch/db";
+import type {
+  CodingSession,
+  Db,
+  DbHandle,
+  MessageBlock,
+  NewRaceEntrant,
+  Project,
+  Race,
+  RaceEntrant,
+  WorkItem,
+} from "@perch/db";
 import { execResultSchema, type RunnerLink, worktreeCreateResultSchema } from "@perch/events";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
@@ -20,23 +34,29 @@ import { getMessage, insertMessage, updateMessageBlocks } from "../repos/message
 import { findProject } from "../repos/projects.ts";
 import {
   anyRunning,
+  claimCancel,
   claimDecision,
   entrantForSession,
+  finishEntrant,
   getEntrant,
   getRace,
   insertEntrant,
   insertRace,
   listEntrants,
   listRaces,
+  reopenRace,
+  unsettledRaces,
   updateEntrant,
   updateRace,
 } from "../repos/races.ts";
 import { getSession } from "../repos/sessions.ts";
 import { getWorkItem, updateWorkItem } from "../repos/work.ts";
 import { MergeQueueService } from "./merge-queue.ts";
+import type { PolicyService } from "./policy.ts";
 import { projectRunnerLink } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
 import type { SessionService } from "./sessions.ts";
+import { commitWork, type Work } from "./ship.ts";
 import { branchOf, identifierOf, releaseWorktrees } from "./work.ts";
 
 export type RaceDeps = {
@@ -45,8 +65,12 @@ export type RaceDeps = {
   log: Logger;
   sessions: SessionService;
   mergeQueue: MergeQueueService;
+  /** The secret scan every commit goes through (task 2.12). */
+  policy: Pick<PolicyService, "secretsIn" | "violated">;
   registry: Parameters<typeof projectRunnerLink>[0]["registry"];
   raceCheckTimeoutMs?: number;
+  /** How often a race that nothing is moving is looked at (default a minute). */
+  resumeEveryMs?: number;
 };
 
 /** One entrant, as it is asked for. */
@@ -62,6 +86,11 @@ export type StartRace = {
 };
 
 const CHECK_TIMEOUT_MS = 10 * 60_000;
+const RESUME_EVERY_MS = 60_000;
+/** Who a race's own steps are by. */
+const SYSTEM: ActorContext = { actor: { type: "system" }, meta: {} };
+
+type EntrantPatch = Partial<Omit<NewRaceEntrant, "id" | "raceId">>;
 
 /** The branch one entrant works on: the item's branch with the engine on the end. */
 export function entrantBranch(base: string, engine: string, agent?: string | null): string {
@@ -69,7 +98,24 @@ export function entrantBranch(base: string, engine: string, agent?: string | nul
   return `${base}/${who.replace(/[^a-z0-9._-]+/g, "-")}`;
 }
 
+/**
+ * Whether what this entrant did is on its branch: it was put there when it was measured. An entrant
+ * measured before that was done has no number of files, however little it changed.
+ */
+function isKept(entrant: RaceEntrant): boolean {
+  return entrant.state === "finished" && entrant.filesChanged !== null;
+}
+
 export class RaceService {
+  /** Races whose entrants are still being given their sessions in this process. */
+  private readonly starting = new Set<string>();
+  /** Entrants being committed and measured in this process; their directories are in use. */
+  private readonly measuring = new Set<string>();
+  /** Races whose decision is being carried out in this process. */
+  private readonly deciding = new Set<string>();
+  /** When this process took races over (`recover()`); what was in flight before then is nobody's. */
+  private ownedSince: Date | null = null;
+
   constructor(private readonly deps: RaceDeps) {}
 
   private get db(): Db {
@@ -101,6 +147,10 @@ export class RaceService {
     }
     const prompt = input.prompt.trim();
     if (!prompt) throw PerchError.validation("say what they are all being asked");
+    // Its branches are named after the item, and deciding the race moves it on this project's board.
+    if (input.workItem && input.workItem.projectId !== input.project.id) {
+      throw PerchError.notFound("work item");
+    }
 
     const race = await insertRace(this.db, {
       workspaceId: input.project.workspaceId,
@@ -135,6 +185,28 @@ export class RaceService {
       );
     }
 
+    this.starting.add(race.id);
+    try {
+      await this.enter(race, rows, input, prompt);
+    } finally {
+      this.starting.delete(race.id);
+    }
+    await this.card(race);
+    // An entrant that could not start does not hold the race up.
+    if (!(await anyRunning(this.db, race.id))) await this.maybeDecide(race.id, input.userId);
+    return {
+      race: (await getRace(this.db, race.id)) ?? race,
+      entrants: await listEntrants(this.db, race.id),
+    };
+  }
+
+  /** Gives every entrant its session and asks them all the same thing. */
+  private async enter(
+    race: Race,
+    rows: readonly RaceEntrant[],
+    input: StartRace,
+    prompt: string,
+  ): Promise<void> {
     await this.deps.bus.publish(
       "race.started",
       {
@@ -176,21 +248,13 @@ export class RaceService {
       } catch (error) {
         // One engine being unavailable is not the race failing: it is that entrant failing, which
         // is a result and belongs on the card with the others.
-        await updateEntrant(this.db, entrant.id, {
+        await finishEntrant(this.db, entrant.id, {
           state: "failed",
-          detail: error instanceof Error ? error.message : String(error),
+          detail: message(error),
           finishedAt: new Date(),
         });
       }
     }
-
-    await this.card(race);
-    // An entrant that could not start does not hold the race up.
-    if (!(await anyRunning(this.db, race.id))) await this.maybeDecide(race.id, input.userId);
-    return {
-      race: (await getRace(this.db, race.id)) ?? race,
-      entrants: await listEntrants(this.db, race.id),
-    };
   }
 
   race(id: string) {
@@ -207,7 +271,9 @@ export class RaceService {
 
   /**
    * A person's decision (spec §5.7 "pick a winner"). The winner's branch goes to the merge queue
-   * and every other entrant's worktree is given back — one diff applied, the rest discarded.
+   * and every other entrant's worktree is given back — one diff applied, the rest discarded. Only
+   * an entrant that has finished can win: one still working has no answer yet, and one that failed
+   * has none, and picking either would give up the ones that do.
    */
   async pick(
     entrantId: string,
@@ -218,7 +284,28 @@ export class RaceService {
     const race = await getRace(this.db, winner.raceId);
     if (!race) throw PerchError.notFound("race");
     if (race.state === "decided") throw PerchError.conflict("that race already has a winner");
+    if (race.state === "cancelled") throw PerchError.conflict("that race was called off");
+    if (winner.state !== "finished") {
+      throw PerchError.conflict(
+        winner.state === "failed"
+          ? `${winner.engine} failed, so it has nothing to land; pick one that finished`
+          : `${winner.engine} is still working; pick it once it has finished`,
+        { state: winner.state },
+      );
+    }
     return this.decide(race, winner, "person", input.userId, input.by);
+  }
+
+  /**
+   * A race nobody is waiting for any more: whoever is still working is stopped, and every directory
+   * is given back. The branches stay, as a loser's do.
+   */
+  async cancel(raceId: string, by: ActorContext): Promise<Race> {
+    const race = await getRace(this.db, raceId);
+    if (!race) throw PerchError.notFound("race");
+    const over = await this.callOff(race, by);
+    if (!over) throw PerchError.conflict("that race is over already");
+    return over;
   }
 
   /** The bus half: an entrant's session ending is that entrant finishing. */
@@ -231,33 +318,98 @@ export class RaceService {
     });
   }
 
+  /**
+   * Makes this process the one that sees races through: now, for what a restart left behind, and on
+   * a timer, for an entrant whose runner was away when its session ended (ADR-0177 does the same
+   * for the merge queue). Returns the stop.
+   */
+  recover(): () => void {
+    this.ownedSince = new Date();
+    const look = () => {
+      void this.resume().catch((error: unknown) => {
+        this.deps.log.error({ err: error }, "the races could not be resumed");
+      });
+    };
+    look();
+    const timer = setInterval(look, this.deps.resumeEveryMs ?? RESUME_EVERY_MS);
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }
+
+  /** Every race that nothing is moving, moved: a race moves on what its sessions say, once. */
+  async resume(): Promise<void> {
+    for (const race of await unsettledRaces(this.db)) {
+      if (this.starting.has(race.id) || this.deciding.has(race.id)) continue;
+      try {
+        if (race.state === "decided") await this.carryOut(race, SYSTEM, { again: true });
+        else await this.catchUp(race);
+      } catch (error) {
+        this.deps.log.warn({ err: error, raceId: race.id }, "a race could not be resumed");
+      }
+    }
+  }
+
+  private async catchUp(race: Race): Promise<void> {
+    for (const entrant of await listEntrants(this.db, race.id)) {
+      if (entrant.state !== "running" || this.measuring.has(entrant.id)) continue;
+      const session = entrant.sessionId ? await getSession(this.db, entrant.sessionId) : null;
+      if (session?.status === "ended" || session?.status === "error") {
+        await this.finished(session.id);
+        continue;
+      }
+      // Being asked, or between two rounds, when the process that was doing it stopped. One this
+      // process has in hand has been touched since it started.
+      const since = this.ownedSince;
+      if (!since) continue;
+      if (!session && entrant.updatedAt < since) {
+        const detail = "interrupted by a restart";
+        await finishEntrant(this.db, entrant.id, {
+          state: "failed",
+          detail,
+          finishedAt: new Date(),
+        });
+        await this.card(race);
+      } else if (session?.status === "idle" && session.updatedAt < since) {
+        await this.deps.sessions.settle(session);
+      }
+    }
+    if (!(await anyRunning(this.db, race.id))) {
+      await this.maybeDecide(race.id, race.createdBy ?? "");
+    }
+  }
+
   private async finished(sessionId: string): Promise<void> {
     const entrant = await entrantForSession(this.db, sessionId);
-    if (entrant?.state === "discarded") {
+    if (!entrant || this.measuring.has(entrant.id)) return;
+    const race = await getRace(this.db, entrant.raceId);
+    const session = await getSession(this.db, sessionId);
+    if (!race || !session) return;
+    if (entrant.state === "discarded") {
       // Discarded while its round was still going: the round was cancelled, and now that it has
       // ended its worktree can go (A-sm-24).
-      const session = await getSession(this.db, sessionId);
-      if (session) {
-        await releaseWorktrees(this.deps.sessions, [session], this.deps.log, { ended: session.id });
-      }
+      await this.giveBack(race, entrant, session.id);
       return;
     }
-    if (entrant?.state !== "running") return;
-    const race = await getRace(this.db, entrant.raceId);
-    if (race?.state !== "running") return;
-    const session = await getSession(this.db, sessionId);
-    const project = await findProject(this.db, race.workspaceId, race.projectId);
+    if (entrant.state !== "running" || race.state !== "running") return;
+    // Asked again: the bus and the timer can both have come this far for the same one.
+    if (this.measuring.has(entrant.id)) return;
 
-    let measured: Partial<RaceEntrant> = {};
-    if (project && session) {
-      measured = await this.measure(project, entrant, session.userId);
+    let came: EntrantPatch | null;
+    this.measuring.add(entrant.id);
+    try {
+      came = await this.measure(race, entrant, session);
+    } finally {
+      this.measuring.delete(entrant.id);
     }
-    await updateEntrant(this.db, entrant.id, {
-      state: session?.status === "error" ? "failed" : "finished",
-      finishedAt: new Date(),
-      ...(session ? { costUsd: String(session.costUsd) } : {}),
-      ...measured,
-    });
+    // No runner to ask just now. It is still running as far as anybody knows, and looked at again.
+    if (!came) return;
+    if (!(await finishEntrant(this.db, entrant.id, came))) {
+      // Decided or called off while the checks ran: that is what became of it, and only its
+      // directory was left for now.
+      const now = await getEntrant(this.db, entrant.id);
+      if (now?.state === "discarded") await this.giveBack(race, entrant, session.id);
+      return;
+    }
     await this.deps.bus.publish(
       "race.entrant_finished",
       {
@@ -266,91 +418,160 @@ export class RaceService {
         raceId: race.id,
         entrantId: entrant.id,
         engine: entrant.engine,
-        state: session?.status === "error" ? "failed" : "finished",
+        state: came.state ?? "finished",
       },
-      { actor: { type: "system" }, meta: {} },
+      SYSTEM,
     );
     await this.card(race);
-    if (!(await anyRunning(this.db, race.id))) {
-      await this.maybeDecide(race.id, session?.userId ?? race.createdBy ?? "");
+    if (!(await anyRunning(this.db, race.id))) await this.maybeDecide(race.id, session.userId);
+  }
+
+  /**
+   * What an entrant left in its worktree, on its branch (ADR-0203): read for secrets like any
+   * commit, and by the engine that wrote it.
+   */
+  private commit(
+    project: Project,
+    link: RunnerLink,
+    race: Race,
+    entrant: RaceEntrant,
+    userId: string,
+  ): Promise<Work> {
+    const who = [entrant.engine, entrant.agent].filter(Boolean).join(" ");
+    const [asked = ""] = race.prompt.split("\n");
+    return commitWork(
+      { policy: this.deps.policy },
+      {
+        project,
+        link,
+        userId,
+        branch: entrant.branch,
+        author: {
+          name: who.replace(/[^\w .-]+/g, " ").trim() || "An engine",
+          email: `${who.toLowerCase().replace(/[^a-z0-9]+/g, "-")}@engines.perch.local`,
+        },
+        message: `${asked.length > 72 ? `${asked.slice(0, 71)}…` : asked}\n\nBy ${who}, in a race.`,
+        by: SYSTEM,
+      },
+    );
+  }
+
+  /** The same, for an entrant that is being let go of. Returns why it could not be, when it could not. */
+  private async keep(race: Race, entrant: RaceEntrant): Promise<string | null> {
+    try {
+      const project = await findProject(this.db, race.workspaceId, race.projectId);
+      const session = entrant.sessionId ? await getSession(this.db, entrant.sessionId) : null;
+      if (!project || !session) return "its session is gone";
+      const link = await this.linkTo(project, session.userId);
+      return (await this.commit(project, link, race, entrant, session.userId)).refused;
+    } catch (error) {
+      return message(error);
     }
+  }
+
+  private linkTo(project: Project, userId: string): Promise<RunnerLink> {
+    return projectRunnerLink({ db: this.db, registry: this.deps.registry }, project, userId);
+  }
+
+  /**
+   * An entrant's directory, given back to the runner once what is in it is on its branch, which
+   * stays. One that cannot be committed is kept, because it is the only place that work is; what
+   * the checks left behind after the commit is nobody's work. One still mid-round is stopped first,
+   * and its directory goes when that round has `ended` — never from under an agent that is still
+   * writing in it (A-sm-24). `entrant` is the row from before it was discarded.
+   */
+  private async giveBack(race: Race, entrant: RaceEntrant, ended?: string): Promise<void> {
+    if (this.measuring.has(entrant.id) || !entrant.sessionId) return;
+    const session = await getSession(this.db, entrant.sessionId);
+    if (!session?.worktree) return;
+    const going =
+      session.id !== ended &&
+      (this.deps.sessions.running(session.id) ||
+        session.status === "running" ||
+        session.status === "needs_you");
+    if (!going && !isKept(entrant)) {
+      const refused = await this.keep(race, entrant);
+      if (refused) {
+        this.deps.log.warn(
+          { raceId: race.id, entrantId: entrant.id, worktree: session.worktree, refused },
+          "an entrant's directory stays: its work is not on its branch",
+        );
+        if (!entrant.detail) {
+          await updateEntrant(this.db, entrant.id, { detail: refused });
+          await this.card(race);
+        }
+        return;
+      }
+    }
+    await releaseWorktrees(
+      this.deps.sessions,
+      [session],
+      this.deps.log,
+      ended === undefined ? {} : { ended },
+    );
   }
 
   /**
    * What this entrant did, in the three numbers a person compares: how much it changed, what it
-   * cost, and what the checks said. Best effort — an entrant that cannot be measured is still an
-   * entrant, and says so on the card.
+   * cost, and what the checks said — of what is on its branch, which is what would land. Null when
+   * its runner is not there to ask.
    */
   private async measure(
-    project: Project,
+    race: Race,
     entrant: RaceEntrant,
-    userId: string,
-  ): Promise<Partial<RaceEntrant>> {
+    session: CodingSession,
+  ): Promise<EntrantPatch | null> {
+    const { userId } = session;
+    const base = { finishedAt: new Date(), costUsd: String(session.costUsd) };
+    const failed = (detail: string | null) => ({ ...base, state: "failed" as const, detail });
+    const fell = session.status === "error";
+    const project = await findProject(this.db, race.workspaceId, race.projectId);
+    if (!project) return failed("the project is gone");
     let link: RunnerLink;
     try {
-      link = await projectRunnerLink(
-        { db: this.db, registry: this.deps.registry },
-        project,
-        userId,
-      );
-    } catch {
-      return {};
+      link = await this.linkTo(project, userId);
+    } catch (error) {
+      if (fell) return failed(session.statusMessage);
+      this.deps.log.warn({ err: error, entrantId: entrant.id }, "an entrant waits for its runner");
+      return null;
     }
-    const out: Partial<RaceEntrant> = {};
-    let cwd: string | null = null;
+
+    let work: Work;
+    try {
+      work = await this.commit(project, link, race, entrant, userId);
+    } catch (error) {
+      return failed(fell ? session.statusMessage : message(error));
+    }
+    if (work.refused) return failed(work.refused);
+    const out: EntrantPatch = {
+      ...(fell ? failed(session.statusMessage) : { ...base, state: "finished" as const }),
+      filesChanged: work.files,
+      additions: work.additions,
+      deletions: work.deletions,
+    };
+
+    // And the project's own checks, the same ones the merge queue would hold it to.
+    const checks = MergeQueueService.checkCommand(project);
+    if (fell || !checks) return out;
     try {
       const raw = await runnerCall(link, "worktree.create", {
         workspace_id: project.workspaceId,
         user_id: userId,
         project: project.id,
         branch: entrant.branch,
-        base: project.defaultBranch,
       });
-      cwd = worktreeCreateResultSchema.parse(raw).path;
-    } catch {
-      return out;
-    }
-
-    // The diff against the branch it came off, in the numbers a card shows.
-    try {
-      const raw = await runnerCall(link, "exec", {
+      const ran = await runnerCall(link, "exec", {
         workspace_id: project.workspaceId,
         user_id: userId,
-        command: `git diff --shortstat ${project.defaultBranch}...HEAD`,
-        cwd,
-        timeout: 60_000,
+        command: checks.command,
+        cwd: worktreeCreateResultSchema.parse(raw).path,
+        timeout: this.deps.raceCheckTimeoutMs ?? CHECK_TIMEOUT_MS,
       });
-      const { stdout } = execResultSchema.parse(raw);
-      const files = /(\d+) files? changed/.exec(stdout)?.[1];
-      const plus = /(\d+) insertions?/.exec(stdout)?.[1];
-      const minus = /(\d+) deletions?/.exec(stdout)?.[1];
-      if (files) out.filesChanged = Number(files);
-      out.additions = plus ? Number(plus) : 0;
-      out.deletions = minus ? Number(minus) : 0;
+      const result = execResultSchema.parse(ran);
+      out.checksExitCode = result.exitCode ?? 1;
+      out.checksOutput = tail(`${result.stdout}\n${result.stderr}`);
     } catch (error) {
-      this.deps.log.warn({ err: error, entrantId: entrant.id }, "an entrant's diff was not read");
-    }
-
-    // And the project's own checks, the same ones the merge queue would hold it to.
-    const checks = MergeQueueService.checkCommand(project);
-    if (checks) {
-      try {
-        const raw = await runnerCall(link, "exec", {
-          workspace_id: project.workspaceId,
-          user_id: userId,
-          command: checks.command,
-          cwd,
-          timeout: this.deps.raceCheckTimeoutMs ?? CHECK_TIMEOUT_MS,
-        });
-        const result = execResultSchema.parse(raw);
-        out.checksExitCode = result.exitCode ?? 1;
-        out.checksOutput = tail(`${result.stdout}\n${result.stderr}`);
-      } catch (error) {
-        this.deps.log.warn(
-          { err: error, entrantId: entrant.id },
-          "an entrant's checks did not run",
-        );
-      }
+      this.deps.log.warn({ err: error, entrantId: entrant.id }, "an entrant's checks did not run");
     }
     return out;
   }
@@ -358,17 +579,21 @@ export class RaceService {
   /**
    * The checks deciding, when nobody has (spec §5.7 "a winner chosen by a person or by the
    * checks"). Only a project that has checks can decide by itself: without them there is nothing
-   * to prefer one diff over another, and guessing would be worse than waiting for a person.
+   * to prefer one diff over another, and guessing would be worse than waiting for a person. An
+   * entrant that changed nothing passes them too, and is not an answer. When every entrant failed
+   * there is nobody to wait for, and the race is over.
    */
   private async maybeDecide(raceId: string, userId: string): Promise<void> {
     const race = await getRace(this.db, raceId);
     if (race?.state !== "running") return;
     const all = await listEntrants(this.db, raceId);
-    const passed = all.filter((one) => one.state === "finished" && one.checksExitCode === 0);
-    if (passed.length === 0) {
-      await this.card(race);
+    if (all.length > 0 && all.every((one) => one.state === "failed")) {
+      await this.callOff(race, SYSTEM);
       return;
     }
+    const passed = all.filter(
+      (one) => one.state === "finished" && one.checksExitCode === 0 && one.filesChanged,
+    );
     // The cheapest of the ones that pass, and the smallest diff to break a tie: a race is won by
     // the answer that works, and among those by the one that asked for the least.
     const winner = [...passed].sort((a, b) => {
@@ -378,7 +603,7 @@ export class RaceService {
     })[0];
     if (!winner) return;
     try {
-      await this.decide(race, winner, "checks", userId, { actor: { type: "system" }, meta: {} });
+      await this.decide(race, winner, "checks", userId, SYSTEM);
     } catch (error) {
       // The other entrant finishing in the same moment got there first: nothing to do twice.
       if (error instanceof PerchError && error.code === "conflict") return;
@@ -395,25 +620,50 @@ export class RaceService {
   ): Promise<{ race: Race; winner: RaceEntrant }> {
     // One decision per race (ADR-0132): the first to claim the transition decides; anybody else
     // arriving — the other entrant finishing in the same moment, a second press — is told so.
-    const decided = await claimDecision(this.db, race.id, {
-      winnerId: winner.id,
-      decidedBy: by,
-      decidedAt: new Date(),
-      ...(by === "person" && userId ? { decidedByUserId: userId } : {}),
-    });
-    if (!decided) throw PerchError.conflict("this race has already been decided");
-    const won = (await updateEntrant(this.db, winner.id, { state: "won" })) ?? winner;
+    this.deciding.add(race.id);
+    try {
+      const decided = await claimDecision(this.db, race.id, {
+        winnerId: winner.id,
+        decidedBy: by,
+        decidedAt: new Date(),
+        ...(by === "person" && userId ? { decidedByUserId: userId } : {}),
+      });
+      if (!decided) throw PerchError.conflict("this race has already been decided");
+      const won = await this.carryOut(decided, actor);
+      return { race: decided, winner: won ?? winner };
+    } finally {
+      this.deciding.delete(race.id);
+    }
+  }
 
+  /**
+   * What a decision means, in an order that can be cut short and taken up again: the winner's
+   * branch is queued, and only then is anything given up. A branch the queue would not take leaves
+   * the race undecided, with everybody still in it. `again` is after a restart, when a branch of
+   * the race's own that is in the queue got there the first time.
+   */
+  private async carryOut(
+    race: Race,
+    actor: ActorContext,
+    options: { again?: boolean } = {},
+  ): Promise<RaceEntrant | null> {
+    const winner = race.winnerId ? await getEntrant(this.db, race.winnerId) : null;
     const project = await findProject(this.db, race.workspaceId, race.projectId);
+    if (!winner || !project) return null;
     const item = race.workItemId ? await getWorkItem(this.db, race.workItemId) : null;
 
     // The winner's diff is applied by landing it, the way any other branch lands (task 3.15).
-    if (project) {
+    const queued =
+      options.again === true &&
+      (await this.deps.mergeQueue.queue(project.id)).some((one) => one.branch === winner.branch);
+    if (!queued) {
       try {
+        const refused = isKept(winner) ? null : await this.keep(race, winner);
+        if (refused) throw PerchError.conflict(refused);
         await this.deps.mergeQueue.add({
           project,
           branch: winner.branch,
-          userId: userId || (race.createdBy ?? ""),
+          userId: race.decidedByUserId ?? race.createdBy ?? "",
           by: actor,
           ...(item ? { workItem: item } : {}),
           ...(winner.sessionId ? { sessionId: winner.sessionId } : {}),
@@ -423,41 +673,66 @@ export class RaceService {
           { err: error, raceId: race.id, branch: winner.branch },
           "the winner could not be queued",
         );
+        await reopenRace(this.db, race.id);
+        await this.card(race);
+        throw error;
       }
     }
+    const won = await updateEntrant(this.db, winner.id, { state: "won" });
 
-    // And the rest are given back: their worktrees go, their branches stay. An entrant still
-    // mid-round is stopped first, and its worktree goes when that round has ended — never from
-    // under an agent that is still writing in it (A-sm-24).
+    // And the rest are given back: their worktrees go, their branches stay.
     for (const entrant of await listEntrants(this.db, race.id)) {
-      if (entrant.id === winner.id) continue;
+      if (entrant.id === winner.id || entrant.state === "discarded") continue;
       await updateEntrant(this.db, entrant.id, { state: "discarded" });
-      if (!entrant.sessionId) continue;
-      const session = await getSession(this.db, entrant.sessionId);
-      if (session) await releaseWorktrees(this.deps.sessions, [session], this.deps.log);
+      await this.giveBack(race, entrant);
     }
 
-    await this.deps.bus.publish(
-      "race.decided",
-      {
-        workspaceId: race.workspaceId,
-        projectId: race.projectId,
-        raceId: race.id,
-        winnerId: winner.id,
-        decidedBy: by,
-      },
-      actor,
-    );
-    if (item && item.state !== "done" && item.state !== "cancelled") {
-      await updateWorkItem(this.db, item.id, { state: "in_review" });
+    if (!queued) {
+      await this.deps.bus.publish(
+        "race.decided",
+        {
+          workspaceId: race.workspaceId,
+          projectId: race.projectId,
+          raceId: race.id,
+          winnerId: winner.id,
+          decidedBy: race.decidedBy ?? "person",
+        },
+        actor,
+      );
+      if (item && item.state !== "done" && item.state !== "cancelled") {
+        await updateWorkItem(this.db, item.id, { state: "in_review" });
+      }
     }
-    await this.card(decided);
-    return { race: decided, winner: won };
+    await this.card(race);
+    return won;
+  }
+
+  /** The end of a race nobody won. Null when it had ended already. */
+  private async callOff(race: Race, by: ActorContext): Promise<Race | null> {
+    const over = await claimCancel(this.db, race.id);
+    if (!over) return null;
+    for (const entrant of await listEntrants(this.db, race.id)) {
+      // One that failed stays a failure: that is what there is to read about it.
+      if (entrant.state !== "failed") {
+        await updateEntrant(this.db, entrant.id, { state: "discarded" });
+      }
+      await this.giveBack(race, entrant);
+    }
+    await this.deps.bus.publish(
+      "race.cancelled",
+      { workspaceId: race.workspaceId, projectId: race.projectId, raceId: race.id },
+      by,
+    );
+    await this.card(over);
+    return over;
   }
 
   /** One card per race, rewritten in place: the comparison a person is being asked to make. */
-  private async card(race: Race): Promise<void> {
-    if (!race.threadRootId) return;
+  private async card(given: Race): Promise<void> {
+    if (!given.threadRootId) return;
+    // As it is now: whoever asks for a card may hold the row from before its checks, or its first
+    // card, and the last one to draw it is the one everybody reads.
+    const race = (await getRace(this.db, given.id)) ?? given;
     const project = await findProject(this.db, race.workspaceId, race.projectId);
     const item = race.workItemId ? await getWorkItem(this.db, race.workItemId) : null;
     const entrants = await listEntrants(this.db, race.id);
@@ -481,10 +756,8 @@ export class RaceService {
       })),
     };
 
-    // Asked again, not read off `race`: `start` still holds the row from before its first card.
-    const cardMessageId = race.cardMessageId ?? (await getRace(this.db, race.id))?.cardMessageId;
-    if (cardMessageId) {
-      const card = await getMessage(this.db, cardMessageId);
+    if (race.cardMessageId) {
+      const card = await getMessage(this.db, race.cardMessageId);
       if (card) {
         await updateMessageBlocks(this.db, card, [block], {
           type: "system",
@@ -494,7 +767,7 @@ export class RaceService {
       }
       return;
     }
-    const root = await getMessage(this.db, race.threadRootId);
+    const root = await getMessage(this.db, given.threadRootId);
     if (!root) return;
     const message = await insertMessage(this.db, {
       workspaceId: race.workspaceId,
@@ -502,10 +775,14 @@ export class RaceService {
       authorType: "system",
       authorId: race.createdBy ?? race.id,
       blocks: [block],
-      threadRootId: race.threadRootId,
+      threadRootId: given.threadRootId,
     });
     await updateRace(this.db, race.id, { cardMessageId: message.id });
   }
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function tail(text: string, max = 2_000): string {

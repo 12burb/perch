@@ -152,6 +152,8 @@
   "chat.raceChecksFail": "checks fail",
   "chat.racePick": "Pick",
   "chat.racePickOne": "Pick {engine}",
+  "chat.raceCancel": "Call off",
+  "chat.raceCancelThis": "Call off this race: stop who is still working",
   "chat.raceEntrants": "What each engine did",
   "chat.preflight": "Preflight",
   "chat.preflight.passed": "All clear",

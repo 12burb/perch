@@ -87,6 +87,8 @@ const ADDITIVE_BUS_EVENTS = [
   "race.started",
   "race.entrant_finished",
   "race.decided",
+  // And one nobody won (ADR-0203).
+  "race.cancelled",
   // The planning around the items: §4 names cycles, modules and saved views and not their events
   // (task 3.26, ADR-0144).
   "cycle.created",

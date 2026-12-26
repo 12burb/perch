@@ -10,7 +10,7 @@ import { loadEnv } from "../src/env.ts";
 import { silentLogger } from "../src/logging.ts";
 import { startRun } from "../src/repos/bots.ts";
 import { enqueue, getEntry, updateEntry } from "../src/repos/merge.ts";
-import { getEntrant, insertEntrant, insertRace } from "../src/repos/races.ts";
+import { getEntrant, getRace, insertEntrant, insertRace } from "../src/repos/races.ts";
 import { getSession, insertSession, listEvents, updateSession } from "../src/repos/sessions.ts";
 import { getWorkItem, insertWorkItem } from "../src/repos/work.ts";
 import { bootTestApp, TEST_ADMIN } from "../src/testing.ts";
@@ -65,6 +65,8 @@ type Left = {
   idle: string;
   item: string;
   entrant: string;
+  race: string;
+  unasked: string;
   run: string;
   hop: string;
   landing: string;
@@ -125,6 +127,10 @@ async function leaveItRunning(db: Db): Promise<Left> {
     sessionId: asking,
   });
 
+  // Another race had all its entrants' rows, and none of them had been given its session yet.
+  const begun = await insertRace(db, { workspaceId, projectId, prompt: "fix it too" });
+  const unasked = await insertEntrant(db, { raceId: begun.id, branch: "perch/x", engine: "fake" });
+
   // A bot halfway through answering, as one hop of a chain.
   const [bot] = await db
     .insert(schema.bots)
@@ -180,6 +186,8 @@ async function leaveItRunning(db: Db): Promise<Left> {
     idle,
     item: item.id,
     entrant: entrant.id,
+    race: race.id,
+    unasked: unasked.id,
     run: run.id,
     hop: hop.id,
     landing: landing.id,
@@ -216,6 +224,7 @@ describe("a restart (ADR-0165, ADR-0177)", () => {
       const [run] = await db.select().from(schema.botRuns).where(eq(schema.botRuns.id, left.run));
       expect(run?.status).toBe("running");
       expect((await getEntry(db, left.landing))?.state).toBe("landing");
+      expect((await getEntrant(db, left.unasked))?.state).toBe("running");
       expect((await getEntry(db, left.waiting))?.state).toBe("waiting");
     } finally {
       await supervisor.close();
@@ -248,6 +257,9 @@ describe("a restart (ADR-0165, ADR-0177)", () => {
       // `session.status` went out: the board and the race followed it.
       await until(async () => (await getWorkItem(db, left.item))?.state === "needs_you");
       await until(async () => (await getEntrant(db, left.entrant))?.state === "failed");
+      // That was its last one, and a race nobody is left in is over (ADR-0203).
+      await until(async () => (await getRace(db, left.race))?.state === "cancelled");
+      await until(async () => (await getEntrant(db, left.unasked))?.state === "failed");
 
       // The bot's run and its hop are over, and the bot's owner is told it could not answer.
       const [run] = await db.select().from(schema.botRuns).where(eq(schema.botRuns.id, left.run));

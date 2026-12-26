@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canPick, internalHref, raceView } from "../src/chat/cards.ts";
+import { canPick, internalHref, isOpen, raceView } from "../src/chat/cards.ts";
 
 /**
  * ADR-0174 (A-wr-06): what the transcript takes from a card Perch posts about its own work. A race
@@ -88,9 +88,29 @@ describe("race cards (A-wr-06)", () => {
     if (!shown) throw new Error("no entrant");
     expect(offline.live).toBe(false);
     expect(canPick(offline, "system", shown)).toBe(false);
+    // One still working has no answer yet, and one that failed has none.
+    for (const state of ["running", "failed", "discarded"]) {
+      expect(canPick(live, "system", { ...first, state })).toBe(false);
+    }
     // A decided race has nothing left to pick.
     const decided = raceView(swapped, { ...race, state: "decided" });
     expect(decided.entrants.some((one) => canPick(decided, "system", one))).toBe(false);
+    // Calling it off follows the same rule.
+    expect(isOpen(live, "system")).toBe(true);
+    expect([isOpen(live, "bot"), isOpen(offline, "system"), isOpen(decided, "system")]).toEqual([
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  test("an entrant that failed says why, from the race or from the card", () => {
+    const detail = "AWS access key is in config.ts, so nothing was committed";
+    const failed = { ...race, entrants: [{ ...race.entrants[0], state: "failed", detail }] };
+    expect(raceView(swapped, failed as typeof race).entrants[0]?.detail).toBe(detail);
+    const card = { ...swapped, entrants: [{ id: bad, engine: "acp", state: "failed", detail }] };
+    expect(raceView(card, undefined).entrants[0]?.detail).toBe(detail);
+    expect(raceView(swapped, undefined).entrants[0]?.detail).toBeNull();
   });
 });
 

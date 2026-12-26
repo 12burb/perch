@@ -340,6 +340,8 @@ export const busEventPayloads = {
     winnerId: uuid,
     decidedBy: z.string(),
   }),
+  /** Over without a winner: called off by a person, or every entrant failed (ADR-0203). */
+  "race.cancelled": z.object({ ...ws, projectId: uuid, raceId: uuid }),
   /**
    * The merge queue (spec §5.7; task 3.15). Additive to §7.7's catalog (ADR-0131): the queue is
    * named in §5.7 and its events are not, and a queue nobody can watch is a queue you have to

@@ -34,6 +34,8 @@ export type RaceRow = {
   deletions: number | null;
   costUsd: number | null;
   checks: number | null;
+  /** Why it failed, or why its work could not be put on its branch. */
+  detail: string | null;
 };
 
 export type RaceView = {
@@ -66,6 +68,7 @@ export function raceView(block: Record<string, unknown>, race: Race | undefined)
         deletions: one.deletions,
         costUsd: one.cost_usd,
         checks: one.checks_exit_code,
+        detail: one.detail,
       })),
     };
   }
@@ -84,16 +87,20 @@ export function raceView(block: Record<string, unknown>, race: Race | undefined)
       deletions: numberOr(one.deletions),
       costUsd: numberOr(one.costUsd),
       checks: numberOr(one.checks),
+      detail: typeof one.detail === "string" ? one.detail : null,
     })),
   };
 }
 
 /**
- * Whether an entrant gets a Pick: only on a race the api answered for, still running, on a card
- * the system posted (a race card is never a person's or a bot's), for an entrant that did not fail.
+ * Whether anything can be pressed on a race card: only on a race the api answered for, still
+ * running, on a card the system posted (a race card is never a person's or a bot's).
  */
+export function isOpen(view: RaceView, authorType: string | undefined): boolean {
+  return view.live && authorType === "system" && view.state === "running";
+}
+
+/** Whether an entrant gets a Pick: one that has finished, which is one with an answer to land. */
 export function canPick(view: RaceView, authorType: string | undefined, entrant: RaceRow): boolean {
-  return (
-    view.live && authorType === "system" && view.state === "running" && entrant.state !== "failed"
-  );
+  return isOpen(view, authorType) && entrant.state === "finished";
 }

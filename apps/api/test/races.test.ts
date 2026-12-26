@@ -10,7 +10,15 @@ import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { insertChannel } from "../src/repos/channels.ts";
 import { insertMessage } from "../src/repos/messages.ts";
-import { claimDecision, getRace, insertRace, listEntrants } from "../src/repos/races.ts";
+import { findProject } from "../src/repos/projects.ts";
+import {
+  claimDecision,
+  getRace,
+  insertEntrant,
+  insertRace,
+  listEntrants,
+  listRaces,
+} from "../src/repos/races.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -51,7 +59,8 @@ function engine(id: string, lines: number, costUsd: number) {
     script: (_turn, context) => {
       const dir = worktree(context.params.worktree ?? "");
       wroteIn.push(dir);
-      writeFileSync(join(dir, "header.txt"), "a line\n".repeat(lines));
+      // Its own words, so that there is something to commit once another race's header has landed.
+      writeFileSync(join(dir, "header.txt"), `by ${context.params.worktree}\n`.repeat(lines));
       git(dir, "add", ".");
       git(dir, "commit", "-m", `${id}: a header`);
       return [
@@ -72,6 +81,22 @@ function engine(id: string, lines: number, costUsd: number) {
         { type: "usage", input: 10, output: 5, costUsd },
         { type: "done" },
       ];
+    },
+  });
+}
+
+/**
+ * An engine that stops when the work is done, as a coding agent does: it writes its files and commits
+ * nothing. With `slow` it also leaves the project's checks a long time over them.
+ */
+function writer(id: string, lines: number, costUsd: number, options: { slow?: boolean } = {}) {
+  return new FakeEngine({
+    id,
+    script: (_turn, context) => {
+      const dir = worktree(context.params.worktree ?? "");
+      writeFileSync(join(dir, "footer.txt"), `by ${id}\n`.repeat(lines));
+      if (options.slow) writeFileSync(join(dir, "slow.txt"), "slow\n");
+      return [{ type: "usage", input: 10, output: 5, costUsd }, { type: "done" }];
     },
   });
 }
@@ -97,6 +122,23 @@ beforeAll(async () => {
       engines: [
         engine("quick", 2, 0.1),
         engine("sprawl", 40, 0.9),
+        writer("writes", 2, 0.1),
+        writer("writes-more", 5, 0.2),
+        writer("writes-too-much", 40, 0.3),
+        writer("writes-slowly", 3, 0.05, { slow: true }),
+        // One that leaves a key in what it wrote, and two that fall over.
+        new FakeEngine({
+          id: "leaks",
+          script: (_turn, context) => {
+            const dir = worktree(context.params.worktree ?? "");
+            writeFileSync(join(dir, "config.ts"), `const key = "AKIA${"IOSFODNN7QQWERTY"}";\n`);
+            return [{ type: "done" }];
+          },
+        }),
+        ...["breaks", "breaks-too"].map(
+          (id) =>
+            new FakeEngine({ id, script: () => [{ type: "error", message: `${id}: no more` }] }),
+        ),
         // An entrant that answers and writes nothing, and one that stops on a permission and
         // stays mid-round until something cancels it (A-sm-24).
         new FakeEngine({ id: "plain", script: echoScript }),
@@ -149,6 +191,7 @@ type Entrant = {
   cost_usd: number | null;
   additions: number | null;
   checks_exit_code: number | null;
+  detail: string | null;
 };
 type Race = {
   id: string;
@@ -176,6 +219,39 @@ async function until(check: () => boolean | Promise<boolean>, ms = 60_000): Prom
 }
 
 let raceId = "";
+
+/** An item with a thread for a race to report in, and the race cards posted there. */
+async function threaded(title: string) {
+  const [user] = await booted.db.db.select().from(schema.users).limit(1);
+  const channel = await insertChannel(booted.db.db, {
+    workspaceId: ws,
+    type: "public",
+    name: `races-${crypto.randomUUID().slice(0, 8)}`,
+    topic: null,
+  });
+  const root = await insertMessage(booted.db.db, {
+    workspaceId: ws,
+    channelId: channel.id,
+    authorType: "user",
+    authorId: user?.id ?? "",
+    blocks: [{ type: "text", text: title }],
+  });
+  const item = (await call(`/api/workspaces/${ws}/projects/${project}/work-items`, {
+    method: "POST",
+    json: { title, thread_root_id: root.id },
+  })) as { status: number; text: string; body: { id: string } };
+  expect(item.status, item.text).toBe(201);
+  const cards = async () =>
+    (
+      await booted.db.db
+        .select()
+        .from(schema.messages)
+        .where(eq(schema.messages.channelId, channel.id))
+    )
+      .flatMap((one) => one.blocks)
+      .filter((one) => one.type === "race_card");
+  return { item: item.body.id, cards };
+}
 
 describe("race mode (task 3.16)", () => {
   test("a project with checks, and two engines to ask", async () => {
@@ -214,7 +290,16 @@ describe("race mode (task 3.16)", () => {
     // lets the checks decide without anybody looking.
     writeFileSync(
       join(checkout(), "check.sh"),
-      '#!/bin/sh\n[ -f header.txt ] || exit 0\nlines=$(wc -l < header.txt)\n[ "$lines" -le 10 ] || { echo "header.txt is $lines lines, which is too many"; exit 1; }\n',
+      [
+        "#!/bin/sh",
+        "[ ! -f slow.txt ] || sleep 4",
+        "for file in header.txt footer.txt; do",
+        "  [ -f $file ] || continue",
+        "  lines=$(wc -l < $file)",
+        '  [ "$lines" -le 10 ] || { echo "$file is $lines lines, which is too many"; exit 1; }',
+        "done",
+        "",
+      ].join("\n"),
     );
     mkdirSync(join(checkout(), ".perch"), { recursive: true });
     writeFileSync(
@@ -300,6 +385,249 @@ describe("race mode (task 3.16)", () => {
     await until(() => !existsSync(worktree(loser)));
     expect(git(checkout(), "branch", "--list", loser)).toContain(loser);
   }, 300_000);
+
+  /** Starts a race between these engines, on an item when there is one. */
+  const race = async (engines: string[], item?: string, at = project): Promise<Race> => {
+    const started = (await call(`/api/workspaces/${ws}/projects/${at}/races`, {
+      method: "POST",
+      json: {
+        prompt: "add a footer",
+        runners: engines.map((engine) => ({ engine })),
+        ...(item ? { work_item_id: item } : {}),
+      },
+    })) as { status: number; text: string; body: Race };
+    expect(started.status, started.text).toBe(201);
+    return started.body;
+  };
+  const raceNow = async (id: string) => ((await call(`/api/races/${id}`)) as { body: Race }).body;
+  const entrantOf = async (id: string, engine: string): Promise<Entrant> => {
+    const found = (await raceNow(id)).entrants.find((one) => one.engine === engine);
+    if (!found) throw new Error(`${engine} is not in the race`);
+    return found;
+  };
+  const isState = (id: string, engine: string, state: string) =>
+    until(async () => (await entrantOf(id, engine)).state === state);
+  const sessionStatus = async (one: Entrant) =>
+    (await booted.sessions.get(one.session_id ?? ""))?.status;
+
+  test("what an engine leaves uncommitted is its answer: measured, landed, and kept when it loses", async () => {
+    const { id } = await race(["writes", "writes-too-much"]);
+    await until(async () => (await raceNow(id)).state === "decided");
+    await booted.mergeQueue.settled(120_000);
+    const won = await entrantOf(id, "writes");
+    const lost = await entrantOf(id, "writes-too-much");
+    expect(won).toMatchObject({ state: "won", additions: 2, checks_exit_code: 0 });
+    expect(lost).toMatchObject({ state: "discarded", additions: 40, checks_exit_code: 1 });
+
+    git(checkout(), "checkout", "-q", "main");
+    expect(git(checkout(), "show", "main:footer.txt")).toBe("by writes\n".repeat(2));
+    expect(git(checkout(), "log", "-1", "--format=%an: %s", "main").trim()).toBe(
+      "writes: add a footer",
+    );
+    // What the engine that lost was thinking is still there to look at.
+    await until(() => !existsSync(worktree(lost.branch)));
+    expect(git(checkout(), "show", `${lost.branch}:footer.txt`)).toContain("by writes-too-much");
+  }, 180_000);
+
+  test("a key in what an engine wrote fails it, and the work stays where it is", async () => {
+    const { id } = await race(["leaks", "breaks"]);
+    await until(async () => (await raceNow(id)).state === "cancelled");
+    const leaked = await entrantOf(id, "leaks");
+    expect(leaked).toMatchObject({ state: "failed" });
+    expect(leaked.detail).toContain("config.ts, so nothing was committed");
+    expect(leaked.detail).not.toContain("QQWERTY");
+    expect(git(checkout(), "rev-list", "--count", `main..${leaked.branch}`).trim()).toBe("0");
+    const broke = await entrantOf(id, "breaks");
+    expect(broke.detail).toContain("no more");
+    await until(() => !existsSync(worktree(broke.branch)));
+    // Its directory is the only place that work is.
+    expect(existsSync(join(worktree(leaked.branch), "config.ts"))).toBe(true);
+  }, 120_000);
+
+  test("only an entrant that has finished is picked, and nothing is given up before that", async () => {
+    const { id } = await race(["writes-more", "breaks", "hold"]);
+    await isState(id, "writes-more", "finished");
+    await isState(id, "breaks", "failed");
+    const good = await entrantOf(id, "writes-more");
+    for (const engine of ["breaks", "hold"]) {
+      const one = await entrantOf(id, engine);
+      const refused = await call(`/api/races/${id}/pick/${one.id}`, { method: "POST" });
+      expect(refused.status, refused.text).toBe(409);
+    }
+    // A queue that will not take the branch leaves the race as it was, too.
+    const { add } = booted.mergeQueue;
+    booted.mergeQueue.add = async () => {
+      throw new Error("no queue in this test");
+    };
+    try {
+      const failed = await call(`/api/races/${id}/pick/${good.id}`, { method: "POST" });
+      expect(failed.status).toBeGreaterThanOrEqual(500);
+    } finally {
+      booted.mergeQueue.add = add;
+    }
+    const still = await raceNow(id);
+    expect(still).toMatchObject({ state: "running", winner_id: null, decided_by: null });
+    expect(still.entrants.map((one) => one.state).sort()).toEqual([
+      "failed",
+      "finished",
+      "running",
+    ]);
+    expect(existsSync(worktree(good.branch))).toBe(true);
+
+    const picked = await call(`/api/races/${id}/pick/${good.id}`, { method: "POST" });
+    expect(picked.status, picked.text).toBe(200);
+    await booted.mergeQueue.settled(120_000);
+    expect(git(checkout(), "show", "main:footer.txt")).toContain("by writes-more");
+  }, 180_000);
+
+  test("an entrant still being measured when the race is decided does not open it again", async () => {
+    const { item, cards } = await threaded("a slow footer");
+    const order: string[] = [];
+    const offs = [
+      booted.bus.subscribe("race.decided", (event) => {
+        order.push(`decided ${event.payload.raceId}`);
+      }),
+      booted.bus.subscribe("race.entrant_finished", (event) => {
+        order.push(`${event.payload.engine} ${event.payload.raceId}`);
+      }),
+    ];
+    try {
+      const { id } = await race(["plain", "writes-slowly"], item);
+      await isState(id, "plain", "finished");
+      const slow = await entrantOf(id, "writes-slowly");
+      // Its round is over, and the project's checks are still running over what it wrote.
+      await until(async () => (await sessionStatus(slow)) === "ended");
+      expect(slow.state).toBe("running");
+      const plain = await entrantOf(id, "plain");
+      const picked = await call(`/api/races/${id}/pick/${plain.id}`, { method: "POST" });
+      expect(picked.status, picked.text).toBe(200);
+      // Its directory goes when the checks are done with it, with what it wrote on its branch.
+      expect(existsSync(worktree(slow.branch))).toBe(true);
+      await until(() => !existsSync(worktree(slow.branch)));
+      expect(git(checkout(), "show", `${slow.branch}:footer.txt`)).toContain("by writes-slowly");
+
+      expect((await entrantOf(id, "plain")).state).toBe("won");
+      expect((await entrantOf(id, "writes-slowly")).state).toBe("discarded");
+      expect(order.filter((one) => one.endsWith(id))).toEqual([`plain ${id}`, `decided ${id}`]);
+      const [card] = await cards();
+      expect(card).toMatchObject({ state: "decided", decidedBy: "person" });
+      await booted.mergeQueue.settled(120_000);
+    } finally {
+      for (const off of offs) off();
+    }
+  }, 180_000);
+
+  test("a race nobody can win is over, and anybody may call one off", async () => {
+    const lost = await race(["breaks", "breaks-too"]);
+    await until(async () => (await raceNow(lost.id)).state === "cancelled");
+    for (const one of (await raceNow(lost.id)).entrants) {
+      expect(one.state).toBe("failed");
+      await until(() => !existsSync(worktree(one.branch)));
+    }
+
+    const { id } = await race(["writes-more", "hold"]);
+    await isState(id, "writes-more", "finished");
+    const hold = await entrantOf(id, "hold");
+    await until(async () => (await sessionStatus(hold)) === "needs_you");
+    const off = await call(`/api/races/${id}/cancel`, { method: "POST" });
+    expect(off.status, off.text).toBe(200);
+    const over = off.body as Race;
+    expect(over.state).toBe("cancelled");
+    expect(over.entrants.map((one) => one.state)).toEqual(["discarded", "discarded"]);
+    // The one that was working is stopped, and both give their directories back.
+    await until(async () => (await sessionStatus(hold)) === "ended");
+    for (const one of over.entrants) await until(() => !existsSync(worktree(one.branch)));
+    const again = await call(`/api/races/${id}/cancel`, { method: "POST" });
+    expect(again.status).toBe(409);
+    const pick = await call(`/api/races/${id}/pick/${over.entrants[0]?.id}`, { method: "POST" });
+    expect(pick.status).toBe(409);
+  }, 120_000);
+
+  test("a race a restart left behind goes on", async () => {
+    // Two sessions that ended with nobody there to measure them: their process stopped first.
+    const row = await findProject(booted.db.db, ws, project);
+    const [user] = await booted.db.db.select().from(schema.users).limit(1);
+    if (!row || !user) throw new Error("no project or user");
+    const by = { actor: { type: "user" as const, id: user.id }, meta: {} };
+    const left = async (state: "running" | "decided") => {
+      const old = await insertRace(booted.db.db, {
+        workspaceId: ws,
+        projectId: project,
+        prompt: "add a footer",
+        createdBy: user.id,
+      });
+      const entrants = [];
+      for (const engine of ["writes", "writes-more"]) {
+        const branch = `perch/race-${old.id.slice(-8)}/${engine}`;
+        const session = await booted.sessions.create({
+          project: row,
+          userId: user.id,
+          engine,
+          worktree: branch,
+          unattended: true,
+          by,
+        });
+        await booted.sessions.sendTurn(session, user.id, { text: "add a footer" }, { by });
+        await until(async () => (await booted.sessions.get(session.id))?.status === "ended");
+        entrants.push(
+          await insertEntrant(booted.db.db, {
+            raceId: old.id,
+            branch,
+            engine,
+            sessionId: session.id,
+            ...(state === "decided" ? { state: "finished", filesChanged: null } : {}),
+          }),
+        );
+      }
+      return { old, entrants };
+    };
+    const halfway = await left("running");
+    await booted.races.resume();
+    await until(async () => (await raceNow(halfway.old.id)).state === "decided");
+    expect((await entrantOf(halfway.old.id, "writes")).state).toBe("won");
+    await booted.mergeQueue.settled(120_000);
+
+    // Or it had been decided, and that was all that was written down.
+    const decided = await left("decided");
+    const winner = decided.entrants[1];
+    await claimDecision(booted.db.db, decided.old.id, {
+      winnerId: winner?.id ?? "",
+      decidedBy: "person",
+      decidedAt: new Date(),
+    });
+    await booted.races.resume();
+    await booted.mergeQueue.settled(120_000);
+    expect((await entrantOf(decided.old.id, "writes-more")).state).toBe("won");
+    expect((await entrantOf(decided.old.id, "writes")).state).toBe("discarded");
+    const landed = (await booted.mergeQueue.queue(project)).find(
+      (one) => one.branch === winner?.branch,
+    );
+    expect(landed?.state).toBe("landed");
+    expect(git(checkout(), "show", "main:footer.txt")).toContain("by writes-more");
+  }, 180_000);
+
+  test("a race takes an item of its own project only", async () => {
+    const other = (await call(`/api/workspaces/${ws}/projects`, {
+      method: "POST",
+      json: { name: "elsewhere", source: "empty", default_branch: "main" },
+    })) as { body: { id: string } };
+    const item = (await call(`/api/workspaces/${ws}/projects/${other.body.id}/work-items`, {
+      method: "POST",
+      json: { title: "somebody else's" },
+    })) as { status: number; text: string; body: { id: string } };
+    expect(item.status, item.text).toBe(201);
+    const before = await listRaces(booted.db.db, project);
+    const refused = await call(`/api/workspaces/${ws}/projects/${project}/races`, {
+      method: "POST",
+      json: {
+        prompt: "add a footer",
+        runners: [{ engine: "writes" }, { engine: "plain" }],
+        work_item_id: item.body.id,
+      },
+    });
+    expect(refused.status, refused.text).toBe(404);
+    expect(await listRaces(booted.db.db, project)).toHaveLength(before.length);
+  }, 60_000);
 
   test("a race of one is a session, and a decided race is decided", async () => {
     const tooFew = await call(`/api/workspaces/${ws}/projects/${project}/races`, {
