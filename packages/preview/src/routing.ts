@@ -12,6 +12,8 @@
  * a link that came from somewhere else should work.
  */
 
+import { TICKET_QUERY } from "./ticket.ts";
+
 /** A hostname label: what a workspace slug or a port may look like in DNS. */
 const LABEL = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -158,6 +160,21 @@ export function shareUrl(options: PreviewUrlOptions & { token: string }): string
 
 /** The query parameter a share link arrives with, before it becomes a cookie. */
 export const SHARE_QUERY = "perch_share";
+
+const PERCH_QUERY = new Set<string>([SHARE_QUERY, TICKET_QUERY]);
+
+/**
+ * An address without the ticket or the share it was opened with, which are Perch's: a dev server logs
+ * what it is asked for, and an app may check its own query. The rest of it stays as it was written.
+ */
+export function withoutPerchQuery(address: string): string {
+  const [, before = "", query, after = ""] = /^([^?#]*)(?:\?([^#]*))?(#.*)?$/s.exec(address) ?? [];
+  if (query === undefined) return address;
+  const kept = query
+    .split("&")
+    .filter((pair) => ![...new URLSearchParams(pair).keys()].some((key) => PERCH_QUERY.has(key)));
+  return `${before}${kept.length > 0 ? `?${kept.join("&")}` : ""}${after}`;
+}
 
 /** The cookie that keeps a share open across the dev server's own navigations. */
 export const SHARE_COOKIE = "perch_preview_share";

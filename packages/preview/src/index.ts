@@ -2,6 +2,7 @@
  * @perch/preview — port discovery, the preview proxy, the inspector's injection, and share links
  * (spec §5.6; tasks 1.18 and 2.16). A share link never carries the inspector (§5.6).
  */
+export { type AskOptions, ask, asUnpacked, ConnectionFailed } from "./ask.ts";
 export {
   allowNonce,
   INSPECTOR_PATH,
@@ -11,14 +12,21 @@ export {
   withInspector,
 } from "./inject.ts";
 export {
+  type Answering,
   confineCookie,
   downstreamHeaders,
   downstreamResponse,
+  framableBy,
+  NO_ANSWER,
+  PreviewFailed,
   PreviewUnreachable,
   type ProxyOptions,
   type ProxyTarget,
+  type PublicAddress,
   proxyRequest,
   rewriteLocation,
+  socketHeaders,
+  upstreamHeaders,
   upstreamRequest,
   upstreamWebSocketUrl,
 } from "./proxy.ts";
@@ -32,6 +40,7 @@ export {
   SHARE_COOKIE,
   SHARE_QUERY,
   shareUrl,
+  withoutPerchQuery,
 } from "./routing.ts";
 export {
   hashShareToken,
