@@ -152,7 +152,7 @@ function tokenBody(row: {
   };
 }
 
-export function registerMe(app: OpenAPIHono<AppEnv>, deps: Pick<Deps, "db">): void {
+export function registerMe(app: OpenAPIHono<AppEnv>, deps: Pick<Deps, "db" | "credentials">): void {
   app.openapi(getMe, async (c) => {
     const user = currentUser(c);
     return c.json(
@@ -228,7 +228,9 @@ export function registerMe(app: OpenAPIHono<AppEnv>, deps: Pick<Deps, "db">): vo
     const user = currentUser(c);
     // Revoking reaches every token the person holds: a session, or a wide admin token.
     tokenGate(c, "admin", null);
-    await revokeApiToken(deps.db.db, user.id, c.req.valid("param").id);
+    const { id } = c.req.valid("param");
+    await revokeApiToken(deps.db.db, user.id, id);
+    deps.credentials.ended("token", id);
     return c.body(null, 204);
   });
 }

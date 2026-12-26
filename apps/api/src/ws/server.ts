@@ -17,12 +17,20 @@ import type { Context } from "hono";
 import { createBunWebSocket } from "hono/bun";
 import type { WSContext } from "hono/ws";
 import type { Logger } from "pino";
+import type { CredentialWatch, HeldCredential } from "../auth/credential.ts";
 import { type TokenScope, tokenAllows } from "../auth/token-gate.ts";
 import type { AppEnv } from "../context.ts";
 import { PresenceRegistry } from "./presence.ts";
-import { authorizeTopic, parseTopic } from "./topics.ts";
+import {
+  authorizeTopic,
+  findChannel,
+  isChannelMember,
+  type ParsedTopic,
+  parseTopic,
+  type TopicGrant,
+} from "./topics.ts";
 
-export type WsServerDeps = { bus: Bus; db: Db; log: Logger };
+export type WsServerDeps = { bus: Bus; db: Db; log: Logger; credentials: CredentialWatch };
 
 type Connection = {
   id: string;
@@ -33,6 +41,8 @@ type Connection = {
    * one workspace it may be bound to. `null` is a topic that reaches past any one workspace.
    */
   allows: (scope: TokenScope, workspaceId: string | null) => boolean;
+  /** The session or api token itself; the socket closes when it ends (ADR-0199). */
+  credential: HeldCredential;
   /** topic → how to leave the bus topic, and the workspace whose membership opened it. */
   subscriptions: Map<string, { off: Unsubscribe; workspaceId: string | null }>;
   /** Workspaces this connection subscribed to (ws:<id>), for presence. */
@@ -46,6 +56,8 @@ export function createWsServer(deps: WsServerDeps) {
   const { upgradeWebSocket, websocket } = createBunWebSocket();
   const presence = new PresenceRegistry();
   const connections = new Map<string, Connection>();
+  /** Counts the times anybody was taken out of anything; see `grantFor`. */
+  let departures = 0;
 
   function send(conn: Connection, envelope: WsServerEnvelope): void {
     if (conn.ws.readyState !== 1) return;
@@ -65,6 +77,19 @@ export function createWsServer(deps: WsServerDeps) {
     send(conn, { type: event.type, topic, seq, ts: event.ts, payload: event.payload });
   }
 
+  /**
+   * What the caller may hear, as of now. The database is asked, and answers take a moment: somebody
+   * taken out of the workspace or the channel meanwhile had no subscription for that to close yet, so
+   * the question is asked again (ADR-0199).
+   */
+  async function grantFor(conn: Connection, parsed: ParsedTopic): Promise<TopicGrant> {
+    for (;;) {
+      const before = departures;
+      const grant = await authorizeTopic(deps.db, conn.user.id, parsed);
+      if (!grant.allowed || departures === before) return grant;
+    }
+  }
+
   async function subscribe(conn: Connection, topics: string[]): Promise<void> {
     for (const topic of topics) {
       if (conn.subscriptions.has(topic)) {
@@ -76,7 +101,7 @@ export function createWsServer(deps: WsServerDeps) {
         fail(conn, "subscribe", "validation", "topic must be <kind>:<id>", topic);
         continue;
       }
-      const grant = await authorizeTopic(deps.db, conn.user.id, parsed);
+      const grant = await grantFor(conn, parsed);
       if (!grant.allowed) {
         fail(conn, "subscribe", grant.code, grant.message, topic);
         continue;
@@ -247,6 +272,7 @@ export function createWsServer(deps: WsServerDeps) {
 
   async function close(conn: Connection): Promise<void> {
     connections.delete(conn.id);
+    conn.credential.release();
     for (const { off } of conn.subscriptions.values()) off();
     conn.subscriptions.clear();
     for (const workspaceId of conn.workspaces) await leaveWorkspace(conn, workspaceId);
@@ -259,6 +285,7 @@ export function createWsServer(deps: WsServerDeps) {
    * have open.
    */
   deps.bus.subscribe("member.removed", async (event) => {
+    departures += 1;
     const { workspaceId, userId } = event.payload;
     for (const conn of connections.values()) {
       if (conn.user.id !== userId) continue;
@@ -269,14 +296,33 @@ export function createWsServer(deps: WsServerDeps) {
     }
   });
 
+  /**
+   * The same for a channel that is not the whole workspace's. The event names the channel and not
+   * who left it, so everybody listening to it is looked at again.
+   */
+  deps.bus.subscribe("channel.updated", async (event) => {
+    const { channelId, changes } = event.payload;
+    if (!changes?.includes("members")) return;
+    departures += 1;
+    const topic = `channel:${channelId}`;
+    const listening = [...connections.values()].filter((conn) => conn.subscriptions.has(topic));
+    if (listening.length === 0) return;
+    if ((await findChannel(deps.db, channelId))?.type === "public") return;
+    for (const conn of listening) {
+      if (await isChannelMember(deps.db, channelId, conn.user.id)) continue;
+      await unsubscribe(conn, [topic]);
+    }
+  });
+
   /** The Hono handler for GET /api/ws; the caller must already be authenticated (checked in app.ts). */
   const handler = upgradeWebSocket((c: Context<AppEnv>) => {
     const user = c.get("user");
+    const credential = c.get("credential");
     const log = c.get("log");
     let conn: Connection | undefined;
     return {
       onOpen(_evt, ws) {
-        if (!user) {
+        if (!user || !credential) {
           ws.close(1008, "authentication required");
           return;
         }
@@ -285,6 +331,9 @@ export function createWsServer(deps: WsServerDeps) {
           user,
           ws,
           allows: (scope, workspaceId) => tokenAllows(c, scope, workspaceId),
+          credential: deps.credentials.hold(credential, () =>
+            ws.close(1008, "the session or token this was opened with has ended"),
+          ),
           subscriptions: new Map(),
           workspaces: new Set(),
           lastTyping: new Map(),
@@ -300,7 +349,10 @@ export function createWsServer(deps: WsServerDeps) {
         if (!conn) return;
         const active = conn;
         const data = typeof evt.data === "string" ? evt.data : "";
-        handle(active, data).catch((error: unknown) => {
+        const act = async () => {
+          if (await active.credential.good()) await handle(active, data);
+        };
+        act().catch((error: unknown) => {
           log.error({ err: error, connection: active.id }, "ws op failed");
           fail(active, "?", "internal", "internal error");
         });
