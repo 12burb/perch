@@ -68,8 +68,10 @@ type OpenTerminal = {
 };
 
 /**
- * How old a look at the credential may be when a key is pressed. Every other op asks afresh
- * (ws/server.ts); a query a keystroke is more than typing is worth.
+ * How old a look at the credential may be when a key is pressed, and how long a key waits for one.
+ * Every other op asks afresh and is told when nobody could say (ws/server.ts). A query a keystroke is
+ * more than typing is worth, and a key thrown away leaves a line with a hole in it for the shell to
+ * run, so while the database is away the keys go through.
  */
 const KEYSTROKE_LOOK_MS = 1_000;
 

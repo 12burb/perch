@@ -24,10 +24,15 @@ export type Credential =
 /** One socket's hold on its credential. */
 export type HeldCredential = {
   /**
-   * Whether it is still good, by a look at most `maxAgeMs` old (by default, one taken now). When it
-   * is not, the socket has already been told to close.
+   * Whether it is still good, by a look taken now; it throws when the look does. When the answer is
+   * no, the socket has already been told to close.
+   *
+   * With `everyMs`, for what comes too often to ask about each time and must not be lost, such as a
+   * key pressed in a terminal: a look that recent will do, and the answer is no only once the
+   * credential is known to be over. A look that fails, or has said nothing in that long, leaves it
+   * not known: whoever asked goes on, and the next look that answers still closes the socket.
    */
-  good(maxAgeMs?: number): Promise<boolean>;
+  good(everyMs?: number): Promise<boolean>;
   /** The socket is gone: nothing more to watch. */
   release(): void;
 };
@@ -40,6 +45,22 @@ const LONGEST_TIMER_MS = 2 ** 31 - 1;
 
 const keyOf = (credential: Pick<Credential, "kind" | "id">) =>
   `${credential.kind}:${credential.id}`;
+
+/** Waits until something has come to its end, whichever that is, or for `ms` at the most. */
+async function settled(what: Promise<unknown>, ms: number): Promise<void> {
+  let timer: Timer | undefined;
+  await Promise.race([
+    what.then(
+      () => {},
+      () => {},
+    ),
+    new Promise<void>((resolve) => {
+      if (ms <= 0) resolve();
+      else timer = setTimeout(resolve, ms);
+    }),
+  ]);
+  clearTimeout(timer);
+}
 
 export class CredentialWatch {
   private readonly holders = new Map<string, Set<Holder>>();
@@ -67,8 +88,9 @@ export class CredentialWatch {
     const key = keyOf(credential);
     const holders = this.holders.get(key) ?? new Set();
     let over = false;
-    let lookedAt = 0;
     let look: Promise<boolean> | null = null;
+    let began = 0;
+    let ended = 0;
     let expiry: Timer | null = null;
     const release = () => {
       over = true;
@@ -92,22 +114,29 @@ export class CredentialWatch {
         expiry.unref?.();
       }
     }
+    const begin = () => {
+      began = Date.now();
+      look = this.alive(credential)
+        .then((alive) => {
+          if (!alive) holder.end();
+          return alive;
+        })
+        .finally(() => {
+          look = null;
+          ended = Date.now();
+        });
+      return look;
+    };
     return {
       release,
-      good: async (maxAgeMs = 0) => {
+      good: async (everyMs) => {
         if (over) return false;
-        if (maxAgeMs > 0 && Date.now() - lookedAt < maxAgeMs) return true;
         // Ops that arrive together share one look, and so keep the order they came in.
-        look ??= this.alive(credential)
-          .then((alive) => {
-            lookedAt = Date.now();
-            if (!alive) holder.end();
-            return alive;
-          })
-          .finally(() => {
-            look = null;
-          });
-        return (await look) && !over;
+        if (everyMs === undefined) return (await (look ?? begin())) && !over;
+        if (!look && Date.now() - ended >= everyMs) begin();
+        const left = began + everyMs - Date.now();
+        if (look) await settled(look, left);
+        return !over;
       },
     };
   }

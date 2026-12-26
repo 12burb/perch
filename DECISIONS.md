@@ -7821,7 +7821,10 @@ nothing closed it when the session or token that let it in was over.
   looked at before a client's op is acted on, and for all open sockets once a minute in one query a
   kind. Delivering an event asks nothing. It is the row and never the cookie, which better-auth keeps
   readable as signed in for five minutes, so an upgrade is refused on that basis too. A terminal
-  accepts a look up to a second old, because its ops are keystrokes. This is in the process and not on
+  accepts a look up to a second old, because its ops are keystrokes. **A look that could not be made is
+  "not known", which is not "no".** No socket closes for it. Any other op is answered with an error; a
+  key goes through, because one left out of the middle of a line leaves the shell another command to
+  run, and the next look that answers still closes the terminal. This is in the process and not on
   the bus: sessions and tokens belong to no workspace, and the minute's look covers a second process.
 - **Checked on both sides of a wait.** Where an answer from the database or a runner stands between
   letting somebody in and being on the list that a removal looks through, the question is asked again

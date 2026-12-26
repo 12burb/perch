@@ -299,15 +299,12 @@ describe("the end of a terminal", () => {
   };
   const remove = async () =>
     (await call(`/api/workspaces/${ws}/members/${bo.id}`, una.cookie, { method: "DELETE" })).status;
-  const signIn = async () =>
+  const signIn = async (email = "bo-term@perch.test") =>
     cookiesFrom(
       await fetch(`${base}/api/auth/sign-in/email`, {
         method: "POST",
         headers: { "content-type": "application/json", origin: base },
-        body: JSON.stringify({
-          email: "bo-term@perch.test",
-          password: "correct horse battery staple",
-        }),
+        body: JSON.stringify({ email, password: "correct horse battery staple" }),
       }),
     );
   const signOut = (cookie: string) =>
@@ -491,6 +488,62 @@ describe("the end of a terminal", () => {
     await second.waitFor("perch-before-sign-out");
     second.close();
     await second.closed;
+  }, 60_000);
+
+  test("no key is lost while the credential cannot be looked at, and the next look that answers counts", async () => {
+    const cookie = await signIn("una-term-ends@perch.test");
+    const term = terminal(terminalUrl(ws, project), cookie);
+    await term.openFrame();
+    const type = async (text: string) => {
+      for (const key of text) {
+        term.send({ t: "i", d: key });
+        await Bun.sleep(5);
+      }
+    };
+    const real = booted.credentials.alive.bind(booted.credentials);
+    // Longer than a look that is recent enough will do for, so the next key takes one.
+    const stale = () => Bun.sleep(1_100);
+    try {
+      // The database refuses for a moment, in the middle of a line.
+      await type("echo perch-");
+      await stale();
+      booted.credentials.alive = async () => {
+        throw new Error("connect ECONNREFUSED");
+      };
+      await type("the-whole-");
+      await stale();
+      await type("line-$((40 ");
+      booted.credentials.alive = real;
+      await stale();
+      await type("+ 2))\r");
+      await term.waitFor("perch-the-whole-line-42");
+
+      // And one that says nothing at all is not waited on for long.
+      let answer: () => void = () => {};
+      const silence = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      booted.credentials.alive = async (credential) => {
+        await silence;
+        return await real(credential);
+      };
+      await stale();
+      await type("echo perch-went-on-$((40 + 3))\r");
+      const until = Date.now() + 3_000;
+      while (!term.output.includes("perch-went-on-43") && Date.now() < until) await Bun.sleep(20);
+      expect(term.output).toContain("perch-went-on-43");
+      expect(term.ws.readyState).toBe(1);
+      const value = /better-auth\.session_token=([^;]+)/.exec(cookie)?.[1] ?? "";
+      const dropped = await booted.db.db
+        .delete(schema.authSession)
+        .where(eq(schema.authSession.token, decodeURIComponent(value).split(".")[0] ?? ""))
+        .returning();
+      expect(dropped).toHaveLength(1);
+      answer();
+      expect(await within(term.closed, 1_000)).toBe(1008);
+    } finally {
+      booted.credentials.alive = real;
+    }
   }, 60_000);
 
   test("a token that went without a word is found out by the next key pressed", async () => {

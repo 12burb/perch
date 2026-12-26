@@ -56,7 +56,8 @@ browser ──ws /api/workspaces/{ws}/projects/{p}/terminal──▶ api ──J
 
 5. The socket closes with `1008` when the session or api token that opened it ends, or the person's
    membership does. The credential's row is looked at when the terminal opens, when something is typed
-   (a look up to a second old will do), and once a minute. When somebody leaves, the api asks every
+   (a look up to a second old will do), and once a minute. While the database does not answer, an open
+   terminal goes on and every key arrives; the first look that is answered counts again. When somebody leaves, the api asks every
    runner of the workspace for `pty.end`: open shells, ones waiting to be reopened, and tmux sessions a
    restarted runner has forgotten. A removal that lands while a shell is starting ends that one too.
 
