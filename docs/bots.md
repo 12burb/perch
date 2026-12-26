@@ -352,7 +352,7 @@ engine: acp              # or opencode, or any engine this Perch has
 projects: [Aviary]       # by name or id; the first is the default
 brain: { profile: Team } # what its sessions run on (optional: the workspace's default for code)
 connection: github       # what the push and the pull request run on (optional), by provider or by id
-pullRequest: true        # the default; false leaves the work in the session
+pullRequest: true        # the default; false leaves the work on its branch, not pushed
 triggers:
   - on: mention
 ```
@@ -382,7 +382,9 @@ start a branch from: there the bot writes in the project's own directory, commit
 
 Nothing is silently skipped. A project with no repository, a workspace with no connection to push
 with, or a change with something that looks like a credential in it all stop where they stop, and
-the card says which and why. `pullRequest: false` leaves the work in the session on purpose.
+the card says which and why. `pullRequest: false` leaves the work on its branch on purpose. A branch that was
+not pushed is in the project all the same: in its terminal, `git merge` brings it in and `git push origin`
+sends it, and once the session has ended and given its directory back, the Git panel can switch to it.
 
 ### Whom it runs as
 

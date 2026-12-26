@@ -8062,3 +8062,73 @@ at the time limit are as they were.
 **Evidence.** `apps/runner/test/exec.test.ts`: memory under a flood, everything else having its turn, and
 output arriving whole with no descriptor left open. Under the same flood on one machine: 4 MB held in
 place of about 20, and 6 to 14 ms between turns in place of 50 to 100.
+
+## ADR-0203: What an agent did is on its own branch before anybody else touches it
+
+**Status:** accepted; amends ADR-0087, ADR-0122, ADR-0130, ADR-0132, ADR-0137, ADR-0140 · **Task:** code review, shipping and races · **Spec:** §1.6, §5.1, §5.3, §5.5, §5.6, §5.7, §7.6, §7.7
+
+**Context.** §5.7 says that every session runs in its own git worktree. Three things that end in a commit or
+a push did not go by it. An agent bot worked in the project's shared directory and shipped whatever was
+in it. A race measured commits that no engine makes, landed an empty branch and threw the losers' work
+away. And the answer to a review stayed uncommitted in a directory no panel shows. The push itself had
+gates at one of its four doors.
+
+**Decision.**
+
+- **An agent bot's session works in a worktree of its own**, on hosted and local runners alike: a branch
+  `<handle>/<what was asked>-<eight random characters>` from the project's default branch. Shipping reads,
+  commits and pushes that worktree. The shared directory is never committed whole and never switched for a
+  bot. One exception, and it ships nothing: a repository without a commit has no branch to start one from, so
+  there the bot writes where a work item's agent does (ADR-0130), and the card leaves the commit to a person.
+  A session opened before this is treated the same.
+- **`worktree.commit` is a method of its own** (additive to §7.6). A `worktree` field on `git.commit` would be
+  dropped in silence by a runner from before it, and that runner would then commit the shared directory. An
+  unknown method is refused, and the api says to update the runner. It is refused too when the agent moved the
+  worktree to another branch, which could be anybody's, or left a conflict in it. `git.status` takes a
+  `worktree`, and its answer names the branch, so an old runner is found out; `git.diff` can compare
+  with where two branches parted (`merge_base`), and refuse to answer above a size (`max_bytes`).
+- **What is not read is not committed.** Everything a branch would bring since the remote last had it is read for
+  secrets in one diff, untracked files and the agent's own commits included. Above 4 MB of text the diff is refused, and so
+  is the commit. That stops an agent's `node_modules`, too.
+- **A commit of ticked files is `git commit --only`** with each path taken literally. The scan covers what a
+  path names, a folder included.
+- **`pullRequest: false` means "on its branch, not pushed"**. It used to mean "in the shared directory,
+  uncommitted", and in a worktree nobody would have found it.
+- **A bot's directory is given back when its session ends**, if everything in it is committed and nobody has
+  forked the session.
+- **An entrant's work is committed before it is measured**, by the engine that wrote it, scanned like any
+  commit. A finding fails the entrant, with the reason on the card. Its directory goes only once its work is on its branch.
+- **A race's decision can be cut short and taken up again**: claim it, queue the winner, then give up the others.
+  When the queue does not take the branch, the race is open again. Only a finished entrant can be
+  picked. The checks never pick one that changed nothing. A race ends as `cancelled` when every entrant
+  failed or a person calls it off (`POST /api/races/{id}/cancel`; the event `race.cancelled`, additive to
+  §7.7). At boot and once a minute, races that nothing is moving are looked at.
+- **The push is the answer to a review, and Perch makes it**, when the round ends and after the testing loop:
+  committed as whoever pressed the button, to the pull request's own branch, with no new pull request. When it
+  does not go, the session is in `error` with the reason, because that is a state its owner can send a turn in.
+  A pull request from a fork is a 422.
+- **One gate before every push.** Preflight runs for the Push button, Open PR, an agent bot and a review's answer, on the
+  files of the branch that is pushed: in its worktree, or not at all when it is checked out nowhere, which
+  fails. The preview serves the shared directory, so for a branch in a worktree the routes are a row that says they were
+  not looked at, and that row does not fail. Failing it would mean that a project with routes and `block`
+  could never have an agent's pull request.
+- **A push tries what it has in order**: the connection somebody chose, the workspace's deploy key for a project
+  known by its ssh address, then git's own sign-in when no connection was chosen. The runner refuses a credential
+  that does not belong where `origin` leads before anything is sent (ADR-0171, ADR-0200), so the api does not have to know which it is. The
+  key is not given to a member's own machine, and a bot never pushes with a machine's sign-in.
+
+**Rejected.** Falling back to the shared directory whenever a worktree cannot be made: it brings back what this
+ends, on the one runner where it is hardest to see. An empty first commit made by Perch for a repository that has none: it would be in the way of
+the history somebody is about to pull. Scanning on the runner, in the same step as the commit: it is the better
+place, and it needs the policy package in the runner's image. Asking the engines to commit: some do, and nothing could rely on it.
+
+**What remains.**
+
+- A review's connection and pull request number are kept in memory, not on the session. A restart while its answer is being
+  pushed leaves the work in the worktree; columns on `coding_sessions` would let it be taken up again.
+- A key that an agent committed and took out again in a later commit of the same turn is in the history that is pushed. The scan reads what the branch
+  comes to, not each commit.
+- A branch starts from the project's default branch as the runner has it. Nothing fetches first.
+- An idle session of a bot keeps its directory until it ends, its bot is deleted, or the project is removed. While it
+  does, git will not check that branch out in the project's own directory.
+- The Git panel's scan still skips new files above 512 KB, and new files after the first 200.
