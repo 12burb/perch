@@ -46,6 +46,11 @@ export const invites = pgTable(
       .references(() => workspaces.id, { onDelete: "cascade" }),
     email: citext("email").notNull(),
     role: text("role").$type<MembershipRole>().notNull().default("member"),
+    /**
+     * Whose word it is (ADR-0199): an invite grants no more than its sender could grant today, and
+     * goes when they do. Null only on one made before this was recorded.
+     */
+    invitedBy: uuid("invited_by").references(() => users.id, { onDelete: "cascade" }),
     tokenHash: text("token_hash").notNull().unique(),
     expiresAt: timestamptz("expires_at").notNull(),
     acceptedAt: timestamptz("accepted_at"),

@@ -41,6 +41,7 @@ import m37 from "../../drizzle/0037_virtual_keys_and_usage.sql" with { type: "te
 import m38 from "../../drizzle/0038_budgets.sql" with { type: "text" };
 import m39 from "../../drizzle/0039_project_template_source.sql" with { type: "text" };
 import m40 from "../../drizzle/0040_policies_unique.sql" with { type: "text" };
+import m41 from "../../drizzle/0041_leavers.sql" with { type: "text" };
 
 export type MigrationSource = {
   idx: number;
@@ -116,4 +117,5 @@ export const migrationSources: MigrationSource[] = [
     sql: m39,
   },
   { idx: 40, tag: "0040_policies_unique", when: 1790290113585, breakpoints: true, sql: m40 },
+  { idx: 41, tag: "0041_leavers", when: 1798256944775, breakpoints: true, sql: m41 },
 ];
