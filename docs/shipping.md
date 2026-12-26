@@ -72,15 +72,29 @@ touched**, with a 451 and the rule that said so (`db.read_only`):
 - no data-modifying word may appear anywhere in it, so a write cannot hide inside a CTE, and no row
   may be locked (`for update`, `for share`);
 - and it may call only PostgreSQL's own functions that read: `count`, `lower`, `now`, `date_trunc`,
-  `jsonb_agg` and the like (the list is `READING_FUNCTIONS` in
-  `apps/api/src/services/read-only-sql.ts`). A `select` runs whatever it calls, so a function of the
-  project's own, one from an extension, or one like `setval` is refused by name.
+  `jsonb_agg` and every other one its manual documents that only computes or looks something up (the
+  list is `READING_FUNCTIONS` in `apps/api/src/services/read-only-sql.ts`). A `select` runs whatever it
+  calls, so a function of the project's own, one from an extension, or one like `setval` is refused by
+  name. `log` and `broadcast` need their full name, `pg_catalog.log(total)`, because many projects
+  have one of their own.
+
+`explain analyze` runs the statement it explains, so it works for a statement the panel would run
+anyway.
 
 The statement is read the way PostgreSQL reads it: comments and quoted text are not part of it, so
 `where event = 'delete'` is fine. The word rule is deliberately blunt with names: a `SELECT` with a
-column called `comment` is refused until the column is in double quotes, and the refusal says so. A
-statement that cannot be read for certain (a quote after a backslash, a comment left open) is
-refused as well.
+column called `comment` is refused until the column is in double quotes. A statement that cannot be
+read for certain (a quote after a backslash, a comment left open) is refused as well.
+
+Every refusal says what to write in its place. The ones met most often:
+
+| Refused | Write |
+|---|---|
+| `select comment from orders` | `select "comment" from orders` |
+| `select log(total) from orders` | `select pg_catalog.log(total) from orders` |
+| `where name like '%\_%' escape '\'` | the same without the `escape`, which is the default, or `like '%!_%' escape '!'` |
+| `where path = 'C:\temp\'` | `where path = E'C:\\temp\\'` |
+| `from orders o(id, total)` | `from orders as o(id, total)` |
 
 `read_only_params` is the second layer. A provider whose MCP server has a read-only mode of its own
 is asked for it on the panel's calls, as query parameters on the server's URL; Supabase then runs

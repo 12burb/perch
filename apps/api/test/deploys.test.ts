@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { PGlite } from "@electric-sql/pglite";
 import { projects } from "@perch/db";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
@@ -12,6 +13,7 @@ import {
   startStandInSupabase,
   startStandInVercel,
 } from "./fixtures/paas.ts";
+import { DOCUMENTED, LEFT_OUT, VOLATILE } from "./fixtures/postgres-functions.ts";
 
 /**
  * Task 2.15 (spec §5.5, §11): the Deploy button and the database panel.
@@ -407,6 +409,26 @@ describe("deploys and the database panel (task 2.15)", () => {
       ["select like(1)", "like"],
       ["select * from birds where not like(1)", "like"],
       ["select distinct on (id) over(id) from birds", "over"],
+      // A name with brackets is a table's only in the one place where it can be nothing else.
+      ["select * from (select 1) x, purge(1)", "purge"],
+      ["select * from unnest(array[1]) with ordinality t(x, i), purge(x)", "purge"],
+      ["select * from (select 1) x(a purge(1))", "purge"],
+      ["select id, operator(pg_catalog.-) purge(id) from birds", "operator"],
+      ["select (id) purge(id) from birds", "purge"],
+      ["select id from birds fetch first purge(id) rows only", "purge"],
+      ["select sum(id) over (order by id rows purge(id) preceding) from birds", "purge"],
+      ["select * from birds tablesample purge(id)", "purge"],
+      ["select xmlroot(doc, version purge(id)) from birds", "purge"],
+      ["select xmlparse(document passing(id)) from birds", "passing"],
+      // What only looks like SQL's own forms, and what is inside them.
+      ['select "json_value"(1)', "json_value"],
+      ["select columns(1), passing(2)", "columns"],
+      ["select json_value(data, '$.a' default purge(id) on empty) from birds", "purge"],
+      ["select * from json_table(purge(1), '$' columns (a int path '$.a'))", "purge"],
+      ["explain analyze select purge(1)", "purge"],
+      ["explain (analyze, buffers) select * from birds where purge(id)", "purge"],
+      ["select pg_catalog.setval('birds_id_seq', 1)", "pg_catalog.setval"],
+      ["select public.log(1)", "public.log"],
     ] as const) {
       expect(sqlRefusal(sql)?.function, sql).toBe(called);
       expect(sqlRefusal(sql)?.message, sql).toContain(`${called}()`);
@@ -426,6 +448,16 @@ describe("deploys and the database panel (task 2.15)", () => {
       'select U&"p\\0075rge"(1)',
       "select 1 /*! into kept */",
       "select `purge`(1)",
+      // EXPLAIN ANALYZE runs what it explains.
+      "explain analyze delete from birds",
+      "explain (analyze, buffers) delete from birds",
+      "explain analyze with x as (delete from birds returning id) select * from x",
+      "explain analyze select * from birds for update",
+      "explain analyze create table kept as select * from birds",
+      "explain analyze verbose declare c cursor for select * from birds",
+      'explain ("analyze") declare c cursor for select * from birds',
+      "explain (verbose, analyze true) declare c cursor for select * from birds",
+      "explain (select analyze from birds)",
     ]) {
       expect(isReadOnlySql(sql), sql).toBe(false);
     }
@@ -467,6 +499,47 @@ describe("deploys and the database panel (task 2.15)", () => {
       "select $$ purge(1); delete $$ as text",
       "select E'it\\'s; delete' as text, 'C:\\dir' as path",
       "select 1;",
+      // Functions of PostgreSQL's own that a report or a look at the server asks for.
+      "select timezone('utc', now()), timezone('Europe/Amsterdam', created_at) from birds",
+      "select num_nulls(name, kind), num_nonnulls(name, kind) from birds",
+      "select enum_range(null::bird_kind), unnest(enum_range(null::bird_kind)), enum_first(kind) from birds",
+      "select pid, pg_blocking_pids(pid) from pg_stat_activity where pid <> pg_backend_pid()",
+      "select pg_is_in_recovery(), currval('birds_id_seq'), pg_catalog.log(seen) from birds",
+      "select unistr('d\\0061t'), casefold(name), to_bin(5), bit_count(name::bytea) from birds",
+      "select date_add(created_at, '1 day'), date_subtract(created_at, '1 day', 'UTC') from birds",
+      "select array_sort(tags), array_reverse(tags), trim_array(tags, 1), cardinality(tags) from birds",
+      "select xpath('/a/text()', '<a>1</a>'), uuid_extract_timestamp(uuidv7())",
+      "select point(1, 2) <-> center(box(point(0, 0), point(2, 2))), inet_merge('10.0.0.1', '10.0.1.1')",
+      'select "substring"(name, 1, 2), pg_catalog."position"(name, \'a\') from birds',
+      // SQL's own forms that are written like a call.
+      "select json_value(data, '$.a'), json_query(data, '$.a' with wrapper), json_exists(data, '$.a')",
+      "select json_value(data, '$.a' returning int default 0 on empty error on error) from birds",
+      "select json_object('a': 1, 'b': 2), json_array(1, 2 null on null), json_scalar(1), json_serialize('{}')",
+      "select json_arrayagg(name order by name), json_objectagg(name: seen) from birds",
+      "select t.* from birds, json_table(data, '$[*]' columns (a text path '$.a', b numeric(10, 2) path '$.b')) as t",
+      `select * from json_table('[]', '$[*]' as line passing 1 as n columns (id for ordinality,
+        nested path '$.x[*]' columns (x int path '$'))) t(id, x)`,
+      "select xmlelement(name bird, xmlattributes(id as id), name), xmlforest(name as n) from birds",
+      "select x.* from xmltable('/r/a' passing ('<r><a/></r>'::xml) columns a text path '.') as x",
+      "select collation for (name) from birds",
+      // A table's own name for its columns needs no `as`.
+      "select * from (values (1, 'a')) v(id, label)",
+      "select * from (values (1)) v(a)",
+      "select g.day::date from generate_series(now() - interval '7 days', now(), '1 day') g(day)",
+      "select t.tag, t.ord from birds b, unnest(b.tags) with ordinality t(tag, ord)",
+      "select key, count(*) from birds b, lateral jsonb_each_text(b.data) e(key, value) group by key",
+      "select * from birds b cross join lateral jsonb_array_elements(b.data) i(value)",
+      "select * from birds join (select id, name from nests) c(i, n) on (c.i = birds.id)",
+      'select * from (birds join nests using (id)) "both"(id, name), pg_catalog.unnest(array[1]) u(n)',
+      "select * from rows from (unnest(array[1]), generate_series(1, 2)) r(a, b)",
+      "select * from jsonb_to_recordset('[]') x(sku text, price numeric(10, 2), tags text[])",
+      // EXPLAIN ANALYZE of a read is a read.
+      "explain analyze select * from birds",
+      "EXPLAIN ANALYZE VERBOSE SELECT * FROM birds",
+      "explain (analyze, buffers) select * from birds",
+      "explain (format json, analyze true) with x as (select 1) (select * from x)",
+      "explain analyze (select 1) union (select 2)",
+      "explain analyze table birds",
     ]) {
       expect(sqlRefusal(sql)?.message ?? null, sql).toBeNull();
     }
@@ -474,11 +547,77 @@ describe("deploys and the database panel (task 2.15)", () => {
 
   test("a refusal says what to do about an honest statement", () => {
     expect(sqlRefusal("select comment from notes")?.message).toMatch(/"comment".*double quotes/);
-    expect(sqlRefusal("select * from (values (1)) v(a)")?.message).toContain('write "as v(…)"');
+    expect(sqlRefusal("select * from birds v(a)")?.message).toContain('write "as v(…)"');
+    expect(sqlRefusal("select * from birds v(a)")?.message).toMatch(/^if v is the name/);
     expect(sqlRefusal("select purge(1)")?.message).not.toContain('write "as');
     expect(sqlRefusal("select purge(1)")?.message).toMatch(/count, lower.*permission prompt/);
     expect(sqlRefusal("select 1; select 2")?.message).toMatch(/one statement/);
+    // A name PostgreSQL has too: which one it is, is for the statement to say.
+    expect(sqlRefusal("select log(seen) from birds")?.message).toContain("pg_catalog.log(…)");
+    expect(sqlRefusal("select purge(1)")?.message).toContain("not on the list");
+    expect(sqlRefusal("select nextval('birds_id_seq')")?.message).toContain("select last_value");
+    expect(sqlRefusal("select * from birds for update")?.message).toMatch(/"for update".*Leave it/);
+    // Quotes are advice for a name, and EXPLAIN's word is none.
+    expect(sqlRefusal("explain analyse select 1")?.message).toMatch(/write "analyze"/);
+    expect(sqlRefusal("explain analyse select 1")?.message).not.toContain("double quotes");
+    expect(sqlRefusal("explain analyze declare c cursor for select 1")?.message).toMatch(
+      /explain analyze runs.*select, with, table or values/,
+    );
+    expect(sqlRefusal("select analyze from birds")?.message).toMatch(/"analyze".*double quotes/);
   });
+
+  test("a statement that cannot be read for certain says what in it, and what to write", () => {
+    for (const [refused, reason, instead] of [
+      [
+        "select * from birds where name like '%\\_%' escape '\\'",
+        /backslash just before a quote.*escape '!'/,
+        "select * from birds where name like '%!_%' escape '!'",
+      ],
+      [
+        "select 'C:\\temp\\'",
+        /backslash just before a quote.*E'…\\\\'/,
+        "select E'C:\\\\temp\\\\'",
+      ],
+      ["select 'it\\'s'", /backslash just before a quote.*'' for a quote/, "select 'it''s'"],
+      ["select 'open", /single quote.*never ends/, "select 'open'"],
+      ['select "open', /double quotes.*never ends/, 'select "open"'],
+      ["select 1 /* open", /never ends.*\*\//, "select 1 /* open */"],
+      ["select $a$ open", /\$a\$ and never ends/, "select $a$ open $a$"],
+      ["select `name` from birds", /^[^`]*` means nothing.*double/, 'select "name" from birds'],
+      ['select U&"n\\0061me" from birds', /U&"…" hides/, 'select "name" from birds'],
+      ["select 1 /*! note */", /space after \/\*/, "select 1 /* ! note */"],
+    ] as const) {
+      expect(sqlRefusal(refused)?.message, refused).toMatch(reason);
+      expect(sqlRefusal(instead), instead).toBeNull();
+    }
+    // LIKE's own escape character is a backslash, so that clause can go.
+    expect(sqlRefusal("select * from birds where name like '%\\_%'")).toBeNull();
+  });
+
+  test("PostgreSQL's documented functions are on the list, or left out on purpose (ADR-0200)", async () => {
+    const words = (text: string) => text.trim().split(/\s+/);
+    const documented = Object.values(DOCUMENTED).flatMap(words);
+    const leftOut = Object.values(LEFT_OUT).flatMap(words);
+    expect(leftOut.filter((name) => !documented.includes(name))).toEqual([]);
+    const refused = documented.filter((name) => sqlRefusal(`select ${name}(x)`) !== null);
+    expect(refused.sort()).toEqual(leftOut.sort());
+
+    // A real server knows which functions may change something: it calls them volatile. Every one of
+    // those that is let through was looked at, and is in a list of its own.
+    const db = new PGlite();
+    try {
+      const { rows } = await db.query<{ name: string; volatile: boolean }>(
+        `select proname as name, bool_or(provolatile = 'v') as volatile from pg_proc
+          where pronamespace = 'pg_catalog'::regnamespace group by 1`,
+      );
+      expect(rows.length).toBeGreaterThan(2000);
+      const called = rows.filter((row) => isReadOnlySql(`select ${row.name}(x)`));
+      const volatile = called.flatMap((row) => (row.volatile ? [row.name] : []));
+      expect(volatile.sort()).toEqual(words(VOLATILE).sort());
+    } finally {
+      await db.close();
+    }
+  }, 60_000);
 
   test("tables come back whichever shape the server listed them in", () => {
     expect(

@@ -7957,11 +7957,38 @@ program is started in. ADR-0171 had written the first one down as the api's to d
 that write, and a `select` runs whatever it calls. `read-only-sql.ts` takes a statement apart as
 PostgreSQL's scanner does and refuses, by name and as a 451, a call to anything but a list of
 PostgreSQL's own functions that read. A list of the harmful ones would miss every function a project
-wrote itself. `log` is not on it: it is the built-in most often given a sibling by a project. Row locks are
-refused; strings and quoted names no longer count as words that write. A manifest's
-`db.read_only_params` ask the provider for a read-only mode of its own as well (Supabase's
+wrote itself. Row locks are refused; strings and quoted names no longer count as words that write. A
+manifest's `db.read_only_params` ask the provider for a read-only mode of its own as well (Supabase's
 `read_only=true`), for the panel's calls alone. ADR-0106 was right not to trust that mode by itself; as
 a second layer it sees what the text does not say, such as a view that calls a function.
+
+- **How the list was made.** From the chapter "Functions and Operators" of PostgreSQL 18's manual, section
+  by section, with the types that are written as a function. A function is on it when the manual says that it
+  only computes from its arguments or reads what the server knows. It is left out when it changes
+  something, a session's settings and transaction numbers included, waits or takes a lock, signals, reads
+  the server's files, or runs text as SQL. The list goes by names, so one form like that keeps out the
+  whole name (`ts_rewrite`). What other chapters document, `pg_stat_get_…` for one, has a view that says the
+  same, and an extension's functions are never on it.
+- **How to extend it.** `apps/api/test/fixtures/postgres-functions.ts` holds every documented name by
+  section, how they were taken out of the manual's source, and the ones left out with the reason. A test in
+  `deploys.test.ts` fails on a documented function that is in neither list, and on one that is let through
+  while PostgreSQL itself (PGlite's catalog) calls it volatile, unless somebody looked at it and wrote it
+  down. Bring the fixture up to a new manual, and the test names what is left to decide.
+- **`log` and `broadcast` go by their full name.** They only compute, and they are the two built-ins a
+  project is most likely to have a sibling of that writes or sends; PostgreSQL would pick the sibling for a
+  text. `pg_catalog.log(total)` can be nobody else's, and the refusal says to write that.
+- **What only looks like a call is let through by its place.** SQL's own forms (`json_value`, `json_table`,
+  `xmlelement`) are words PostgreSQL takes for nothing else when they are not quoted. A name with brackets
+  straight after the bracket that ends a table in a FROM clause (`unnest(tags) t(tag)`,
+  `(values (1)) v(id)`) names that table and its columns: the grammar has no call there. After
+  `distinct on (…)` and `operator(…)` it has one, so those stay refused, and so does a name after a plain
+  table (`orders o(id)`), where `as` settles it.
+- **EXPLAIN ANALYZE is allowed for what is allowed without it.** It runs the statement and nothing else, so
+  the same checks hold, and what it runs has to begin with a read of its own. The spelling `analyse`
+  stays refused, and the answer names the other one.
+- **A refusal says what to write in its place.** For a call it says that the name is not on the list, which
+  is true of a harmless one too. For a name after a table it begins with the `as`. For a statement that
+  cannot be read for certain it says which part cannot, such as a backslash before a quote.
 
 **The root agent makes its directories, and enters a member's as the member.**
 
@@ -8000,6 +8027,9 @@ close a worktree another one opened.
 - A view, an operator or a column computed by a function of the project's own (`orders.total` for
   `total(orders)`) looks like a plain read. Only the provider's own read-only mode stops one that writes, and a
   connector without `read_only_params` has none.
+- The list is PostgreSQL 18's, and an older server lets a project take a name that came later:
+  `array_sort` on 17 or `json_value` on 16 is the project's own. The names say what they compute, and
+  only the provider's read-only mode stops one that does something else.
 - `npx perch-dev` runs under the machine's Bun, which reads the current folder before any of Perch's code.
   The package is not published yet; it needs a launcher before it is.
 - Between the runner's look at the push URL and the push, `.git/config` can still change (ADR-0171). Perch's
