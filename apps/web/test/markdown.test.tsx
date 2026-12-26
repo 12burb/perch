@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { hasMarkup, MessageText } from "../src/chat/said.tsx";
 import { renderMarkdown } from "../src/code/markdown.tsx";
+import { mount } from "./mini-dom.ts";
 
 /** The Markdown preview says everything the file says, and runs nothing it says. */
 
@@ -40,5 +43,56 @@ describe("the Markdown preview", () => {
     );
     expect(page).not.toContain("href=");
     expect(page).not.toContain("<img");
+  });
+});
+
+describe("what somebody says in a chat", () => {
+  const home = { workspaceSlug: "nest", projectId: "p-1" };
+  /** A message once the parser is there: it is a chunk of its own, loaded by the first that needs it. */
+  const drawn = async (text: string) => {
+    const page = await mount(<MessageText text={text} home={home} />);
+    for (let i = 0; i < 100 && !page.all("div").length; i += 1) await act(() => Bun.sleep(5));
+    const shown = renderToStaticMarkup(<MessageText text={text} home={home} />);
+    await page.unmount();
+    return shown;
+  };
+
+  test("is drawn as they wrote it: marks, lists, line breaks and mentions", async () => {
+    const page = await drawn("**Done**, <@robin>:\n\n- one\n- two\n\nsee `<@robin>`");
+    expect(page).toContain("<strong>Done</strong>");
+    expect(page).toContain("@robin</span>");
+    expect(page).toContain("<li>");
+    // In a code span it is the characters, not a person.
+    expect(page).toContain("<code>&lt;@robin&gt;</code>");
+    expect(page).not.toContain("**");
+    // A plain sentence needs no parser, and a line break in it is still one.
+    expect(hasMarkup("two lines\nof words, and <@robin>")).toBe(false);
+    expect(hasMarkup("2. second")).toBe(true);
+    expect(await drawn("2. second")).toContain('<ol start="2">');
+    // Loud, and not part of the page's outline.
+    expect(await drawn("# Release")).not.toContain("<h1");
+  });
+
+  test("links to the web, to mail and into this Perch, and nowhere else", async () => {
+    const page = await drawn(
+      "https://example.com/a [mail](mailto:a@b.example) [in](/nest/home/c) [x](javascript:alert(1)) [y](//evil.example) [z](/\\evil.example) [f](file:///etc/passwd)",
+    );
+    const hrefs = [...page.matchAll(/href="([^"]*)"/g)].map((match) => match[1]);
+    expect(hrefs).toEqual(["https://example.com/a", "mailto:a@b.example", "/nest/home/c"]);
+    expect(page).toContain('rel="noreferrer noopener" target="_blank">https://example.com/a</a>');
+    expect(await drawn("<img src=x onerror=alert(1)>")).not.toContain("<img");
+    // A picture somewhere else is a link to it: drawn, it would report who has read the message.
+    const picture = await drawn("![a cat](https://pixel.example/c.png)");
+    expect(picture).not.toContain("<img");
+    expect(picture).toContain('href="https://pixel.example/c.png"');
+  });
+
+  test("a code block that names a file opens it in the IDE", async () => {
+    const named = await drawn("```ts src/app.ts\nconst a = 1;\n```");
+    expect(named).toContain("<code>const a = 1;</code>");
+    expect(named).toContain('href="/nest/code/p-1?file=src%2Fapp.ts"');
+    expect(named).toContain("Open in IDE");
+    // One that names none has nothing to open.
+    expect(await drawn("```ts\nconst a = 1;\n```")).not.toContain("Open in IDE");
   });
 });
