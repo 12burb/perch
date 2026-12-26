@@ -16280,7 +16280,7 @@ export type components = {
             };
             /** @enum {string} */
             status: "active" | "paused" | "disabled";
-            /** @description Where it has been installed */
+            /** @description Where it has been installed, of the channels you can open */
             channels: string[];
             created_at: string;
         };
@@ -16593,7 +16593,7 @@ export type components = {
             /** @enum {string} */
             author_type: "user" | "bot" | "system";
             /** Format: uuid */
-            author_id: string;
+            author_id: string | null;
             text: string;
             blocks: ({
                 type: string;

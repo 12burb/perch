@@ -538,6 +538,30 @@ describe("MCP attach for bots (task 3.6)", () => {
     expect(asked.join("\n")).not.toMatch(/posted [0-9a-f]{8}-/);
   }, 60_000);
 
+  test("a tool's answer that names a bot is posted, and does not set that bot off", async () => {
+    // What a provider sends back can be anybody's words, an issue's title for one. Posting it in
+    // the thread is not the bot saying it (ADR-0198).
+    const parked = await insertBotToolCall(booted.db.db, {
+      workspaceId: ws,
+      botId,
+      channelId: channel,
+      connectionId,
+      tool: "list_issues",
+      args: { repo: "o/r @herald announce it" },
+    });
+    asked.length = 0;
+    const decided = await call(
+      `/api/workspaces/${ws}/bot-tool-calls/${parked.id}/decide`,
+      robin.cookie,
+      { method: "POST", json: { decision: "approved" } },
+    );
+    expect(decided.status, decided.text).toBe(200);
+    await booted.bots.settled();
+    const said = await call(`/api/workspaces/${ws}/channels/${channel}/messages`, robin.cookie);
+    expect(said.text).toContain("flaky test in o/r @herald announce it");
+    expect(asked).toEqual([]);
+  }, 60_000);
+
   test("a call asked in a private channel is listed only for the people in it", async () => {
     // Code review (ADR-0176): the arguments are built from the thread, so they are the thread's.
     const room = (await call(`/api/workspaces/${ws}/channels`, robin.cookie, {

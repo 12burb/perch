@@ -16,7 +16,7 @@ audit log do, and turns what it hears into rows:
 | `bot.chain_breaker` | `chain` | whoever started the thread |
 | `budget.exceeded` (a bot) | `budget` | the bot's owner |
 | `bot.run_failed` | `bot_failure` | the bot's owner |
-| `message.created` naming you | `mention` | everybody named who is in the channel |
+| `message.created` naming you | `mention` | everybody named who is in the channel; a card Perch posted names nobody |
 
 `session.permission_answered` resolves the permission item, wherever it was answered — from the
 session pane, from the inbox, or from another device.

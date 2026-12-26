@@ -29,5 +29,6 @@ Task 2.5 shipped the envelope, the dispatcher, and `interaction.received` — th
 causes on their own, by answering an interactive block. The one transport is the socket
 (`wss://…/api/bot/socket`, `apps/api/src/ws/bot-socket.ts`); spec §7.3's HMAC-signed webhook is not
 built (ADR-0176). Whatever carries an event asks `deliversTo(event, bot)` and nothing else: an event
-from another workspace never, an addressed one only to the bot it names, and an unaddressed one
-only when it is a workspace's own news (`session.completed`, `work_item.updated`).
+from another workspace never, an addressed one only to the bot it names, an unaddressed one only
+when it is a workspace's own news (`session.completed`, `work_item.updated`), and any of them only on
+a token with the scope `BOT_EVENT_SCOPES` says it takes (ADR-0198).

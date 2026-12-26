@@ -3195,7 +3195,7 @@ select showing the option's label afterwards, and the same thing after a reload.
 
 ## ADR-0096: A bot is a member with a ledger, and everything it is told is somebody's words
 
-- Status: accepted
+- Status: accepted; amended by ADR-0198 (whom a bot reads, writes and remembers for)
 - Date: 2026-09-15
 - Task: 2.6
 
@@ -4063,6 +4063,7 @@ config and says why in `config_error`, exactly as it did at setup.
 ## ADR-0112: A bot outside Perch is a token, its installs, and a socket that tells it things
 
 - Status: accepted; amended by ADR-0199 (a bot token ends when whoever made it leaves)
+- Status: accepted; amended by ADR-0198 (scopes on the socket, the `system` actor)
 - Date: 2026-09-16
 - Task: 2.19
 
@@ -4408,7 +4409,7 @@ place rather than saying it twice.
 
 ## ADR-0119: A provider's signature scheme is a line in its manifest
 
-- Status: accepted
+- Status: accepted; amended by ADR-0198 (a card names nobody)
 - Date: 2026-09-16
 - Task: 3.4
 
@@ -7236,7 +7237,7 @@ later batch). The review's finding that `laptop.stop()` skipped `booted.close()`
 
 ## ADR-0176: The bot platform keeps its own rules on every road in, and a bot's code cannot outlive its run
 
-**Status:** accepted · **Task:** code review, batch bot-platform · **Spec:** §5.3, §5.4, §7.3, §7.8, §9.1; ADR-0033, ADR-0096, ADR-0112
+**Status:** accepted; amended by ADR-0198 (`deliversTo` asks for the event's scope) · **Task:** code review, batch bot-platform · **Spec:** §5.3, §5.4, §7.3, §7.8, §9.1; ADR-0033, ADR-0096, ADR-0112
 
 The review found the bot platform enforcing its rules on the main road and not on the side ones:
 the Forge checked `bots.admin` and the Hub, a `bot.yaml` sync and the Nest did not all do the
@@ -7767,3 +7768,71 @@ close a worktree another one opened.
   credential helper answers for the checked origin only, so the token does not follow.
 - `git_hosts` has no answer for a forge whose API and repositories are on two unrelated hosts when it is
   reached through `api_base`; a manifest of its own in `PERCH_CONNECTORS_DIR` names both.
+## ADR-0198: A bot acts for the person who asked, a card asks nothing, and a socket reads what its token may
+
+**Status:** accepted; amends ADR-0096, ADR-0112, ADR-0119 and ADR-0176 · **Task:** code review, step 1 · **Spec:** §1.6, §5.3, §5.4, §7.1, §7.3, §9.1
+
+**Context.** Spec §5.3 says bots see only the channels they are in. It does not say whom they see them
+for, and a shared bot is in more rooms than any one person who talks to it: private channels, and a chat
+with everybody who ever opened one. Two neighbours of the same question were open too. A webhook's card
+was read by the triggers as if a member had typed it. And the Bot API's scopes were checked on every call
+and not on the socket.
+
+**Decision.**
+
+- **Every run knows who it acts for.** `RunInput.askedBy` is the author of the message, or whoever put
+  the reaction there, or the person at the Forge's test chat. A tag by a bot hands that person on, by the
+  `mention` and `fan_out` tools, in a reply and in a `chat_post` elsewhere, so the end of a chain can do no
+  more than its beginning could. The person is remembered beside the message the tag travels on, in
+  process, as a tag's mode is (ADR-0097). A restart forgets them, and then there is nobody.
+- **Outside its own room a run reaches what that person could.** One function, `channelNamed`, answers
+  for `chat_read` and `chat_post`, for native and code bots alike: the bot is installed there, and the
+  person may open the channel (`visibleTo`) or write in it (`requireWriteable`, so a public channel has to
+  be joined first, as it does for them). A DM or a group is never a target from another room, not even its
+  own person's: what is said in one is said to the bot there. The refusal does not say which rule it was,
+  since that would say a private room exists.
+- **With nobody behind a run, there is its own room and the public ones.** That is a schedule, a webhook,
+  the bot's own arrival, and a tag by a bot outside Perch. The last is stricter than handing on the person
+  whose message started the thread: a program with a token may post in a thread at any time, and nothing
+  shows which ask it is answering, so Perch does not lend it anybody's access.
+- **A schedule runs in no chat its bot's owner is not in**, named or fallen back to. The prompt is the
+  owner's, and people open a chat with a bot without anybody having decided to schedule something in it. A
+  private channel stays allowed: somebody who could open it put the bot there.
+- **What a bot is told in a room not everybody can open is recalled only there.** `remember` files a
+  `global` memory under the channel unless the channel is public. `global` memories written before this
+  are recalled outside a private room only if the message they came from was in a public one.
+- **`GET /bots` lists the rooms the caller can open.** So does everything else that answers with a bot,
+  and `…/runs` leaves out `trigger_ref` for a run in any other room. The bot's owner and admins are no
+  exception.
+- **A card is nobody's word.** `mention` and `keyword` do not fire on a `system` message, as `dm` never
+  did: the `webhook` trigger is how a bot opts in. In a conversation shown to a model a card is wrapped by
+  `untrusted()`, and the session an agent bot opens for one gets the same wrapping, with a line that says
+  what it is. That makes ADR-0119's last sentence true. A card puts nothing in a person's inbox or on
+  their phone either. A tool's answer, which a bot posts into the thread as it came once somebody approves
+  the call, was a second way in: handles and keywords inside an `<untrusted>` span are not heard.
+- **The Bot API has a `system` actor**, `{type: "system", name: "Perch"}`. It has no id. The row's author
+  id is the admin who made the endpoint, or whoever started the race, and neither said what is on the card.
+  `conversations.history` answers `author_id: null` for the same reason.
+- **The socket keeps the token's scopes.** `BOT_EVENT_SCOPES` says what each event takes, and
+  `deliversTo`, which every transport asks, checks it. The rule is the scope of the call that would answer
+  with the same thing: `chat:read` for `message.created`, `app_mention`, `reaction.added` and
+  `interaction.received` (a block's answer is in `conversations.history`), and `channels:read` for
+  `channel.joined`. No call reads a session or a board, so `session.completed` takes `sessions:open` and
+  `work_item.updated` takes `work:write`. An event without its scope is left out, not refused: there is no
+  call to answer.
+
+**Rejected.** Letting the bot's owner's access decide: a shared bot would then read the owner's private
+rooms to anybody. Keeping the person on `bot_chains`: a hop says who tagged whom, but not which of a bot's
+messages it was that tagged, and two people asking the same bot in one thread would be confused with each
+other. Moving old `global` memories in a migration: the message they came from answers it at recall, and
+nothing has to be rewritten.
+
+**Spec deviations.** §7.3 lists no scopes for events and no `system` actor; both are additions. A token
+minted without the scope an event now takes stops hearing it, and needs to be minted again.
+
+**Not done.** What a bot does with what it hears is still its owner's to write: a persona may say to repeat
+a room's messages elsewhere, so putting a bot in a private channel trusts its owner, and `docs/bots.md`
+says so. A run acts with the person's access in the thread they asked in, and other people may have
+written there too, so what it was asked to read lands where all of them see it. An agent bot's session
+still runs as the bot's owner (ADR-0122). `global` memories with no message behind them (a schedule, the
+test chat) cannot be placed and are still recalled anywhere.

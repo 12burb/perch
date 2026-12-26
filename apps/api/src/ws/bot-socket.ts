@@ -1,9 +1,10 @@
 /**
  * Socket mode (spec §7.3 "Events via wss:///api/bot/socket or HMAC-signed webhook"; task 2.19).
  *
- * A bot connects with its own token and is told what happens where it is installed. There is no
- * subscribe op: a bot's subscription is its installs, decided by the people who put it in a channel,
- * and a socket that could ask for more than that would be a second permission system.
+ * A bot connects with its own token and is told what happens where it is installed, as far as the
+ * token's scopes go (ADR-0198). There is no subscribe op: a bot's subscription is its installs,
+ * decided by the people who put it in a channel, and a socket that could ask for more than that
+ * would be a second permission system.
  *
  * The transport subscribes to `@perch/bots`' seam rather than the bus, and asks `deliversTo` who
  * hears what, so any transport added later sees exactly the same events in the same shape. The
@@ -46,9 +47,10 @@ export function createBotSocket(deps: Deps, ws: WsServer): BotSocketServer {
 
   const stop = deps.botEvents.subscribe((event: BotEvent) => {
     for (const [id, conn] of connections) {
-      const { bot } = conn.caller;
-      // A workspace's news goes to its own bots only; anything addressed, to the bot it names.
-      if (!deliversTo(event, { id: bot.id, workspaceId: bot.workspaceId })) continue;
+      const { bot, scopes } = conn.caller;
+      // A workspace's news goes to its own bots only; anything addressed, to the bot it names; and
+      // either only to a token minted to read it.
+      if (!deliversTo(event, { id: bot.id, workspaceId: bot.workspaceId, scopes })) continue;
       conn.telling = conn.telling
         .then(() => tell(id, conn, event))
         .catch((error: unknown) => {

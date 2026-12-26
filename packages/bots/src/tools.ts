@@ -22,9 +22,9 @@ export type MemoryHit = { content: string; at: string };
 
 /** Everything a tool can reach. The api implements this; the runtime never touches a database. */
 export type BotHost = {
-  /** Say something in a channel the bot is in. */
+  /** Say something in a channel the bot is in, where whoever asked could have said it. */
   postMessage(input: { channel: string; text: string; threadRootId?: string }): Promise<string>;
-  /** The last few things said in a channel the bot can see. */
+  /** The last few things said in a channel the bot is in, where whoever asked could read them. */
   readChannel(input: { channel: string; limit: number }): Promise<ChatLine[]>;
   /** Keep something for later (spec §5.3 `remember`). */
   remember(input: { content: string; scope: string }): Promise<void>;
@@ -77,6 +77,26 @@ export function untrusted(source: string, body: string): string {
   return `<untrusted source="${label}">\n${clean}\n</untrusted>`;
 }
 
+const CLOSE = "</untrusted>";
+
+/**
+ * A message without what it quotes in that wrapper: a bot posts a tool's answer into the thread as
+ * it came, and a handle in there is the provider's text rather than the bot naming anybody
+ * (ADR-0198). Looked for by hand, not with a pattern, which would try every opening against the
+ * whole rest of the message.
+ */
+export function withoutUntrusted(text: string): string {
+  let kept = "";
+  let at = 0;
+  for (;;) {
+    const open = text.indexOf('<untrusted source="', at);
+    const close = open < 0 ? -1 : text.indexOf(CLOSE, open);
+    if (close < 0) return kept + text.slice(at);
+    kept += `${text.slice(at, open)} `;
+    at = close + CLOSE.length;
+  }
+}
+
 const MAX_TOOL_TEXT = 8_000;
 
 function clip(text: string, max = MAX_TOOL_TEXT): string {
@@ -127,7 +147,8 @@ export function toolsFor(allowed: readonly BotTool[], host: BotHost): ToolSet {
 
   if (has("chat_read")) {
     set.chat_read = tool({
-      description: "Read the last messages of a channel you are in.",
+      description:
+        "Read the last messages of a channel you are in. Outside this conversation, only a channel the person asking can open.",
       inputSchema: z.object({
         channel: z.string().min(1),
         limit: z.number().int().min(1).max(100).optional(),
@@ -142,7 +163,7 @@ export function toolsFor(allowed: readonly BotTool[], host: BotHost): ToolSet {
   if (has("chat_post")) {
     set.chat_post = tool({
       description:
-        "Say something in a channel you are in. Your own reply is posted for you; use this only to speak somewhere else.",
+        "Say something in a channel you are in and the person asking may write in. Your own reply is posted for you; use this only to speak somewhere else.",
       inputSchema: z.object({
         channel: z.string().min(1),
         text: z.string().min(1).max(4_000),
@@ -161,7 +182,8 @@ export function toolsFor(allowed: readonly BotTool[], host: BotHost): ToolSet {
 
   if (has("remember")) {
     set.remember = tool({
-      description: "Keep one short fact for later. Never keep a secret, a key or a password.",
+      description:
+        "Keep one short fact for later. What you are told in a private room is found again only there. Never keep a secret, a key or a password.",
       inputSchema: z.object({
         content: z.string().min(1).max(2_000),
         scope: z.enum(["global", "channel", "thread"]).optional(),

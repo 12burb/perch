@@ -16,6 +16,7 @@ export {
 export {
   type AppMention,
   appMentionSchema,
+  BOT_EVENT_SCOPES,
   BOT_EVENTS,
   type BotActor,
   type BotEvent,
@@ -72,6 +73,7 @@ export {
   type ToolSet,
   toolsFor,
   untrusted,
+  withoutUntrusted,
 } from "./tools.ts";
 export {
   firesOn,

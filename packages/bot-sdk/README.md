@@ -44,6 +44,12 @@ there is nothing else to install.
 | `bot.on(event, handler)` | `message.created`, `app_mention`, `reaction.added`, `channel.joined`, `interaction.received`, `session.completed`, `work_item.updated` |
 | `bot.connect()` / `bot.disconnect()` | socket mode; `connect()` resolves once Perch has said hello |
 
+The socket tells a bot what its token was minted to read, and leaves the rest out: `chat:read` for
+`message.created`, `app_mention`, `reaction.added` and `interaction.received`, `channels:read` for
+`channel.joined`, `sessions:open` for `session.completed`, `work:write` for `work_item.updated`. Who did
+it is a `BotActor`: a `user` or a `bot` with an id, or `{type: "system", name: "Perch"}` for a card Perch
+posted, whose words may be somebody outside's.
+
 A handler that throws is reported to the `onError` option (`console.error` when there is none) and
 the other handlers for that event still run, so a refused call inside a handler never ends the
 process. `onClose({code, reason, requested})` is told when the socket closes after hello — an api

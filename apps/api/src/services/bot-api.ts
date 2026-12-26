@@ -12,7 +12,14 @@
  * turns one into the other, so a transport (the socket; ADR-0176) subscribes in one place.
  */
 
-import type { AppMention, BotEvent, BotEvents, MessageCreated } from "@perch/bots";
+import {
+  type AppMention,
+  type BotActor,
+  type BotEvent,
+  type BotEvents,
+  type MessageCreated,
+  withoutUntrusted,
+} from "@perch/bots";
 import type { Bus } from "@perch/bus";
 import type {
   Bot,
@@ -443,8 +450,9 @@ export class BotApiService {
     if (installed.length === 0) return;
     const author = await this.actorOf(payload.authorType, payload.authorId);
     const text = textOf(message.blocks);
-    // The native runtime's own parser, so a handle it hears is one an outside bot hears too.
-    const said = new Set(mentionsIn(text));
+    // The native runtime's own parser, so a handle it hears is one an outside bot hears too — and
+    // one it does not, in a card Perch posted or a tool's answer, is not (ADR-0198).
+    const said = new Set(payload.authorType === "system" ? [] : mentionsIn(withoutUntrusted(text)));
     const base: MessageCreated = {
       workspace_id: channel.workspaceId,
       channel_id: channel.id,
@@ -585,7 +593,9 @@ export class BotApiService {
     } as BotEvent);
   }
 
-  private async actorOf(type: "user" | "bot" | "system", id: string) {
+  private async actorOf(type: "user" | "bot" | "system", id: string): Promise<BotActor> {
+    // The row's author id is whose endpoint or race it was, and they said none of it.
+    if (type === "system") return { type, name: "Perch" };
     if (type === "bot") {
       const bot = await getBot(this.deps.db, id);
       return { type: "bot" as const, id, ...(bot ? { name: bot.name, handle: bot.handle } : {}) };

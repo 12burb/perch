@@ -69,18 +69,20 @@ DELETE /api/workspaces/{ws}/bots/{bot}/tokens/{token}   # revoke
 
 ## Scopes
 
-| Scope | What it allows |
-|---|---|
-| `chat:write` | `chat.postMessage`, `chat.update`, `chat.delete` |
-| `chat:read` | `conversations.history`, `conversations.replies` |
-| `channels:read` | `conversations.list`, `users.info` |
-| `files:write` | `files.upload` |
-| `tools:call` | `tools.call` — a connection's tools through the MCP gateway |
-| `sessions:open` | `sessions.open` — an agent session on a project |
-| `work:write` | `work.create` — an item on a project's board in the bot's workspace |
+| Scope | What it allows | What it hears on the [socket](#socket-mode) |
+|---|---|---|
+| `chat:write` | `chat.postMessage`, `chat.update`, `chat.delete` | nothing |
+| `chat:read` | `conversations.history`, `conversations.replies` | what is said, reacted and pressed |
+| `channels:read` | `conversations.list`, `users.info` | that it was put in a channel |
+| `files:write` | `files.upload` | nothing |
+| `tools:call` | `tools.call` — a connection's tools through the MCP gateway | nothing |
+| `sessions:open` | `sessions.open` — an agent session on a project | sessions ending |
+| `work:write` | `work.create` — an item on a project's board in the bot's workspace | items changing |
 
 A scope that was not minted is **refused**, not quietly narrowed: the call answers `403` and says
-which scope it wanted. A bot that needs more is given a new token, by a person.
+which scope it wanted. On the socket there is no call to refuse, so an event the token has no scope
+for does not arrive; the `hello` frame lists the scopes it does have. A bot that needs more is given
+a new token, by a person.
 
 ## The endpoints
 
@@ -121,6 +123,10 @@ Three rules hold everywhere:
   `preflight_card`, `plan_card`, `webhook_card`) are written only by the service that did the work,
   and `chat.postMessage`/`chat.update` answer `422` for them (ADR-0174).
 
+A message in `conversations.history` or `conversations.replies` says who wrote it: `author_type`
+(`user`, `bot` or `system`) and `author_id`. A `system` one is a card Perch posted, for a webhook
+delivery or for its own work, and its `author_id` is `null`: nobody in the workspace said it.
+
 `conversations.history`'s `oldest` is a page cursor, not a tail. Message ids are made when a message
 is written, not when it commits, so under concurrent posts a message can land with an id just older
 than one already seen; a bot polling `oldest=<last id>` can miss it. To follow a channel as it
@@ -144,23 +150,36 @@ bot is a program that may be running in one. The socket opens with a `hello` fra
 and its scopes — `await bot.connect()` resolves on it, so nothing said afterwards is missed.
 
 Every frame is `{ type, ts, payload }`. There is no subscribe operation: a bot's subscription **is**
-its installs. Adding one would be a second permission system disagreeing with the first. Nothing
-from another workspace ever reaches it: a bot's token names one bot, and that bot one workspace.
-Revoking the token, letting it expire, its maker leaving, or switching the bot off ends what an open socket hears: it
+its installs, as far as its token's scopes go (ADR-0198). Adding one would be a second permission
+system disagreeing with the first. Nothing from another workspace ever reaches it: a bot's token
+names one bot, and that bot one workspace. Revoking the token, letting it expire, its maker leaving
+the workspace, or switching the bot off ends what an open socket hears: it
 is closed with `1008` in place of the next event.
 
 The socket is the one transport. Spec §7.3 also names an HMAC-signed webhook; it is not built
 (ADR-0176), so a bot that cannot hold a socket open polls the endpoints above instead.
 
-| Event | When |
-|---|---|
-| `message.created` | anybody says anything in a channel the bot is in — except the bot itself |
-| `app_mention` | that message said the bot's handle; adds `mentioned_by`, `mode`, `root_id`, `hop`, `budget_remaining` (see below) |
-| `reaction.added` | somebody reacts in one of those channels |
-| `channel.joined` | somebody puts the bot in a channel |
-| `interaction.received` | somebody presses a button on a block the bot posted |
-| `session.completed` | an agent session in the workspace ends |
-| `work_item.updated` | a work item in the workspace changes: its identifier, title, state and assignee |
+| Event | Scope | When |
+|---|---|---|
+| `message.created` | `chat:read` | anybody says anything in a channel the bot is in — except the bot itself |
+| `app_mention` | `chat:read` | that message said the bot's handle; adds `mentioned_by`, `mode`, `root_id`, `hop`, `budget_remaining` (see below) |
+| `reaction.added` | `chat:read` | somebody reacts in one of those channels |
+| `channel.joined` | `channels:read` | somebody puts the bot in a channel |
+| `interaction.received` | `chat:read` | somebody presses a button on a block the bot posted, or fills its form in |
+| `session.completed` | `sessions:open` | an agent session in the workspace ends |
+| `work_item.updated` | `work:write` | a work item in the workspace changes: its identifier, title, state and assignee |
+
+The scope is the one the call that would answer with the same thing takes: what people say, press and
+type is in `conversations.history`, and the channels a bot is in are `conversations.list`. No call
+reads a session or a board, so those two go with the scope that works on one. A token for a script
+that only posts (`chat:write`) hears nothing.
+
+**Who did it** is `user` on a message or a reaction, and `mentioned_by` on an `app_mention`. For a
+person or a bot it is `{type, id, name?, handle?}` with `type` `user` or `bot`. For a card Perch
+posted, it is `{"type": "system", "name": "Perch"}` and has no `id`. What such a card says was not said
+by anybody here: a webhook's card carries a commit message, say, which an outside contributor wrote.
+So a handle in it is not an `app_mention`, and a bot that shows a model what it hears should show it
+that text as data, not as a request.
 
 A bot never hears its own message. An echo is not an event. An `interaction.received` goes to the
 bot that posted the block, and a block a person posted belongs to no bot, so nobody hears it.

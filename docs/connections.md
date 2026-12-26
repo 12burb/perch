@@ -395,3 +395,8 @@ triggers:
 ```
 
 The bot answers in the card's own thread, so what it says sits under what happened.
+
+That trigger is the only thing about a card that sets a bot off. A card's words are the provider's,
+and often somebody else's before that, such as a commit message from outside the team, so a handle or
+a keyword in them asks nothing of anybody: no bot is mentioned by a card, and no person is either.
+When a card is part of what a model is shown, it is marked as data somebody else wrote (ADR-0198).
