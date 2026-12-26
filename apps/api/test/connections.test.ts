@@ -727,6 +727,12 @@ describe("a connection's token goes only to the host the connection is for", () 
             body: { runner_id: string | null };
           }
         ).body.runner_id;
+      const statusOf = async (project: string) =>
+        (
+          (await call(`/api/workspaces/${ws}/projects/${project}`, member.cookie)) as {
+            body: { status: string };
+          }
+        ).body.status;
       // Their own projects are made there, and a clone on the workspace's connection is not.
       const own = await projectWith({ name: "On the laptop" }, "");
       expect(await runnerOf(own)).toBe(connected.body.runner.id);
@@ -736,6 +742,21 @@ describe("a connection's token goes only to the host the connection is for", () 
         auth: { kind: "connection", connection_id: connection },
       });
       expect(await runnerOf(shared)).toBeNull();
+
+      // Nor is one with the workspace's deploy key, whose private half git needs where it runs.
+      // (Nothing answers ssh here: which runner was asked is the whole question.)
+      await call(`/api/workspaces/${ws}/deploy-key`, member.cookie);
+      const keyed = (await call(`/api/workspaces/${ws}/projects/clone`, member.cookie, {
+        method: "POST",
+        json: { name: "Keyed", repo_url: "git@127.0.0.1:o/r.git", auth: { kind: "deploy_key" } },
+      })) as { status: number; text: string; body: { id: string } };
+      expect(keyed.status, keyed.text).toBe(201);
+      const settled = Date.now() + 20_000;
+      while ((await statusOf(keyed.body.id)) !== "error" && Date.now() < settled) {
+        await Bun.sleep(50);
+      }
+      expect(await runnerOf(keyed.body.id)).toBeNull();
+      expect(told.join("\n")).not.toContain("PRIVATE KEY");
 
       // A push from the laptop on the workspace's connection is refused, and says what works.
       const dir = join(root, ws, own);
