@@ -102,14 +102,22 @@ export function pendingInvites(
   return listPendingInvites(db, workspaceId, now);
 }
 
-/** Cancels a pending invite: its link stops working at once. */
+/**
+ * Cancels a pending invite: its link stops working at once. It takes its turn with whoever is
+ * accepting it (ADR-0199), so the two never both succeed: one that has just been used is not there
+ * to cancel any more, and the answer says so.
+ */
 export async function cancelInvite(
   db: Db,
   bus: Bus,
   input: { workspaceId: string; inviteId: string; by: ActorContext },
 ): Promise<void> {
   const { workspaceId, inviteId } = input;
-  if (!(await deletePendingInvite(db, workspaceId, inviteId))) throw PerchError.notFound("invite");
+  const cancelled = await db.transaction(async (tx) => {
+    await lockWorkspace(tx, workspaceId);
+    return await deletePendingInvite(tx, workspaceId, inviteId);
+  });
+  if (!cancelled) throw PerchError.notFound("invite");
   await bus.publish("invite.cancelled", { workspaceId, inviteId }, input.by);
 }
 
@@ -149,8 +157,8 @@ export async function previewInvite(
 /**
  * Accepting binds the invite to the signed-in user whose email matches; membership is created once.
  *
- * It takes the workspace's row first, as removing somebody does, so the two take turns: an invite
- * that a removal is about to end is never accepted behind its back. Joining ends every other invite
+ * It takes the workspace's row first, as removing somebody and cancelling do, so they take turns: an
+ * invite that one of them is about to end is never accepted behind its back. Joining ends every other invite
  * for that address here, which would otherwise be a way back in after a removal (ADR-0199).
  */
 export async function acceptInvite(
@@ -189,7 +197,8 @@ export async function acceptInvite(
     // Already a member: the role is the one they have, not the one the invite offered.
     const role =
       created?.role ?? (await findMembership(tx, workspace.id, input.user.id))?.role ?? invite.role;
-    await markInviteAccepted(tx, invite.id, now);
+    // Gone in the meantime, whatever took it: nobody comes in on an invite that is not there.
+    if (!(await markInviteAccepted(tx, invite.id, now))) throw PerchError.notFound("invite");
     await deleteInvitesFor(tx, workspace.id, invite.email);
     return { workspace, role, created: created !== null };
   });

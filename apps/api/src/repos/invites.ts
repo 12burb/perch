@@ -24,8 +24,14 @@ export async function findInviteByHash(db: Db, tokenHash: string): Promise<Invit
   return row ?? null;
 }
 
-export async function markInviteAccepted(db: Db, id: string, at: Date): Promise<void> {
-  await db.update(invites).set({ acceptedAt: at }).where(eq(invites.id, id));
+/** Spends an invite; false when it is not there to be spent, or already was. */
+export async function markInviteAccepted(db: Db, id: string, at: Date): Promise<boolean> {
+  const rows = await db
+    .update(invites)
+    .set({ acceptedAt: at })
+    .where(and(eq(invites.id, id), isNull(invites.acceptedAt)))
+    .returning({ id: invites.id });
+  return rows.length > 0;
 }
 
 export type PendingInvite = { invite: Invite; inviter: { id: string; name: string } | null };

@@ -7798,8 +7798,10 @@ nothing closed it when the session or token that let it in was over.
   out workspaces the person is not in. The rows are kept: a removal is often undone.
 - **An invite is somebody's word.** `invites.invited_by` (migration 0041) records whose. It goes with
   them, and with a role that can no longer give it, and accepting asks once more what the sender may
-  give today. Accepting takes the same row lock as removing, so the two take turns, and ends the other
-  invites for that address. An invite for a member is a 409: changing their role is what was meant.
+  give today. Accepting, cancelling and removing take the same row lock, so they take turns and an
+  invite that was cancelled let nobody in; marking an invite used is refused when it is not there to be
+  used. Accepting ends the other invites for that address. An invite for a member is a 409: changing
+  their role is what was meant.
   The list and the cancel route are under `members.invite`; the link is shown once, as before. Invites
   from before the column have no sender to ask about and run out within their week.
 - **`invite.created` and `invite.cancelled`** are additive to §7.7, with ids and the role. The address is
