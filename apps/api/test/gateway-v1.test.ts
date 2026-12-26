@@ -826,6 +826,34 @@ describe("what a call used is what it is charged for", () => {
       expect(row.costUsd).toBe("0.000500");
     }
   }, 60_000);
+
+  test("what the gateway cannot pass on is refused by name instead of left out", async () => {
+    const { token } = await mint();
+    const before = asked.length;
+    const image = { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } };
+    for (const [more, param] of [
+      [
+        { messages: [{ role: "user", content: [{ type: "text", text: "what is this?" }, image] }] },
+        "messages[0].content[1]",
+      ],
+      [{ response_format: { type: "json_object" } }, "response_format"],
+      [{ n: 3 }, "n"],
+    ] as const) {
+      const res = await chat(token, "chat", more);
+      expect(res.status).toBe(400);
+      const { error } = (await res.json()) as {
+        error: { type: string; param: string; message: string };
+      };
+      expect(error.type).toBe("invalid_request_error");
+      expect(error.param).toBe(param);
+      if (param.startsWith("messages")) expect(error.message).toContain("image_url");
+    }
+    expect(asked).toHaveLength(before);
+    // What asks for nothing special is still answered.
+    const plain = { n: 1, response_format: { type: "text" } };
+    const parts = [{ role: "user", content: [{ type: "text", text: "in parts" }] }];
+    expect((await chat(token, "chat", { ...plain, messages: parts })).status).toBe(200);
+  }, 60_000);
 });
 
 describe("whose credentials a key reaches", () => {

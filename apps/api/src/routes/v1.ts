@@ -32,6 +32,7 @@ import {
   streamCompletion,
   toMessages,
   toSettings,
+  unsupported,
 } from "@perch/gateway";
 import type { Context } from "hono";
 import type { AppEnv, Deps } from "../context.ts";
@@ -54,8 +55,12 @@ function refuse(
   message: string,
   type: string,
   code?: string,
+  param?: string,
 ) {
-  return c.json(errorBody({ message, type, ...(code ? { code } : {}) }), status);
+  return c.json(
+    errorBody({ message, type, ...(code ? { code } : {}), ...(param ? { param } : {}) }),
+    status,
+  );
 }
 
 function messageOf(error: unknown): string {
@@ -227,6 +232,18 @@ export function registerV1(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         400,
         error instanceof Error ? error.message : "that is not a chat completion request",
         "invalid_request_error",
+      );
+    }
+
+    const not = unsupported(body);
+    if (not) {
+      return refuse(
+        c,
+        400,
+        not.message,
+        "invalid_request_error",
+        "unsupported_parameter",
+        not.param,
       );
     }
 

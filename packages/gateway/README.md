@@ -18,8 +18,8 @@ AI SDK provider registry, model catalog, /v1 handlers, cost tables (spec §3.4).
   provider's count, or an estimate marked `estimated` (ADR-0206).
 - `embed(request)` and `embedCounted(request)` — text as vectors of 1024, without and with what it used.
 - `costOf({provider, modelId}, usage)` — what that comes to. A local provider's models cost nothing.
-- The OpenAI shapes of `/v1` (`openai.ts`): a request in, an answer out. The routes, the virtual keys
-  and the ledger are the api's.
+- The OpenAI shapes of `/v1` (`openai.ts`): a request in, an answer out, and `unsupported(request)` for
+  what cannot be passed on. The routes, the virtual keys and the ledger are the api's.
 
 Nothing here logs, stores, or returns a key: it goes out in one header and never appears in a result
 or an error (AGENTS.md §1.6).

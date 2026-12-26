@@ -16,7 +16,9 @@ const contentSchema = z.union([
   z.array(
     z.union([
       z.object({ type: z.literal("text"), text: z.string() }),
-      // An image or an audio part from a client Perch cannot serve yet is named, not guessed at.
+      // What a client replays of an answer that was declined.
+      z.object({ type: z.literal("refusal"), refusal: z.string() }),
+      // An image or an audio part is let in here so that `unsupported` can name it.
       z.object({ type: z.string() }).passthrough(),
     ]),
   ),
@@ -42,6 +44,9 @@ export const chatRequestSchema = z
     max_tokens: z.number().int().min(1).max(200_000).optional(),
     max_completion_tokens: z.number().int().min(1).max(200_000).optional(),
     stop: z.union([z.string(), z.array(z.string()).max(4)]).optional(),
+    /** How many answers, and in what form: `unsupported` says which of these Perch can do. */
+    n: z.number().int().min(1).max(128).nullish(),
+    response_format: z.object({ type: z.string() }).passthrough().nullish(),
     /** Accepted and ignored: who the caller is, for their own accounting. */
     user: z.string().max(200).optional(),
   })
@@ -60,13 +65,49 @@ export const embeddingsRequestSchema = z
 
 export type EmbeddingsRequest = z.infer<typeof embeddingsRequestSchema>;
 
+type Content = z.infer<typeof contentSchema> | null | undefined;
+
+/** The words in one part of a message, or null when it is not made of words. */
+function wordsOf(part: Exclude<Content, string | null | undefined>[number]): string | null {
+  if (part.type === "text" && "text" in part && typeof part.text === "string") return part.text;
+  if (part.type === "refusal" && "refusal" in part && typeof part.refusal === "string") {
+    return part.refusal;
+  }
+  return null;
+}
+
 /** The text of one message, whichever shape it arrived in. */
-function textOf(content: z.infer<typeof contentSchema> | null | undefined): string {
+function textOf(content: Content): string {
   if (typeof content === "string") return content;
-  if (!content) return "";
-  return content
-    .map((part) => ("text" in part && typeof part.text === "string" ? part.text : ""))
-    .join("");
+  return (content ?? []).map((part) => wordsOf(part) ?? "").join("");
+}
+
+/**
+ * The first thing in a request that Perch cannot pass on and that would change the answer if it
+ * were left out: a picture the model would never see, a form it would not be told about. The caller
+ * is told which, because an answer made without it looks like any other.
+ */
+export function unsupported(request: ChatRequest): { param: string; message: string } | null {
+  for (const [at, one] of request.messages.entries()) {
+    if (!one.content || typeof one.content === "string") continue;
+    const index = one.content.findIndex((part) => wordsOf(part) === null);
+    if (index === -1) continue;
+    return {
+      param: `messages[${at}].content[${index}]`,
+      message: `Perch passes on text only, and this part is ${one.content[index]?.type}`,
+    };
+  }
+  const format = request.response_format?.type;
+  if (format && format !== "text") {
+    return {
+      param: "response_format",
+      message: `Perch answers in text; it cannot ask a model for ${format} yet`,
+    };
+  }
+  if (request.n && request.n > 1) {
+    return { param: "n", message: "Perch gives one answer to a request; ask again for another" };
+  }
+  return null;
 }
 
 /**

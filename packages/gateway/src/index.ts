@@ -53,6 +53,7 @@ export {
   sse,
   toMessages,
   toSettings,
+  unsupported,
 } from "./openai.ts";
 export {
   baseUrlFor,
