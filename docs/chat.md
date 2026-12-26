@@ -152,7 +152,9 @@ the socket's first subscription was confirmed: something may have been said in b
 
 Text is Markdown: the renderer a README gets (`apps/web/src/code/markdown.tsx`), so HTML is shown and
 never run. A line break is one. Links lead to `http`, `https` and `mailto` addresses and to paths in
-this Perch; anything else is only its words. An image is a link to the image, because loading it would
+this Perch; anything else is only its words. An address written out is a link whatever its host is
+called, `http://localhost:3000` included. Brackets that turn out to be no link stay: `[WIP]` and
+`arr[0]` are read as they were written. An image is a link to the image, because loading it would
 tell whoever posted it who had read the message. A fenced block whose first line names a file
 (` ```ts src/app.ts `, with `:12` for a line) has **Open in IDE** in a channel that belongs to a
 project; one that names none has nothing to open.

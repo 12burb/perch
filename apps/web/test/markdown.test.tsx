@@ -87,6 +87,50 @@ describe("what somebody says in a chat", () => {
     expect(picture).toContain('href="https://pixel.example/c.png"');
   });
 
+  test("leads where the address says, on any host and with everything that is in it", async () => {
+    const leadsTo = async (text: string) =>
+      [...(await drawn(text)).matchAll(/href="([^"]*)"/g)].map((match) => match[1]);
+    // A machine on somebody's own network has no dot in its name.
+    expect(await leadsTo("up at http://localhost:3000 and (http://nas:8080/films).")).toEqual([
+      "http://localhost:3000",
+      "http://nas:8080/films",
+    ]);
+    expect(await leadsTo("https://example.com?x=1, https://example.com#frag")).toEqual([
+      "https://example.com?x=1",
+      "https://example.com#frag",
+    ]);
+    expect(await leadsTo("https://en.example/wiki/Bun_(food) **https://a.example/b**")).toEqual([
+      "https://en.example/wiki/Bun_(food)",
+      "https://a.example/b",
+    ]);
+    expect(await leadsTo("[https://a.example/x](https://b.example/y)")).toEqual([
+      "https://b.example/y",
+    ]);
+    expect(await leadsTo("`http://localhost:3000`, see://x and xhttp://y")).toEqual([]);
+  });
+
+  test("keeps every character that turned out not to be a mark", async () => {
+    const words = async (text: string) => (await drawn(text)).replace(/<[^>]*>/g, "");
+    for (const text of ["[WIP] fix this", "arr[0] = arr[1][2]", "![no picture] here", "[a]: b"]) {
+      expect(await words(text)).toBe(text);
+    }
+    // A link whose address is given further down is still one, and its address stays to be read.
+    const referred = await drawn("see [the notes][1]\n\n[1]: https://example.com/notes");
+    expect(referred).toContain('target="_blank">the notes</a>');
+    expect(await words("see [the notes][1]\n\n[1]: https://example.com/notes")).toContain(
+      "[1]: https://example.com/notes",
+    );
+  });
+
+  test("is drawn however deep it goes", async () => {
+    for (const text of [
+      `${">".repeat(5_000)}deep`,
+      `${"*_".repeat(5_000)}deep${"_*".repeat(5_000)}`,
+    ]) {
+      expect(await drawn(text)).toContain("deep");
+    }
+  });
+
   test("a code block that names a file opens it in the IDE", async () => {
     const named = await drawn("```ts src/app.ts\nconst a = 1;\n```");
     expect(named).toContain("<code>const a = 1;</code>");
