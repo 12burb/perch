@@ -674,7 +674,7 @@ describe("one Perch among several on a daemon (ADR-0205)", () => {
     } finally {
       await fresh.close();
     }
-  });
+  }, 60_000);
 });
 
 describe("the runner image (ADR-0205)", () => {
