@@ -498,8 +498,10 @@ export class SessionManager {
 
   async closeAll(): Promise<void> {
     clearInterval(this.reaper);
+    // First, and before anything is waited for: a runner that is stopping does not wait for this.
+    const servers = this.opencode.closeAll();
     for (const id of [...this.sessions.keys()]) await this.close(id);
-    await this.opencode.closeAll();
+    await servers;
   }
 }
 

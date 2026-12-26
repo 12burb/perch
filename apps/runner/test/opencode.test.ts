@@ -263,6 +263,16 @@ describe("the OpenCode adapter (task 1.10)", () => {
     await manager.close(id);
   }, 30_000);
 
+  test("a reply the event stream missed is taken from the answer", async () => {
+    const id = "0190f2d0-0000-7000-8000-0000000000fe";
+    await open(id);
+    events = [];
+    await manager.send({ ...ctx, session_id: id, turn: { text: "unheard" } });
+    await until(() => ended(id));
+    expect(eventsOf(id)[0]).toEqual({ type: "text", delta: "Hello all the same" });
+    await manager.close(id);
+  }, 30_000);
+
   test("a provider that will not answer ends the round with what it said", async () => {
     const id = "0190f2d0-0000-7000-8000-0000000000fa";
     await open(id);
@@ -309,6 +319,11 @@ describe("the OpenCode adapter (task 1.10)", () => {
         "This session has no tools from github: OpenCode is a server of its own here, which other sessions are on too",
     });
     expect(eventsOf(id).at(-1)).toEqual({ type: "done" });
+    // Having none is nothing to report.
+    events = [];
+    await manager.send({ ...ctx, session_id: id, turn: { text: "hello" }, mcp_servers: [] });
+    await until(() => ended(id));
+    expect(eventsOf(id)[0]?.type).toBe("text");
     await manager.close(id);
   }, 30_000);
 
@@ -762,6 +777,8 @@ test.skipIf(process.platform === "win32")(
       `#!${process.execPath}
 import { appendFileSync } from "node:fs";
 appendFileSync(${JSON.stringify(pids)}, process.pid + "\\n");
+// As OpenCode is with a round in flight.
+process.on("SIGTERM", () => {});
 const port = Number(process.argv.find((arg) => arg.startsWith("--port="))?.slice(7));
 let n = 0;
 Bun.serve({
@@ -802,8 +819,9 @@ console.log("opencode server listening on http://127.0.0.1:" + port);
     try {
       await Promise.all([host.open(session("one")), host.open(session("two"))]);
       expect(running()).toHaveLength(1);
-      await host.closeAll();
-      await until(() => running().length === 0);
+      // Nobody waits for it: a runner that stops is gone a moment later.
+      void host.closeAll();
+      await until(() => running().length === 0, 1_000);
     } finally {
       for (const pid of running()) process.kill(pid);
       removeTree(dir);

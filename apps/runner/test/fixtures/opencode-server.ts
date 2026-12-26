@@ -107,6 +107,22 @@ export function startFakeOpenCode(): FakeOpenCode {
     text: string,
     agent: string | undefined,
   ): Promise<Record<string, unknown>> {
+    // Said to nobody: the stream was not up yet, or had dropped. The answer itself still has it.
+    if (text.startsWith("unheard")) {
+      const id = `msg_${++counter}`;
+      const part = { type: "text", text: "Hello all the same", id: `prt_${++counter}` };
+      return {
+        info: {
+          id,
+          role: "assistant",
+          sessionID: session.id,
+          parentID: "msg_0",
+          cost: 0.01,
+          tokens: { input: 10, output: 4 },
+        },
+        parts: [{ ...part, messageID: id, sessionID: session.id }],
+      };
+    }
     const userID = `msg_${++counter}`;
     message(session, { id: userID, role: "user", time: { created: Date.now() } });
     part(session, userID, { type: "text", text });

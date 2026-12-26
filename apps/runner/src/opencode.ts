@@ -228,9 +228,10 @@ const STOP_MS = 2_000;
 
 /**
  * Stops a server, and answers once it is gone. One with a round in flight does not leave on
- * SIGTERM, and would be left behind with the key it was started with.
+ * SIGTERM, and would be left behind with the key it was started with. `now` is for a runner that is
+ * leaving itself, and may not be there to look again.
  */
-async function stop(server: Server): Promise<void> {
+async function stop(server: Server, now = false): Promise<void> {
   server.events.close();
   const { proc } = server;
   if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
@@ -240,7 +241,7 @@ async function stop(server: Server): Promise<void> {
       clearTimeout(kill);
       resolve();
     });
-    proc.kill("SIGTERM");
+    proc.kill(now ? "SIGKILL" : "SIGTERM");
   });
 }
 
@@ -489,7 +490,9 @@ export class OpenCodeHost {
 
   async closeAll(): Promise<void> {
     this.closed = true;
-    await Promise.all([...this.servers.values()].map((server) => this.drop(server)));
+    const servers = [...this.servers.values()];
+    this.servers.clear();
+    await Promise.all(servers.map((server) => stop(server, true)));
   }
 }
 
@@ -677,6 +680,7 @@ export class OpenCodeSession {
   }
 
   private async hand(servers: SessionMcpServer[]): Promise<EngineEvent[]> {
+    if (servers.length === 0 && this.tools.size === 0) return [];
     if (!this.server.own) {
       const before = this.server;
       this.server = await this.hosting.own();
@@ -768,6 +772,12 @@ export class OpenCodeSession {
       // The SSE stream may trail the HTTP answer by a moment: let session.idle land first.
       await this.settle(turn, 2_000);
       const info = response.data?.info as unknown as AssistantMessage | undefined;
+      // The answer has its own parts, for what the stream did not carry: it may only just have been
+      // opened, or have dropped. What it did carry is not said twice.
+      if (info) turn.answers.add(info.id);
+      for (const part of (response.data?.parts ?? []) as unknown as Part[]) {
+        if (part.type === "text" || part.type === "tool") this.onPart(turn, part);
+      }
       const extra = await this.turnDiff(turn, info);
       if (extra.length > 0) {
         const id = `diff-${Date.now().toString(36)}`;
