@@ -1,9 +1,36 @@
 import { useState } from "react";
 import {
+  ForkToContinue,
   type PermissionAnswerKind,
   SessionTranscript,
   type TranscriptItem,
 } from "./session-transcript.tsx";
+
+/** The same session as somebody else sees it: Ann's, waiting for Ann (ADR-0196). */
+export function TheirSessionDemo(props: { running?: boolean }) {
+  const [acted, setActed] = useState("none");
+  const running = props.running === true;
+  return (
+    <main className="flex h-[480px] flex-col">
+      <h1 className="sr-only">Session</h1>
+      <SessionTranscript
+        items={[
+          { kind: "turn", id: "1", text: "Add a notes file", mode: "build", turn: 1 },
+          { kind: "permission", id: "p1", tool: "Edit notes.txt", args: { path: "notes.txt" } },
+        ]}
+        status={running ? "needs_you" : "idle"}
+        waitingFor="Ann Birdwell-Featherstonehaugh"
+        onPermission={(id) => setActed(`answered:${id}`)}
+      />
+      <ForkToContinue
+        owner="Ann Birdwell-Featherstonehaugh"
+        running={running}
+        onFork={() => setActed("forked")}
+      />
+      <p data-testid="acted">{acted}</p>
+    </main>
+  );
+}
 
 /** A transcript with every kind of item, for the component test. */
 export function SessionTranscriptDemo() {

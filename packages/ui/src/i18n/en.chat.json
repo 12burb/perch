@@ -87,6 +87,7 @@
   "block.deny": "Deny",
   "block.approved": "Approved",
   "block.denied": "Denied",
+  "block.waitingFor": "Waiting for {name}. Only they can answer.",
   "block.progress": "{percent}% done",
   "block.answeredBy": "{name} at {at}",
   "chat.blockFailed": "That did not go through.",

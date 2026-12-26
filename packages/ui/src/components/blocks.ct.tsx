@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/experimental-ct-react";
 import { expectNoA11yViolations } from "../../playwright/axe.ts";
-import { BlocksDemo } from "./blocks.demo.tsx";
+import { AskedOfDemo, BlocksDemo } from "./blocks.demo.tsx";
 
 test.describe("BlockRenderer", () => {
   test("button, select, form and approve_deny answer in place; progress is read, not pressed", async ({
@@ -62,6 +62,18 @@ test.describe("BlockRenderer", () => {
       page.getByRole("form", { name: "Tell the team" }).getByRole("button"),
     ).toBeDisabled();
     await expectNoA11yViolations(page);
+  });
+
+  test("a question for one person has no buttons for anybody else", async ({ mount, page }) => {
+    const card = await mount(<AskedOfDemo viewerId="bob" />);
+    const block = page.getByTestId("block-approve");
+    await expect(block).toContainText("Dawn wants to edit notes.txt");
+    await expect(block).toContainText("Waiting for Ada");
+    await expect(block.getByRole("button")).toHaveCount(0);
+    await expectNoA11yViolations(page);
+    await card.update(<AskedOfDemo viewerId="ada" />);
+    await block.getByRole("button", { name: "Approve" }).click();
+    await expect(page.getByTestId("acted")).toHaveText("approved");
   });
 
   test("works at 390 px", async ({ mount, page }) => {
