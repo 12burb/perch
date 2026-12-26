@@ -7916,3 +7916,29 @@ close a worktree another one opened.
   credential helper answers for the checked origin only, so the token does not follow.
 - `git_hosts` has no answer for a forge whose API and repositories are on two unrelated hosts when it is
   reached through `api_base`; a manifest of its own in `PERCH_CONNECTORS_DIR` names both.
+
+## ADR-0201: The runner reads a command's output through a pipe of its own
+
+**Status:** accepted · **Task:** code review, runner · **Spec:** §7.6
+
+**Context.** `exec` drops what a command writes past its limit, so that one that never stops does not
+fill the runner's memory. The test of that failed on GitHub now and then, by 600 to 800 MB, and a first
+answer blamed garbage that had not been collected yet. It was not that. Bun's reader empties a pipe
+before it hands anything over, and a pipe that a fast writer keeps filling is never empty: single pieces
+of 158 MB were measured, all of it in memory before there was anything to drop. Reads that find bytes
+waiting also settle without the event loop turning, so for as long as the command went on nothing else
+had a turn, the command's own time limit included.
+
+**Decision.** On Linux with glibc the runner makes the pipe itself (`pipe2` through `bun:ffi`, as
+`identity.ts` and `flock.ts` already reach libc), gives the command the writing end, and reads the other
+end without waiting, 64 KB at a time, with a turn for everything else after each piece
+(`apps/runner/src/output.ts`). An empty pipe is looked at again after 10 ms. `exec` and a project's
+`postCreateCommand` use it. The bytes that are kept, the text that says there was more and what happens
+at the time limit are as they were.
+
+**What is left.** macOS, Windows and musl keep Bun's reader. Making the reading end not wait takes
+`fcntl`, whose variadic argument `bun:ffi` cannot pass on Apple silicon, and Windows has no such pipe.
+
+**Evidence.** `apps/runner/test/exec.test.ts`: memory under a flood, everything else having its turn, and
+output arriving whole with no descriptor left open. Under the same flood on one machine: 4 MB held in
+place of about 20, and 6 to 14 ms between turns in place of 50 to 100.

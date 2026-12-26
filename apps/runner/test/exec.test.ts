@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exec } from "../src/exec.ts";
@@ -160,16 +160,68 @@ describe("exec (task 1.5)", () => {
   });
 
   test.skipIf(win)(
+    "what a command writes arrives whole, and its pipes are closed after",
+    async () => {
+      const opts = { root, policy: runnerPolicy() };
+      // Three-byte characters over many pieces, with pauses in between, on both outputs.
+      const command =
+        'for i in 1 2 3; do for j in $(seq 1 3000); do printf "%s" "€€€€€€€€€€"; done; sleep 0.05; done; printf "ün" >&2; exit 3';
+      const open = () => (process.platform === "linux" ? readdirSync("/proc/self/fd").length : 0);
+      await exec(opts, { ...ctx, command: "true", cwd: dir, timeout: 10_000 });
+      const before = open();
+      for (let i = 0; i < 3; i++) {
+        const said = await exec(opts, { ...ctx, command, cwd: dir, timeout: 20_000 });
+        expect(said.exitCode).toBe(3);
+        expect(said.stdout === "€".repeat(90_000)).toBe(true);
+        expect(said.stderr).toBe("ün");
+      }
+      // A child that outlives its shell and keeps the pipe is left behind when the time is up.
+      const left = await exec(opts, {
+        ...ctx,
+        command: "echo started; sleep 30 & wait",
+        cwd: dir,
+        timeout: 300,
+      });
+      expect(left).toMatchObject({ timedOut: true, stdout: "started\n" });
+      expect(left.durationMs).toBeLessThan(3_000);
+      expect(open()).toBeLessThanOrEqual(before);
+    },
+    30_000,
+  );
+
+  test.skipIf(win)(
+    "a command that never stops writing does not hold up everything else",
+    async () => {
+      // A read that finds bytes waiting settles without the event loop turning, so a loop over them
+      // could go on for seconds: no timer fired, the command's own time limit included.
+      const line = "0123456789".repeat(4);
+      let last = performance.now();
+      let longest = 0;
+      const tick = setInterval(() => {
+        longest = Math.max(longest, performance.now() - last);
+        last = performance.now();
+      }, 10);
+      const flood = await exec(
+        { root, policy: runnerPolicy(), maxOutputBytes: 1024 },
+        { ...ctx, command: `yes ${line} & yes ${line} & wait`, cwd: dir, timeout: 1_500 },
+      );
+      clearInterval(tick);
+      longest = Math.max(longest, performance.now() - last);
+      expect(flood.timedOut).toBe(true);
+      expect(longest).toBeLessThan(500);
+      expect(flood.durationMs).toBeLessThan(2_500);
+    },
+    20_000,
+  );
+
+  test.skipIf(win)(
     "a command that never stops writing does not fill the runner's memory",
     async () => {
       const before = process.memoryUsage().rss;
       let peak = before;
-      // What is held, not what was dropped and is waiting to be collected: on a busy machine the
-      // second alone has been twice the limit below.
       const watch = setInterval(() => {
-        Bun.gc(true);
         peak = Math.max(peak, process.memoryUsage().rss);
-      }, 50);
+      }, 20);
       const flood = await exec(
         { root, policy: runnerPolicy(), maxOutputBytes: 1024 },
         {

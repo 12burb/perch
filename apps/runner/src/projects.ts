@@ -17,7 +17,7 @@ import {
 } from "@perch/events";
 import { simpleGit } from "simple-git";
 import { childEnv } from "./env.ts";
-import { collect, killTree, shell } from "./exec.ts";
+import { killTree, shell } from "./exec.ts";
 import { readRegularFile } from "./files.ts";
 import {
   assertCredentialTransport,
@@ -38,6 +38,7 @@ import {
   type RunAs,
   userTempDir,
 } from "./identity.ts";
+import { collectOutputs } from "./output.ts";
 import { realish } from "./paths.ts";
 
 export type ProjectsOptions = {
@@ -264,15 +265,9 @@ export async function runPostCreate(
   const { argv, group } =
     platform() === "win32" ? { argv: ["sh", "-c", command], group: false } : shell(command);
   const run = asUser(user, argv, childEnv(process.env, { CI: "1", PERCH: "1" }), dir);
-  const proc = Bun.spawn(run.argv, {
-    cwd: dir,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    env: run.env,
-  });
-  const out = collect(proc.stdout, OUTPUT_LIMIT);
-  const err = collect(proc.stderr, OUTPUT_LIMIT);
+  const { proc, out, err } = collectOutputs(OUTPUT_LIMIT, (stdout, stderr) =>
+    Bun.spawn(run.argv, { cwd: dir, stdin: "ignore", stdout, stderr, env: run.env }),
+  );
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
