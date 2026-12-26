@@ -72,16 +72,15 @@ Two things to know when writing one:
   name it refuses it, and a `deny` list for a provider does not catch it. To keep a project on local
   models, use `allow`. The refusal says so, with both ways out: a brain with a key, or an admin who
   adds `engine/default` to the list.
-- An ACP agent or a CLI is never told a model. What puts it on a brain is the brain's **key**, so
-  without one — no brain, a brain on *The engine's own login*, an Ollama or other endpoint that takes
-  no key — it is on its own sign-in, and is asked about as `engine/default` besides the name. The
-  brain's own name on the list does not stand for that. To hold a project to a model that needs no
-  key, use OpenCode or Hermes.
-- The policy is asked about the model a session was *given*. OpenCode and Hermes are started on that
-  model; the other agents get the brain's key and choose among the provider's models by their own
-  settings. A rule about a provider holds for them, one about a single model does not. It holds as far
-  as the agent takes that provider's key: Claude Code on an OpenAI brain ignores it and stays on
-  its own sign-in, and Perch does not check the pair.
+- An ACP agent or a CLI has a sign-in of its own, and what takes it off that is the brain's **key**.
+  Without one — no brain, a brain on *The engine's own login*, an Ollama or other endpoint that takes
+  no key — Perch cannot see whose account the model runs on, and the session is asked about as
+  `engine/default` besides the name. The brain's own name on the list does not stand for that. To hold
+  a project to a model that needs no key, use OpenCode or Hermes.
+- The policy is asked about the model a session was *given*, and the session runs on that one or is
+  refused ([how each engine is told](sessions.md#which-model-a-session-runs-on-task-115)). What an
+  agent does beside its answers, such as a title or a summary, may still be on a smaller model of the
+  same provider: that is the agent's own setting.
 
 An embedding model reads all of a project's source, so it is held to the project's rule too: an index
 that may not use it is built without vectors and says so

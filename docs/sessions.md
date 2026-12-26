@@ -109,7 +109,20 @@ no session open starts one. See [`projects.md`](projects.md).
 The **Brain** picker in the new-session form names the model: a brain is a provider, a model id,
 and the credential to reach it, set up in workspace settings (see [Brains](./brains.md)). Leave it
 on *The workspace default* and the session takes the brain marked **Default for code**, and failing
-that the instance's `ENGINE_DEFAULT_MODEL`.
+that, or on *The engine's own choice*, whatever the engine is set up with.
+
+A session runs on the model it names or not at all (ADR-0204). How an engine is told:
+
+| Engine | How it is put on the brain's model |
+|---|---|
+| `opencode` | Every turn names it, and the server is started knowing the model, the brain's address and which variable the key is in. A brain on OpenCode's own login names its model the way OpenCode does, `anthropic/claude-sonnet-5`. |
+| `acp` | Through the option agents give the category `model`, before the first prompt; Gemini reads `GEMINI_MODEL`. Codex' agent also gets the endpoint and key of a brain on OpenAI or on an endpoint of your own, over ACP and in memory. |
+| `hermes` | `HERMES_INFERENCE_MODEL`. |
+| `cli-harness` | `--model`, and for Codex a provider with the brain's address. |
+
+An ACP agent that does not have the model, or cannot be told one, refuses the session and lists what
+it has: pick another brain, or *The engine's own choice*. The CLIs and Gemini take any name, and their
+provider says no on the first turn.
 
 The workspace's policy has the last word on which models a project may use, when the session is
 opened and on every turn ([policy](policy.md#which-model-a-session-is-asked-about)). A session on the
@@ -121,11 +134,24 @@ The **Agent** field is a different question: which program runs the engine — a
 which CLI. Leave it empty for the runner's default. Until brains landed the model's provider
 doubled as that name; it does not any more (ADR-0081).
 
-The brain's credential becomes environment on the engine's process and nowhere else —
-`OPENAI_API_KEY` plus a base URL for a key, `OLLAMA_HOST` for an Ollama endpoint. A brain with no
+The brain's credential becomes environment on the engine's process and nowhere else: the provider's
+own key variable, and its base URL in the one that provider's agents read (`OPENAI_BASE_URL`,
+`ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`, `OLLAMA_HOST`). A brain with no
 credential runs on whatever the engine is already logged in to, which is how a Claude Code or Codex
 subscription keeps working (spec §3.6 lanes B and C). A brain whose credential is personal can only
-be used by the person who added it.
+be used by the person who added it, and one whose credential was removed runs nowhere
+([brains](brains.md#removing-a-credential)).
+
+## What each engine can do
+
+| | Connections and the browser | Added while it is open | Asks before it acts |
+|---|---|---|---|
+| `acp`, `hermes` | yes | from the next turn, with agents that can resume a session (Claude, Codex, OpenCode, Qwen); Gemini needs a new one | by the agent's own rules, in the pane |
+| `opencode` | yes | from the next turn | where `opencode.json` says `ask`, in the pane |
+| `opencode` on a server of the operator's (`PERCH_OPENCODE_URL`) | no | no | the same |
+| `cli-harness` | no | no | no: the CLI's own policy, with nobody to ask |
+
+What a session goes without is a line in its transcript, and the new-session form says it of the CLIs.
 
 ## Changes, checkpoints, and restore (task 1.13)
 
@@ -142,7 +168,8 @@ screen readers, with line numbers in the gutter and adds and removes in the two 
 
 - **Accept** a hunk is a review decision: the agent's edit is already in the tree, so nothing is
   written. **Reject** sends that one hunk back to the runner as a reverse patch, so only those
-  lines go back out. **Accept all** / **Reject all** answer every open hunk of a file, and
+  lines go back out: a file that was renamed too keeps its new name, until every hunk of it is
+  rejected at once. **Accept all** / **Reject all** answer every open hunk of a file, and
   **Open** puts the file in the editor beside the pane.
 - Each decision carries the `@@` header the client saw. If the diff moved on since (another turn,
   an edit in the editor), the api answers 409 and the view reloads rather than patching blind.
@@ -197,20 +224,21 @@ stdio with the official SDK and maps its session updates onto EngineEvents:
 | `tool_call {toolCallId, title, rawInput}` | `tool_call {id, name: title, args: rawInput}` |
 | `tool_call_update` completed / failed | `tool_result {id, output, diff?}`; `diff` content blocks become unified patches |
 | `session/request_permission` | `permission {id, tool, args}`; the answer picks the agent's closest option (`allow` → allow_once, `always` → allow_always, `deny` → reject_once) |
-| `usage_update` cost, `PromptResponse.usage` | `usage {input, output, costUsd}` per round (ACP counts are cumulative; the runner keeps the difference) |
+| `usage_update` cost, `PromptResponse.usage` | `usage {input, output, costUsd}` per round: the tokens are the prompt's own, and the cost is what the session's running total grew by |
 | stop `end_turn` / `cancelled` | `done`; `refusal` → `error` |
 
-Which agent runs is the session's `model.provider`: `gemini`, `codex`, `claude`, `goose`,
+Which agent runs is the session's `agent`: `gemini`, `codex`, `claude`, `goose`,
 `opencode`, `qwen`, `cline` (the registry's launch commands, pinned as the registry pins them), or
-any id from `PERCH_ACP_AGENTS`; `engine` or `default` means the runner's `PERCH_ACP_AGENT`
+any id from `PERCH_ACP_AGENTS`; without one it is the runner's `PERCH_ACP_AGENT`
 (default `gemini`). A binary on PATH wins over `npx`; an agent that is neither installed nor
 fetchable fails the first turn with the reason. Perch's `plan`/`build` map onto the agent's own
-modes when it has any (a mode whose id or name says "plan", otherwise the build-like one). Agents
+modes when it has any (a mode whose id or name says "plan" or "read-only", otherwise the build-like one). Agents
 read and write files through the client's fs capability, confined to the session's directory and
 the runner's policy (`.git/**` stays read-only; writes announce `fs.changed`). The agent's
 `stderr` goes to the runner's log; thoughts, plans, and `user_message_chunk` echoes are not stored
-(the spec's union has no place for them yet). MCP servers for Perch's own tools ride the same
-`session/new` request once the MCP gateway (task 1.17) exists.
+(the spec's union has no place for them yet). The session's connections and the preview's browser are
+MCP servers in the same `session/new` request ([the gateway](mcp-gateway.md)); when they change, the
+session is resumed with the new list before its next prompt.
 
 ## The OpenCode engine (`opencode`, task 1.10)
 
@@ -219,26 +247,32 @@ per project directory and environment on first use (the pinned binary of the run
 `opencode` on PATH for a local runner; a server runs on the credentials it was started with, so
 another person or another brain is another server, ADR-0161) and drives it through
 `@opencode-ai/sdk`; a Perch session is an OpenCode
-session on that server. A turn runs as OpenCode's `build` or `plan` agent (Perch's mode), on the
+session on that server. A session with connections or the preview's browser has a server of its own,
+because OpenCode offers what a server knows to every session on it. The server answers only to the
+runner, which knows its password. A turn runs as OpenCode's `build` or `plan` agent (Perch's mode), on the
 session's `model` when it names one (`provider/model_id` → OpenCode's `providerID/modelID`; the
 default is OpenCode's own configured model). The server's SSE stream becomes the transcript:
 
 | OpenCode | EngineEvent |
 |---|---|
-| `message.part.updated`, text part | `text {delta}` (the SDK's delta, or the new tail of the part) |
-| tool part pending/running | `tool_call {id: callID, name: tool, args: input}` |
-| tool part completed / error | `tool_result {id, output, diff?}`; the edit and write tools' `filediff` and unified `diff` metadata become the FileDiff |
-| `permission.updated` | `permission {id, tool: title, args: {type, pattern, …metadata}}`; the answer posts `once` / `always` / `reject` |
+| `message.part.delta` and `message.part.updated` of a text part, in the assistant's messages | `text {delta}`; the person's own message comes back as parts too, and is not passed on |
+| tool part running | `tool_call {id: callID, name: tool, args: input}`; before that it has no arguments |
+| tool part completed / error | `tool_result {id, output, diff?}`; the diff of an `edit`, and of a file `write` made |
+| `permission.asked` | `permission {id, tool: permission, args: {patterns, …metadata}}`; the answer posts `once` / `always` / `reject`, and OpenCode ends the round on a `reject` |
+| `session.status` `retry` | nothing until the fourth try, or one more than a minute off; then the round ends with `error {message}` |
 | `session.error` or the assistant message's `error` | `error {message}` (an aborted message is `done`) |
-| the assistant message's `tokens` and `cost` | `usage {input, output, costUsd}` per turn |
-| the session diff (`GET /session/{id}/diff`) | changes no tool reported this turn arrive as a `diff` tool call with the FileDiffs (subagents' edits included) |
+| the `step-finish` parts, subagents' included | `usage {input, output, costUsd}`, their sum |
+| the diff of the person's message (`GET /session/{id}/diff?messageID=…`) | changes no tool reported this turn arrive as a `diff` tool call with the FileDiffs (a file `bash` wrote, a subagent's edits) |
+
+OpenCode's `question` tool is turned off for Perch's sessions: it waits for an answer there is no way
+to ask a person for. The agent says what it wants to know, and the next turn answers it.
 
 Subagent sessions (OpenCode's child sessions) show through the parent's `task` tool part and their
 permission requests are answered through the same route. `cancel` calls `session/abort`. Servers
-with no session left are stopped after the idle period; provider credentials reach the server's
-environment with brains (task 1.15); until then it uses OpenCode's own configuration on the runner.
-The adapter (apps/runner/src/opencode.ts) is the only code touching OpenCode's API, and a version
-bump reruns spike 0.4.3 first.
+with no session left are stopped after the idle period, and one session's own server goes with it.
+The adapter (apps/runner/src/opencode.ts) is the only code touching OpenCode's API. Its tests run
+against the pinned binary with a stand-in for the model alone, so a version bump that says something
+another way fails them; it also reruns spike 0.4.3 first.
 
 ## The Hermes engine (`hermes`, task 3.8)
 
@@ -266,7 +300,8 @@ above.
 Lane C of spec §3.6: the official CLIs in headless mode under the person's own login, on their own
 machine. Off by default; an operator turns it on with `PERCH_FLAGS=cli_harness` (or an admin sets
 the `flags` instance setting), and it only runs on a local runner (`perch runner connect`) or in
-laptop mode, never on a hosted runner (ADR-0077). A session's `model.provider` names the CLI:
+laptop mode, never on a hosted runner (ADR-0077). A session's `agent` names the CLI, and its model is
+given as `--model`:
 
 | CLI | A turn | Resumed as |
 |---|---|---|
@@ -277,11 +312,12 @@ Perch's `plan` mode is Codex's read-only sandbox and Claude Code's `plan` permis
 JSONL streams become EngineEvents: Codex `agent_message` → `text`, `command_execution` →
 `tool_call`/`tool_result` (`shell`), `file_change` → `apply_patch` with the changed paths,
 `mcp_tool_call` and `web_search` likewise, `turn.completed` → `usage` and `done`, `turn.failed` →
-`error`; Claude Code assistant `text` blocks → `text`, `tool_use` → `tool_call` (an `Edit` or
+`error`, while an `error` on the way is a warning and one line of the transcript; Claude Code assistant `text` blocks → `text`, `tool_use` → `tool_call` (an `Edit` or
 `Write` carries its change, so the FileDiff is emitted with the call), `tool_result` → `tool_result`,
 `result` → `usage` (with `total_cost_usd`) and `done` or `error`. The CLI's own session id resumes
 the conversation on the next turn; cancel ends the process. The CLIs apply their own approval
-policies, so this lane has no Perch permission prompts. Anthropic's terms keep Claude Code on this
+policies, so this lane has no Perch permission prompts, and for the same reason no connections and no
+browser: headless, a CLI has nobody to ask before it uses one. Anthropic's terms keep Claude Code on this
 lane off until confirmed (spec §3.6); nothing here proxies a subscription.
 
 Running the acceptance against a real agent needs its credentials on the machine:

@@ -8062,3 +8062,89 @@ at the time limit are as they were.
 **Evidence.** `apps/runner/test/exec.test.ts`: memory under a flood, everything else having its turn, and
 output arriving whole with no descriptor left open. Under the same flood on one machine: 4 MB held in
 place of about 20, and 6 to 14 ms between turns in place of 50 to 100.
+
+## ADR-0204: An engine is held to what a session was given, and its adapter to what the real program says
+
+**Status:** accepted; amends ADR-0076, ADR-0077, ADR-0081, ADR-0083, ADR-0139 and ADR-0196 · **Task:** code review, engines · **Spec:** §1.6, §3.3, §3.4, §3.5, §5.6, §7.6
+
+**Context.** The adapters were written against stand-ins that were written with them, and the two agreed
+with each other. The programs Perch ships do not agree with either: OpenCode 1.18.30 asks for a
+permission under another name, sends the person's own words back as part of the conversation, and keeps a
+turn's changes under the message that asked for them. Beside that, a session's model, its brain's
+address and its connections were dropped by the engines that had no code for them, without a word.
+
+**Decision.**
+
+- **A session runs on the model it names, or is refused.** An ACP agent is put on it through the option
+  agents give the category `model`, and the id is asked for as it is when the agent does not list it,
+  since the agent knows which of its names an id belongs to. An agent's list is its maker's short one,
+  so Claude's and Codex' are also started on the model where the provider is one they speak to. An agent
+  that offers no such option is told by a variable (`modelEnv` in the agent table, `GEMINI_MODEL` for
+  Gemini) or refuses. The refusal comes before the first turn and says what the agent has. *The engine's
+  own choice* in the new-session form is the way to ask for nothing.
+- **What an engine cannot do is said**, in the new-session form where it is known there, and otherwise as
+  a line of the transcript. The spec's events have no kind for such a line, so it is a tool card whose
+  one line is the text; as `text` it would be read as the agent's answer, by the commit message too.
+- **Brains on Ollama and on an endpoint of one's own run on OpenCode.** The server is started with the
+  provider, the address, the model, and the name of the variable the key is in. Every model is named that
+  way: for one OpenCode knows, the entry adds nothing.
+- **A base URL goes where the provider's own agents read it**, without the version for those that add
+  it. In `OPENAI_BASE_URL` whatever the provider, a proxy's key went to the provider's public address. An
+  OpenAI key always comes with its address: a project may have an `OPENAI_API_KEY` of its own, and
+  not an `OPENAI_BASE_URL` (ADR-0196), so that is how a runner knows the key is the brain's.
+- **Codex gets a brain's endpoint and key over ACP** (`providers/set`), and its CLI as a provider of its
+  configuration that names the key's variable. It reads neither from its environment, and signing it in
+  with a key writes that into the person's home, over the login that was there.
+- **A session's MCP servers are on an OpenCode server of its own.** OpenCode offers what a server knows to
+  every session on it, and these act through one session's grants. They are added over its API: in the
+  configuration they would be in the environment of everything the agent starts. It costs a process of
+  some 600 MB per session with connections, twice what Claude's ACP agent takes. A server the
+  operator runs (`PERCH_OPENCODE_URL`) is shared, so it is given none.
+- **The servers are asked for on every turn**, as ADR-0139 said they were, and an open session is told when
+  their names have changed: OpenCode moves to a server of its own with the conversation, an ACP agent is
+  resumed with the new list, and one that cannot resume goes on without. The inline lane gets none.
+- **The CLIs get no connections and no browser.** Headless there is nobody to ask before a tool acts with
+  somebody's sign-in. Claude Code refuses every such call then, so the tools would be there and never
+  work; letting it make them all is not Perch's to decide for the person.
+- **The servers the runner starts have a password.** `opencode serve` listens on the loopback of a machine
+  other members have shells on, and answers anybody as the member it runs as. It is killed when it does
+  not leave on SIGTERM, because one with a round in flight does not.
+- **OpenCode's question tool is off.** It waits for an answer to a list of questions, for which there is
+  no event, no card and no way to reply. The agent asks in words.
+- **A provider that does not answer ends the round at OpenCode's fourth try**, some fifteen seconds in, or
+  at once when it says to come back in more than a minute.
+- **Tokens and cost are read as each program counts them.** Over ACP a prompt's tokens are its own and the
+  cost is the session's so far; `codex exec` counts the thread; OpenCode counts a step.
+- **A credential that brains still name is emptied and kept as `revoked`** when it is removed, a status
+  the table already had. A brain without one means the engine's own login, so taking the reference away
+  changed what the brain was. The row holds no key, no hint and no address, is in no list, and goes with
+  the last brain that names it.
+- **The stand-ins do as the programs do**, and the OpenCode adapter's tests also run against the pinned
+  binary, with a stand-in for the model alone and nothing leaving the machine.
+
+**Rejected.** Running on the agent's own model with a line in the transcript about it: it is the price
+and the provider somebody did not choose, and the policy was asked about another one. Session-unique
+server names and a rule per prompt that hides the others, on a shared OpenCode: it keeps one process, and
+hangs somebody's connections on how OpenCode merges rules. `session/load` for agents that cannot
+resume: it plays the conversation again. A new event kind for notes: every reader of a transcript would
+have to learn it.
+
+**What remains.**
+
+- A question of the agent's is text, on every engine.
+- Which of a person's connections an agent uses unasked is the engine's own rule. OpenCode's default is to
+  ask nothing; `"github_*": "ask"` in `opencode.json` changes that.
+- goose, Cline and Qwen Code are held to the same rule, and were not run on a chosen model here. What
+  Codex' CLI does with a connection's tools was not seen either.
+- An agent's side jobs, such as a title, may use a smaller model of the same provider.
+- Gemini and the CLIs take any model name; one that does not exist is refused by its provider on the
+  first turn.
+- A credential that goes because its owner's account is deleted from the database takes its row along,
+  and a brain on it is on the engine's own login again. Perch itself deletes no account that way.
+- `apps/runner/test/opencode.test.ts` skips the pinned binary on Windows.
+
+**Evidence.** `apps/runner/test/opencode.test.ts`, `acp.test.ts`, `cli-harness.test.ts`, `diff.test.ts`,
+`apps/api/test/brains.test.ts`, `agent-eyes.test.ts`, and `apps/web/test/live-sessions.test.tsx`,
+`refused-form.test.tsx`. Claude's and Codex' ACP agents, Gemini CLI and both CLIs, at the versions in
+`deploy/agents.json`, were run by hand against stand-in providers on one machine: the model asked for
+was the model called, with the brain's key and at the brain's address.

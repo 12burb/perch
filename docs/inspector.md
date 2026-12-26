@@ -108,6 +108,11 @@ serving — the port `.perch/project.json` names, with something on it — every
 is handed a Playwright MCP server, spawned on the runner beside the agent. It navigates, takes
 accessibility snapshots, clicks and screenshots, and it does all of that where the page is.
 
+A session that was open before the preview came up has it from its next turn, and no longer than the
+preview is up. An agent that takes its tools only when a session is opened (Gemini) needs a new
+session, and the transcript says so; the CLIs have none
+([what each engine can do](sessions.md#what-each-engine-can-do)).
+
 It is spawned rather than served over HTTP, which is the one new shape in §7.6's `mcp_servers`: a
 browser has to be on the runner, so there is nothing for the api to serve (ADR-0139). Nothing in
 that server's configuration is a credential — it is a command line on a machine Perch does not own.

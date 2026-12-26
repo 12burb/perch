@@ -323,7 +323,8 @@ only, behind the api's `cli_harness` flag; `model.provider` is `codex` or `claud
 `gemini`). For `opencode`, the runner starts `opencode serve` per project directory and environment (the
 pinned binary of the runner image, or `opencode` on PATH; two people on one project, or one
 person on two brains, are two servers, since a server's credentials are its environment's,
-ADR-0161) — or talks to one already running, when `PERCH_OPENCODE_URL` names it, one per
+ADR-0161; a session with connections or the preview's browser has one of its own, at some 600 MB each,
+until it is closed) — or talks to one already running, when `PERCH_OPENCODE_URL` names it, one per
 directory — and the model is OpenCode's unless the session names one. The agent runs in the project directory (or the named worktree) with the shell
 environment of [`terminal.md`](terminal.md) plus the session's `env`; sessions idle for thirty
 minutes are closed, and so are OpenCode servers with no session left. Runners report
@@ -333,8 +334,8 @@ minutes are closed, and so are OpenCode servers with no session left. Runners re
 | Variable | Does |
 |---|---|
 | `PERCH_ACP_AGENT` | the agent for sessions that name none (default `gemini`) |
-| `PERCH_ACP_AGENTS` | JSON `{ "<id>": { "name", "command"?, "args"?, "npx"?: { "package", "args"? }, "env"? } }` adding or overriding agents |
-| `PERCH_OPENCODE_URL` | an `opencode serve` already running, for every project directory; nothing is spawned then |
+| `PERCH_ACP_AGENTS` | JSON `{ "<id>": { "name", "command"?, "args"?, "npx"?: { "package", "args"? }, "env"?, "modelEnv"? } }` adding or overriding agents; `modelEnv` names the variable the agent reads its model from, for one that does not offer a choice of models over ACP |
+| `PERCH_OPENCODE_URL` | an `opencode serve` already running, for every project directory; nothing is spawned then. It runs on its own configuration: a brain whose model it does not have is refused, and sessions there have no connections and no browser, since other sessions are on it too |
 | `PERCH_AGENT_MANIFEST` | where to read the agent manifest (default `/opt/perch/agents.json`) |
 
 ### The CLIs the image ships

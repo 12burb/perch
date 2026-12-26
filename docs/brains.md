@@ -27,6 +27,7 @@ Workspace settings → **Brains**. Two lists:
 |---|---|
 | **Kind** | An **API key** (OpenAI, Anthropic, Google, Groq, Mistral, xAI, OpenRouter) or an **endpoint** (Ollama, or any OpenAI-compatible base URL under "OpenAI-compatible endpoint"). |
 | **Scope** | *Only me* — a personal key, invisible to everyone else in the workspace, in the list and to any session but yours. *Everyone in the workspace* — a shared key; adding or removing one is an admin's call. |
+| **Key** | Required for an API key. An endpoint may have one too, when it asks for it (LiteLLM, vLLM behind a proxy). |
 | **Base URL** | Optional for a key (it overrides the provider's default, which is how you point at a proxy or a gateway), required for an endpoint that has no default. |
 
 A base URL you type is where the api itself sends every call on that credential, so on a team
@@ -43,6 +44,13 @@ never comes back: the API answers with a hint, which is enough to tell two keys 
 to anyone who reads it. No route, transcript, bus event, or log line carries a key
 (AGENTS.md §1.6).
 
+### Removing a credential
+
+**Remove** takes the key out of the vault at once. The brains that ran on it stay in the list, marked
+*Its credential was removed*, and run nowhere: a session, a bot, a `/v1` call and the codebase index
+are all refused with that reason, instead of going on with the engine's own login or at the provider's
+public address. Remove such a brain and add it again on another credential.
+
 ### Ollama, in one click
 
 When you open Brains, Perch asks `PERCH_OLLAMA_URL` and then `http://127.0.0.1:11434/v1` whether
@@ -54,7 +62,8 @@ Add one with a name, a credential, and a model. The model box lists what the cre
 actually reports (that list is the same call as **Test**), and you can type an id it doesn't list.
 Leave the credential as **The engine's own login** for lane B and C models: a Claude Code or Codex
 subscription the engine is already signed in to, which Perch never sees, never proxies, and never
-shares (spec §3.6).
+shares (spec §3.6). The model id is then what that engine calls it: `claude-sonnet-5-5` for Claude,
+`gpt-5.5` for Codex, `anthropic/claude-sonnet-5` for OpenCode.
 
 **Default for** names what a brain is the workspace's default for: **Code** is what new sessions
 use, **Chat** is what a bot falls back to, and **Embedding** is what the codebase index embeds with.
@@ -71,9 +80,21 @@ means the same thing whichever provider filled it.
 ## Starting a session on a brain
 
 Code mode → Sessions → **New session**. The form has a **Brain** picker; leave it on *The workspace
-default* to use the default-for-code brain. What the engine receives is just the environment that
-brain needs — `OPENAI_API_KEY` and a base URL for an OpenAI credential, `OLLAMA_HOST` for an Ollama
-endpoint — set on the agent process and on nothing else. A brain whose credential is yours alone
+default* to use the default-for-code brain, or pick *The engine's own choice* to leave the model to the
+engine. What the engine receives is just the environment that brain needs, set on the agent process and
+on nothing else:
+
+| Credential | Variables |
+|---|---|
+| OpenAI, or an endpoint of your own | `OPENAI_API_KEY` when it has a key, `OPENAI_BASE_URL` |
+| Anthropic | `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` when you gave one |
+| Google | `GEMINI_API_KEY`, and `GOOGLE_GEMINI_BASE_URL` when you gave one |
+| Ollama | `OLLAMA_HOST` when you gave an address, `OLLAMA_API_KEY` when it has a key |
+| The others | their own `…_API_KEY`, and `OPENAI_BASE_URL` when you gave one |
+
+The session runs on that model or is refused: see
+[which model a session runs on](sessions.md#which-model-a-session-runs-on-task-115). Ollama and an
+endpoint of your own run on `opencode`; Codex runs on an endpoint that speaks OpenAI's Responses API. A brain whose credential is yours alone
 cannot be used by anyone else's session, even if the brain itself is visible to them.
 
 ## What Perch asks a provider

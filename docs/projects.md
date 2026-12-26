@@ -122,7 +122,8 @@ output belongs. Never both.
 `unattended` names the tools that may run with nobody watching: a literal name, or one with a
 trailing `*`. Perch answers those permission prompts itself and writes into the transcript that the
 project allowed it, rather than leaving a record that looks like somebody pressed Allow. Everything
-else still waits in `needs_you` and reaches the inbox.
+else still waits in `needs_you` and reaches the inbox. The name is what the prompt shows: an ACP agent's
+own title (`Edit notes.txt`), and on OpenCode the permission it is asking for (`edit`, `bash`).
 
 This never weakens `.perch/policy.yaml` (see [`policy.md`](policy.md)): what the tool then does is
 still governed by the policy engine, and a denied command is still denied.

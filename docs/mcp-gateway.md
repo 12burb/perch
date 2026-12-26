@@ -26,6 +26,12 @@ configuration. A workspace connection is not granted automatically — spec §3.
 identity granted explicitly — so it stays invisible to sessions until the grants UI arrives with
 task 2.14.
 
+Which engines take them is in [what each engine can do](sessions.md#what-each-engine-can-do): ACP
+agents and OpenCode do, the CLIs do not, and a session that goes without says so in its transcript.
+The list is asked for on every turn, so a connection granted or revoked while a session is open counts
+from its next one, where the engine can be told. The editor's ⌘K and the commit message have none:
+they are asked for words, and nobody watches them.
+
 If a provider is unreachable, or a session has no connections, the session simply starts without
 tools. A connection outage is not a broken turn.
 
