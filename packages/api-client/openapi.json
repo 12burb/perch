@@ -8040,12 +8040,16 @@
             "items": {
               "$ref": "#/components/schemas/UsageSlice"
             }
+          },
+          "truncated": {
+            "type": "boolean"
           }
         },
         "required": [
           "group_by",
           "total_usd",
-          "slices"
+          "slices",
+          "truncated"
         ]
       },
       "UsageSlice": {

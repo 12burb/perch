@@ -17088,6 +17088,7 @@ export type components = {
             group_by: "model" | "provider" | "actor" | "day" | "key";
             total_usd: number;
             slices: components["schemas"]["UsageSlice"][];
+            truncated: boolean;
         };
         UsageSlice: {
             key: string;

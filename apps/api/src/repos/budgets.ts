@@ -3,9 +3,9 @@
  */
 import type { Budget, BudgetPeriod, BudgetSubject, Db } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, gte, sql } from "drizzle-orm";
 
-const { budgets } = schema;
+const { auditLog, budgets } = schema;
 
 export async function setBudget(
   db: Db,
@@ -69,6 +69,34 @@ export async function budgetFor(
     )
     .limit(1);
   return row ?? null;
+}
+
+/**
+ * Whether the workspace has been told this about a budget since a moment. The audit log is where
+ * every event ends up, so it is what remembers across a restart.
+ */
+export async function budgetEventSince(
+  db: Db,
+  action: "budget.warning" | "budget.exceeded",
+  budget: Budget,
+  since: Date,
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: auditLog.id })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.workspaceId, budget.workspaceId),
+        gte(auditLog.ts, since),
+        eq(auditLog.action, action),
+        sql`${auditLog.details}->>'subjectType' = ${budget.subjectType}`,
+        sql`${auditLog.details}->>'subjectId' = ${budget.subjectId}`,
+        // A bot's own daily cap is another ceiling on the same bot, and says so with its own limit.
+        sql`(${auditLog.details}->>'limitUsd')::numeric = ${budget.limitUsd}::numeric`,
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
 }
 
 export async function deleteBudget(db: Db, workspaceId: string, id: string): Promise<boolean> {

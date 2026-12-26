@@ -854,6 +854,29 @@ describe("what a call used is what it is charged for", () => {
     const parts = [{ role: "user", content: [{ type: "text", text: "in parts" }] }];
     expect((await chat(token, "chat", { ...plain, messages: parts })).status).toBe(200);
   }, 60_000);
+
+  test("a key that speaks for a bot is held to the budget of the bot's owner", async () => {
+    const { id: owner, cookie: owners } = await join("Jay");
+    const bot = await as(owners, async () => {
+      const made = await call(`/api/workspaces/${ws}/bots`, {
+        method: "POST",
+        json: { name: "Magpie", handle: "magpie" },
+      });
+      return (made.body as { id: string }).id;
+    });
+    const forBot = await mint({ subject_type: "bot", subject_id: bot });
+    const forOwner = await mint({ subject_type: "user", subject_id: owner });
+    expect((await chat(forBot.token, "gpt-4o")).status).toBe(200);
+    await rowsOf(forBot, 1);
+    const set = await call(`/api/workspaces/${ws}/budgets`, {
+      method: "PUT",
+      json: { subject_type: "user", subject_id: owner, limit_usd: 0.0001, period: "day" },
+    });
+    // What the bot spent is on its owner's account.
+    expect((set.body as { spent_usd: number }).spent_usd).toBe(0.0006);
+    expect((await chat(forBot.token, "gpt-4o")).status).toBe(402);
+    expect((await chat(forOwner.token, "gpt-4o")).status).toBe(402);
+  }, 60_000);
 });
 
 describe("whose credentials a key reaches", () => {

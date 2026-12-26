@@ -37,6 +37,7 @@ import {
 import type { Context } from "hono";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { getBot } from "../repos/bots.ts";
 import type { Subject } from "../services/budgets.ts";
 import type { Chosen, ResolvedKey } from "../services/model-gateway.ts";
 
@@ -121,7 +122,8 @@ export function registerV1(app: OpenAPIHono<AppEnv>, deps: Deps): void {
 
   /**
    * Nothing is called until there is room to pay for it (spec §7.4's `402`): the key's own budget,
-   * and the workspace's and the subject's ceilings above it (task 4.2). The tightest wins.
+   * and the workspace's and the subject's ceilings above it (task 4.2), with a bot's owner's above
+   * the bot's. The tightest wins.
    */
   const afford = async (
     c: Context<AppEnv>,
@@ -141,6 +143,10 @@ export function registerV1(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const subjects: Subject[] = [{ type: "workspace" }];
     if (key.subjectType === "user" || key.subjectType === "bot") {
       subjects.push({ type: key.subjectType, id: key.subjectId });
+    }
+    if (key.subjectType === "bot" && key.subjectId) {
+      const owner = (await getBot(deps.db.db, key.subjectId))?.ownerId;
+      if (owner) subjects.push({ type: "user", id: owner });
     }
     const verdict = await deps.budgets.check(key.workspaceId, subjects, {
       actor: { type: "system" },

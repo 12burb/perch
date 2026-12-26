@@ -4,9 +4,9 @@
  */
 import type { Db, KeyBudget, KeySubject, UsageActor, UsageEvent, VirtualKey } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, desc, eq, gte, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
 
-const { virtualKeys, usageEvents } = schema;
+const { bots, virtualKeys, usageEvents } = schema;
 
 export async function insertVirtualKey(
   db: Db,
@@ -162,9 +162,36 @@ export type UsageSlice = {
   costUsd: number;
 };
 
+/** The most slices one answer has: a chart of more is a list to scroll, and a filter does better. */
+export const USAGE_SLICES = 200;
+
+function usageWindow(workspaceId: string, window: { from?: Date; to?: Date }) {
+  const where = [eq(usageEvents.workspaceId, workspaceId)];
+  if (window.from) where.push(gte(usageEvents.ts, sql.param(window.from, usageEvents.ts)));
+  if (window.to) where.push(sql`${usageEvents.ts} <= ${sql.param(window.to, usageEvents.ts)}`);
+  return and(...where);
+}
+
 /**
- * The ledger, added up one way. One query per question: a dashboard asks three times and draws
- * three charts, rather than pulling every row into the api and grouping it there.
+ * All of it, whatever it was spent on: the slices stop at `USAGE_SLICES`, so adding them up is less
+ * than was spent in a workspace with more of them than that.
+ */
+export async function usageTotal(
+  db: Db,
+  workspaceId: string,
+  window: { from?: Date; to?: Date } = {},
+): Promise<number> {
+  const [row] = await db
+    .select({ total: sql<string>`coalesce(sum(${usageEvents.costUsd}), 0)` })
+    .from(usageEvents)
+    .where(usageWindow(workspaceId, window));
+  return Number(row?.total ?? 0);
+}
+
+/**
+ * The ledger, added up one way, the most expensive first. One query per question: a dashboard asks
+ * three times and draws three charts, rather than pulling every row into the api and grouping it
+ * there. One slice more than `USAGE_SLICES` comes back when there are more, so a caller can say so.
  */
 export async function usageBy(
   db: Db,
@@ -182,9 +209,6 @@ export async function usageBy(
           : group === "key"
             ? sql`coalesce(${usageEvents.virtualKeyId}::text, '')`
             : sql`to_char(${usageEvents.ts}, 'YYYY-MM-DD')`;
-  const where = [eq(usageEvents.workspaceId, workspaceId)];
-  if (window.from) where.push(gte(usageEvents.ts, sql.param(window.from, usageEvents.ts)));
-  if (window.to) where.push(sql`${usageEvents.ts} <= ${sql.param(window.to, usageEvents.ts)}`);
   const rows = await db
     .select({
       key: sql<string>`${column}`,
@@ -194,10 +218,10 @@ export async function usageBy(
       costUsd: sql<string>`coalesce(sum(${usageEvents.costUsd}), 0)`,
     })
     .from(usageEvents)
-    .where(and(...where))
+    .where(usageWindow(workspaceId, window))
     .groupBy(column)
     .orderBy(sql`coalesce(sum(${usageEvents.costUsd}), 0) desc`)
-    .limit(200);
+    .limit(USAGE_SLICES + 1);
   return rows.map((row) => ({
     key: row.key ?? "",
     calls: Number(row.calls),
@@ -207,7 +231,7 @@ export async function usageBy(
   }));
 }
 
-/** What a workspace, a person or a bot has spent since a moment. */
+/** What a workspace, a person with the bots that are theirs, or a bot has spent since a moment. */
 export async function spentBy(
   db: Db,
   workspaceId: string,
@@ -215,7 +239,12 @@ export async function spentBy(
   since: Date | null,
 ): Promise<number> {
   const where = [eq(usageEvents.workspaceId, workspaceId)];
-  if (subject.type !== "workspace" && subject.id) {
+  if (subject.type === "user" && subject.id) {
+    // A bot spends as itself and on its owner's account (ADR-0148), so both are the person's.
+    const theirs = db.select({ id: bots.id }).from(bots).where(eq(bots.ownerId, subject.id));
+    const either = or(eq(usageEvents.actorId, subject.id), inArray(usageEvents.actorId, theirs));
+    if (either) where.push(either);
+  } else if (subject.type === "bot" && subject.id) {
     where.push(eq(usageEvents.actorId, subject.id));
   }
   if (since) where.push(gte(usageEvents.ts, sql.param(since, usageEvents.ts)));

@@ -204,6 +204,7 @@
   "usage.column.calls": "Calls",
   "usage.column.tokens": "Tokens",
   "usage.column.cost": "Cost",
+  "usage.truncated": "These are the {count} that cost the most. The total counts all of them.",
   "budgets.title": "Budgets",
   "budgets.empty": "No ceilings set.",
   "budgets.subject": "For",

@@ -5,16 +5,30 @@
  * from `usage_events` — the same ledger the gateway writes and a bot run writes — so there is one
  * answer to "what has this cost" rather than one per feature.
  *
- * Two doors: a **warning** when the spend crosses the fraction the budget names, said once on the
- * bus, and a **stop** when it reaches the limit, which every spender checks before spending.
+ * Two doors: a **warning** when the spend crosses the fraction the budget names, and a **stop** when
+ * it reaches the limit, which every spender checks before spending. Each is said once on the bus for
+ * a budget and its window, however many calls run into it.
  */
 import type { Bus } from "@perch/bus";
 import type { Budget, BudgetPeriod, BudgetSubject, Db, DbHandle } from "@perch/db";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
-import { budgetFor, deleteBudget, listBudgets, setBudget } from "../repos/budgets.ts";
-import { spentBy, type UsageGroup, type UsageSlice, usageBy } from "../repos/virtual-keys.ts";
+import {
+  budgetEventSince,
+  budgetFor,
+  deleteBudget,
+  listBudgets,
+  setBudget,
+} from "../repos/budgets.ts";
+import {
+  spentBy,
+  USAGE_SLICES,
+  type UsageGroup,
+  type UsageSlice,
+  usageBy,
+  usageTotal,
+} from "../repos/virtual-keys.ts";
 
 export type BudgetsDeps = { db: DbHandle; bus: Bus; log: Logger };
 
@@ -43,6 +57,9 @@ function nameOf(subject: Subject): string {
 }
 
 export class BudgetsService {
+  /** When each budget's warning and stop were last said, by event and budget. */
+  private readonly said = new Map<string, Date>();
+
   constructor(private readonly deps: BudgetsDeps) {}
 
   private get db(): Db {
@@ -80,15 +97,24 @@ export class BudgetsService {
     if (!(await deleteBudget(this.db, workspaceId, id))) throw PerchError.notFound("budget");
   }
 
-  /** The ledger, added up the way somebody asked for (spec §7.1 `usage?from&to&group_by`). */
-  usage(
+  /**
+   * The ledger, added up the way somebody asked for (spec §7.1 `usage?from&to&group_by`). The total
+   * is the whole of it, also when there were more slices than are shown.
+   */
+  async usage(
     workspaceId: string,
     options: { group: UsageGroup; from?: Date; to?: Date },
-  ): Promise<UsageSlice[]> {
-    return usageBy(this.db, workspaceId, options.group, {
+  ): Promise<{ totalUsd: number; slices: UsageSlice[]; truncated: boolean }> {
+    const window = {
       ...(options.from ? { from: options.from } : {}),
       ...(options.to ? { to: options.to } : {}),
-    });
+    };
+    const slices = await usageBy(this.db, workspaceId, options.group, window);
+    return {
+      totalUsd: await usageTotal(this.db, workspaceId, window),
+      slices: slices.slice(0, USAGE_SLICES),
+      truncated: slices.length > USAGE_SLICES,
+    };
   }
 
   /** What one subject has spent inside its own budget's window, and its ceiling. */
@@ -124,17 +150,7 @@ export class BudgetsService {
       if (!budget) continue;
       const limitUsd = Number(budget.limitUsd);
       if (spentUsd >= limitUsd) {
-        await this.deps.bus.publish(
-          "budget.exceeded",
-          {
-            workspaceId,
-            subjectType: subject.type,
-            subjectId: idOf(workspaceId, subject),
-            spentUsd: Math.round(spentUsd * 1e6) / 1e6,
-            limitUsd,
-          },
-          { ...by, topics: [`ws:${workspaceId}`] },
-        );
+        await this.sayOnce("budget.exceeded", budget, spentUsd, by, now);
         return {
           ok: false,
           reason: `${nameOf(subject)} has spent its budget ($${limitUsd.toFixed(2)})`,
@@ -146,22 +162,48 @@ export class BudgetsService {
       // A warning is about the next call being close, not about this one being refused.
       const warnAt = Number(budget.warnAt);
       if (warnAt > 0 && spentUsd >= limitUsd * warnAt) {
-        await this.deps.bus.publish(
-          "budget.warning",
-          {
-            workspaceId,
-            subjectType: subject.type,
-            subjectId: idOf(workspaceId, subject),
-            spentUsd: Math.round(spentUsd * 1e6) / 1e6,
-            limitUsd,
-          },
-          { ...by, topics: [`ws:${workspaceId}`] },
-        );
+        await this.sayOnce("budget.warning", budget, spentUsd, by, now);
       }
       if (remainingUsd !== null) {
         tightest = tightest === null ? remainingUsd : Math.min(tightest, remainingUsd);
       }
     }
     return { ok: true, remainingUsd: tightest };
+  }
+  /**
+   * Says it on the bus unless it has been said since the window began and since the budget was last
+   * changed. Every call past the line asks, and only the first is news.
+   */
+  private async sayOnce(
+    event: "budget.warning" | "budget.exceeded",
+    budget: Budget,
+    spentUsd: number,
+    by: ActorContext,
+    now: Date,
+  ): Promise<void> {
+    const key = `${event} ${budget.id}`;
+    const began = windowStart(budget.period, now);
+    const since = began && began > budget.updatedAt ? began : budget.updatedAt;
+    const last = this.said.get(key);
+    if (last && last >= since) return;
+    // Taken before anything is waited for, so that calls that arrive together do not all say it.
+    this.said.set(key, now);
+    try {
+      if (await budgetEventSince(this.db, event, budget, since)) return;
+      await this.deps.bus.publish(
+        event,
+        {
+          workspaceId: budget.workspaceId,
+          subjectType: budget.subjectType,
+          subjectId: budget.subjectId,
+          spentUsd: Math.round(spentUsd * 1e6) / 1e6,
+          limitUsd: Number(budget.limitUsd),
+        },
+        { ...by, topics: [`ws:${budget.workspaceId}`] },
+      );
+    } catch (error) {
+      this.said.delete(key);
+      throw error;
+    }
   }
 }
