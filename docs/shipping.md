@@ -56,6 +56,8 @@ db:
   schemas: [public]
   query_tool: execute_sql
   query_arg: query
+  read_only_params:
+    read_only: "true"
 ```
 
 So the next provider whose MCP server can list tables needs a YAML file, not a release.
@@ -67,10 +69,24 @@ touched**, with a 451 and the rule that said so (`db.read_only`):
 
 - one statement only — a read followed by a write is not a read;
 - it must begin with `select`, `with`, `explain`, `show`, `table`, or `values`;
-- and no data-modifying word may appear anywhere in it, so a write cannot hide inside a CTE.
+- no data-modifying word may appear anywhere in it, so a write cannot hide inside a CTE, and no row
+  may be locked (`for update`, `for share`);
+- and it may call only PostgreSQL's own functions that read: `count`, `lower`, `now`, `date_trunc`,
+  `jsonb_agg` and the like (the list is `READING_FUNCTIONS` in
+  `apps/api/src/services/read-only-sql.ts`). A `select` runs whatever it calls, so a function of the
+  project's own, one from an extension, or one like `setval` is refused by name.
 
-The last rule is deliberately blunt: a `SELECT` whose own identifiers spell `update` is refused too.
-That is the trade a read-only panel should take, and the refusal says exactly why.
+The statement is read the way PostgreSQL reads it: comments and quoted text are not part of it, so
+`where event = 'delete'` is fine. The word rule is deliberately blunt with names: a `SELECT` with a
+column called `comment` is refused until the column is in double quotes, and the refusal says so. A
+statement that cannot be read for certain (a quote after a backslash, a comment left open) is
+refused as well.
+
+`read_only_params` is the second layer. A provider whose MCP server has a read-only mode of its own
+is asked for it on the panel's calls, as query parameters on the server's URL; Supabase then runs
+them as a read-only Postgres user. That catches what no reading of the statement can: a view, an
+operator, or a computed column that calls a function which writes. A connector without it has the
+first layer only.
 
 Writes are not forbidden forever — they need a session and a permission prompt (spec §5.5 "SQL with
 permission prompt for writes"), which is Phase 3's. Until then the honest answer to "can this panel

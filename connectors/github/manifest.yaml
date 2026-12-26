@@ -12,6 +12,12 @@ auth:
   - oauth2
   - token
 api_base: https://api.github.com
+# Where a connection's token may go with git. A gist is a repository too, and ssh.github.com is the
+# name in the URL of a repository reached by ssh through port 443.
+git_hosts:
+  - github.com
+  - gist.github.com
+  - ssh.github.com
 # A fine-grained token is github_pat_, a classic one ghp_, an installation token ghs_.
 token_prefix:
   - github_pat_

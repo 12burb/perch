@@ -34,6 +34,11 @@ exactly one call: Perch mints a token, hands it to git or to the provider, and f
 (AGENTS.md §1.6, [connections](./connections.md)). Push sends the current branch; Open PR pushes and
 then asks the provider to open the pull request, answering with its number and URL.
 
+The token goes only to the host the connection is for
+([where its token goes](./connections.md#where-its-token-goes-with-git)): a push or a pull request
+for a repository somewhere else is refused with both hosts named, whatever the project's
+`repo_url` says.
+
 Without a connection, Push still works for a remote that needs no credential, and Open PR is
 disabled with a line saying why.
 
@@ -43,7 +48,9 @@ An agent bot has nobody to press four buttons for it, so when its session finish
 steps run in one go: a branch of its own, the secret scan, the commit, the push, and the pull
 request. The gates are the same gates — a change with something that looks like a credential in it
 is not committed, and a push is checked against the workspace's policy — and each step that cannot
-happen stops there and says so on the card rather than being skipped quietly.
+happen stops there and says so on the card rather than being skipped quietly. A bot that names no
+`connection` uses one that is for the repository's host; without one the work is committed on its
+branch, and the card says why it was not pushed.
 
 ## The Pull Requests page (task 3.20)
 

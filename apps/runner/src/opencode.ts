@@ -139,10 +139,12 @@ async function serve(
 ): Promise<{ url: string; proc: ChildProcess }> {
   const port = await freePort();
   // As the member whose sessions it serves: the server is theirs alone (serverKey), and so is its uid.
-  const run = asUser(user, [binary, "serve", "--hostname=127.0.0.1", `--port=${port}`], {
-    ...env,
-    OPENCODE_CONFIG_CONTENT: JSON.stringify(CONFIG),
-  });
+  const run = asUser(
+    user,
+    [binary, "serve", "--hostname=127.0.0.1", `--port=${port}`],
+    { ...env, OPENCODE_CONFIG_CONTENT: JSON.stringify(CONFIG) },
+    cwd,
+  );
   const [file = binary, ...args] = run.argv;
   const proc = spawn(file, args, {
     cwd,

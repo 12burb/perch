@@ -238,6 +238,7 @@ export class PtyManager {
       params.user_id,
       [command.file, ...command.args],
       shellEnv(this.options, params.user, process.env, params.env ?? {}),
+      cwd,
     );
     const [file = command.file, ...args] = run.argv;
     const pty = spawn(file, args, {

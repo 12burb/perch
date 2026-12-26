@@ -7,6 +7,7 @@ import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { type StandInGitHub, startStandInGitHub } from "./fixtures/github.ts";
+import { startStandInSupabase } from "./fixtures/paas.ts";
 
 /**
  * Task 3.7 (spec §5.3 "Agent bots: `engine: opencode|acp` + `projects: [...]` — `@dawn add a
@@ -307,4 +308,115 @@ describe("agent bots (task 3.7)", () => {
     expect(JSON.stringify(said)).toContain("no project to work on");
     expect(said.some((row) => row.blocks.some((one) => one.type === "session_card"))).toBe(false);
   }, 60_000);
+
+  test("the only connection is a guess for git only when it is one for git (ADR-0200)", async () => {
+    // A workspace of its own, whose one connection has nothing to do with repositories.
+    const made = (await call("/api/workspaces", owner.cookie, {
+      method: "POST",
+      json: { name: "Database Nest" },
+    })) as { body: { id: string } };
+    const nest = made.body.id;
+    const supabase = startStandInSupabase();
+    const before = { ws, channel };
+    try {
+      const connect = (json: Record<string, unknown>) =>
+        call(`/api/workspaces/${nest}/connections`, owner.cookie, {
+          method: "POST",
+          json: { kind: "token", owner_type: "workspace", ...json },
+        }) as Promise<{ status: number; text: string; body: { id: string } }>;
+      const database = await connect({
+        provider: "supabase",
+        token: supabase.token,
+        api_base: supabase.url,
+        mcp_url: supabase.mcpUrl,
+      });
+      expect(database.status, database.text).toBe(201);
+      const room = (await call(`/api/workspaces/${nest}/channels`, owner.cookie, {
+        method: "POST",
+        json: { type: "public", name: "build" },
+      })) as { body: { id: string } };
+      const project = (await call(`/api/workspaces/${nest}/projects/clone`, owner.cookie, {
+        method: "POST",
+        json: {
+          name: "Aviary",
+          repo_url: github.repoUrl,
+          auth: { kind: "token", token: TOKEN },
+        },
+      })) as { status: number; text: string; body: { id: string } };
+      expect(project.status, project.text).toBe(201);
+      const deadline = Date.now() + 60_000;
+      for (;;) {
+        const row = (await call(
+          `/api/workspaces/${nest}/projects/${project.body.id}`,
+          owner.cookie,
+        )) as { body: { status: string } };
+        if (row.body.status === "ready") break;
+        if (Date.now() > deadline) throw new Error(`clone ${row.body.status}`);
+        await Bun.sleep(50);
+      }
+      const bot = (await call(`/api/workspaces/${nest}/bots`, owner.cookie, {
+        method: "POST",
+        json: {
+          handle: "wren",
+          name: "Wren",
+          visibility: "workspace",
+          spec: { engine: "acp", projects: ["Aviary"], triggers: [{ on: "mention" }] },
+        },
+      })) as { status: number; text: string; body: { id: string } };
+      expect(bot.status, bot.text).toBe(201);
+      await call(`/api/workspaces/${nest}/bots/${bot.body.id}/install`, owner.cookie, {
+        method: "POST",
+        json: { channel_id: room.body.id },
+      });
+      ws = nest;
+      channel = room.body.id;
+
+      /** Asks for a change, says yes to the edit, and hands back what the card said. */
+      const shipped = async (ask: string): Promise<Block> => {
+        const asked = (await call(
+          `/api/workspaces/${ws}/channels/${channel}/messages`,
+          owner.cookie,
+          { method: "POST", json: { text: `<@wren> ${ask}` } },
+        )) as { body: MessageBody };
+        const permission = await waitForBlock(asked.body.id, "approve_deny");
+        const at = (await thread(asked.body.id)).find((row) =>
+          row.blocks.some((one) => one.id === permission.id),
+        );
+        await call(`/api/workspaces/${ws}/messages/${at?.id}/interactions`, owner.cookie, {
+          method: "POST",
+          json: { block_id: permission.id, values: { decision: "approved" } },
+        });
+        return waitForBlock(asked.body.id, "diff_card");
+      };
+      const seen = github.seen.length;
+      const first = await shipped("edit the notes");
+      expect(first.text).toContain("no connection to push with");
+      expect(github.seen.slice(seen)).toEqual([]);
+
+      // One that is for git, and for another host: the card says which, and nothing is sent.
+      const elsewhere = await startStandInGitHub({ token: "ghp_for-another-host-entirely" });
+      try {
+        const other = await connect({
+          provider: "github",
+          token: elsewhere.token,
+          api_base: elsewhere.url,
+        });
+        expect(other.status, other.text).toBe(201);
+        // The agent writes the same line again; something new has to be there to ship.
+        await call(`/api/workspaces/${nest}/projects/${project.body.id}/fs/write`, owner.cookie, {
+          method: "PUT",
+          json: { path: "more.md", content: "more\n" },
+        });
+        const second = await shipped("edit them once more");
+        expect(second.text).toContain(`is for ${elsewhere.url}`);
+        expect(second.text).toContain("not pushed");
+        expect(github.seen.slice(seen)).toEqual([]);
+      } finally {
+        elsewhere.stop();
+      }
+    } finally {
+      ({ ws, channel } = before);
+      supabase.stop();
+    }
+  }, 180_000);
 });

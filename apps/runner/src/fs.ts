@@ -11,15 +11,11 @@
 import { randomUUID } from "node:crypto";
 import {
   chmodSync,
-  closeSync,
   type Dirent,
   existsSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
-  readFileSync,
-  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -28,6 +24,7 @@ import {
 import { basename, dirname, join, relative, sep } from "node:path";
 import type { RunnerRequestParams } from "@perch/events";
 import { childEnv } from "./env.ts";
+import { readRegularFile, writeRegularFile } from "./files.ts";
 import { asUser, asUserFs } from "./identity.ts";
 import type { Notify } from "./notify.ts";
 import { enforce, type RunnerPolicy } from "./policy.ts";
@@ -119,31 +116,32 @@ export async function fsRead(
   const dir = dirOf(options, params);
   enforce(options.policy, { kind: "fs.read", project: params.project, path: params.path });
   const max = options.maxReadBytes ?? 2 * 1024 * 1024;
-  const { bytes, stats } = asUserFs(params.user_id, () => {
-    const target = resolveInside(dir, params.path);
-    const found = statSync(target);
-    if (!found.isFile()) throw new Error(`${params.path} is not a file`);
-    // Only as much as the cap: a build artifact or a dump in the project is not read whole into
-    // the runner's heap on every open, and `truncated` is answered from the size on disk.
-    return { bytes: readAtMost(target, max), stats: found };
-  });
-  const truncated = stats.size > max;
+  // Only as much as the cap: a build artifact or a dump in the project is not read whole into the
+  // runner's heap on every open, and `truncated` is answered from the size on disk.
+  const { bytes, size } = asUserFs(params.user_id, () =>
+    readRegularFile(resolveInside(dir, params.path), {
+      maxBytes: max,
+      inside: dir,
+      name: params.path,
+    }),
+  );
+  const truncated = size > max;
   if (looksBinary(bytes)) {
     return {
       content: Buffer.from(bytes).toString("base64"),
       encoding: "base64",
-      size: stats.size,
+      size,
       truncated,
     };
   }
   try {
     const content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    return { content, encoding: "utf8", size: stats.size, truncated };
+    return { content, encoding: "utf8", size, truncated };
   } catch {
     return {
       content: Buffer.from(bytes).toString("base64"),
       encoding: "base64",
-      size: stats.size,
+      size,
       truncated,
     };
   }
@@ -199,23 +197,6 @@ export async function fsStat(
   });
 }
 
-/** The first `max` bytes of a file, without reading the rest. */
-function readAtMost(path: string, max: number): Buffer {
-  const fd = openSync(path, "r");
-  try {
-    const buffer = Buffer.alloc(max);
-    let filled = 0;
-    while (filled < max) {
-      const got = readSync(fd, buffer, filled, max - filled, filled);
-      if (got === 0) break;
-      filled += got;
-    }
-    return buffer.subarray(0, filled);
-  } finally {
-    closeSync(fd);
-  }
-}
-
 /**
  * Whole or not at all: written beside the target and renamed over it, so a runner killed mid-write
  * (an idle stop, a SIGTERM) or a reader racing the write (a dev server's watcher, an agent) never
@@ -236,7 +217,7 @@ function writeAtomically(target: string, bytes: Buffer): void {
     } catch {
       // the temporary file is the least of it
     }
-    writeFileSync(target, bytes);
+    writeRegularFile(target, bytes);
   }
 }
 
@@ -288,7 +269,7 @@ async function searchWithRipgrep(
   if (params.glob) args.push(`--glob=${params.glob}`);
   // rg stops early on its own once every file has produced its matches; we cut at the limit.
   args.push("--max-count", String(limit), "--", ".");
-  const run = asUser(params.user_id, [rg, ...args], childEnv());
+  const run = asUser(params.user_id, [rg, ...args], childEnv(), dir);
   const proc = Bun.spawn(run.argv, {
     cwd: dir,
     stdout: "pipe",
@@ -347,6 +328,9 @@ function sortMatches(matches: SearchMatch[]): SearchMatch[] {
   );
 }
 
+/** How far into one file the in-process search looks; it holds the file in memory to do it. */
+const MAX_SEARCHED_BYTES = 32 * 1024 * 1024;
+
 const SKIPPED_DIRS = new Set([".git", "node_modules", ".perch-worktrees"]);
 
 function walk(dir: string, base: string, out: string[]): void {
@@ -384,7 +368,7 @@ export function searchBuiltin(
     if (glob && !glob.match(rel) && !glob.match(file.slice(file.lastIndexOf(sep) + 1))) continue;
     let bytes: Buffer;
     try {
-      bytes = readFileSync(file);
+      bytes = readRegularFile(file, { maxBytes: MAX_SEARCHED_BYTES }).bytes;
     } catch {
       continue;
     }

@@ -19,6 +19,7 @@ import type { Queue } from "@perch/jobs";
 import { stackById, stackFiles } from "@perch/templates";
 import type { Vault } from "@perch/vault";
 import { inArray } from "drizzle-orm";
+import { z } from "zod";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import type { Logger } from "../logging.ts";
@@ -30,7 +31,7 @@ import {
   listProjects as listRows,
   updateProject,
 } from "../repos/projects.ts";
-import { findRunnerById } from "../repos/runners.ts";
+import { findRunnerByLink } from "../repos/runners.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import { requestRunner } from "../supervisor/queue.ts";
 import { decryptDeployKey } from "./deploy-keys.ts";
@@ -45,14 +46,26 @@ export type ProjectDeps = {
   registry: RunnerRegistry;
   log: Logger;
   /**
-   * Mints the token for a clone that runs on a connection (task 1.16). A function rather than the
-   * service so this module stays free of it; the api wires ConnectionsService in at boot.
+   * The credential for a clone that runs on a connection (task 1.16). Functions rather than the
+   * service so this module stays free of it; the api wires ConnectionsService in at boot. `check`
+   * answers before there is a project, and mints nothing: whether the connection may be used for
+   * the repository at all (it throws), and whether it is the person's own or the workspace's
+   * (ADR-0200).
    */
-  connectionToken?: (input: {
-    workspaceId: string;
-    userId: string;
-    connectionId: string;
-  }) => Promise<string>;
+  connectionGit?: {
+    check: (input: ConnectionClone) => Promise<{ own: boolean }>;
+    credential: (
+      input: ConnectionClone & { runnerId: string },
+    ) => Promise<{ token: string; username: string }>;
+  };
+};
+
+/** One clone on a connection: who asked, through which, for the repository where. */
+export type ConnectionClone = {
+  workspaceId: string;
+  userId: string;
+  connectionId: string;
+  repoUrl: string;
 };
 
 export type CloneAuth =
@@ -188,6 +201,21 @@ export async function createProject(
   }
   const source = input.source;
   const repoUrl = source.kind === "clone" ? validateRepoUrl(source.repoUrl) : null;
+  const auth = source.kind === "clone" ? source.auth : undefined;
+  // The deploy key is the workspace's, and so is a connection that is not this person's own.
+  let workspaceOnly = auth?.kind === "deploy_key";
+  if (auth?.kind === "connection" && repoUrl) {
+    // Here rather than when the clone runs: a repository the connection is not for is an answer to
+    // whoever asked, not a project left standing in an error.
+    const { connectionId } = auth;
+    const checked = await deps.connectionGit?.check({
+      workspaceId: input.workspaceId,
+      userId: input.userId,
+      connectionId,
+      repoUrl,
+    });
+    workspaceOnly = checked?.own === false;
+  }
   if (source.kind === "template" && !stackById(source.templateId)) {
     throw PerchError.validation(`no such template: ${source.templateId}`, { field: "template" });
   }
@@ -211,34 +239,33 @@ export async function createProject(
     { workspaceId: project.workspaceId, projectId: project.id },
     input.by,
   );
-  const setup = runSetup(deps, project, source, input.userId, input.by, options).catch(
-    (error: unknown) => {
-      deps.log.error({ err: error, projectId: project.id }, "project setup crashed");
-      return project;
-    },
-  );
+  const setup = runSetup(deps, project, source, input.userId, input.by, {
+    ...options,
+    workspaceOnly,
+  }).catch((error: unknown) => {
+    deps.log.error({ err: error, projectId: project.id }, "project setup crashed");
+    return project;
+  });
   return { project, setup };
 }
 
 type Candidate = { link: RunnerLink; workspaceId: string | null };
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** The runner row behind a link; the in-process runner has none (its id is not a row id). */
-async function runnerRowOf(db: Db, linkId: string) {
-  return UUID.test(linkId) ? findRunnerById(db, linkId) : null;
-}
-
-/** Connected runners this member may use: hosted ones, the shared one, and their own machines. */
+/**
+ * Connected runners this member may use: hosted ones, the shared one, and their own machines —
+ * unless the work is `workspaceOnly`, a clone with a credential that is the workspace's.
+ */
 async function usableRunners(
   deps: Pick<ProjectDeps, "db" | "registry">,
   workspaceId: string,
   userId: string,
+  options: { workspaceOnly?: boolean } = {},
 ): Promise<Candidate[]> {
   const out: Candidate[] = [];
   for (const entry of deps.registry.forWorkspace(workspaceId)) {
-    const row = await runnerRowOf(deps.db, entry.link.id);
-    if (row && row.ownerUserId !== null && row.ownerUserId !== userId) continue;
+    const row = await findRunnerByLink(deps.db, entry.link.id);
+    const owner = row?.ownerUserId ?? null;
+    if (owner !== null && (options.workspaceOnly || owner !== userId)) continue;
     out.push({ link: entry.link, workspaceId: entry.workspaceId });
   }
   // The workspace's own hosted runner first, then the shared or in-process one.
@@ -249,9 +276,9 @@ async function acquireRunner(
   deps: ProjectDeps,
   workspaceId: string,
   userId: string,
-  waitMs: number,
+  options: { waitMs: number; workspaceOnly: boolean },
 ): Promise<RunnerLink | null> {
-  const now = await usableRunners(deps, workspaceId, userId);
+  const now = await usableRunners(deps, workspaceId, userId, options);
   if (now[0]) return now[0].link;
   // Ask the supervisor for one and wait for it to come online.
   const online = new Promise<void>((resolve) => {
@@ -265,11 +292,11 @@ async function acquireRunner(
     setTimeout(() => {
       unsubscribe();
       resolve();
-    }, waitMs).unref?.();
+    }, options.waitMs).unref?.();
   });
   await requestRunner(deps.queue, workspaceId);
   await online;
-  const later = await usableRunners(deps, workspaceId, userId);
+  const later = await usableRunners(deps, workspaceId, userId, options);
   return later[0]?.link ?? null;
 }
 
@@ -299,6 +326,7 @@ async function runnerSource(
   project: Project,
   source: ProjectSourceInput,
   userId: string,
+  runnerId: string,
 ): Promise<RunnerSource> {
   switch (source.kind) {
     // A template is an empty checkout until its files are written into it (task 4.8): git is set
@@ -322,17 +350,17 @@ async function runnerSource(
       }
       if (source.auth.kind === "connection") {
         // Minted here, handed to the runner for this one clone, and never written down.
-        if (!deps.connectionToken) {
+        if (!deps.connectionGit) {
           throw new Error("this instance cannot clone through a connection");
         }
-        const token = await deps.connectionToken({
+        const { token, username } = await deps.connectionGit.credential({
           workspaceId: project.workspaceId,
           userId,
           connectionId: source.auth.connectionId,
+          repoUrl: base.url,
+          runnerId,
         });
-        // GitHub takes an installation or personal token as the password with any username; the
-        // documented one for an app is x-access-token.
-        return { ...base, ...branch, auth: { kind: "token", token, username: "x-access-token" } };
+        return { ...base, ...branch, auth: { kind: "token", token, username } };
       }
       const privateKey = await decryptDeployKey(deps, project.workspaceId);
       if (!privateKey) {
@@ -379,6 +407,26 @@ export async function reloadProjectConfig(
   return updated;
 }
 
+/** What Perch does something with in a devcontainer.json; anything else in one is not looked at. */
+const devcontainerSchema = z.object({
+  name: z.string().max(200).optional().catch(undefined),
+  postCreateCommand: z
+    .union([z.string(), z.array(z.string())])
+    .optional()
+    .catch(undefined),
+});
+
+/**
+ * The part of a devcontainer.json Perch uses, or null when it is not one. The project's record is
+ * the whole workspace's to read, so it holds no more of a file than it needs (ADR-0200); a row
+ * written before that is narrowed on its way out by the same rule.
+ */
+export function devcontainerOf(value: unknown): Record<string, unknown> | null {
+  const parsed = devcontainerSchema.safeParse(value);
+  if (!parsed.success) return null;
+  return Object.fromEntries(Object.entries(parsed.data).filter(([, one]) => one !== undefined));
+}
+
 /** The two checked-in files as columns: what setup and reload both do with them. */
 function readConfigFiles(
   project: Project,
@@ -393,12 +441,7 @@ function readConfigFiles(
       : `.perch/project.json: ${parsed.error.issues
           .map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`)
           .join("; ")}`;
-  const devcontainer =
-    typeof result.devcontainer === "object" &&
-    result.devcontainer !== null &&
-    !Array.isArray(result.devcontainer)
-      ? (result.devcontainer as Record<string, unknown>)
-      : null;
+  const devcontainer = devcontainerOf(result.devcontainer);
   void project;
   return {
     config,
@@ -418,12 +461,7 @@ export function applySetupResult(project: Project, result: ProjectSetupResult) {
       : `.perch/project.json: ${parsed.error.issues
           .map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`)
           .join("; ")}`;
-  const devcontainer =
-    typeof result.devcontainer === "object" &&
-    result.devcontainer !== null &&
-    !Array.isArray(result.devcontainer)
-      ? (result.devcontainer as Record<string, unknown>)
-      : null;
+  const devcontainer = devcontainerOf(result.devcontainer);
   const notes: string[] = [];
   if (result.devcontainerError) notes.push(result.devcontainerError);
   if (result.postCreate && result.postCreate.exitCode !== 0) {
@@ -478,7 +516,7 @@ async function runSetup(
   source: ProjectSourceInput,
   userId: string,
   by: ActorContext,
-  options: SetupOptions,
+  options: SetupOptions & { workspaceOnly: boolean },
 ): Promise<Project> {
   const publish = (changes: string[]) =>
     deps.bus.publish(
@@ -494,21 +532,25 @@ async function runSetup(
     await publish(["status"]);
     return row;
   };
-  const link = await acquireRunner(
-    deps,
-    project.workspaceId,
-    userId,
-    options.runnerWaitMs ?? RUNNER_WAIT_MS,
-  );
-  if (!link) return fail("no runner is available for this workspace");
-  const runnerRow = await runnerRowOf(deps.db, link.id);
+  const link = await acquireRunner(deps, project.workspaceId, userId, {
+    waitMs: options.runnerWaitMs ?? RUNNER_WAIT_MS,
+    workspaceOnly: options.workspaceOnly,
+  });
+  if (!link) {
+    return fail(
+      options.workspaceOnly
+        ? "no runner of the workspace's is available, and its credentials are not given to a member's own machine; clone with a connection of your own, or without one to use your machine's git sign-in"
+        : "no runner is available for this workspace",
+    );
+  }
+  const runnerRow = await findRunnerByLink(deps.db, link.id);
   await updateProject(deps.db, project.id, {
     status: "setting_up",
     runnerId: runnerRow?.id ?? null,
   });
   await publish(["status", "runner_id"]);
   try {
-    const params = await runnerSource(deps, project, source, userId);
+    const params = await runnerSource(deps, project, source, userId, link.id);
     const setup = {
       workspace_id: project.workspaceId,
       user_id: userId,

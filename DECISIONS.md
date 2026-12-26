@@ -3697,7 +3697,7 @@ and carries the outcome to that workspace's Connections card.
 
 ## ADR-0106: A deploy's card is the deploy; the database panel is the MCP gateway
 
-- Status: accepted
+- Status: accepted; amended by ADR-0200 (a read calls only functions known to read; the server's own read-only mode is a second layer)
 - Date: 2026-09-15
 - Task: 2.15
 
@@ -4558,6 +4558,7 @@ better answer for the common case, and can be added later without moving this.
 ## ADR-0122: An agent bot's session belongs to the thread it came from
 
 - Status: accepted; amended by ADR-0196 (whom the session runs as, who answers it)
+- Status: accepted; amended by ADR-0200 (the only connection is a guess among git providers)
 - Date: 2026-09-16
 - Task: 3.7
 
@@ -6739,7 +6740,7 @@ commit that cannot change under us.
 
 ## ADR-0171: A hosted runner keeps workspaces, members, and the runner itself apart
 
-**Status:** accepted · **Task:** code review, runner isolation · **Spec:** §1.6, §3.1, §3.2, §7.6, ADR-0067, ADR-0160
+**Status:** accepted; amended by ADR-0200 (the api names the hosts a token is for; paths a member can swap) · **Task:** code review, runner isolation · **Spec:** §1.6, §3.1, §3.2, §7.6, ADR-0067, ADR-0160
 
 **Context.** A review confirmed that "one container per workspace" did not keep anything apart. The
 supervisor gave every workspace's container the whole homes volume and the whole projects volume, so
@@ -7683,3 +7684,86 @@ Refusing every `*_BASE_URL`: most of them are a project's own.
   the session's model; the other agents choose among a provider's models by their own settings.
 - A secret the agent transforms, or breaks up with something other than text, is still not found (ADR-0103).
 - `mergePolicies` is unchanged for everything that is not a model.
+## ADR-0200: What Perch hands on, it hands to the one it is for
+
+**Status:** accepted; amends ADR-0106, ADR-0122, ADR-0171 · **Task:** review, first step (code) · **Spec:** §1.6, §3.2, §3.5, §5.1, §5.5, §7.6, ADR-0069, ADR-0070, ADR-0195
+
+**Context.** A review of v0.4.0 found four places where something trusted acted on a name somebody else
+chose: a repository's URL, a path in a shared directory, a statement's first word, the folder a
+program is started in. ADR-0171 had written the first one down as the api's to do.
+
+**A connection's token goes to the hosts the connection is for.**
+
+- **The connection says where, never the project.** Every member may use a workspace connection and
+  name any repository, and `repo_url` is any member's to change. So a manifest has `git_hosts`
+  (checked by its schema), and a connection with an `api_base` of its own is for that host, scheme and
+  port instead. GitHub Enterprise with data residency has its API on `api.` in front of the forge's
+  name, so the name without it counts too: whoever answers for a host answers for the names below it.
+- **One helper, before the mint.** `ConnectionsService.gitCredential` serves clones, pushes, Open PR and
+  an agent bot's shipping, `repositoryToken` the calls about pull requests. A wrong host, or a provider
+  with no `git_hosts`, is a 422 naming both sides. A clone gets it before there is a project.
+- **The runner holds the push to it.** A push reaches the checkout's remote, which a member changes in
+  a terminal. `git.push` takes `auth: {kind: "connection", token, origins}` (additive to §7.6) and every
+  push URL has to be on one of the origins, which ends ADR-0171's trust on first use. It is a kind of
+  its own because a field would be dropped in silence by a runner from before it; an unknown kind is
+  refused, and the api says the runner is out of date.
+- **One reading of a URL on both ends** (`packages/events/src/git-remote.ts`). Case, the default port and
+  the root dot make no difference; what two programs could take for two hosts is read as none.
+- **A member's own machine is another host.** Any member may connect one, and what it is sent is its
+  owner's to read. It gets the tokens of its owner's connections and nobody else's. A clone with the
+  workspace's connection or deploy key runs on a runner of the workspace's; Open PR there pushes with
+  the machine's git sign-in while the token stays in the api.
+- **An agent bot's guess** takes a connection that is for the repository's host, and "the only one"
+  counts among git providers. That last one is never for the host by then: it is what lets the card say
+  which host it is for.
+
+**The database panel calls only functions that read.** The rule was the first word and a list of words
+that write, and a `select` runs whatever it calls. `read-only-sql.ts` takes a statement apart as
+PostgreSQL's scanner does and refuses, by name and as a 451, a call to anything but a list of
+PostgreSQL's own functions that read. A list of the harmful ones would miss every function a project
+wrote itself. `log` is not on it: it is the built-in most often given a sibling by a project. Row locks are
+refused; strings and quoted names no longer count as words that write. A manifest's
+`db.read_only_params` ask the provider for a read-only mode of its own as well (Supabase's
+`read_only=true`), for the panel's calls alone. ADR-0106 was right not to trust that mode by itself; as
+a second layer it sees what the text does not say, such as a view that calls a function.
+
+**The root agent makes its directories, and enters a member's as the member.**
+
+- A project's directory is made without `recursive`, which takes a link for the directory it was asked to
+  make, and anything already there is refused. `<project>.worktrees` is root's like the project's own,
+  taken over with `lchown` where git had made it for a member; a worktree is created, removed or worked
+  in only where both names are real directories. `worktree.create` answers an existing one only when
+  git lists it, and what git will not remove is removed with the member's rights.
+- Whoever starts a process enters its directory first, and that was root, past the 0700 of a home a link
+  led into. `asUser`, `asUserGit` and `perch-as` take the directory, and a shell enters it after the drop.
+  `apps/runner/test/env.test.ts` fails on a spawn with a directory the helper was not told.
+- `.perch/project.json` and `devcontainer.json` end up in a record the whole workspace reads, so "the
+  member could open it" is not enough: they are read from inside the project, as files of 256 KB at the
+  most, with the reason in `config_error` or `status_message`. The record keeps a devcontainer's `name` and
+  `postCreateCommand`; rows from before are narrowed when they are read, so no migration is needed.
+- Every file read or written for somebody goes through `apps/runner/src/files.ts`: opened without waiting
+  and judged by the descriptor. A pipe in a project stopped the event loop, and with it the workspace.
+
+**The binaries read nothing where they are started.** A program from `bun build --compile` runs the
+current folder's `bunfig.toml` preload and loads its `.env`. ADR-0195 turned both off in the image;
+`scripts/compile-flags.ts` does it for `perch` and `perch-desktop`, and names `tsconfig.json` and
+`package.json`, which are off by default. Running from a checkout still reads `.env`.
+
+**Rejected.** Comparing with `project.repoUrl` alone: it is not where a push goes. An `origins` field on the
+existing `token` kind: an older runner would push without looking. A capability flag for it: the
+capabilities' schema is strict, so a newer runner could not register with an older api. Wrapping the
+panel's statement in a read-only transaction: it takes several statements, and does not hold back a
+function that reaches the network. The sticky bit on `<project>.worktrees`: a member could no longer
+close a worktree another one opened.
+
+**Not done here.**
+
+- A view, an operator or a column computed by a function of the project's own (`orders.total` for
+  `total(orders)`) looks like a plain read. Only the provider's own read-only mode stops one that writes, and a
+  connector without `read_only_params` has none.
+- `npx perch-dev` runs under the machine's Bun, which reads the current folder before any of Perch's code.
+  The package is not published yet; it needs a launcher before it is.
+- Between the runner's look at the push URL and the push, `.git/config` can still change (ADR-0171). Perch's
+  credential helper answers for the checked origin only, so the token does not follow.
+- `git_hosts` has no answer for a forge whose API and repositories are on two unrelated hosts when it is
+  reached through `api_base`; a manifest of its own in `PERCH_CONNECTORS_DIR` names both.

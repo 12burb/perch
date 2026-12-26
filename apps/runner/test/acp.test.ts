@@ -258,6 +258,11 @@ describe("the ACP adapter (task 1.9)", () => {
     expect(await ask(join(dir, "..", "..", "outside.txt"))).toMatch(/read refused: .*outside/);
     expect(await ask("/etc/hostname")).toMatch(/read refused/);
     expect(await ask(join(dir, ".git", "HEAD"))).toMatch(/read refused|file says: ref/);
+    // A pipe nobody writes to is not waited on: that would be the whole runner waiting (ADR-0200).
+    if (process.platform !== "win32") {
+      expect(Bun.spawnSync(["mkfifo", join(dir, "pipe")]).exitCode).toBe(0);
+      expect(await ask(join(dir, "pipe"))).toMatch(/read refused: .*not a file/);
+    }
     await manager.close(id);
   }, 30_000);
 

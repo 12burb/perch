@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -297,4 +306,51 @@ describe("landing a branch (task 3.15)", () => {
       /already holds the branch feat\/x/,
     );
   }, 30_000);
+
+  test("a directory in a worktree's place is not taken for one git made", async () => {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy() };
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    await gitCommit(opts, { ...ctx, message: "first", author });
+    const made = await worktreeCreate(opts, { ...ctx, branch: "perch/one" });
+    // Somebody's own directory beside it, a repository even: still not a checkout of this project.
+    const own = join(`${dir}.worktrees`, "notes");
+    mkdirSync(own);
+    git(own, "init", "-q");
+    writeFileSync(join(own, "keep.txt"), "mine\n");
+    await expect(worktreeCreate(opts, { ...ctx, branch: "notes" })).rejects.toThrow(
+      /not a worktree of this project/,
+    );
+    expect(readFileSync(join(own, "keep.txt"), "utf8")).toBe("mine\n");
+    // The one git made is still answered, from wherever the caller spells it.
+    expect(await worktreeCreate(opts, { ...ctx, branch: "perch/one" })).toEqual(made);
+  }, 30_000);
+
+  test.skipIf(process.platform === "win32")(
+    "a link in a worktree's place, or in the place of all of them, is refused and left alone",
+    async () => {
+      const { root, dir } = await project();
+      const opts = { root, policy: runnerPolicy() };
+      writeFileSync(join(dir, "a.txt"), "a\n");
+      await gitCommit(opts, { ...ctx, message: "first", author });
+      const elsewhere = mkdtempSync(join(tmpdir(), "perch-elsewhere-"));
+      dirs.push(elsewhere);
+      mkdirSync(join(elsewhere, "notes"));
+      writeFileSync(join(elsewhere, "notes", "keep.txt"), "mine\n");
+
+      symlinkSync(elsewhere, `${dir}.worktrees`);
+      const both = [worktreeCreate, worktreeRemove] as const;
+      for (const run of both) {
+        await expect(run(opts, { ...ctx, branch: "notes" })).rejects.toThrow(/not a directory/);
+      }
+      unlinkSync(`${dir}.worktrees`);
+      mkdirSync(`${dir}.worktrees`);
+      symlinkSync(join(elsewhere, "notes"), join(`${dir}.worktrees`, "notes"));
+      for (const run of both) {
+        await expect(run(opts, { ...ctx, branch: "notes" })).rejects.toThrow(/not a directory/);
+      }
+      expect(readFileSync(join(elsewhere, "notes", "keep.txt"), "utf8")).toBe("mine\n");
+    },
+    30_000,
+  );
 });

@@ -20,6 +20,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { COMPILE } from "./compile-flags.ts";
 
 const root = resolve(import.meta.dir, "..");
 const { values } = parseArgs({
@@ -70,7 +71,7 @@ try {
   run([
     "bun",
     "build",
-    "--compile",
+    ...COMPILE,
     "--define",
     `process.env.PERCH_VERSION=${JSON.stringify(version)}`,
     ...(platform === "windows"

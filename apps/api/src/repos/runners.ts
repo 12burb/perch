@@ -33,6 +33,13 @@ export async function findRunnerById(db: Db, id: string): Promise<Runner | null>
   return row ?? null;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The runner row behind a link; the in-process runner has none (its id is not a row id). */
+export async function findRunnerByLink(db: Db, linkId: string): Promise<Runner | null> {
+  return UUID.test(linkId) ? findRunnerById(db, linkId) : null;
+}
+
 export async function listRunners(db: Db, workspaceId: string): Promise<Runner[]> {
   return db.select().from(runners).where(eq(runners.workspaceId, workspaceId));
 }

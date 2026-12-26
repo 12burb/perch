@@ -4,7 +4,9 @@
  * The invariant this file exists to keep (AGENTS.md §1.6): a connection's token goes vault → here
  * → the one upstream request that needs it, and nowhere else. No caller, engine, bot, transcript,
  * or log line ever sees one. `tokenFor` is the single door, and everything that needs to call a
- * provider goes through it.
+ * provider goes through it. What is about a repository goes through `gitCredential` or
+ * `repositoryToken` in front of it: a repository's URL is a member's to type, so whether the
+ * connection is for that host is asked before there is a token (ADR-0200).
  */
 
 import { type Dirent, readdirSync, readFileSync } from "node:fs";
@@ -24,6 +26,7 @@ import {
   exchangeCodeAt,
   type FetchLike,
   GitHubAppError,
+  gitOriginsOf,
   installationToken,
   type Manifest,
   mcpUrlOf,
@@ -47,6 +50,7 @@ import type {
   GrantSubject,
   OauthClient,
 } from "@perch/db";
+import { originText, type RemoteOrigin, remoteOrigin, sameHost, sameOrigin } from "@perch/events";
 import type { Vault } from "@perch/vault";
 import type { Logger } from "pino";
 import { z } from "zod";
@@ -74,6 +78,7 @@ import {
   upsertGrant,
   upsertOauthClient,
 } from "../repos/connections.ts";
+import { findRunnerByLink } from "../repos/runners.ts";
 import { findMembership } from "../repos/workspaces.ts";
 
 export type ConnectionsDeps = {
@@ -179,6 +184,14 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
   return true;
 }
+
+/** What git is given of a connection, for one clone or one push. */
+export type GitCredential = {
+  token: string;
+  username: string;
+  /** Where it may be shown: the only origins the runner lets a push with it reach. */
+  origins: string[];
+};
 
 /** Where and as whom a connection's tokens are refreshed and handed back. */
 type ClientFor = {
@@ -842,6 +855,132 @@ export class ConnectionsService {
       await setConnectionStatus(this.deps.db, row.id, "invalid");
       throw this.upstream(error, manifest);
     }
+  }
+
+  /**
+   * The origins this connection's repositories are on: its manifest's `git_hosts`, or the host of
+   * its own `api_base` when it has one. From the connection alone, never from a project: a
+   * project's `repo_url` is any member's to change.
+   */
+  private gitOrigins(row: Connection): RemoteOrigin[] {
+    const manifest = this.manifests.get(row.provider);
+    if (!manifest) return [];
+    return gitOriginsOf(manifest, this.apiOverride(manifest, row.metadata.apiBase)).flatMap(
+      (one) => remoteOrigin(one) ?? [],
+    );
+  }
+
+  /** Whether this connection's provider hosts git repositories at all. */
+  hostsRepositories(row: Connection): boolean {
+    return this.gitOrigins(row).length > 0;
+  }
+
+  /** Whether the repository at `repoUrl`, https or ssh, is on a host this connection is for. */
+  isForRepository(row: Connection, repoUrl: string): boolean {
+    const at = remoteOrigin(repoUrl);
+    return at !== null && this.gitOrigins(row).some((one) => sameHost(one, at));
+  }
+
+  /**
+   * The one question before a connection's token goes anywhere on a repository's account. A member
+   * may use a workspace connection and may name any repository, so without it the token goes
+   * wherever they say (ADR-0200). Asked before the token is minted, and answered as a 422.
+   */
+  private repositoryAt(
+    row: Connection,
+    repoUrl: string,
+    same: (a: RemoteOrigin, b: RemoteOrigin) => boolean,
+  ): RemoteOrigin {
+    const { name } = this.manifest(row.provider);
+    const origins = this.gitOrigins(row);
+    if (origins.length === 0) {
+      throw PerchError.validation(
+        `${name} is not a git host (its connector names no git_hosts), so this connection cannot be used for a repository`,
+        { provider: row.provider },
+      );
+    }
+    const at = remoteOrigin(repoUrl);
+    if (!at) {
+      throw PerchError.validation(
+        "this repository's URL does not say for certain which host it is on; use its https URL",
+        { field: "repo_url" },
+      );
+    }
+    if (!origins.some((one) => same(one, at))) {
+      const own = origins.map(originText);
+      throw PerchError.validation(
+        `this ${name} connection is for ${own.join(", ")}, and the repository is on ${originText(at)}; its token is not sent there`,
+        { provider: row.provider, connection_is_for: own, repository_is_on: originText(at) },
+      );
+    }
+    return at;
+  }
+
+  /**
+   * Whether git may be given this connection's token for the repository at `repoUrl`: over the
+   * connection's own scheme, on its own host and port. Throws a 422 that says why not; no token is
+   * minted to find out, so a route can ask before it makes anything.
+   */
+  assertGitCredential(row: Connection, repoUrl: string): void {
+    const at = remoteOrigin(repoUrl);
+    if (at?.scheme !== "ssh") {
+      this.repositoryAt(row, repoUrl, sameOrigin);
+      return;
+    }
+    this.repositoryAt(row, repoUrl, sameHost);
+    throw PerchError.validation(
+      `a connection's token goes over https, and this repository's URL is an ssh one; use its https URL, or the workspace's deploy key`,
+      { field: "repo_url" },
+    );
+  }
+
+  /**
+   * Whether this connection's token may be handed to the runner behind a link. A machine a member
+   * connected (`perch runner connect`) is another host as far as a token goes: what it is sent is
+   * its owner's to read. So it holds the tokens of its owner's connections and nobody else's, the
+   * workspace's included (ADR-0200).
+   */
+  async mayHold(row: Connection, runnerId: string): Promise<boolean> {
+    const owner = (await findRunnerByLink(this.deps.db, runnerId))?.ownerUserId ?? null;
+    return owner === null || owner === row.ownerId;
+  }
+
+  /**
+   * What git is given to clone or push one repository on this connection, on the runner it runs on.
+   * The origins go with the token, because what a push reaches is up to the checkout and not to
+   * `repoUrl`: the runner holds it to them. A project nobody told where its repository is (null)
+   * has only that check.
+   */
+  async gitCredential(
+    row: Connection,
+    repoUrl: string | null,
+    runnerId: string,
+  ): Promise<GitCredential> {
+    const origins = this.gitOrigins(row);
+    if (repoUrl !== null || origins.length === 0) this.assertGitCredential(row, repoUrl ?? "");
+    if (!(await this.mayHold(row, runnerId))) {
+      throw PerchError.forbidden(
+        "this project is on a member's own machine, and this connection's token is not given to it; use a connection of your own, or none to push with that machine's git sign-in",
+        { reason: "runner_is_personal" },
+      );
+    }
+    return {
+      token: await this.tokenFor(row),
+      // GitHub takes an installation or personal token as the password with any username; the
+      // documented one for an app is x-access-token.
+      username: "x-access-token",
+      origins: origins.map(originText),
+    };
+  }
+
+  /**
+   * The token for the provider's own API about one repository: its pull requests, their checks. It
+   * goes to the API's host whatever the URL says, but a repository from elsewhere would be answered
+   * for by a stranger of the same name.
+   */
+  async repositoryToken(row: Connection, repoUrl: string): Promise<string> {
+    this.repositoryAt(row, repoUrl, sameHost);
+    return this.tokenFor(row);
   }
 
   /** Does it still work? The manifest's test call, which is also what the card's Test button runs. */

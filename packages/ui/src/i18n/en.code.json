@@ -317,7 +317,7 @@
   "db.empty": "No tables",
   "db.emptyHint": "This connection's database has nothing in the schemas Perch asked about.",
   "db.sql": "Read something",
-  "db.sqlHint": "One statement, and it has to be a read. A write needs a session and a permission prompt.",
+  "db.sqlHint": "One statement, and it has to be a read. PostgreSQL's own functions that read, such as count and lower, work here; a write needs a session and a permission prompt.",
   "db.run": "Run",
   "db.result": "Result",
   "db.noConnection": "No database connected",

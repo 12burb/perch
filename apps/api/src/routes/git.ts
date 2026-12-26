@@ -13,7 +13,6 @@ import {
   gitBranchResultSchema,
   gitCommitResultSchema,
   gitDiffResultSchema,
-  gitPushResultSchema,
   gitStatusResultSchema,
 } from "@perch/events";
 import { actorOf, authorize } from "../auth/authorize.ts";
@@ -26,7 +25,7 @@ import {
   preflightVerdict,
 } from "../services/preflight.ts";
 import { getProject, projectRunnerLink } from "../services/projects.ts";
-import { pushableBranch } from "../services/pull-requests.ts";
+import { pushableBranch, pushBranch, pushCredential } from "../services/pull-requests.ts";
 import { runnerCall } from "../services/runners.ts";
 import { wholeChange } from "../services/ship.ts";
 import { projectDeps } from "./projects.ts";
@@ -423,15 +422,13 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         );
       }
     }
-    const auth = await pushCredential(deps, project.workspaceId, user.id, body.connection_id);
-    const raw = await runnerCall(link, "git.push", {
-      workspace_id: ws,
-      user_id: user.id,
-      project: project.id,
-      branch,
-      ...(auth ? { auth } : {}),
+    const credential = await pushCredential(deps, {
+      project,
+      link,
+      userId: user.id,
+      connectionId: body.connection_id,
     });
-    const pushed = gitPushResultSchema.parse(raw);
+    const pushed = await pushBranch({ project, link, userId: user.id, branch, credential });
     // Spec §5.3: a bot that lives in this repository hot-reloads on push. The sync reads files on
     // the runner, so it never fails the push — the panel's Reload bots says what went wrong.
     await deps.specBots.sync(link, project, user.id).catch((error: unknown) => {
@@ -533,18 +530,4 @@ export function onlyPaths(diff: string, files: { path: string }[], wanted: Set<s
       return (a && wanted.has(a)) || (b && wanted.has(b));
     })
     .join("");
-}
-
-/** What a push authenticates with: a connection the member may use, or the workspace's key. */
-async function pushCredential(
-  deps: Deps,
-  workspaceId: string,
-  userId: string,
-  connectionId: string | undefined,
-): Promise<{ kind: "token"; token: string; username?: string } | null> {
-  if (!connectionId) return null;
-  const connection = await deps.connections.connectionFor(workspaceId, userId, connectionId);
-  if (!connection) throw PerchError.notFound("connection");
-  const token = await deps.connections.tokenFor(connection);
-  return { kind: "token", token, username: "x-access-token" };
 }

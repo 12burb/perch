@@ -110,6 +110,47 @@ describe("what a credentialed git run is told (the https case)", () => {
     expect(() => assertPushRemote(key, "https://github.com/o/r.git", origin)).toThrow(/ssh/);
   });
 
+  test("a connection's token goes to the origins it came with, wherever the project came from (ADR-0200)", () => {
+    const connection = {
+      kind: "connection" as const,
+      token: TOKEN,
+      origins: ["https://github.com", "http://127.0.0.1:9"],
+    };
+    expect(assertPushRemote(connection, "https://github.com/o/r.git", null)).toEqual(origin);
+    expect(assertPushRemote(connection, "http://127.0.0.1:9/r.git", null).scheme).toBe("http");
+    for (const url of [
+      "https://evil.example/o/r.git",
+      "https://github.com:8443/o/r.git",
+      "https://github.com@evil.example/o/r.git",
+      "git@github.com:o/r.git",
+      "http://github.com/o/r.git",
+    ]) {
+      // Not on trust the first time, and not because the runner once cloned from there.
+      expect(() => assertPushRemote(connection, url, null), url).toThrow(/not sent there/);
+      expect(() => assertPushRemote(connection, url, remoteOrigin(url)), url).toThrow(
+        /not sent there/,
+      );
+    }
+    // Being for github.com does not make github.com where this project came from.
+    expect(() =>
+      assertPushRemote(connection, "https://github.com/o/r.git", {
+        scheme: "https",
+        host: "git.example.com",
+      }),
+    ).toThrow(/where this project came from/);
+    // A pasted api that names plain http somewhere else is still not a way to send it in the clear.
+    expect(() =>
+      assertPushRemote(
+        { ...connection, origins: ["http://git.example.com"] },
+        "http://git.example.com/r.git",
+        null,
+      ),
+    ).toThrow(/only over https/);
+    const auth = gitAuth(connection, undefined, origin);
+    expect(auth.env.PERCH_GIT_SECRET).toBe(TOKEN);
+    expect(auth.config.join("\n")).not.toContain(TOKEN);
+  });
+
   test("a repository's own proxy, CA or TLS setting is refused; a global or system one is not a member's", () => {
     const listing = [
       "system\tsafe.directory=*",

@@ -126,6 +126,8 @@ export type StandInSupabase = {
   token: string;
   /** The tools it was asked to run, with what they were given. */
   called: { tool: string; args: Record<string, unknown> }[];
+  /** The query string of each request it had, which is where its read-only mode is asked for. */
+  asked: string[];
   stop(): void;
 };
 
@@ -172,6 +174,7 @@ function databaseServer(called: StandInSupabase["called"]): Server {
 export function startStandInSupabase(): StandInSupabase {
   const token = "sbp_stand_in_0000000000000000000000";
   const called: StandInSupabase["called"] = [];
+  const asked: string[] = [];
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -183,6 +186,7 @@ export function startStandInSupabase(): StandInSupabase {
       // The manifest's test path.
       if (url.pathname === "/v1/projects") return Response.json([{ id: "nest", name: "Nest" }]);
       if (url.pathname !== "/mcp") return Response.json({ message: "not found" }, { status: 404 });
+      asked.push(url.search);
       const mcp = databaseServer(called);
       const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
       await mcp.connect(transport);
@@ -194,6 +198,7 @@ export function startStandInSupabase(): StandInSupabase {
     mcpUrl: `http://127.0.0.1:${server.port}/mcp`,
     token,
     called,
+    asked,
     stop: () => server.stop(true),
   };
 }

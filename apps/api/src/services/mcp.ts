@@ -269,6 +269,8 @@ export class McpGateway {
     needsPerson?: string[];
     tool: string;
     args: Record<string, unknown>;
+    /** Added to the server's URL for this call: how a provider is asked for its read-only mode. */
+    params?: Record<string, string>;
     by: ActorContext;
     callerId: string;
   }): Promise<unknown> {
@@ -303,7 +305,7 @@ export class McpGateway {
         tool: input.tool,
       });
     }
-    const client = await this.upstream(input.connection);
+    const client = await this.upstream(input.connection, input.params);
     try {
       const result = await client.callTool({ name: input.tool, arguments: input.args });
       await audit("ok");
@@ -317,10 +319,13 @@ export class McpGateway {
   }
 
   /** The upstream server, with the connection's own token on it and nothing of the caller's. */
-  private async upstream(connection: Connection) {
+  private async upstream(connection: Connection, params: Record<string, string> = {}) {
     const manifest = this.deps.connections.manifest(connection.provider);
-    const url = mcpUrlOf(manifest, connection.metadata.mcpUrl);
-    if (!url) throw PerchError.validation(`${manifest.name} publishes no MCP server`);
+    const server = mcpUrlOf(manifest, connection.metadata.mcpUrl);
+    if (!server) throw PerchError.validation(`${manifest.name} publishes no MCP server`);
+    const asked = new URL(server);
+    for (const [name, value] of Object.entries(params)) asked.searchParams.set(name, value);
+    const url = Object.keys(params).length > 0 ? asked.href : server;
     const token = await this.deps.connections.tokenFor(connection);
     // Whatever else this provider asks for on a request, from its manifest (task 3.11): Notion
     // refuses one without `Notion-Version`, and its MCP server is no different from its REST.
