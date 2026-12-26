@@ -169,16 +169,17 @@ export function registerV1(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const remaining = await afford(c, key);
     if (remaining instanceof Response) return remaining;
 
-    let chain: Chosen[];
-    try {
-      const first = await deps.modelGateway.choose(key, body.model);
-      chain = await deps.modelGateway.chain(key, first);
-    } catch (error) {
-      return noModel(c, error, body.model);
-    }
     const { system, messages } = toMessages(body);
     const settings = toSettings(body);
     const id = completionId();
+    let chain: Chosen[];
+    try {
+      const options = { chat: settings.stopSequences !== undefined };
+      const first = await deps.modelGateway.choose(key, body.model, options);
+      chain = await deps.modelGateway.chain(key, first, options);
+    } catch (error) {
+      return noModel(c, error, body.model);
+    }
 
     if (body.stream) {
       // A streamed answer cannot carry its cost in a header — the headers are long gone by the

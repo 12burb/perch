@@ -30,6 +30,11 @@ export type ModelRequest = {
   apiKey?: string | undefined;
   /** What makes the requests, when the base URL is one the platform's fetch may not follow. */
   fetch?: FetchLike | undefined;
+  /**
+   * Ask over `chat/completions` where the adapter would sooner use the provider's Responses API,
+   * which has no stop sequences and would leave a caller's out (OpenAI, xAI).
+   */
+  chat?: boolean | undefined;
 };
 
 /** The language model for one call. The key lives on the returned object and nowhere else. */
@@ -37,12 +42,24 @@ export function modelFor(request: ModelRequest): LanguageModel {
   const baseURL = baseUrlFor(request.provider, request.baseUrl);
   const apiKey = request.apiKey ?? "";
   const call = request.fetch ? { fetch: platformFetch(request.fetch) } : {};
+  const compatible = () =>
+    createOpenAICompatible({
+      name: request.provider,
+      baseURL,
+      // Ollama and friends want no key at all; the compatible adapter sends none when it has none.
+      ...(apiKey ? { apiKey } : {}),
+      ...call,
+    })(request.modelId);
   switch (request.provider) {
-    case "openai":
-      return createOpenAI({ apiKey, baseURL, ...call })(request.modelId);
+    case "openai": {
+      const openai = createOpenAI({ apiKey, baseURL, ...call });
+      return request.chat ? openai.chat(request.modelId) : openai(request.modelId);
+    }
     case "anthropic":
       return createAnthropic({ apiKey, baseURL, ...call })(request.modelId);
     case "xai":
+      // The adapter's own chat model leaves the stop sequences out too; the compatible one sends them.
+      if (request.chat) return compatible();
       return createXai({ apiKey, baseURL, ...call })(request.modelId);
     case "google":
       return createGoogle({ apiKey, baseURL, ...call })(request.modelId);
@@ -51,13 +68,7 @@ export function modelFor(request: ModelRequest): LanguageModel {
     case "mistral":
       return createMistral({ apiKey, baseURL, ...call })(request.modelId);
     default:
-      // Ollama and friends want no key at all; the compatible adapter sends none when it has none.
-      return createOpenAICompatible({
-        name: request.provider,
-        baseURL,
-        ...(apiKey ? { apiKey } : {}),
-        ...call,
-      })(request.modelId);
+      return compatible();
   }
 }
 

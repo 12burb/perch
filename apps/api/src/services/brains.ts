@@ -389,11 +389,16 @@ export class BrainsService {
    *
    * `userId` is who the call is on behalf of: a bot's owner, or the person asking. A user-scoped
    * credential is theirs alone, which is what stops a shared bot spending somebody's personal key.
+   * `chat` is for a caller that asks for what only `chat/completions` has (`ModelRequest.chat`).
    */
-  async languageModel(profile: ModelProfile, userId: string): Promise<LanguageModel> {
+  async languageModel(
+    profile: ModelProfile,
+    userId: string,
+    options: { chat?: boolean } = {},
+  ): Promise<LanguageModel> {
     if (!profile.credentialId) {
       // No credential: an endpoint that needs none (a local Ollama on its default port).
-      return modelFor({ provider: profile.provider, modelId: profile.modelId });
+      return modelFor({ provider: profile.provider, modelId: profile.modelId, ...options });
     }
     const credential = await this.credentialFor(profile.workspaceId, userId, profile.credentialId);
     if (!credential) {
@@ -407,6 +412,7 @@ export class BrainsService {
       baseUrl: credential.baseUrl,
       apiKey: await this.secret(credential),
       fetch: this.fetchFor(credential),
+      ...options,
     });
   }
 

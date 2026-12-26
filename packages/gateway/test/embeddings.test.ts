@@ -107,6 +107,21 @@ describe("embed", () => {
     expect(headers.authorization).toBeUndefined();
   });
 
+  test("Google's are asked for where Google answers this request", async () => {
+    let asked = "";
+    await embed({
+      provider: "google",
+      model: "gemini-embedding-001",
+      input: ["one"],
+      apiKey: KEY,
+      fetch: async (url) => {
+        asked = url;
+        return respond({ data: [{ index: 0, embedding: [1] }] });
+      },
+    });
+    expect(asked).toBe("https://generativelanguage.googleapis.com/v1beta/openai/embeddings");
+  });
+
   test("nothing in asks nothing of the provider", async () => {
     let called = false;
     const out = await embed({

@@ -78,6 +78,14 @@ function readVectors(body: unknown): number[][] {
   return rows.map((row) => fit(row.embedding));
 }
 
+/**
+ * Where a provider answers the OpenAI-compatible request. Google's is a path of its own beside the
+ * API its adapter speaks; everybody else's is under the base URL.
+ */
+function embeddingsUrl(provider: string, base: string): string {
+  return provider === "google" ? `${base}/openai/embeddings` : `${base}/embeddings`;
+}
+
 /** One batch of text, as vectors, in the order it went in. */
 export async function embed(request: EmbedRequest): Promise<number[][]> {
   if (request.input.length === 0) return [];
@@ -91,7 +99,7 @@ export async function embed(request: EmbedRequest): Promise<number[][]> {
   if (request.apiKey) headers.authorization = `Bearer ${request.apiKey}`;
   let response: Response;
   try {
-    response = await call(`${base}/embeddings`, {
+    response = await call(embeddingsUrl(request.provider, base), {
       method: "POST",
       headers,
       // `dimensions` is a request, not a promise: a provider that ignores it is folded by `fit`.

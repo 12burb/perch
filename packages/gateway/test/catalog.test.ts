@@ -2,15 +2,19 @@ import { describe, expect, test } from "bun:test";
 import {
   baseUrlFor,
   CatalogError,
+  complete,
   detectOllama,
   type FetchLike,
   listModels,
+  modelFor,
+  PROVIDERS,
   providerInfo,
 } from "../src/index.ts";
 
 /**
  * Task 1.15: the catalog is what a provider says it has, asked over the OpenAI-compatible model
- * list, so a key, an aggregator, and a laptop's Ollama all go through one path (ADR-0081).
+ * list, so a key, an aggregator, and a laptop's Ollama all go through one path (ADR-0081). The rest
+ * is what happens once a model is picked: where it is asked.
  */
 
 function server(handler: (url: string, init?: RequestInit) => Response | Promise<Response>) {
@@ -107,5 +111,70 @@ describe("the model catalog (task 1.15)", () => {
 
     const { stub: none } = server(() => new Response("", { status: 404 }));
     expect(await detectOllama({ urls: [], fetch: none })).toBeNull();
+  });
+});
+
+/** What a provider was asked, wherever it lives; every answer is a refusal, since none is needed. */
+async function asked(
+  provider: string,
+  more: { chat?: boolean; baseUrl?: string; settings?: { stopSequences: string[] } } = {},
+): Promise<{ url: string; body: Record<string, unknown> }> {
+  const seen: { url: string; body: Record<string, unknown> }[] = [];
+  const { settings, ...request } = more;
+  const model = modelFor({
+    provider,
+    modelId: "m-1",
+    apiKey: "sk-test",
+    ...request,
+    fetch: async (url, init) => {
+      seen.push({ url, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      return new Response("{}", { status: 400 });
+    },
+  });
+  await complete({
+    model,
+    messages: [{ role: "user", content: "hi" }],
+    ...(settings ? { settings } : {}),
+  }).catch(() => {});
+  if (!seen[0]) throw new Error(`${provider} was asked nothing`);
+  return seen[0];
+}
+
+describe("what a brain asks its provider", () => {
+  test("every provider is asked at the address its API has", async () => {
+    const at: Record<string, string> = {
+      openai: "https://api.openai.com/v1/responses",
+      anthropic: "https://api.anthropic.com/v1/messages",
+      google: "https://generativelanguage.googleapis.com/v1beta/models/m-1:generateContent",
+      groq: "https://api.groq.com/openai/v1/chat/completions",
+      mistral: "https://api.mistral.ai/v1/chat/completions",
+      xai: "https://api.x.ai/v1/responses",
+      openrouter: "https://openrouter.ai/api/v1/chat/completions",
+      ollama: "http://127.0.0.1:11434/v1/chat/completions",
+      custom: "https://models.example.com/v1/chat/completions",
+    };
+    for (const { id, baseUrl } of PROVIDERS) {
+      const own = baseUrl ? {} : { baseUrl: "https://models.example.com/v1" };
+      expect((await asked(id, own)).url).toBe(at[id] ?? `${id} is not in this table`);
+    }
+    // The host as people have typed it, and a proxy of their own, which is taken at its word.
+    const google = (baseUrl: string) => asked("google", { baseUrl });
+    const typed = await google("https://generativelanguage.googleapis.com/");
+    expect(typed.url).toBe(at.google ?? "");
+    const proxied = await google("https://models.example.com/google");
+    expect(proxied.url).toBe("https://models.example.com/google/models/m-1:generateContent");
+  });
+
+  test("a stop sequence reaches OpenAI and xAI, whose usual API has none", async () => {
+    const settings = { stopSequences: ["END"] };
+    for (const [provider, url] of [
+      ["openai", "https://api.openai.com/v1/chat/completions"],
+      ["xai", "https://api.x.ai/v1/chat/completions"],
+      ["groq", "https://api.groq.com/openai/v1/chat/completions"],
+    ] as const) {
+      const call = await asked(provider, { chat: true, settings });
+      expect(call.url).toBe(url);
+      expect(call.body.stop).toEqual(["END"]);
+    }
   });
 });

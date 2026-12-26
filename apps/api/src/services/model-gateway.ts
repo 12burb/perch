@@ -70,6 +70,9 @@ export type ResolvedKey = {
   speaker: string | null;
 };
 
+/** What a request asks for that decides which of a provider's APIs it goes to. */
+export type CallOptions = { chat?: boolean };
+
 /** The model to call, and the profile it came from. */
 export type Chosen = {
   profile: ModelProfile;
@@ -180,13 +183,17 @@ export class ModelGatewayService {
    * The model a request named (spec §7.4: "model = profile name or provider/model_id on the
    * allow-list"), resolved through this key's allow-list and into something callable.
    */
-  async choose(key: ResolvedKey, name: string): Promise<Chosen> {
-    return await this.callable(await this.named(key, name), key);
+  async choose(key: ResolvedKey, name: string, options: CallOptions = {}): Promise<Chosen> {
+    return await this.callable(await this.named(key, name), key, options);
   }
 
   /** A profile as something to call, with its credential decrypted for this call alone. */
-  private async callable(profile: ModelProfile, key: ResolvedKey): Promise<Chosen> {
-    const model = await this.deps.brains.languageModel(profile, key.speaker ?? "");
+  private async callable(
+    profile: ModelProfile,
+    key: ResolvedKey,
+    options: CallOptions,
+  ): Promise<Chosen> {
+    const model = await this.deps.brains.languageModel(profile, key.speaker ?? "", options);
     return { profile, model, provider: profile.provider, modelId: profile.modelId };
   }
 
@@ -196,7 +203,7 @@ export class ModelGatewayService {
    * this caller's to spend, is skipped rather than refused — a chain is a preference, not a promise
    * about somebody else's key.
    */
-  async chain(key: ResolvedKey, first: Chosen): Promise<Chosen[]> {
+  async chain(key: ResolvedKey, first: Chosen, options: CallOptions = {}): Promise<Chosen[]> {
     if (first.profile.fallbacks.length === 0) return [first];
     const profiles = await this.allowed(key);
     const chain: Chosen[] = [first];
@@ -204,7 +211,7 @@ export class ModelGatewayService {
       const next = pick(profiles, name);
       if (!next || next.id === first.profile.id) continue;
       try {
-        chain.push(await this.callable(next, key));
+        chain.push(await this.callable(next, key, options));
       } catch (error) {
         if (!(error instanceof PerchError)) throw error;
       }
