@@ -301,6 +301,18 @@ export class BrainsService {
     return (await this.credentialFor(profile.workspaceId, userId, profile.credentialId)) !== null;
   }
 
+  /**
+   * Whether `engineEnv` hands an agent a provider's key for this brain. One without a credential
+   * does not, and neither does an endpoint that needs no key: an agent that picks its own model is
+   * then on whatever its CLI is signed in to, whatever the brain is called (ADR-0196).
+   */
+  async handsKey(profile: ModelProfile): Promise<boolean> {
+    if (!profile.credentialId) return false;
+    const row = await getCredential(this.deps.db, profile.credentialId);
+    if (!row || !providerInfo(row.provider)?.envVar?.endsWith("_API_KEY")) return false;
+    return row.kind === "api_key" || row.hint !== null;
+  }
+
   setDefault(workspaceId: string, id: string, kind: ProfileDefault): Promise<ModelProfile | null> {
     return makeDefault(this.deps.db, workspaceId, id, kind);
   }

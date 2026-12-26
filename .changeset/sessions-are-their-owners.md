@@ -23,5 +23,8 @@ programs reach the network or what they load as they start (`OPENAI_BASE_URL`, `
 terminal. A command that needs one sets it for itself.
 
 The policy's model lists hold for coding sessions, forks, agent bots, inline edits and the codebase
-index, per project and per channel together, when a session is opened and on every turn. Secrets are
+index, per project and per channel together, when a session is opened and on every turn. **If your
+policy has an `allow` list for models**, a session on an agent's own sign-in (no brain, or one without a
+key) is refused until the list names `engine/default`: add it, or make a brain with a key the default
+for code. Secrets are
 kept out of a transcript however the agent's reply is cut up, and out of the reason a run failed.

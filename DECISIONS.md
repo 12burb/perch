@@ -7603,7 +7603,10 @@ and nowhere else.
   session as it was. A channel's rules and a project's hold together. The workspace's document is asked
   first and the project's after it, not the two merged: any member may write a project's, and two lists of
   patterns compared as text can come out wider. A brain named beside a model has to be that model's, and
-  a model named without a brain, on an agent that is never told it, is asked about as `engine/default` too. An
+  an agent that is never told its model is on the brain only through the brain's key, so without one (no brain, a
+  brain without a credential, an endpoint that takes no key) it is asked about as `engine/default` too, and the
+  brain's name on a list does not vouch for that. That refusal is met by people who never wrote a policy, so it says
+  what `engine/default` is and what to do. An
   embedding model reads a project's whole source, so it is held to the same rule; the index is built without it.
 
 **Rejected.** Letting an owner share the driving of a session: it would lend out a uid, a home and
@@ -7622,7 +7625,8 @@ Refusing every `*_BASE_URL`: most of them are a project's own.
   a uid.
 - A session on the engine's own login is asked about as `engine/default`, because Perch cannot see what it runs. An
   allow-list refuses it unless it names it; a deny-list cannot see through it. OpenCode and Hermes are started on
-  the session's model; the other agents choose among a provider's models by their own settings.
+  the session's model; the other agents choose among a provider's models by their own settings, and one that does not
+  take that provider's key at all (Claude Code on an OpenAI brain) stays on its own sign-in unseen.
 - A secret the agent transforms, or breaks up with something other than text, is still not found (ADR-0103).
 - `OTEL_EXPORTER_OTLP_ENDPOINT` stays a project's: apps are pointed at their collector with it. An agent CLI whose
   telemetry somebody turned on, or OpenCode, reports there too. That is what a session did, which the workspace

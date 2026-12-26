@@ -107,7 +107,7 @@ export type SessionServiceOptions = {
 /** "Whatever the engine uses" until model profiles (brains, task 1.15) pick one. */
 export const ENGINE_DEFAULT_MODEL: ModelRef = { provider: "engine", modelId: "default" };
 
-/** Engines whose agent is never told a model: without a brain's key it is on its own login. */
+/** Engines whose agent is never told a model: without a key from the brain it is on its own login. */
 const CHOOSES_ITS_OWN: ReadonlySet<string> = new Set(["acp", "cli-harness"]);
 
 /** A model as the policy names it. */
@@ -1084,7 +1084,8 @@ export class SessionService {
    * ADR-0196): on this project, and in the channel the session answers in when it has one. A
    * refusal is the policy's 451 and one `policy.violation`. A session on the engine's own choice is
    * `engine/default`: Perch does not know what that is, and an allow-list that does not name it
-   * says no. One that only calls itself something, on an agent nobody tells, is asked about as both.
+   * says no. An agent nobody tells the model, on a brain that hands it no key, is asked about as
+   * both, and the brain's name on the list is not a word for the second.
    */
   private async allowModel(
     input: {
@@ -1102,9 +1103,16 @@ export class SessionService {
       ? await this.deps.brains.profileFor(project.workspaceId, model.profileId)
       : null;
     const channel = input.channelId ? await getChannel(this.deps.db, input.channelId) : null;
-    const refs = new Set([refOf(model)]);
-    if (!profile && CHOOSES_ITS_OWN.has(input.engine)) refs.add(refOf(ENGINE_DEFAULT_MODEL));
-    for (const ref of refs) {
+    const asked = new Map([[refOf(model), profile?.name]]);
+    const ownLogin = refOf(ENGINE_DEFAULT_MODEL);
+    if (
+      CHOOSES_ITS_OWN.has(input.engine) &&
+      !asked.has(ownLogin) &&
+      !(profile && (await this.deps.brains.handsKey(profile)))
+    ) {
+      asked.set(ownLogin, undefined);
+    }
+    for (const [ref, brain] of asked) {
       await this.deps.policy.enforce(
         {
           workspaceId: project.workspaceId,
@@ -1117,7 +1125,7 @@ export class SessionService {
           kind: "model",
           ref,
           project: project.key,
-          ...(profile ? { profile: profile.name } : {}),
+          ...(brain ? { profile: brain } : {}),
           ...(channel?.name ? { channel: channel.name } : {}),
         },
         by,

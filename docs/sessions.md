@@ -107,7 +107,8 @@ that the instance's `ENGINE_DEFAULT_MODEL`.
 
 The workspace's policy has the last word on which models a project may use, when the session is
 opened and on every turn ([policy](policy.md#which-model-a-session-is-asked-about)). A session on the
-engine's own choice is asked about as `engine/default`.
+engine's own choice is asked about as `engine/default`, and so is one on a brain that hands its agent
+no key.
 
 The **Agent** field is a different question: which program runs the engine — an ACP agent
 (`gemini`, `codex`, `claude`, `goose`, `opencode`, `qwen`, `cline`) or, on the cli-harness lane,
