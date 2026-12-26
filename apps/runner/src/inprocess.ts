@@ -102,7 +102,10 @@ export function createInProcessRunner(options: InProcessRunnerOptions = {}): InP
   const stopPorts =
     options.portsIntervalMs === 0
       ? null
-      : watchPorts(emit, options.portsIntervalMs ? { intervalMs: options.portsIntervalMs } : {});
+      : watchPorts(emit, {
+          list: () => services.ports.look(),
+          ...(options.portsIntervalMs ? { intervalMs: options.portsIntervalMs } : {}),
+        });
 
   return {
     id: options.id ?? `inprocess:${Bun.randomUUIDv7()}`,

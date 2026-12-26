@@ -12,7 +12,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, statSync } from "node:fs";
 import { platform } from "node:os";
 import { dirname, join } from "node:path";
-import type { PreviewProcess, RunnerRequestParams } from "@perch/events";
+import type { PortOwner, PreviewProcess, RunnerRequestParams } from "@perch/events";
 import { childEnv } from "./env.ts";
 import { cmdArgument, descendantsOf, killTree } from "./exec.ts";
 import { asUser } from "./identity.ts";
@@ -30,6 +30,7 @@ export type PreviewOptions = {
 
 type Running = {
   proc: { pid: number; exited: Promise<number>; kill: (signal?: number | NodeJS.Signals) => void };
+  owner: PortOwner;
   command: string;
   startedAt: Date;
   log: string;
@@ -153,6 +154,7 @@ export class PreviewManager {
     }
     const entry: Running = {
       proc,
+      owner: { workspace_id: params.workspace_id, project: params.project },
       command: params.command,
       startedAt: new Date(),
       log,
@@ -200,6 +202,15 @@ export class PreviewManager {
 
   status(params: RunnerRequestParams<"preview.status">): Promise<PreviewProcess> {
     return this.view(params.project, false);
+  }
+
+  /** Which process each running one was started as; what holds the port is that or below it. */
+  started(): Map<number, PortOwner> {
+    const out = new Map<number, PortOwner>();
+    for (const { proc, owner, exitCode } of this.running.values()) {
+      if (exitCode === null) out.set(proc.pid, owner);
+    }
+    return out;
   }
 
   /** Every dev server this runner started, on the way down. */
