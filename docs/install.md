@@ -99,6 +99,10 @@ perch --version   # the version this binary was built as
 perch doctor      # Bun, the data directory, the database, the port, the web app, git and docker
 ```
 
+Perch takes its settings from flags and from the environment, never from the folder it is started
+in: a `.env` or a `bunfig.toml` there is the project's, and neither is read. To start Perch with a
+file of settings of your own, load it in the shell (`set -a; . ./perch.env; set +a; perch dev`).
+
 `perch doctor` is the first thing to run when something is wrong: it says what it found and what to
 do about it, and it never needs an instance to be running. When one is (`perch dev`, the desktop app),
 the database check says which process holds the data directory and leaves the database alone rather
