@@ -23,6 +23,7 @@
  */
 import { lookup } from "node:dns/promises";
 import { PerchError } from "../errors.ts";
+import { isSecretKey } from "../logging.ts";
 import { deniedAddress, isIpLiteral } from "./address.ts";
 
 /** Just enough of fetch: the global is assignable, and so is a test's stand-in. */
@@ -154,8 +155,16 @@ export async function requireReachable(
 }
 
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
-/** Headers that are the caller's credentials, and so never follow a redirect to another origin. */
-const CREDENTIALS = ["authorization", "cookie", "proxy-authorization"];
+const CREDENTIALS = new Set(["authorization", "cookie", "proxy-authorization"]);
+
+/**
+ * Whether a header is the caller's credential, and so never follows a redirect to another origin.
+ * Providers name theirs as they like (`x-api-key`, `x-goog-api-key`), so beside HTTP's own it goes by
+ * the rule the log is kept clean by: whatever is called a key, a token, a secret or a password.
+ */
+function isCredential(header: string): boolean {
+  return CREDENTIALS.has(header.toLowerCase()) || isSecretKey(header);
+}
 
 /**
  * A fetch that makes every hop through checkOutbound. Redirects are followed by hand so each
@@ -206,7 +215,9 @@ export function outboundFetch(options: OutboundOptions = {}): FetchLike {
       } else if (body instanceof ReadableStream) {
         throw new OutboundRefused("a streamed body cannot follow a redirect", target.href, "limit");
       }
-      if (next.origin !== target.origin) for (const name of CREDENTIALS) headers.delete(name);
+      if (next.origin !== target.origin) {
+        for (const name of [...headers.keys()]) if (isCredential(name)) headers.delete(name);
+      }
       url = next.href;
     }
   };
