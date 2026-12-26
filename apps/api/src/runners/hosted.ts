@@ -8,7 +8,7 @@ import type { Bus } from "@perch/bus";
 import type { Db, Runner } from "@perch/db";
 import type { Queue } from "@perch/jobs";
 import type { Logger } from "pino";
-import { findHostedRunner } from "../repos/runners.ts";
+import { findHostedRunner, isImageOnItsWay } from "../repos/runners.ts";
 import { requestRunner } from "../supervisor/queue.ts";
 
 /**
@@ -123,7 +123,7 @@ export class HostedRunners {
         if (found !== null) return found;
         await this.ask(workspaceId);
         const row = await this.rowOf(workspaceId);
-        const state = (row && startStateOf(row)) ?? "starting";
+        const state = await this.stateOf(row);
         // Once on the bus, however many are waiting; each of them hears it for itself.
         if (state !== waiting.said) {
           waiting.said = state;
@@ -160,6 +160,18 @@ export class HostedRunners {
         this.asked.delete(workspaceId);
       }
     }
+  }
+
+  /**
+   * How far a runner is. The image is one for every workspace, and the supervisor makes one container
+   * after another: while it is being downloaded for somebody else, that is what this one waits for too.
+   */
+  private async stateOf(row: Runner | null): Promise<StartState> {
+    const own = row && startStateOf(row);
+    if (own === "pulling") return own;
+    const since = new Date(Date.now() - PULLING_FRESH_MS);
+    if (await isImageOnItsWay(this.deps.db, since)) return "pulling";
+    return own ?? "starting";
   }
 
   /**

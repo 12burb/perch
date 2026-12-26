@@ -48,6 +48,18 @@ export async function findHostedRunner(db: Db, workspaceId: string | null): Prom
   return row ?? null;
 }
 
+/** Whether the supervisor has said since then that it is downloading the runner image. */
+export async function isImageOnItsWay(db: Db, since: Date): Promise<boolean> {
+  const rows = await db
+    .select({ id: runners.id })
+    .from(runners)
+    .where(
+      and(eq(runners.kind, "hosted"), eq(runners.status, "pulling"), gt(runners.updatedAt, since)),
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The runner row behind a link; the in-process runner has none (its id is not a row id). */

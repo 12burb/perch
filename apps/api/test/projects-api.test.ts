@@ -849,8 +849,11 @@ describe("projects of an instance whose runners are containers (ADR-0205)", () =
     const row = await createRunner(team.db.db, { workspaceId: ws, kind: "hosted", name: "hosted" });
     await updateRunner(team.db.db, row.id, { status: "pulling" });
     const { project, setup } = await setUp(ws, "First of all", 400);
+    // Somebody in another workspace, whose turn with the supervisor has not come: it is the same image.
+    const next = await workspaceFor(owner.cookie);
+    const second = await setUp(next, "Second", 400);
     let settled = false;
-    void setup.then(() => {
+    void Promise.race([setup, second.setup]).then(() => {
       settled = true;
     });
     // Three times the limit, with the supervisor saying all the while that it is at it.
@@ -876,6 +879,8 @@ describe("projects of an instance whose runners are containers (ADR-0205)", () =
       message: expect.stringContaining("its image is being downloaded"),
       details: { reason: "runner_starting", state: "pulling" },
     });
+    await hostedRunner(next, tmp("perch-hosted-"));
+    expect((await second.setup).status).toBe("ready");
     await hostedRunner(ws, tmp("perch-hosted-"));
     expect((await setup).status).toBe("ready");
   }, 60_000);
