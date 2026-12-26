@@ -130,8 +130,8 @@ the others for that address, and an invite never gives more than its sender coul
   keeps a DNS-rebinding page away from an instance on a private network; add any other name the
   instance is really reached by to `PERCH_ALLOWED_HOSTS`.
 - **Origins.** A state-changing request or a WebSocket upgrade that the session cookie
-  authenticates must come from the public URL's origin (in laptop mode, also the Vite dev server's).
-  Scripts and SDKs use an api token as `Authorization: Bearer`, which this does not affect.
+  authenticates must come from the public URL's origin (under `bun run dev`, also Perch's own Vite dev
+  server's). Scripts and SDKs use an api token as `Authorization: Bearer`, which this does not affect.
 
 ## Laptop mode: the same product, no Docker
 
