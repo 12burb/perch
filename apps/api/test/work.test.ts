@@ -408,4 +408,30 @@ describe("work items and the board (task 3.13)", () => {
     expect(second).toBeNull();
     await updateWorkItem(booted.db.db, id, { sessionId: null, state: "in_review" });
   }, 60_000);
+
+  test("an item is finished on the day it was finished last, whoever took it up again", async () => {
+    type Dated = Item & { completed_at: string | null };
+    const made = (await call(`/api/workspaces/${ws}/projects/${project}/work-items`, {
+      method: "POST",
+      json: { title: "Water the plants", state: "done" },
+    })) as { status: number; text: string; body: Dated };
+    expect(made.status, made.text).toBe(201);
+    // Written down after the fact is finished all the same.
+    const first = made.body.completed_at;
+    expect(first).not.toBeNull();
+
+    const started = (await call(`/api/work-items/${made.body.id}/start-session`, {
+      method: "POST",
+      json: { engine: "fake", prompt: "again" },
+    })) as { status: number; text: string; body: { item: Dated } };
+    expect(started.status, started.text).toBe(201);
+    expect(started.body.item.completed_at).toBeNull();
+    await reaches(made.body.id, "in_review");
+    await Bun.sleep(5);
+    const closed = (await call(`/api/work-items/${made.body.id}`, {
+      method: "PATCH",
+      json: { state: "done" },
+    })) as { body: Dated };
+    expect(Date.parse(closed.body.completed_at ?? "")).toBeGreaterThan(Date.parse(first ?? ""));
+  }, 60_000);
 });

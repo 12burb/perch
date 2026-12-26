@@ -230,19 +230,44 @@ export async function updateWorkItem(
 }
 
 /**
- * Points an item at the session doing it — only if no session is doing it already. The condition is
- * the claim: of two starts at once, one update finds the column empty and the other finds nothing to
- * change, however their reads interleaved (X-data-18).
+ * Points an item at the session doing it — only if no session is doing it already, or the one it
+ * points at is `was`, which the caller has seen is over. The condition is the claim: of two starts
+ * at once, one update finds the column as it was and the other finds nothing to change, however
+ * their reads interleaved (X-data-18). An item somebody is at work on is not finished, so the day it
+ * was finished goes.
  */
 export async function claimWorkItem(
   db: Db,
   id: string,
   sessionId: string,
+  was: string | null = null,
 ): Promise<WorkItem | null> {
   const [row] = await db
     .update(workItems)
-    .set({ sessionId, state: "running", updatedAt: new Date() })
-    .where(and(eq(workItems.id, id), isNull(workItems.sessionId)))
+    .set({ sessionId, state: "running", completedAt: null, updatedAt: new Date() })
+    .where(
+      and(
+        eq(workItems.id, id),
+        was === null
+          ? isNull(workItems.sessionId)
+          : or(isNull(workItems.sessionId), eq(workItems.sessionId, was)),
+      ),
+    )
+    .returning();
+  return row ?? null;
+}
+
+/** Changes an item for the session it points at, unless it has gone on to another one meanwhile. */
+export async function followWorkItem(
+  db: Db,
+  id: string,
+  sessionId: string,
+  patch: Partial<Pick<NewWorkItem, "state" | "sessionId">>,
+): Promise<WorkItem | null> {
+  const [row] = await db
+    .update(workItems)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(and(eq(workItems.id, id), eq(workItems.sessionId, sessionId)))
     .returning();
   return row ?? null;
 }

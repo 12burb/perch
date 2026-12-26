@@ -67,6 +67,12 @@ const writer = new FakeEngine({
   },
 });
 
+/** An agent whose first word is that it cannot: not signed in, say. */
+const broken = new FakeEngine({
+  id: "broken",
+  script: () => [{ type: "error", message: "sign in first" }],
+});
+
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, {
     cwd,
@@ -84,7 +90,7 @@ function git(cwd: string, ...args: string[]): string {
 beforeAll(async () => {
   booted = await bootTestApp(
     {},
-    { engines: [fake, hold, writer], sessions: { silenceMs: 60_000 } },
+    { engines: [fake, hold, writer, broken], sessions: { silenceMs: 60_000 } },
   );
   projectsDir = mkdtempSync(join(tmpdir(), "perch-worktrees-"));
   booted.runners.attach(createInProcessRunner({ projectsDir, portsIntervalMs: 0 }));
@@ -476,5 +482,62 @@ describe("a worktree per task (task 3.14)", () => {
       detail: "there are merge conflicts in title.txt",
     });
     expect(readFileSync(join(one.dir, "title.txt"), "utf8")).toContain("<<<<<<<");
+  }, 60_000);
+
+  test("an item closed under its agent can be handed to one again", async () => {
+    const one = await handed("Fix the menu", "hold", "note.txt");
+    await reaches(one.id, "needs_you");
+    await moveTo(one.id, "cancelled");
+    await eventually(
+      async () => (await booted.sessions.get(one.sessionId))?.status === "ended",
+      "the agent stopped",
+    );
+    await eventually(async () => (await itemNow(one.id)).session_id === null, "the item let go");
+    // The session said it had ended, and nothing more than that: the item is still cancelled.
+    expect((await itemNow(one.id)).state).toBe("cancelled");
+    await moveTo(one.id, "backlog");
+    const again = await startOn(one.id, "writer", "menu.txt\nsoup");
+    expect(again.status, again.text).toBe(201);
+    await reaches(one.id, "in_review");
+  }, 60_000);
+
+  test("an item whose agent failed can be handed to another one", async () => {
+    const one = await handed("Fix the search", "broken", "note.txt");
+    await reaches(one.id, "needs_you");
+    expect((await booted.sessions.get(one.sessionId))?.status).toBe("error");
+    await eventually(async () => !booted.sessions.running(one.sessionId), "the round is over");
+    // It goes on pointing at that session, whose owner may send it another turn.
+    expect((await itemNow(one.id)).session_id).toBe(one.sessionId);
+
+    const again = await startOn(one.id, "writer", "search.txt\nfound");
+    expect(again.status, again.text).toBe(201);
+    // One agent per item: the session that failed is over now, not waiting for a turn beside it.
+    expect((await booted.sessions.get(one.sessionId))?.status).toBe("ended");
+    await reaches(one.id, "in_review");
+    expect(git(checkout(), "show", `${one.branch}:search.txt`)).toBe("found");
+  }, 60_000);
+
+  test("cancelling an item stops its agent in the project's own directory too", async () => {
+    // Nothing committed yet, so there is nothing for a worktree to branch from.
+    const made = (await call(`/api/workspaces/${ws}/projects`, {
+      method: "POST",
+      json: { name: "brand-new", source: "empty", default_branch: "main" },
+    })) as { status: number; text: string; body: { id: string } };
+    expect(made.status, made.text).toBe(201);
+    await eventually(async () => {
+      const res = (await call(`/api/workspaces/${ws}/projects/${made.body.id}`)) as {
+        body: { status: string };
+      };
+      return res.body.status === "ready";
+    }, "the project is ready");
+    const one = await handed("Begin", "hold", "note.txt", made.body.id);
+    await reaches(one.id, "needs_you");
+    expect((await booted.sessions.get(one.sessionId))?.worktree).toBeNull();
+    await moveTo(one.id, "cancelled");
+    await eventually(
+      async () => (await booted.sessions.get(one.sessionId))?.status === "ended",
+      "the agent stopped",
+    );
+    expect(booted.sessions.running(one.sessionId)).toBe(false);
   }, 60_000);
 });

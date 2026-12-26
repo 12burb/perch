@@ -63,6 +63,7 @@ type Left = {
   running: string;
   asking: string;
   idle: string;
+  between: string;
   item: string;
   entrant: string;
   run: string;
@@ -91,7 +92,7 @@ async function leaveItRunning(db: Db): Promise<Left> {
   if (!project || !settingUp) throw new Error("no projects");
   const projectId = project.id;
 
-  const session = async (status: "running" | "needs_you" | "idle") => {
+  const session = async (status: "running" | "needs_you" | "idle", unattended = false) => {
     const row = await insertSession(db, {
       workspaceId,
       projectId,
@@ -101,6 +102,7 @@ async function leaveItRunning(db: Db): Promise<Left> {
       model: { provider: "fake", modelId: "fake" },
       mode: "build",
       title: status,
+      unattended,
     });
     await updateSession(db, row.id, { status });
     return row.id;
@@ -108,6 +110,8 @@ async function leaveItRunning(db: Db): Promise<Left> {
   const running = await session("running");
   const asking = await session("needs_you");
   const idle = await session("idle");
+  // Opened for a card, and stopped before its first turn was sent.
+  const between = await session("idle", true);
 
   // The board shows the running one working on an item, and a race waits on the asking one.
   const item = await insertWorkItem(db, {
@@ -178,6 +182,7 @@ async function leaveItRunning(db: Db): Promise<Left> {
     running,
     asking,
     idle,
+    between,
     item: item.id,
     entrant: entrant.id,
     run: run.id,
@@ -234,8 +239,9 @@ describe("a restart (ADR-0165, ADR-0177)", () => {
       expect(project?.status).toBe("error");
 
       // Sessions mid-round, or stopped on a permission nobody can answer now, are errors with the
-      // reason; one that was between rounds is untouched.
-      for (const id of [left.running, left.asking]) {
+      // reason, and so is one Perch was about to send its next turn; a person's own that was between
+      // rounds is untouched.
+      for (const id of [left.running, left.asking, left.between]) {
         const session = await getSession(db, id);
         expect(session?.status).toBe("error");
         expect(session?.statusMessage).toBe(INTERRUPTED);

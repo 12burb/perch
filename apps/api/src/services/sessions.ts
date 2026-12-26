@@ -727,6 +727,12 @@ export class SessionService {
     if (fresh?.status === "idle") await this.setStatus(fresh, "ended");
   }
 
+  /** End a session that failed, once another one has taken over what it was doing. */
+  async replaced(session: CodingSession): Promise<void> {
+    const fresh = await getSession(this.deps.db, session.id);
+    if (fresh && !this.rounds.has(fresh.id)) await this.setStatus(fresh, "ended");
+  }
+
   /**
    * The person whose answer this session's prompts wait for, or null when anybody in the thread it
    * was opened from may answer: a bot's session on a hosted runner runs as the bot, so an answer

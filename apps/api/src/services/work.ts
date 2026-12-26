@@ -31,6 +31,7 @@ import { getSession, sessionsForWorkItem } from "../repos/sessions.ts";
 import {
   type BoardOptions,
   claimWorkItem,
+  followWorkItem,
   getWorkItem,
   insertWorkItem,
   listIntake,
@@ -97,6 +98,8 @@ const FOLLOWS: Record<string, WorkItemState | undefined> = {
 /** Who moved it, when it was nobody. */
 const SYSTEM: ActorContext = { actor: { type: "system" }, meta: {} };
 
+const TAKEN = () => PerchError.conflict("this item already has a session");
+
 /** The states an item is finished in: a person's word, which nothing on the bus takes back. */
 function over(state: WorkItemState): boolean {
   return state === "done" || state === "cancelled";
@@ -134,7 +137,8 @@ function working(sessions: SessionService, session: CodingSession, ended?: strin
  * with a round still going is not touched: that round is cancelled, and the worktree goes when the
  * last round in it reaches the bus as `ended` or `error` — the board's and the races'
  * `session.status` subscribers call this again then, naming the session that just `ended`. (Every
- * session opened for an item or a race is unattended, so a cancelled round settles to `ended`.)
+ * session opened for an item or a race is unattended, so a cancelled round settles to `ended`.) A
+ * session that works in the project's own directory has none to give back, and is stopped the same.
  */
 export async function releaseWorktrees(
   sessions: SessionService,
@@ -142,6 +146,14 @@ export async function releaseWorktrees(
   log: Logger,
   options: { ended?: string } = {},
 ): Promise<void> {
+  const stop = async (going: CodingSession[]) => {
+    for (const one of going) {
+      await sessions.cancel(one).catch((error: unknown) => {
+        log.warn({ err: error, sessionId: one.id }, "a round could not be cancelled");
+      });
+    }
+  };
+  await stop(rows.filter((one) => !one.worktree && working(sessions, one, options.ended)));
   const byWorktree = new Map<string, CodingSession[]>();
   for (const row of rows) {
     if (!row.worktree) continue;
@@ -150,11 +162,7 @@ export async function releaseWorktrees(
   for (const group of byWorktree.values()) {
     const going = group.filter((one) => working(sessions, one, options.ended));
     if (going.length > 0) {
-      for (const one of going) {
-        await sessions.cancel(one).catch((error: unknown) => {
-          log.warn({ err: error, sessionId: one.id }, "a round could not be cancelled");
-        });
-      }
+      await stop(going);
       continue;
     }
     const [first] = group;
@@ -200,6 +208,8 @@ export class WorkService {
       type: input.type ?? "task",
       description: { text: input.description ?? "" },
       state: input.state ?? "backlog",
+      // Written down after the fact: it was finished by now, and a later edit does not move that.
+      ...(input.state && over(input.state) ? { completedAt: new Date() } : {}),
       priority: input.priority ?? 0,
       labels: input.labels ?? [],
       source: input.source ?? "manual",
@@ -323,8 +333,7 @@ export class WorkService {
       values.state = movedTo;
       changes.push("state");
       // When it was finished, so a burndown can ask what was left on Tuesday (task 3.26).
-      const over = movedTo === "done" || movedTo === "cancelled";
-      values.completedAt = over ? (item.completedAt ?? new Date()) : null;
+      values.completedAt = over(movedTo) ? (item.completedAt ?? new Date()) : null;
     }
     const reassigned =
       patch.assignee !== undefined &&
@@ -447,7 +456,7 @@ export class WorkService {
       const session = await getSession(this.db, sessionId);
       if (!session?.worktree || !session.workItemId) return;
       const item = await getWorkItem(this.db, session.workItemId);
-      if (item?.state !== "done" && item?.state !== "cancelled") return;
+      if (!item || !over(item.state)) return;
       await this.releaseWorktrees(item, session.id);
     } catch (error) {
       this.deps.log.error({ err: error, sessionId }, "a closed item's worktree was not released");
@@ -487,12 +496,18 @@ export class WorkService {
     // One agent per item (X-data-18). A second start while the first is still being set up — a
     // double click, the board and a bot at once — is refused here, before anything is awaited;
     // the conditional update below settles it between processes.
-    if (item.sessionId || this.starting.has(item.id)) {
-      throw PerchError.conflict("this item already has a session");
-    }
+    if (this.starting.has(item.id)) throw TAKEN();
     this.starting.add(item.id);
     try {
-      return await this.startClaimed(item, input);
+      // A session that is over, or that failed, is not on it any more, and must not keep the item
+      // from every other one: the engine it was on may be what is wrong.
+      const before = item.sessionId ? await getSession(this.db, item.sessionId) : null;
+      if (before && before.status !== "ended") {
+        if (before.status !== "error" || working(this.deps.sessions, before)) throw TAKEN();
+      }
+      const started = await this.startClaimed(item, input);
+      if (before?.status === "error") await this.deps.sessions.replaced(before);
+      return started;
     } finally {
       this.starting.delete(item.id);
     }
@@ -531,14 +546,14 @@ export class WorkService {
       );
       session = await this.deps.sessions.create(open);
     }
-    // The item is taken only if it still points at no session: the update is the claim, so a start
-    // that loaded the item before another one finished cannot take it as well.
-    const updated = await claimWorkItem(this.db, item.id, session.id);
+    // The item is taken only if it still points at no session, or at the one that is over: the update
+    // is the claim, so a start that loaded the item before another one finished cannot take it too.
+    const updated = await claimWorkItem(this.db, item.id, session.id, item.sessionId);
     if (!updated) {
       // Another session got there first. This one never had a turn; it ends rather than idling,
       // and it shares the item's worktree, so nothing is dropped.
       await this.deps.sessions.settle(session);
-      throw PerchError.conflict("this item already has a session");
+      throw TAKEN();
     }
     await this.moved(updated, item.state, "running", input.by);
     // The first turn is what the agent was asked to do; the item's own words when nothing else.
@@ -635,14 +650,18 @@ export class WorkService {
     try {
       const item = await workItemForSession(this.db, sessionId);
       if (!item) return;
+      const letGo = options.clearSession ? { sessionId: null } : {};
       // Somebody who has already reviewed it, closed it or cancelled it has said more than the
-      // session can: never drag a settled item back onto the board.
-      if (item.state === "done" || item.state === "cancelled") return;
+      // session can: never drag a settled item back onto the board. That its session has ended is
+      // still so, and an item that went on pointing at it could not be handed to anybody again.
+      if (over(item.state)) {
+        if (!options.clearSession) return;
+        const freed = await followWorkItem(this.db, item.id, sessionId, letGo);
+        if (freed) await this.changed(freed, ["session"], SYSTEM);
+        return;
+      }
       if (item.state === state && !options.clearSession) return;
-      const updated = await updateWorkItem(this.db, item.id, {
-        state,
-        ...(options.clearSession ? { sessionId: null } : {}),
-      });
+      const updated = await followWorkItem(this.db, item.id, sessionId, { state, ...letGo });
       if (!updated) return;
       await this.moved(updated, item.state, state, SYSTEM);
     } catch (error) {
