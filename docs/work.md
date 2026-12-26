@@ -183,8 +183,8 @@ so a card moves under you while an agent works.
 
 ## What a bot hears
 
-A bot installed in the workspace gets `work_item.updated` over the Bot API — what moved, not the
-whole item:
+A bot installed in the workspace, listening on a token with `work:write`, gets `work_item.updated`
+over the Bot API — what moved, not the whole item:
 
 ```json
 {

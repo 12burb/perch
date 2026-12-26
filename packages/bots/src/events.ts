@@ -11,6 +11,7 @@
  * (ADR-0176) — subscribes here rather than being wired into the features that emit, and asks
  * `deliversTo` which bot hears what.
  */
+import type { BotScope } from "@perch/db";
 import { z } from "zod";
 
 export const BOT_EVENTS = [
@@ -194,12 +195,33 @@ const WORKSPACE_WIDE: ReadonlySet<BotEventName> = new Set([
 ]);
 
 /**
- * Whether `bot` is told about `event`. Every transport asks this and nothing else, so what one
- * delivers another cannot: never an event from another workspace, and an addressed one only to the
- * bot it names.
+ * What a token has to be minted with to be told of each event (ADR-0198): the scope of the call that
+ * would answer with the same thing. What people say, and what they press or type into a block, is
+ * `conversations.history`'s; being put in a channel is `conversations.list`'s. No call reads a
+ * session or a board, so those two go with the scope that works on one. `docs/bot-api.md` has the
+ * same table.
  */
-export function deliversTo(event: BotEvent, bot: { id: string; workspaceId: string }): boolean {
+export const BOT_EVENT_SCOPES: Record<BotEventName, BotScope> = {
+  "message.created": "chat:read",
+  app_mention: "chat:read",
+  "reaction.added": "chat:read",
+  "interaction.received": "chat:read",
+  "channel.joined": "channels:read",
+  "session.completed": "sessions:open",
+  "work_item.updated": "work:write",
+};
+
+/**
+ * Whether `bot`, listening on a token with `scopes`, is told about `event`. Every transport asks this
+ * and nothing else, so what one delivers another cannot: never an event from another workspace, an
+ * addressed one only to the bot it names, and none the token could not have asked for.
+ */
+export function deliversTo(
+  event: BotEvent,
+  bot: { id: string; workspaceId: string; scopes: readonly BotScope[] },
+): boolean {
   if (event.workspaceId !== bot.workspaceId) return false;
+  if (!bot.scopes.includes(BOT_EVENT_SCOPES[event.type])) return false;
   if (event.botId !== null) return event.botId === bot.id;
   return WORKSPACE_WIDE.has(event.type);
 }

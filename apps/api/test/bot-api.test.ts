@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PerchBot, PerchBotError } from "@perch/bot-sdk";
+import { BOT_EVENTS, type BotEventName } from "@perch/bots";
+import { BOT_SCOPES } from "@perch/db";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -521,10 +523,10 @@ describe("the Bot API stays inside its workspace", () => {
       cookie,
       ws,
       "herald.ai",
-      ["chat:write", "chat:read", "channels:read", "work:write"],
+      ["chat:write", "chat:read", "channels:read", "sessions:open", "work:write"],
       channelId,
     );
-    outsider = await botWithToken(other.cookie, other.ws, "outsider", ["channels:read"]);
+    outsider = await botWithToken(other.cookie, other.ws, "outsider", ["sessions:open"]);
   }, 60_000);
 
   test("a socket hears its own workspace's news and nobody else's", async () => {
@@ -634,7 +636,7 @@ describe("the Bot API stays inside its workspace", () => {
       while (!done() && Date.now() < deadline) await Bun.sleep(20);
     };
 
-    const spare = await botWithToken(cookie, ws, "spare", ["channels:read"]);
+    const spare = await botWithToken(cookie, ws, "spare", ["sessions:open"]);
     const revoked = await listen(spare.token);
     await booted.botEvents.emit(news("before"));
     await until(() => revoked.heard.length > 0);
@@ -650,7 +652,7 @@ describe("the Bot API stays inside its workspace", () => {
     expect(revoked.closed()).toBe(1008);
     expect(revoked.heard).toEqual(["before"]);
 
-    const idle = await botWithToken(cookie, ws, "idle", ["channels:read"]);
+    const idle = await botWithToken(cookie, ws, "idle", ["sessions:open"]);
     const off = await listen(idle.token);
     const paused = await call(`/api/workspaces/${ws}/bots/${idle.id}`, {
       method: "PATCH",
@@ -661,6 +663,92 @@ describe("the Bot API stays inside its workspace", () => {
     await until(() => off.closed() !== 0);
     expect(off.closed()).toBe(1008);
     expect(off.heard).toEqual([]);
+  }, 60_000);
+
+  test("a socket tells a token only what it was minted to read", async () => {
+    // ADR-0198: the scopes hold on the socket as they do on the calls. A token for a script that
+    // only posts is not a way to read the room, private channels included.
+    const room = (await call(`/api/workspaces/${ws}/channels`, {
+      method: "POST",
+      json: { type: "private", name: "launch" },
+    })) as { status: number; body: Id };
+    expect(room.status).toBe(201);
+    const poster = await botWithToken(cookie, ws, "poster", ["chat:write"], room.body.id);
+    /** The same bot, listening with each scope alone, and with everything. */
+    const ears = new Map<string, { type: string; text: string }[]>();
+    const sockets: WebSocket[] = [];
+    const listen = async (name: string, token: string) => {
+      const heard: { type: string; text: string }[] = [];
+      ears.set(name, heard);
+      const socket = new WebSocket(`${base.replace("http", "ws")}/api/bot/socket?token=${token}`);
+      sockets.push(socket);
+      const hello = Promise.withResolvers<void>();
+      socket.onmessage = (event) => {
+        const frame = JSON.parse(String(event.data)) as {
+          type: string;
+          payload: { text?: string };
+        };
+        if (frame.type === "hello") hello.resolve();
+        else heard.push({ type: frame.type, text: frame.payload.text ?? "" });
+      };
+      await hello.promise;
+    };
+    const mint = async (scopes: string[]) => {
+      const minted = (await call(`/api/workspaces/${ws}/bots/${poster.id}/tokens`, {
+        method: "POST",
+        json: { name: scopes.join(" "), scopes },
+      })) as { status: number; body: { token: string } };
+      expect(minted.status).toBe(201);
+      return minted.body.token;
+    };
+    await listen("chat:write", poster.token);
+    for (const scope of BOT_SCOPES) {
+      if (scope !== "chat:write") await listen(scope, await mint([scope]));
+    }
+    await listen("all", await mint([...BOT_SCOPES]));
+
+    const said = (await call(`/api/workspaces/${ws}/channels/${room.body.id}/messages`, {
+      method: "POST",
+      json: { text: "<@poster> the launch code is on the wiki" },
+    })) as { status: number; body: Id };
+    expect(said.status).toBe(201);
+    await call(`/api/workspaces/${ws}/messages/${said.body.id}/reactions`, {
+      method: "POST",
+      json: { emoji: "eyes" },
+    });
+    // The rest, as the services that own them send them.
+    const ts = new Date().toISOString();
+    const user = { type: "user" as const, id: crypto.randomUUID() };
+    const at = { workspace_id: ws, channel_id: room.body.id };
+    const emit = (type: BotEventName, botId: string | null, payload: object) =>
+      booted.botEvents.emit({ type, botId, workspaceId: ws, ts, payload } as never);
+    await emit("channel.joined", poster.id, { ...at, channel_name: "launch", ts });
+    await emit("interaction.received", poster.id, { ...at, values: { answer: "mine" }, user });
+    await emit("session.completed", null, { workspace_id: ws, status: "ended", ts });
+    await emit("work_item.updated", null, { workspace_id: ws, title: "the launch", ts });
+
+    const deadline = Date.now() + 15_000;
+    while ((ears.get("all")?.length ?? 0) < BOT_EVENTS.length && Date.now() < deadline) {
+      await Bun.sleep(25);
+    }
+    await Bun.sleep(200);
+    for (const socket of sockets) socket.close();
+
+    const types = (name: string) => (ears.get(name) ?? []).map((one) => one.type).sort();
+    expect(types("chat:write")).toEqual([]);
+    expect(types("chat:read")).toEqual([
+      "app_mention",
+      "interaction.received",
+      "message.created",
+      "reaction.added",
+    ]);
+    expect(types("channels:read")).toEqual(["channel.joined"]);
+    expect(types("sessions:open")).toEqual(["session.completed"]);
+    expect(types("work:write")).toEqual(["work_item.updated"]);
+    expect(types("files:write")).toEqual([]);
+    expect(types("tools:call")).toEqual([]);
+    expect(types("all")).toEqual([...BOT_EVENTS].sort());
+    expect(JSON.stringify(ears.get("chat:read"))).toContain("the launch code is on the wiki");
   }, 60_000);
 
   test("a mention the native runtime hears is one an outside bot hears too", async () => {
