@@ -319,7 +319,7 @@ function headingId(words: string, ctx: Context): string {
   const name = words
     .trim()
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+    .replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, "")
     .replace(/\s/g, "-");
   const before = ctx.headings.get(name) ?? 0;
   ctx.headings.set(name, before + 1);
@@ -358,8 +358,15 @@ function render(source: string, node: SyntaxNode, ctx: Context): ReactNode {
       return <blockquote key={key}>{inner()}</blockquote>;
     case "BulletList":
       return <ul key={key}>{inner()}</ul>;
-    case "OrderedList":
-      return <ol key={key}>{inner()}</ol>;
+    case "OrderedList": {
+      // The steps after a block of code are a list of their own, which goes on counting.
+      const first = Number.parseInt(text(source, node), 10);
+      return (
+        <ol key={key} start={first === 1 ? undefined : first}>
+          {inner()}
+        </ol>
+      );
+    }
     case "ListItem": {
       const task = childOfType(node, "Task");
       return (
@@ -484,12 +491,16 @@ function render(source: string, node: SyntaxNode, ctx: Context): ReactNode {
   }
 }
 
-function renderCells(source: string, row: SyntaxNode, ctx: Context, tag: "th" | "td"): ReactNode[] {
+/** The parser has no node for an empty cell: it is where one bar follows another. */
+function renderCells(source: string, row: SyntaxNode, ctx: Context, Tag: "th" | "td"): ReactNode[] {
   const cells: ReactNode[] = [];
+  let afterBar = false;
   for (let child = row.firstChild; child; child = child.nextSibling) {
-    if (child.type.name !== "TableCell") continue;
-    const Tag = tag;
-    cells.push(<Tag key={ctx.key.n++}>{renderChildren(source, child, ctx)}</Tag>);
+    const cell = child.type.name === "TableCell";
+    if (cell || afterBar) {
+      cells.push(<Tag key={ctx.key.n++}>{cell ? renderChildren(source, child, ctx) : null}</Tag>);
+    }
+    afterBar = !cell;
   }
   return cells;
 }

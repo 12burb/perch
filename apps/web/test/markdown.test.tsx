@@ -164,6 +164,31 @@ describe("the Markdown preview", () => {
     expect(page).toContain('<h2 id="md-how-it-works">');
     expect(page).toContain('href="#md-setup-1"');
     expect(page).toContain('<h1 id="md-setup-1">');
+    // Vowel signs belong to the word in the scripts that write them.
+    expect(at("README.md", "# हिन्दी शीर्षक")).toContain('id="md-हिन्दी-शीर्षक"');
+  });
+
+  test("a numbered list shows the numbers it is written with", () => {
+    // Steps with a block of code between them are lists of their own, each from its own number.
+    const page = html("1. one\n\n```\nx\n```\n\n2. two\n3. three\n\ntext\n\n7) seven");
+    expect(page.match(/<ol[^>]*>/g)).toEqual(["<ol>", '<ol start="2">', '<ol start="7">']);
+  });
+
+  test("an empty cell of a table keeps the others in their columns", () => {
+    const cells = (source: string) =>
+      [...html(source).matchAll(/<t([hd])>(.*?)<\/t\1>/g)].map((one) => one[2]);
+    expect(cells("| | a | b |\n|---|---|---|\n| x |  | yes |\n| y | no | |")).toEqual([
+      "",
+      "a",
+      "b",
+      "x",
+      "",
+      "yes",
+      "y",
+      "no",
+      "",
+    ]);
+    expect(cells("a | b\n---|---\n1 | 2")).toEqual(["a", "b", "1", "2"]);
   });
 
   test("a file with Windows line endings is the same page", () => {
