@@ -17,9 +17,12 @@ const LIMITS = { scanLimit: 500, timeout: 500 };
 
 const textOf = (text: string) => Text.of(withPlainBreaks(text).split("\n"));
 
-/** The number of the line a position begins, one past the last for the end of the text. */
+/** For the line diff alone: it loses a blank line that goes from, or comes to, the very top. */
+const TOP = Text.of(["top", ""]);
+
+/** The number of the line a position under TOP begins, one past the last for the end of the text. */
 const lineAt = (text: Text, pos: number) =>
-  pos > text.length ? text.lines + 1 : text.lineAt(pos).number;
+  pos - TOP.length > text.length ? text.lines + 1 : text.lineAt(pos - TOP.length).number;
 
 const lines = (text: Text, from: number, to: number, mark: string) =>
   Array.from({ length: Math.max(0, to - from) }, (_, i) => mark + text.line(from + i).text);
@@ -29,7 +32,7 @@ export function hunksBetween(before: string, after: string): DiffHunkView[] {
   const a = textOf(before);
   const b = textOf(after);
   // Every change as line numbers: from the first that differs to the first that does not.
-  const changes = Chunk.build(a, b, LIMITS).map((chunk) => {
+  const changes = Chunk.build(TOP.append(a), TOP.append(b), LIMITS).map((chunk) => {
     const change = {
       a: lineAt(a, chunk.fromA),
       aEnd: lineAt(a, chunk.toA),

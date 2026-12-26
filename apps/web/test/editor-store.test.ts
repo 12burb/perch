@@ -352,6 +352,7 @@ describe("the difference between the file and the buffer", async () => {
       ["", "a\nb\n"],
       ["a\nb\n", ""],
       ["a\nb\nc\nd", "b\nx\nd\ny"],
+      ["\n\na\n", "\na\n"],
     ] as const) {
       const body = hunksBetween(before, after).flatMap((hunk) => hunk.lines);
       const side = (mark: string) =>
