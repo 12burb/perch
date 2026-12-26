@@ -23,7 +23,18 @@ and save from the browser or the desktop app, on any runner the project lives on
   like any other, so ⌘F and the keys that move about work in it, and nothing can be typed or saved.
 - **Markdown** opens in preview (rendered from the @lezer/markdown tree straight into React: no HTML
   pass-through, so a README cannot script the app; CommonMark plus GFM tables, strikethrough, task
-  lists) with a Source / Preview toggle.
+  lists) with a Source / Preview toggle. Opened at a line, from a search or a stack trace, it shows its
+  source. Its links stay in the project or go outside in a tab of their own:
+
+  | A link to | Does |
+  |---|---|
+  | `./CONTRIBUTING.md`, `docs/a.md`, `/README.md`, `src/app.ts#L42` | opens that file in the editor, from the directory of the file that names it, or from the project's root with a leading `/`; ⌘-click opens it in another browser tab |
+  | `#set-it-up` | goes to that heading of the page |
+  | `https://…`, `//host/…`, `mailto:…` | leaves Perch, in a browser tab of its own |
+  | a path out of the project, a directory, any other scheme | nothing: it shows as words |
+
+  Links by label (`[docs][1]`), entities (`&amp;`) and pictures that are files of the project work as
+  well. Raw HTML shows as text, and so do the pictures and links in it.
 - **Images** (png, jpg, gif, webp, bmp, ico, avif, svg) preview; other binary files say so.
 - Closing a tab with unsaved changes asks first. Tabs live in memory for the session; the files
   live on the runner.

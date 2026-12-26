@@ -1,6 +1,6 @@
 import "@perch/ui/i18n/code";
 import { Button, EditorGroup, type EditorTab, Input, t } from "@perch/ui";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { type FsFile, fsKey, fsReadQuery } from "../lib/queries.ts";
@@ -55,7 +55,7 @@ function imageType(path: string): string | null {
   return IMAGE_TYPES[extension(path)] ?? null;
 }
 
-function dataUrl(file: OpenFile, type: string): string {
+function dataUrl(file: Pick<OpenFile, "content" | "encoding">, type: string): string {
   if (file.encoding === "base64") return `data:${type};base64,${file.content}`;
   return `data:${type};charset=utf-8,${encodeURIComponent(file.content)}`;
 }
@@ -66,6 +66,22 @@ function message(err: unknown): string {
     : err instanceof Error
       ? err.message
       : t("common.error");
+}
+
+/** A picture of the project in a rendered page; its words until it is there, or when it is none. */
+function ProjectImage(props: {
+  workspaceId: string;
+  projectId: string;
+  path: string;
+  alt: string;
+}) {
+  const type = imageType(props.path);
+  const file = useQuery({
+    ...fsReadQuery(props.workspaceId, props.projectId, props.path),
+    enabled: type !== null,
+  });
+  if (!type || !file.data || file.data.truncated) return <span>{props.alt}</span>;
+  return <img src={dataUrl(file.data, type)} alt={props.alt} className="max-w-full" />;
 }
 
 /** The file as the store has it now, whatever the pane was last drawn with. */
@@ -263,6 +279,23 @@ export function EditorPane(props: { workspaceId: string; projectId: string }) {
     close(props.projectId, path);
   }
 
+  const openPath = useCallback(
+    (path: string, line?: number) =>
+      useEditorStore.getState().open(props.projectId, path, line === undefined ? {} : { line }),
+    [props.projectId],
+  );
+  const projectImage = useCallback(
+    (path: string, alt: string) => (
+      <ProjectImage
+        workspaceId={props.workspaceId}
+        projectId={props.projectId}
+        path={path}
+        alt={alt}
+      />
+    ),
+    [props.workspaceId, props.projectId],
+  );
+
   const dirty = active ? active.content !== active.original : false;
   const markdown = active ? isMarkdown(active.path) : false;
   const image = active ? imageType(active.path) : null;
@@ -355,7 +388,13 @@ export function EditorPane(props: { workspaceId: string; projectId: string }) {
         ) : active.encoding === "base64" ? (
           <p className="p-3 text-sm text-fg-muted">{t("editor.binary")}</p>
         ) : markdown && active.preview ? (
-          <Markdown source={active.content} className="prose-perch p-4" />
+          <Markdown
+            source={active.content}
+            className="prose-perch p-4"
+            path={active.path}
+            onOpenPath={openPath}
+            image={projectImage}
+          />
         ) : (
           <div className="flex h-full flex-col">
             {active.truncated ? (
