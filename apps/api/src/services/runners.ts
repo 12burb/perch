@@ -149,6 +149,8 @@ const LONG_CALLS: Partial<Record<ApiToRunnerMethod, number>> = {
   "git.commit": 600_000 + CALL_GRACE_MS,
   "git.merge": 600_000 + CALL_GRACE_MS,
   "worktree.create": 600_000 + CALL_GRACE_MS,
+  "worktree.status": 600_000 + CALL_GRACE_MS,
+  "worktree.commit": 600_000 + CALL_GRACE_MS,
   "session.checkpoint": 120_000 + CALL_GRACE_MS,
   "session.restore": 120_000 + CALL_GRACE_MS,
 };

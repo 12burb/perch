@@ -4,14 +4,15 @@
  * pushes (credentials the same way a clone gets them: helper or key file, never argv). Every write
  * goes through the policy hook.
  */
-import { existsSync, lstatSync, rmSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { copyFileSync, existsSync, lstatSync, rmSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import {
   BRANCH_NAME,
   JSON_RPC_ERRORS,
   type RunnerRequestParams,
   RunnerRpcError,
   splitPatches,
+  type WorktreeStatusResult,
 } from "@perch/events";
 import { type SimpleGit, simpleGit } from "simple-git";
 import { diffRange } from "./checkpoints.ts";
@@ -343,9 +344,7 @@ export async function worktreeCreate(
   if (worktreeAt(options.root, params.workspace_id, params.project, params.branch)) {
     // Only git's own: a directory somebody made under that name is not a checkout of this project,
     // and a session sent there would be working on whatever it holds.
-    const listed = (await listWorktrees(git)).find(
-      (one) => relative(realish(one.path), realish(path)) === "",
-    );
+    const listed = (await listWorktrees(git)).find((one) => samePath(one.path, path));
     if (!listed) {
       throw new Error(
         `${path} is in the way: it is not a worktree of this project; move it or remove it`,
@@ -381,6 +380,180 @@ export async function worktreeCreate(
   return { path, branch: params.branch };
 }
 
+/** Whether two paths are one directory, however each is spelled. */
+function samePath(a: string, b: string): boolean {
+  return relative(realish(a), realish(b)) === "";
+}
+
+/** What git prints, as it prints it: file names unquoted, and nothing trimmed or added. */
+function plain(
+  dir: string,
+  user: RunAs,
+  args: string[],
+  env: Record<string, string> = {},
+): Promise<string> {
+  return runGit(["-c", "core.quotePath=false", ...args], {
+    cwd: dir,
+    env: cloneEnv(process.env, env),
+    timeoutMs: 120_000,
+    user,
+    raw: true,
+  });
+}
+
+/** What git calls changed in a checkout: edited, staged, or new and not ignored. */
+async function uncommitted(dir: string, user: RunAs): Promise<string[]> {
+  const raw = await plain(dir, user, [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=normal",
+  ]);
+  const parts = raw.split("\0").filter(Boolean);
+  const files: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i] ?? "";
+    files.push(entry.slice(3));
+    // A rename or a copy is followed by the name it had.
+    if (/[RC]/.test(entry.slice(0, 2))) i++;
+  }
+  return files;
+}
+
+/** The branch a checkout is on, or null: a rebase in the middle, or somebody's detached HEAD. */
+async function branchIn(dir: string, user: RunAs): Promise<string | null> {
+  const name = (await plain(dir, user, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+  return name === "HEAD" ? null : name;
+}
+
+/** The first few of a list of names, for a message somebody reads. */
+function some(files: string[]): string {
+  const shown = files.slice(0, 5).join(", ");
+  return files.length > 5 ? `${shown} and ${files.length - 5} more` : shown;
+}
+
+/**
+ * The tree a commit of everything in a checkout would have: a copy of its own index with
+ * `git add -A` run on it. Not a snapshot from nothing (`snapshotTree`): what was staged past
+ * `.gitignore`, or is tracked in spite of it, is committed too, so it is read too.
+ */
+async function treeToCommit(dir: string, user: RunAs): Promise<string> {
+  const unmerged = await plain(dir, user, ["diff", "--name-only", "--diff-filter=U"]);
+  if (unmerged.trim()) {
+    throw new RunnerRpcError(
+      JSON_RPC_ERRORS.invalidParams,
+      `there are merge conflicts in ${some(unmerged.trim().split("\n"))}`,
+    );
+  }
+  const index = (await plain(dir, user, ["rev-parse", "--git-path", "index"])).trim();
+  const scratch = userTempDir(user, "perch-index-");
+  const env = { GIT_INDEX_FILE: join(scratch, "index") };
+  try {
+    asUserFs(user, () => copyFileSync(resolve(dir, index), env.GIT_INDEX_FILE));
+    await plain(dir, user, ["add", "-A", "--", "."], env);
+    return (await plain(dir, user, ["write-tree"], env)).trim();
+  } finally {
+    asUserFs(user, () => rmSync(scratch, { recursive: true, force: true }));
+  }
+}
+
+/** How many changed files a status names: enough to say what it is about. */
+const STATUS_FILES = 100;
+
+/**
+ * Where a branch is checked out, and what is there that no commit has (ADR-0202): in the directory
+ * `worktree.create` gives it, whatever is on it by now, else wherever git says the branch is.
+ */
+export async function worktreeStatus(
+  options: GitOptions,
+  params: RunnerRequestParams<"worktree.status">,
+): Promise<WorktreeStatusResult> {
+  assertBranchName(params.branch);
+  const dir = dirOf(options, params);
+  const at = worktreeAt(options.root, params.workspace_id, params.project, params.branch);
+  const listed = await listWorktrees(gitAt(dir, params.user_id));
+  const own = at !== null && listed.some((one) => samePath(one.path, at));
+  const path = own
+    ? at
+    : (listed.find((one) => one.branch === params.branch && existsSync(one.path))?.path ?? null);
+  if (!path) return { path: null, own: false, branch: null, files: [], changed: 0 };
+  const files = await uncommitted(path, params.user_id);
+  const out = {
+    path,
+    own,
+    branch: await branchIn(path, params.user_id),
+    files: files.slice(0, STATUS_FILES),
+    changed: files.length,
+  };
+  if (!params.diff || files.length === 0) return out;
+  const tree = await treeToCommit(path, params.user_id);
+  const diff = await plain(path, params.user_id, [
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "-M",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "HEAD",
+    tree,
+  ]);
+  return { ...out, tree, diff };
+}
+
+/**
+ * Commits everything in a branch's own worktree, on the branch that is checked out there. Only the
+ * tree the caller has read: something written since has been read by nobody, and is not committed.
+ */
+export async function worktreeCommit(
+  options: GitOptions,
+  params: RunnerRequestParams<"worktree.commit">,
+): Promise<{ commit: string; branch: string }> {
+  assertBranchName(params.branch);
+  const dir = dirOf(options, params);
+  enforce(options.policy, { kind: "git.commit", project: params.project, paths: [] });
+  const user = params.user_id;
+  const path = worktreeAt(options.root, params.workspace_id, params.project, params.branch);
+  const listed = await listWorktrees(gitAt(dir, user));
+  if (!path || !listed.some((one) => samePath(one.path, path))) {
+    throw new Error(`${params.branch} has no worktree here`);
+  }
+  const branch = await branchIn(path, user);
+  if (!branch) throw new Error("the worktree is on no branch, so there is nowhere to commit to");
+  const git = gitAt(path, user, identity(params.author));
+  await git.raw(["add", "-A", "--", "."]);
+  const tree = (await git.raw(["write-tree"])).trim();
+  if (tree !== params.tree) throw new Error("the worktree has changed since it was read");
+  await git.raw(["commit", "--quiet", "-m", params.message]);
+  return { commit: (await git.revparse(["HEAD"])).trim(), branch };
+}
+
+/**
+ * Refuses to go on when removing this worktree would remove the only copy of something: what is not
+ * committed, and commits that no branch, tag or remote has (ADR-0202). What .gitignore hides does
+ * not count, as it does not to git.
+ */
+async function assertNothingToLose(dir: string, path: string, user: RunAs): Promise<void> {
+  const refuse = (why: string) => new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, why);
+  const listed = await listWorktrees(gitAt(dir, user));
+  if (!listed.some((one) => samePath(one.path, path))) {
+    throw refuse(`${path} is not a worktree of this project, so git cannot say what is in it`);
+  }
+  const files = await uncommitted(path, user);
+  if (files.length > 0) throw refuse(`the worktree has work that is not committed: ${some(files)}`);
+  if (await branchIn(path, user)) return;
+  const adrift = await plain(path, user, [
+    "rev-list",
+    "--count",
+    "HEAD",
+    "--not",
+    "--branches",
+    "--tags",
+    "--remotes",
+  ]);
+  if (Number(adrift.trim()) > 0) throw refuse("the worktree has commits that are on no branch");
+}
+
 export async function worktreeRemove(
   options: GitOptions,
   params: RunnerRequestParams<"worktree.remove">,
@@ -393,6 +566,7 @@ export async function worktreeRemove(
   });
   const path = worktreeAt(options.root, params.workspace_id, params.project, params.branch);
   if (!path) return { removed: false };
+  if (!params.discard) await assertNothingToLose(dir, path, params.user_id);
   try {
     await gitAt(dir, params.user_id).raw(["worktree", "remove", "--force", path]);
   } catch {

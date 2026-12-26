@@ -18,8 +18,10 @@ import {
   gitMerge,
   gitPush,
   gitStatus,
+  worktreeCommit,
   worktreeCreate,
   worktreeRemove,
+  worktreeStatus,
 } from "../src/git.ts";
 import { PolicyDenied, runnerPolicy } from "../src/policy.ts";
 import { projectDir, setupProject } from "../src/projects.ts";
@@ -353,4 +355,137 @@ describe("landing a branch (task 3.15)", () => {
     },
     30_000,
   );
+});
+
+/**
+ * What an agent wrote and did not commit is in its worktree and nowhere else (ADR-0202): the runner
+ * says what is there, commits it when it is asked to, and does not remove the only copy.
+ */
+describe("what is in a worktree and nowhere else (ADR-0202)", () => {
+  async function worked() {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy() };
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    writeFileSync(join(dir, ".gitignore"), "*.log\n");
+    await gitCommit(opts, { ...ctx, message: "first", author });
+    const branch = "perch/key-1";
+    const { path } = await worktreeCreate(opts, { ...ctx, branch, base: "main" });
+    return { dir, opts, branch, path, at: { ...ctx, branch } };
+  }
+
+  test("a worktree with uncommitted work is not removed, unless it may be discarded", async () => {
+    const { opts, path, at } = await worked();
+    for (const [file, body] of [
+      ["new.txt", "new\n"],
+      ["a.txt", "one and more\n"],
+    ] as const) {
+      writeFileSync(join(path, file), body);
+      await expect(worktreeRemove(opts, at)).rejects.toThrow(/not committed/);
+      expect(readFileSync(join(path, file), "utf8")).toBe(body);
+      git(path, "stash", "-u", "-q");
+    }
+    // What .gitignore hides is no work of anybody's: that never held a worktree back.
+    writeFileSync(join(path, "debug.log"), "noise\n");
+    expect(await worktreeRemove(opts, at)).toEqual({ removed: true });
+
+    const again = await worktreeCreate(opts, at);
+    writeFileSync(join(again.path, "new.txt"), "new\n");
+    expect(await worktreeRemove(opts, { ...at, discard: true })).toEqual({ removed: true });
+    expect(existsSync(again.path)).toBe(false);
+  }, 30_000);
+
+  test("commits no branch has hold a worktree back too", async () => {
+    const { dir, opts, path, at } = await worked();
+    git(path, "checkout", "-q", "--detach");
+    writeFileSync(join(path, "b.txt"), "b\n");
+    git(path, "add", ".");
+    git(path, "-c", "user.name=T", "-c", "user.email=t@perch.test", "commit", "-qm", "adrift");
+    await expect(worktreeRemove(opts, at)).rejects.toThrow(/no branch/);
+    git(dir, "branch", "kept", git(path, "rev-parse", "HEAD"));
+    expect(await worktreeRemove(opts, at)).toEqual({ removed: true });
+  }, 30_000);
+
+  test("the status says where a branch is checked out, and what is not committed there", async () => {
+    const { dir, opts, path, at, branch } = await worked();
+    expect(await worktreeStatus(opts, { ...at, diff: true })).toEqual({
+      path,
+      own: true,
+      branch,
+      files: [],
+      changed: 0,
+    });
+    writeFileSync(join(path, "naïve.txt"), "words\n");
+    git(path, "checkout", "-q", "-b", "elsewhere");
+    const now = await worktreeStatus(opts, { ...at, diff: true });
+    expect(now).toMatchObject({ own: true, branch: "elsewhere", files: ["naïve.txt"], changed: 1 });
+    expect(now.diff).toContain("+words");
+    // Nowhere, and then in the project's own directory.
+    git(dir, "branch", "quiet");
+    expect(await worktreeStatus(opts, { ...ctx, branch: "quiet" })).toMatchObject({
+      path: null,
+      own: false,
+      changed: 0,
+    });
+    writeFileSync(join(dir, "a.txt"), "mine\n");
+    expect(await worktreeStatus(opts, { ...ctx, branch: "main" })).toMatchObject({
+      own: false,
+      branch: "main",
+      files: ["a.txt"],
+    });
+  }, 30_000);
+
+  test("what is committed is what was read", async () => {
+    const { dir, opts, path, at, branch } = await worked();
+    writeFileSync(join(path, "a.txt"), "two\n");
+    writeFileSync(join(path, "b.txt"), "b\n");
+    writeFileSync(join(path, "debug.log"), "noise\n");
+    // Staged by force: git would commit it, so it is in what is read.
+    writeFileSync(join(path, "kept.log"), "wanted\n");
+    git(path, "add", "-f", "kept.log");
+    const read = await worktreeStatus(opts, { ...at, diff: true });
+    expect(read.diff).toContain("+two");
+    expect(read.diff).toContain("+wanted");
+    expect(read.diff).not.toContain("noise");
+    const tree = read.tree ?? "";
+
+    // Something is written after that: it has not been read, so nothing is committed.
+    writeFileSync(join(path, "late.txt"), "late\n");
+    const input = { ...at, tree, message: "KEY-1 a change", author };
+    await expect(worktreeCommit(opts, input)).rejects.toThrow(/changed since/);
+    unlinkSync(join(path, "late.txt"));
+    const made = await worktreeCommit(opts, input);
+    expect(made).toEqual({ commit: git(dir, "rev-parse", branch), branch });
+    expect(git(dir, "log", "-1", "--format=%an %s", branch)).toBe("Perch Tests KEY-1 a change");
+    expect(git(dir, "rev-parse", `${branch}^{tree}`)).toBe(tree);
+    expect(git(dir, "ls-tree", "--name-only", branch).split("\n")).toEqual([
+      ".gitignore",
+      "a.txt",
+      "b.txt",
+      "kept.log",
+    ]);
+    // The project's own directory had no part in it.
+    expect(git(dir, "status", "--porcelain")).toBe("");
+    expect(git(dir, "log", "-1", "--format=%s", "main")).toBe("first");
+  }, 30_000);
+
+  test("a worktree on no branch, or in the middle of a merge, is left to somebody", async () => {
+    const { opts, path, at } = await worked();
+    writeFileSync(join(path, "b.txt"), "b\n");
+    git(path, "checkout", "-q", "--detach");
+    const read = await worktreeStatus(opts, { ...at, diff: true });
+    const input = { ...at, tree: read.tree ?? "", message: "KEY-1", author };
+    await expect(worktreeCommit(opts, input)).rejects.toThrow(/on no branch/);
+    git(path, "checkout", "-q", at.branch);
+
+    git(path, "add", ".");
+    const as = ["-c", "user.name=T", "-c", "user.email=t@perch.test"];
+    git(path, ...as, "commit", "-qm", "b");
+    git(path, "checkout", "-q", "-b", "other", "main");
+    writeFileSync(join(path, "b.txt"), "another b\n");
+    git(path, "add", ".");
+    git(path, ...as, "commit", "-qm", "other b");
+    expect(Bun.spawnSync(["git", ...as, "merge", at.branch], { cwd: path }).exitCode).not.toBe(0);
+    await expect(worktreeStatus(opts, { ...at, diff: true })).rejects.toThrow(/conflict/);
+    await expect(worktreeRemove(opts, at)).rejects.toThrow(/not committed/);
+  }, 30_000);
 });

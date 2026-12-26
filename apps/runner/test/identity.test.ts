@@ -572,7 +572,22 @@ describe.skipIf(!rootOnLinux)(
         ),
       ).rejects.toThrow();
       expect(readFileSync(join(own, "a.txt"), "utf8")).toBe("mine\n");
-      // One Alice made, Bob closes: the ordinary case still works between members.
+      // One Alice made, Bob closes: the ordinary case still works between members, and what she had
+      // not committed is not in his way (ADR-0202).
+      expect(as(ALICE, ["sh", "-c", "echo hers > hers.txt"], made.path).exitCode).toBe(0);
+      const at = { ...ctx, user_id: BOB, branch: "perch/one" };
+      const read = (await services.handlers["worktree.status"]?.({ ...at, diff: true })) as {
+        tree: string;
+        diff: string;
+      };
+      expect(read.diff).toContain("+hers");
+      const author = { name: "Bob", email: "bob@perch.test" };
+      await services.handlers["worktree.commit"]?.({
+        ...at,
+        tree: read.tree,
+        message: "what was left",
+        author,
+      });
       expect(
         await services.handlers["worktree.remove"]?.({
           ...ctx,
