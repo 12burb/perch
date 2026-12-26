@@ -385,7 +385,7 @@ Anybody in the thread can ask an agent bot for something, so what it can reach i
 | Runs as | the bot: a uid and a home of its own, where nobody is signed in | the owner, because that machine serves nobody else |
 | Brain | its own, else the workspace's default for code; the key has to be the workspace's, and one that is somebody's personal key is refused, and says so | its own, else the default for code; any its owner may use |
 | Connections | the workspace's, where they were granted to the bot | those, and its owner's own |
-| Pushes with | a workspace connection | a connection its owner made: a workspace one of theirs, else their own. [Nobody else's token](connections.md#where-its-token-goes-with-git) is given to that machine, and the card says so when there is no other |
+| Pushes with | a workspace connection | a workspace connection, else its owner's own. A machine connected with `perch runner connect` is given [only the tokens of its owner's connections](connections.md#where-its-token-goes-with-git), so there it is one of theirs, and the card says so when there is none |
 | Permission prompts | anybody who may write in the channel | the owner only; the card in the thread names them |
 
 A session an outside bot opens with `sessions.open` follows the same rules, except that it has no
@@ -398,10 +398,11 @@ on it but the bot's owner, and go on as them.
 
 The session's pane and the inbox stay the owner's on either kind of runner. A subscription signed in
 to a CLI belongs to the person who signed in, so an agent bot on a hosted runner needs a brain with a
-workspace key and, to push, a workspace connection. The brain is the bot's own **Brain** setting
-(`brain.profile`, and with `brain.pick` whatever the room chose), as it is for a bot that answers from a
-model. A brain whose credential says *Everyone in the workspace* is on a workspace key; one is made in
-Settings → Brains. A bot with no brain of its own is on the workspace's default for code.
+workspace key and, to push, a workspace connection. The brain is the one its spec names
+(`brain.profile`, or with `brain.pick` whatever the room chose), as it is for a bot that answers from a
+model: set it in the form, in its `bot.yaml`, or with `PATCH …/bots/{bot}`. A brain whose credential
+says *Everyone in the workspace* is on a workspace key; one is made in Settings → Brains. A bot with no
+brain of its own is on the workspace's default for code.
 
 ## Tools from an MCP server
 

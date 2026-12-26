@@ -123,7 +123,12 @@ export class AgentBotsService {
 
   /** The sessions of a bot that was just deleted, which ended with it. */
   async ended(sessions: readonly CodingSession[], why: string, by: ActorContext): Promise<void> {
-    for (const session of sessions) await this.deps.sessions.wasEnded(session, why, by);
+    for (const session of sessions) {
+      await this.deps.sessions.wasEnded(session, why, by).catch((error: unknown) => {
+        // Its row is ended already; the next one still has a round to stop.
+        this.deps.log.warn({ err: error, sessionId: session.id }, "letting go of a session failed");
+      });
+    }
   }
 
   /** Where a person opens it: the project in Code mode with this session in the panel (§4). */

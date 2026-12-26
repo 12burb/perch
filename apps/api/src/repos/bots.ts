@@ -85,10 +85,10 @@ export async function updateBot(db: Db, id: string, values: Partial<NewBot>): Pr
 }
 
 /**
- * Deletes a bot, and ends the sessions it had open, which is what the rows it leaves behind answer
- * with. In one transaction: the delete takes the bot off its sessions' rows, and a session that then
- * named only the bot's owner would go on as them (ADR-0196). The bot's row is locked first, so a
- * session being opened for it is either on the list or refused.
+ * Deletes a bot and ends the sessions it had open, which are the answer. In one transaction: the
+ * delete takes the bot off its sessions' rows, and a session that then named only the bot's owner
+ * would go on as them (ADR-0196). The bot's row is locked first, so a session being opened for it is
+ * either on the list or refused.
  */
 export async function deleteBot(db: Db, id: string, why: string): Promise<CodingSession[]> {
   return db.transaction(async (tx) => {

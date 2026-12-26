@@ -16,19 +16,21 @@ a round that waits on somebody who is away can be stopped by anybody and forked 
 "Needs you" only to the person a session waits for.
 
 An agent bot on a hosted runner now runs as itself: it needs a brain with a workspace key, uses the
-workspace connections it was granted, and pushes with a workspace connection. The brain in an agent
-bot's settings is now the one its sessions run on; until now it was ignored for the default for code. On its owner's own
-machine only the owner answers its permission prompts, and the card in the thread says so. Deleting a
-bot now ends the sessions it had open; fork one to go on with it.
+workspace connections it was granted, and pushes with a workspace connection. On its owner's own
+machine only the owner answers its permission prompts, the card in the thread says so, and it pushes
+with a connection of the owner's. **The brain an agent bot names is now the one its sessions run on**;
+it used to be ignored in favour of the workspace's default for code. Deleting a bot ends the sessions it
+had open; fork one to go on with it.
 
 A project variable that would decide where a model provider is, how an agent CLI is set up, how
-programs reach the network or what they load as they start (`OPENAI_BASE_URL`, `HTTPS_PROXY`,
-`NODE_OPTIONS`, …) is refused with the reason, and one already stored no longer reaches a session or a
-terminal. A command that needs one sets it for itself.
+programs reach the network or what they load, run or write to as they start (`OPENAI_BASE_URL`,
+`DATABRICKS_HOST`, `HTTPS_PROXY`, `NODE_OPTIONS`, `LESS`, `TMPDIR`, …) is refused with the reason, and one
+already stored no longer reaches a session or a terminal. A command that needs one sets it for itself,
+and you can set it for your own terminals in your shell's profile.
 
 The policy's model lists hold for coding sessions, forks, agent bots, inline edits and the codebase
 index, per project and per channel together, when a session is opened and on every turn. **If your
 policy has an `allow` list for models**, a session on an agent's own sign-in (no brain, or one without a
 key) is refused until the list names `engine/default`: add it, or make a brain with a key the default
-for code. Secrets are
-kept out of a transcript however the agent's reply is cut up, and out of the reason a run failed.
+for code. Secrets are kept out of a transcript however the agent's reply is cut up, and out of the
+reason a run failed.
