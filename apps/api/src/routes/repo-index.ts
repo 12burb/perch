@@ -140,6 +140,8 @@ const draftRoute = createRoute({
             .object({
               /** Write it into the project as AGENTS.md rather than only answering with it. */
               save: z.boolean().default(false),
+              /** With save: over the AGENTS.md that is there. Without it, one that is there is a 409. */
+              replace: z.boolean().default(false),
             })
             .openapi("AgentsDraft"),
         },
@@ -250,7 +252,14 @@ export function registerRepoIndex(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
     const markdown = await deps.repoIndex.agentsDraft({ project, link, userId: user.id });
     if (!body.save) return c.json({ markdown, saved_to: null }, 200);
-    await deps.repoIndex.writeDraft({ project, link, userId: user.id, markdown });
-    return c.json({ markdown, saved_to: "AGENTS.md" }, 200);
+    const saved = await deps.repoIndex.writeDraft({
+      project,
+      link,
+      userId: user.id,
+      markdown,
+      replace: body.replace,
+      by: actorOf(c),
+    });
+    return c.json({ markdown, saved_to: saved }, 200);
   });
 }

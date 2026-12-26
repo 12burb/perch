@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInProcessRunner } from "@perch/runner";
@@ -466,6 +466,39 @@ describe("repo intelligence (task 2.17)", () => {
     )) as { status: number; body: { content: string } };
     expect(read.status).toBe(200);
     expect(read.body.content).toBe(draft.body.markdown);
+  }, 60_000);
+
+  test("a draft replaces an AGENTS.md that is there only when it is told to (ADR-0207)", async () => {
+    const onDisk = join(projectsDir, ws, project, "AGENTS.md");
+    const byHand = "# Written by hand\n\nAsk Robin before touching the queue.\n";
+    writeFileSync(onDisk, byHand);
+    const events: string[] = [];
+    booted.bus.subscribe("project.updated", (e) => {
+      if (e.payload.projectId === project) events.push((e.payload.changes ?? []).join(","));
+    });
+    const save = async (json: object) =>
+      (await call(`/api/workspaces/${ws}/projects/${project}/agents-draft`, {
+        method: "POST",
+        json,
+      })) as {
+        status: number;
+        body: { markdown: string; saved_to: string | null; error: { details: unknown } };
+      };
+
+    const refused = await save({ save: true });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.details).toEqual({ reason: "exists", path: "AGENTS.md" });
+    expect(readFileSync(onDisk, "utf8")).toBe(byHand);
+    // Looking at the draft is still only looking.
+    expect((await save({ save: false })).body.saved_to).toBeNull();
+    expect(events).toEqual([]);
+
+    const replaced = await save({ save: true, replace: true });
+    expect(replaced.status).toBe(200);
+    expect(replaced.body.saved_to).toBe("AGENTS.md");
+    expect(readFileSync(onDisk, "utf8")).toBe(replaced.body.markdown);
+    // Said like any other write, so that an open tab follows.
+    expect(events).toEqual(["files"]);
   }, 60_000);
 
   test("a stranger cannot see another workspace's index at all", async () => {

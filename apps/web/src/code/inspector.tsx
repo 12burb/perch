@@ -15,6 +15,8 @@ import { useMutation } from "@tanstack/react-query";
 import { type RefObject, useCallback, useEffect, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { type ContextChip, useContextChips } from "./context-store.ts";
+import { type Dropped, replaceable, useDiscardQuestion } from "./discard.tsx";
+import { useEditorStore } from "./editor-store.ts";
 
 const CLIENT = "perch-inspector";
 const HOST = "perch-inspector-host";
@@ -337,8 +339,9 @@ function Tweak(props: {
     setApplied(null);
   }, [selection.text, selection.classes]);
 
+  const { ask, question } = useDiscardQuestion(props.projectId);
   const write = useMutation({
-    mutationFn: async () =>
+    mutationFn: async (_dropped: Dropped) =>
       unwrap(
         await api.POST("/api/workspaces/{ws}/projects/{project}/element-edit", {
           params: { path: { ws: props.workspaceId, project: props.projectId } },
@@ -349,8 +352,17 @@ function Tweak(props: {
           },
         }),
       ),
-    onSuccess: (result) => setApplied({ path: result.path, diff: result.diff }),
+    onSuccess: (result, dropped) => {
+      setApplied({ path: result.path, diff: result.diff });
+      const stale = replaceable(props.projectId, [result.path], dropped);
+      useEditorStore.getState().reload(props.projectId, stale);
+    },
   });
+  const press = async () => {
+    // `src/app.tsx:42:7`: the file, and where in it.
+    const dropped = await ask([(selection.source ?? "").replace(/(:\d+)+$/, "")]);
+    if (dropped) write.mutate(dropped);
+  };
 
   const changed = text !== selection.text || classes !== selection.classes.join(" ");
 
@@ -383,7 +395,7 @@ function Tweak(props: {
           size="sm"
           // Without a source there is no file to write to: the dev plugin was not in the build.
           disabled={!selection.source || !changed || write.isPending}
-          onClick={() => write.mutate()}
+          onClick={() => void press()}
         >
           {t("inspect.write")}
         </Button>
@@ -407,6 +419,7 @@ function Tweak(props: {
           {applied.diff}
         </pre>
       ) : null}
+      {question}
     </div>
   );
 }

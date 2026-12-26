@@ -34,6 +34,7 @@ import {
 import { getSocket } from "../lib/ws.ts";
 import { useActionQueue } from "./action-store.ts";
 import { type ContextChip, useContextChips, withChips } from "./context-store.ts";
+import { type Dropped, NOTHING, replaceable, useDiscardQuestion } from "./discard.tsx";
 import { editorFor, useEditorStore } from "./editor-store.ts";
 import { useTerminalQueue } from "./terminal-store.ts";
 import { reduceTranscript, type TranscriptRecord } from "./transcript.ts";
@@ -425,10 +426,18 @@ export function SessionPane(props: SessionPaneProps) {
     [act, sessionId, props.onOpenSession],
   );
 
-  /** The disk changed under the editor and the tree: fetch both again. */
+  const { ask, question } = useDiscardQuestion(props.projectId);
+  // A session in a worktree of its own changes the files there, not the ones in the tabs.
+  const elsewhere = Boolean(session.data?.worktree);
+
+  /**
+   * The disk changed under the editor and the tree: fetch both again. With `dropped`, a tab with
+   * other unsaved changes than those keeps them.
+   */
   const filesChanged = useCallback(
-    (paths?: readonly string[]) => {
-      useEditorStore.getState().reload(props.projectId, paths);
+    (paths: readonly string[], dropped?: Dropped) => {
+      const stale = dropped ? replaceable(props.projectId, paths, dropped) : paths;
+      useEditorStore.getState().reload(props.projectId, stale);
       void queryClient.invalidateQueries({ queryKey: fsKey(props.workspaceId, props.projectId) });
       void queryClient.invalidateQueries({ queryKey: ["session", sessionId, "diff"] });
     },
@@ -438,6 +447,8 @@ export function SessionPane(props: SessionPaneProps) {
   const reject = useCallback(
     async (decisions: { path: string; hunk: number; header: string }[]) => {
       if (decisions.length === 0) return;
+      const dropped = elsewhere ? NOTHING : await ask(decisions.map((d) => d.path));
+      if (!dropped) return;
       setReviewing(true);
       setError(null);
       try {
@@ -450,7 +461,7 @@ export function SessionPane(props: SessionPaneProps) {
             },
           }),
         );
-        filesChanged(result.files);
+        filesChanged(result.files, dropped);
         refresh();
       } catch (failure) {
         setError(failure instanceof Error ? failure.message : String(failure));
@@ -460,7 +471,7 @@ export function SessionPane(props: SessionPaneProps) {
         setReviewing(false);
       }
     },
-    [sessionId, scope, filesChanged, refresh, queryClient],
+    [sessionId, scope, elsewhere, ask, filesChanged, refresh, queryClient],
   );
 
   const decide = useCallback(
@@ -505,10 +516,11 @@ export function SessionPane(props: SessionPaneProps) {
         );
         setRestoreTurn(null);
         setAccepted(new Set());
-        filesChanged(result.files);
+        // The dialog has said that what is not saved goes too.
+        filesChanged(result.files, elsewhere ? NOTHING : undefined);
         await catchUp();
       }),
-    [act, sessionId, filesChanged, catchUp],
+    [act, sessionId, elsewhere, filesChanged, catchUp],
   );
 
   const apply = useCallback(
@@ -517,19 +529,23 @@ export function SessionPane(props: SessionPaneProps) {
         const target = block.path ?? editorFor(useEditorStore.getState(), props.projectId).active;
         if (!target) throw new Error(t("session.applyNoTarget"));
         const content = block.code.endsWith("\n") ? block.code : `${block.code}\n`;
-        unwrap(
+        const dropped = await ask([target]);
+        if (!dropped) return;
+        const written = unwrap(
           await api.PUT("/api/workspaces/{ws}/projects/{project}/fs/write", {
             params: { path: { ws: props.workspaceId, project: props.projectId } },
             body: { path: target, content, encoding: "utf8" },
           }),
         );
-        useEditorStore.getState().saved(props.projectId, target, content);
-        filesChanged([target]);
+        if (replaceable(props.projectId, [target], dropped).length > 0) {
+          useEditorStore.getState().saved(props.projectId, target, content, written.version);
+        }
+        filesChanged([target], dropped);
         setNotice(t("session.applied", { path: target }));
         setScope("all");
         setView("changes");
       }),
-    [act, props.projectId, props.workspaceId, filesChanged],
+    [act, ask, props.projectId, props.workspaceId, filesChanged],
   );
 
   useEffect(() => {
@@ -720,6 +736,7 @@ export function SessionPane(props: SessionPaneProps) {
           </Button>
         </div>
       </Dialog>
+      {question}
       {notice ? (
         <p role="status" className="px-3 py-1 text-fg-muted text-xs">
           {notice}

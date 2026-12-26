@@ -10,10 +10,14 @@
  * place you are looking at the repository is the place to be offered one.
  */
 import "@perch/ui/i18n/code";
-import { Badge, Button, EmptyState, Field, Input, t } from "@perch/ui";
+import { Badge, Button, Dialog, EmptyState, Field, Input, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
+import { type Dropped, replaceable, unsaved } from "./discard.tsx";
+import { useEditorStore } from "./editor-store.ts";
+
+const DRAFTED = "AGENTS.md";
 
 function message(error: unknown): string {
   return error instanceof RequestFailed ? error.message : t("common.error");
@@ -39,6 +43,9 @@ export function CodebasePanel(props: {
   const [question, setQuestion] = useState("");
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
+  const [savedTo, setSavedTo] = useState<string | null>(null);
+  /** The project has one already: what a tab holds of it unsaved, while its person is asked. */
+  const [replacing, setReplacing] = useState<Dropped | null>(null);
   const [error, setError] = useState<string | null>(null);
   const key = ["workspace", props.workspaceId, "projects", props.projectId, "index"];
 
@@ -87,18 +94,28 @@ export function CodebasePanel(props: {
   });
 
   const agents = useMutation({
-    mutationFn: async (save: boolean) =>
+    mutationFn: async (how: { save: boolean; replace?: Dropped }) =>
       unwrap(
         await api.POST("/api/workspaces/{ws}/projects/{project}/agents-draft", {
           params: { path: { ws: props.workspaceId, project: props.projectId } },
-          body: { save },
+          body: { save: how.save, replace: how.replace !== undefined },
         }),
       ),
-    onSuccess: (result) => {
+    onMutate: () => setSavedTo(null),
+    onSuccess: (result, how) => {
       setError(null);
       setDraft(result.markdown);
+      setSavedTo(result.saved_to);
+      if (how.replace) {
+        const stale = replaceable(props.projectId, [DRAFTED], how.replace);
+        useEditorStore.getState().reload(props.projectId, stale);
+      }
     },
-    onError: (err) => setError(message(err)),
+    onError: (err) => {
+      if (err instanceof RequestFailed && err.details?.reason === "exists") {
+        setReplacing(unsaved(props.projectId, [DRAFTED]));
+      } else setError(message(err));
+    },
   });
 
   const indexed = (status.data?.chunks ?? 0) > 0;
@@ -128,7 +145,11 @@ export function CodebasePanel(props: {
         <Button onClick={() => index.mutate()} disabled={index.isPending}>
           {index.isPending ? t("codebase.indexing") : t("codebase.index")}
         </Button>
-        <Button variant="ghost" onClick={() => agents.mutate(false)} disabled={agents.isPending}>
+        <Button
+          variant="ghost"
+          onClick={() => agents.mutate({ save: false })}
+          disabled={agents.isPending}
+        >
           {t("codebase.draft")}
         </Button>
       </div>
@@ -201,7 +222,7 @@ export function CodebasePanel(props: {
             className="w-full rounded border border-border bg-surface p-2 font-mono text-xs"
           />
           <div className="flex gap-2">
-            <Button onClick={() => agents.mutate(true)} disabled={agents.isPending}>
+            <Button onClick={() => agents.mutate({ save: true })} disabled={agents.isPending}>
               {t("codebase.draftSave")}
             </Button>
             <Button variant="ghost" onClick={() => setDraft(null)}>
@@ -210,6 +231,36 @@ export function CodebasePanel(props: {
           </div>
         </div>
       ) : null}
+      {savedTo ? (
+        <p role="status" className="text-sm text-success">
+          {t("codebase.draftSaved", { path: savedTo })}
+        </p>
+      ) : null}
+      <Dialog
+        open={replacing !== null}
+        onOpenChange={(open) => {
+          if (!open) setReplacing(null);
+        }}
+        title={t("codebase.replaceTitle", { path: DRAFTED })}
+        description={t(replacing?.size ? "codebase.replaceBodyUnsaved" : "codebase.replaceBody", {
+          path: DRAFTED,
+        })}
+      >
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="ghost" onClick={() => setReplacing(null)}>
+            {t("common.cancel")}
+          </Button>
+          <Button
+            variant="danger"
+            onClick={() => {
+              if (replacing) agents.mutate({ save: true, replace: replacing });
+              setReplacing(null);
+            }}
+          >
+            {t("codebase.replaceConfirm")}
+          </Button>
+        </div>
+      </Dialog>
     </section>
   );
 }

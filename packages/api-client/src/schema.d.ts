@@ -17450,6 +17450,8 @@ export type components = {
         AgentsDraft: {
             /** @default false */
             save: boolean;
+            /** @default false */
+            replace: boolean;
         };
         SpecBotSync: {
             added: string[];

@@ -9470,6 +9470,10 @@
           "save": {
             "type": "boolean",
             "default": false
+          },
+          "replace": {
+            "type": "boolean",
+            "default": false
           }
         }
       },

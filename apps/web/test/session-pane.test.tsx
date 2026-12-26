@@ -1,10 +1,11 @@
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useActionQueue } from "../src/code/action-store.ts";
+import { editorFor, useEditorStore } from "../src/code/editor-store.ts";
 import { api } from "../src/lib/api.ts";
 import { botsQuery, membersQuery, meQuery, sessionQuery } from "../src/lib/queries.ts";
 import { resetSocket } from "../src/lib/ws.ts";
-import { mount } from "./mini-dom.ts";
+import { button, fire, mount, PlainDialog, settled } from "./mini-dom.ts";
 
 /**
  * A session is its owner's to drive (ADR-0196). Everybody else reads it: where the composer would
@@ -14,16 +15,45 @@ import { mount } from "./mini-dom.ts";
 // A stand-in for a module is every later file's too, so the real ones go back at the end.
 const composer = { ...(await import("@perch/ui/composer")) };
 const session = { ...(await import("@perch/ui/session")) };
+const diff = { ...(await import("@perch/ui/diff")) };
+const ui = { ...(await import("@perch/ui")) };
 afterAll(() => {
+  mock.module("@perch/ui", () => ui);
+  mock.module("@perch/ui/diff", () => diff);
   mock.module("@perch/ui/composer", () => composer);
   mock.module("@perch/ui/session", () => session);
 });
 mock.module("@perch/ui/composer", () => ({ Composer: () => <textarea aria-label="composer" /> }));
+mock.module("@perch/ui", () => ({ ...ui, Dialog: PlainDialog }));
+mock.module("@perch/ui/diff", () => ({
+  DiffView: (props: {
+    onDecide?: (path: string, hunk: number, action: "reject") => void;
+    onOpen?: (path: string) => void;
+  }) => (
+    <>
+      <button type="button" onClick={() => props.onDecide?.("a.ts", 0, "reject")}>
+        reject
+      </button>
+      <button type="button" onClick={() => props.onOpen?.("a.ts")}>
+        open
+      </button>
+    </>
+  ),
+}));
 mock.module("@perch/ui/session", () => ({
-  SessionTranscript: (props: { waitingFor?: string; onRestore?: unknown }) => (
-    <pre>
-      {props.waitingFor ?? "you"} {props.onRestore ? "restore" : "no-restore"}
-    </pre>
+  SessionTranscript: (props: {
+    waitingFor?: string;
+    onRestore?: unknown;
+    onApply?: (block: { code: string; path: string }) => void;
+  }) => (
+    <>
+      <pre>
+        {props.waitingFor ?? "you"} {props.onRestore ? "restore" : "no-restore"}
+      </pre>
+      <button type="button" onClick={() => props.onApply?.({ code: "applied", path: "a.ts" })}>
+        apply
+      </button>
+    </>
   ),
   ForkToContinue: (props: { owner: string; bot?: string }) => (
     <section>{`fork of ${props.bot ? `${props.bot}, ` : ""}${props.owner}`}</section>
@@ -41,9 +71,18 @@ const realSocket = globalThis.WebSocket;
 const realGet = api.GET;
 beforeEach(() => {
   Reflect.set(globalThis, "WebSocket", QuietSocket);
-  // The transcript's replay: an empty one. Everything else is already in the query cache.
-  Reflect.set(api, "GET", async () => ({
-    data: { events: [], last_seq: 0 },
+  // The transcript's replay: an empty one; and what the Changes view asks for. Everything else is
+  // already in the query cache.
+  const patch = "--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-before\n+after\n";
+  Reflect.set(api, "GET", async (route: string) => ({
+    data: {
+      events: [],
+      last_seq: 0,
+      checkpoints: [],
+      ...(route.endsWith("/diff")
+        ? { files: [{ path: "a.ts", additions: 1, deletions: 1, patch }] }
+        : {}),
+    },
     response: new Response(null, { status: 200 }),
   }));
 });
@@ -52,13 +91,17 @@ afterEach(() => {
   Reflect.set(api, "GET", realGet);
 });
 
+let client = new QueryClient();
+
 async function pane(options: {
   me: string;
   status?: string;
   botId?: string;
+  worktree?: string;
   onNeedOwnSession?: () => void;
+  onOpenPath?: (path: string) => void;
 }) {
-  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
+  client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
   client.setQueryData(meQuery.queryKey, { id: options.me } as never);
   client.setQueryData(membersQuery("w").queryKey, [{ user_id: "ann", name: "Ann" }] as never);
   client.setQueryData(botsQuery("w").queryKey, [{ id: "dawn", name: "Dawn" }] as never);
@@ -70,6 +113,7 @@ async function pane(options: {
     mode: "build",
     reasoning: "auto",
     title: "Notes",
+    worktree: options.worktree ?? null,
   } as never);
   return mount(
     <QueryClientProvider client={client}>
@@ -80,6 +124,7 @@ async function pane(options: {
         onClose={() => {}}
         onOpenSession={() => {}}
         {...(options.onNeedOwnSession ? { onNeedOwnSession: options.onNeedOwnSession } : {})}
+        {...(options.onOpenPath ? { onOpenPath: options.onOpenPath } : {})}
       />
     </QueryClientProvider>,
   );
@@ -138,4 +183,111 @@ test("a queued action asks for a session of one's own, once, and stays queued fo
   expect(useActionQueue.getState().queued.p).toBe("review");
   await leave(page);
   useActionQueue.getState().take("p");
+});
+
+/** A tab of a.ts with typing nobody saved, and what the pane sent while it was open. */
+async function withTyping(
+  options: { worktree?: string },
+  run: (at: {
+    page: Awaited<ReturnType<typeof pane>>;
+    sent: string[];
+    press: (text: string) => Promise<void>;
+    tab: () => ReturnType<typeof editorFor>["files"][number] | undefined;
+  }) => Promise<void>,
+): Promise<void> {
+  const sent: string[] = [];
+  const answer = (body: object) => async (route: string) => {
+    sent.push(route.slice(route.lastIndexOf("/", route.lastIndexOf("/") - 1)));
+    return { data: body, response: new Response(null, { status: 200 }) };
+  };
+  const real = { PUT: api.PUT, POST: api.POST };
+  Reflect.set(api, "PUT", answer({ bytes: 8, version: "v2" }));
+  Reflect.set(api, "POST", answer({ files: ["a.ts"] }));
+  const store = useEditorStore.getState();
+  store.open("p", "a.ts");
+  store.loaded("p", "a.ts", { content: "after", encoding: "utf8", size: 5, truncated: false });
+  store.edit("p", "a.ts", "after, and a paragraph");
+  const page = await pane({ me: "ann", ...options });
+  try {
+    await run({
+      page,
+      sent,
+      press: async (text) => {
+        await fire(button(page, text), "onClick");
+        await settled(client);
+      },
+      tab: () => editorFor(useEditorStore.getState(), "p").files[0],
+    });
+  } finally {
+    Reflect.set(api, "PUT", real.PUT);
+    Reflect.set(api, "POST", real.POST);
+    useEditorStore.setState({ byProject: {} });
+    await leave(page);
+  }
+}
+
+test("rejecting a hunk of a file with unsaved typing asks first (ADR-0207)", async () => {
+  await withTyping({}, async ({ page, sent, press, tab }) => {
+    await press("Changes");
+    await press("reject");
+    expect(page.all("dialog").map((one) => one.textContent)).toEqual([
+      expect.stringContaining("a.ts"),
+    ]);
+    expect(sent).toEqual([]);
+    await press("Cancel");
+    expect(page.all("dialog")).toHaveLength(0);
+    expect(sent).toEqual([]);
+    expect(tab()).toMatchObject({ content: "after, and a paragraph", loaded: true });
+
+    await press("reject");
+    await press("Discard and go on");
+    expect(sent).toEqual(["/diff/apply"]);
+    // The tab is read again: what is on disk now is what it shows.
+    expect(tab()?.loaded).toBe(false);
+  });
+});
+
+test("applying a code block asks too, and typing that began after the answer stays", async () => {
+  await withTyping({}, async ({ page, sent, press, tab }) => {
+    await press("apply");
+    expect(page.all("dialog")).toHaveLength(1);
+    await press("Cancel");
+    expect(sent).toEqual([]);
+    expect(tab()?.content).toBe("after, and a paragraph");
+
+    await press("apply");
+    Reflect.set(api, "PUT", async () => {
+      sent.push("/fs/write");
+      useEditorStore.getState().edit("p", "a.ts", "typed while it was written");
+      return { data: { bytes: 8, version: "v2" }, response: new Response(null, { status: 200 }) };
+    });
+    await press("Discard and go on");
+    expect(sent).toEqual(["/fs/write"]);
+    // Still what its next save is made from: the file that was there before the block.
+    expect(tab()).toMatchObject({
+      content: "typed while it was written",
+      original: "after",
+      version: null,
+      loaded: true,
+    });
+  });
+});
+
+test("a session in a worktree of its own leaves the tabs, and asks nothing about them", async () => {
+  await withTyping({ worktree: "race-1" }, async ({ page, sent, press, tab }) => {
+    await press("Changes");
+    await press("reject");
+    expect(page.all("dialog")).toHaveLength(0);
+    expect(sent).toEqual(["/diff/apply"]);
+    expect(tab()).toMatchObject({ content: "after, and a paragraph", loaded: true });
+  });
+});
+
+test("Open in the diff is the screen's to do, which is where the file can be seen", async () => {
+  const opened: string[] = [];
+  const page = await pane({ me: "ann", onOpenPath: (path) => opened.push(path) });
+  await fire(button(page, "Changes"), "onClick");
+  await fire(button(page, "open"), "onClick");
+  expect(opened).toEqual(["a.ts"]);
+  await leave(page);
 });
