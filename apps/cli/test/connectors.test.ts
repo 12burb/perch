@@ -73,6 +73,23 @@ describe("perch connectors check (task 3.11)", () => {
     }
   });
 
+  test("one from before git_hosts is usable, and said to be no use for a repository", async () => {
+    const dir = dirWith({
+      acme: GOOD,
+      forge: `${GOOD.replace("id: acme", "id: forge")}git_hosts: [x.test]\n`,
+    });
+    try {
+      const { code, out } = await quietly(() => runConnectors(["check", dir]));
+      expect(code).toBe(0);
+      expect(out.split("\n").filter((line) => line.startsWith("note"))).toEqual([
+        expect.stringContaining("acme: git_hosts"),
+      ]);
+      expect(out).toContain("2 manifests checked, all usable");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("one that would not work fails the command, and says which and why", async () => {
     const dir = dirWith({ acme: GOOD, sloppy: BAD });
     try {

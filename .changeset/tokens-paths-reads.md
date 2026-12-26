@@ -22,8 +22,9 @@ you change it, and the Pull requests tab says why a list was refused instead of 
 The workspace's connection and deploy key are no longer given to a machine a member connected with
 `perch runner connect`: clones that use them run on the workspace's runner, and a push from your own
 machine uses a connection of your own or that machine's git sign-in. If you wrote a connector for a git
-host yourself (a GitLab, a Gitea), add `git_hosts: [your.host]` to its manifest. A runner older than
-this release refuses a push through a connection until its image is updated.
+host yourself (a GitLab, a Gitea), add `git_hosts: [your.host]` to its manifest, also when its
+connections have an API base of their own; `perch connectors check` notes a manifest without it. A
+runner older than this release refuses a push through a connection until its image is updated.
 
 The database panel runs only statements that read: one that calls a function other than PostgreSQL's
 own reading ones is refused, and the message names the function and says what to do. Words like

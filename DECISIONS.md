@@ -7927,6 +7927,8 @@ program is started in. ADR-0171 had written the first one down as the api's to d
 - **One helper, before the mint.** `ConnectionsService.gitCredential` serves clones, pushes, Open PR and
   an agent bot's shipping, `repositoryToken` the calls about pull requests. A wrong host, or a provider
   with no `git_hosts`, is a 422 naming both sides. A clone gets it before there is a project.
+  `perch connectors check` notes a manifest that names none: a note, not a warning, as most providers host
+  no repositories.
 - **A clone goes to the project's address, and a push does not.** So a clone wants the https one, and for a
   push or Open PR the project may be known by its ssh address, as after a clone with the deploy key: the right
   host is enough, and the runner looks at the URL git really pushes to. A name out of somebody's ssh config

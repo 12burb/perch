@@ -306,8 +306,10 @@ This is the manifest harness. It parses the file, then exercises what it claims:
 by its own webhook scheme must verify, the same delivery with one byte changed must not, and
 somebody else's secret must not. It also says when a lane does not add up — an `mcp_oauth` lane with
 no MCP server, a paste lane with no `test_path`, a provider that signs nothing at all. Errors mean
-Perch would not work with the file and exit 1; warnings mean somebody should look. Every connector
-in this repo is put through it in CI.
+Perch would not work with the file and exit 1; warnings mean somebody should look. A note says what a
+connection made with it is no use for: a manifest without `git_hosts` is not one for git, which is right
+for most providers and wrong for a GitLab or a Gitea of your own. Every connector in this repo is put
+through it in CI.
 
 ### What a manifest can say
 
@@ -326,8 +328,9 @@ Beyond the obvious fields:
 | `account_field` | where the test call's answer says who the connection speaks as; a dotted path, for a provider that wraps it — Cloudflare's `result.id`, X's `data.username` |
 
 `api_base` and `mcp_url` can be overridden per connection, which is how a self-hosted Sentry or
-GitLab uses the same manifest as the hosted one. An `api_base` of a connection's own also says where
-its repositories are, in place of `git_hosts`.
+GitLab uses the same manifest as the hosted one. For a connector that has `git_hosts`, an `api_base` of a
+connection's own also says where its repositories are, in place of those hosts. It does not make a git
+host of a connector that has none.
 
 ## Inbound webhooks
 

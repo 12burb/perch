@@ -25,6 +25,8 @@ export type ManifestReport = {
   id: string;
   ok: boolean;
   findings: Finding[];
+  /** What the provider cannot be used for, where that is as likely meant as forgotten. */
+  notes: Omit<Finding, "level">[];
   /** The manifest itself when it parsed, so a caller can go on to use it. */
   manifest: Manifest | null;
 };
@@ -174,6 +176,7 @@ export async function checkManifest(source: string, id?: string): Promise<Manife
       id: id ?? "?",
       ok: false,
       manifest: null,
+      notes: [],
       findings: [
         {
           level: "error",
@@ -235,19 +238,34 @@ export async function checkManifest(source: string, id?: string): Promise<Manife
   }
   findings.push(...(await checkWebhook(manifest)));
 
+  // Most providers host no repositories, so there is nothing to look into. But a connector written
+  // for a GitLab or a Gitea before `git_hosts` was a field has none either, and clones nothing now
+  // (ADR-0200): this is the one place that sees the file before somebody tries.
+  const notes: ManifestReport["notes"] = [];
+  if (manifest.git_hosts.length === 0) {
+    notes.push({
+      field: "git_hosts",
+      message:
+        "none named, so a connection made with this cannot clone, push or open pull requests; a git host needs them",
+    });
+  }
+
   return {
     id: manifest.id,
     ok: findings.every((one) => one.level !== "error"),
     manifest,
     findings,
+    notes,
   };
 }
 
-/** One line per finding, for a person reading a terminal. */
+/** One line per finding and per note, for a person reading a terminal. */
 export function reportLines(report: ManifestReport): string[] {
-  if (report.findings.length === 0) return [`ok    ${report.id}`];
-  return report.findings.map(
-    (one) =>
-      `${one.level === "error" ? "FAIL" : "warn"}  ${report.id}: ${one.field} — ${one.message}`,
-  );
+  const line = (label: string, one: Omit<Finding, "level">) =>
+    `${label}  ${report.id}: ${one.field} — ${one.message}`;
+  return [
+    ...(report.findings.length === 0 ? [`ok    ${report.id}`] : []),
+    ...report.findings.map((one) => line(one.level === "error" ? "FAIL" : "warn", one)),
+    ...report.notes.map((one) => line("note", one)),
+  ];
 }
