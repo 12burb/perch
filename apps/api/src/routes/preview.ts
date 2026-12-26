@@ -45,6 +45,7 @@ import {
   tunnelRequest,
   tunnelSocket,
 } from "../services/preview-tunnel.ts";
+import type { OpenedBy } from "../services/previews.ts";
 import type { WsServer } from "../ws/server.ts";
 
 /**
@@ -72,14 +73,18 @@ type Resolved = {
   port: number;
   path: string;
   prefix?: string;
+  /** Whose right this was opened with, for what stays open after the answer. */
+  by: OpenedBy;
   /**
    * Whether the inspector may be injected into this page (spec §5.6): a member looking at their own
    * workspace's preview, never a share link.
    */
   inspectable: boolean;
   /** Set when a share token or a member's ticket arrived on the query and should become a cookie. */
-  keepShare?: { name: string; token: string; expiresAt: Date };
+  keepShare?: KeepShare;
 };
+
+type KeepShare = { name: string; token: string; expiresAt: Date };
 
 export function registerPreview(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer?: WsServer): void {
   const resolved = new WeakMap<Request, Resolved>();
@@ -91,6 +96,7 @@ export function registerPreview(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer?:
     let upstream: WebSocket | null = null;
     let tunnelled: TunnelSocket | null = null;
     let left = false;
+    let letGo = () => {};
     const backlog: (string | ArrayBuffer)[] = [];
     return {
       onOpen(_evt, ws: WSContext<unknown>) {
@@ -98,6 +104,9 @@ export function registerPreview(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer?:
           ws.close(1011, "no preview target");
           return;
         }
+        letGo = deps.previews.hold(found.by, () =>
+          ws.close(1008, "this preview is no longer yours to open"),
+        );
         if (found.tunnel) {
           // A laptop's port is reached back through the socket it opened (task 1.19).
           const target = found.tunnel;
@@ -167,6 +176,7 @@ export function registerPreview(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer?:
       },
       onClose() {
         left = true;
+        letGo();
         upstream?.close();
         tunnelled?.close();
       },
@@ -181,34 +191,65 @@ export function registerPreview(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer?:
     const workspace = await deps.previews.workspaceOf(target.workspace);
     if (!workspace) throw PerchError.notFound("preview");
     const admission = await admitted(c, deps, workspace, target.port);
-    if (!admission.ok) {
+    if (!admission) {
       throw PerchError.forbidden("this preview is not yours to open", { port: target.port });
     }
+    const { by } = admission;
     const reach = deps.previews.reach(workspace.id, target.port);
-    const out: Resolved =
-      reach.kind === "direct"
-        ? {
-            workspace,
-            target: { host: reach.host, port: reach.port },
-            port: reach.port,
-            path: target.path,
-            inspectable: admission.member === true,
-          }
+    const out: Resolved = {
+      workspace,
+      ...(reach.kind === "direct"
+        ? { target: { host: reach.host, port: reach.port } }
         : {
-            workspace,
             tunnel: {
               link: reach.link,
               port: reach.port,
               workspaceId: workspace.id,
-              userId: admission.userId ?? "",
+              userId: by.userId,
             },
-            port: reach.port,
-            path: target.path,
-            inspectable: admission.member === true,
-          };
+          }),
+      port: reach.port,
+      path: target.path,
+      by,
+      inspectable: admission.member,
+    };
     if (target.mode === "path") out.prefix = `/p/${target.workspace}/${target.port}`;
     if (admission.keepShare) out.keepShare = admission.keepShare;
     return out;
+  }
+
+  /**
+   * An answer that may go on for as long as the page is open, an event stream say, is as open a door
+   * as a socket. One whose length the dev server stated ends by itself.
+   */
+  function held(answer: Response, method: string, by: OpenedBy): Response {
+    if (!answer.body || method === "HEAD" || answer.headers.has("content-length")) return answer;
+    const reader = answer.body.getReader();
+    const letGo = deps.previews.hold(by, () => {
+      reader.cancel().catch(() => {});
+    });
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (!done) return controller.enqueue(value);
+          letGo();
+          controller.close();
+        } catch (error) {
+          letGo();
+          controller.error(error);
+        }
+      },
+      cancel(reason) {
+        letGo();
+        return reader.cancel(reason);
+      },
+    });
+    return new Response(body, {
+      status: answer.status,
+      statusText: answer.statusText,
+      headers: answer.headers,
+    });
   }
 
   /** One preview request: a socket upgrade, or a proxied round trip. */
@@ -241,13 +282,14 @@ export function registerPreview(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer?:
             request: c.req.raw,
             ...(found.prefix ? { prefix: found.prefix } : {}),
           });
+      const live = held(proxied, c.req.method, found.by);
       // §5.6: injected only for an authenticated preview-pane request, and never into a share.
       const answer = found.inspectable
-        ? await withInspector(proxied, {
+        ? await withInspector(live, {
             nonce: crypto.randomUUID(),
             scriptUrl: `${found.prefix ?? ""}${INSPECTOR_PATH}`,
           })
-        : proxied;
+        : live;
       // The share token arrived on the URL; from here on it is a cookie, so the dev server's own
       // links work without it trailing through every address bar. The response is the proxy's own,
       // so the cookie is set on it rather than on the context.
@@ -302,12 +344,10 @@ export function registerPreview(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer?:
 
 /** Who got in, and what to remember them by: the user the request then acts as (§7.6). */
 type Admission = {
-  ok: boolean;
-  /** Who the request runs as on the runner; absent only when nobody got in. */
-  userId?: string;
+  by: OpenedBy;
   /** True for a member of the workspace; false for the holder of a share link (spec §5.6). */
-  member?: boolean;
-  keepShare?: { name: string; token: string; expiresAt: Date };
+  member: boolean;
+  keepShare?: KeepShare;
 };
 
 /**
@@ -320,17 +360,17 @@ async function admitted(
   deps: Deps,
   workspace: Workspace,
   port: number,
-): Promise<Admission> {
+): Promise<Admission | null> {
   const user = c.get("user");
   // An api token gets in as its owner only with the read scope and, if bound, in its own workspace.
   if (user && tokenAllows(c, "read", workspace.id)) {
     const membership = await findMembership(deps.db.db, workspace.id, user.id);
-    if (membership) return { ok: true, userId: user.id, member: true };
+    if (membership) return { by: { workspaceId: workspace.id, userId: user.id }, member: true };
   }
   const url = new URL(c.req.url);
 
-  // A member's ticket (ADR-0084): in wildcard mode the preview has an origin of its own — which is
-  // the point — and Perch's session cookie does not reach it, so the tab that opened the preview
+  // A member's ticket (ADR-0084): the preview has an origin of its own — which is the point — and on
+  // a host of its own Perch's session cookie does not reach it, so the tab that opened the preview
   // brought a short-lived ticket of its own.
   const ticketed = url.searchParams.get(TICKET_QUERY) ?? "";
   const ticket = ticketed || getCookie(c, TICKET_COOKIE) || "";
@@ -339,14 +379,13 @@ async function admitted(
     if (claims && claims.ws === workspace.id && claims.port === port) {
       const membership = await findMembership(deps.db.db, workspace.id, claims.user);
       if (membership) {
-        return ticketed
-          ? {
-              ok: true,
-              userId: claims.user,
-              member: true,
-              keepShare: { name: TICKET_COOKIE, token: ticket, expiresAt: new Date(claims.exp) },
-            }
-          : { ok: true, userId: claims.user, member: true };
+        return {
+          by: { workspaceId: workspace.id, userId: claims.user },
+          member: true,
+          ...(ticketed
+            ? { keepShare: { name: TICKET_COOKIE, token: ticket, expiresAt: new Date(claims.exp) } }
+            : {}),
+        };
       }
     }
   }
@@ -354,15 +393,13 @@ async function admitted(
   const fromQuery = url.searchParams.get(SHARE_QUERY) ?? "";
   const token = fromQuery || getCookie(c, SHARE_COOKIE) || "";
   const share = await deps.previews.shareFor(token, { workspaceId: workspace.id, port });
-  if (!share) return { ok: false };
-  // A shared preview acts for whoever shared it: that is whose runner it is.
-  return fromQuery
-    ? {
-        ok: true,
-        userId: share.createdBy,
-        keepShare: { name: SHARE_COOKIE, token, expiresAt: share.expiresAt },
-      }
-    : { ok: true, userId: share.createdBy };
+  if (!share) return null;
+  return {
+    // A shared preview acts for whoever shared it: that is whose runner it is.
+    by: { workspaceId: workspace.id, userId: share.createdBy, shareId: share.id },
+    member: false,
+    ...(fromQuery ? { keepShare: { name: SHARE_COOKIE, token, expiresAt: share.expiresAt } } : {}),
+  };
 }
 
 /**

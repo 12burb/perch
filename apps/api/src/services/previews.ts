@@ -30,11 +30,12 @@ import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import {
   findShareByHash,
+  getShare,
   insertShare,
   listSharesForProject,
   revokeShare as revokeShareRow,
 } from "../repos/previews.ts";
-import { findWorkspaceById, findWorkspaceBySlug } from "../repos/workspaces.ts";
+import { findMembership, findWorkspaceById, findWorkspaceBySlug } from "../repos/workspaces.ts";
 import { isInProcess, type RegisteredRunner, type RunnerRegistry } from "../runners/registry.ts";
 import { envFor } from "./project-env.ts";
 import { projectRunnerLink } from "./projects.ts";
@@ -73,8 +74,49 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Ports a dev server never means, and Perch should never put a browser in front of. */
 const NEVER = new Set([22, 25, 445, 3306, 5432, 6379, 11434, 27017]);
 
+/** Whose right a preview was opened with: a member's own, or their share's. */
+export type OpenedBy = { workspaceId: string; userId: string; shareId?: string };
+
 export class PreviewService {
-  constructor(private readonly deps: PreviewDeps) {}
+  /** What is still open through a preview, and how to end it. */
+  readonly #open = new Map<OpenedBy, () => void>();
+
+  constructor(private readonly deps: PreviewDeps) {
+    // Who may open a preview is asked when it is opened, and a socket outlives the answer: whoever
+    // stops being let in is let out as well (ADR-0197).
+    deps.bus.subscribe("member.removed", ({ payload }) =>
+      this.#end((by) => by.workspaceId === payload.workspaceId && by.userId === payload.userId),
+    );
+    deps.bus.subscribe("preview.share_revoked", ({ payload }) =>
+      this.#end((by) => by.shareId === payload.shareId),
+    );
+  }
+
+  #end(whose: (by: OpenedBy) => boolean): void {
+    for (const [by, end] of [...this.#open]) if (whose(by)) end();
+  }
+
+  /**
+   * Keeps hold of something that stays open, to end it with the right it was opened by. Returns how
+   * to let go of it. That right is asked about once more, for a removal that landed in between.
+   */
+  hold(by: OpenedBy, end: () => void): () => void {
+    this.#open.set(by, end);
+    this.#stillAllowed(by).then(
+      (allowed) => {
+        if (!allowed && this.#open.has(by)) end();
+      },
+      // The database could not say; the event for a removal still ends it.
+      () => {},
+    );
+    return () => this.#open.delete(by);
+  }
+
+  async #stillAllowed(by: OpenedBy): Promise<boolean> {
+    if (!(await findMembership(this.deps.db, by.workspaceId, by.userId))) return false;
+    if (!by.shareId) return true;
+    return (await getShare(this.deps.db, by.shareId))?.revokedAt === null;
+  }
 
   /** The workspace a preview URL named, by slug or by id — both spellings reach the same place. */
   async workspaceOf(nameOrId: string): Promise<Workspace | null> {
@@ -168,7 +210,10 @@ export class PreviewService {
     });
   }
 
-  /** The share a token opens, if it may open anything here (spec §5.6: expiring, revocable). */
+  /**
+   * The share a token opens, if it may open anything here (spec §5.6: expiring, revocable). It opens
+   * the preview as the member who made it, so it opens nothing once they are not one.
+   */
   async shareFor(
     token: string,
     request: { workspaceId: string; port: number },
@@ -189,7 +234,9 @@ export class PreviewService {
       },
       request,
     );
-    return verdict.ok ? share : null;
+    if (!verdict.ok) return null;
+    const maker = await findMembership(this.deps.db, share.workspaceId, share.createdBy);
+    return maker ? share : null;
   }
 
   async shares(workspace: Workspace, project: Project): Promise<PreviewShare[]> {
