@@ -39,6 +39,34 @@ export function isSecretKey(key: string): boolean {
  * the log's to have (ADR-0206). The message, the status and the address stay.
  */
 const BODIES = new Set(["requestBodyValues", "responseBody", "data", "text", "value"]);
+/** A body shorter than this is nobody's conversation, and could be any word in the line. */
+const SHORTEST_BODY = 8;
+
+/**
+ * The bodies of an error and of those that caused it, as text: an error about an answer that could
+ * not be read quotes the whole of it in its message, which goes into the stack as well.
+ */
+function bodiesOf(error: unknown, seen = new Set<unknown>()): string[] {
+  if (!(error instanceof Error) || seen.has(error)) return [];
+  seen.add(error);
+  const found = bodiesOf(error.cause, seen);
+  for (const [key, item] of Object.entries(error)) {
+    for (const one of Array.isArray(item) ? item : [item]) found.push(...bodiesOf(one, seen));
+    if (!BODIES.has(key) || item === undefined) continue;
+    const text = typeof item === "string" ? item : jsonOf(item);
+    if (text.length >= SHORTEST_BODY) found.push(text);
+  }
+  return found;
+}
+
+function jsonOf(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    // What has no JSON form was not quoted in one.
+    return "";
+  }
+}
 
 function isPlainObject(value: object): boolean {
   const proto = Object.getPrototypeOf(value);
@@ -48,30 +76,41 @@ function isPlainObject(value: object): boolean {
 /**
  * A copy of `value` with every secret-named field replaced, however deep. Errors are serialized
  * first (so what an error carries — a request config with its headers — is walked too), and lose the
- * bodies they carry as well; values with their own JSON form (dates, buffers, URLs) are left to it.
- * The input is never changed.
+ * bodies they carry or quote as well; values with their own JSON form (dates, buffers, URLs) are left
+ * to it. The input is never changed.
  */
 export function scrubSecrets(value: unknown): unknown {
-  return scrub(value, 0, new WeakSet<object>(), false);
+  return scrub(value, 0, new WeakSet<object>(), null);
 }
 
-function scrub(value: unknown, depth: number, seen: WeakSet<object>, inError: boolean): unknown {
+/** `bodies` is what an error may not say, for whatever is inside one, and null for what is not. */
+function scrub(
+  value: unknown,
+  depth: number,
+  seen: WeakSet<object>,
+  bodies: readonly string[] | null,
+): unknown {
+  if (typeof value === "string" && bodies) {
+    return bodies.reduce((text, body) => text.replaceAll(body, CENSOR), value);
+  }
   if (value === null || typeof value !== "object") return value;
   if (seen.has(value)) return "[circular]";
   if (depth > MAX_DEPTH) return "[truncated]";
   if (value instanceof Error) {
-    return scrub(pino.stdSerializers.err(value), depth, seen, true);
+    // The longest first: one may be a part of another.
+    const quoted = [...(bodies ?? []), ...bodiesOf(value)].sort((a, b) => b.length - a.length);
+    return scrub(pino.stdSerializers.err(value), depth, seen, quoted);
   }
   seen.add(value);
   try {
-    if (Array.isArray(value)) return value.map((item) => scrub(item, depth + 1, seen, inError));
+    if (Array.isArray(value)) return value.map((item) => scrub(item, depth + 1, seen, bodies));
     if (!isPlainObject(value) && typeof (value as { toJSON?: unknown }).toJSON === "function") {
       return value;
     }
     const out: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
-      const left = isSecretKey(key) || (inError && BODIES.has(key) && item !== undefined);
-      out[key] = left ? CENSOR : scrub(item, depth + 1, seen, inError);
+      const left = isSecretKey(key) || (bodies && BODIES.has(key) && item !== undefined);
+      out[key] = left ? CENSOR : scrub(item, depth + 1, seen, bodies);
     }
     return out;
   } finally {

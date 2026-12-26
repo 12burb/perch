@@ -156,6 +156,40 @@ describe("a model call that failed says what went wrong, and not what was asked"
     }
   });
 
+  test("an answer that could not be read is not in the line that says so", async () => {
+    const ANSWER = "robin earns more than wren";
+    const messages = [{ role: "user" as const, content: PROMPT }];
+    /** A provider whose answer is not the shape it should be, or is cut off in the middle. */
+    const garbled = (body: string, type: string) =>
+      modelFor({
+        provider: "custom",
+        modelId: "stub-1",
+        baseUrl: "https://models.example.com/v1",
+        fetch: async () => new Response(body, { headers: { "content-type": type } }),
+      });
+    const read = async (model: ReturnType<typeof modelFor>) => {
+      for await (const _ of streamCompletion({ model, messages }).textStream) refused();
+    };
+    const failures = await Promise.all(
+      [
+        complete({ model: garbled(`{"choices": "${ANSWER}"}`, "application/json"), messages }),
+        complete({ model: garbled(`{"choices": ["${ANSWER}"`, "application/json"), messages }),
+        read(garbled(`data: {"choices": "${ANSWER}"}\n\n`, "text/event-stream")),
+        read(garbled(`data: {"choices": ["${ANSWER}"\n\n`, "text/event-stream")),
+      ].map((one) => (one as Promise<unknown>).then(refused, (error: unknown) => error)),
+    );
+    for (const error of failures) {
+      const out = capture();
+      const log = createLogger({ level: "info", destination: out.stream });
+      log.warn({ err: error }, "a streamed completion failed");
+      log.warn({ failure: { of: new Error("the run failed", { cause: error }) } }, "and wrapped");
+      expect(out.lines()).not.toContain(ANSWER);
+      expect(out.lines()).not.toContain(PROMPT);
+      // What was wrong with it is still said.
+      expect(out.lines()).toMatch(/JSON parsing failed|Type validation failed/);
+    }
+  });
+
   test("the status and the address stay, which is what somebody looking needs", async () => {
     const messages = [{ role: "user" as const, content: PROMPT }];
     const out = capture();
