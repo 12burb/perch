@@ -157,3 +157,12 @@ export function onPush(handler: (note: PushNote) => void): () => void {
   navigator.serviceWorker.addEventListener("message", listener);
   return () => navigator.serviceWorker.removeEventListener("message", listener);
 }
+
+/**
+ * What a note links to, the way the router takes it: a path, and its query apart. Handed over in one
+ * piece, a `?message=…` would be part of the channel's name.
+ */
+export function linkOf(url: string): { to: string; search: Record<string, string> } {
+  const { pathname, searchParams } = new URL(url, "https://perch.invalid");
+  return { to: pathname, search: Object.fromEntries(searchParams) };
+}

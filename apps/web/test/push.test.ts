@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { api } from "../src/lib/api.ts";
-import { releaseForSignOut } from "../src/lib/push.ts";
+import { linkOf, releaseForSignOut } from "../src/lib/push.ts";
 
 /**
  * Sign-out releases this device's push subscription (A-wc-11): Perch forgets it while the session
@@ -99,4 +99,12 @@ describe("releaseForSignOut", () => {
     await releaseForSignOut();
     expect(calls).toEqual([]);
   });
+});
+
+test("what a note links to is a path and its query, apart", () => {
+  expect(linkOf("/nest/home/c?message=m")).toEqual({
+    to: "/nest/home/c",
+    search: { message: "m" },
+  });
+  expect(linkOf("/nest/home")).toEqual({ to: "/nest/home", search: {} });
 });

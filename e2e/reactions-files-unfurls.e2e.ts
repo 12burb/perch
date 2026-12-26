@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
-import { createWorkspace, isMobile, signUp, uniqueEmail } from "./helpers.ts";
+import { actionsOf, createWorkspace, isMobile, signUp, uniqueEmail } from "./helpers.ts";
 
 /**
  * Task 2.3 (spec §5.2): what a message carries besides words. An emoji put on it and taken off
@@ -37,7 +37,7 @@ test("react, attach a file, and paste an identifier that unfurls", async ({ page
   const message = flow.getByTestId("message").filter({ hasText: "shipping it" });
   await expect(message).toBeVisible({ timeout: 30_000 });
 
-  await message.getByRole("button", { name: "React", exact: true }).click();
+  await (await actionsOf(message)).getByRole("button", { name: "React", exact: true }).click();
   await page.getByRole("toolbar", { name: "React with" }).getByRole("button").first().click();
   const pill = message.getByTestId("reaction");
   await expect(pill).toHaveCount(1, { timeout: 30_000 });

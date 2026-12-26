@@ -1,4 +1,4 @@
-import { type Browser, expect, type Page } from "@playwright/test";
+import { type Browser, expect, type Locator, type Page } from "@playwright/test";
 
 export const PASSWORD = "correct horse battery staple";
 
@@ -96,4 +96,16 @@ export async function secondBrowser(browser: Browser): Promise<Page> {
 
 export function isMobile(projectName: string): boolean {
   return projectName === "mobile";
+}
+
+/**
+ * What can be done with a message: a toolbar that comes with the pointer, and on a phone, where
+ * nothing hovers, one behind the message's own button.
+ */
+export async function actionsOf(message: Locator): Promise<Locator> {
+  const more = message.getByRole("button", { name: "More actions" });
+  if (await more.isVisible()) {
+    if ((await more.getAttribute("aria-expanded")) !== "true") await more.click();
+  } else await message.hover();
+  return message.getByRole("toolbar", { name: /^Actions on/ });
 }

@@ -1,7 +1,7 @@
 import { Button, t } from "@perch/ui";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { onPush, type PushNote } from "../lib/push.ts";
+import { linkOf, onPush, type PushNote } from "../lib/push.ts";
 
 /**
  * What a push says while the tab is open (task 2.3). The browser draws its own notification when
@@ -41,7 +41,7 @@ export function PushToasts() {
           <p className="text-sm text-fg-muted">{note.body}</p>
           <div className="mt-1 flex items-center gap-2">
             <Link
-              to={note.url}
+              {...linkOf(note.url)}
               className="text-sm text-accent underline"
               onClick={() => setNotes((current) => current.filter((old) => old.tag !== note.tag))}
             >

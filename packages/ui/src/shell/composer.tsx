@@ -57,6 +57,8 @@ export type ComposerProps = {
   className?: string;
   /** What to offer for a `@` or `#` being typed. Without it, nothing is suggested. */
   suggest?: (query: MentionQuery) => Suggestion[];
+  /** For a composer that somebody has just opened: the caret is in it, at the end of its draft. */
+  focusOnMount?: boolean;
 };
 
 const DRAFT_PREFIX = "perch.draft.";
@@ -133,6 +135,13 @@ function waitingAt(key: string): string {
 
 /** The boxes on screen, by place: where a refused message goes back to. */
 const boxes = new Map<string, (refused: string) => void>();
+
+/** Puts words back where they were typed: in that place's box, or in its draft when it has gone. */
+export function putBack(draftKey: string, text: string): void {
+  const box = boxes.get(draftKey);
+  if (box) box(text);
+  else writeDraft(draftKey, joined(text, readDraft(draftKey)));
+}
 
 /**
  * The `@name` or `#name` the caret is inside, if any. A trigger only counts at the start of a word,
@@ -227,11 +236,17 @@ export function Composer(props: ComposerProps) {
       // Refused (the owner says why): what was typed comes back in front of what is there now. It
       // comes back where it was typed, which may no longer be where the box is.
       sendAnswered(from, value);
-      const box = boxes.get(from);
-      if (box) box(value);
-      else writeDraft(from, joined(value, readDraft(from)));
+      putBack(from, value);
     }
   }, [text, place, props.disabled, props.onSend]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when it opens
+  useEffect(() => {
+    if (!props.focusOnMount) return;
+    const el = textareaRef.current;
+    el?.focus();
+    el?.setSelectionRange(el.value.length, el.value.length);
+  }, []);
 
   /** Puts the token in place of what was typed, and leaves a space after it. */
   const accept = useCallback(

@@ -607,34 +607,6 @@ export function channelMembersQuery(workspaceId: string, channelId: string) {
   });
 }
 
-/** A page of a channel, oldest first (task 2.2). */
-export function messagesQuery(workspaceId: string, channelId: string) {
-  return queryOptions({
-    queryKey: ["workspace", workspaceId, "messages", channelId],
-    queryFn: async () =>
-      unwrap(
-        await api.GET("/api/workspaces/{ws}/channels/{channel}/messages", {
-          params: { path: { ws: workspaceId, channel: channelId }, query: { limit: 200 } },
-        }),
-      ).messages,
-    enabled: workspaceId !== "" && channelId !== "",
-  });
-}
-
-/** A thread: its root and everything hanging off it (task 2.2). */
-export function threadQuery(workspaceId: string, rootId: string) {
-  return queryOptions({
-    queryKey: ["workspace", workspaceId, "thread", rootId],
-    queryFn: async () =>
-      unwrap(
-        await api.GET("/api/workspaces/{ws}/messages/{message}/thread", {
-          params: { path: { ws: workspaceId, message: rootId } },
-        }),
-      ).messages,
-    enabled: workspaceId !== "" && rootId !== "",
-  });
-}
-
 /** The services this instance can connect to, with the URLs a wizard needs (task 1.16). */
 export function connectionProvidersQuery(workspaceId: string) {
   return queryOptions({
