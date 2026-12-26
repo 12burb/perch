@@ -12,6 +12,7 @@ import { gitBranchResultSchema, gitPushResultSchema, type RunnerLink } from "@pe
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
+import { sessionsInWorktree } from "../repos/sessions.ts";
 import { findUserById } from "../repos/users.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import type { ConnectionsService, GitCredential } from "./connections.ts";
@@ -593,6 +594,16 @@ export class PullRequestsService {
       throw PerchError.validation(
         `${pr.head.branch} is not on this runner, so there is nothing here to fix`,
         { branch: pr.head.branch },
+      );
+    }
+
+    // One agent at a time in a branch's directory: what the other one has half done would go out
+    // with this answer.
+    const { db } = this.deps.runners;
+    const there = await sessionsInWorktree(db, where.project.id, pr.head.branch);
+    if (there.some((one) => one.status === "running" || one.status === "needs_you")) {
+      throw PerchError.conflict(
+        `an agent is working on ${pr.head.branch} already; wait until it is done, or stop it`,
       );
     }
 

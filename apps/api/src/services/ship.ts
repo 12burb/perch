@@ -175,6 +175,8 @@ export type ShipDeps = {
 export type ShipInput = WorkInput & {
   /** Without one, the work is committed on its branch and left for somebody to push. */
   connectionId?: string | undefined;
+  /** False leaves the work on its branch, for somebody to take from there. */
+  push?: boolean;
   /** What to open the pull request with; null when the branch is one's already. */
   pullRequest: { title: string; body?: string | undefined } | null;
   /**
@@ -226,6 +228,12 @@ export async function ship(deps: ShipDeps, input: ShipInput): Promise<Shipped> {
   };
   if (out.refused) return out;
   if (work.files === 0 && work.commit === null) return { ...out, note: "nothing changed" };
+  if (input.push === false) {
+    return {
+      ...out,
+      note: `on its branch and not pushed, as this bot is set up; git merge ${out.branch} in the project's terminal brings it in`,
+    };
+  }
   let checked: PreflightResult | null;
   let credentials: PushCredential[];
   try {

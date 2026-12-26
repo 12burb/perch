@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
+import { updateSession } from "../src/repos/sessions.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { generateAppKey, type StandInGitHub, startStandInGitHub } from "./fixtures/github.ts";
@@ -336,6 +337,13 @@ describe("the Pull Requests page (task 3.20)", () => {
       body: { events: { event: { type: string; output?: string } }[] };
     };
     expect(after.body.events.map((one) => one.event.output)).toContain(`Pushed to ${BRANCH}.`);
+
+    // One agent at a time on a branch: what another has half done there is not this answer's.
+    await updateSession(booted.db.db, asked.body.session_id, { status: "running" });
+    const busy = await address();
+    expect(busy.status, busy.text).toBe(409);
+    expect(busy.text).toContain(`working on ${BRANCH} already`);
+    await updateSession(booted.db.db, asked.body.session_id, { status: "ended" });
 
     // Asked again with nothing left to change, it pushes nothing and says so.
     const again = await address();

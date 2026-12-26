@@ -49,7 +49,7 @@ import {
   updateEntrant,
   updateRace,
 } from "../repos/races.ts";
-import { getSession } from "../repos/sessions.ts";
+import { getSession, sessionsInWorktree } from "../repos/sessions.ts";
 import { getWorkItem, updateWorkItem } from "../repos/work.ts";
 import { MergeQueueService } from "./merge-queue.ts";
 import type { PolicyService } from "./policy.ts";
@@ -362,10 +362,9 @@ export class RaceService {
       const since = this.ownedSince;
       if (!since) continue;
       if (!session && entrant.updatedAt < since) {
-        const detail = "interrupted by a restart";
         await finishEntrant(this.db, entrant.id, {
           state: "failed",
-          detail,
+          detail: "interrupted by a restart",
           finishedAt: new Date(),
         });
         await this.card(race);
@@ -503,6 +502,9 @@ export class RaceService {
         return;
       }
     }
+    // Somebody who forked its session goes on in the same directory.
+    const forks = await sessionsInWorktree(this.db, race.projectId, session.worktree, session.id);
+    if (!going && forks.length > 0) return;
     await releaseWorktrees(
       this.deps.sessions,
       [session],

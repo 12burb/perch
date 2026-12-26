@@ -22,7 +22,7 @@ import { getChannel } from "../repos/channels.ts";
 import { listConnections } from "../repos/connections.ts";
 import { insertMessage } from "../repos/messages.ts";
 import { listProjects } from "../repos/projects.ts";
-import { getSession } from "../repos/sessions.ts";
+import { getSession, sessionsInWorktree } from "../repos/sessions.ts";
 import { findUserById } from "../repos/users.ts";
 import { findWorkspaceById } from "../repos/workspaces.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
@@ -182,12 +182,15 @@ export class AgentBotsService {
 
   /**
    * Gives an ended session's directory back once its work is on its branch, which stays. One with
-   * something uncommitted in it — the bot was told to leave its work there, or the commit was
-   * refused — is the only place that work is, and is left.
+   * something uncommitted in it, because the commit was refused, is the only place that work is, and
+   * is left.
    */
   private async giveBack(session: CodingSession): Promise<void> {
     if (!session.worktree || !session.channelId) return;
     const { workspaceId, projectId } = session;
+    const { db } = this.deps;
+    // Somebody who forked it goes on in the same directory.
+    if ((await sessionsInWorktree(db, projectId, session.worktree, session.id)).length > 0) return;
     const project = await getProject(this.deps.db, workspaceId, projectId);
     if (!project) return;
     const link = await projectRunnerLink(this.deps.runners, project, session.userId);
@@ -306,7 +309,8 @@ export class AgentBotsService {
       (row) => row.id === where.session.projectId,
     );
     if (!project) return;
-    if (where.bot.spec.pullRequest === false) {
+    const ships = where.bot.spec.pullRequest !== false;
+    if (!ships && !where.session.worktree) {
       await this.post(where, [
         {
           type: "diff_card",
@@ -343,6 +347,7 @@ export class AgentBotsService {
           branch: worktree,
           message: `${said}\n\nOpened from a chat by @${where.bot.handle}.`,
           ...(await this.pushConnection(where.bot, project, as, link)),
+          push: ships,
           pullRequest: { title: said, body: `Asked for in Perch, done by @${where.bot.handle}.` },
           by: { actor: { type: "bot", id: where.bot.id }, meta: {} },
         },

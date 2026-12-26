@@ -544,8 +544,23 @@ describe("agent bots (task 3.7)", () => {
       });
     }
     const shipped = await workOf((await askFor("<@rook> edit the notes")).diff.sessionId);
-    const left = await workOf((await askFor("<@kite> edit the notes")).diff.sessionId);
+    const { diff } = await askFor("<@kite> edit the notes");
+    const left = await workOf(diff.sessionId);
     for (const one of [shipped, left]) expect(existsSync(join(one.dir, "notes.txt"))).toBe(true);
+    // Kite was told not to ship: its work is on its branch, and the card says how to get at it.
+    expect(diff.summary).toBe(`Done. 1 file on ${left.branch}.`);
+    expect(diff.text).toContain(`git merge ${left.branch}`);
+    expect(git(github.bare, "branch", "--list", left.branch)).toBe("");
+    expect(git(left.dir, "status", "--porcelain")).toBe("");
+    // Somebody goes on with another of Rook's as themselves, in the directory it was done in.
+    const { diff: forkedFrom } = await askFor("<@rook> edit the notes for a fork");
+    const forked = await workOf(forkedFrom.sessionId);
+    const fork = await call(`/api/sessions/${forkedFrom.sessionId}/fork`, owner.cookie, {
+      method: "POST",
+    });
+    expect(fork.status, fork.text).toBe(201);
+    // And something came after that, which is nowhere else.
+    writeFileSync(join(left.dir, "later.txt"), "not on any branch\n");
     for (const id of Object.values(bots)) {
       const gone = await call(`/api/workspaces/${ws}/bots/${id}`, owner.cookie, {
         method: "DELETE",
@@ -556,9 +571,9 @@ describe("agent bots (task 3.7)", () => {
     while (existsSync(shipped.dir) && Date.now() < deadline) await Bun.sleep(50);
     expect(existsSync(shipped.dir)).toBe(false);
     expect(git(checkout(), "show", `${shipped.branch}:notes.txt`)).toContain("the agent");
-    // Kite was told to leave its work in the session, so this is the only place it is.
     await Bun.sleep(500);
-    expect(existsSync(join(left.dir, "notes.txt"))).toBe(true);
+    expect(existsSync(join(left.dir, "later.txt"))).toBe(true);
+    expect(existsSync(forked.dir)).toBe(true);
   }, 120_000);
 
   test("a card that sets an agent bot off is data in its prompt, never the prompt", async () => {
