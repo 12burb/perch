@@ -13,6 +13,7 @@ import { type FormEvent, useEffect, useId, useMemo, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { connectionsQuery, gitBranchesQuery, gitStatusQuery } from "../lib/queries.ts";
 import { refreshAfterGit } from "./git-refresh.ts";
+import { RepoAddress } from "./repo-address.tsx";
 
 function message(error: unknown): string {
   return error instanceof RequestFailed ? error.message : t("common.error");
@@ -190,6 +191,8 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
     return (
       <div className="p-3">
         <EmptyState title={t("git.title")} hint={message(status.error)} />
+        {/* The Pull Requests page needs no checkout, and goes by this address. */}
+        <RepoAddress workspaceId={props.workspaceId} projectId={props.projectId} />
       </div>
     );
   }
@@ -244,6 +247,8 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
           </p>
         ) : null}
       </div>
+
+      <RepoAddress workspaceId={props.workspaceId} projectId={props.projectId} />
 
       <div className="flex flex-col gap-1">
         <div className="flex items-center justify-between gap-2">

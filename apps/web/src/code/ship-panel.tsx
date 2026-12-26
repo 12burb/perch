@@ -9,11 +9,12 @@
  */
 import "@perch/ui/i18n/code";
 import { Badge, Button, EmptyState, Field, Input, t } from "@perch/ui";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { shownRows } from "../lib/paged.ts";
 import { channelsQuery, connectionsQuery, projectsQuery } from "../lib/queries.ts";
+import { RepoAddressForm } from "./repo-address.tsx";
 
 function message(error: unknown): string {
   return error instanceof RequestFailed ? error.message : t("common.error");
@@ -40,7 +41,6 @@ const TONE: Record<Deployment["state"], "accent" | "neutral" | "danger" | "succe
 /** The Deploy button, and the one card it keeps up to date. */
 export function DeployPanel(props: { workspaceId: string; projectId: string }) {
   const id = useId();
-  const queryClient = useQueryClient();
   const connections = useQuery(connectionsQuery(props.workspaceId));
   const channels = useQuery(channelsQuery(props.workspaceId));
   const projects = useQuery(projectsQuery(props.workspaceId));
@@ -94,55 +94,22 @@ export function DeployPanel(props: { workspaceId: string; projectId: string }) {
     return () => clearInterval(timer);
   }, [pending, ask]);
 
-  // A git-based deploy needs a repository. A project made empty and pushed somewhere later has one
-  // and has never been able to say so, so the panel asks rather than refusing.
-  const repo = useMutation({
-    mutationFn: async (repoUrl: string) =>
-      unwrap(
-        await api.PATCH("/api/workspaces/{ws}/projects/{project}", {
-          params: { path: { ws: props.workspaceId, project: props.projectId } },
-          body: { repo_url: repoUrl },
-        }),
-      ),
-    onSuccess: async () => {
-      setError(null);
-      await queryClient.invalidateQueries({
-        queryKey: ["workspace", props.workspaceId, "projects"],
-      });
-    },
-    onError: (err) => setError(message(err)),
-  });
-
   if (deployable.length === 0) {
     return <EmptyState title={t("deploy.noConnection")} hint={t("deploy.noConnectionHint")} />;
   }
 
+  // A git-based deploy needs a repository. A project made empty and pushed somewhere later has one
+  // and has never been able to say so, so the panel asks rather than refusing.
   if (project && !project.repo_url) {
     return (
       <section aria-label={t("deploy.title")} className="flex flex-col gap-3 p-2">
         <p className="text-sm text-fg-muted">{t("deploy.noRepo")}</p>
-        <form
-          className="flex flex-wrap items-end gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const value = String(new FormData(event.currentTarget).get("repo_url") ?? "").trim();
-            if (value) repo.mutate(value);
-          }}
-        >
-          <Field id={`${id}-repo`} label={t("deploy.repo")} hint={t("deploy.repoHint")}>
-            {(control) => (
-              <Input {...control} name="repo_url" type="url" required spellCheck={false} />
-            )}
-          </Field>
-          <Button type="submit" disabled={repo.isPending}>
-            {t("common.save")}
-          </Button>
-        </form>
-        {error ? (
-          <p role="alert" className="text-sm text-danger">
-            {error}
-          </p>
-        ) : null}
+        <RepoAddressForm
+          workspaceId={props.workspaceId}
+          projectId={props.projectId}
+          address=""
+          hint={t("deploy.repoHint")}
+        />
       </section>
     );
   }

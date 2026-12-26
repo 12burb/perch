@@ -7931,6 +7931,9 @@ program is started in. ADR-0171 had written the first one down as the api's to d
   push or Open PR the project may be known by its ssh address, as after a clone with the deploy key: the right
   host is enough, and the runner looks at the URL git really pushes to. A name out of somebody's ssh config
   (`github.com-work`) is a host like any other to Perch, and stays refused; the message says so.
+- **The address can be changed where it is shown**, in the Git panel, by everybody who may update the project
+  (`projects.update`, as `PATCH …/projects/{p}` has it). It moves no push: that is still the checkout's
+  remote, and the form says so.
 - **The runner holds the push to it.** A push reaches the checkout's remote, which a member changes in
   a terminal. `git.push` takes `auth: {kind: "connection", token, origins}` (additive to §7.6) and every
   push URL has to be on one of the origins, which ends ADR-0171's trust on first use. It is a kind of
