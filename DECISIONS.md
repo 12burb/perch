@@ -8471,3 +8471,93 @@ have to learn it.
 `refused-form.test.tsx`. Claude's and Codex' ACP agents, Gemini CLI and both CLIs, at the versions in
 `deploy/agents.json`, were run by hand against stand-in providers on one machine: the model asked for
 was the model called, with the brain's key and at the brain's address.
+
+## ADR-0224: What the settings promise is done in every mode, a restore is whole or not at all, and one list says which names are Perch's
+
+**Status:** accepted · **Task:** code review, platform · **Spec:** §1.6, §3.1, §6, §7.1, §8, §9.1 · **Amends:** ADR-0057, ADR-0067, ADR-0093, ADR-0150, ADR-0172, ADR-0175, ADR-0177
+
+**Context.** The parts under everything else each did most of what they said. A query that failed put the
+values it was given into the log. A job was run again while it was still running, and a schedule ended
+with the process that died in it. Laptop mode took the settings for backups and retention and did neither.
+A backup carried the projects and no restore put them back. A name that Perch answered to could not be
+signed in at, because better-auth kept a list of its own.
+
+**Decision.**
+
+*What a failed query was given is told to nobody.* `packages/db/src/errors.ts` says what may be told: the
+statement with its placeholders and the database's reason. The logger takes the values out of whatever is
+on its way to a line, by the error when there is one and by drizzle's wording when there is only a text.
+`detail` and `where`, in which Postgres quotes the row, are left out. A job's `last_error` and what the
+entrypoints print go by the same function. better-auth throws what it did not expect to Perch's handler.
+
+*A claim is renewed, not timed.* A worker renews the lock of the job it runs three times in the lock's
+life, and writes an outcome only while the lock is its own. A cron row that is out of attempts and held by
+nobody starts over at its next occurrence, says why, and is logged; ADR-0175 did that only for a handler
+that failed. `concurrency` is what it says. The supervisor archives projects on a worker of its own.
+
+*One worker for every mode.* `startWorker` has the queues and the schedules that are Perch's, for the api,
+the `worker` entrypoint and laptop mode.
+
+*A stop answers what is running.* The listener refuses new requests with 503 and lets the running ones
+finish within the five seconds they had, then closes. ADR-0177 let the handlers finish and threw their
+answers away.
+
+*A restore has the two halves a backup has.* The api does not mount the projects volume (ADR-0067), so
+`restore-projects`, in the supervisor's container, unpacks the archive, into the volume or not at all.
+`restore` refuses a backup with projects in it until it is told `--without-projects`, and names the other
+command. The files are the supervisor's own afterwards: the uids members had are in the homes volume,
+which no backup has, and a new runner would give them to other people. Laptop mode unpacks a team's
+projects into its data directory. A backup has its name when it is whole and `.partial` until then.
+
+*A restore needs no superuser.* Where the role may not set `session_replication_role`, the foreign keys are
+dropped and made again from `pg_get_constraintdef` in the load's own transaction.
+
+*`--force` is gone from the team restore.* It could not work: two instances share unique keys. Emptying a
+database is the operator's to do, and docs/backups.md has the commands.
+
+*One list of names.* `ownOriginOf` in `apps/api/src/auth/edge.ts` answers for sign-in, for writes with a
+session cookie and for sockets: the public URL's origin, or a page at the very host and port the request
+was addressed to, when that is the public name, a listed one, `localhost` or an IP address. The preview
+domain is not on it. Hosts are compared, since a proxy that ends TLS makes the request plain http; the
+public name itself keeps its scheme.
+
+*Single sign-on joins an account when its owner says so, or when the operator does.* Signed in, somebody
+connects the provider under Settings, Security. `PERCH_OIDC_LINK_BY_EMAIL` (new, off) joins by address
+when the provider says the address is verified. It is off because sign-up is open and checks no address:
+an account somebody made under a colleague's address would be shared with that colleague. The provider is
+no `trustedProviders` entry of better-auth's, which would join on an unverified address.
+
+*Before setup every road to an account is closed*, the provider's callback included.
+
+*Indexes are made in the migration.* `CREATE INDEX CONCURRENTLY` cannot run in the transaction the
+migrations share, and an upgrade with compose has no old api running beside the new one. Building one
+stops writes to its table and not reads, for about a second per million rows. The audit log's queries now
+say `desc nulls last`, as its index does.
+
+*Settings that do nothing are not offered.* `PERCH_S3_*`, `PERCH_ALLOW_LOOPBACK_REDIRECTS` and
+`PERCH_DEFAULT_LOCALE` are in spec §8 and had no code behind them. They are out of `Env` and
+`.env.example`, and an instance that sets one is told at boot.
+
+**Not built, from the spec.** Files in an S3-compatible bucket (§3.1, §8): reads, ranges, deletes and
+backups would all have to know of it. A default locale, and a person's locale and time zone: there is one
+language, and times are the browser's. The columns and the `/api/me` fields stay, and the profile page
+does not ask. Loopback OAuth redirects as a setting: `PERCH_PUBLIC_URL` decides the callback.
+
+**Rejected.** A nightly backup of laptop mode's projects: they are a person's own checkouts beside their
+other files, and the database backup is small enough to keep seven of. Mounting the projects volume in
+the api for a restore. Making a hanging job end: a claim that is renewed keeps one that never returns, and
+how long a bot may take is the bot platform's to say.
+
+**What remains.**
+
+- With an `https` public URL the session cookie is a `__Secure-` one, so a second name needs TLS too.
+  Passkeys, single sign-on and mailed links work at the public URL only.
+- Members' homes are in no backup.
+- The list of actions beside the audit log still reads the workspace's rows.
+- A renewed claim is lost when the database is away for a minute; the job is then run again when it is back.
+- A log pipeline keeps what earlier versions wrote to it.
+
+**Evidence.** `apps/api/test/` (logging, auth, setup, edge, shutdown, backup, backup-volumes, supervisor,
+audit, messages, api), `packages/jobs/test/jobs.test.ts` and `packages/db/test/backup.test.ts` on PGlite
+and Postgres 16, `apps/cli/test/laptop.test.ts`, `apps/web/test/` (sign-in-errors, stale-build), and
+`e2e/auth.e2e.ts` on both viewports.
