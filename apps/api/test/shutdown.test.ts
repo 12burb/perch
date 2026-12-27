@@ -227,6 +227,14 @@ describe("shutting down", () => {
       });
       await post(`/channels/${channel.id}/messages`, { text: "<@wren> hello" });
       await within(began, 10_000, "the answer");
+      // Its row says which message it is writing, for the next boot in case this one is killed.
+      const [run] = await booted.db.db.select().from(schema.botRuns);
+      const [answer] = await booted.db.db
+        .select()
+        .from(schema.messages)
+        .where(eq(schema.messages.authorType, "bot"));
+      expect(answer).toBeDefined();
+      expect(run?.messageId).toBe(answer?.id ?? "");
       await within(shutdown(booted, { server: running }), 12_000, "shutdown");
       expect(failed).toEqual(["interrupted by a restart"]);
     } finally {

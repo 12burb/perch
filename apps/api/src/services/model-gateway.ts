@@ -68,6 +68,8 @@ export type ResolvedKey = {
    * somebody else's provider account (ADR-0206).
    */
   speaker: string | null;
+  /** Whose bot it is a key for, when it is one: what it spends is on their budget too. */
+  ownerId: string | null;
 };
 
 /** What a request asks for that decides which of a provider's APIs it goes to. */
@@ -126,6 +128,8 @@ export class ModelGatewayService {
     if (row.revokedAt) return null;
     if (row.expiresAt && row.expiresAt.getTime() < now.getTime()) return null;
     if (!(await this.subjectIsHere(row))) return null;
+    const bot =
+      row.subjectType === "bot" && row.subjectId ? await getBot(this.db, row.subjectId) : null;
     if (!row.lastUsedAt || now.getTime() - row.lastUsedAt.getTime() > 60_000) {
       await touchVirtualKey(this.db, row.id, now);
     }
@@ -135,6 +139,7 @@ export class ModelGatewayService {
       subjectType: row.subjectType,
       subjectId: row.subjectId,
       speaker: row.subjectType === "user" && row.createdBy === row.subjectId ? row.subjectId : null,
+      ownerId: bot?.ownerId ?? null,
     };
   }
 
@@ -227,6 +232,8 @@ export class ModelGatewayService {
     workspaceId: string;
     actorType: UsageActor;
     actorId?: string | null;
+    /** Whose bot it is, when a bot spent it. */
+    ownerId?: string | null;
     virtualKeyId?: string | null;
     sessionId?: string | null;
     botRunId?: string | null;

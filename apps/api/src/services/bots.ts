@@ -103,6 +103,7 @@ import {
   keepMemory,
   markBotToolCall,
   recallMemories,
+  runWritesTo,
   spending,
   startHop,
   startRun,
@@ -2470,6 +2471,7 @@ export class BotsService {
       if (!input.quiet) {
         const root = await this.say(bot, channel, input.message, PLACEHOLDER, input.askedBy);
         placeholder = root;
+        await runWritesTo(this.deps.db, run.id, root.id);
         // Nothing asked for it, so what it says now is where its thread begins.
         if (!going.threadRootId) {
           await this.inTurn(channel.workspaceId, async () => await this.begins(turn, root));
@@ -2578,6 +2580,7 @@ export class BotsService {
       workspaceId: run.workspaceId,
       actorType: "bot",
       actorId: bot.id,
+      ownerId: bot.ownerId,
       botRunId: run.id,
       provider: profile.provider,
       modelId: profile.modelId,
@@ -3038,6 +3041,24 @@ function noWayOn(kind: BreakerKind, state: ThreadState): string | null {
 /** Why a run was stopped, from the signal that stopped it. */
 function whyStopped(signal: AbortSignal): string {
   return signal.reason instanceof RunStopped ? signal.reason.message : STOPPED_BY_PERSON;
+}
+
+/**
+ * The answer a run was writing when its process was killed says that it is not the whole of it: half
+ * of one reads like a finished one (ADR-0214).
+ */
+export async function sayInterrupted(deps: { db: Db; bus: Bus }, run: BotRun): Promise<void> {
+  const message = run.messageId ? await getMessage(deps.db, run.messageId) : null;
+  if (!message) return;
+  const written = textOf(message.blocks);
+  const text = written === PLACEHOLDER ? INTERRUPTED : withNote(written, INTERRUPTED);
+  const by = { type: "bot" as const, id: run.botId, history: false };
+  if (!(await updateMessageBlocks(deps.db, message, [{ type: "text", text }], by))) return;
+  await deps.bus.publish(
+    "message.updated",
+    { workspaceId: run.workspaceId, channelId: message.channelId, messageId: message.id },
+    botActor(run.botId),
+  );
 }
 
 /** A run that overran its budget, or that ended too soon, says so under its answer. */

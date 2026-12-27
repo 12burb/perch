@@ -19,6 +19,8 @@ const sliceSchema = z
     /** The model, the provider, the actor, the day, or the key — whichever was asked for. */
     key: z.string(),
     calls: z.number().int(),
+    /** How many of those Perch had to count itself, because the provider did not say (ADR-0214). */
+    estimated_calls: z.number().int(),
     input_tokens: z.number().int(),
     output_tokens: z.number().int(),
     cost_usd: z.number(),
@@ -165,6 +167,7 @@ export function registerUsage(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         slices: usage.slices.map((slice) => ({
           key: slice.key,
           calls: slice.calls,
+          estimated_calls: slice.estimatedCalls,
           input_tokens: slice.inputTokens,
           output_tokens: slice.outputTokens,
           cost_usd: Math.round(slice.costUsd * 1e6) / 1e6,

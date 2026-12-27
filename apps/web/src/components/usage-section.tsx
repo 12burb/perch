@@ -122,12 +122,27 @@ export function UsageSection(props: { workspaceId: string; canAdmin: boolean }) 
                     <td className="p-2 text-fg-muted">
                       {slice.input_tokens + slice.output_tokens}
                     </td>
-                    <td className="p-2">${money(slice.cost_usd)}</td>
+                    <td className="p-2">
+                      ${money(slice.cost_usd)}
+                      {slice.estimated_calls > 0 ? (
+                        <span className="text-fg-muted">
+                          {" "}
+                          {t(
+                            slice.estimated_calls < slice.calls
+                              ? "usage.estimated.partly"
+                              : "usage.estimated",
+                          )}
+                        </span>
+                      ) : null}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          {slices.some((slice) => slice.estimated_calls > 0) ? (
+            <p className="text-sm text-fg-subtle">{t("usage.estimated.why")}</p>
+          ) : null}
           {usage.data?.truncated ? (
             <p className="text-sm text-fg-subtle" data-testid="usage-truncated">
               {t("usage.truncated", { count: slices.length })}

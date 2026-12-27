@@ -17,7 +17,20 @@ import type {
   NewBotToolCall,
 } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, asc, desc, eq, gte, inArray, ne, notExists, or, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  ne,
+  notExists,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 
 const {
   bots,
@@ -91,8 +104,8 @@ export async function updateBot(db: Db, id: string, values: Partial<NewBot>): Pr
  * would go on as them (ADR-0196). The bot's row is locked first, so a session being opened for it is
  * either on the list or refused.
  *
- * What it spent is its owner's from here on. A budget finds what somebody's bots cost by the bots
- * they have, and deleting one must not hand that money back (ADR-0206).
+ * What it spent stays on its owner's budget (ADR-0206). The ledger says whose bot it was; a row from
+ * before it did is told here, while there is still a bot to ask.
  */
 export async function deleteBot(db: Db, id: string, why: string): Promise<CodingSession[]> {
   return db.transaction(async (tx) => {
@@ -104,8 +117,14 @@ export async function deleteBot(db: Db, id: string, why: string): Promise<Coding
     if (bot) {
       await tx
         .update(usageEvents)
-        .set({ actorType: "user", actorId: bot.ownerId, updatedAt: new Date() })
-        .where(and(eq(usageEvents.workspaceId, bot.workspaceId), eq(usageEvents.actorId, id)));
+        .set({ ownerId: bot.ownerId, updatedAt: new Date() })
+        .where(
+          and(
+            eq(usageEvents.workspaceId, bot.workspaceId),
+            eq(usageEvents.actorId, id),
+            isNull(usageEvents.ownerId),
+          ),
+        );
     }
     const ended = await tx
       .update(codingSessions)
@@ -251,6 +270,11 @@ export function interruptRuns(db: Db, reason: string): Promise<BotRun[]> {
     .set({ status: "error", endedAt: new Date(), error: reason })
     .where(eq(botRuns.status, "running"))
     .returning();
+}
+
+/** Which message a run writes its answer into. */
+export async function runWritesTo(db: Db, id: string, messageId: string): Promise<void> {
+  await db.update(botRuns).set({ messageId }).where(eq(botRuns.id, id));
 }
 
 /** The chain hops those runs were, ended the same way (spec §5.4's record of every hop). */

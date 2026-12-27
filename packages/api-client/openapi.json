@@ -8292,6 +8292,9 @@
           "calls": {
             "type": "integer"
           },
+          "estimated_calls": {
+            "type": "integer"
+          },
           "input_tokens": {
             "type": "integer"
           },
@@ -8305,6 +8308,7 @@
         "required": [
           "key",
           "calls",
+          "estimated_calls",
           "input_tokens",
           "output_tokens",
           "cost_usd"

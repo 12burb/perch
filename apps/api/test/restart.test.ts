@@ -70,6 +70,9 @@ type Left = {
   race: string;
   unasked: string;
   run: string;
+  /** What two bots had written of their answers: half of one, and nothing yet. */
+  half: string;
+  nothing: string;
   hop: string;
   landing: string;
   waiting: string;
@@ -151,7 +154,25 @@ async function leaveItRunning(db: Db): Promise<Left> {
     .values({ workspaceId, channelId: channel.id, authorType: "user", authorId: owner.id })
     .returning();
   if (!root) throw new Error("no message");
-  const run = await startRun(db, { workspaceId, botId: bot.id, trigger: "mention" });
+  const answering = async (text: string) => {
+    const [message] = await db
+      .insert(schema.messages)
+      .values({
+        workspaceId,
+        channelId: channel.id,
+        threadRootId: root.id,
+        authorType: "bot",
+        authorId: bot.id,
+        blocks: [{ type: "text", text }],
+      })
+      .returning();
+    if (!message) throw new Error("no answer");
+    const messageId = message.id;
+    const run = await startRun(db, { workspaceId, botId: bot.id, trigger: "mention", messageId });
+    return { run, messageId };
+  };
+  const { run, messageId: half } = await answering("Half a sentence and then");
+  const { messageId: nothing } = await answering("…");
   const [hop] = await db
     .insert(schema.botChains)
     .values({
@@ -195,6 +216,8 @@ async function leaveItRunning(db: Db): Promise<Left> {
     race: race.id,
     unasked: unasked.id,
     run: run.id,
+    half,
+    nothing,
     hop: hop.id,
     landing: landing.id,
     waiting: waiting.id,
@@ -273,6 +296,15 @@ describe("a restart (ADR-0165, ADR-0177)", () => {
       expect(run?.status).toBe("error");
       expect(run?.error).toBe(INTERRUPTED);
       expect(run?.endedAt).not.toBeNull();
+      // And what it had written says that it is not the whole answer, which half of one does not show.
+      const said = async (id: string) => {
+        const [row] = await db.select().from(schema.messages).where(eq(schema.messages.id, id));
+        return row?.blocks;
+      };
+      expect(await said(left.half)).toEqual([
+        { type: "text", text: `Half a sentence and then\n\n_${INTERRUPTED}._` },
+      ]);
+      expect(await said(left.nothing)).toEqual([{ type: "text", text: INTERRUPTED }]);
       const [hop] = await db
         .select()
         .from(schema.botChains)
