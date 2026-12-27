@@ -16,7 +16,7 @@ import {
   schema,
 } from "@perch/db";
 import type { ModelRef, SessionEvent } from "@perch/events";
-import { and, asc, count, desc, eq, gt, inArray, max, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, max, ne, or, sql } from "drizzle-orm";
 import { storable } from "./storable.ts";
 
 const { codingSessions, sessionCheckpoints, sessionEvents } = schema;
@@ -301,13 +301,20 @@ export async function findInlineSession(
  * Sessions a restart left mid-round — running, or stopped on a permission — marked `error` with the
  * reason, and returned so the caller can say so on the bus (ADR-0177). Their rounds, pending
  * permissions and engine handles lived in the process that stopped, so nothing else will ever move
- * them on; `error` is the status a person can send a fresh turn from.
+ * them on; `error` is the status a person can send a fresh turn from. So is an unattended session
+ * between rounds: its first turn was about to be sent, or it was about to be let go, and nobody is
+ * going to do either now.
  */
 export function interruptSessions(db: Db, reason: string): Promise<CodingSession[]> {
   return db
     .update(codingSessions)
     .set({ status: "error", statusMessage: reason })
-    .where(inArray(codingSessions.status, ["running", "needs_you"]))
+    .where(
+      or(
+        inArray(codingSessions.status, ["running", "needs_you"]),
+        and(eq(codingSessions.status, "idle"), eq(codingSessions.unattended, true)),
+      ),
+    )
     .returning();
 }
 
@@ -328,6 +335,29 @@ export function workingSessions(db: Db, workspaceId: string): Promise<CodingSess
     )
     .orderBy(asc(codingSessions.startedAt))
     .limit(200);
+}
+
+/**
+ * The sessions that have a branch's worktree to work in: those that can still take a turn, and with
+ * `since` also those that could at that moment.
+ */
+export function sessionsIn(
+  db: Db,
+  projectId: string,
+  worktree: string,
+  since?: Date,
+): Promise<CodingSession[]> {
+  const open = ne(codingSessions.status, "ended");
+  return db
+    .select()
+    .from(codingSessions)
+    .where(
+      and(
+        eq(codingSessions.projectId, projectId),
+        eq(codingSessions.worktree, worktree),
+        since ? or(open, gt(codingSessions.endedAt, since)) : open,
+      ),
+    );
 }
 
 /** Every session that has worked on this item, newest first (task 3.14). */

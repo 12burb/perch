@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, lazy, Suspense, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { type CycleRow, type ModuleRow, relationsQuery, type WorkItemRow } from "../lib/queries.ts";
+import { Uncommitted } from "./uncommitted.tsx";
 
 /**
  * One work item, in the panel (spec §4 "panel work item properties + activity"; task 3.26).
@@ -139,6 +140,8 @@ function OneItem(props: ItemPanelProps) {
           {t("work.close")}
         </Button>
       </header>
+
+      <Uncommitted item={item} />
 
       <section aria-label={t("work.properties")} className="flex flex-col gap-2">
         <h3 className="text-sm font-medium">{t("work.properties")}</h3>

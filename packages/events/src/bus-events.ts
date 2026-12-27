@@ -367,6 +367,8 @@ export const busEventPayloads = {
     branch: z.string(),
     failure: z.string(),
   }),
+  /** Taken out before it landed: by somebody, or because its item was cancelled (ADR-0202). */
+  "merge.cancelled": z.object({ ...ws, projectId: uuid, entryId: uuid, branch: z.string() }),
   "intake.received": z.object({ ...ws, projectId: uuid, workItemId: uuid, source: z.string() }),
   "intake.accepted": z.object({ ...ws, projectId: uuid, workItemId: uuid }),
   "intake.declined": z.object({ ...ws, projectId: uuid, workItemId: uuid }),

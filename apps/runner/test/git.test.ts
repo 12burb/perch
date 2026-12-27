@@ -18,8 +18,10 @@ import {
   gitMerge,
   gitPush,
   gitStatus,
+  worktreeCommit,
   worktreeCreate,
   worktreeRemove,
+  worktreeStatus,
 } from "../src/git.ts";
 import { PolicyDenied, runnerPolicy } from "../src/policy.ts";
 import { projectDir, setupProject } from "../src/projects.ts";
@@ -294,6 +296,97 @@ describe("landing a branch (task 3.15)", () => {
     // and Windows CI needs it (the default five ran out at 5219 ms on run 35147885279).
   }, 30_000);
 
+  /** A branch with one committed file on it, in no worktree: what somebody made in the Git panel. */
+  function branchWith(dir: string, branch: string, file: string, body: string): void {
+    const was = git(dir, "rev-parse", "--abbrev-ref", "HEAD");
+    git(dir, "checkout", "-q", "-b", branch, "main");
+    writeFileSync(join(dir, file), body);
+    git(dir, "add", file);
+    git(dir, "-c", "user.name=T", "-c", "user.email=t@perch.test", "commit", "-qm", file);
+    git(dir, "checkout", "-q", was);
+  }
+
+  test("the project directory stays on the branch somebody is working on, and the base moves", async () => {
+    const { dir, opts } = await repoWithTwoBranches();
+    git(dir, "checkout", "-q", "-b", "robins", "main");
+    writeFileSync(join(dir, "draft.txt"), "half a thought\n");
+    // The first is a fast-forward and the second has to be replayed; neither happens here.
+    for (const branch of ["perch/one", "perch/two"]) {
+      const landed = await gitMerge(opts, { ...ctx, branch, into: "main" });
+      expect(landed).toEqual({ merged: true, head: git(dir, "rev-parse", "main") });
+    }
+    expect(git(dir, "ls-tree", "--name-only", "main").split("\n")).toEqual([
+      "base.txt",
+      "one.txt",
+      "two.txt",
+    ]);
+    expect(git(dir, "rev-parse", "--abbrev-ref", "HEAD")).toBe("robins");
+    expect(existsSync(join(dir, "one.txt"))).toBe(false);
+    expect(readFileSync(join(dir, "draft.txt"), "utf8")).toBe("half a thought\n");
+    // The branch that was replayed is what landed, in the ref and in its own worktree.
+    expect(git(dir, "rev-parse", "perch/two")).toBe(git(dir, "rev-parse", "main"));
+    const own = join(`${dir}.worktrees`, "perch-two");
+    expect(existsSync(join(own, "one.txt"))).toBe(true);
+    expect(git(own, "status", "--porcelain")).toBe("");
+  }, 30_000);
+
+  test("an uncommitted edit in the project directory is not the branch's conflict", async () => {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy() };
+    writeFileSync(join(dir, "README.md"), "# the site\n");
+    await gitCommit(opts, { ...ctx, message: "first", author });
+    for (const name of ["one", "two", "three"]) branchWith(dir, name, `${name}.txt`, `${name}\n`);
+    writeFileSync(join(dir, "README.md"), "# the site, as I would have it\n");
+    for (const branch of ["one", "two"]) {
+      expect(await gitMerge(opts, { ...ctx, branch, into: "main" })).toMatchObject({
+        merged: true,
+      });
+    }
+    // The directory is on the base, so it has what landed, and the edit is as it was.
+    expect(readFileSync(join(dir, "two.txt"), "utf8")).toBe("two\n");
+    expect(git(dir, "status", "--porcelain")).toBe("M README.md");
+    expect(readFileSync(join(dir, "README.md"), "utf8")).toContain("as I would have it");
+    // Where it was replayed is gone again.
+    expect(git(dir, "worktree", "list").split("\n")).toHaveLength(1);
+
+    // A file of theirs where the branch brings one: git leaves it alone, and so nothing lands. That
+    // is not two sides disagreeing, and the agent that wrote the branch could do nothing about it.
+    writeFileSync(join(dir, "three.txt"), "mine\n");
+    const before = git(dir, "rev-parse", "main");
+    const refused = await gitMerge(opts, { ...ctx, branch: "three", into: "main" });
+    expect(refused).toMatchObject({ merged: false, conflict: false });
+    expect(refused.reason).toContain("three.txt");
+    expect(refused.reason).toContain("project directory");
+    expect(git(dir, "rev-parse", "main")).toBe(before);
+    expect(readFileSync(join(dir, "three.txt"), "utf8")).toBe("mine\n");
+  }, 30_000);
+
+  test("a branch with nothing of its own says so, and does not count as landed", async () => {
+    const { dir, opts } = await repoWithTwoBranches();
+    git(dir, "branch", "empty", "main");
+    const refused = await gitMerge(opts, { ...ctx, branch: "empty", into: "main" });
+    expect(refused).toMatchObject({ merged: false, conflict: false });
+    expect(refused.reason).toMatch(/nothing to land/);
+    // And the second time the same branch comes round.
+    expect((await gitMerge(opts, { ...ctx, branch: "perch/one", into: "main" })).merged).toBe(true);
+    expect((await gitMerge(opts, { ...ctx, branch: "perch/one", into: "main" })).merged).toBe(
+      false,
+    );
+  }, 30_000);
+
+  test("a branch checked out in the project directory lands without the directory moving", async () => {
+    const { dir, opts } = await repoWithTwoBranches();
+    branchWith(dir, "mine", "mine.txt", "mine\n");
+    expect((await gitMerge(opts, { ...ctx, branch: "perch/one", into: "main" })).merged).toBe(true);
+    git(dir, "checkout", "-q", "mine");
+    const at = git(dir, "rev-parse", "HEAD");
+    expect((await gitMerge(opts, { ...ctx, branch: "mine", into: "main" })).merged).toBe(true);
+    expect(git(dir, "ls-tree", "--name-only", "main").split("\n")).toContain("mine.txt");
+    expect(git(dir, "rev-parse", "--abbrev-ref", "HEAD")).toBe("mine");
+    expect(git(dir, "rev-parse", "HEAD")).toBe(at);
+    expect(git(dir, "status", "--porcelain")).toBe("");
+  }, 30_000);
+
   test("two branches whose names flatten to one directory never share a checkout", async () => {
     const { root, dir } = await project();
     const opts = { root, policy: runnerPolicy() };
@@ -353,4 +446,199 @@ describe("landing a branch (task 3.15)", () => {
     },
     30_000,
   );
+});
+
+/**
+ * What an agent wrote and did not commit is in its worktree and nowhere else (ADR-0202): the runner
+ * says what is there, commits it when it is asked to, and does not remove the only copy.
+ */
+describe("what is in a worktree and nowhere else (ADR-0202)", () => {
+  const as = ["-c", "user.name=T", "-c", "user.email=t@perch.test"];
+
+  async function worked() {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy() };
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    writeFileSync(join(dir, ".gitignore"), "*.log\n");
+    await gitCommit(opts, { ...ctx, message: "first", author });
+    const branch = "perch/key-1";
+    const { path } = await worktreeCreate(opts, { ...ctx, branch, base: "main" });
+    return { dir, opts, branch, path, at: { ...ctx, branch } };
+  }
+
+  test("a worktree with uncommitted work is not removed, unless it may be discarded", async () => {
+    const { opts, path, at } = await worked();
+    for (const [file, body] of [
+      ["new.txt", "new\n"],
+      ["a.txt", "one and more\n"],
+    ] as const) {
+      writeFileSync(join(path, file), body);
+      await expect(worktreeRemove(opts, at)).rejects.toThrow(/not committed/);
+      expect(readFileSync(join(path, file), "utf8")).toBe(body);
+      git(path, "stash", "-u", "-q");
+    }
+    // What .gitignore hides is no work of anybody's: that never held a worktree back.
+    writeFileSync(join(path, "debug.log"), "noise\n");
+    expect(await worktreeRemove(opts, at)).toEqual({ removed: true });
+
+    const again = await worktreeCreate(opts, at);
+    writeFileSync(join(again.path, "new.txt"), "new\n");
+    expect(await worktreeRemove(opts, { ...at, discard: true })).toEqual({ removed: true });
+    expect(existsSync(again.path)).toBe(false);
+  }, 30_000);
+
+  test("commits no branch has hold a worktree back too", async () => {
+    const { dir, opts, path, at } = await worked();
+    git(path, "checkout", "-q", "--detach");
+    writeFileSync(join(path, "b.txt"), "b\n");
+    git(path, "add", ".");
+    git(path, "-c", "user.name=T", "-c", "user.email=t@perch.test", "commit", "-qm", "adrift");
+    await expect(worktreeRemove(opts, at)).rejects.toThrow(/no branch/);
+    git(dir, "branch", "kept", git(path, "rev-parse", "HEAD"));
+    expect(await worktreeRemove(opts, at)).toEqual({ removed: true });
+  }, 30_000);
+
+  test("the status says where a branch is checked out, and what is not committed there", async () => {
+    const { dir, opts, path, at, branch } = await worked();
+    expect(await worktreeStatus(opts, { ...at, diff: true })).toEqual({
+      path,
+      own: true,
+      branch,
+      files: [],
+      changed: 0,
+    });
+    writeFileSync(join(path, "naïve.txt"), "words\n");
+    git(path, "checkout", "-q", "-b", "elsewhere");
+    const now = await worktreeStatus(opts, { ...at, diff: true });
+    expect(now).toMatchObject({ own: true, branch: "elsewhere", files: ["naïve.txt"], changed: 1 });
+    expect(now.diff).toContain("+words");
+    // Nowhere, and then in the project's own directory.
+    git(dir, "branch", "quiet");
+    expect(await worktreeStatus(opts, { ...ctx, branch: "quiet" })).toMatchObject({
+      path: null,
+      own: false,
+      changed: 0,
+    });
+    // That one is other people's too, so there is nothing to commit for anybody in it.
+    writeFileSync(join(dir, "a.txt"), "mine\n");
+    expect(await worktreeStatus(opts, { ...ctx, branch: "main", diff: true })).toEqual({
+      path: dir,
+      own: false,
+      branch: "main",
+      files: ["a.txt"],
+      changed: 1,
+    });
+  }, 30_000);
+
+  test("what is committed is what was read", async () => {
+    const { dir, opts, path, at, branch } = await worked();
+    writeFileSync(join(path, "a.txt"), "two\n");
+    writeFileSync(join(path, "b.txt"), "b\n");
+    writeFileSync(join(path, "debug.log"), "noise\n");
+    // Staged by force: git would commit it, so it is in what is read.
+    writeFileSync(join(path, "kept.log"), "wanted\n");
+    git(path, "add", "-f", "kept.log");
+    const read = await worktreeStatus(opts, { ...at, diff: true });
+    expect(read.diff).toContain("+two");
+    expect(read.diff).toContain("+wanted");
+    expect(read.diff).not.toContain("noise");
+    const tree = read.tree ?? "";
+
+    // Something is written after that: it has not been read, so nothing is committed.
+    writeFileSync(join(path, "late.txt"), "late\n");
+    const input = { ...at, tree, message: "KEY-1 a change", author };
+    await expect(worktreeCommit(opts, input)).rejects.toThrow(/changed since/);
+    unlinkSync(join(path, "late.txt"));
+    const made = await worktreeCommit(opts, input);
+    expect(made).toEqual({ commit: git(dir, "rev-parse", branch), branch });
+    expect(git(dir, "log", "-1", "--format=%an %s", branch)).toBe("Perch Tests KEY-1 a change");
+    expect(git(dir, "rev-parse", `${branch}^{tree}`)).toBe(tree);
+    expect(git(dir, "ls-tree", "--name-only", branch).split("\n")).toEqual([
+      ".gitignore",
+      "a.txt",
+      "b.txt",
+      "kept.log",
+    ]);
+    // The project's own directory had no part in it.
+    expect(git(dir, "status", "--porcelain")).toBe("");
+    expect(git(dir, "log", "-1", "--format=%s", "main")).toBe("first");
+  }, 30_000);
+
+  test("a worktree on no branch, or in the middle of a merge, is left to somebody", async () => {
+    const { opts, path, at } = await worked();
+    writeFileSync(join(path, "b.txt"), "b\n");
+    git(path, "checkout", "-q", "--detach");
+    const read = await worktreeStatus(opts, { ...at, diff: true });
+    const input = { ...at, tree: read.tree ?? "", message: "KEY-1", author };
+    await expect(worktreeCommit(opts, input)).rejects.toThrow(/on no branch/);
+    git(path, "checkout", "-q", at.branch);
+
+    git(path, "add", ".");
+    git(path, ...as, "commit", "-qm", "b");
+    git(path, "checkout", "-q", "-b", "other", "main");
+    writeFileSync(join(path, "b.txt"), "another b\n");
+    git(path, "add", ".");
+    git(path, ...as, "commit", "-qm", "other b");
+    expect(Bun.spawnSync(["git", ...as, "merge", at.branch], { cwd: path }).exitCode).not.toBe(0);
+    await expect(worktreeStatus(opts, { ...at, diff: true })).rejects.toThrow(/conflict/);
+    await expect(worktreeRemove(opts, at)).rejects.toThrow(/not committed/);
+  }, 30_000);
+
+  test("a repository an agent made inside its worktree is not taken for committed", async () => {
+    const { opts, path, at } = await worked();
+    const app = join(path, "app");
+    git(path, "init", "-q", "-b", "main", "app");
+    writeFileSync(join(app, "app.txt"), "a new app\n");
+    const read = () => worktreeStatus(opts, { ...at, diff: true });
+    // Git will not add one with no commit, and of one with a commit it adds only which commit it is.
+    await expect(read()).rejects.toThrow(/git add failed: .*app\//);
+    git(app, "add", ".");
+    git(app, ...as, "commit", "-qm", "the app");
+    await expect(read()).rejects.toThrow(/only there: app$/);
+    // The agent may have committed that much itself, and then git calls the worktree clean.
+    git(path, "add", ".");
+    git(path, ...as, "commit", "-qm", "add the app");
+    expect((await read()).changed).toBe(0);
+    await expect(worktreeRemove(opts, at)).rejects.toThrow(/only there: app$/);
+    expect(readFileSync(join(app, "app.txt"), "utf8")).toBe("a new app\n");
+  }, 30_000);
+
+  test("a submodule is what its remote has, until somebody works in it", async () => {
+    const { dir, opts, path, at } = await worked();
+    // Pinned to a commit that is on none of the remote's branches any more, as they come to be.
+    const lib = join(dir, "..", "lib");
+    git(dir, "init", "-q", "-b", "main", lib);
+    git(lib, ...as, "commit", "-q", "--allow-empty", "-m", "one");
+    git(lib, "checkout", "-q", "-b", "gone");
+    git(lib, ...as, "commit", "-q", "--allow-empty", "-m", "pinned");
+    const pinned = git(lib, "rev-parse", "HEAD");
+    git(lib, "checkout", "-q", "main");
+    git(lib, "config", "uploadpack.allowAnySHA1InWant", "true");
+    const from = ["-c", "protocol.file.allow=always"];
+    git(path, ...from, "submodule", "--quiet", "add", `file://${lib}`, "lib");
+    const sub = join(path, "lib");
+    git(lib, "branch", "-qD", "gone");
+    git(sub, "update-ref", "-d", "refs/remotes/origin/gone");
+    git(sub, ...from, "fetch", "-q", "origin", pinned);
+    git(sub, "checkout", "-q", pinned);
+
+    const read = await worktreeStatus(opts, { ...at, diff: true });
+    expect(read.diff).toContain(`+Subproject commit ${pinned}`);
+    await worktreeCommit(opts, { ...at, tree: read.tree ?? "", message: "use lib", author });
+    // A commit in it that nobody else has is another matter, and so is one it was moved on to.
+    git(sub, ...as, "commit", "-q", "--allow-empty", "-m", "a fix");
+    await expect(worktreeStatus(opts, { ...at, diff: true })).rejects.toThrow(/only there: lib$/);
+    git(sub, "checkout", "-q", pinned);
+    expect(await worktreeRemove(opts, at)).toEqual({ removed: true });
+  }, 30_000);
+
+  test("a change too large to be read is refused, and not sent", async () => {
+    const { opts, path, at } = await worked();
+    writeFileSync(join(path, "bundle.js"), "a line of what was built\n".repeat(200_000));
+    await expect(worktreeStatus(opts, { ...at, diff: true })).rejects.toThrow(
+      /more than 4 MB of it.*bundle\.js/,
+    );
+    // Whether something is uncommitted is another question, which has a short answer.
+    expect((await worktreeStatus(opts, at)).files).toEqual(["bundle.js"]);
+  }, 30_000);
 });

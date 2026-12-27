@@ -186,7 +186,10 @@ each one resolves paths inside the project directory and goes through the policy
 | `git.push` | `{project, branch?, auth?}` | `{pushed, remote, branch, output}`; `auth` as for a clone (token or ssh key), or `{kind: "connection", token, username?, origins}`: a connection's token and the origins (`https://github.com`) it may be shown to |
 | `git.branch` | `{project, name?, create?}` | `{current, branches, created?}`; switches or creates when `name` is given |
 | `worktree.create` | `{project, branch, base?}` | `{path, branch}` at `<project>.worktrees/<branch>`; one that is there already is answered when git lists it as this project's, and refused otherwise |
-| `worktree.remove` | `{project, branch}` | `{removed}` |
+| `git.merge` | `{project, branch, into?, rebase?}` | `{merged, head?, conflict?, reason?}`; rebases in a worktree of its own and fast-forwards `into`, without switching the project's directory. `conflict` only when the two sides disagree |
+| `worktree.status` | `{project, branch, diff?}` | `{path, own, branch, files, changed, tree?, diff?}`: where the branch is checked out, what is checked out there now and what is not committed; `own` is the directory `worktree.create` gives it. With `diff`, and only for that directory, the tree a commit of all of it would have and its diff against `HEAD`; refused over 4 MB, with merge conflicts, or with a repository inside it that is the only copy of something |
+| `worktree.commit` | `{project, branch, tree, message, author?}` | `{commit, branch}`; commits everything in the branch's own worktree, if it still is that `tree` |
+| `worktree.remove` | `{project, branch, discard?}` | `{removed}`; refused while something in it is uncommitted, committed on no branch, or in a repository inside it and nowhere else, unless `discard` |
 | `ports.list` | | `{ports: [{port, pid?}]}` (Linux: /proc/net/tcp; macOS: lsof; Windows: netstat) |
 | `exec` | `{command, cwd, timeout}` | `{exitCode, stdout, stderr, timedOut, durationMs}` (1 MiB caps; the process tree is killed at the budget) |
 

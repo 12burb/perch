@@ -9,6 +9,7 @@
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import {
   type SavedView,
+  UNCOMMITTED_REASONS,
   VIEW_LAYOUTS,
   viewDisplaySchema,
   viewFiltersSchema,
@@ -67,6 +68,18 @@ const itemSchema = z
     /** The session doing it right now, when one is. */
     session_id: z.uuid().nullable(),
     pr_url: z.string().nullable(),
+    /**
+     * What an agent wrote that is only in its worktree, and why it was not committed (ADR-0202).
+     * `path` is from the project's directory, where a terminal opens.
+     */
+    uncommitted: z
+      .object({
+        branch: z.string(),
+        path: z.string(),
+        reason: z.enum(UNCOMMITTED_REASONS),
+        detail: z.string(),
+      })
+      .nullable(),
     created_at: z.string(),
     updated_at: z.string(),
   })

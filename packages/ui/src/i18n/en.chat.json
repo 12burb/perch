@@ -135,6 +135,7 @@
   "chat.queue.cancelled": "Taken out",
   "chat.queueOnto": "onto {base}",
   "chat.queueChecks": "checks: {command}",
+  "chat.queueAsked": "Its agent has been asked to fix it.",
   "chat.race": "Race",
   "chat.race.running": "Running",
   "chat.race.decided": "Decided",

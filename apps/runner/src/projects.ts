@@ -79,6 +79,7 @@ export function scrubUrl(text: string): string {
  * holds a credential; ADR-0171); throws on a non-zero exit. Returns what git said, both streams
  * scrubbed and trimmed, for a person to read; `raw` returns stdout exactly as git wrote it, for a
  * caller that reads data out of it (a diff's last blank line and its URLs are part of the diff).
+ * With `max`, no more than that many characters are kept, and one more that says there were more.
  */
 export async function runGit(
   args: string[],
@@ -88,26 +89,33 @@ export async function runGit(
     timeoutMs: number;
     user: RunAs;
     raw?: boolean;
+    max?: number;
   },
 ): Promise<string> {
   // A workspace's repositories are its members' together (ADR-0171): see Isolation.git.
   const safe = isolation() ? ["-c", "safe.directory=*"] : [];
   const run = asUser(options.user, ["git", ...safe, ...args], options.env, options.cwd);
-  const proc = Bun.spawn(run.argv, {
-    cwd: options.cwd,
-    env: run.env,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const given = { cwd: options.cwd, env: run.env, stdin: "ignore" } as const;
+  let proc: Bun.Subprocess;
+  let said: [Promise<string>, Promise<string>];
+  if (options.max === undefined) {
+    const all = Bun.spawn(run.argv, { ...given, stdout: "pipe", stderr: "pipe" });
+    proc = all;
+    said = [new Response(all.stdout).text(), new Response(all.stderr).text()];
+  } else {
+    const some = collectOutputs(options.max, (stdout, stderr) =>
+      Bun.spawn(run.argv, { ...given, stdout, stderr }),
+    );
+    proc = some.proc;
+    said = [some.out.text, some.err.text];
+  }
   const timer = setTimeout(() => proc.kill(), options.timeoutMs);
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
+  const [stdout, stderr, exitCode] = await Promise.all([...said, proc.exited]);
   clearTimeout(timer);
-  const verb = args.find((arg) => !arg.startsWith("-") && arg !== "clone") ?? args[0];
+  // What `-c` is given is a setting, not what git was asked to do.
+  const verb =
+    args.find((arg, i) => !arg.startsWith("-") && args[i - 1] !== "-c" && arg !== "clone") ??
+    args[0];
   if (exitCode !== 0) {
     const detail = scrubUrl(stderr.trim().split("\n").slice(-3).join(" ")) || `exit ${exitCode}`;
     throw new Error(`git ${args.includes("clone") ? "clone" : verb} failed: ${detail}`);

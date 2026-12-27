@@ -20,6 +20,7 @@ const entrySchema = z
     id: z.uuid(),
     project_id: z.uuid(),
     work_item_id: z.uuid().nullable(),
+    /** The session that wrote it; once it has failed, the one that was asked to fix it. */
     session_id: z.uuid().nullable(),
     branch: z.string(),
     base: z.string(),
@@ -88,6 +89,20 @@ const addRoute = createRoute({
   },
 });
 
+const cancelRoute = createRoute({
+  method: "delete",
+  path: "/api/workspaces/{ws}/projects/{project}/merge-queue/{entry}",
+  tags: ["work"],
+  summary: "Take a branch out of the queue before its turn; one that is landing answers 409",
+  middleware: [requireUser] as const,
+  security: SESSION_OR_BEARER,
+  request: { params: projectParam.extend({ entry: z.uuid() }) },
+  responses: {
+    200: { description: "It is out", content: { "application/json": { schema: entrySchema } } },
+    ...errorResponses(403, 404, 409),
+  },
+});
+
 export function registerMergeQueue(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   const view = (row: Awaited<ReturnType<Deps["mergeQueue"]["entry"]>>) => {
     if (!row) throw PerchError.notFound("queue entry");
@@ -136,7 +151,8 @@ export function registerMergeQueue(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     let sessionId: string | undefined;
     const item = body.work_item_id ? await deps.work.item(body.work_item_id) : null;
     if (body.work_item_id) {
-      if (!item || item.workspaceId !== ws) throw PerchError.notFound("work item");
+      // This project's, as the branch is: an item from elsewhere would be moved by what happens here.
+      if (!item || item.projectId !== project.id) throw PerchError.notFound("work item");
       // The branch an agent wrote is the worktree its session worked in (task 3.14).
       const sessions = await sessionsForWorkItem(deps.db.db, item.id);
       const worked = sessions.find((one) => one.worktree);
@@ -165,5 +181,15 @@ export function registerMergeQueue(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       ...(body.base ? { base: body.base } : {}),
     });
     return c.json(view(entry), 201);
+  });
+
+  app.openapi(cancelRoute, async (c) => {
+    const { ws, project: projectId, entry: id } = c.req.valid("param");
+    await authorize(c, deps, "work.write", { type: "workspace", id: ws });
+    const entry = await deps.mergeQueue.entry(id);
+    if (!entry || entry.workspaceId !== ws || entry.projectId !== projectId) {
+      throw PerchError.notFound("queue entry");
+    }
+    return c.json(view(await deps.mergeQueue.cancel(entry, actorOf(c))), 200);
   });
 }

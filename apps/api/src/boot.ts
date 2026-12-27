@@ -325,6 +325,8 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   });
   // Work items, and the board that follows the sessions doing them (task 3.13).
   const work = new WorkService({ db, bus, log, sessions });
+  // What an agent left in a worktree and could not be committed is said on the item (ADR-0202).
+  sessions.onWorkKept((session, kept) => work.workKept(session, kept));
   // What the work is planned into: cycles, modules, saved views, relations (task 3.26).
   const planning = new PlanningService({ db, bus, log });
   // And the queue those branches land through, one at a time (task 3.15).
@@ -333,6 +335,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     bus,
     log,
     sessions,
+    work,
     registry: runners,
     ...(options.mergeQueueResumeMs ? { resumeEveryMs: options.mergeQueueResumeMs } : {}),
   });

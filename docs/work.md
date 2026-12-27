@@ -48,7 +48,7 @@ the item follows the session:
 | running | **Running** |
 | asks a permission | **Needs you** |
 | the answer arrives | **Running** |
-| errors | **Needs you** |
+| errors | **Needs you**; the session's owner can send it another turn, or the item can be handed to an agent again |
 | ends | **In review**, and the session link is cleared |
 
 A session opened from a work item **settles when it is done** — it lets go of its runner rather
@@ -56,16 +56,20 @@ than holding one open for a conversation nobody is having, which is what moves t
 different from a session you opened yourself, which waits for your next turn (ADR-0129).
 
 An item that a person has already marked **Done** or **Cancelled** is never dragged back by
-anything on the bus. A person's word is the last one.
+anything on the bus. A person's word is the last one. Such an item still lets go of a session that has
+ended, so once somebody moves it back it can be handed to an agent again.
 
 An item has **one agent at a time**. A second start while the first is still being set up — a double
 click, or the board and a bot at once — is answered `409` rather than opening a second session in
 the same worktree: the item only takes a session while it points at none, in one conditional update
-(ADR-0177).
+(ADR-0177). A session that failed does not hold the item: hand it over again, to another engine if that
+was the trouble, and the failed one is ended.
 
 A session that was mid-round when the api restarted cannot finish: its round lived in the process
 that stopped. The api that boots next marks it **error** with "interrupted by a restart", says so in
-its transcript and on the bus, and the item follows it to **Needs you**. Send it a turn to carry on.
+its transcript and on the bus, and the item follows it to **Needs you**. Send it a turn to carry on, or
+hand the item over again. A session the board had opened and not yet sent its first turn is treated the
+same.
 
 ## A directory of its own
 
@@ -79,12 +83,35 @@ items can run at once and none of them sees another's half-finished edits, becau
 at a different directory — the isolation is git's, not Perch's. And the branch each one is on is
 already the branch a pull request wants.
 
+**What the agent wrote is committed for it** (ADR-0202). An agent edits files and stops, and whether it
+commits is up to it. So when a round ends, however it ended, whatever is uncommitted in the item's
+worktree is committed to the branch, under the name of whoever handed the item over and with the item's
+title as the message. It goes through the same check for secrets as every other commit Perch makes, and
+through the project's own git hooks.
+
+When it cannot be committed (something looks like a credential, a hook says no, the runner is away), it
+stays where it is and the item says so: the card and the panel give the reason and the directory, which
+a terminal reaches from the project's own (`cd ../<project>.worktrees/perch-key-123`), and the API has it
+as `uncommitted: {branch, path, reason, detail}`. Put it right there, or hand the item to an agent again.
+Two reasons need more than a commit. **More than 4 MB** of changes is usually something that was installed
+or built: name it in `.gitignore`. And **a git repository inside the worktree** (some generators make one)
+would be committed as a pointer and not as files: delete its `.git` if the files are the project's, or push
+it somewhere if it is a project of its own.
+
 Closing an item gives the directory back. The **branch stays**: a checkout is a place to work, not
-the work, and a branch with commits on it is still there when somebody wants it. An agent still at
-work in the directory is **stopped first** — its round is cancelled — and the directory goes once
-that round has ended, never from under it (ADR-0177). A project that is
-not yet a repository — an empty one with no commit to branch from — has no worktree to give, and
-the session works in the project directory instead rather than refusing to start.
+the work, and a branch with commits on it is still there when somebody wants it. What is in the
+directory and on no branch is committed first, as above, and a directory whose work cannot be committed
+**is kept**, with the item still saying where. Once that is put right, move the item out of **Done** and
+back, and the directory goes. An agent still at work is **stopped first** — its round is cancelled — and
+the directory goes once that round has ended, never from under it (ADR-0177); nor from under the
+project's checks while the branch is landing, nor from somebody the item was handed to meanwhile. An
+agent that is stopped while the project's tests run is not sent back to fix them. Files that
+`.gitignore` names are nobody's work and go with the directory.
+
+A project that is not yet a repository — an empty one with no commit to branch from — has no worktree to
+give, and the session works in the project directory instead rather than refusing to start. Nothing is
+committed for an agent there, because other people's changes are in that directory too. Closing the item
+stops the agent all the same.
 
 ## Landing what the agents wrote
 
@@ -93,9 +120,13 @@ against yesterday's `main` do not all apply to it. So they land through a **merg
 time, in the order they joined (spec §5.7; task 3.15).
 
 ```
-POST /api/workspaces/{ws}/projects/{p}/merge-queue  {branch} | {work_item_id}
-GET  /api/workspaces/{ws}/projects/{p}/merge-queue
+POST   /api/workspaces/{ws}/projects/{p}/merge-queue  {branch} | {work_item_id}
+GET    /api/workspaces/{ws}/projects/{p}/merge-queue
+DELETE /api/workspaces/{ws}/projects/{p}/merge-queue/{entry}
 ```
+
+A work item has to be the project's own, and a branch has one place in the queue however often it is
+queued. `DELETE` takes a branch out while it waits; one that is landing answers `409`.
 
 For each branch, in turn, run as **the person who queued it** — their runner access and their
 shell, not whoever's branch happened to start the queue moving:
@@ -103,22 +134,40 @@ shell, not whoever's branch happened to start the queue moving:
 1. **The branch has to exist.** The queue lands branches and never makes them: a name that is not a
    branch in the project (a typo, say) fails as `no such branch` instead of being made from the base
    and "landing" nothing.
-2. **The project's checks**, run in the branch's own worktree — the first of `check`, `test`, `ci`
+2. **It has to be finished, and still wanted.** Only what is committed lands, so a branch whose checkout
+   has uncommitted work fails and names the files, before the checks could pass on them. (If your checks
+   leave files behind, put those in `.gitignore`.) A branch whose agent is in the middle of a round fails
+   too; one whose agent has given up on the tests and waits for you does not. One whose item was
+   **cancelled** is taken out, and that is asked again once the checks have run.
+3. **The project's checks**, run in the branch's own worktree — the first of `check`, `test`, `ci`
    or `verify` in `.perch/project.json`'s `run` map. A project that names none has no checks, and
    its branches land on git alone. A project that names one holds every branch to it: a branch the
    checks have nowhere to run for — checked out in the project directory, or one git will not give
-   a worktree — **fails** rather than landing unchecked.
-3. **Rebase onto the base**, so what landed before it is underneath it.
-4. **Fast-forward the base onto it.** Both of those happen as one operation on the runner: two of
-   them racing is what a queue exists to prevent.
+   a worktree — **fails** rather than landing unchecked. A worktree made only for the checks is
+   removed again, so you can check your own branch out afterwards.
+4. **Rebase onto the base**, so what landed before it is underneath it, in a directory made for that and
+   removed again.
+5. **Fast-forward the base onto it.** Both of those happen as one operation on the runner: two of
+   them racing is what a queue exists to prevent. A branch with no commit that the base does not have
+   already fails with **nothing to land**.
+
+**The project directory is not switched.** Whoever has a branch open there stays on it, with whatever they
+have not committed. When it is on the base, it is moved forward the way `git merge --ff-only` does it:
+your uncommitted edits stay as they are, and if they are in files the branch changes, git refuses, the
+base does not move and the entry says which files are in the way.
 
 A branch that will not rebase, or whose checks go red, **does not stop the queue**. It is marked
-with git's own words or the tail of the command's output, its item goes to **Needs you**, and the
-session that wrote it is sent a turn saying what broke. The next branch lands meanwhile. A queue
-that stops at the first red branch is one that a single agent can hold hostage. A failure that is
-not the agent's to fix — no such branch, nowhere to run the checks, the runner — is on the card and
-the item, and the agent is not asked. Nor is it when somebody other than the session's owner queued
-the branch: the agent acts as its owner, so asking it is the owner's to do (ADR-0196).
+with git's own words or the tail of the command's output, its item goes to **Needs you**, and its
+agent is asked to fix it. The next branch lands meanwhile. A queue
+that stops at the first red branch is one that a single agent can hold hostage.
+
+An item's session is over by then, so asking means **a new session** on the same item, branch and engine,
+which is told what broke and what the item is; the item goes to **Running** with it. A session that is
+still open is sent a turn instead. The card says when an agent was asked. It is not asked about a failure
+that is not its to fix — uncommitted work, no such branch, nowhere to run the checks, the runner — nor
+about a branch that belongs to no item and whose session is over. Nor is it when somebody other than the
+session's owner queued the branch: the agent acts as its owner, so asking it is the owner's to do
+(ADR-0196).
 
 The queue **survives a restart**. The api looks at every project's queue a minute after it boots
 and every minute after, so what was waiting lands without anybody queueing something else first; a
@@ -165,8 +214,8 @@ and guessing would be worse than asking.
 
 Then one diff is applied and the rest are discarded. The winner's branch goes into the merge queue
 like any other branch, so it meets the same checks and the same one-at-a-time landing. Every other
-entrant gives its directory back and **keeps its branch**: what the engine that lost was thinking
-is still there to look at. An entrant still mid-round when somebody picks is stopped first, and its
+entrant gives its directory back and **keeps its branch**, with what was only in the directory committed
+to it first: what the engine that lost was thinking is still there to look at. An entrant still mid-round when somebody picks is stopped first, and its
 directory goes once its round has ended.
 
 The thread gets one **race card**, rewritten in place — a row per engine with its diff, its cost
@@ -180,7 +229,8 @@ the board has to work on a phone. Columns scroll on their own and the board asks
 items: past that, the answer is a filter rather than more cards.
 
 The board is live. It subscribes to the workspace topic and refetches on any `work_item.*` event,
-so a card moves under you while an agent works.
+so a card moves under you while an agent works. Everything that moves an item says so with one: a person,
+its session, the merge queue, a race, and a cycle or a module being closed or removed.
 
 ## What a bot hears
 

@@ -604,8 +604,8 @@ export function registerPlanning(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   });
 
   app.openapi(deleteModuleRoute, async (c) => {
-    const { module } = await moduleIn(c, c.req.valid("param").id, "work.write");
-    await deps.planning.removeModule(module);
+    const { module, project: owner } = await moduleIn(c, c.req.valid("param").id, "work.write");
+    await deps.planning.removeModule(owner.workspaceId, module, actorOf(c));
     return c.body(null, 204);
   });
 

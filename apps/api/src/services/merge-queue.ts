@@ -23,6 +23,10 @@
  * not there fails rather than being made from the base, and each entry runs as the person who
  * queued it. The queue also survives a restart: the api picks up what was waiting when it boots and
  * looks again on a timer, so a queue never waits on somebody queueing something else.
+ *
+ * What lands is what is committed, and what is still wanted (ADR-0202): a branch with work that is
+ * not committed, or with nothing of its own, says so instead of landing; so does one whose agent is
+ * still at it; and one whose item was cancelled, or that somebody took out, does not land.
  */
 import type { Bus } from "@perch/bus";
 import type {
@@ -40,11 +44,13 @@ import {
   gitMergeResultSchema,
   type RunnerLink,
   worktreeCreateResultSchema,
+  worktreeStatusResultSchema,
 } from "@perch/events";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
-import { PerchError } from "../errors.ts";
+import { isUniqueViolation, PerchError } from "../errors.ts";
 import {
+  cancelWaiting,
   claimNext,
   enqueue,
   getEntry,
@@ -57,18 +63,20 @@ import {
 } from "../repos/merge.ts";
 import { insertMessage, updateMessageBlocks } from "../repos/messages.ts";
 import { findProject } from "../repos/projects.ts";
-import { getSession } from "../repos/sessions.ts";
-import { getWorkItem, updateWorkItem } from "../repos/work.ts";
+import { getSession, sessionsIn } from "../repos/sessions.ts";
+import { getWorkItem } from "../repos/work.ts";
 import { projectRunnerLink } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
 import type { SessionService } from "./sessions.ts";
-import { identifierOf } from "./work.ts";
+import { atWork, identifierOf, type WorkService } from "./work.ts";
 
 export type MergeQueueDeps = {
   db: DbHandle;
   bus: Bus;
   log: Logger;
   sessions: SessionService;
+  /** The board: an item is moved, and handed back to an agent, through it. */
+  work: Pick<WorkService, "moveTo" | "startSession" | "releaseIfOver">;
   registry: Parameters<typeof projectRunnerLink>[0]["registry"];
   queueCheckTimeoutMs?: number;
   /** How often a started queue looks for work nothing is moving (default a minute). */
@@ -121,20 +129,31 @@ export class MergeQueueService {
     return null;
   }
 
-  /** Put a branch in the queue. The same branch twice is the place it already had. */
+  /**
+   * Put a branch in the queue. The same branch twice is the place it already had, and the unique
+   * index is what says so to two presses at the same moment (ADR-0202).
+   */
   async add(input: QueueRequest): Promise<MergeQueueEntry> {
     const already = await waitingFor(this.db, input.project.id, input.branch);
     if (already) return already;
-    const entry = await enqueue(this.db, {
-      workspaceId: input.project.workspaceId,
-      projectId: input.project.id,
-      branch: input.branch,
-      base: input.base ?? input.project.defaultBranch,
-      requestedBy: input.userId,
-      ...(input.workItem ? { workItemId: input.workItem.id } : {}),
-      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-      ...(input.workItem?.threadRootId ? { threadRootId: input.workItem.threadRootId } : {}),
-    });
+    let entry: MergeQueueEntry;
+    try {
+      entry = await enqueue(this.db, {
+        workspaceId: input.project.workspaceId,
+        projectId: input.project.id,
+        branch: input.branch,
+        base: input.base ?? input.project.defaultBranch,
+        requestedBy: input.userId,
+        ...(input.workItem ? { workItemId: input.workItem.id } : {}),
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        ...(input.workItem?.threadRootId ? { threadRootId: input.workItem.threadRootId } : {}),
+      });
+    } catch (error) {
+      if (!isUniqueViolation(error, "merge_queue_branch_idx")) throw error;
+      const theirs = await waitingFor(this.db, input.project.id, input.branch);
+      if (theirs) return theirs;
+      throw PerchError.conflict("that branch was in the queue a moment ago; queue it again");
+    }
     await this.deps.bus.publish(
       "merge.queued",
       {
@@ -149,6 +168,34 @@ export class MergeQueueService {
     await this.card(entry, input.project);
     this.pump(input.project.id);
     return entry;
+  }
+
+  /** Take a branch out before its turn. One that is landing, or over, is past that. */
+  async cancel(entry: MergeQueueEntry, by: ActorContext): Promise<MergeQueueEntry> {
+    const out = await cancelWaiting(this.db, entry.id);
+    if (!out) {
+      const now = await getEntry(this.db, entry.id);
+      throw PerchError.conflict(`that branch is not waiting any more: it is ${now?.state}`, {
+        state: now?.state,
+      });
+    }
+    await this.takenOut(out, by);
+    return out;
+  }
+
+  private async takenOut(entry: MergeQueueEntry, by: ActorContext): Promise<void> {
+    await this.deps.bus.publish(
+      "merge.cancelled",
+      {
+        workspaceId: entry.workspaceId,
+        projectId: entry.projectId,
+        entryId: entry.id,
+        branch: entry.branch,
+      },
+      by,
+    );
+    const project = await findProject(this.db, entry.workspaceId, entry.projectId);
+    if (project) await this.card(entry, project);
   }
 
   /**
@@ -222,12 +269,14 @@ export class MergeQueueService {
             "the landing was interrupted and never finished; queue the branch again",
             SYSTEM,
           );
+          await this.letGo(stale);
         }
         for (;;) {
           if (await landing(this.db, projectId)) return;
           const entry = await claimNext(this.db, projectId);
           if (!entry) return;
           await this.land(entry);
+          await this.letGo(entry);
         }
       } catch (error) {
         this.deps.log.error({ err: error, projectId }, "the merge queue stopped");
@@ -236,6 +285,16 @@ export class MergeQueueService {
         for (const wake of this.idle.splice(0)) wake();
       }
     })();
+  }
+
+  /** Whoever closed the item while its branch was landing is waiting for its directory to go. */
+  private async letGo(entry: MergeQueueEntry): Promise<void> {
+    if (!entry.workItemId) return;
+    try {
+      await this.deps.work.releaseIfOver(entry.workItemId);
+    } catch (error) {
+      this.deps.log.warn({ err: error, entryId: entry.id }, "a worktree was not given back");
+    }
   }
 
   /** One branch: rebase it onto the base, run the checks, land it. Any of the three can say no. */
@@ -254,6 +313,7 @@ export class MergeQueueService {
       await this.failed(entry, "runner", "nobody is left to land it as; queue it again", by);
       return;
     }
+    if (!(await this.wanted(entry, by))) return;
     await this.deps.bus.publish(
       "merge.landing",
       {
@@ -299,6 +359,47 @@ export class MergeQueueService {
       }
     }
 
+    // What lands is what is committed. Files in the branch's checkout that are not would pass the
+    // checks and stay behind, and a checkout that has gone on to another branch would have the
+    // checks run on that one.
+    let made = false;
+    try {
+      const raw = await runnerCall(link, "worktree.status", {
+        workspace_id: entry.workspaceId,
+        user_id: userId,
+        project: project.id,
+        branch: entry.branch,
+      });
+      const status = worktreeStatusResultSchema.parse(raw);
+      made = status.path === null;
+      if (status.path && status.branch !== entry.branch) {
+        const now = status.branch ? `on \`${status.branch}\`` : "on no branch";
+        await this.failed(
+          entry,
+          "runner",
+          `the worktree of \`${entry.branch}\` is ${now} now, so what is in it would not land`,
+          by,
+        );
+        return;
+      }
+      if (status.changed > 0) {
+        const more = status.changed > 5 ? ` and ${status.changed - 5} more` : "";
+        await this.failed(
+          entry,
+          "runner",
+          `there is work on \`${entry.branch}\` that is not committed, and only what is committed lands: ${status.files.slice(0, 5).join(", ")}${more}. Commit it, or have \`.gitignore\` name it if it is what the checks leave behind, and queue the branch again`,
+          by,
+        );
+        return;
+      }
+    } catch (error) {
+      // A runner from before there was such a question lands as it did.
+      if (!(error instanceof PerchError && error.details?.reason === "method_not_found")) {
+        await this.failed(entry, "runner", message(error), by);
+        return;
+      }
+    }
+
     // The checks first, on the branch as it stands: a branch that is already broken should not
     // move the base at all, and rebasing it first would only tell us about the merge.
     const checks = MergeQueueService.checkCommand(project);
@@ -314,47 +415,15 @@ export class MergeQueueService {
         );
         return;
       }
-      let worktree: string;
+      let passed = false;
       try {
-        worktree = await this.worktreeOf(link, project, entry, userId);
-      } catch (error) {
-        await this.failed(entry, "runner", `its checks could not run: ${message(error)}`, by);
-        return;
+        passed = await this.check(entry, project, link, userId, checks.command, by);
+      } finally {
+        if (made) await this.giveBack(entry, link, userId);
       }
-      try {
-        const raw = await runnerCall(link, "exec", {
-          workspace_id: entry.workspaceId,
-          user_id: userId,
-          command: checks.command,
-          cwd: worktree,
-          timeout: this.deps.queueCheckTimeoutMs ?? CHECK_TIMEOUT_MS,
-        });
-        const result = execResultSchema.parse(raw);
-        if (result.exitCode !== 0) {
-          await updateEntry(this.db, entry.id, {
-            checks: {
-              command: checks.command,
-              exitCode: result.exitCode,
-              output: tail(`${result.stdout}\n${result.stderr}`),
-            },
-          });
-          await this.failed(
-            entry,
-            "checks",
-            result.timedOut
-              ? `\`${checks.command}\` ran out of time`
-              : `\`${checks.command}\` exited ${result.exitCode}\n\n${tail(result.stderr || result.stdout)}`,
-            by,
-          );
-          return;
-        }
-        await updateEntry(this.db, entry.id, {
-          checks: { command: checks.command, exitCode: 0, output: tail(result.stdout) },
-        });
-      } catch (error) {
-        await this.failed(entry, "runner", message(error), by);
-        return;
-      }
+      if (!passed) return;
+      // The checks may have taken a quarter of an hour, and somebody may have changed their mind.
+      if (!(await this.wanted(entry, by))) return;
     }
 
     try {
@@ -379,6 +448,116 @@ export class MergeQueueService {
       await this.landed(entry, project, result.head ?? "", by);
     } catch (error) {
       await this.failed(entry, "runner", message(error), by);
+    }
+  }
+
+  /**
+   * Whether a claimed branch is still to land. An item somebody has cancelled takes its branch with
+   * it; and while an agent has a round going in the branch's worktree, what is on the branch is half
+   * of something.
+   */
+  private async wanted(entry: MergeQueueEntry, by: ActorContext): Promise<boolean> {
+    const item = entry.workItemId ? await getWorkItem(this.db, entry.workItemId) : null;
+    if (item?.state === "cancelled") {
+      const out = await updateEntry(this.db, entry.id, {
+        state: "cancelled",
+        finishedAt: new Date(),
+      });
+      await this.takenOut(out ?? entry, by);
+      return false;
+    }
+    const there = await sessionsIn(this.db, entry.projectId, entry.branch);
+    if (there.some((one) => atWork(this.deps.sessions, one))) {
+      await this.failed(
+        entry,
+        "runner",
+        `an agent is still working on \`${entry.branch}\`; queue it again when it has finished`,
+        by,
+        // Where the item is, is that agent's to say.
+        { moves: false },
+      );
+      return false;
+    }
+    return true;
+  }
+
+  /** The project's checks on the branch as it stands. False once the entry has been failed. */
+  private async check(
+    entry: MergeQueueEntry,
+    project: Project,
+    link: RunnerLink,
+    userId: string,
+    command: string,
+    by: ActorContext,
+  ): Promise<boolean> {
+    let worktree: string;
+    try {
+      worktree = await this.worktreeOf(link, project, entry, userId);
+    } catch (error) {
+      await this.failed(entry, "runner", `its checks could not run: ${message(error)}`, by);
+      return false;
+    }
+    try {
+      const raw = await runnerCall(link, "exec", {
+        workspace_id: entry.workspaceId,
+        user_id: userId,
+        command,
+        cwd: worktree,
+        timeout: this.deps.queueCheckTimeoutMs ?? CHECK_TIMEOUT_MS,
+      });
+      const result = execResultSchema.parse(raw);
+      if (result.exitCode !== 0) {
+        await updateEntry(this.db, entry.id, {
+          checks: {
+            command,
+            exitCode: result.exitCode,
+            output: tail(`${result.stdout}\n${result.stderr}`),
+          },
+        });
+        await this.failed(
+          entry,
+          "checks",
+          result.timedOut
+            ? `\`${command}\` ran out of time`
+            : `\`${command}\` exited ${result.exitCode}\n\n${tail(result.stderr || result.stdout)}`,
+          by,
+        );
+        return false;
+      }
+      await updateEntry(this.db, entry.id, {
+        checks: { command, exitCode: 0, output: tail(result.stdout) },
+      });
+      return true;
+    } catch (error) {
+      await this.failed(entry, "runner", message(error), by);
+      return false;
+    }
+  }
+
+  /**
+   * The worktree the queue made to run the checks in, given back: git checks a branch out once, so
+   * while it stands nobody can open the branch in the project's directory. All that is in it beside
+   * the branch is what the checks left there. Unless an agent has been given it meanwhile, which the
+   * one that was just asked to fix the branch has: then what is there may be that agent's, also when
+   * it has finished by now.
+   */
+  private async giveBack(entry: MergeQueueEntry, link: RunnerLink, userId: string): Promise<void> {
+    try {
+      const since = entry.startedAt ?? entry.createdAt;
+      const given = await sessionsIn(this.db, entry.projectId, entry.branch, since);
+      if (given.length > 0) return;
+      await runnerCall(link, "worktree.remove", {
+        workspace_id: entry.workspaceId,
+        user_id: userId,
+        project: entry.projectId,
+        branch: entry.branch,
+        discard: true,
+      });
+    } catch (error) {
+      this.deps.log.warn(
+        { err: error, entryId: entry.id, branch: entry.branch },
+        "the worktree a branch was checked in could not be given back",
+      );
     }
   }
 
@@ -430,25 +609,21 @@ export class MergeQueueService {
     await this.card(done ?? entry, project);
     // What landed is done being worked on: the item goes to review with nobody to review the
     // branch itself any more (spec §4's states; the person still says `done`).
-    if (entry.workItemId) {
-      const item = await getWorkItem(this.db, entry.workItemId);
-      if (item && item.state !== "done" && item.state !== "cancelled") {
-        await updateWorkItem(this.db, item.id, { state: "in_review" });
-      }
-    }
+    if (entry.workItemId) await this.deps.work.moveTo(entry.workItemId, "in_review", by);
   }
 
   /**
    * A branch that did not land, and the agent that wrote it asked to fix it (spec §5.7 "ask the
-   * agent to resolve") when a fix is the agent's to make — a conflict or red checks. The turn goes
-   * to the session that produced the branch, if it is still open; otherwise, and for a runner that
-   * could not do its part, the card is what somebody reads.
+   * agent to resolve") when a fix is the agent's to make — a conflict or red checks. The card says
+   * whether it was; when it was not, and for a runner that could not do its part, the card is what
+   * somebody reads.
    */
   private async failed(
     entry: MergeQueueEntry,
     failure: MergeFailure,
     detail: string,
     by: ActorContext,
+    options: { moves?: boolean } = {},
   ): Promise<void> {
     const done = await updateEntry(this.db, entry.id, {
       state: "failed",
@@ -469,46 +644,64 @@ export class MergeQueueService {
     );
     const project = await findProject(this.db, entry.workspaceId, entry.projectId);
     if (project) await this.card(done ?? entry, project);
-    if (entry.workItemId) {
-      const item = await getWorkItem(this.db, entry.workItemId);
-      if (item && item.state !== "done" && item.state !== "cancelled") {
-        await updateWorkItem(this.db, item.id, { state: "needs_you" });
-      }
+    if (entry.workItemId && options.moves !== false) {
+      await this.deps.work.moveTo(entry.workItemId, "needs_you", by);
     }
-    await this.askAgent(done ?? entry, failure, detail);
+    const sessionId = await this.askAgent(done ?? entry, failure, detail);
+    if (!sessionId) return;
+    const told = await updateEntry(this.db, entry.id, { sessionId });
+    if (project) await this.card(told ?? done ?? entry, project, "failed", { asked: true });
   }
 
+  /**
+   * Asks for a fix, and answers with the session that was asked, or null. That is the one that wrote
+   * the branch while it is open. An item's session is over by the time its branch is queued — it
+   * settles when its round does (ADR-0133) — so then it is a new one on the same item, engine and
+   * branch, which has to be told what the work was as well as what broke.
+   */
   private async askAgent(
     entry: MergeQueueEntry,
     failure: MergeFailure,
     detail: string,
-  ): Promise<void> {
-    if (!entry.sessionId) return;
+  ): Promise<string | null> {
+    if (!entry.sessionId) return null;
     // A runner failure (no worktree, no such branch, an interrupted landing) is nothing the agent
     // wrote, and telling it "the project's checks failed" would be untrue.
-    if (failure !== "conflict" && failure !== "checks") return;
+    if (failure !== "conflict" && failure !== "checks") return null;
     const session = await getSession(this.db, entry.sessionId);
-    if (!session || session.status === "ended") return;
+    if (!session) return null;
     // The turn runs with the session owner's logins, and what it says is what a branch's own checks
     // printed. Only the owner queueing it asks for that; for anybody else the card and the board
     // say it did not land, and the owner decides (ADR-0196).
-    if (session.userId !== entry.requestedBy) return;
+    if (session.userId !== entry.requestedBy) return null;
     const ask =
       failure === "conflict"
-        ? `Your branch \`${entry.branch}\` will not rebase onto \`${entry.base}\`. Resolve the conflict and commit, and it goes back in the queue.\n\n${detail}`
+        ? `Your branch \`${entry.branch}\` will not rebase onto \`${entry.base}\`. Rebase it, resolve the conflict and commit.\n\n${detail}`
         : `The project's checks failed on \`${entry.branch}\`, so it did not land. Fix what broke and commit.\n\n${detail}`;
     try {
-      await this.deps.sessions.sendTurn(
-        session,
-        session.userId,
-        { text: ask },
-        { by: { actor: { type: "system" }, meta: {} } },
-      );
+      if (session.status !== "ended") {
+        await this.deps.sessions.sendTurn(session, session.userId, { text: ask }, { by: SYSTEM });
+        return session.id;
+      }
+      const item = entry.workItemId ? await getWorkItem(this.db, entry.workItemId) : null;
+      // A branch with no item has nowhere for an answer to show; somebody who has closed the item
+      // has said that nothing more is to be done.
+      if (!item || item.state === "done" || item.state === "cancelled") return null;
+      const started = await this.deps.work.startSession(item, {
+        userId: session.userId,
+        engine: session.engine,
+        branch: entry.branch,
+        prompt:
+          `${ask}\n\nWhat the branch is for: ${item.title}\n\n${item.description.text}`.trim(),
+        by: SYSTEM,
+      });
+      return started.sessionId;
     } catch (error) {
       this.deps.log.warn(
         { err: error, sessionId: entry.sessionId, entryId: entry.id },
         "the agent could not be asked to fix its branch",
       );
+      return null;
     }
   }
 
@@ -520,6 +713,7 @@ export class MergeQueueService {
     entry: MergeQueueEntry,
     project: Project,
     state: MergeQueueEntry["state"] = entry.state,
+    said: { asked?: true } = {},
   ): Promise<void> {
     if (!entry.threadRootId) return;
     const item = entry.workItemId ? await getWorkItem(this.db, entry.workItemId) : null;
@@ -534,6 +728,7 @@ export class MergeQueueService {
       ...(entry.detail ? { detail: entry.detail } : {}),
       ...(entry.head ? { head: entry.head } : {}),
       ...(entry.checks?.command ? { checks: entry.checks.command } : {}),
+      ...said,
     };
 
     const { getMessage } = await import("../repos/messages.ts");

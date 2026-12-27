@@ -1113,6 +1113,9 @@ function QueueCard(props: { block: Record<string, unknown> }) {
           {t("chat.queueChecks", { command: String(props.block.checks) })}
         </span>
       ) : null}
+      {props.block.asked === true ? (
+        <span className="text-sm text-fg-muted">{t("chat.queueAsked")}</span>
+      ) : null}
       {detail ? (
         <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-sm text-fg-subtle">
           {detail}

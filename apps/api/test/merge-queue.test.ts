@@ -1,16 +1,17 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { schema } from "@perch/db";
 import { FakeEngine } from "@perch/engines";
 import type { ApiToRunnerMethod, RunnerCallOptions, RunnerCallParams } from "@perch/events";
 import { createInProcessRunner, type InProcessRunner } from "@perch/runner";
-import { like } from "drizzle-orm";
+import { eq, like } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { enqueue, getEntry, listQueue, updateEntry } from "../src/repos/merge.ts";
 import { findProject } from "../src/repos/projects.ts";
+import { sessionsForWorkItem } from "../src/repos/sessions.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { MergeQueueService } from "../src/services/merge-queue.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -35,6 +36,39 @@ let ws = "";
 let project = "";
 
 const fake = new FakeEngine({ script: () => [{ type: "done" }] });
+
+/** What each agent was asked, by the engine it runs on. */
+const told: { engine: string; worktree: string; text: string }[] = [];
+
+/** An agent that writes the file its turn names, commits it, and stops. */
+const writer = new FakeEngine({
+  id: "writer",
+  script: (turn, ctx) => {
+    const branch = ctx.params.worktree ?? "";
+    told.push({ engine: "writer", worktree: branch, text: turn.text });
+    const [file = "", ...body] = turn.text.split("\n");
+    if (!/^[\w-]+\.(txt|md)$/.test(file)) return [{ type: "done" }];
+    writeFileSync(join(worktree(branch), file), body.join("\n"));
+    git(worktree(branch), "add", ".");
+    git(worktree(branch), "commit", "-m", `add ${file}`);
+    return [{ type: "done" }];
+  },
+});
+
+/** One that has written half of it when it stops to ask. */
+const half = new FakeEngine({
+  id: "half",
+  script: (_turn, ctx) => {
+    const dir = worktree(ctx.params.worktree ?? "");
+    writeFileSync(join(dir, "half.txt"), "ok\n");
+    git(dir, "add", ".");
+    git(dir, "commit", "-m", "half of it");
+    return [
+      { type: "permission", id: "half-1", tool: "fs.write", args: { path: "rest.txt" } },
+      { type: "done" },
+    ];
+  },
+});
 
 /** What the runner was asked to do, and as whom (A-sm-15: each entry runs as its own requester). */
 const asked: { method: string; userId: string | undefined; branch: string | undefined }[] = [];
@@ -70,7 +104,10 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 beforeAll(async () => {
-  booted = await bootTestApp({}, { engines: [fake], sessions: { silenceMs: 60_000 } });
+  booted = await bootTestApp(
+    {},
+    { engines: [fake, writer, half], sessions: { silenceMs: 60_000 } },
+  );
   projectsDir = mkdtempSync(join(tmpdir(), "perch-queue-"));
   booted.runners.attach(recording(createInProcessRunner({ projectsDir, portsIntervalMs: 0 })));
   running = serve(booted, { port: 0, hostname: "127.0.0.1" });
@@ -585,6 +622,7 @@ describe("the merge queue (task 3.15)", () => {
       bus: booted.bus,
       log: booted.log,
       sessions: booted.sessions,
+      work: booted.work,
       registry: booted.runners,
       resumeEveryMs: 100,
     });
@@ -602,4 +640,301 @@ describe("the merge queue (task 3.15)", () => {
       await next.settled(60_000);
     }
   }, 180_000);
+
+  type Item = { id: string; identifier: string; state: string; session_id: string | null };
+
+  const mergePath = (on = project) => `/api/workspaces/${ws}/projects/${on}/merge-queue`;
+
+  const itemNow = async (id: string) =>
+    ((await call(`/api/work-items/${id}`)) as { body: Item }).body;
+
+  async function enqueued(json: { branch?: string; work_item_id?: string }): Promise<Entry> {
+    const added = (await call(mergePath(), { method: "POST", json })) as {
+      status: number;
+      text: string;
+      body: Entry;
+    };
+    expect(added.status, added.text).toBe(201);
+    return added.body;
+  }
+
+  /** The entry once it is over, however it ended. */
+  async function over(id: string): Promise<Entry> {
+    const now = async () => (await queue()).find((one) => one.id === id);
+    await until(async () => !["waiting", "landing"].includes((await now())?.state ?? "waiting"));
+    const entry = await now();
+    if (!entry) throw new Error("the entry is gone");
+    return entry;
+  }
+
+  /** An item an agent has worked on; by the end of it the item is in review. */
+  async function workedOn(title: string, engine: string, prompt: string, state = "in_review") {
+    const made = (await call(`/api/workspaces/${ws}/projects/${project}/work-items`, {
+      method: "POST",
+      json: { title },
+    })) as { status: number; text: string; body: Item };
+    expect(made.status, made.text).toBe(201);
+    const started = await call(`/api/work-items/${made.body.id}/start-session`, {
+      method: "POST",
+      json: { engine, prompt },
+    });
+    expect(started.status, started.text).toBe(201);
+    await until(async () => (await itemNow(made.body.id)).state === state);
+    return { id: made.body.id, branch: `perch/${made.body.identifier.toLowerCase()}` };
+  }
+
+  /** The project's check command, for as long as a test needs another one. */
+  async function withChecks(command: string, run: () => Promise<void>): Promise<void> {
+    const row = await findProject(booted.db.db, ws, project);
+    if (!row) throw new Error("no project");
+    const set = (config: typeof row.config) =>
+      booted.db.db.update(schema.projects).set({ config }).where(eq(schema.projects.id, project));
+    await set({ ...row.config, run: { check: command } });
+    try {
+      await run();
+    } finally {
+      await set(row.config);
+    }
+  }
+
+  test("only what is committed lands: work that is not is named, and nothing is said to have landed", async () => {
+    const before = git(checkout(), "rev-parse", "main").trim();
+    const item = await workedOn("Write a poem", "fake", "poem");
+    // Written after the agent's round: nobody has committed it, and it would pass the checks.
+    writeFileSync(join(worktree(item.branch), "poem.txt"), "ok\n");
+    asked.length = 0;
+    const dirty = await over((await enqueued({ work_item_id: item.id })).id);
+    expect(dirty).toMatchObject({ state: "failed", failure: "runner", head: null });
+    expect(dirty.detail).toContain("not committed");
+    expect(dirty.detail).toContain("poem.txt");
+    // The checks were not run on files that would not have landed.
+    expect(asked.some((one) => one.method === "exec")).toBe(false);
+    expect(readFileSync(join(worktree(item.branch), "poem.txt"), "utf8")).toBe("ok\n");
+
+    // Without them the branch is what it was made from, and that is not a landing either.
+    rmSync(join(worktree(item.branch), "poem.txt"));
+    const empty = await over((await enqueued({ work_item_id: item.id })).id);
+    expect(empty).toMatchObject({ state: "failed", failure: "runner", head: null });
+    expect(empty.detail).toContain("nothing to land");
+    expect(git(checkout(), "rev-parse", "main").trim()).toBe(before);
+  }, 120_000);
+
+  test("landing leaves the project directory on the branch somebody has open there", async () => {
+    git(checkout(), "checkout", "-b", "paiges", "main");
+    try {
+      const item = await workedOn("Add a page", "writer", "page.txt\nok\n");
+      const entry = await over((await enqueued({ work_item_id: item.id })).id);
+      expect(entry.state, entry.detail ?? "").toBe("landed");
+      expect(git(checkout(), "rev-parse", "main").trim()).toBe(entry.head ?? "");
+      expect(git(checkout(), "ls-tree", "--name-only", "main")).toContain("page.txt");
+      expect(git(checkout(), "rev-parse", "--abbrev-ref", "HEAD").trim()).toBe("paiges");
+      expect(existsSync(join(checkout(), "page.txt"))).toBe(false);
+    } finally {
+      git(checkout(), "checkout", "main");
+    }
+  }, 120_000);
+
+  test("the agent whose branch fails is asked to fix it, though its session is over", async () => {
+    const item = await workedOn("Add a menu", "writer", "menu.txt\nnot ok\n");
+    const heard: string[] = [];
+    const stops = [
+      booted.bus.subscribe("work_item.state_changed", (event) => {
+        if (event.payload.workItemId === item.id) heard.push(event.payload.state);
+      }),
+    ];
+    told.length = 0;
+    const entry = await over((await enqueued({ work_item_id: item.id })).id);
+    expect(entry).toMatchObject({ state: "failed", failure: "checks" });
+    await until(() => told.length > 0);
+    // Its own branch, its own engine, and what the checks said; and what the work was, because a new
+    // session has not been told.
+    expect(told[0]).toMatchObject({ engine: "writer", worktree: item.branch });
+    expect(told[0]?.text).toContain("menu.txt is not ok");
+    expect(told[0]?.text).toContain("Add a menu");
+    await until(async () => (await itemNow(item.id)).state === "in_review");
+    for (const stop of stops) stop();
+    // The board and the bots heard every move of it.
+    expect(heard).toEqual(["needs_you", "running", "in_review"]);
+    const asked_ = (await queue()).find((one) => one.id === entry.id);
+    const sessions = await sessionsForWorkItem(booted.db.db, item.id);
+    expect(sessions).toHaveLength(2);
+    expect((asked_ as Entry & { session_id: string }).session_id).toBe(sessions[0]?.id ?? "");
+  }, 120_000);
+
+  test("work that is cancelled while it waits does not land, and a branch can be taken out", async () => {
+    const item = await workedOn("Add a banner", "writer", "banner.txt\nok\n");
+    branchWith("perch/slow", "slow.txt", "ok\n");
+    branchWith("perch/regret", "regret.txt", "ok\n");
+    const cancelled: string[] = [];
+    const stop = booted.bus.subscribe("merge.cancelled", (event) => {
+      cancelled.push(event.payload.branch);
+    });
+    await withChecks("sleep 2 && sh check.sh", async () => {
+      const slow = await enqueued({ branch: "perch/slow" });
+      const banner = await enqueued({ work_item_id: item.id });
+      const regret = await enqueued({ branch: "perch/regret" });
+      await until(async () => (await getEntry(booted.db.db, slow.id))?.state === "landing");
+      expect(
+        (
+          await call(`/api/work-items/${item.id}`, {
+            method: "PATCH",
+            json: { state: "cancelled" },
+          })
+        ).status,
+      ).toBe(200);
+      const out = (await call(`${mergePath()}/${regret.id}`, { method: "DELETE" })) as {
+        status: number;
+        text: string;
+        body: Entry;
+      };
+      expect(out.status, out.text).toBe(200);
+      expect(out.body.state).toBe("cancelled");
+      // What is landing is past that, and an entry of another project is not there.
+      expect((await call(`${mergePath()}/${slow.id}`, { method: "DELETE" })).status).toBe(409);
+      expect(
+        (await call(`${mergePath(crypto.randomUUID())}/${regret.id}`, { method: "DELETE" })).status,
+      ).toBe(404);
+      expect((await over(slow.id)).state).toBe("landed");
+      expect((await over(banner.id)).state).toBe("cancelled");
+    });
+    stop();
+    expect(cancelled.sort()).toEqual([item.branch, "perch/regret"].sort());
+    expect((await itemNow(item.id)).state).toBe("cancelled");
+    const files = git(checkout(), "ls-tree", "--name-only", "main");
+    expect(files).toContain("slow.txt");
+    expect(files).not.toContain("banner.txt");
+    expect(files).not.toContain("regret.txt");
+  }, 120_000);
+
+  test("an item closed while its checks run: done lands, cancelled does not, and the directory goes after", async () => {
+    for (const [name, state, ends] of [
+      ["footer", "cancelled", "cancelled"],
+      ["sidebar", "done", "landed"],
+    ] as const) {
+      const item = await workedOn(`Add a ${name}`, "writer", `${name}.txt\nok\n`);
+      const dir = worktree(item.branch);
+      await withChecks(`sleep 2 && test -f ${name}.txt && sh check.sh`, async () => {
+        const entry = await enqueued({ work_item_id: item.id });
+        await until(async () => (await getEntry(booted.db.db, entry.id))?.state === "landing");
+        await call(`/api/work-items/${item.id}`, { method: "PATCH", json: { state } });
+        // The checks are running in it, so it is still there.
+        expect(existsSync(dir)).toBe(true);
+        const ended = await over(entry.id);
+        expect(ended.state, ended.detail ?? "").toBe(ends);
+      });
+      await until(() => !existsSync(dir));
+      expect((await itemNow(item.id)).state).toBe(state);
+    }
+    const files = git(checkout(), "ls-tree", "--name-only", "main");
+    expect(files).toContain("sidebar.txt");
+    expect(files).not.toContain("footer.txt");
+  }, 120_000);
+
+  test("half of an agent's work does not land while it is still at it", async () => {
+    const item = await workedOn("Do both halves", "half", "both", "needs_you");
+    const entry = await over((await enqueued({ work_item_id: item.id })).id);
+    expect(entry).toMatchObject({ state: "failed", failure: "runner" });
+    expect(entry.detail).toContain("still working");
+    expect(git(checkout(), "ls-tree", "--name-only", "main")).not.toContain("half.txt");
+    // Where its agent is, the item is: the queue does not speak for it.
+    expect((await itemNow(item.id)).state).toBe("needs_you");
+    const [session] = await sessionsForWorkItem(booted.db.db, item.id);
+    if (session) await booted.sessions.cancel(session);
+    await until(async () => (await itemNow(item.id)).state === "in_review");
+  }, 120_000);
+
+  test("a branch queued by name can be checked out again once its checks have run", async () => {
+    git(checkout(), "checkout", "-b", "fix/mine", "main");
+    writeFileSync(join(checkout(), "mine.txt"), "not ok\n");
+    git(checkout(), "add", "mine.txt");
+    git(checkout(), "commit", "-m", "mine");
+    git(checkout(), "checkout", "main");
+    const worktrees = () => git(checkout(), "worktree", "list").trim().split("\n").length;
+    const before = worktrees();
+    // A check leaves things behind, as checks do.
+    await withChecks("echo report > report.out && sh check.sh", async () => {
+      const entry = await over((await enqueued({ branch: "fix/mine" })).id);
+      expect(entry).toMatchObject({ state: "failed", failure: "checks" });
+    });
+    await booted.mergeQueue.settled(60_000);
+    expect(worktrees()).toBe(before);
+    git(checkout(), "checkout", "fix/mine");
+    writeFileSync(join(checkout(), "mine.txt"), "ok\n");
+    git(checkout(), "commit", "-am", "better");
+    git(checkout(), "checkout", "main");
+    expect((await over((await enqueued({ branch: "fix/mine" })).id)).state).toBe("landed");
+    await booted.mergeQueue.settled(60_000);
+    expect(worktrees()).toBe(before);
+  }, 120_000);
+
+  test("what an agent did in a branch's directory while the checks ran is not thrown away with it", async () => {
+    branchWith("perch/shared", "shared.txt", "ok\n");
+    const robin = ((await call("/api/me")) as { body: { id: string } }).body.id;
+    const dir = worktree("perch/shared");
+    // In no worktree when it is queued, so the one the checks run in is the queue's own.
+    git(checkout(), "worktree", "remove", dir);
+    await withChecks("sleep 2 && sh check.sh", async () => {
+      asked.length = 0;
+      const entry = await enqueued({ branch: "perch/shared" });
+      await until(() => asked.some((one) => one.method === "exec"));
+      // An agent is given the branch, writes something, and is over before the checks are.
+      const row = await findProject(booted.db.db, ws, project);
+      if (!row) throw new Error("no project");
+      const session = await booted.sessions.create({
+        project: row,
+        userId: robin,
+        engine: "fake",
+        worktree: "perch/shared",
+        by: { actor: { type: "user", id: robin }, meta: {} },
+      });
+      writeFileSync(join(dir, "idea.md"), "only here\n");
+      await booted.sessions.settle(session);
+      const ended = await over(entry.id);
+      expect(ended.state, ended.detail ?? "").toBe("landed");
+    });
+    await booted.mergeQueue.settled(60_000);
+    expect(readFileSync(join(dir, "idea.md"), "utf8")).toBe("only here\n");
+    git(checkout(), "worktree", "remove", "--force", dir);
+  }, 120_000);
+
+  test("another project's item is not there to queue, and is not moved", async () => {
+    const other = (await call(`/api/workspaces/${ws}/projects`, {
+      method: "POST",
+      json: { name: "another-site", source: "empty", default_branch: "main" },
+    })) as { status: number; body: { id: string } };
+    expect(other.status).toBe(201);
+    const stray = (await call(`/api/workspaces/${ws}/projects/${other.body.id}/work-items`, {
+      method: "POST",
+      json: { title: "somewhere else" },
+    })) as { body: Item };
+    const refused = await call(mergePath(), {
+      method: "POST",
+      json: { branch: "main", work_item_id: stray.body.id },
+    });
+    expect(refused.status, refused.text).toBe(404);
+    expect((await itemNow(stray.body.id)).state).toBe("backlog");
+  }, 60_000);
+
+  test("two presses at the same moment are one place in the queue", async () => {
+    const robin = ((await call("/api/me")) as { body: { id: string } }).body.id;
+    const row = await findProject(booted.db.db, ws, project);
+    if (!row) throw new Error("no project");
+    branchWith("perch/double", "double.txt", "ok\n");
+    const queued: string[] = [];
+    const stop = booted.bus.subscribe("merge.queued", (event) => {
+      queued.push(event.payload.entryId);
+    });
+    const press = () =>
+      booted.mergeQueue.add({
+        project: row,
+        branch: "perch/double",
+        userId: robin,
+        by: { actor: { type: "user", id: robin }, meta: {} },
+      });
+    const [first, second] = await Promise.all([press(), press()]);
+    stop();
+    expect(second.id).toBe(first.id);
+    expect(queued).toEqual([first.id]);
+    expect((await over(first.id)).state).toBe("landed");
+  }, 60_000);
 });

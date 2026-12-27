@@ -13,7 +13,19 @@ import type {
   WorkItemType,
 } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, asc, desc, eq, ilike, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  ilike,
+  inArray,
+  isNull,
+  notInArray,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import { isUniqueViolation } from "../errors.ts";
 
 const { workItems } = schema;
@@ -197,12 +209,12 @@ export async function itemsInCycle(db: Db, cycleId: string): Promise<WorkItem[]>
     .orderBy(asc(workItems.number));
 }
 
-/** Moves a closed cycle's unfinished work on, and says how much there was. */
+/** Moves a closed cycle's unfinished work on, and says which items that was. */
 export async function carryOver(
   db: Db,
   cycleId: string,
   toCycleId: string | null,
-): Promise<number> {
+): Promise<string[]> {
   const rows = await db
     .update(workItems)
     .set({ cycleId: toCycleId, updatedAt: new Date() })
@@ -213,7 +225,23 @@ export async function carryOver(
       ),
     )
     .returning({ id: workItems.id });
-  return rows.length;
+  return rows.map((row) => row.id);
+}
+
+/** The items planned into a cycle or a module, for whoever is about to take that away. */
+export async function plannedIn(
+  db: Db,
+  where: { cycleId: string } | { moduleId: string },
+): Promise<string[]> {
+  const rows = await db
+    .select({ id: workItems.id })
+    .from(workItems)
+    .where(
+      "cycleId" in where
+        ? eq(workItems.cycleId, where.cycleId)
+        : eq(workItems.moduleId, where.moduleId),
+    );
+  return rows.map((row) => row.id);
 }
 
 export async function updateWorkItem(
@@ -230,19 +258,48 @@ export async function updateWorkItem(
 }
 
 /**
- * Points an item at the session doing it — only if no session is doing it already. The condition is
- * the claim: of two starts at once, one update finds the column empty and the other finds nothing to
- * change, however their reads interleaved (X-data-18).
+ * Points an item at the session doing it — only if no session is doing it already, or the one it
+ * points at is the one in `was`, the item as the caller read it, who has seen that one is over. The
+ * condition is the claim: of two starts at once, one update finds the column as it was and the other
+ * finds nothing to change, however their reads interleaved (X-data-18). Nor does an item that has been
+ * closed since come back. An item somebody is at work on is not finished, so the day it was finished
+ * goes.
  */
 export async function claimWorkItem(
   db: Db,
   id: string,
   sessionId: string,
+  was?: Pick<WorkItem, "sessionId" | "state">,
 ): Promise<WorkItem | null> {
   const [row] = await db
     .update(workItems)
-    .set({ sessionId, state: "running", updatedAt: new Date() })
-    .where(and(eq(workItems.id, id), isNull(workItems.sessionId)))
+    .set({ sessionId, state: "running", completedAt: null, updatedAt: new Date() })
+    .where(
+      and(
+        eq(workItems.id, id),
+        was?.sessionId
+          ? or(isNull(workItems.sessionId), eq(workItems.sessionId, was.sessionId))
+          : isNull(workItems.sessionId),
+        was
+          ? or(eq(workItems.state, was.state), notInArray(workItems.state, ["done", "cancelled"]))
+          : undefined,
+      ),
+    )
+    .returning();
+  return row ?? null;
+}
+
+/** Changes an item for the session it points at, unless it has gone on to another one meanwhile. */
+export async function followWorkItem(
+  db: Db,
+  id: string,
+  sessionId: string,
+  patch: Partial<Pick<NewWorkItem, "state" | "sessionId">>,
+): Promise<WorkItem | null> {
+  const [row] = await db
+    .update(workItems)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(and(eq(workItems.id, id), eq(workItems.sessionId, sessionId)))
     .returning();
   return row ?? null;
 }

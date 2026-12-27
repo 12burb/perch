@@ -10,8 +10,10 @@ import {
   gitMerge,
   gitPush,
   gitStatus,
+  worktreeCommit,
   worktreeCreate,
   worktreeRemove,
+  worktreeStatus,
 } from "./git.ts";
 import { HttpTunnel } from "./http-tunnel.ts";
 import { isolation } from "./identity.ts";
@@ -164,6 +166,8 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     "git.merge": (params) => gitMerge(git, params),
     "worktree.create": (params) => worktreeCreate(git, params),
     "worktree.remove": (params) => worktreeRemove(git, params),
+    "worktree.status": (params) => worktreeStatus(git, params),
+    "worktree.commit": (params) => worktreeCommit(git, params),
     exec: (params) => exec(git, params),
   };
   return {

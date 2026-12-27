@@ -34,6 +34,10 @@ function checkout(project: string): string {
 /** Where the current project's files go. Set once the project exists. */
 let where = "";
 
+/** The directory a session works in: its branch's own, or the project's. */
+const worksIn = (branch?: string) =>
+  branch ? join(`${where}.worktrees`, branch.replace(/\//g, "-")) : where;
+
 /**
  * An engine that writes an answer into the checkout. `fixer` gets it right the moment it is told
  * anything at all; `stubborn` never does.
@@ -43,7 +47,7 @@ function engine(id: string, answers: (round: number) => string) {
     id,
     script: (_turn, context) => {
       const answer = answers(context.round);
-      writeFileSync(join(where, "answer.txt"), `${answer}\n`);
+      writeFileSync(join(worksIn(context.params.worktree), "answer.txt"), `${answer}\n`);
       return [
         {
           type: "tool_result",
@@ -147,7 +151,7 @@ async function status(session: string): Promise<string> {
  * A project whose tests want `42` in answer.txt, with the loop turned on. Returns its id, and
  * leaves `where` pointing at its checkout.
  */
-async function project(name: string, attempts?: number): Promise<string> {
+async function project(name: string, attempts?: number, test = "sh test.sh"): Promise<string> {
   const made = (await call(`/api/workspaces/${ws}/projects`, {
     method: "POST",
     json: { name, source: "empty", default_branch: "main" },
@@ -173,7 +177,7 @@ async function project(name: string, attempts?: number): Promise<string> {
     join(where, ".perch", "project.json"),
     JSON.stringify(
       {
-        run: { test: "sh test.sh" },
+        run: { test },
         background: { testLoop: { ...(attempts === undefined ? {} : { attempts }) } },
       },
       null,
@@ -289,5 +293,78 @@ describe("the testing loop (task 3.18)", () => {
     })) as { body: { id: string } };
     await until(async () => (await status(started.body.id)) === "ended", 120_000);
     expect(await turnsOf(started.body.id)).toHaveLength(1);
+  }, 300_000);
+
+  type Item = { id: string; identifier: string; state: string; session_id: string | null };
+
+  const itemNow = async (item: string) =>
+    ((await call(`/api/work-items/${item}`)) as { body: Item }).body;
+
+  /** An item of a project's, handed to the agent that never gets it right. */
+  async function handed(id: string) {
+    const made = (await call(`/api/workspaces/${ws}/projects/${id}/work-items`, {
+      method: "POST",
+      json: { title: "Set the answer" },
+    })) as { status: number; text: string; body: Item };
+    expect(made.status, made.text).toBe(201);
+    return { item: made.body.id, session: await start(made.body.id), branch: branchOf(made.body) };
+  }
+
+  const branchOf = (item: Item) => `perch/${item.identifier.toLowerCase()}`;
+
+  async function start(item: string): Promise<string> {
+    const started = (await call(`/api/work-items/${item}/start-session`, {
+      method: "POST",
+      json: { engine: "stubborn" },
+    })) as { status: number; text: string; body: { session_id: string } };
+    expect(started.status, started.text).toBe(201);
+    return started.body.session_id;
+  }
+
+  const close = async (item: string) =>
+    expect(
+      (await call(`/api/work-items/${item}`, { method: "PATCH", json: { state: "cancelled" } }))
+        .status,
+    ).toBe(200);
+
+  test("an item closed while the tests run is not sent another turn", async () => {
+    const id = await project("closed-under-test", 2, "sleep 2 && sh test.sh");
+    const { item, session, branch } = await handed(id);
+    // The agent has had its say; what is running is the project's tests.
+    await until(async () => (await status(session)) === "idle");
+    expect(booted.sessions.running(session)).toBe(true);
+    await close(item);
+    await until(async () => (await status(session)) === "ended");
+    await until(() => !existsSync(worksIn(branch)));
+    expect(await turnsOf(session)).toHaveLength(1);
+    expect(await itemNow(item)).toMatchObject({ state: "cancelled", session_id: null });
+    // What it wrote is on the branch all the same.
+    expect(git(where, "show", `${branch}:answer.txt`).trim()).toBe("41");
+  }, 300_000);
+
+  test("an agent the loop gave up on is not at work: its branch can be queued, and its item closed", async () => {
+    const id = await project("given-up", 1);
+    const { item, session, branch } = await handed(id);
+    await until(async () => (await status(session)) === "needs_you");
+    await until(() => !booted.sessions.running(session));
+
+    // Somebody queues it anyway: the project's checks have the say, not an agent that has stopped.
+    const queued = (await call(`/api/workspaces/${ws}/projects/${id}/merge-queue`, {
+      method: "POST",
+      json: { work_item_id: item },
+    })) as { status: number; text: string; body: { id: string } };
+    expect(queued.status, queued.text).toBe(201);
+    await booted.mergeQueue.settled(60_000);
+    expect((await booted.mergeQueue.entry(queued.body.id))?.failure).toBe("checks");
+    await until(async () => (await status(session)) === "needs_you");
+    await until(() => !booted.sessions.running(session));
+
+    // No round is going to end by itself here, so closing the item is what ends the session.
+    await close(item);
+    await until(async () => (await status(session)) === "ended");
+    await until(() => !existsSync(worksIn(branch)));
+    expect((await itemNow(item)).session_id).toBeNull();
+    await call(`/api/work-items/${item}`, { method: "PATCH", json: { state: "backlog" } });
+    await start(item);
   }, 300_000);
 });

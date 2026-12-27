@@ -7,6 +7,7 @@ import { schema } from "@perch/db";
 import { echoScript, FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
+import { insertRace } from "../src/repos/races.ts";
 import { sessionsForWorkItem } from "../src/repos/sessions.ts";
 import { claimWorkItem, insertWorkItem, listIntake, updateWorkItem } from "../src/repos/work.ts";
 import { type RunningServer, serve } from "../src/server.ts";
@@ -407,5 +408,61 @@ describe("work items and the board (task 3.13)", () => {
     expect(first?.sessionId).toBe(started.session_id);
     expect(second).toBeNull();
     await updateWorkItem(booted.db.db, id, { sessionId: null, state: "in_review" });
+  }, 60_000);
+
+  test("an item is finished on the day it was finished last, whoever took it up again", async () => {
+    type Dated = Item & { completed_at: string | null };
+    const made = (await call(`/api/workspaces/${ws}/projects/${project}/work-items`, {
+      method: "POST",
+      json: { title: "Water the plants", state: "done" },
+    })) as { status: number; text: string; body: Dated };
+    expect(made.status, made.text).toBe(201);
+    // Written down after the fact is finished all the same.
+    const first = made.body.completed_at;
+    expect(first).not.toBeNull();
+
+    const started = (await call(`/api/work-items/${made.body.id}/start-session`, {
+      method: "POST",
+      json: { engine: "fake", prompt: "again" },
+    })) as { status: number; text: string; body: { item: Dated } };
+    expect(started.status, started.text).toBe(201);
+    expect(started.body.item.completed_at).toBeNull();
+    await reaches(made.body.id, "in_review");
+    await Bun.sleep(5);
+    const closed = (await call(`/api/work-items/${made.body.id}`, {
+      method: "PATCH",
+      json: { state: "done" },
+    })) as { body: Dated };
+    expect(Date.parse(closed.body.completed_at ?? "")).toBeGreaterThan(Date.parse(first ?? ""));
+  }, 60_000);
+
+  test("a race that is decided moves its item where the board and the bots hear it", async () => {
+    const by = (await booted.db.db.select().from(schema.users).limit(1))[0]?.id ?? "";
+    const item = await insertWorkItem(booted.db.db, {
+      workspaceId: ws,
+      projectId: project,
+      title: "Which bell is louder",
+      state: "running",
+      createdBy: by,
+    });
+    const race = await insertRace(booted.db.db, {
+      workspaceId: ws,
+      projectId: project,
+      prompt: "ring it",
+      workItemId: item.id,
+    });
+    const heard: string[] = [];
+    const stop = booted.bus.subscribe("work_item.state_changed", (event) => {
+      heard.push(`${event.payload.previousState} to ${event.payload.state}`);
+    });
+    const decided = { workspaceId: ws, projectId: project, raceId: race.id, winnerId: race.id };
+    await booted.bus.publish("race.decided", { ...decided, decidedBy: "person" });
+    expect((await itemNow(item.id)).state).toBe("in_review");
+    // Somebody has closed it since: that stands, whatever is decided after.
+    await updateWorkItem(booted.db.db, item.id, { state: "done" });
+    await booted.bus.publish("race.decided", { ...decided, decidedBy: "person" });
+    stop();
+    expect((await itemNow(item.id)).state).toBe("done");
+    expect(heard).toEqual(["running to in_review"]);
   }, 60_000);
 });

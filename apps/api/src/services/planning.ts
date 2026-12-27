@@ -47,7 +47,7 @@ import {
   updateView,
 } from "../repos/planning.ts";
 import { sessionsForWorkItem } from "../repos/sessions.ts";
-import { carryOver, getWorkItem, itemsInCycle } from "../repos/work.ts";
+import { carryOver, getWorkItem, itemsInCycle, plannedIn } from "../repos/work.ts";
 
 export type PlanningDeps = { db: DbHandle; bus: Bus; log: Logger };
 
@@ -185,6 +185,7 @@ export class PlanningService {
     }
     const burndown = await this.burndown(cycle);
     const carried = await carryOver(this.db, cycle.id, input.into ?? null);
+    await this.replanned(cycle.projectId, workspaceId, carried, "cycle", input.by);
     const row = await updateCycle(this.db, cycle.id, { status: "closed" });
     if (!row) throw PerchError.notFound("cycle");
     await this.deps.bus.publish(
@@ -193,15 +194,37 @@ export class PlanningService {
         workspaceId,
         projectId: row.projectId,
         cycleId: row.id,
-        carriedOver: carried,
+        carriedOver: carried.length,
       },
       { ...input.by, topics: [`ws:${workspaceId}`] },
     );
-    return { cycle: row, carriedOver: carried, burndown };
+    return { cycle: row, carriedOver: carried.length, burndown };
+  }
+
+  /**
+   * Says of each item that where it is planned has changed under it. The boards that are open and the
+   * bots that watch hear about items, not about the cycle or the module they were in.
+   */
+  private async replanned(
+    projectId: string,
+    workspaceId: string,
+    itemIds: string[],
+    what: "cycle" | "module",
+    by: ActorContext,
+  ): Promise<void> {
+    for (const workItemId of itemIds) {
+      await this.deps.bus.publish(
+        "work_item.updated",
+        { workspaceId, projectId, workItemId, changes: [what] },
+        by,
+      );
+    }
   }
 
   async removeCycle(workspaceId: string, cycle: Cycle, by: ActorContext): Promise<void> {
+    const items = await plannedIn(this.db, { cycleId: cycle.id });
     await deleteCycle(this.db, cycle.id);
+    await this.replanned(cycle.projectId, workspaceId, items, "cycle", by);
     await this.deps.bus.publish(
       "cycle.updated",
       { workspaceId, projectId: cycle.projectId, cycleId: cycle.id, status: "deleted" },
@@ -348,8 +371,15 @@ export class PlanningService {
     return row;
   }
 
-  async removeModule(module: Module): Promise<void> {
+  async removeModule(workspaceId: string, module: Module, by: ActorContext): Promise<void> {
+    const items = await plannedIn(this.db, { moduleId: module.id });
     await deleteModule(this.db, module.id);
+    await this.replanned(module.projectId, workspaceId, items, "module", by);
+    await this.deps.bus.publish(
+      "module.updated",
+      { workspaceId, projectId: module.projectId, moduleId: module.id },
+      { ...by, topics: [`ws:${workspaceId}`] },
+    );
   }
 
   /* ----------------------------------------------------------------- views */

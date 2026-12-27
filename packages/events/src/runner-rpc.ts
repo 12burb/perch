@@ -328,7 +328,37 @@ export const apiToRunnerParams = {
     branch: branchName,
     base: z.string().optional(),
   }),
-  "worktree.remove": z.object({ ...ctx, project: z.uuid(), branch: branchName }),
+  /**
+   * Refused while the worktree holds something no commit or branch has (ADR-0202), unless `discard`
+   * says that what is in it may go.
+   */
+  "worktree.remove": z.object({
+    ...ctx,
+    project: z.uuid(),
+    branch: branchName,
+    discard: z.boolean().optional(),
+  }),
+  /**
+   * Additive (ADR-0202): where a branch is checked out and what is there that is not committed, and
+   * with `diff` also the tree a commit of it would have. A method of its own rather than a
+   * `worktree` on `git.status`: a runner from before it says it has no such method, where a field it
+   * does not know would be dropped and the answer be about the project's own directory.
+   */
+  "worktree.status": z.object({
+    ...ctx,
+    project: z.uuid(),
+    branch: branchName,
+    diff: z.boolean().optional(),
+  }),
+  /** Additive (ADR-0202): commits everything in a branch's worktree, if it is still that `tree`. */
+  "worktree.commit": z.object({
+    ...ctx,
+    project: z.uuid(),
+    branch: branchName,
+    tree: z.string().regex(/^[0-9a-f]{40,64}$/),
+    message: z.string().min(1),
+    author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
+  }),
   "ports.list": z.object({ ...ctx }),
   "http.open": z.object({
     ...ctx,
@@ -574,6 +604,26 @@ export const worktreeCreateResultSchema = z
   .object({ path: z.string(), branch: z.string() })
   .strict();
 export const worktreeRemoveResultSchema = z.object({ removed: z.boolean() }).strict();
+export const worktreeStatusResultSchema = z
+  .object({
+    /** The directory it is checked out in; null when it is checked out nowhere. */
+    path: z.string().nullable(),
+    /** Whether that is the branch's own directory (`worktree.create`'s), not the project's. */
+    own: z.boolean(),
+    /** What is checked out there now: an agent may have gone on to another branch, or to none. */
+    branch: z.string().nullable(),
+    /** What git calls changed there, up to a hundred names, and how many there are. */
+    files: z.array(z.string()),
+    changed: z.number().int().nonnegative(),
+    /** With `diff`, when something is changed: what a commit of all of it would hold. */
+    tree: z.string().optional(),
+    diff: z.string().optional(),
+  })
+  .strict();
+export type WorktreeStatusResult = z.infer<typeof worktreeStatusResultSchema>;
+export const worktreeCommitResultSchema = z
+  .object({ commit: z.string(), branch: z.string() })
+  .strict();
 
 /** What landing a branch did, or why it could not (task 3.15). */
 export const gitMergeResultSchema = z

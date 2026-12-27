@@ -59,6 +59,7 @@ import {
   listCheckpoints,
   listEvents,
   listSessions,
+  sessionsIn,
   updateLiveSession,
   updateSession,
   upsertCheckpoint,
@@ -67,6 +68,7 @@ import { findWorkspaceById } from "../repos/workspaces.ts";
 import { isInProcess, type RunnerRegistry } from "../runners/registry.ts";
 import { ids, tracer } from "../telemetry/tracing.ts";
 import type { BrainsService } from "./brains.ts";
+import { type KeptWork, keepWork, leftBy } from "./keep-work.ts";
 import type { McpGateway } from "./mcp.ts";
 import type { PolicyService } from "./policy.ts";
 import { envBesideCredentials, secretsOf } from "./project-env.ts";
@@ -84,8 +86,8 @@ export type SessionDeps = {
   brains: BrainsService;
   /** The MCP gateway (task 1.17): what a session may reach, and the tokens it reaches with. */
   mcp: McpGateway;
-  /** Which models may run here (task 2.11; ADR-0196). */
-  policy: Pick<PolicyService, "enforce">;
+  /** Which models may run here (task 2.11; ADR-0196), and what may be committed (ADR-0202). */
+  policy: Pick<PolicyService, "enforce" | "secretsIn" | "violated">;
   /** Where a project's own environment is sealed (task 2.13). */
   vault: Vault;
   /**
@@ -362,10 +364,17 @@ function traceEvent(round: Span, tools: Map<string, Span>, event: SessionEvent):
  */
 export type RoundEndHook = (session: CodingSession) => Promise<boolean>;
 
+/** Hears what became of the work in a session's worktree, each time it was looked at (ADR-0202). */
+export type KeptWorkHook = (session: CodingSession, kept: KeptWork) => Promise<void>;
+
 export class SessionService {
   private readonly rounds = new Map<string, Round>();
   /** Set by the testing loop at boot (task 3.18); nothing happens between rounds without it. */
   private roundEnd: RoundEndHook | null = null;
+  /** Set by the board at boot, which says on the item when work is only in its worktree. */
+  private workKept: KeptWorkHook | null = null;
+  /** What is going on in each worktree, which is one thing at a time (`oneAtATime`). */
+  private readonly byWorktree = new Map<string, Promise<unknown>>();
   private readonly pending = new Map<string, PendingPermission>();
   /** Sessions whose next round is being set up: claimed before the first await (ADR-0165). */
   private readonly starting = new Set<string>();
@@ -404,9 +413,9 @@ export class SessionService {
     return rows.map((row) => ({ seq: row.seq, ts: row.ts, event: row.event as SessionEvent }));
   }
 
-  /** Whether a round is running (or waiting on a permission) for the session right now. */
+  /** Whether a round is being set up, running, or waiting on a permission for the session right now. */
   running(sessionId: string): boolean {
-    return this.rounds.has(sessionId);
+    return this.starting.has(sessionId) || this.rounds.has(sessionId);
   }
 
   /** The permission waiting for an answer, when one is. */
@@ -435,10 +444,7 @@ export class SessionService {
     const link = await projectRunnerLink(this.deps, input.project, input.userId);
     // A worktree of its own, before the row exists: a session that cannot get one has not started
     // (task 3.14). A project that is not a repository has none to give, and says so.
-    const worktree = input.worktree
-      ? await this.worktree(link, input.project, runsAs(input, link), input.worktree)
-      : null;
-    const session = await insertSession(this.deps.db, {
+    const session = await this.insert(link, input.project, runsAs(input, link), input.worktree, {
       workspaceId: input.project.workspaceId,
       projectId: input.project.id,
       runnerId: UUID.test(link.id) ? link.id : null,
@@ -456,7 +462,6 @@ export class SessionService {
       ...(input.botId ? { botId: input.botId } : {}),
       ...(input.workItemId ? { workItemId: input.workItemId } : {}),
       unattended: input.unattended ?? input.workItemId !== undefined,
-      ...(worktree ? { worktree: worktree.branch, branch: worktree.branch } : {}),
     });
     await this.grantConnections(session, link);
     await this.deps.bus.publish(
@@ -540,10 +545,7 @@ export class SessionService {
     const link = await projectRunnerLink(this.deps, project, userId);
     // It works where the session it copies worked: the checkpoints it inherits are of that
     // directory, and restoring one anywhere else would write it over somebody else's files.
-    const worktree = session.worktree
-      ? await this.worktree(link, project, userId, session.worktree)
-      : null;
-    const fork = await insertSession(this.deps.db, {
+    const fork = await this.insert(link, project, userId, session.worktree, {
       workspaceId: session.workspaceId,
       projectId: session.projectId,
       runnerId: UUID.test(link.id) ? link.id : null,
@@ -555,7 +557,6 @@ export class SessionService {
       title: session.title ? `${session.title} (fork)` : null,
       forkedFromId: session.id,
       turns: session.turns,
-      ...(worktree ? { worktree: worktree.branch, branch: worktree.branch } : {}),
     });
     await copyEvents(this.deps.db, session.id, fork.id);
     // The checkpoints come along: same project, same commits, so the fork can restore its
@@ -691,6 +692,11 @@ export class SessionService {
     this.roundEnd = hook;
   }
 
+  /** What hears about the work in a worktree, once it has been committed or has not (ADR-0202). */
+  onWorkKept(hook: KeptWorkHook): void {
+    this.workKept = hook;
+  }
+
   /** Stop and ask a person, with the reason on the row where the inbox and the card read it. */
   async park(session: CodingSession, why: string): Promise<CodingSession> {
     return this.setStatus(session, "needs_you", why);
@@ -700,6 +706,15 @@ export class SessionService {
   async settle(session: CodingSession): Promise<void> {
     const fresh = await getSession(this.deps.db, session.id);
     if (fresh?.status === "idle") await this.setStatus(fresh, "ended");
+  }
+
+  /**
+   * End a session that has no round whose end would do it: one that failed, once another has taken
+   * over what it was doing, or one that waits for a person who has closed its item instead.
+   */
+  async finish(session: CodingSession): Promise<void> {
+    const fresh = await getSession(this.deps.db, session.id);
+    if (fresh && !this.rounds.has(fresh.id)) await this.setStatus(fresh, "ended");
   }
 
   /**
@@ -1350,6 +1365,49 @@ export class SessionService {
   }
 
   /**
+   * A session's row, and before it the worktree it is to work in, when it has one. Both in one turn
+   * of that worktree's, so that whoever is taking the directory away has either finished, and it is
+   * made again, or sees that somebody has it.
+   */
+  private insert(
+    link: RunnerLink,
+    project: Project,
+    userId: string,
+    branch: string | null | undefined,
+    values: Parameters<typeof insertSession>[1],
+  ): Promise<CodingSession> {
+    if (!branch) return insertSession(this.deps.db, values);
+    return this.oneAtATime(project.id, branch, async () => {
+      const made = await this.worktree(link, project, userId, branch);
+      return insertSession(this.deps.db, {
+        ...values,
+        worktree: made.branch,
+        branch: made.branch,
+      });
+    });
+  }
+
+  /**
+   * One thing at a time in each worktree: two looks at one are two `git commit`s in one directory,
+   * and one while it is being removed would say of work that is safe that it may be lost.
+   */
+  private async oneAtATime<T>(
+    projectId: string,
+    branch: string,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const key = `${projectId} ${branch}`;
+    const mine = (this.byWorktree.get(key) ?? Promise.resolve()).then(run);
+    const over = mine.catch(() => undefined);
+    this.byWorktree.set(key, over);
+    try {
+      return await mine;
+    } finally {
+      if (this.byWorktree.get(key) === over) this.byWorktree.delete(key);
+    }
+  }
+
+  /**
    * A git worktree for one session (spec §7.6 `worktree.create`; task 3.14). The runner puts it
    * beside the project at `<project>.worktrees/<branch>`, on a branch made from the default one,
    * so two agents on the same repository are editing two different directories.
@@ -1374,25 +1432,60 @@ export class SessionService {
     }
   }
 
-  /** Give a worktree back once nobody is working in it (task 3.14). Best effort, and quiet. */
-  async dropWorktree(session: CodingSession, userId: string): Promise<boolean> {
-    if (!session.worktree) return false;
+  /** Commits what is in a session's worktree and on no branch (ADR-0202), and says how that went. */
+  async keepWork(session: CodingSession): Promise<KeptWork> {
+    const branch = session.worktree;
+    if (!branch) return { kind: "nothing" };
+    return this.oneAtATime(session.projectId, branch, () => this.look(session, branch));
+  }
+
+  private async look(session: CodingSession, branch: string): Promise<KeptWork> {
+    let kept: KeptWork;
     try {
-      const { project, link } = await this.linkFor(session, userId);
-      const raw = await runnerCall(link, "worktree.remove", {
-        workspace_id: project.workspaceId,
-        user_id: userId,
-        project: project.id,
-        branch: session.worktree,
-      });
-      return worktreeRemoveResultSchema.parse(raw).removed;
+      const { project, link } = await this.linkFor(session, session.userId);
+      kept = await keepWork(this.deps, { session, project, link });
     } catch (error) {
-      this.deps.log.warn(
-        { err: error, sessionId: session.id, worktree: session.worktree },
-        "a worktree could not be removed",
-      );
-      return false;
+      // The runner is away, or the project is being set up: nothing was looked at, so nothing is
+      // known about what is there.
+      this.deps.log.warn({ err: error, sessionId: session.id }, "a worktree was not looked at");
+      kept = leftBy(error, session.projectId, branch);
     }
+    await this.workKept?.(session, kept);
+    return kept;
+  }
+
+  /**
+   * Give a worktree back once nobody is working in it (task 3.14). What is only in it is committed
+   * first; when that cannot be done the directory is kept, and the runner refuses to remove it
+   * anyway (ADR-0202). Answers whether it went.
+   */
+  async dropWorktree(session: CodingSession, userId: string): Promise<boolean> {
+    const branch = session.worktree;
+    if (!branch) return false;
+    const there = () => sessionsIn(this.deps.db, session.projectId, branch);
+    const known = new Set((await there()).map((one) => one.id));
+    return this.oneAtATime(session.projectId, branch, async () => {
+      // Opened again and handed to somebody while this waited for its turn: it is theirs now.
+      if ((await there()).some((one) => !known.has(one.id))) return false;
+      if ((await this.look(session, branch)).kind === "left") return false;
+      try {
+        const { project, link } = await this.linkFor(session, userId);
+        const raw = await runnerCall(link, "worktree.remove", {
+          workspace_id: project.workspaceId,
+          user_id: userId,
+          project: project.id,
+          branch,
+        });
+        return worktreeRemoveResultSchema.parse(raw).removed;
+      } catch (error) {
+        this.deps.log.warn(
+          { err: error, sessionId: session.id, worktree: branch },
+          "a worktree could not be removed",
+        );
+        await this.workKept?.(session, leftBy(error, session.projectId, branch));
+        return false;
+      }
+    });
   }
 
   private async linkFor(
@@ -1622,6 +1715,10 @@ export class SessionService {
             await this.record(session, { type: "done" });
             await this.setStatus(session, "idle");
           }
+          // The engine has had its say. What follows is Perch's own work, and is not its silence.
+          if (round.timer) clearTimeout(round.timer);
+          round.timer = null;
+          await this.keepRound(session);
           // Auto-settle: a background run that finished with nothing waiting on a person lets its
           // session go, so a runner is not held open by a conversation nobody is having.
           //
@@ -1632,10 +1729,11 @@ export class SessionService {
           // The project's own tests on what this round wrote, with a failure fed back as the next
           // turn (task 3.18). It answers before auto-settle, because a session that has ended cannot
           // be told anything — and only for a round that finished cleanly: an agent that errored, or
-          // one parked on a permission, has a different problem from a failing test.
+          // one parked on a permission, has a different problem from a failing test, and one that was
+          // stopped is not to be sent back to work.
           let held = false;
           const after = await getSession(this.deps.db, session.id);
-          if (after?.status === "idle") {
+          if (after?.status === "idle" && !round.cancelled) {
             try {
               held = (await this.roundEnd?.(after)) ?? false;
             } catch (error) {
@@ -1646,9 +1744,11 @@ export class SessionService {
             }
           }
           const settles = background.autoSettle || session.unattended;
-          if (settles && !held && !this.pending.has(session.id)) {
+          // Stopped while its tests ran: whatever they came to, nobody is waiting for it.
+          const stopped = held && round.cancelled;
+          if (settles && (!held || stopped) && !this.pending.has(session.id)) {
             const fresh = await getSession(this.deps.db, session.id);
-            if (fresh?.status === "idle") await this.setStatus(fresh, "ended");
+            if (fresh && (stopped || fresh.status === "idle")) await this.setStatus(fresh, "ended");
           }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -1666,6 +1766,7 @@ export class SessionService {
               "could not record the failure",
             );
           }
+          await this.keepRound(session);
         } finally {
           // A tool the engine never finished is still a span that has to end.
           for (const open of tools.values()) open.end();
@@ -1679,6 +1780,20 @@ export class SessionService {
         }
       },
     );
+  }
+
+  /**
+   * A round of an item's session is over, however it went: what it wrote goes on the item's branch,
+   * before the project's tests leave things of their own beside it, and before the session ends and
+   * somebody lands or closes the item on the strength of that.
+   */
+  private async keepRound(session: CodingSession): Promise<void> {
+    if (!session.workItemId || !session.worktree) return;
+    try {
+      await this.keepWork(session);
+    } catch (error) {
+      this.deps.log.error({ err: error, sessionId: session.id }, "what a round wrote was not kept");
+    }
   }
 
   private async setStatus(

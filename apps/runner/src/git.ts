@@ -4,14 +4,17 @@
  * pushes (credentials the same way a clone gets them: helper or key file, never argv). Every write
  * goes through the policy hook.
  */
-import { existsSync, lstatSync, rmSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { randomBytes } from "node:crypto";
+import { copyFileSync, existsSync, lstatSync, rmSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import {
   BRANCH_NAME,
+  type GitMergeResult,
   JSON_RPC_ERRORS,
   type RunnerRequestParams,
   RunnerRpcError,
   splitPatches,
+  type WorktreeStatusResult,
 } from "@perch/events";
 import { type SimpleGit, simpleGit } from "simple-git";
 import { diffRange } from "./checkpoints.ts";
@@ -343,9 +346,7 @@ export async function worktreeCreate(
   if (worktreeAt(options.root, params.workspace_id, params.project, params.branch)) {
     // Only git's own: a directory somebody made under that name is not a checkout of this project,
     // and a session sent there would be working on whatever it holds.
-    const listed = (await listWorktrees(git)).find(
-      (one) => relative(realish(one.path), realish(path)) === "",
-    );
+    const listed = (await listWorktrees(git)).find((one) => samePath(one.path, path));
     if (!listed) {
       throw new Error(
         `${path} is in the way: it is not a worktree of this project; move it or remove it`,
@@ -381,6 +382,237 @@ export async function worktreeCreate(
   return { path, branch: params.branch };
 }
 
+/** Whether two paths are one directory, however each is spelled. */
+function samePath(a: string, b: string): boolean {
+  return relative(realish(a), realish(b)) === "";
+}
+
+/** What git prints, as it prints it: file names unquoted, and nothing trimmed or added. */
+function plain(
+  dir: string,
+  user: RunAs,
+  args: string[],
+  env: Record<string, string> = {},
+  max?: number,
+): Promise<string> {
+  return runGit(["-c", "core.quotePath=false", ...args], {
+    cwd: dir,
+    env: cloneEnv(process.env, env),
+    timeoutMs: 120_000,
+    user,
+    raw: true,
+    ...(max === undefined ? {} : { max }),
+  });
+}
+
+/** An answer, and not a failure: the runner has looked, and this is why it will not. */
+function refusal(why: string): RunnerRpcError {
+  return new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, why);
+}
+
+/** What git calls changed in a checkout: edited, staged, or new and not ignored. */
+async function uncommitted(dir: string, user: RunAs): Promise<string[]> {
+  const raw = await plain(dir, user, [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=normal",
+  ]);
+  const parts = raw.split("\0").filter(Boolean);
+  const files: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i] ?? "";
+    files.push(entry.slice(3));
+    // A rename or a copy is followed by the name it had.
+    if (/[RC]/.test(entry.slice(0, 2))) i++;
+  }
+  return files;
+}
+
+/** The branch a checkout is on, or null: a rebase in the middle, or somebody's detached HEAD. */
+async function branchIn(dir: string, user: RunAs): Promise<string | null> {
+  const name = (await plain(dir, user, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+  return name === "HEAD" ? null : name;
+}
+
+/** The first few of a list of names, for a message somebody reads. */
+function some(files: string[]): string {
+  const shown = files.slice(0, 5).join(", ");
+  return files.length > 5 ? `${shown} and ${files.length - 5} more` : shown;
+}
+
+/**
+ * The repositories inside a checkout that are the only copy of something: a commit here says which
+ * commit of one is checked out and holds nothing of what is in it, so that goes with the directory.
+ */
+async function reposOfTheirOwn(dir: string, user: RunAs, tree: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const entry of (await plain(dir, user, ["ls-tree", "-r", "-z", tree])).split("\0")) {
+    if (!entry.startsWith("160000 ")) continue;
+    const path = entry.slice(entry.indexOf("\t") + 1);
+    // A submodule nobody has asked for is an empty directory.
+    if (!existsSync(join(dir, path, ".git"))) continue;
+    if (await isOnlyCopy(join(dir, path), user)) out.push(path);
+  }
+  return out;
+}
+
+/**
+ * Whether a repository has something its remote has not. One an agent has made has no remote; a
+ * submodule, or a clone of something, is what was fetched until somebody works in it.
+ */
+async function isOnlyCopy(repo: string, user: RunAs): Promise<boolean> {
+  if ((await uncommitted(repo, user)).length > 0) return true;
+  if (!(await plain(repo, user, ["remote"])).trim()) return true;
+  // A submodule's commit may have been fetched by itself, and be on no branch of the remote's.
+  const fetched = await plain(repo, user, ["rev-parse", "-q", "--verify", "FETCH_HEAD"]).catch(
+    () => "",
+  );
+  const theirs = ["--remotes", "--tags", ...(fetched.trim() ? [fetched.trim()] : [])];
+  const own = ["rev-list", "--count", "HEAD", "--branches", "--not", ...theirs];
+  return (await plain(repo, user, own)).trim() !== "0";
+}
+
+const REPOS_OF_THEIR_OWN = "a git repository inside the worktree has work that is only there";
+
+/**
+ * The tree a commit of everything in a checkout would have: a copy of its own index with
+ * `git add -A` run on it. Not a snapshot from nothing (`snapshotTree`): what was staged past
+ * `.gitignore`, or is tracked in spite of it, is committed too, so it is read too.
+ */
+async function treeToCommit(dir: string, user: RunAs): Promise<string> {
+  const unmerged = await plain(dir, user, ["diff", "--name-only", "--diff-filter=U"]);
+  if (unmerged.trim()) {
+    throw refusal(`there are merge conflicts in ${some(unmerged.trim().split("\n"))}`);
+  }
+  const index = (await plain(dir, user, ["rev-parse", "--git-path", "index"])).trim();
+  const scratch = userTempDir(user, "perch-index-");
+  const env = { GIT_INDEX_FILE: join(scratch, "index") };
+  try {
+    asUserFs(user, () => copyFileSync(resolve(dir, index), env.GIT_INDEX_FILE));
+    await plain(dir, user, ["add", "-A", "--", "."], env).catch((error: unknown) => {
+      throw refusal(error instanceof Error ? error.message : String(error));
+    });
+    return (await plain(dir, user, ["write-tree"], env)).trim();
+  } finally {
+    asUserFs(user, () => rmSync(scratch, { recursive: true, force: true }));
+  }
+}
+
+/** How many changed files a status names: enough to say what it is about. */
+const STATUS_FILES = 100;
+
+/**
+ * How much of a change is read before it is committed. An answer is one message on the socket the
+ * runner has to the api, which closes on one of 16 MB with everybody's terminals on it; and all of it
+ * is looked through for credentials. More than this is not what somebody wrote but what they
+ * installed or built.
+ */
+const DIFF_LIMIT = 4 * 1024 * 1024;
+
+/**
+ * Where a branch is checked out, and what is there that no commit has (ADR-0202): in the directory
+ * `worktree.create` gives it, whatever is on it by now, else wherever git says the branch is.
+ */
+export async function worktreeStatus(
+  options: GitOptions,
+  params: RunnerRequestParams<"worktree.status">,
+): Promise<WorktreeStatusResult> {
+  assertBranchName(params.branch);
+  const dir = dirOf(options, params);
+  const at = worktreeAt(options.root, params.workspace_id, params.project, params.branch);
+  const listed = await listWorktrees(gitAt(dir, params.user_id));
+  const own = at !== null && listed.some((one) => samePath(one.path, at));
+  const path = own
+    ? at
+    : (listed.find((one) => one.branch === params.branch && existsSync(one.path))?.path ?? null);
+  if (!path) return { path: null, own: false, branch: null, files: [], changed: 0 };
+  const files = await uncommitted(path, params.user_id);
+  const out = {
+    path,
+    own,
+    branch: await branchIn(path, params.user_id),
+    files: files.slice(0, STATUS_FILES),
+    changed: files.length,
+  };
+  // What is in the project's own directory is not `worktree.commit`'s to commit.
+  if (!params.diff || !own || files.length === 0) return out;
+  const tree = await treeToCommit(path, params.user_id);
+  const repos = await reposOfTheirOwn(path, params.user_id, tree);
+  if (repos.length > 0) throw refusal(`${REPOS_OF_THEIR_OWN}: ${some(repos)}`);
+  const args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"];
+  const diff = await plain(
+    path,
+    params.user_id,
+    [...args, "--src-prefix=a/", "--dst-prefix=b/", "HEAD", tree],
+    {},
+    DIFF_LIMIT,
+  );
+  if (diff.length > DIFF_LIMIT) {
+    throw refusal(
+      `there is more than ${DIFF_LIMIT / 1024 / 1024} MB of it, too much to look through for credentials (${some(files)}); have .gitignore name what was installed or built`,
+    );
+  }
+  return { ...out, tree, diff };
+}
+
+/**
+ * Commits everything in a branch's own worktree, on the branch that is checked out there. Only the
+ * tree the caller has read: something written since has been read by nobody, and is not committed.
+ */
+export async function worktreeCommit(
+  options: GitOptions,
+  params: RunnerRequestParams<"worktree.commit">,
+): Promise<{ commit: string; branch: string }> {
+  assertBranchName(params.branch);
+  const dir = dirOf(options, params);
+  enforce(options.policy, { kind: "git.commit", project: params.project, paths: [] });
+  const user = params.user_id;
+  const path = worktreeAt(options.root, params.workspace_id, params.project, params.branch);
+  const listed = await listWorktrees(gitAt(dir, user));
+  if (!path || !listed.some((one) => samePath(one.path, path))) {
+    throw new Error(`${params.branch} has no worktree here`);
+  }
+  const branch = await branchIn(path, user);
+  if (!branch) throw new Error("the worktree is on no branch, so there is nowhere to commit to");
+  const git = gitAt(path, user, identity(params.author));
+  await git.raw(["add", "-A", "--", "."]);
+  const tree = (await git.raw(["write-tree"])).trim();
+  if (tree !== params.tree) throw new Error("the worktree has changed since it was read");
+  await git.raw(["commit", "--quiet", "-m", params.message]);
+  return { commit: (await git.revparse(["HEAD"])).trim(), branch };
+}
+
+/**
+ * Refuses to go on when removing this worktree would remove the only copy of something: what is not
+ * committed, a repository somebody made in it, and commits that no branch, tag or remote has
+ * (ADR-0202). What .gitignore hides does
+ * not count, as it does not to git.
+ */
+async function assertNothingToLose(dir: string, path: string, user: RunAs): Promise<void> {
+  const listed = await listWorktrees(gitAt(dir, user));
+  if (!listed.some((one) => samePath(one.path, path))) {
+    throw refusal(`${path} is not a worktree of this project, so git cannot say what is in it`);
+  }
+  const files = await uncommitted(path, user);
+  if (files.length > 0) {
+    throw refusal(`the worktree has work that is not committed: ${some(files)}`);
+  }
+  const repos = await reposOfTheirOwn(path, user, "HEAD");
+  if (repos.length > 0) throw refusal(`${REPOS_OF_THEIR_OWN}: ${some(repos)}`);
+  if (await branchIn(path, user)) return;
+  const adrift = await plain(path, user, [
+    "rev-list",
+    "--count",
+    "HEAD",
+    "--not",
+    "--branches",
+    "--tags",
+    "--remotes",
+  ]);
+  if (Number(adrift.trim()) > 0) throw refusal("the worktree has commits that are on no branch");
+}
+
 export async function worktreeRemove(
   options: GitOptions,
   params: RunnerRequestParams<"worktree.remove">,
@@ -393,6 +625,7 @@ export async function worktreeRemove(
   });
   const path = worktreeAt(options.root, params.workspace_id, params.project, params.branch);
   if (!path) return { removed: false };
+  if (!params.discard) await assertNothingToLose(dir, path, params.user_id);
   try {
     await gitAt(dir, params.user_id).raw(["worktree", "remove", "--force", path]);
   } catch {
@@ -404,64 +637,137 @@ export async function worktreeRemove(
   return { removed: true };
 }
 
-/** The directory a branch is checked out in, when one of this project's worktrees has it. */
-async function worktreeFor(git: SimpleGit, branch: string): Promise<string | null> {
-  return (await listWorktrees(git)).find((one) => one.branch === branch)?.path ?? null;
+/** What a rebase came to: the commit the branch would be at, or why there is none. */
+type Replayed = { head: string } | { conflict: boolean; reason: string };
+
+/**
+ * A branch replayed onto another, in a worktree made for that and removed again. Never where
+ * somebody works: git rebases a checkout, and the project's own directory is the one people have
+ * open, while a branch's own worktree has whatever its checks left there.
+ */
+async function replay(
+  params: RunnerRequestParams<"git.merge">,
+  input: { dir: string; tip: string; into: string },
+): Promise<Replayed> {
+  const git = gitAt(input.dir, params.user_id, identity());
+  const beside = worktreesDir(input.dir);
+  prepareWorktreesDir(beside);
+  const remove = async (path: string) => {
+    try {
+      await git.raw(["worktree", "remove", "--force", path]);
+    } catch {
+      asUserFs(params.user_id, () => rmSync(path, { recursive: true, force: true }));
+      await git.raw(["worktree", "prune"]);
+    }
+  };
+  // A dot in front, which no branch name has, so no branch's own directory is ever in the way.
+  const landing = ".landing-";
+  for (const one of await listWorktrees(git)) {
+    // Left by a runner that stopped half-way: a project lands one branch at a time.
+    if (basename(one.path).startsWith(landing)) await remove(one.path).catch(() => undefined);
+  }
+  const path = join(beside, `${landing}${randomBytes(4).toString("hex")}`);
+  try {
+    await git.raw(["worktree", "add", "--detach", path, input.tip]);
+    const there = gitAt(path, params.user_id, identity());
+    try {
+      await there.raw(["rebase", input.into]);
+    } catch (error) {
+      // Two sides that disagree leave files with both of them in. Anything else git refused is
+      // not for whoever wrote the branch to resolve.
+      const disputed = await plain(path, params.user_id, [
+        "diff",
+        "--name-only",
+        "--diff-filter=U",
+      ]).catch(() => "");
+      await there.raw(["rebase", "--abort"]).catch(() => undefined);
+      return {
+        conflict: disputed.trim() !== "",
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+    return { head: (await there.revparse(["HEAD"])).trim() };
+  } finally {
+    await remove(path).catch(() => undefined);
+  }
 }
 
 /**
  * Land a branch on another one (spec §5.7 "merge queue with rebase, conflict detection"; task
- * 3.15, ADR-0131).
+ * 3.15, ADR-0131, ADR-0202).
  *
  * Rebase then fast-forward, both here, because a queue landing two branches has to do this as one
- * operation or the second one is racing the first. The rebase runs in the branch's own worktree
- * when it has one — git will not rebase a branch that is checked out somewhere else, and after
- * task 3.14 it usually is.
+ * operation or the second one is racing the first. The rebase has a directory of its own, and the
+ * base moves without anybody's checkout being switched: the project's directory follows only when it
+ * is on the base, by git's own fast-forward, which leaves what is not committed there as it is and
+ * refuses when that is in the way.
  *
  * A conflict is not an error: it is the answer, and the queue turns it into something the agent is
- * asked to fix.
+ * asked to fix. Nor is a branch with nothing to land, which is not said to have landed.
  */
-export async function gitMerge(options: GitOptions, params: RunnerRequestParams<"git.merge">) {
-  // Both names reach `git rebase` and `git merge` as bare arguments: `--exec=…` there is a
-  // command run past the policy, so they are names here or nothing (ADR-0164).
+export async function gitMerge(
+  options: GitOptions,
+  params: RunnerRequestParams<"git.merge">,
+): Promise<GitMergeResult> {
+  // Both names reach git as bare arguments: `--exec=…` there is a command run past the policy, so
+  // they are names here or nothing (ADR-0164).
   assertBranchName(params.branch);
   if (params.into !== undefined) assertBranchName(params.into);
   const dir = dirOf(options, params);
   const git = gitAt(dir, params.user_id, identity());
   enforce(options.policy, { kind: "git.branch", project: params.project, branch: params.branch });
+  const refused = (reason: string, conflict = false) => ({ merged: false, conflict, reason });
   const into = params.into ?? (await git.revparse(["--abbrev-ref", "HEAD"])).trim();
-  if (!into || into === "HEAD")
-    return { merged: false, reason: "no branch to land on (detached HEAD)" };
+  if (!into || into === "HEAD") return refused("no branch to land on (detached HEAD)");
   assertBranchName(into);
-  if (params.branch === into) return { merged: false, reason: "a branch cannot land on itself" };
+  if (params.branch === into) return refused("a branch cannot land on itself");
 
-  if (params.rebase !== false) {
-    const where = (await worktreeFor(git, params.branch)) ?? dir;
-    const rebase = gitAt(where, params.user_id, identity());
-    const onSpot = where === dir;
-    try {
-      // In the project directory the branch is not checked out, so say which one to rebase.
-      await rebase.raw(onSpot ? ["rebase", into, params.branch] : ["rebase", into]);
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      await rebase.raw(["rebase", "--abort"]).catch(() => undefined);
-      // Put the project directory back on `into` if the on-the-spot rebase left it detached.
-      if (onSpot) await git.raw(["checkout", into]).catch(() => undefined);
-      return { merged: false, conflict: true, reason };
-    }
-    if (onSpot) await git.raw(["checkout", into]).catch(() => undefined);
+  const tip = (await git.revparse(["--verify", `refs/heads/${params.branch}^{commit}`])).trim();
+  const base = (await git.revparse(["--verify", `refs/heads/${into}^{commit}`])).trim();
+  const own = (await git.raw(["rev-list", "--count", `${base}..${tip}`])).trim();
+  const nothing = `nothing to land: every commit on \`${params.branch}\` is on \`${into}\` already`;
+  if (own === "0") return refused(nothing);
+
+  let head = tip;
+  const shared = await git.raw(["merge-base", base, tip]).catch(() => "");
+  if (shared.trim() !== base) {
+    if (params.rebase === false) return refused(`\`${params.branch}\` is behind \`${into}\``);
+    const replayed = await replay(params, { dir, tip, into });
+    if ("reason" in replayed) return refused(replayed.reason, replayed.conflict);
+    head = replayed.head;
+    if (head === base) return refused(nothing);
   }
 
+  const worktrees = await listWorktrees(git);
+  const holding = (branch: string) =>
+    worktrees.find((one) => one.branch === branch && existsSync(one.path))?.path ?? null;
+  const move = (branch: string, to: string, from: string) =>
+    git.raw(["update-ref", "-m", `land ${params.branch}`, `refs/heads/${branch}`, to, from]);
+  const baseAt = holding(into);
   try {
-    const head = await git.revparse(["--abbrev-ref", "HEAD"]);
-    if (head.trim() !== into) await git.raw(["checkout", into]);
-    await git.raw(["merge", "--ff-only", params.branch]);
+    if (baseAt) await gitAt(baseAt, params.user_id, identity()).raw(["merge", "--ff-only", head]);
+    else await move(into, head, base);
   } catch (error) {
-    return {
-      merged: false,
-      conflict: true,
-      reason: error instanceof Error ? error.message : String(error),
-    };
+    const said = error instanceof Error ? error.message.trim() : String(error);
+    if (!baseAt) return refused(said);
+    const where = samePath(baseAt, dir) ? "the project directory" : baseAt;
+    return refused(
+      `\`${into}\` is checked out in ${where}, and what is not committed there is in the way: ${said}`,
+    );
   }
-  return { merged: true, head: (await git.revparse(["HEAD"])).trim() };
+
+  // The branch is what landed, so that a second look at it finds nothing left to land. Not in the
+  // project's directory: whoever has it checked out there goes on where they are.
+  if (head !== tip) {
+    const branchAt = holding(params.branch);
+    try {
+      if (!branchAt) await move(params.branch, head, tip);
+      else if (!samePath(branchAt, dir)) {
+        await gitAt(branchAt, params.user_id, identity()).raw(["reset", "--keep", head]);
+      }
+    } catch {
+      // It has landed either way; the branch stays as it was written.
+    }
+  }
+  return { merged: true, head };
 }
