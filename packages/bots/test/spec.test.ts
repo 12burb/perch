@@ -93,6 +93,61 @@ describe("a bot directory", () => {
     expect(() => parseSpecBot("grok", { yaml: ": : :\n" })).toThrow(SpecBotError);
   });
 
+  test("is an agent bot when it names an engine, with what that bot runs on", () => {
+    const bot = parseSpecBot("dawn", {
+      yaml: `engine: acp
+projects: [Aviary]
+connection: github
+pull_request: false
+mcp:
+  - connection: linear
+    tools: [list_issues]
+triggers:
+  - on: schedule
+    cron: "0 9 * * *"
+    catch_up: false
+`,
+    });
+    expect(bot.spec).toEqual({
+      engine: "acp",
+      projects: ["Aviary"],
+      connection: "github",
+      pullRequest: false,
+      mcp: [{ connection: "linear", tools: ["list_issues"] }],
+      triggers: [{ on: "schedule", cron: "0 9 * * *", catchUp: false }],
+    });
+  });
+
+  test("refuses what it would not honour, by name and with the line it is on", () => {
+    const why = (yaml: string): string => {
+      try {
+        parseSpecBot("dawn", { yaml });
+      } catch (error) {
+        expect(error).toBeInstanceOf(SpecBotError);
+        return (error as SpecBotError).message;
+      }
+      return "it was taken";
+    };
+    expect(why("name: Dawn\n\nnon_sense: 1\n")).toBe(
+      "bots/dawn/bot.yaml:3: `non_sense` is not something a bot has",
+    );
+    expect(why("name: Dawn\nbudget:\n  daily_usd: 5\n  weekly_usd: 9\n")).toBe(
+      "bots/dawn/bot.yaml:4: `weekly_usd` is not something `budget` has",
+    );
+    expect(why("mcp:\n  - connection: github\n    tool: [a]\n")).toMatch(/:3: `tool` is not/);
+    // The wrong kind of value was dropped as quietly as an unknown key.
+    expect(why("name: Dawn\nvisibility: public\n")).toMatch(/:2: .*`private` or `workspace`/);
+    expect(why('orchestrator: "yes"\n')).toMatch(/:1: .*orchestrator/);
+    expect(why("name: [Dawn]\n")).toMatch(/:1: .*name/);
+    expect(why("name: Dawn\nbrain:\n  model: 7\n")).toMatch(/:3: .*brain/);
+    // One question answered twice: neither answer may quietly win.
+    expect(why("brain:\n  model: Fast\n  profile: Slow\n")).toMatch(/:2: .*`profile`/);
+    expect(why("max_steps: 2\nmaxSteps: 4\n")).toMatch(/`maxSteps` is there twice/);
+    expect(why('triggers:\n  - dm\n  - schedule: "0 9 * * *"\n    on: mention\n')).toMatch(
+      /:3: .*twice/,
+    );
+  });
+
   test("carries its skills, in the Agent Skills format", () => {
     const bot = parseSpecBot("grok", {
       yaml: "name: Grok\n",
