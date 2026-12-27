@@ -11,7 +11,7 @@ bun run build:bot-sdk -- --out ./perch-bot-sdk   # in the Perch checkout
 npm install ./perch-bot-sdk                       # in your bot's project
 ```
 
-Each release run keeps the same package as its `bot-sdk` workflow artifact. Once it is published:
+Each release run keeps the package, as npm would get it, in its `npm` workflow artifact. Once it is published:
 
 ```bash
 npm install perch-bot-sdk
