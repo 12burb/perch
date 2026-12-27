@@ -9088,7 +9088,8 @@ token first. An archived channel is a 409 to the provider, not a 200 for a card 
 and Bot API bots; what a message has already it keeps. Whatever removes the last message that has a file,
 or edits it out, lets go of the file in the same transaction, with the row locked so that a message being
 written at that moment counts. A daily job removes the bytes, half an hour before the default backup, and
-uploads no message had within a week. It also forgets webhook deliveries after thirty days, and laptop
+uploads no message had within a week. A preflight card has its pictures as a message has what is attached
+to it, so whoever sees the card sees them. It also forgets webhook deliveries after thirty days, and laptop
 mode runs it.
 
 **A part of a session's id is good only when it fits one.** UUIDv7s begin with the time, so either end

@@ -12,8 +12,9 @@
  */
 import type { Db, FileRow, Message } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, desc, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { memberChannelIds } from "./channels.ts";
+import { filesSaidIn, says } from "./files.ts";
 
 const { channels, files, messages, users } = schema;
 
@@ -41,11 +42,6 @@ function term(q: string) {
  */
 function tsquery(q: string) {
   return sql`websearch_to_tsquery('english', ${term(q)})`;
-}
-
-/** The block a message carries when it points at this file. */
-function fileBlock(fileId: unknown) {
-  return sql`jsonb_build_array(jsonb_build_object('type', 'file', 'fileId', ${fileId}::text))`;
 }
 
 /** The channels a query may look in: the public ones and the ones the caller is in. */
@@ -124,18 +120,7 @@ export async function searchMessages(db: Db, input: MessageSearch): Promise<Mess
 
 /** Is this file in front of this caller: their own upload, or said in a channel they can see? */
 function reachable(db: Db, userId: string, scope: string[]) {
-  const said = exists(
-    db
-      .select({ one: sql`1` })
-      .from(messages)
-      .where(
-        and(
-          isNull(messages.deletedAt),
-          inArray(messages.channelId, scope),
-          sql`${messages.blocks} @> ${fileBlock(files.id)}`,
-        ),
-      ),
-  );
+  const said = inArray(sql`${files.id}::text`, filesSaidIn(db, inArray(messages.channelId, scope)));
   return scope.length > 0 ? or(eq(files.uploaderId, userId), said) : eq(files.uploaderId, userId);
 }
 
@@ -177,10 +162,9 @@ export async function searchFiles(
         and(
           isNull(messages.deletedAt),
           inArray(messages.channelId, input.scope),
-          sql`${messages.blocks} @> ${fileBlock(sql`${row.file.id}`)}`,
+          says(row.file.id),
         ),
-      )
-      .limit(1);
+      );
     out.push({
       file: row.file,
       channelId: said?.channelId ?? null,
@@ -206,13 +190,7 @@ export async function canReadFile(
   const [hit] = await db
     .select({ id: messages.id })
     .from(messages)
-    .where(
-      and(
-        isNull(messages.deletedAt),
-        inArray(messages.channelId, scope),
-        sql`${messages.blocks} @> ${fileBlock(sql`${file.id}`)}`,
-      ),
-    )
+    .where(and(isNull(messages.deletedAt), inArray(messages.channelId, scope), says(file.id)))
     .limit(1);
   return Boolean(hit);
 }

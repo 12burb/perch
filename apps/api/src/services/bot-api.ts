@@ -41,6 +41,7 @@ import {
   getMessage,
   insertMessage,
   listMessages,
+  lockMessage,
   softDeleteMessage,
   updateMessageBlocks,
 } from "../repos/messages.ts";
@@ -280,7 +281,9 @@ export class BotApiService {
   ): Promise<Message> {
     const message = await this.ownMessage(caller, messageId);
     const updated = await this.deps.db.transaction(async (tx) => {
-      await this.requireFiles(tx, caller, blocks, message.blocks);
+      const current = await lockMessage(tx, message.id);
+      if (!current) return null;
+      await this.requireFiles(tx, caller, blocks, current.blocks);
       return updateMessageBlocks(tx, message, blocks, { type: "bot", id: caller.bot.id });
     });
     // Deleted between the read and the write: there is nothing of the bot's left to change.

@@ -312,7 +312,8 @@ nobody has posted yet is its uploader's alone.
 A file is there for as long as a message has it. Deleting the last one that does, or editing the file out
 of it, takes the file away at once, from whoever uploaded it too (ADR-0221). Its bytes go with the daily
 clean-up, at 02:30 UTC and so before the night's backup is taken; an upload that no message went on to have
-goes after a week. Backups taken before keep what was there then.
+goes after a week. Backups taken before keep what was there then. The pictures on a preflight card are the
+card's in the same way: whoever sees it can open them, and they go when it does.
 
 ## Unfurls
 

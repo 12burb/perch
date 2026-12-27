@@ -24,7 +24,8 @@ signed as Standard Webhooks says and tried again for an hour (`…/webhooks/outb
 
 Deleting the last message that has a file deletes the file too, for whoever uploaded it as well, and its
 bytes go the same night. Uploads that were never posted go after a week, those of the past included. A file
-can only be posted by somebody who can read it, bots included.
+can only be posted by somebody who can read it, bots included. The pictures on a preflight card are shown to
+everybody who sees the card, and not only to whoever ran it.
 
 The audit log says who made and removed webhooks and bot tokens. A work item's `NEST-123` in a message
 becomes a card, and part of a session's id gives a card only when it can mean one session.

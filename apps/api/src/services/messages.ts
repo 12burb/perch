@@ -22,6 +22,7 @@ import {
   listBookmarks,
   listEdits,
   listMessages,
+  lockMessage,
   type MessageRow,
   markRead,
   pinMessage,
@@ -146,7 +147,7 @@ export async function requireReadableFiles(
   input: {
     workspaceId: string;
     blocks: MessageBlock[];
-    /** What the message says now, when it is being changed. */
+    /** What the message says now, when it is being changed: read under its lock (`lockMessage`). */
     already?: MessageBlock[] | undefined;
     author: { type: "user" | "bot"; id: string };
     /** The channels its author can read. */
@@ -310,10 +311,12 @@ export async function edit(
   // read: that is what the history keeps, and what decides which mentions are new.
   let replaced: MessageBlock[] = [];
   const row = await deps.db.db.transaction(async (tx) => {
+    const current = await lockMessage(tx, input.message.id);
+    if (!current) return null;
     await requireReadableFiles(tx, {
       workspaceId: input.channel.workspaceId,
       blocks: input.blocks,
-      already: input.message.blocks,
+      already: current.blocks,
       author: { type: "user", id: input.userId },
       channels: () => visibleChannelIds(tx, input.channel.workspaceId, input.userId),
     });

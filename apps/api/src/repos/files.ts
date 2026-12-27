@@ -4,7 +4,20 @@
  * the nightly sweep takes the bytes (services/files.ts; ADR-0221).
  */
 import { type Db, type FileRow, type MessageBlock, schema } from "@perch/db";
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, notExists, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  notExists,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 
 const { files, messages } = schema;
 
@@ -17,16 +30,61 @@ export async function getFile(db: Db, id: string): Promise<FileRow | null> {
   return row ?? null;
 }
 
-/** The file ids a message's blocks point at, in the order the blocks are in. */
+/**
+ * The file ids a message's blocks point at, in the order the blocks are in: a file somebody attached,
+ * and the pictures of a preflight card. `says` and `filesSaidIn` ask the database the same thing.
+ */
 export function fileIdsIn(rows: { blocks: MessageBlock[] }[]): string[] {
-  const ids: string[] = [];
+  const ids = new Set<string>();
   for (const row of rows) {
     for (const block of row.blocks) {
-      if (block.type !== "file") continue;
-      if (!ids.includes(block.fileId)) ids.push(block.fileId);
+      if (block.type === "file") ids.add(block.fileId);
+      if (block.type !== "preflight_card") continue;
+      for (const { fileId } of block.rows) if (fileId) ids.add(fileId);
     }
   }
-  return ids;
+  return [...ids];
+}
+
+/**
+ * This message points at this one file. Containment, which the index on the blocks answers, unless the
+ * query has a `limit`: then Postgres reads the messages themselves, in the hope of an early one.
+ */
+export function says(fileId: string) {
+  const file = [{ type: "file", fileId }];
+  const picture = [{ type: "preflight_card", rows: [{ fileId }] }];
+  return or(
+    sql`${messages.blocks} @> ${sql.param(file, messages.blocks)}`,
+    sql`${messages.blocks} @> ${sql.param(picture, messages.blocks)}`,
+  );
+}
+
+/**
+ * The ids of the files these messages point at, as a subquery. The index finds the messages with any
+ * file, and those are gone through once however many files are asked about: containment looks at every
+ * message again for each.
+ */
+export function filesSaidIn(db: Db, where: SQL | undefined) {
+  return db
+    .select({ fileId: sql<string>`said.file_id` })
+    .from(messages)
+    .crossJoin(
+      sql`lateral (
+        select jsonb_path_query(${messages.blocks}, '$[*] ? (@.type == "file").fileId') #>> '{}'
+        union all
+        select jsonb_path_query(${messages.blocks}, '$[*] ? (@.type == "preflight_card").rows[*].fileId') #>> '{}'
+      ) as said(file_id)`,
+    )
+    .where(
+      and(
+        isNull(messages.deletedAt),
+        or(
+          sql`${messages.blocks} @> '[{"type":"file"}]'`,
+          sql`${messages.blocks} @> '[{"type":"preflight_card"}]'`,
+        ),
+        where,
+      ),
+    );
 }
 
 /** The files a page of a workspace's messages points at, for the client to draw without asking again. */
@@ -63,21 +121,13 @@ function theirs(workspaceId: string, ids: string[]) {
   return and(inArray(files.id, ids), eq(files.workspaceId, workspaceId), isNull(files.deletedAt));
 }
 
-/** No message that is still there has this file. One pass over the messages, however many files. */
+/** No message that is still there has this file. */
 function unsaid(db: Db) {
   return notExists(
-    db
-      .select({ one: sql`1` })
-      .from(messages)
-      .crossJoin(sql`jsonb_array_elements(${messages.blocks}) as said(block)`)
-      .where(
-        and(
-          eq(messages.workspaceId, files.workspaceId),
-          isNull(messages.deletedAt),
-          sql`said.block ->> 'fileId' = ${files.id}::text`,
-          sql`said.block ->> 'type' = 'file'`,
-        ),
-      ),
+    filesSaidIn(
+      db,
+      and(eq(messages.workspaceId, files.workspaceId), sql`said.file_id = ${files.id}::text`),
+    ),
   );
 }
 

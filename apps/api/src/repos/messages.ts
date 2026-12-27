@@ -333,6 +333,16 @@ export async function updateMessageBlocks(
   return row ?? null;
 }
 
+/** A message as it is now, which nobody else changes until this transaction ends; null once deleted. */
+export async function lockMessage(tx: Db, messageId: string): Promise<Message | null> {
+  const [row] = await tx
+    .select()
+    .from(messages)
+    .where(and(eq(messages.id, messageId), isNull(messages.deletedAt)))
+    .for("update");
+  return row ?? null;
+}
+
 /**
  * Blocks rewritten from the row as it is now, not as some caller read it earlier. The row is
  * locked for the length of the change, so two edits each record the version before their own, and
@@ -349,11 +359,7 @@ export async function rewriteMessageBlocks(
 ): Promise<Message | null> {
   const keepHistory = editedBy.history !== false;
   return db.transaction(async (tx) => {
-    const [current] = await tx
-      .select()
-      .from(messages)
-      .where(and(eq(messages.id, messageId), isNull(messages.deletedAt)))
-      .for("update");
+    const current = await lockMessage(tx, messageId);
     if (!current) return null;
     const blocks = storable(change(current));
     if (keepHistory) {
@@ -400,11 +406,7 @@ export async function softDeleteMessage(db: Db, message: Message): Promise<Messa
   return db.transaction(async (tx) => {
     const now = new Date();
     // The row as it is now, not as the caller read it: an edit may have changed its files since.
-    const [current] = await tx
-      .select({ blocks: messages.blocks })
-      .from(messages)
-      .where(and(eq(messages.id, message.id), isNull(messages.deletedAt)))
-      .for("update");
+    const current = await lockMessage(tx, message.id);
     if (!current) return null;
     const [row] = await tx
       .update(messages)

@@ -6,11 +6,14 @@ import { schema } from "@perch/db";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { DELIVERIES_KEPT_MS, keepHouse } from "../src/jobs/housekeeping.ts";
+import { getChannel } from "../src/repos/channels.ts";
 import { releaseFiles } from "../src/repos/files.ts";
+import { getMessage, insertMessage } from "../src/repos/messages.ts";
 import { insertWebhook } from "../src/repos/webhooks.ts";
 import { insertMembership } from "../src/repos/workspaces.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { MAX_UPLOAD_BYTES, safeName } from "../src/services/files.ts";
+import { edit } from "../src/services/messages.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /**
@@ -327,6 +330,30 @@ describe("a file and the messages that have it", () => {
     expect(rows).toHaveLength(0);
   }, 60_000);
 
+  test("an edit does not put back a file that another edit took out as it began", async () => {
+    const file = (await upload(wren.cookie, ws, text("twice.txt"))).body;
+    const said = await say(wren, channel, file.id);
+    const [room, before] = [
+      await getChannel(booted.db.db, channel),
+      await getMessage(booted.db.db, said.body.id),
+    ];
+    if (!room || !before) throw new Error("the message is not there");
+    const without = { blocks: [{ type: "text", text: "no file" }] };
+    expect(await message(wren, said.body.id, { method: "PATCH", json: without })).toBe(200);
+    // This one read the message when it still had the file, whose bytes are on their way out by now.
+    const late = edit(
+      { db: booted.db, bus: booted.bus },
+      {
+        channel: room,
+        message: before,
+        userId: wren.id,
+        blocks: [{ type: "file", fileId: file.id }],
+        by: { actor: { type: "user", id: wren.id }, meta: {} },
+      },
+    );
+    await expect(late).rejects.toThrow("not one you can post here");
+  }, 60_000);
+
   test("an upload nobody went on to post is kept a week, and one that was posted for good", async () => {
     const waiting = (await upload(wren.cookie, ws, text("draft.txt"))).body;
     const posted = (await upload(wren.cookie, ws, text("posted.txt"))).body;
@@ -338,6 +365,36 @@ describe("a file and the messages that have it", () => {
     expect(await read(wren, posted.id)).toBe(200);
     // Nothing lets go of a file while a message has it, whoever asks.
     expect(await releaseFiles(booted.db.db, [posted.id])).toEqual([]);
+  }, 60_000);
+
+  test("a preflight card's pictures are the card's, to read, to keep and to take away", async () => {
+    const taken = await upload(wren.cookie, ws, new File([PNG], "home.png", { type: "image/png" }));
+    const picture = taken.body.id;
+    const card = await insertMessage(booted.db.db, {
+      workspaceId: ws,
+      channelId: channel,
+      authorType: "user",
+      authorId: wren.id,
+      blocks: [
+        {
+          type: "preflight_card",
+          state: "passed",
+          verdict: "warn",
+          rows: [
+            { name: "bun test", kind: "command", ok: true },
+            { name: "/", kind: "route", ok: true, fileId: picture },
+          ],
+        },
+      ],
+    });
+    // Whoever sees the card sees the page it is about, and finds it by its name.
+    expect(await read(mo, picture)).toBe(200);
+    const found = await call(`/api/workspaces/${ws}/search?q=home.png&type=files`, mo.cookie);
+    expect(JSON.stringify(found.body)).toContain(picture);
+    await keepHouse(booted, later(8));
+    expect(await read(wren, picture)).toBe(200);
+    expect(await message(wren, card.id, { method: "DELETE" })).toBe(204);
+    expect(await read(wren, picture)).toBe(404);
   }, 60_000);
 
   test("a webhook delivery is remembered for a month, and not for ever", async () => {
