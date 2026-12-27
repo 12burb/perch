@@ -124,7 +124,10 @@ describe.skipIf(!supported)("the project volumes in a backup", () => {
       writeFileSync(join(project, "bin", "run"), `#!/bin/sh\necho ${id}\n`);
       chmodSync(join(project, "bin", "run"), 0o755);
       symlinkSync("bin/run", join(project, "latest"));
+      // As a runner that isolates members has them (ADR-0171).
+      chmodSync(project, 0o2775);
     }
+    chmodSync(join(source, workspace), 0o3775);
     const out = join(dir, "whole-backup");
     mkdirSync(out);
     writeManifest(out);
@@ -141,6 +144,11 @@ describe.skipIf(!supported)("the project volumes in a backup", () => {
     expect(readFileSync(join(back, "bin", "run"), "utf8")).toContain("echo one");
     expect(statSync(join(back, "bin", "run")).mode & 0o777).toBe(0o755);
     expect(readlinkSync(join(back, "latest"))).toBe("bin/run");
+    // The files are nobody's in particular now, and the mark that says members own theirs is off, so
+    // the next runner gives them to the workspace: `run` could be written by its owner alone.
+    for (const one of [join(target, workspace), back]) {
+      expect(statSync(one).mode & 0o7777).toBe(0o775);
+    }
 
     writeFileSync(join(back, "unsaved.txt"), "work since then");
     await expect(restoreVolumes(out, { projects: target })).rejects.toThrow(workspace);

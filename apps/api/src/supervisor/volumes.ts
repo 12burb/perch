@@ -8,6 +8,7 @@
  * `restore-projects`.
  */
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -112,8 +113,8 @@ function patch(dir: string, result: VolumeBackup): VolumeBackup {
 /**
  * Puts the projects' files of a backup back into the volume, all of them or none: they are unpacked
  * beside the places they belong in, and moved there only when none of those is taken. The files are the
- * supervisor's own afterwards, as in a volume from before members had their own uids; the runner
- * makes such a project its workspace's when it starts (ADR-0171). Laptop mode's restore of a team
+ * supervisor's own afterwards, as in a volume from before members had their own uids, and are marked as
+ * such: the runner makes such a project its workspace's when it starts (ADR-0171). Laptop mode's restore of a team
  * backup unpacks into its projects directory the same way.
  */
 export async function restoreVolumes(
@@ -148,6 +149,11 @@ export async function restoreVolumes(
       );
     }
     for (const one of workspaces) {
+      // Setgid is how a runner knows that what is inside has been the members' since it was written.
+      const inside = directoriesIn(join(staging, one)).map((name) => join(staging, one, name));
+      for (const dir of [join(staging, one), ...inside]) {
+        chmodSync(dir, statSync(dir).mode & 0o777);
+      }
       if (existsSync(join(target, one))) rmdirSync(join(target, one));
       renameSync(join(staging, one), join(target, one));
     }
