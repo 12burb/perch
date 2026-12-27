@@ -4,10 +4,12 @@ import { createRouter, RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { ensureWorker } from "./lib/push.ts";
+import { reloadOnMissingChunk } from "./lib/stale-build.ts";
 import { routeTree } from "./routeTree.gen";
 import "./styles.css";
 
 initTheme();
+reloadOnMissingChunk();
 // The worker is what makes a mention reach a phone; registering it costs a request (task 2.3).
 void ensureWorker();
 

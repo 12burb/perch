@@ -5,6 +5,7 @@
  */
 import { existsSync } from "node:fs";
 import { OpenAPIHono } from "@hono/zod-openapi";
+import type { Context } from "hono";
 import { serveStatic } from "hono/bun";
 import { secureHeaders } from "hono/secure-headers";
 import { requireLiveCredential } from "./auth/credential.ts";
@@ -117,6 +118,7 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
   app.onError(errorHandler);
   app.notFound((c) => {
     const error = PerchError.notFound("route", { path: c.req.path });
+    c.header("cache-control", "no-cache");
     return c.json(error.toBody(c.get("requestId") ?? "unknown"), 404);
   });
 
@@ -237,15 +239,19 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
   // The web app answers everything that is not an api, preview, hook, MCP, or gateway path.
   const webDist = options.webDist;
   if (webDist && existsSync(webDist)) {
-    const files = serveStatic({ root: webDist });
-    const index = serveStatic({ root: webDist, path: "index.html" });
+    const onFound = (_path: string, c: Context) => c.header("cache-control", cacheOf(c.req.path));
+    const files = serveStatic({ root: webDist, onFound });
+    const index = serveStatic({ root: webDist, path: "index.html", onFound });
     app.use("/*", (c, next) => (isReservedPath(c.req.path) ? next() : files(c, next)));
-    app.get("/*", (c, next) => (isReservedPath(c.req.path) ? next() : index(c, next)));
+    app.get("/*", (c, next) => (isWebPage(c.req.path) ? index(c, next) : next()));
   } else if (options.webAssets?.["/index.html"]) {
     const assets = options.webAssets;
-    app.get("/*", (c, next) =>
-      isReservedPath(c.req.path) ? next() : serveEmbedded(assets, c.req.path),
-    );
+    app.get("/*", (c, next) => {
+      const { path } = c.req;
+      const file = assets[path] ?? (isWebPage(path) ? assets["/index.html"] : undefined);
+      if (!file || isReservedPath(path)) return next();
+      return new Response(Bun.file(file), { headers: { "cache-control": cacheOf(path) } });
+    });
   }
 
   return app;
@@ -256,15 +262,18 @@ export function isReservedPath(path: string): boolean {
   return /^\/(api|p|hooks|mcp|v1)(\/|$)/.test(path);
 }
 
-/** Serves an embedded asset map with the SPA fallback; hashed assets are immutable, index.html is not. */
-export function serveEmbedded(assets: Record<string, string>, path: string): Response {
-  const hit = assets[path];
-  const file = hit ?? assets["/index.html"];
-  if (!file) return new Response("not found", { status: 404 });
-  const headers = new Headers();
-  headers.set(
-    "cache-control",
-    hit && path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
-  );
-  return new Response(Bun.file(file), { headers });
+/** Where the build puts what it names by its content. */
+const HASHED = /^\/assets\//;
+
+/**
+ * A path the web app has a page for: every one the api does not own, but for the hashed assets. One of
+ * those that is not there is from another build, and a page in its place is a script that does not parse.
+ */
+function isWebPage(path: string): boolean {
+  return !isReservedPath(path) && !HASHED.test(path);
+}
+
+/** A hashed asset never changes under its name; everything else is asked for again on every load. */
+function cacheOf(path: string): string {
+  return HASHED.test(path) ? "public, max-age=31536000, immutable" : "no-cache";
 }

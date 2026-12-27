@@ -111,37 +111,61 @@ describe("apps/api skeleton (task 0.7)", () => {
   });
 });
 
-describe("embedded web assets (task 0.15)", () => {
-  test("serves the map with the SPA fallback, immutable hashed assets, and api routes untouched", async () => {
-    const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+describe("the web app is served the same from a directory and from the binary (task 0.15)", () => {
+  test("hashed assets are kept for ever, the pages are asked for again, and a missing asset is a 404", async () => {
+    const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
     const dir = mkdtempSync(join(tmpdir(), "perch-embedded-"));
     mkdirSync(join(dir, "assets"));
     writeFileSync(join(dir, "index.html"), "<!doctype html><title>Perch</title>");
+    writeFileSync(join(dir, "sw.js"), "self.skipWaiting()");
     writeFileSync(join(dir, "assets", "index-abc.js"), "console.log(1)");
-    const embedded = await bootTestApp({}, { setup: false });
+    const booted = await bootTestApp({}, { setup: false });
     const { createApp } = await import("../src/app.ts");
-    const app = createApp(embedded, {
-      webDist: "/nonexistent",
-      webAssets: {
-        "/index.html": join(dir, "index.html"),
-        "/assets/index-abc.js": join(dir, "assets", "index-abc.js"),
-      },
-    });
-    const index = await app.request("/");
-    expect(index.status).toBe(200);
-    expect(await index.text()).toContain("<title>Perch</title>");
-    expect(index.headers.get("cache-control")).toBe("no-cache");
-    const asset = await app.request("/assets/index-abc.js");
-    expect(asset.status).toBe(200);
-    expect(asset.headers.get("cache-control")).toContain("immutable");
-    expect(asset.headers.get("content-type")).toContain("javascript");
-    const deep = await app.request("/the-nest/home");
-    expect(await deep.text()).toContain("<title>Perch</title>");
-    const api = await app.request("/api/nope");
-    expect(api.status).toBe(404);
-    expect(((await api.json()) as { error: { code: string } }).error.code).toBe("not_found");
-    await embedded.close();
+    try {
+      for (const [how, web] of [
+        [
+          "embedded",
+          {
+            webDist: "/nonexistent",
+            webAssets: {
+              "/index.html": join(dir, "index.html"),
+              "/sw.js": join(dir, "sw.js"),
+              "/assets/index-abc.js": join(dir, "assets", "index-abc.js"),
+            },
+          },
+        ],
+        ["directory", { webDist: dir }],
+      ] as const) {
+        const app = createApp(booted, web);
+        const index = await app.request("/");
+        expect(index.status, how).toBe(200);
+        expect(await index.text(), how).toContain("<title>Perch</title>");
+        expect(index.headers.get("cache-control"), how).toBe("no-cache");
+        const asset = await app.request("/assets/index-abc.js");
+        expect(asset.status, how).toBe(200);
+        expect(asset.headers.get("cache-control"), how).toBe("public, max-age=31536000, immutable");
+        expect(asset.headers.get("content-type"), how).toContain("javascript");
+        const worker = await app.request("/sw.js");
+        expect(await worker.text(), how).toBe("self.skipWaiting()");
+        expect(worker.headers.get("cache-control"), how).toBe("no-cache");
+        const deep = await app.request("/the-nest/home");
+        expect(await deep.text(), how).toContain("<title>Perch</title>");
+        expect(deep.headers.get("cache-control"), how).toBe("no-cache");
+        // The chunk an open tab asks for after an upgrade: not a page with a script's name.
+        const gone = await app.request("/assets/index-old.js");
+        expect(gone.status, how).toBe(404);
+        expect(gone.headers.get("content-type"), how).toContain("json");
+        expect(gone.headers.get("cache-control"), how).toBe("no-cache");
+        const api = await app.request("/api/nope");
+        expect(api.status, how).toBe(404);
+        const { error } = (await api.json()) as { error: { code: string } };
+        expect(error.code, how).toBe("not_found");
+      }
+    } finally {
+      await booted.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 30_000); // boots a whole app on PGlite, like the beforeAll hooks of the other suites
 });
