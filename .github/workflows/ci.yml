@@ -367,7 +367,13 @@ jobs:
         run: |
           # The launch bar's clock for this leg starts here (task 4.13).
           echo "COMPOSE_STARTED_AT=$(date +%s000)" >> "$GITHUB_ENV"
-          docker compose up -d caddy api postgres supervisor
+          # A port of this machine that somebody else holds is not Perch's failure. It is said who does.
+          for i in 1 2 3; do
+            docker compose up -d caddy api postgres supervisor && break
+            sudo ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 )'
+            [ "$i" = 3 ] && exit 1
+            sleep 10
+          done
           for i in $(seq 1 60); do
             if curl -fsS http://localhost/api/health >/dev/null; then break; fi
             sleep 3

@@ -235,16 +235,15 @@ test("Stop is there while a turn is on its way: its agent may take minutes to st
 
 test("the mode somebody picked before the session had loaded stays", async () => {
   const get = api.GET;
+  const late = Promise.withResolvers<object>();
   Reflect.set(api, "GET", (route: string, ...rest: unknown[]) =>
-    route === "/api/sessions/{s}"
-      ? new Promise(() => {})
-      : Reflect.apply(get, api, [route, ...rest]),
+    route === "/api/sessions/{s}" ? late.promise : Reflect.apply(get, api, [route, ...rest]),
   );
   const page = await pane({ me: "ann", loaded: false });
   const plan = () => page.all("input").find((one) => one.value === "plan");
   await fire(plan(), "onChange");
   await act(async () => {
-    client.setQueryData(sessionQuery("s").queryKey, SESSION as never);
+    late.resolve({ data: SESSION, response: new Response(null, { status: 200 }) });
   });
   await settled(client);
   expect(page.text()).toContain("Notes");

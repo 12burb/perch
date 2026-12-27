@@ -161,6 +161,7 @@ describe("the compose file", () => {
     environment?: Record<string, string>;
     image?: string;
     healthcheck?: { test?: string[]; disable?: boolean };
+    stop_grace_period?: string;
   };
   const { services } = parse(readFileSync(join(root, "deploy", "docker-compose.yml"), "utf8")) as {
     services: Record<string, Service>;
@@ -177,6 +178,12 @@ describe("the compose file", () => {
     expect(script).toBe(
       'exec setpriv --reuid=1000 --regid=1000 --groups="$$(stat -c %g /var/run/docker.sock)" -- bun apps/api/src/index.ts "$$@"',
     );
+  });
+
+  test("the api has the time it takes to stop in order, in compose as in docs/docker.md", () => {
+    const [, seconds] =
+      /--stop-timeout (\d+)/.exec(readFileSync(join(root, "docs", "docker.md"), "utf8")) ?? [];
+    expect(services.api?.stop_grace_period).toBe(`${seconds}s`);
   });
 
   test("previews have an origin of their own, from Caddy's port to the api's (ADR-0197)", () => {
