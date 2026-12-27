@@ -18,9 +18,9 @@ is back within two minutes finds its round where it was, with everything the age
 **Stop always stops.** Within a few seconds the session is **Stopped**, a state of its own, whether the agent
 reacts or not, is still being started, waits for your answer, or has finished and the project's tests are
 running. What it had started in the background ends too, and nothing follows a stopped round: no tests, no
-push, no pull request, no place in a race. The button is there from the moment you
-send, also while the agent is still being fetched. Closing the terminal of `perch dev` or `perch runner
-connect` ends the agents in it, as Ctrl-C does.
+push, no pull request, no place in a race. The button is there from the moment you send, also while the agent is
+still being fetched. Closing the terminal of `perch dev` or `perch runner connect` ends the agents in it, as
+Ctrl-C does.
 
 Whatever waits has an end and says why: an agent that says nothing (ten minutes, and it is an error now, not
 "done"), a runner that has gone (two minutes), a permission nobody answers (three days), and the inline editor

@@ -670,12 +670,22 @@ describe("one thing at a time", () => {
 describe("what a session is opened with, and a turn sent with", () => {
   test("a model profile that is not this workspace's is a 404, and nothing is made", async () => {
     const before = (await booted.sessions.list(ws, project)).length;
-    const made = await call(sessionsOf(), {
-      engine: "stubborn",
-      model: { provider: "openai", model_id: "gpt", profile_id: crypto.randomUUID() },
+    const elsewhere = (await call<{ id: string }>("/api/workspaces", { name: "Elsewhere" })).body
+      .id;
+    const theirs = await call<{ id: string }>(`/api/workspaces/${elsewhere}/model-profiles`, {
+      name: "Theirs",
+      provider: "ollama",
+      model_id: "gpt",
     });
-    expect(made.status, made.text).toBe(404);
-    expect(made.text).toContain("model profile");
+    expect(theirs.status, theirs.text).toBe(201);
+    for (const profile_id of [crypto.randomUUID(), theirs.body.id]) {
+      const made = await call(sessionsOf(), {
+        engine: "stubborn",
+        model: { provider: "ollama", model_id: "gpt", profile_id },
+      });
+      expect(made.status, made.text).toBe(404);
+      expect(made.text).toContain("model profile");
+    }
     expect((await booted.sessions.list(ws, project)).length).toBe(before);
   }, 30_000);
 
