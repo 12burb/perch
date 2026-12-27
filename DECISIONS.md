@@ -8500,7 +8500,8 @@ that was not so.
   code would mostly work on them; which ones do not is known only afterwards. It takes the quick way back
   after an upgrade away from operators; the backup from before is the way back.
 - **On a machine of one's own, `localhost` and `127.0.0.1` are the same Perch.** Both are its own origins in
-  laptop mode, on its port and scheme. Passkeys are `localhost`'s, since an address cannot have any. The
+  laptop mode, on its port and scheme, and a preview has the name of the page that shows it: to a browser
+  the two are different sites, and a frame on the other one keeps no cookie. Passkeys are `localhost`'s, since an address cannot have any. The
   address `perch dev` works out for itself stays `127.0.0.1`: provider callbacks and MCP clients are
   registered with it.
 - **Where the lock file decides (macOS, Windows, musl), it is believed less.** A lock from before the machine

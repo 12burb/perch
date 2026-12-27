@@ -12,6 +12,7 @@ import { screenshotResultSchema } from "@perch/events";
 import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
+import { atSameName } from "../env.ts";
 import { PerchError } from "../errors.ts";
 import { insertMessage } from "../repos/messages.ts";
 import { getShare } from "../repos/previews.ts";
@@ -579,7 +580,7 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const withTickets = await Promise.all(
       ports.map(async (port) => ({
         port: port.port,
-        url: port.url,
+        url: port.url && atSameName(deps.env, port.url, c.req.header("host")),
         runner_id: port.runnerId,
         configured: port.configured,
         ticket: port.runnerId ? await deps.previews.ticket(ws, userId, port.port, credential) : "",

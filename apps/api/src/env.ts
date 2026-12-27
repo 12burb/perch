@@ -277,6 +277,24 @@ export function ownOrigins(env: Pick<Env, "mode" | "publicUrl">): readonly strin
 }
 
 /**
+ * An address on this machine by the name a request came to it by. To a browser `localhost` and
+ * `127.0.0.1` are two sites, so a page on one gets no cookie into a frame on the other: a preview goes
+ * by the name that the page around it has.
+ */
+export function atSameName(
+  env: Pick<Env, "mode" | "publicUrl">,
+  url: string,
+  host: string | undefined,
+): string {
+  if (env.mode !== "laptop" || !isLoopback(env.publicUrl)) return url;
+  const name = LOOPBACK.find((one) => host === one || host?.startsWith(`${one}:`));
+  const at = new URL(url);
+  if (!name || name === at.hostname || !LOOPBACK.includes(at.hostname)) return url;
+  at.hostname = name;
+  return at.href;
+}
+
+/**
  * PERCH_PREVIEW_URL as an origin. Previews run other people's pages, so an address on Perch's own
  * origin is refused here rather than served: it is the one mistake that hands them the session.
  */
