@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { type ApiToRunnerMethod, dialAddress, type RunnerRequestParams } from "@perch/events";
 import { checkpoint, gitApply, restore } from "./checkpoints.ts";
+import { endProject } from "./end-project.ts";
 import { exec } from "./exec.ts";
 import { fsList, fsRead, fsSearch, fsStat, fsWrite } from "./fs.ts";
 import {
@@ -177,7 +178,10 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     "pty.close": async (params) => ({ closed: ptys.close(params.pty_id) }),
     "pty.end": (params) => ptys.end(params),
     "project.setup": (params) => setupProject(projects, params),
-    "project.remove": (params) => removeProject(projects, params),
+    "project.remove": async (params) => {
+      await endProject(projects.root, { ptys, sessions, previews, mcp }, params);
+      return removeProject(projects, params);
+    },
     "project.config": (params) => projectConfig(projects, params),
     "fs.list": (params) => fsList(fs, params),
     "fs.read": (params) => fsRead(fs, params),

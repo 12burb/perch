@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { platform } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import type { RunnerRequestParams, RunnerStream } from "@perch/events";
 import { STREAM_OPEN_TIMEOUT_MS } from "@perch/events";
 import type { IPty } from "bun-pty";
@@ -385,12 +385,40 @@ export class PtyManager {
     const mine = [...this.shells.values()].filter(
       (shell) => shell.owner.user === user && shell.owner.workspace === workspace,
     );
-    const names = new Set(mine.map((shell) => tmuxSessionName(shell.user, shell.cwd)));
     // Somebody an isolated runner has never run anything for has nothing here, and asking as them
     // would give them an account to ask with.
     const known = isolation()?.knownMembers().includes(user) ?? true;
-    if (known) for (const cwd of this.projectsOf(workspace)) names.add(tmuxSessionName(user, cwd));
-    for (const shell of mine) {
+    const places = known ? this.projectsOf(workspace) : [];
+    await this.finish(
+      mine,
+      places.map((cwd) => [user, tmuxSessionName(user, cwd)]),
+    );
+    return { ended: mine.length };
+  }
+
+  /**
+   * The same for everybody's shells in a directory that is about to go (ADR-0216): the ones this
+   * process has, and the tmux sessions there of anybody it knows of, whoever asks included.
+   */
+  async endIn(dir: string, user: string): Promise<void> {
+    const there = [...this.shells.values()].filter(
+      (shell) => shell.cwd === dir || shell.cwd.startsWith(join(dir, sep)),
+    );
+    const people = new Set(
+      isolation()?.knownMembers() ?? [user, ...[...this.shells.values()].map((one) => one.user)],
+    );
+    await this.finish(
+      there,
+      [...people].map((one) => [one, tmuxSessionName(one, dir)]),
+    );
+  }
+
+  /** Shells with what is running in them, and tmux sessions by whose they are and their name. */
+  private async finish(shells: Shell[], sessions: [user: string, name: string][]): Promise<void> {
+    const names = new Map(sessions.map(([user, name]) => [name, user]));
+    for (const shell of shells) {
+      const { user } = shell.owner;
+      names.set(tmuxSessionName(shell.user, shell.cwd), user);
       if (platform() === "win32") {
         killTree({ pid: shell.pty.pid, kill: () => shell.pty.kill() }, false);
       } else {
@@ -399,8 +427,8 @@ export class PtyManager {
       }
       this.close(shell.id);
     }
-    if (this.options.tmux !== false) for (const name of names) await this.endTmux(user, name);
-    return { ended: mine.length };
+    if (this.options.tmux === false) return;
+    for (const [name, user] of names) await this.endTmux(user, name);
   }
 
   private projectsOf(workspace: string): string[] {

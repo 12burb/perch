@@ -375,6 +375,13 @@ export class Isolation {
     return uid;
   }
 
+  /** Whose a uid is, for those this runner starts processes as; undefined for any other. */
+  whoIs(uid: number): RunAs | undefined {
+    if (uid === SHARED_UID) return null;
+    if (uid === GIT_UID) return CREDENTIALED_GIT;
+    return Object.entries(this.map.users).find(([, one]) => one === uid)?.[0];
+  }
+
   /** Everyone the map knows, for the runner's start. */
   knownMembers(): string[] {
     return Object.keys(this.map.users);

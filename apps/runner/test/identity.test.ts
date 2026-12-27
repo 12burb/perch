@@ -536,6 +536,31 @@ describe.skipIf(!rootOnLinux)(
       return join(projects, WS, project);
     }
 
+    test("removing a project ends what another member left running in it, as them (ADR-0216)", async () => {
+      const project = "0190f2d0-0000-7000-8000-0000000000c4";
+      const checkout = await checkoutWithCommit(project);
+      const left = as(BOB, ["sh", "-c", "setsid sleep 300 >/dev/null 2>&1 & echo $!"], checkout);
+      const elsewhere = as(BOB, ["sh", "-c", "setsid sleep 300 >/dev/null 2>&1 & echo $!"], homes);
+      // One that has ended may still have an entry until its parent looks.
+      const running = ({ stdout }: Run) => {
+        const stat = `/proc/${stdout.trim()}/stat`;
+        return existsSync(stat) && !readFileSync(stat, "utf8").includes(") Z ");
+      };
+      try {
+        expect([left, elsewhere].map(running)).toEqual([true, true]);
+        await services.handlers["project.remove"]?.({
+          workspace_id: WS,
+          cap: "test",
+          project,
+          user_id: ALICE,
+        });
+        expect([left, elsewhere].map(running)).toEqual([false, true]);
+        expect(existsSync(checkout)).toBe(false);
+      } finally {
+        as(BOB, ["kill", "-KILL", elsewhere.stdout.trim()]);
+      }
+    }, 30_000);
+
     test("a new project's directory is made, never taken over: a link at its path is refused", async () => {
       const project = "0190f2d0-0000-7000-8000-0000000000e1";
       iso.member(ALICE);

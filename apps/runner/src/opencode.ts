@@ -9,7 +9,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, sep } from "node:path";
 import { createOpencodeClient, type OpencodeClient } from "@opencode-ai/sdk/client";
 import { createOpencodeClient as createClientV2 } from "@opencode-ai/sdk/v2/client";
 import type {
@@ -30,6 +30,7 @@ import { unifiedDiff } from "./diff.ts";
 import { asUser, asUserFs, type RunAs, userTempDir } from "./identity.ts";
 import { note } from "./note.ts";
 import { projectRelative } from "./paths.ts";
+import { worktreesDir } from "./projects.ts";
 
 export type OpenCodeOptions = {
   /** The opencode binary (default: `opencode` on PATH). */
@@ -518,6 +519,14 @@ export class OpenCodeHost {
     for (const server of this.servers.values()) {
       if (server.sessions.size === 0 && server.lastUsed < cutoff) void this.drop(server);
     }
+  }
+
+  /** The servers of a project's directory and of its worktrees, which are beside it. */
+  async endIn(dir: string): Promise<void> {
+    const theirs = [...this.servers.values()].filter(
+      ({ cwd }) => cwd === dir || cwd.startsWith(join(worktreesDir(dir), sep)),
+    );
+    await Promise.all(theirs.map((server) => this.drop(server)));
   }
 
   async closeAll(): Promise<void> {

@@ -152,7 +152,9 @@ run does not hold a runner open for a conversation nobody is having.
 | Your own machine (`perch runner connect`) | `~/.perch/projects`, or `PERCH_PROJECTS_DIR` |
 
 Deleting a project (`DELETE …/projects/{p}`) removes the row and the directory, with its worktrees, on the
-runner that holds it. When that runner is away the removal is written down and carried out when it is
+runner that holds it. What runs in it ends first: its dev server, everybody's terminals there, its
+agents and MCP servers, and on a Linux runner any other process it has in the directory (on somebody's
+own machine only what the runner started). When that runner is away the removal is written down and carried out when it is
 next there; a hosted runner is started for it (ADR-0205). A directory on somebody's own machine is removed
 only when they delete the project themselves: their machine does nothing for anybody else.
 
