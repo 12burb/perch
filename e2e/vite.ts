@@ -12,7 +12,8 @@ import { expect, type Page } from "@playwright/test";
  */
 type Manifest = { projects: string; vite: { port: number; dir: string } };
 
-function manifest(): Manifest {
+/** Where this run's server put everything: no two runs on a machine share a directory. */
+export function manifest(): Manifest {
   const path = process.env.E2E_MANIFEST ?? join(tmpdir(), "perch-e2e-manifest.json");
   return JSON.parse(readFileSync(path, "utf8")) as Manifest;
 }

@@ -7030,10 +7030,9 @@ recorded as the proxy. Scripts that used a narrow or bound token for account-wid
 
 ## ADR-0173: One checked door for member-supplied URLs, OAuth bound to its starter, and previews only where the api can vouch
 
-**Status:** accepted; amended by ADR-0206 (which headers a redirect drops) · **Task:** code review, batch
-connections-outbound · **Spec:** §3.5, §5.2, §5.6, §7.1, §7.6, §8, AGENTS.md §1.6
-**Status:** accepted; amended by ADR-0209 (a port bound to loopback goes through the runner) · **Task:** code review, batch connections-outbound · **Spec:** §3.5, §5.2,
-§5.6, §7.1, §7.6, §8, AGENTS.md §1.6
+**Status:** accepted; amended by ADR-0206 (which headers a redirect drops) and ADR-0209 (a port bound to
+loopback goes through the runner) · **Task:** code review, batch connections-outbound · **Spec:** §3.5,
+§5.2, §5.6, §7.1, §7.6, §8, AGENTS.md §1.6
 
 The review found the api fetching URLs members typed with nothing between them and the api's own
 network (a connection's `api_base` and `mcp_url` and everything discovery finds from one, a brain's

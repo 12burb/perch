@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { createWorkspace, signUp, uniqueEmail } from "./helpers.ts";
@@ -36,6 +39,7 @@ test("a laptop registers and shows online from a phone", async ({ page, baseURL 
   expect(results.violations.map((v) => v.id)).toEqual([]);
 
   // The machine: the runner agent with the token, exactly what `perch runner connect` runs.
+  const projects = mkdtempSync(join(tmpdir(), "perch-laptop-"));
   const agent = spawn("bun", ["apps/runner/src/main.ts"], {
     cwd: root,
     env: {
@@ -44,6 +48,8 @@ test("a laptop registers and shows online from a phone", async ({ page, baseURL 
       PERCH_RUNNER_TOKEN: token ?? "",
       PERCH_RUNNER_NAME: "Laptop",
       PERCH_RUNNER_KIND: "local",
+      // The image's default is a volume; the command puts them in the person's own directory.
+      PERCH_PROJECTS_DIR: projects,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -90,5 +96,6 @@ test("a laptop registers and shows online from a phone", async ({ page, baseURL 
   // Removing revokes the token; the row goes.
   await page.getByRole("button", { name: "Remove Laptop" }).click();
   await expect(page.getByText("No environments yet")).toBeVisible();
+  rmSync(projects, { recursive: true, force: true });
   test.info().annotations.push({ type: "project", description: info.project.name });
 });
