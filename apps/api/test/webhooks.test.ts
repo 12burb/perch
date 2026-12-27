@@ -1186,6 +1186,38 @@ describe("outbound webhooks", () => {
     await call(`${path}/${made.webhook.id}`, { method: "DELETE" });
   }, 60_000);
 
+  test("a Perch that is stopping does not wait for an endpoint that says nothing", async () => {
+    let reached = () => {};
+    const asked = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const silent = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch() {
+        reached();
+        return new Promise<Response>(() => {});
+      },
+    });
+    const { webhook } = (await make(["work_item.created"], `${silent.url}hook`)).body;
+    await addItem("Said as the lights go out");
+    const worker = booted.queue.worker({
+      queues: [OUTBOUND_QUEUE],
+      handlers: booted.outboundWebhooks.jobHandlers(),
+      onError: () => {},
+    });
+    worker.start();
+    await asked;
+    const from = performance.now();
+    await worker.stop();
+    expect(performance.now() - from).toBeLessThan(3_000);
+    // It is sent when Perch is back, and what cut it short is not held against the endpoint.
+    expect(await waiting()).toHaveLength(1);
+    expect(await one(webhook.id)).toMatchObject({ enabled: true, last_error: null });
+    void silent.stop(true);
+    await call(`${path}/${webhook.id}`, { method: "DELETE" });
+  }, 60_000);
+
   test("it is an admin's to make, for events everybody may see, at an address Perch may reach", async () => {
     // What is said in a channel is the channel's.
     expect((await make(["message.created"])).status).toBe(422);

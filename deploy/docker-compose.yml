@@ -34,6 +34,8 @@ services:
     image: ghcr.io/12burb/perch-api:${PERCH_IMAGE_TAG:-latest}
     restart: unless-stopped
     command: ["api"]
+    # What is running gets to finish (docs/deploy.md), which can take longer than Docker's ten seconds.
+    stop_grace_period: 30s
     env_file: .env
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgres://perch:${POSTGRES_PASSWORD}@postgres:5432/perch}

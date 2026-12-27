@@ -197,8 +197,14 @@ export class OutboundWebhooksService {
     });
   }
 
-  /** One try. Throwing is what has the queue try again, later. */
-  async deliver(job: Pick<Job, "payload" | "attempts" | "maxAttempts">): Promise<void> {
+  /**
+   * One try. Throwing is what has the queue try again, later. `stopping` is the worker's: a Perch that
+   * is going down has seconds, which are not for a server that says nothing (ADR-0214).
+   */
+  async deliver(
+    job: Pick<Job, "payload" | "attempts" | "maxAttempts">,
+    stopping?: AbortSignal,
+  ): Promise<void> {
     const { webhookId, event } = job.payload as Waiting;
     const webhook = await getOutboundWebhook(this.deps.db, webhookId);
     // Taken away or switched off since: nobody is waiting for it.
@@ -242,6 +248,8 @@ export class OutboundWebhooksService {
         body,
         // Followed, a redirect would take the event to an address nobody entered.
         redirect: "manual",
+        // The last try has none after it, so that one is waited for.
+        ...(stopping && !last ? { signal: stopping } : {}),
       });
       await res.body?.cancel().catch(() => {});
       this.resting.delete(webhookId);
@@ -253,6 +261,8 @@ export class OutboundWebhooksService {
       // The one status that asks not to be sent anything any more.
       if (res.status === 410) return await this.failed(webhook, problem, true);
     } catch (error) {
+      // Cut short by Perch itself, which says nothing about the endpoint.
+      if (stopping?.aborted && !last) throw error;
       const refused = error instanceof OutboundRefused ? error : null;
       problem = refused ? refused.message : "it could not be reached";
       if (refused?.kind === "refused") return await this.failed(webhook, problem, true);
@@ -307,8 +317,8 @@ export class OutboundWebhooksService {
     await updateOutboundWebhook(this.deps.db, webhook.workspaceId, webhook.id, values);
   }
 
-  jobHandlers(): Record<string, (job: Job) => Promise<void>> {
-    return { [OUTBOUND_QUEUE]: (job) => this.deliver(job) };
+  jobHandlers(): Parameters<Queue["worker"]>[0]["handlers"] {
+    return { [OUTBOUND_QUEUE]: (job, { signal }) => this.deliver(job, signal) };
   }
 }
 
