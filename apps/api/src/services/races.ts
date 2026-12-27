@@ -30,7 +30,7 @@ import { execResultSchema, type RunnerLink, worktreeCreateResultSchema } from "@
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
-import { getMessage, insertMessage, updateMessageBlocks } from "../repos/messages.ts";
+import { getMessage } from "../repos/messages.ts";
 import { findProject } from "../repos/projects.ts";
 import {
   anyRunning,
@@ -51,6 +51,7 @@ import {
 } from "../repos/races.ts";
 import { getSession, sessionsInWorktree } from "../repos/sessions.ts";
 import { getWorkItem } from "../repos/work.ts";
+import { type CardDeps, postCard, redrawCard } from "./cards.ts";
 import { MergeQueueService } from "./merge-queue.ts";
 import type { PolicyService } from "./policy.ts";
 import { projectRunnerLink } from "./projects.ts";
@@ -122,6 +123,10 @@ export class RaceService {
 
   private get db(): Db {
     return this.deps.db.db;
+  }
+
+  private get cards(): CardDeps {
+    return { db: this.db, bus: this.deps.bus };
   }
 
   /**
@@ -783,25 +788,25 @@ export class RaceService {
     if (race.cardMessageId) {
       const card = await getMessage(this.db, race.cardMessageId);
       if (card) {
-        await updateMessageBlocks(this.db, card, [block], {
-          type: "system",
-          id: race.id,
-          history: false,
-        });
+        await redrawCard(this.cards, card, [block], SYSTEM);
       }
       return;
     }
     const root = await getMessage(this.db, given.threadRootId);
     if (!root) return;
-    const message = await insertMessage(this.db, {
-      workspaceId: race.workspaceId,
-      channelId: root.channelId,
-      authorType: "system",
-      authorId: race.createdBy ?? race.id,
-      blocks: [block],
-      threadRootId: given.threadRootId,
-    });
-    await updateRace(this.db, race.id, { cardMessageId: message.id });
+    const card = await postCard(
+      this.cards,
+      {
+        workspaceId: race.workspaceId,
+        channelId: root.channelId,
+        authorType: "system",
+        authorId: race.createdBy ?? race.id,
+        blocks: [block],
+        threadRootId: given.threadRootId,
+      },
+      SYSTEM,
+    );
+    await updateRace(this.db, race.id, { cardMessageId: card.id });
   }
 }
 

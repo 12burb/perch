@@ -152,11 +152,18 @@ describe("deploys and the database panel (task 2.15)", () => {
   }, 60_000);
 
   test("a deploy posts its preview URL in a thread", async () => {
+    // Everybody who has the channel open listens to the workspace's topic (ADR-0208).
+    const heard: string[] = [];
+    const quiet = booted.bus.subscribeTopic(`ws:${ws}`, (event) => {
+      heard.push(event.type);
+    });
     const started = (await call(`/api/workspaces/${ws}/projects/${projectId}/deploys`, cookie, {
       method: "POST",
       json: { connection_id: vercelId, channel_id: channelId, target: "preview" },
     })) as { status: number; body: Deployment };
     expect(started.status).toBe(201);
+    expect(heard).toContain("message.created");
+    quiet();
     // The build has not finished, so the card says so rather than inventing a URL.
     expect(started.body.state).toBe("building");
     expect(started.body.url).toBeNull();

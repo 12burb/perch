@@ -20,10 +20,11 @@ import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import { getChannel } from "../repos/channels.ts";
-import { getMessage, insertMessage, updateMessageBlocks } from "../repos/messages.ts";
+import { getMessage } from "../repos/messages.ts";
 import { findProject } from "../repos/projects.ts";
 import { getSession, listEvents, updateSession } from "../repos/sessions.ts";
 import { findMembership, findWorkspaceById } from "../repos/workspaces.ts";
+import { type CardDeps, postCard, redrawCard } from "./cards.ts";
 import { notify } from "./push.ts";
 import type { SessionService } from "./sessions.ts";
 import { WakeMemory } from "./wake-memory.ts";
@@ -72,6 +73,10 @@ export class BackgroundService {
     return this.deps.db.db;
   }
 
+  private get cards(): CardDeps {
+    return { db: this.db, bus: this.deps.bus };
+  }
+
   /**
    * Open one and let it go. The first turn is sent without waiting for it: what the caller gets
    * back is the card, because the run is the card's to report from here on.
@@ -106,34 +111,26 @@ export class BackgroundService {
       ...(input.worktree ? { worktree: input.worktree } : {}),
     });
 
-    const card = await insertMessage(this.db, {
-      workspaceId: channel.workspaceId,
-      channelId: channel.id,
-      authorType: "system",
-      authorId: input.userId,
-      blocks: [
-        await this.block(session.id, {
-          state: "running",
-          prompt,
-          project: input.project,
-          turns: 0,
-        }),
-      ],
-      ...(threadRootId ? { threadRootId } : {}),
-    });
-    await updateSession(this.db, session.id, { cardMessageId: card.id });
-    await this.deps.bus.publish(
-      "message.created",
+    const card = await postCard(
+      this.cards,
       {
         workspaceId: channel.workspaceId,
         channelId: channel.id,
-        messageId: card.id,
         authorType: "system",
         authorId: input.userId,
+        blocks: [
+          await this.block(session.id, {
+            state: "running",
+            prompt,
+            project: input.project,
+            turns: 0,
+          }),
+        ],
         ...(threadRootId ? { threadRootId } : {}),
       },
       input.by,
     );
+    await updateSession(this.db, session.id, { cardMessageId: card.id });
 
     // The turn runs behind the response: a background session is not something a caller waits on.
     void this.deps.sessions
@@ -200,12 +197,7 @@ export class BackgroundService {
 
     const card = await getMessage(this.db, session.cardMessageId);
     if (!card) return;
-    // Rewriting its own status line, not editing somebody's message: no edit history (task 3.15).
-    await updateMessageBlocks(this.db, card, [block], {
-      type: "system",
-      id: session.id,
-      history: false,
-    });
+    await redrawCard(this.cards, card, [block], { actor: { type: "system" }, meta: {} });
 
     await this.maybeWake(project, session.id, state, block);
   }

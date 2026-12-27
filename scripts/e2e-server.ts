@@ -20,7 +20,7 @@
  * password reset. Where each one is lands in
  * E2E_MANIFEST as JSON, because the specs are other processes.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "@playwright/test";
@@ -236,9 +236,8 @@ const provider = Bun.serve({
  * accepts hot, so an edit that changes the text without a reload is HMR and nothing else.
  */
 const vitePort = Number(process.env.E2E_VITE_PORT ?? "3997");
-// A fixed path, because the spec (a separate process) edits a module in it to prove HMR.
-const viteDir = process.env.E2E_VITE_DIR ?? join(tmpdir(), "perch-e2e-preview-app");
-rmSync(viteDir, { recursive: true, force: true });
+// The spec (a separate process) edits a module in it to prove HMR, and finds it in the manifest.
+const viteDir = mkdtempSync(join(tmpdir(), "perch-e2e-vite-"));
 mkdirSync(join(viteDir, "src"), { recursive: true });
 writeFileSync(
   join(viteDir, "index.html"),

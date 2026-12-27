@@ -7031,10 +7031,9 @@ recorded as the proxy. Scripts that used a narrow or bound token for account-wid
 
 ## ADR-0173: One checked door for member-supplied URLs, OAuth bound to its starter, and previews only where the api can vouch
 
-**Status:** accepted; amended by ADR-0206 (which headers a redirect drops) · **Task:** code review, batch
-connections-outbound · **Spec:** §3.5, §5.2, §5.6, §7.1, §7.6, §8, AGENTS.md §1.6
-**Status:** accepted; amended by ADR-0209 (a port bound to loopback goes through the runner) · **Task:** code review, batch connections-outbound · **Spec:** §3.5, §5.2,
-§5.6, §7.1, §7.6, §8, AGENTS.md §1.6
+**Status:** accepted; amended by ADR-0206 (which headers a redirect drops) and ADR-0209 (a port bound to
+loopback goes through the runner) · **Task:** code review, batch connections-outbound · **Spec:** §3.5,
+§5.2, §5.6, §7.1, §7.6, §8, AGENTS.md §1.6
 
 The review found the api fetching URLs members typed with nothing between them and the api's own
 network (a connection's `api_base` and `mcp_url` and everything discovery finds from one, a brain's
@@ -8589,7 +8588,8 @@ Markdown in messages, and leaves how to the client.
 4. **Events are read for what they name.** They carry ids and not text, since everybody in a workspace
    listens to the same topic and not everybody may read every channel. So the client reads the messages
    by id, one request at a time and a burst in one; `GET …/messages` takes `ids` for that. Above a
-   hundred it reads what is on screen.
+   hundred it reads what is on screen. So whatever writes a message has to say so, Perch's own cards
+   included: `apps/api/src/services/cards.ts` is the one way to post or redraw one.
 5. **Read is seen**: the end of the conversation in view, in a visible tab (ADR-0092 point 9).
 6. **Messages go through the renderer that files do.** Images are links, headings are not headings of
    the page, and links are `http`, `https`, `mailto` or a path here.

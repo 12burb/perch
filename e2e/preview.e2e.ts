@@ -1,10 +1,9 @@
 import { writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { createWorkspace, signUp, uniqueEmail } from "./helpers.ts";
-import { serveVite, stopVite } from "./vite.ts";
+import { manifest, serveVite, stopVite } from "./vite.ts";
 
 /**
  * Task 1.18 (spec §5.6): the Preview tab. A real Vite dev server runs in the project's directory
@@ -17,8 +16,6 @@ import { serveVite, stopVite } from "./vite.ts";
  */
 
 const VITE_PORT = Number(process.env.E2E_VITE_PORT ?? "3997");
-/** Where scripts/e2e-server.ts wrote the Vite app; the same fixed path on both sides. */
-const VITE_DIR = process.env.E2E_VITE_DIR ?? join(tmpdir(), "perch-e2e-preview-app");
 const DOMAIN = process.env.E2E_PREVIEW_DOMAIN ?? "perch.localhost";
 const APP_PORT = new URL(process.env.E2E_BASE_URL ?? "http://perch.localhost:3999").port;
 /** Path mode's listener (scripts/e2e-server.ts), on the host Perch is on. */
@@ -84,7 +81,10 @@ test("a dev server runs in the Preview tab, hot-reloads, and shares by link", as
   const after = before === "version one" ? "version two" : "version one";
   const loaded = loads.length;
   await expect.poll(() => live, { timeout: 30_000, message: "HMR is connected" }).toBe(true);
-  writeFileSync(join(VITE_DIR, "src", "message.js"), `export const message = "${after}";\n`);
+  writeFileSync(
+    join(manifest().vite.dir, "src", "message.js"),
+    `export const message = "${after}";\n`,
+  );
   await expect(app).toHaveText(after, { timeout: 30_000 });
   // Two of the ports poll's four-second intervals with the frame left alone: a reload in that
   // window is the poll's fresh ticket turning into a navigation, which is the bug ADR-0169 fixed.

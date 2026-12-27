@@ -30,3 +30,7 @@ deploy key can be pushed; the key needs write access where the repository is.
 
 Pull the runner image together with the api's, and update `perch` on connected machines: an older runner
 cannot commit a session's own directory, and says so.
+
+On Windows, comparing a branch with another counts what was changed. Git for Windows writes files with
+other line endings than it keeps, and every line of every file used to count, in a race's numbers and in
+the size a bot's change may have.

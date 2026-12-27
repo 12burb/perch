@@ -40,11 +40,11 @@ if (prompt.startsWith("fail")) {
 }
 if (prompt.startsWith("linger")) {
   // Its turn is over and it is still at it, until somebody stops it.
+  if (log) writeFileSync(`${log}.lingers`, String(process.pid));
   say({ type: "turn.failed", error: { message: "the model refused" } });
   const timer = setInterval(() => {}, 1_000);
   process.on("SIGTERM", () => {
     clearInterval(timer);
-    if (log) writeFileSync(`${log}.stopped`, "");
     process.exit(143);
   });
 } else if (prompt.startsWith("slow")) {

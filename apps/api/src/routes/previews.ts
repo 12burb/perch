@@ -14,9 +14,9 @@ import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import { mayStayQuiet } from "../idle.ts";
-import { insertMessage } from "../repos/messages.ts";
 import { getShare } from "../repos/previews.ts";
 import { findWorkspaceById } from "../repos/workspaces.ts";
+import { postCard } from "../services/cards.ts";
 import { channelFor } from "../services/channels.ts";
 import { editElement } from "../services/element-edit.ts";
 import { storeUpload } from "../services/files.ts";
@@ -432,40 +432,32 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       // The caller's own view of the channel (spec §2.1): a private one they are not in is not
       // a place they can post a card, any more than a message.
       const channel = await channelFor(deps, ws, body.channel_id, user.id);
-      const message = await insertMessage(deps.db.db, {
-        workspaceId: ws,
-        channelId: channel.id,
-        threadRootId: body.thread_root_id ?? null,
-        authorType: "user",
-        authorId: user.id,
-        blocks: [
-          {
-            type: "preflight_card",
-            state: result.passed ? "passed" : "failed",
-            verdict: result.verdict,
-            rows: rows.map(({ row, fileId }) => ({
-              name: row.name,
-              kind: row.kind,
-              ok: row.ok,
-              ...(row.detail === undefined ? {} : { detail: row.detail }),
-              ...(fileId ? { fileId } : {}),
-            })),
-          },
-        ],
-      });
-      messageId = message.id;
-      await deps.bus.publish(
-        "message.created",
+      const message = await postCard(
+        { db: deps.db.db, bus: deps.bus },
         {
           workspaceId: ws,
           channelId: channel.id,
-          messageId: message.id,
-          ...(body.thread_root_id ? { threadRootId: body.thread_root_id } : {}),
-          authorType: "user" as const,
+          threadRootId: body.thread_root_id ?? null,
+          authorType: "user",
           authorId: user.id,
+          blocks: [
+            {
+              type: "preflight_card",
+              state: result.passed ? "passed" : "failed",
+              verdict: result.verdict,
+              rows: rows.map(({ row, fileId }) => ({
+                name: row.name,
+                kind: row.kind,
+                ok: row.ok,
+                ...(row.detail === undefined ? {} : { detail: row.detail }),
+                ...(fileId ? { fileId } : {}),
+              })),
+            },
+          ],
         },
-        { ...actorOf(c), topics: [`channel:${channel.id}`] },
+        actorOf(c),
       );
+      messageId = message.id;
     }
 
     return c.json(
@@ -548,30 +540,22 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       // The caller's own view of the channel (spec §2.1): a private one they are not in is not
       // a place they can post a card, any more than a message.
       const channel = await channelFor(deps, ws, body.channel_id, user.id);
-      const message = await insertMessage(deps.db.db, {
-        workspaceId: ws,
-        channelId: channel.id,
-        threadRootId: body.thread_root_id ?? null,
-        authorType: "user",
-        authorId: user.id,
-        blocks: [
-          { type: "text", text: `${project.name} ${body.path}` },
-          { type: "file", fileId: file.id },
-        ],
-      });
-      messageId = message.id;
-      await deps.bus.publish(
-        "message.created",
+      const message = await postCard(
+        { db: deps.db.db, bus: deps.bus },
         {
           workspaceId: ws,
           channelId: channel.id,
-          messageId: message.id,
-          ...(body.thread_root_id ? { threadRootId: body.thread_root_id } : {}),
-          authorType: "user" as const,
+          threadRootId: body.thread_root_id ?? null,
+          authorType: "user",
           authorId: user.id,
+          blocks: [
+            { type: "text", text: `${project.name} ${body.path}` },
+            { type: "file", fileId: file.id },
+          ],
         },
-        { ...actorOf(c), topics: [`channel:${channel.id}`] },
+        actorOf(c),
       );
+      messageId = message.id;
     }
     return c.json(
       {

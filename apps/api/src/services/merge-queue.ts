@@ -61,10 +61,11 @@ import {
   updateEntry,
   waitingFor,
 } from "../repos/merge.ts";
-import { insertMessage, updateMessageBlocks } from "../repos/messages.ts";
+import { getMessage } from "../repos/messages.ts";
 import { findProject } from "../repos/projects.ts";
 import { getSession, sessionsIn } from "../repos/sessions.ts";
 import { getWorkItem } from "../repos/work.ts";
+import { type CardDeps, postCard, redrawCard } from "./cards.ts";
 import { projectRunnerLink } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
 import type { SessionService } from "./sessions.ts";
@@ -117,6 +118,10 @@ export class MergeQueueService {
 
   private get db(): Db {
     return this.deps.db.db;
+  }
+
+  private get cards(): CardDeps {
+    return { db: this.db, bus: this.deps.bus };
   }
 
   /** The command this project calls its checks, if it has one (`.perch/project.json` `run`). */
@@ -707,8 +712,8 @@ export class MergeQueueService {
   }
 
   /**
-   * One card per entry, in the work item's thread, rewritten in place as it moves — the same
-   * `updateMessageBlocks` path a streaming reply uses, so a thread reads as one queue.
+   * One card per entry, in the work item's thread, rewritten in place as it moves — so a
+   * thread reads as one queue.
    */
   private async card(
     entry: MergeQueueEntry,
@@ -732,30 +737,26 @@ export class MergeQueueService {
       ...said,
     };
 
-    const { getMessage } = await import("../repos/messages.ts");
     if (entry.cardMessageId) {
       const card = await getMessage(this.db, entry.cardMessageId);
-      // No edit history on a card nobody wrote: the queue is rewriting its own status line.
-      if (card) {
-        await updateMessageBlocks(this.db, card, [block], {
-          type: "system",
-          id: entry.id,
-          history: false,
-        });
-      }
+      if (card) await redrawCard(this.cards, card, [block], SYSTEM);
       return;
     }
     const root = await getMessage(this.db, entry.threadRootId);
     if (!root) return;
-    const message = await insertMessage(this.db, {
-      workspaceId: entry.workspaceId,
-      channelId: root.channelId,
-      authorType: "system",
-      authorId: entry.requestedBy ?? entry.id,
-      blocks: [block],
-      threadRootId: entry.threadRootId,
-    });
-    await updateEntry(this.db, entry.id, { cardMessageId: message.id });
+    const card = await postCard(
+      this.cards,
+      {
+        workspaceId: entry.workspaceId,
+        channelId: root.channelId,
+        authorType: "system",
+        authorId: entry.requestedBy ?? entry.id,
+        blocks: [block],
+        threadRootId: entry.threadRootId,
+      },
+      SYSTEM,
+    );
+    await updateEntry(this.db, entry.id, { cardMessageId: card.id });
   }
 }
 

@@ -542,6 +542,22 @@ describe("reading a conversation", () => {
     await leave(page);
   });
 
+  test("what changes while a thread is being opened is not missed", async () => {
+    const root = perch.add({ text: "which way?" });
+    const card = perch.add({ thread_root_id: root.id, text: "still running" });
+    const page = await open(room());
+    // The answer is on its way with the card as it was, and only then does the card move.
+    perch.slow = 150;
+    await fire(button(page, "1 replies"), "onClick");
+    await wait(50);
+    perch.change(card.id, { blocks: [{ type: "text", text: "decided" }] });
+    updated(card.id);
+    await until(() => page.text().includes("still running"));
+    await until(() => page.text().includes("decided"), 2_000);
+    expect(flow(page, 1)?.textContent).toContain("decided");
+    await leave(page);
+  });
+
   test("a link to a reply opens its thread", async () => {
     const root = perch.add({ text: "the question" });
     const reply = perch.add({ thread_root_id: root.id, text: "<@dana> what do you think?" });

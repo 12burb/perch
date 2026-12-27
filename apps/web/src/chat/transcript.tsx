@@ -1124,8 +1124,11 @@ export function ChannelTranscript(props: {
         if (about.channelId !== channelId) return;
         const { messageId: id, threadRootId: root } = about;
         if (type !== "message.created") {
-          // Not here yet, or not here at all: read only if somebody is looking at it.
-          if (isShown(id) || changes.expects(id) || !onScreen.current.window) changes.touch(id);
+          // Read only if somebody is looking at it, or is about to: what is being read now may be
+          // from before the change.
+          const { window, thread, openThread } = onScreen.current;
+          const opening = !window || (openThread && !thread);
+          if (opening || isShown(id) || changes.expects(id)) changes.touch(id);
         } else if (!root) changes.touch(id);
         else {
           if (isShown(root) || changes.expects(root)) changes.touch(root);

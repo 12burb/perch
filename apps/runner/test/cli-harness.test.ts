@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineEvent, RunnerNotification } from "@perch/events";
@@ -306,8 +306,17 @@ describe("the cli-harness adapter (task 1.11)", () => {
     events = [];
     await manager.send({ ...ctx, session_id: id, turn: { text: "linger" } });
     await until(() => ended(id));
+    const pid = Number(readFileSync(`${argvLog}.lingers`, "utf8"));
+    const there = () => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    expect(there()).toBe(true);
     expect(await manager.cancel({ ...ctx, session_id: id })).toEqual({ cancelled: true });
-    await until(() => existsSync(`${argvLog}.stopped`));
+    await until(() => !there());
   }, 30_000);
 
   test("the session's model and its brain's endpoint are arguments, the key is not", async () => {
