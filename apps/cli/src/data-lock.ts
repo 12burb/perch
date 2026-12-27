@@ -14,21 +14,25 @@
  *
  * perch.lock says who holds the directory (pid, when it started, what it is, and the URL once it
  * serves one). Where the kernel cannot be asked, and for a Perch from before it was, that file
- * decides: it is a leftover, and taken over, only when its pid is no longer running — or when it is
+ * decides: it is a leftover, and taken over, only when its pid is no longer running, or has gone to
+ * another program since — because this machine started after the lock was taken, or because it is
  * this process's own pid and this process never took it, which is how a container that always
  * starts as pid 1 finds the lock its crashed predecessor left. A pid from the other side of a
  * container's wall says nothing either way, so that holder is believed.
+ *
+ * What is in the directory is the person's own, so nobody else on the machine may enter it.
  */
 import {
-  closeSync,
+  chmodSync,
+  existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
-import { hostname } from "node:os";
+import { hostname, uptime } from "node:os";
 import { join } from "node:path";
 import { takeKernelLock } from "./flock.ts";
 
@@ -75,10 +79,9 @@ export class DataDirInUse extends Error {
     /** Whether the kernel said so; otherwise it is the lock file's word. */
     certain = false,
   ) {
-    const unsure =
-      !certain && pidMeansNothing(holder)
-        ? ` (if it is not running any more, remove ${lockFile(dataDir)})`
-        : "";
+    // A pid is a number that the next program can have, so what decides is named: removing it is
+    // the way out when that number is not a Perch.
+    const unsure = certain ? "" : ` (if it is not running any more, remove ${lockFile(dataDir)})`;
     super(
       `${dataDir} is in use by another Perch (${describeHolder(holder)}); stop it first${unsure}, or pass --data-dir`,
     );
@@ -119,6 +122,15 @@ function running(pid: number): boolean {
   }
 }
 
+/** Clocks are set, a little, after a machine has started. */
+const BOOT_MARGIN_MS = 60_000;
+
+/** Whether the lock was taken before this machine started, so its pid is somebody else's by now. */
+function fromBeforeBoot(holder: LockHolder): boolean {
+  // The time a machine has been up counts the time it slept, on all three systems.
+  return Date.parse(holder.startedAt) < Date.now() - uptime() * 1000 - BOOT_MARGIN_MS;
+}
+
 function kernelLockFile(dataDir: string): string {
   return join(dataDir, "perch.flock");
 }
@@ -134,12 +146,27 @@ function pidMeansNothing(holder: LockHolder): boolean {
   return holder.kernel === true || Boolean(process.env.PERCH_CONTAINER_IMAGE);
 }
 
-/** Who perch.lock says holds the directory, judged by whether that pid is running here. */
+/** Whether what a lock file says is of a Perch that is still there, judged by its pid. */
+function stillHolds(holder: LockHolder, path: string): boolean {
+  if (pidMeansNothing(holder)) return true;
+  if (holder.pid === process.pid) return held.has(path);
+  return !fromBeforeBoot(holder) && running(holder.pid);
+}
+
+/** What a lock file says. One that is just being made has nothing in it yet, so that is waited for. */
+function settledHolder(path: string): LockHolder | null {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const holder = readHolder(path);
+    if (holder || !existsSync(path)) return holder;
+    Bun.sleepSync(25);
+  }
+  return null;
+}
+
+/** Who perch.lock says holds the directory, unless it is a leftover. */
 function holderByPid(path: string): LockHolder | null {
-  const holder = readHolder(path);
-  if (!holder || pidMeansNothing(holder)) return holder;
-  if (holder.pid === process.pid) return held.has(path) ? holder : null;
-  return running(holder.pid) ? holder : null;
+  const holder = settledHolder(path);
+  return holder && stillHolds(holder, path) ? holder : null;
 }
 
 /**
@@ -156,11 +183,27 @@ function holderByKernel(path: string): LockHolder {
 }
 
 /**
+ * Makes a data directory that is this account's alone, and closes one that was made open: the
+ * messages, the password hashes and the files are in it. A directory that belongs to somebody else
+ * is as open as they made it.
+ */
+export function ownDataDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform === "win32") return;
+  try {
+    const { uid, mode } = statSync(dir);
+    if (uid === process.getuid?.() && (mode & 0o077) !== 0) chmodSync(dir, 0o700);
+  } catch {
+    // A filesystem without modes has none to change.
+  }
+}
+
+/**
  * Takes the data directory for this process, or throws `DataDirInUse` naming who has it. `command`
  * is what a second opener is told is holding it ("perch dev", "perch backup").
  */
 export function lockDataDir(dataDir: string, command: string): DataDirLock {
-  mkdirSync(dataDir, { recursive: true });
+  ownDataDir(dataDir);
   const path = lockFile(dataDir);
   const taken = takeKernelLock(kernelLockFile(dataDir));
   if (taken === "busy") throw new DataDirInUse(dataDir, holderByKernel(path), true);
@@ -198,31 +241,90 @@ export function lockDataDir(dataDir: string, command: string): DataDirLock {
     describe(extra) {
       if (released) return;
       Object.assign(holder, extra);
-      writeFileSync(path, JSON.stringify(holder), { mode: 0o600 });
+      try {
+        replaceWhole(path, JSON.stringify(holder));
+      } catch {
+        // The directory is held either way; the refusal just says less.
+      }
     },
     release,
   };
 }
 
-/** Creates perch.lock for `holder`, or throws `DataDirInUse` when the one there is not a leftover. */
+/** Puts a file in the place of another, with no moment in which there is none or half of one. */
+function replaceWhole(path: string, text: string): void {
+  const draft = `${path}.${process.pid}-${crypto.randomUUID()}`;
+  writeFileSync(draft, text, { mode: 0o600 });
+  try {
+    renameSync(draft, path);
+  } catch (error) {
+    rmSync(draft, { force: true });
+    throw error;
+  }
+}
+
+/** Makes a file, answering whether it did: false when there was one already. */
+function tryCreate(path: string, text: string): boolean {
+  try {
+    writeFileSync(path, text, { mode: 0o600, flag: "wx" });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    return false;
+  }
+}
+
+/** Windows refuses, for a moment, to touch a file that another process is just reading or removing. */
+function isWindowsBusy(error: unknown): boolean {
+  const { code } = error as NodeJS.ErrnoException;
+  return process.platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes(code ?? "");
+}
+
+/** How long a start waits for the one that is taking a leftover over, which is a few reads. */
+const TAKEOVER_WAIT_MS = 2_000;
+
+/**
+ * Creates perch.lock for `holder`, or throws `DataDirInUse` when the one there is not a leftover.
+ *
+ * A leftover is replaced by one process at a time, the one that has perch.lock.takeover, which looks
+ * at it again first: of two that read the same leftover, the slower would otherwise replace the lock
+ * the other has just made.
+ */
 function writeLockFile(path: string, dataDir: string, holder: LockHolder, kernel: boolean): void {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      const fd = openSync(path, "wx", 0o600);
+  const text = JSON.stringify(holder);
+  // With the kernel's lock in hand, a file whose holder had that lock too is a leftover.
+  const current = () => (kernel && readHolder(path)?.kernel ? null : holderByPid(path));
+  const takeover = `${path}.takeover`;
+  const deadline = Date.now() + TAKEOVER_WAIT_MS;
+  const refuseHeld = () => {
+    const other = current();
+    if (other) throw new DataDirInUse(dataDir, other);
+  };
+  const attempt = (): boolean => {
+    if (tryCreate(path, text)) return true;
+    refuseHeld();
+    if (tryCreate(takeover, text)) {
       try {
-        writeSync(fd, JSON.stringify(holder));
+        refuseHeld();
+        replaceWhole(path, text);
+        return true;
       } finally {
-        closeSync(fd);
+        rmSync(takeover, { force: true });
       }
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST" || attempt > 0) throw error;
-      // With the kernel's lock in hand, a file whose holder had that lock too is a leftover.
-      const current = kernel && readHolder(path)?.kernel ? null : holderByPid(path);
-      if (current) throw new DataDirInUse(dataDir, current);
-      // A leftover from a process that is gone: removed, and the exclusive create tried once more
-      // (a second process doing the same at the same moment loses that create and is refused).
-      rmSync(path, { force: true });
     }
+    const busy = readHolder(takeover);
+    const late = Date.now() > deadline;
+    if (busy && late && stillHolds(busy, takeover)) throw new DataDirInUse(dataDir, busy);
+    // One that died in the middle of it left a file that nobody else removes.
+    if (busy ? !stillHolds(busy, takeover) : late) rmSync(takeover, { force: true });
+    return false;
+  };
+  for (;;) {
+    try {
+      if (attempt()) return;
+    } catch (error) {
+      if (!isWindowsBusy(error) || Date.now() > deadline) throw error;
+    }
+    Bun.sleepSync(5);
   }
 }

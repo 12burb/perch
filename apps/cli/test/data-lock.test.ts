@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { hostname, tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { DataDirInUse, describeHolder, lockDataDir, lockFile } from "../src/data-lock.ts";
 
@@ -88,6 +97,93 @@ describe("the data directory lock", () => {
     const lock = lockDataDir(dataDir, "perch dev");
     lock.release();
   });
+});
+
+describe("the data directory itself", () => {
+  test.skipIf(process.platform === "win32")("is nobody else's to enter, new or not", () => {
+    const fresh = join(dataDir, "fresh");
+    lockDataDir(fresh, "perch dev").release();
+    expect(statSync(fresh).mode & 0o777).toBe(0o700);
+    chmodSync(dataDir, 0o755);
+    lockDataDir(dataDir, "perch dev").release();
+    expect(statSync(dataDir).mode & 0o777).toBe(0o700);
+  });
+});
+
+/**
+ * macOS, Windows and musl have no kernel lock to ask, so there the lock file decides alone. Processes
+ * told that they are on macOS take that path on every machine the tests run on.
+ */
+describe("where the lock file decides", () => {
+  const module = JSON.stringify(join(import.meta.dir, "..", "src", "data-lock.ts"));
+
+  /** Starts a process that takes the directory at the given moment, and says how that went. */
+  function taker(at = 0) {
+    const source = `
+      Object.defineProperty(process, "platform", { value: ${JSON.stringify(process.platform === "win32" ? "win32" : "darwin")} });
+      const { lockDataDir } = await import(${module});
+      while (Date.now() < ${at}) {}
+      try {
+        lockDataDir(${JSON.stringify(dataDir)}, "perch dev");
+        console.log("holds");
+        await Bun.stdin.text();
+      } catch (error) {
+        console.log(error.message);
+      }
+    `;
+    return Bun.spawn([process.execPath, "-e", source], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+  }
+
+  async function said(proc: ReturnType<typeof taker>): Promise<string> {
+    const reader = proc.stdout.getReader();
+    const { value } = await reader.read();
+    reader.releaseLock();
+    return new TextDecoder().decode(value).trim();
+  }
+
+  function leftover(startedAt: number, pid = process.pid): void {
+    writeFileSync(
+      lockFile(dataDir),
+      JSON.stringify({ pid, startedAt: new Date(startedAt).toISOString(), command: "perch dev" }),
+    );
+  }
+
+  test("a lock from before the machine started is a leftover, whoever has its pid now", async () => {
+    leftover(Date.now() - uptime() * 1000 - 3_600_000);
+    const proc = taker();
+    expect(await said(proc)).toBe("holds");
+    proc.stdin.end();
+    await proc.exited;
+  }, 30_000);
+
+  test("a live pid is believed, and the refusal names the file that says so", async () => {
+    leftover(Date.now());
+    const proc = taker();
+    const refusal = await said(proc);
+    await proc.exited;
+    expect(refusal).toContain(`pid ${process.pid}`);
+    expect(refusal).toContain(`if it is not running any more, remove ${lockFile(dataDir)}`);
+  }, 30_000);
+
+  test("of several started at one instant after a crash, one holds the directory", async () => {
+    const gone = await goneProcessId();
+    for (let round = 0; round < 20; round += 1) {
+      leftover(Date.now(), gone);
+      const at = Date.now() + 400;
+      const all = [taker(at), taker(at), taker(at)];
+      const answers = await Promise.all(all.map(said));
+      for (const proc of all) proc.stdin.end();
+      await Promise.all(all.map((proc) => proc.exited));
+      expect(answers.filter((one) => one === "holds")).toHaveLength(1);
+      expect(answers.filter((one) => one.includes("is in use by another Perch"))).toHaveLength(2);
+    }
+    // And nothing it needed on the way is left behind.
+    expect(readdirSync(dataDir)).toEqual([]);
+  }, 120_000);
 });
 
 /**
