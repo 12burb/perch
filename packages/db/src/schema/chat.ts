@@ -93,6 +93,9 @@ export const messages = pgTable(
   },
   (t) => [
     index("messages_channel_created_idx").on(t.channelId, t.createdAt.desc()),
+    // A channel is paged by id: without this a quiet one is found by reading everybody's messages
+    // since. Replies are left out of it, as they are of the page.
+    index("messages_channel_id_idx").on(t.channelId, t.id).where(sql`${t.threadRootId} is null`),
     index("messages_thread_created_idx").on(t.threadRootId, t.createdAt),
     index("messages_text_search_idx").using("gin", t.textSearch),
     // Which messages point at a file (task 2.4): `blocks @> '[{"type":"file","fileId":"…"}]'`

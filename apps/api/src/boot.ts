@@ -136,6 +136,12 @@ export type Booted = Deps & {
 export async function boot(options: BootOptions = {}): Promise<Booted> {
   const env = options.env ?? loadEnv();
   const log = options.log ?? createLogger({ level: env.logLevel, pretty: env.logPretty });
+  if (env.unusedSettings.length > 0) {
+    log.warn(
+      { settings: env.unusedSettings },
+      "these settings do nothing in this version; files are kept in PERCH_FILES_DIR",
+    );
+  }
   // Traces, when there is somewhere to send them (spec §8; task 3.22). Off is the default.
   const tracing = await startTracing(env, log);
   const db = await createDb({
@@ -160,7 +166,11 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       log.error({ err: error, type: event.type, botId: event.botId }, "bot event handler failed"),
   });
   const vault = createVault({ masterKey: env.masterKey });
-  const queue = createQueue({ db: db.db });
+  const queue = createQueue({
+    db: db.db,
+    onError: (error, job) => log.error({ err: error, queue: job.queue, job: job.id }, "job failed"),
+    onLoopError: (error) => log.error({ err: error }, "the jobs worker could not reach the queue"),
+  });
   // A socket ends with the session or api token that opened it (ADR-0199).
   const credentials = new CredentialWatch({ db: db.db, log });
   const auth = createAuth({
@@ -634,30 +644,18 @@ export async function settleInterrupted(deps: {
   return { sessions: sessions.length, runs: runs.length, hops: hops.length };
 }
 
-/** How long a stopping api waits for the requests already in flight before it closes anyway. */
-const SHUTDOWN_GRACE_MS = 5_000;
-
 /**
  * How an entrypoint stops (A-co-17): the server first, so no request is served once the bus
  * subscribers that record it (audit, inbox, push, bots) are gone — those already in flight run to
- * their end, for as long as the grace allows. Then whatever else takes work (the jobs worker, the
+ * their end and are answered, for as long as the grace allows. Then whatever else takes work (the jobs worker, the
  * supervisor), and last the teardown `close()` does in its own order.
  */
 export async function shutdown(
   booted: Pick<Booted, "close">,
   parts: { server?: RunningServer | null; stops?: Array<() => Promise<void>> } = {},
-  graceMs = SHUTDOWN_GRACE_MS,
+  graceMs?: number,
 ): Promise<void> {
-  if (parts.server) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      parts.server.stopListening(),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, graceMs);
-      }),
-    ]);
-    clearTimeout(timer);
-  }
+  await parts.server?.stopListening(graceMs);
   for (const stop of parts.stops ?? []) await stop();
   await booted.close();
 }

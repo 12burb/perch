@@ -5,6 +5,7 @@
  */
 import { existsSync } from "node:fs";
 import { OpenAPIHono } from "@hono/zod-openapi";
+import type { Context } from "hono";
 import { serveStatic } from "hono/bun";
 import { secureHeaders } from "hono/secure-headers";
 import { requireLiveCredential } from "./auth/credential.ts";
@@ -120,16 +121,22 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
   app.onError(errorHandler);
   app.notFound((c) => {
     const error = PerchError.notFound("route", { path: c.req.path });
+    c.header("cache-control", "no-cache");
     return c.json(error.toBody(c.get("requestId") ?? "unknown"), 404);
   });
 
-  // Nobody signs up before the setup wizard has created the admin (ADR-0057).
-  app.post("/api/auth/sign-up/*", async (_c, next) => {
-    if (!(await isSetupComplete(deps.db.db))) {
-      throw PerchError.forbidden("complete setup before signing up", { reason: "setup_required" });
-    }
-    await next();
-  });
+  // Nobody has an account before the setup wizard has created the admin (ADR-0057), by whichever
+  // road: signing in through the provider makes one as signing up does.
+  for (const road of ["sign-up", "sign-in", "callback"]) {
+    app.on(["GET", "POST"], `/api/auth/${road}/*`, async (_c, next) => {
+      if (!(await isSetupComplete(deps.db.db))) {
+        throw PerchError.forbidden("complete setup before signing up", {
+          reason: "setup_required",
+        });
+      }
+      await next();
+    });
+  }
   // better-auth owns /api/auth/* (spec §7.1); everything else resolves the caller first.
   // Its per-address limits see the address resolved at the edge, not a header a caller wrote.
   app.on(["GET", "POST"], "/api/auth/*", (c) => deps.auth.handler(withResolvedClient(c)));
@@ -233,15 +240,19 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
   // The web app answers everything that is not an api, preview, hook, MCP, or gateway path.
   const webDist = options.webDist;
   if (webDist && existsSync(webDist)) {
-    const files = serveStatic({ root: webDist });
-    const index = serveStatic({ root: webDist, path: "index.html" });
+    const onFound = (_path: string, c: Context) => c.header("cache-control", cacheOf(c.req.path));
+    const files = serveStatic({ root: webDist, onFound });
+    const index = serveStatic({ root: webDist, path: "index.html", onFound });
     app.use("/*", (c, next) => (isReservedPath(c.req.path) ? next() : files(c, next)));
-    app.get("/*", (c, next) => (isReservedPath(c.req.path) ? next() : index(c, next)));
+    app.get("/*", (c, next) => (isWebPage(c.req.path) ? index(c, next) : next()));
   } else if (options.webAssets?.["/index.html"]) {
     const assets = options.webAssets;
-    app.get("/*", (c, next) =>
-      isReservedPath(c.req.path) ? next() : serveEmbedded(assets, c.req.path),
-    );
+    app.get("/*", (c, next) => {
+      const { path } = c.req;
+      const file = assets[path] ?? (isWebPage(path) ? assets["/index.html"] : undefined);
+      if (!file || isReservedPath(path)) return next();
+      return new Response(Bun.file(file), { headers: { "cache-control": cacheOf(path) } });
+    });
   }
 
   return app;
@@ -252,15 +263,18 @@ export function isReservedPath(path: string): boolean {
   return /^\/(api|p|hooks|mcp|v1)(\/|$)/.test(path);
 }
 
-/** Serves an embedded asset map with the SPA fallback; hashed assets are immutable, index.html is not. */
-export function serveEmbedded(assets: Record<string, string>, path: string): Response {
-  const hit = assets[path];
-  const file = hit ?? assets["/index.html"];
-  if (!file) return new Response("not found", { status: 404 });
-  const headers = new Headers();
-  headers.set(
-    "cache-control",
-    hit && path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
-  );
-  return new Response(Bun.file(file), { headers });
+/** Where the build puts what it names by its content. */
+const HASHED = /^\/assets\//;
+
+/**
+ * A path the web app has a page for: every one the api does not own, but for the hashed assets. One of
+ * those that is not there is from another build, and a page in its place is a script that does not parse.
+ */
+function isWebPage(path: string): boolean {
+  return !isReservedPath(path) && !HASHED.test(path);
+}
+
+/** A hashed asset never changes under its name; everything else is asked for again on every load. */
+function cacheOf(path: string): string {
+  return HASHED.test(path) ? "public, max-age=31536000, immutable" : "no-cache";
 }

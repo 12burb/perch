@@ -384,7 +384,7 @@ jobs:
           docker compose exec -T postgres psql -U perch -d perch -c "create database perch_restore"
           docker compose exec -T \
             -e DATABASE_URL="postgres://perch:$password@postgres:5432/perch_restore" \
-            api bun apps/api/src/index.ts restore "/data/backups/$id"
+            api bun apps/api/src/index.ts restore "/data/backups/$id" --without-projects
           workspaces=$(docker compose exec -T postgres psql -U perch -d perch_restore -tAc "select count(*) from workspaces")
           users=$(docker compose exec -T postgres psql -U perch -d perch_restore -tAc "select count(*) from users")
           echo "restored $workspaces workspaces and $users users into an empty database"

@@ -1,10 +1,28 @@
+import { isIP } from "node:net";
 import { type AuditActorType, type AuditRow, type Db, type NewAuditRow, schema } from "@perch/db";
 import { and, desc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm";
+import { storable } from "./storable.ts";
 
 const { auditLog } = schema;
 
+/**
+ * Newest first, in the words its indexes are declared in: `desc()` alone means NULLS FIRST, and
+ * Postgres then reads and sorts the whole log although no row is without a time.
+ */
+export const newestAudit = sql`${auditLog.ts} desc nulls last`;
+
+/** An address as an `inet` column takes it: without the network an IPv6 one may name (`%eth0`). */
+function storableAddress(ip: string | null | undefined): string | null {
+  const address = ip?.replace(/%.*$/, "") ?? "";
+  return isIP(address) === 0 ? null : address;
+}
+
+/** What happened is recorded whatever it says: neither its text nor its address may cost the row. */
 export async function insertAudit(db: Db, row: NewAuditRow): Promise<AuditRow> {
-  const [inserted] = await db.insert(auditLog).values(row).returning();
+  const [inserted] = await db
+    .insert(auditLog)
+    .values({ ...row, details: storable(row.details), ip: storableAddress(row.ip) })
+    .returning();
   if (!inserted) throw new Error("audit insert returned no row");
   return inserted;
 }
@@ -34,27 +52,27 @@ function conditions(workspaceId: string | undefined, filter: AuditFilter) {
   return where;
 }
 
+/** The page itself, unread, so that a test can ask how the database goes about it. */
+export function auditPage(db: Db, workspaceId: string | undefined, filter: AuditFilter) {
+  return db
+    .select()
+    .from(auditLog)
+    .where(and(...conditions(workspaceId, filter)))
+    .orderBy(newestAudit, desc(auditLog.id))
+    .limit(filter.limit);
+}
+
 export async function listAudit(
   db: Db,
   workspaceId: string,
   filter: AuditFilter,
 ): Promise<AuditRow[]> {
-  return db
-    .select()
-    .from(auditLog)
-    .where(and(...conditions(workspaceId, filter)))
-    .orderBy(desc(auditLog.ts), desc(auditLog.id))
-    .limit(filter.limit);
+  return auditPage(db, workspaceId, filter);
 }
 
 /** The same query across every workspace, for the instance's own audit page (spec §7.1). */
 export async function listAuditEverywhere(db: Db, filter: AuditFilter): Promise<AuditRow[]> {
-  return db
-    .select()
-    .from(auditLog)
-    .where(and(...conditions(undefined, filter)))
-    .orderBy(desc(auditLog.ts), desc(auditLog.id))
-    .limit(filter.limit);
+  return auditPage(db, undefined, filter);
 }
 
 /** The actions this workspace has actually recorded, so a filter can offer real choices. */

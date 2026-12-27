@@ -1,15 +1,21 @@
 import { Button, Field, Input, t } from "@perch/ui";
-import "@perch/ui/i18n/settings";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
 import { ChangePassword } from "../../../components/change-password.tsx";
+import { SingleSignOn } from "../../../components/single-sign-on.tsx";
 import { api, RequestFailed, unwrap } from "../../../lib/api.ts";
 import { passkeyAuth, passkeyHome } from "../../../lib/passkeys.ts";
+import { ssoSearch } from "../../../lib/redirect.ts";
 import { useAppShell } from "../../../shell/app-shell.tsx";
 import { ModePage } from "../../../shell/mode-page.tsx";
 
-export const Route = createFileRoute("/_app/settings/security")({ component: SecuritySettings });
+// The settings strings come with SingleSignOn: a route that imports them only for their effect has them in
+// the first download.
+export const Route = createFileRoute("/_app/settings/security")({
+  validateSearch: ssoSearch,
+  component: SecuritySettings,
+});
 
 /**
  * Every scope an api token can carry (spec §7.1). The narrow ones are what an agent on the MCP
@@ -29,11 +35,13 @@ type Scope = (typeof SCOPES)[number];
 
 function SecuritySettings() {
   const { shell } = useAppShell();
+  const search = Route.useSearch();
   return (
     <ModePage title={t("settings.security")} shell={shell}>
       <div className="flex flex-col gap-8 p-4">
         <ChangePassword />
         <Passkeys />
+        <SingleSignOn {...search} />
         <Tokens />
         <ConnectAnAgent />
       </div>

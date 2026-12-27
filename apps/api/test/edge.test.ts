@@ -1,8 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { errorResponseSchema } from "@perch/events";
-import { hostAllowed, ProxyTrust, resolveClientAddress, trustedOrigins } from "../src/auth/edge.ts";
+import {
+  hostAllowed,
+  ownOriginOf,
+  ProxyTrust,
+  resolveClientAddress,
+  trustedOrigins,
+} from "../src/auth/edge.ts";
 import type { Booted } from "../src/boot.ts";
-import { bootTestApp } from "../src/testing.ts";
+import { bootTestApp, TEST_ADMIN } from "../src/testing.ts";
 
 /**
  * The request edge (ADR-0172; review findings X-secu-05, A-co-10, X-secu-20, X-secu-19, A-co-22):
@@ -193,6 +199,92 @@ describe("a request must be addressed to one of this instance's names (DNS rebin
     expect(hostAllowed("evil-preview.example.com", env)).toBe(false);
     expect(hostAllowed("", env)).toBe(false);
   });
+});
+
+describe("one list of names decides who may sign in, write and open a socket", () => {
+  const ALLOWED = { "content-type": "application/json" };
+
+  /** Signs in at a name, as a page there does it: its own Origin, and the Host it was opened by. */
+  async function signIn(app: Booted, origin: string, host = new URL(origin).host) {
+    // Behind a proxy that ends TLS the request itself is plain http, whatever the page is on.
+    return app.app.request(`http://${host}/api/auth/sign-in/email`, {
+      method: "POST",
+      headers: { ...ALLOWED, origin, host },
+      body: JSON.stringify({ email: TEST_ADMIN.email, password: TEST_ADMIN.password }),
+    });
+  }
+
+  test("a listed name, an address and a loopback name are Perch's own, from sign-in on", async () => {
+    const app = await bootTestApp({
+      PERCH_PUBLIC_URL: "https://perch.example.com",
+      PERCH_PREVIEW_DOMAIN: "preview.example.com",
+      PERCH_ALLOWED_HOSTS: "perch.lan",
+    });
+    try {
+      for (const origin of [
+        "https://perch.example.com",
+        "https://perch.lan",
+        "https://perch.lan:8443",
+        "https://192.168.1.10",
+        "http://localhost:3000",
+      ]) {
+        const { host } = new URL(origin);
+        const signedIn = await signIn(app, origin);
+        expect(signedIn.status, origin).toBe(200);
+        const session = cookiesFrom(signedIn);
+        // The write and the socket that follow go by the same answer.
+        const write = await app.app.request(`http://${host}/api/me`, {
+          method: "PATCH",
+          headers: { ...ALLOWED, origin, host, cookie: session },
+          body: JSON.stringify({ name: "Admin" }),
+        });
+        expect(write.status, origin).toBe(200);
+        const upgrade = await app.app.request(`http://${host}/api/ws`, {
+          headers: { origin, host, cookie: session, upgrade: "websocket" },
+        });
+        expect(upgrade.status, origin).not.toBe(403);
+      }
+      const session = cookiesFrom(await signIn(app, "https://perch.lan"));
+      for (const [origin, host] of [
+        ["https://elsewhere.example.com", "perch.lan"],
+        // Another of Perch's names is another origin all the same.
+        ["https://localhost:3000", "perch.lan"],
+        // Another port of a listed name is whatever runs there.
+        ["https://perch.lan:9000", "perch.lan"],
+        // Plain http at the public name is not the page that TLS vouches for.
+        ["http://perch.example.com", "perch.example.com"],
+        ["null", "perch.lan"],
+      ] as const) {
+        expect((await signIn(app, origin, host)).status, origin).toBe(403);
+        if (host !== "perch.lan") continue;
+        const write = await app.app.request(`http://${host}/api/me`, {
+          method: "PATCH",
+          headers: { ...ALLOWED, origin, host, cookie: session },
+          body: JSON.stringify({ name: "Not me" }),
+        });
+        expect(write.status, origin).toBe(403);
+      }
+      // A preview's pages are never Perch's own, and on its name even this path is the dev server's, so
+      // it does not get as far as sign-in: there is no such workspace to preview here.
+      const preview = "3000--ws.preview.example.com";
+      expect((await signIn(app, `https://${preview}`, preview)).status).toBe(404);
+      const view = {
+        header: (name: string) => ({ origin: `https://${preview}`, host: preview })[name],
+      };
+      expect(ownOriginOf({ ...view, url: `http://${preview}/` }, app.env)).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  }, 60_000);
+
+  test("localhost and 127.0.0.1 are one laptop, whichever the public URL names", async () => {
+    const app = await bootTestApp({ PERCH_PUBLIC_URL: "http://127.0.0.1:3000" });
+    try {
+      expect((await signIn(app, "http://localhost:3000")).status).toBe(200);
+    } finally {
+      await app.close();
+    }
+  }, 60_000);
 });
 
 describe("the client address believes X-Forwarded-For only from a trusted proxy", () => {

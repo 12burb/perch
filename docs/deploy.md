@@ -34,7 +34,8 @@ The compose file opens ports 80, 443 and 8443. With another one in `--public-url
 publish it on the `caddy` service as well; `perch init` says so.
 
 Every variable is documented in [`../.env.example`](../.env.example). `DATABASE_URL` is derived by compose
-from `POSTGRES_PASSWORD`; set it explicitly to use an external Postgres (16+ with `vector` and `citext`).
+from `POSTGRES_PASSWORD`; set it explicitly to use an external Postgres (16+ with `vector` and `citext`). Its role has to own the
+database, and needs to be no superuser once those two extensions are there, for a restore either.
 
 Compose mounts `./connectors` next to these files at `/data/connectors`, read-only. Put
 `<id>/manifest.yaml` files there and set `PERCH_CONNECTORS_DIR=/data/connectors` to add a service
@@ -110,8 +111,9 @@ the others for that address, and an invite never gives more than its sender coul
   then the old runner keeps working, except for a push through a connection, which it refuses because it
   cannot be held to the connection's host (ADR-0200). `docker compose logs supervisor` says `runner image
   fetched`; without a route to the registry, `docker load` or `docker pull` the image yourself. Migrations run
-  on boot under an advisory lock (ADR-0039). On `SIGTERM` the api stops taking requests first, gives
-  the ones already running up to five seconds, then stops its jobs worker and closes. The api that
+  on boot under an advisory lock (ADR-0039). On `SIGTERM` the api stops taking requests first (it
+  answers `503` with `Retry-After`), gives the ones already running up to five seconds to finish and be
+  answered, then stops its jobs worker and closes. The api that
   starts next settles what the restart cut off: a project setup is failed, a coding session or bot
   reply that was mid-flight is marked as an error ("interrupted by a restart") and stopped on its runner,
   and the merge queue picks up where it was within a minute (ADR-0165, ADR-0177, ADR-0205). Only the
@@ -120,6 +122,10 @@ the others for that address, and an invite never gives more than its sender coul
 - Back again: a database does not go back. An older image on one that a newer one has migrated does not
   start: `docker compose logs api` says so, and nothing is written. Set the newer tag again, or restore the
   backup from before the upgrade into a new database.
+- Coming from v0.4.0 or earlier: the first start makes two indexes, one on `messages` and one on
+  `audit_log`, before the api answers: about a second for every million rows on ordinary hardware. While
+  one is made its table can be read and not written, which only matters to an api or a `worker` of the
+  old version that is still running beside the new one: its posts wait that long, and are not lost.
 - Coming from v0.4.0 or earlier: take the new `docker-compose.yml` (`perch init --force --dir .
   --public-url https://<your host>`), whose supervisor has a health check of its own; with the old one it is
   listed as unhealthy, and works. A runner container from before the upgrade says that nothing is going
@@ -129,7 +135,8 @@ the others for that address, and an invite never gives more than its sender coul
 - Backups: set `PERCH_BACKUP_DIR=/data/backups` (the compose file already mounts the volume for the
   api and the supervisor) and a nightly one is taken at `PERCH_BACKUP_CRON`, keeping
   `PERCH_BACKUP_KEEP` of them. `docker compose exec api bun apps/api/src/index.ts backup` takes one
-  now; the same entrypoint's `restore <dir>` loads one into an empty database. The vault key is
+  now; the same entrypoint's `restore <dir>` loads one into an empty database, and the supervisor's
+  `restore-projects <dir>` puts the projects' files back. The vault key is
   fingerprinted rather than included unless `PERCH_BACKUP_INCLUDE_KEY=on`, so keep
   `PERCH_MASTER_KEY` somewhere else — [`backups.md`](backups.md) has the rest.
 - Previews without a wildcard domain are at `PERCH_PREVIEW_URL`, the public host on port 8443 unless you
@@ -178,9 +185,22 @@ the others for that address, and an invite never gives more than its sender coul
   listener does not, and the preview listener refuses Perch's own address. That
   keeps a DNS-rebinding page away from an instance on a private network; add any other name the
   instance is really reached by to `PERCH_ALLOWED_HOSTS`.
-- **Origins.** A state-changing request or a WebSocket upgrade that the session cookie
-  authenticates must come from the public URL's origin (under `bun run dev`, also Perch's own Vite dev
-  server's). Scripts and SDKs use an api token as `Authorization: Bearer`, which this does not affect.
+- **Origins.** Signing in, a state-changing request and a WebSocket upgrade that the session cookie
+  authenticates must come from Perch's own pages: those at the public URL, and those at the very name and
+  port the request was addressed to when that is `localhost`, an IP address or a listed name (under
+  `bun run dev`, also Perch's own Vite dev server's). The preview domain is never one of them. Scripts and
+  SDKs use an api token as `Authorization: Bearer`, which this does not affect.
+- **What a second name can do.** People sign in there with their password and have a session of its own.
+  With an `https://` public URL the session cookie is only kept on https, so the second name needs TLS
+  as well. Passkeys, single sign-on and the links in mail belong to the public URL.
+- **Single sign-on.** Set `PERCH_OIDC_ISSUER`, `PERCH_OIDC_CLIENT_ID` and `PERCH_OIDC_CLIENT_SECRET`,
+  with `<public URL>/api/auth/callback/oidc` as the redirect address at the provider. Nobody comes in
+  that way before the setup wizard has run. Somebody new gets an account. Somebody whose address has an
+  account already, the admin first of all, signs in to it with its password once and connects the two
+  under **Settings → Security**. `PERCH_OIDC_LINK_BY_EMAIL=on` does that by itself when the provider says
+  the address is verified. Turn it on only when your provider alone decides who has which address, and
+  look at who is there first: anybody can sign up with a password under an address that is not theirs, and
+  an account made that way would then be shared with the person the address belongs to.
 
 ## Laptop mode: the same product, no Docker
 

@@ -1,5 +1,5 @@
 {
-  "id": "92fb888e-57d2-4b4c-bd20-908928f6d17a",
+  "id": "333ee9b6-93aa-4c04-b941-de1abf9d2e00",
   "prevId": "5085f772-6da2-41b9-b19f-3923522be9b4",
   "version": "7",
   "dialect": "postgresql",
@@ -81,6 +81,21 @@
               "asc": true,
               "nulls": "last"
             },
+            {
+              "expression": "ts",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "audit_log_ts_idx": {
+          "name": "audit_log_ts_idx",
+          "columns": [
             {
               "expression": "ts",
               "isExpression": false,
@@ -3356,6 +3371,28 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "messages_channel_id_idx": {
+          "name": "messages_channel_id_idx",
+          "columns": [
+            {
+              "expression": "channel_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"messages\".\"thread_root_id\" is null",
           "concurrently": false,
           "method": "btree",
           "with": {}

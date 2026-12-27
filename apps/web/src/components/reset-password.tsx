@@ -129,7 +129,6 @@ export function NewPassword(props: { error: string | null }) {
           type="password"
           required
           minLength={10}
-          maxLength={128}
           autoComplete="new-password"
         />
       )}

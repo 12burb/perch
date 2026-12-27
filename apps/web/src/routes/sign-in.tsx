@@ -7,11 +7,11 @@ import { startFresh } from "../lib/fresh-start.ts";
 import { useInstance } from "../lib/instance.ts";
 import { passkeyAuth } from "../lib/passkeys.ts";
 import { instanceQuery } from "../lib/queries.ts";
-import { redirectSearch } from "../lib/redirect.ts";
-import { type Refusal, refused, signInRefusal } from "../lib/refused.ts";
+import { redirectSearch, ssoSearch } from "../lib/redirect.ts";
+import { type Refusal, refused, signInRefusal, ssoFailure } from "../lib/refused.ts";
 
 export const Route = createFileRoute("/sign-in")({
-  validateSearch: redirectSearch,
+  validateSearch: (search) => ({ ...redirectSearch(search), ...ssoSearch(search) }),
   beforeLoad: async ({ context }) => {
     const instance = await context.queryClient.ensureQueryData(instanceQuery);
     if (!instance.setup_complete) throw redirect({ to: "/setup" });
@@ -20,9 +20,10 @@ export const Route = createFileRoute("/sign-in")({
 });
 
 function SignIn() {
-  const { redirect } = Route.useSearch();
+  const { redirect, error: ssoError } = Route.useSearch();
   const instance = useInstance();
   const [error, setError] = useState<string | null>(null);
+  const [ssoFailed, setSsoFailed] = useState(ssoError ? ssoFailure(ssoError) : null);
   const [busy, setBusy] = useState(false);
   const destination = redirect ?? "/";
 
@@ -35,7 +36,7 @@ function SignIn() {
           email: String(form.get("email") ?? ""),
           password: String(form.get("password") ?? ""),
         }),
-      signInRefusal,
+      (refusal) => signInRefusal(refusal, instance.data?.public_url),
     );
   }
 
@@ -58,10 +59,16 @@ function SignIn() {
   async function withOidc() {
     // Generic OIDC providers ride the social sign-in route in better-auth 1.7 (ADR-0034), and it is
     // the client that leaves for the provider's page.
-    setError(
+    const back = new URLSearchParams(redirect ? { redirect } : {});
+    setSsoFailed(
       await refused(
-        () => authClient.signIn.social({ provider: "oidc", callbackURL: destination }),
-        (refusal) => refusal.message ?? t("common.error"),
+        () =>
+          authClient.signIn.social({
+            provider: "oidc",
+            callbackURL: destination,
+            errorCallbackURL: redirect ? `/sign-in?${back}` : "/sign-in",
+          }),
+        () => ssoFailure(""),
       ),
     );
   }
@@ -104,6 +111,11 @@ function SignIn() {
             <Button variant="secondary" size="lg" onClick={withOidc} disabled={busy}>
               {t("auth.withOidc")}
             </Button>
+          ) : null}
+          {ssoFailed ? (
+            <p role="alert" className="text-sm text-danger">
+              {ssoFailed}
+            </p>
           ) : null}
         </div>
         <p className="mt-4 text-sm">

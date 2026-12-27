@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { Writable } from "node:stream";
 import { complete, modelFor, streamCompletion } from "@perch/gateway";
+import { DrizzleQueryError } from "drizzle-orm";
 import { Hono } from "hono";
 import type { AppEnv } from "../src/context.ts";
 import { createLogger, isSecretKey, requestLogger, scrubSecrets } from "../src/logging.ts";
@@ -226,5 +227,60 @@ describe("the request line never carries a token from the path (A-co-21)", () =>
     }
     expect(lines).toContain("/api/invites/:token");
     expect(lines).toContain("/api/runner/stream/:token");
+  });
+});
+
+describe("a query that failed says which, and not what it was asked about", () => {
+  const TOKEN = "reset-password:Zk3vYb0uTheResetToken";
+  const TEXT = "the salary list,\n    at the usual place";
+
+  function lineOf(write: (log: ReturnType<typeof createLogger>) => void): string {
+    const out = capture();
+    write(createLogger({ level: "info", destination: out.stream }));
+    return out.lines();
+  }
+
+  /** As drizzle throws it, with the driver's own error inside, which quotes the row. */
+  function failedQuery(): DrizzleQueryError {
+    const driver = Object.assign(new Error('null value in column "blocks"'), {
+      code: "23502",
+      severity: "ERROR",
+      detail: `Failing row contains (${TOKEN}, ${TEXT}).`,
+      params: [TOKEN, TEXT, 1],
+    });
+    return new DrizzleQueryError(
+      'select * from "auth_verification" where "identifier" = $1',
+      [TOKEN, TEXT, 1],
+      driver,
+    );
+  }
+
+  test("its parameters are in no line, however the error gets there", () => {
+    const error = failedQuery();
+    const writers: Array<(log: ReturnType<typeof createLogger>) => void> = [
+      (log) => log.error({ err: error }, "unhandled error"),
+      (log) => log.error(error),
+      (log) => log.error({ err: error }),
+      (log) => log.error({ err: error.cause }, "the driver's own"),
+      (log) => log.error({ better_auth: [error, error.message, error.stack] }, "in a list"),
+      (log) => log.error(`[better-auth] ${error.message}`),
+      (log) => log.error({ err: new Error(`could not sign in: ${error.message}`) }, "quoted"),
+      (log) => log.error({ err: new Error("could not sign in", { cause: error }) }, "wrapped"),
+      (log) => log.child({ why: error.message }).error("bound"),
+    ];
+    for (const write of writers) {
+      const line = lineOf(write);
+      expect(line).not.toContain("TheResetToken");
+      expect(line).not.toContain("salary");
+      expect(line).not.toContain("usual place");
+    }
+  });
+
+  test("and what an operator needs is still there: the statement, the reason and the stack", () => {
+    const line = JSON.parse(lineOf((log) => log.error({ err: failedQuery() }, "unhandled error")));
+    expect(line.err.message).toContain('from "auth_verification" where');
+    expect(line.err.message).toContain('null value in column "blocks"');
+    expect(line.err.stack).toContain("logging.test.ts");
+    expect(line.msg).toBe("unhandled error");
   });
 });

@@ -9,32 +9,25 @@
  *   bun src/index.ts worker
  *   bun src/index.ts supervisor
  *   bun src/index.ts backup [<dir>]
- *   bun src/index.ts restore <dir> [--force]
+ *   bun src/index.ts restore <dir> [--without-projects]
+ *   bun src/index.ts restore-projects <dir>     # in the supervisor's container, which has the volume
  */
 import { resolve } from "node:path";
+import { errorText } from "@perch/db";
 import { boot, shutdown } from "./boot.ts";
-import {
-  auditJobHandlers,
-  backupJobHandlers,
-  scheduleAuditRetention,
-  scheduleBackups,
-} from "./jobs/backups.ts";
-import { repoIndexJobHandlers } from "./jobs/repo-index.ts";
-import { startWorkers } from "./jobs/workers.ts";
+import { startInstanceWorkers } from "./jobs/workers.ts";
 import { type RunningServer, serve } from "./server.ts";
-import { AUDIT_QUEUE } from "./services/audit.ts";
-import { BACKUPS_QUEUE, restoreEntrypoint } from "./services/backups.ts";
-import { whyNotStarted } from "./startup.ts";
+import { projectsLine, restoreEntrypoint } from "./services/backups.ts";
+import { faultOf, whyNotStarted } from "./startup.ts";
 import { dockerodeClient } from "./supervisor/docker.ts";
 import { createSupervisor, supervisorConfigFromEnv } from "./supervisor/supervisor.ts";
+import { restoreProjectsEntrypoint } from "./supervisor/volumes.ts";
 
 const entrypoint = process.argv[2] ?? "api";
 
 /** What the operator reads in `docker compose logs`: the reason, when there is one in words. */
 function notStarted(error: unknown): never {
-  const why = whyNotStarted(error);
-  if (!why) throw error;
-  console.error(`perch ${entrypoint}: ${why}`);
+  console.error(`perch ${entrypoint}: ${whyNotStarted(error) ?? faultOf(error)}`);
   process.exit(1);
 }
 
@@ -42,6 +35,11 @@ if (entrypoint === "restore") {
   // Before boot, whose migrations would take an empty database past the schema an older backup's
   // rows were written at; the restore migrates it itself, to that schema and then forward (ADR-0175).
   process.exit(await restoreEntrypoint(process.argv.slice(3)).catch(notStarted));
+}
+
+if (entrypoint === "restore-projects") {
+  // The supervisor's half of a restore needs its volume and no database.
+  process.exit(await restoreProjectsEntrypoint(process.argv.slice(3)));
 }
 
 const booted = await boot({
@@ -77,18 +75,7 @@ if (entrypoint === "supervisor") {
 }
 
 if (entrypoint === "worker" || entrypoint === "api") {
-  // The nightly backup is a cron row, put in place (or taken away) every time a worker starts.
-  await scheduleBackups(booted);
-  await scheduleAuditRetention(booted);
-  const stopWorkers = startWorkers(booted.queue, {
-    queues: ["system", "bots", BACKUPS_QUEUE, AUDIT_QUEUE],
-    handlers: {
-      ...booted.bots.jobHandlers(),
-      ...repoIndexJobHandlers(booted),
-      ...backupJobHandlers(booted),
-      ...auditJobHandlers(booted),
-    },
-  });
+  const stopWorkers = await startInstanceWorkers(booted).catch(notStarted);
   const stop = async () => {
     // The server stops taking requests before anything it relies on goes (A-co-17).
     await shutdown(booted, { server, stops: [stopWorkers] });
@@ -108,10 +95,13 @@ if (entrypoint === "backup") {
     console.log(
       `  ${backup.manifest.database.rows} rows, ${backup.manifest.files.count} files, key ${backup.manifest.masterKey.fingerprint}`,
     );
+    console.log(
+      `  ${booted.env.mode === "team" ? "projects: the supervisor is adding their files now" : projectsLine(backup.manifest)}`,
+    );
     await booted.close();
     process.exit(0);
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(errorText(error));
     await booted.close();
     process.exit(1);
   }

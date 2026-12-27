@@ -1,7 +1,8 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { getEventListeners } from "node:events";
-import type { DbHandle } from "@perch/db";
+import { type DbHandle, errorText, schema } from "@perch/db";
 import { createPostgresTestDb, createTestDb } from "@perch/db/testing";
+import { sql } from "drizzle-orm";
 import {
   abortableSleep,
   backoffMs,
@@ -275,6 +276,149 @@ function queueSuite(name: string, open: () => Promise<DbHandle | null>) {
         "connection terminated while recording",
       ]);
       await worker.stop();
+    });
+
+    test("a job that outlives the lock is run once, and by one worker", async () => {
+      if (skipped || !handle) return;
+      // The clock of the machine: what is being tested is a claim getting old while its job runs.
+      const real = createQueue({ db: handle.db });
+      const job = await real.enqueue({ queue: "long" });
+      const runs: string[] = [];
+      let at = 0;
+      let most = 0;
+      const worker = (workerId: string) =>
+        real.worker({
+          queues: ["long"],
+          workerId,
+          pollIntervalMs: 20,
+          lockTimeoutMs: 300,
+          handlers: {
+            long: async () => {
+              runs.push(workerId);
+              at += 1;
+              most = Math.max(most, at);
+              await new Promise((r) => setTimeout(r, 1_000));
+              at -= 1;
+            },
+          },
+        });
+      const both = [worker("api"), worker("worker")];
+      for (const one of both) one.start();
+      await new Promise((r) => setTimeout(r, 1_600));
+      for (const one of both) await one.stop();
+      expect(runs).toHaveLength(1);
+      expect(most).toBe(1);
+      expect(await real.get(job.id)).toBeNull();
+    });
+
+    test("a worker that lost its claim says nothing about the job that has it now", async () => {
+      if (skipped) return;
+      clock = new Date("2026-09-24T15:00:00Z");
+      const job = await queue.enqueue({ queue: "lost" });
+      const first = await queue.claim(["lost"], "w1", 60_000);
+      clock = new Date("2026-09-24T15:02:00Z");
+      const second = await queue.claim(["lost"], "w2", 60_000);
+      if (!first || !second) throw new Error("no claim");
+      await queue.fail(first, new Error("late"));
+      expect((await queue.get(job.id))?.lockedBy).toBe("w2");
+      await queue.complete(first);
+      expect((await queue.get(job.id))?.lockedBy).toBe("w2");
+      await queue.complete(second);
+      expect(await queue.get(job.id)).toBeNull();
+    });
+
+    test("a schedule whose worker dies during it every time goes on at its next occurrence", async () => {
+      if (skipped || !handle) return;
+      clock = new Date("2026-09-25T08:59:00Z");
+      const told: string[] = [];
+      const watched = createQueue({
+        db: handle.db,
+        now,
+        onError: (error, job) => told.push(`${job.key}: ${String(error)}`),
+      });
+      const row = await watched.schedule({ key: "bot:daily", queue: "daily", cron: "0 9 * * *" });
+      clock = new Date("2026-09-25T09:00:01Z");
+      for (let life = 1; life <= 5; life += 1) {
+        expect((await watched.claim(["daily"], `life-${life}`, 60_000))?.id).toBe(row.id);
+        // Killed: neither complete() nor fail() is ever called, and the lock gets old.
+        clock = new Date(clock.getTime() + 61_000);
+      }
+      expect(await watched.claim(["daily"], "life-6", 60_000)).toBeNull();
+      const after = await watched.get(row.id);
+      expect(after).toMatchObject({ attempts: 0, lockedBy: null, lockedAt: null });
+      expect(after?.runAt.toISOString()).toBe("2026-09-26T09:00:00.000Z");
+      expect(after?.lastError).toContain("stopped");
+      expect(told).toHaveLength(1);
+      expect(told[0]).toContain("bot:daily");
+      clock = new Date("2026-09-26T09:00:01Z");
+      expect((await watched.claim(["daily"], "life-7", 60_000))?.id).toBe(row.id);
+      await watched.unschedule("bot:daily");
+    });
+
+    test("concurrency is how many jobs a worker has at once", async () => {
+      if (skipped) return;
+      clock = new Date("2026-09-24T16:00:00Z");
+      for (let n = 0; n < 6; n += 1) await queue.enqueue({ queue: "wide" });
+      let at = 0;
+      let most = 0;
+      let done = 0;
+      const worker = queue.worker({
+        queues: ["wide"],
+        concurrency: 4,
+        pollIntervalMs: 20,
+        handlers: {
+          wide: async () => {
+            at += 1;
+            most = Math.max(most, at);
+            await new Promise((r) => setTimeout(r, 200));
+            at -= 1;
+            done += 1;
+          },
+        },
+      });
+      worker.start();
+      const started = Date.now();
+      while (done < 6 && Date.now() - started < 5_000) await new Promise((r) => setTimeout(r, 10));
+      await worker.stop();
+      expect(done).toBe(6);
+      expect(most).toBe(4);
+    });
+
+    test("a job that fails on a query keeps no value of it: not on its row, not on the console", async () => {
+      if (skipped || !handle) return;
+      clock = new Date("2026-09-24T14:00:00Z");
+      const { db } = handle;
+      const job = await queue.enqueue({ queue: "leaky" });
+      const printed = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const worker = queue.worker({
+          queues: ["leaky"],
+          handlers: {
+            // The row is there already, so the insert is refused with its values in hand.
+            leaky: async () => {
+              await db
+                .insert(schema.jobs)
+                .values({ id: job.id, queue: "leaky", payload: { text: "the salary list" } });
+            },
+          },
+        });
+        await worker.tick();
+        expect(printed).toHaveBeenCalledTimes(1);
+        const said = [String(printed.mock.calls[0]), (await queue.get(job.id))?.lastError ?? ""];
+        for (const text of said) {
+          expect(text).toContain("duplicate key");
+          expect(text).toContain('insert into "jobs"');
+          expect(text).not.toContain("salary");
+        }
+        // The database quotes a value that is not what the column takes.
+        const quoted = errorText(
+          await db.execute(sql`select ${"the salary list"}::uuid`).catch((e) => e),
+        );
+        expect(quoted).toContain("invalid input syntax for type uuid");
+        expect(quoted).not.toContain("salary");
+      } finally {
+        printed.mockRestore();
+      }
     });
 
     test("a worker's sleep leaves no listener on the abort signal behind (ADR-0165)", async () => {

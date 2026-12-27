@@ -6,7 +6,7 @@ import { accessSync, constants, existsSync, mkdirSync, readdirSync, statSync } f
 import { parseArgs } from "node:util";
 import { DEFAULT_PREVIEW_PORT } from "@perch/api/env";
 import { loadPatternEngine, testPattern } from "@perch/bots/sandbox";
-import { createDb } from "@perch/db";
+import { createDb, errorText } from "@perch/db";
 import { DataDirInUse, type LockHolder, lockDataDir } from "../data-lock.ts";
 import { laptopPort } from "../laptop.ts";
 import { CONTAINER_PORT, dataDirFrom, laptopLayout, webDistDir } from "../paths.ts";
@@ -119,7 +119,7 @@ export async function collectChecks(options: {
               name: "database (PGlite)",
               ok: false,
               required: true,
-              detail: error instanceof Error ? error.message : String(error),
+              detail: errorText(error),
             },
       );
     } finally {

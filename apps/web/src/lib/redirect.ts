@@ -29,3 +29,11 @@ export function signInFirst(location: { pathname: string; searchStr: string }) {
     search: { redirect: `${location.pathname}${location.searchStr}` },
   };
 }
+
+/** What the road back from the single sign-on provider ends with when it did not go through. */
+export type SsoSearch = { error?: string };
+
+export function ssoSearch(search: Record<string, unknown>): SsoSearch {
+  const { error } = search;
+  return typeof error === "string" && error !== "" ? { error } : {};
+}

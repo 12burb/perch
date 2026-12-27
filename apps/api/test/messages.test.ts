@@ -4,10 +4,10 @@ import { eq, sql } from "drizzle-orm";
 import type { ActorContext } from "../src/auth/authorize.ts";
 import type { Booted } from "../src/boot.ts";
 import { getChannel } from "../src/repos/channels.ts";
-import { getMessage, updateMessageBlocks } from "../src/repos/messages.ts";
+import { getMessage, messagePage, updateMessageBlocks } from "../src/repos/messages.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { edit, mentionedHandles, parseBlocks, remove } from "../src/services/messages.ts";
-import { bootTestApp } from "../src/testing.ts";
+import { bootTestApp, planOf } from "../src/testing.ts";
 
 /**
  * Task 2.2 (spec §5.2, §6, §7.1): what is said in a channel. Posting and paging, editing with the
@@ -702,4 +702,41 @@ describe("messages (task 2.2)", () => {
       ]),
     ).toHaveLength(4);
   });
+});
+
+describe("a channel nobody has written in for a long time", () => {
+  test("is opened by reading its own messages, not everybody's since", async () => {
+    const { db } = booted.db;
+    const [workspace] = await db
+      .insert(schema.workspaces)
+      .values({ slug: "busy", name: "Busy" })
+      .returning();
+    const [quiet, busy] = await db
+      .insert(schema.channels)
+      .values(
+        ["quiet", "busy"].map((name) => ({
+          workspaceId: workspace?.id ?? "",
+          type: "public" as const,
+          name,
+        })),
+      )
+      .returning();
+    // Ids in the order things were said, as UUIDv7 are: the quiet channel's are the oldest.
+    const fill = (channelId: string | undefined, from: number, to: number) =>
+      db.execute(sql`
+        insert into messages (id, workspace_id, channel_id, author_type, author_id)
+        select ('00000000-0000-7000-8000-' || lpad(n::text, 12, '0'))::uuid,
+               ${workspace?.id ?? ""}, ${channelId ?? ""}, 'system', gen_random_uuid()
+        from generate_series(${from}::int, ${to}::int) n`);
+    await fill(quiet?.id, 1, 2_000);
+    await fill(busy?.id, 2_001, 20_000);
+    await db.execute(sql`analyze messages`);
+    const plan = await planOf(db, messagePage(db, quiet?.id ?? ""));
+    const scan = plan.find((step) => step["Relation Name"] === "messages");
+    expect(scan?.["Index Name"]).toBe("messages_channel_id_idx");
+    expect(String(scan?.["Index Cond"])).toContain("channel_id");
+    expect(Number(scan?.["Rows Removed by Filter"] ?? 0)).toBeLessThanOrEqual(50);
+    expect(plan.map((step) => step["Node Type"])).not.toContain("Sort");
+    await db.delete(schema.workspaces).where(eq(schema.workspaces.id, workspace?.id ?? ""));
+  }, 60_000);
 });

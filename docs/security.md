@@ -266,6 +266,8 @@ Spec §1.6, repeated in `SECURITY.md`, and enforced in code:
 - No connection token, API key, or subscription credential reaches an engine, a bot, a model
   context, a log line, or the client — vault in, gateway out (`docs/connections.md`,
   `docs/brains.md`).
+- What a failed query was given is in no log line either: a session's token, a reset link's, a message
+  being saved. The line has the statement with its placeholders and the database's reason (ADR-0224).
 - `apps/api` never mounts the Docker socket; only the supervisor does (`docs/runners.md`).
 - Runners speak only the §7.6 protocol, and a local runner refuses requests for anybody but its
   owner unless a grant is attached. Nothing a runner starts — a shell, a session, `exec`, a dev
@@ -284,6 +286,10 @@ Spec §1.6, repeated in `SECURITY.md`, and enforced in code:
 - A previewed page never runs on Perch's own origin, and the preview listener serves nothing but
   previews ([above](#previews-what-is-kept-apart), ADR-0197).
 - Every route names an action `authorize()` knows, and a test proves it (`docs/audit.md`).
+- One list of names decides who may sign in, write with a session cookie and open a socket: the public
+  URL, `localhost`, IP addresses and `PERCH_ALLOWED_HOSTS`, never a preview's (`docs/deploy.md`).
+- Single sign-on joins an account that is there already only when its owner connects it, or when the
+  provider says the address is verified and the operator trusts it to (`docs/deploy.md`).
 - Nothing a person got by being a member outlives the membership, and no socket outlives the session
   or api token that opened it (ADR-0199).
 

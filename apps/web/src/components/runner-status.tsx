@@ -1,10 +1,11 @@
+import "@perch/ui/i18n/settings";
 import "@perch/ui/i18n/code";
 import { Badge, t } from "@perch/ui";
 import type { RunnerRow } from "../lib/queries.ts";
 
 /**
- * What the Environments page says of a runner beside its name (ADR-0205). Its strings are the code
- * fragment's: the page's own are in everybody's first paint.
+ * What the Environments page says of a runner beside its name (ADR-0205). The page's strings are the
+ * settings fragment's, and come with this: a route that imports them itself has them in the first paint.
  */
 
 /** A hosted runner that is not there is stopped, or on its way, and not a machine that is off. */

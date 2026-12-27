@@ -11,7 +11,8 @@ const setupBodySchema = z
     admin: z.object({
       name: z.string().trim().min(1).max(80),
       email: z.email(),
-      password: z.string().min(10).max(256),
+      // What better-auth takes: a longer one would be refused after it had been accepted here.
+      password: z.string().min(10).max(128),
     }),
     workspace: z.object({ name: z.string().trim().min(1).max(80) }),
     public_url: z.url(),

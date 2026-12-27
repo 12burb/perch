@@ -21,6 +21,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -34,6 +35,7 @@ import {
   type DbHandle,
   databaseIsEmpty,
   dumpGzipped,
+  errorText,
   linesOf,
   type RestoreResult,
   restoreDatabase,
@@ -142,6 +144,29 @@ export function backupId(at: Date): string {
     .replace(/:/g, "-")}`;
 }
 
+/**
+ * A backup is written under this name and gets its own when it is whole, so one that was cut off can
+ * be told from one that can be restored, whatever is in it.
+ */
+const PARTIAL = ".partial";
+/** What a backup's directory is called, with the time it was begun at. */
+const NAMED = /^perch-(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})Z(\.partial)?$/;
+/** Longer than any backup takes: one that began before this and is not whole never will be. */
+const CUT_OFF_AFTER_MS = 24 * 60 * 60_000;
+
+/** What a restore copies the files into, inside their directory, before the database is loaded. */
+const STAGING = ".perch-restore";
+
+/** Moves every file under `from` to the same place under `to`, over the one that is there. */
+function moveInto(from: string, to: string): void {
+  mkdirSync(to, { recursive: true });
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    const [source, place] = [join(from, entry.name), join(to, entry.name)];
+    if (entry.isDirectory()) moveInto(source, place);
+    else renameSync(source, place);
+  }
+}
+
 /** How many files, and how many bytes, are at `path` (a file or a directory tree). */
 export function sizeOf(path: string): { count: number; bytes: number } {
   if (!existsSync(path)) return { count: 0, bytes: 0 };
@@ -196,11 +221,21 @@ function fromLaptopManifest(dir: string, raw: unknown): BackupManifest | null {
 }
 
 export function readManifest(dir: string): BackupManifest {
-  const path = join(dir, "manifest.json");
-  if (!existsSync(path)) throw new Error(`${dir} is not a Perch backup (no manifest.json)`);
+  let text: string;
+  try {
+    text = readFileSync(join(dir, "manifest.json"), "utf8");
+  } catch (error) {
+    // Only its owner may read a backup, and one that was copied here is whoever's copied it.
+    if ((error as { code?: unknown }).code === "EACCES") {
+      throw new Error(
+        `${dir} is not uid ${process.getuid?.()}'s to read; chown it (docs/backups.md)`,
+      );
+    }
+    throw new Error(`${dir} is not a Perch backup (no manifest.json)`);
+  }
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(path, "utf8"));
+    raw = JSON.parse(text);
   } catch {
     throw new Error(`${dir} is not a Perch backup (manifest.json is not JSON)`);
   }
@@ -253,8 +288,10 @@ export class BackupsService {
     const root = this.rootOr(options.dir);
     const at = this.now();
     const id = backupId(at);
-    const dir = join(root, id);
-    if (existsSync(dir)) throw new Error(`${dir} already exists`);
+    const whole = join(root, id);
+    if (existsSync(whole)) throw new Error(`${whole} already exists`);
+    this.removeCutOff(root, at);
+    const dir = `${whole}${PARTIAL}`;
     // Everything in here is as sensitive as the instance: only its owner reads it.
     mkdirSync(dir, { recursive: true, mode: 0o700 });
 
@@ -294,20 +331,21 @@ export class BackupsService {
         projects: null,
       };
       writeFileSync(join(dir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+      renameSync(dir, whole);
       // The project volumes are the supervisor's to add, and it writes its own line in the
       // manifest when it has: a backup is complete when that line is there.
-      await this.deps.requestVolumes?.(dir);
+      await this.deps.requestVolumes?.(whole);
       this.deps.log.info({ backup: id, rows: counts.rows, files: files.count }, "took a backup");
       summary = {
         id,
-        path: dir,
+        path: whole,
         createdAt: manifest.createdAt,
-        bytes: sizeOf(dir).bytes,
+        bytes: sizeOf(whole).bytes,
         manifest,
       };
     } catch (error) {
       // A half-written backup is worse than none: it would be the one restored from.
-      rmSync(dir, { recursive: true, force: true });
+      for (const half of [dir, whole]) rmSync(half, { recursive: true, force: true });
       throw error;
     }
     // Outside the try: the backup above is complete, and an older one that will not go away is
@@ -320,13 +358,34 @@ export class BackupsService {
     return summary;
   }
 
+  /**
+   * Removes what a killed process left of a backup (the `catch` above never ran): one that is still
+   * under its unfinished name, or from before there was one, has no manifest. One begun within the
+   * last day may be somebody's who is taking it now.
+   */
+  private removeCutOff(root: string, now: Date): void {
+    if (!existsSync(root)) return;
+    const removed: string[] = [];
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      const [, day, hour, minute, second, partial] = NAMED.exec(entry.name) ?? [];
+      if (!entry.isDirectory() || day === undefined) continue;
+      const begun = Date.parse(`${day}T${hour}:${minute}:${second}Z`);
+      if (!(now.getTime() - begun > CUT_OFF_AFTER_MS)) continue;
+      const path = join(root, entry.name);
+      if (!partial && existsSync(join(path, "manifest.json"))) continue;
+      rmSync(path, { recursive: true, force: true });
+      removed.push(entry.name);
+    }
+    if (removed.length > 0) this.deps.log.warn({ removed }, "removed backups that were cut off");
+  }
+
   /** What is on disk, newest first. A directory without a readable manifest is not a backup. */
   list(dir?: string): BackupSummary[] {
     const root = dir ?? this.root;
     if (!root || !existsSync(root)) return [];
     const found: BackupSummary[] = [];
     for (const entry of readdirSync(root, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
+      if (!entry.isDirectory() || entry.name.endsWith(PARTIAL)) continue;
       const path = join(root, entry.name);
       try {
         const manifest = readManifest(path);
@@ -356,8 +415,10 @@ export class BackupsService {
   }
 
   /**
-   * Loads a backup into this instance. The database must be empty unless `force` says otherwise,
-   * because a restore on top of live rows is a merge nobody asked for. A backup from an older
+   * Loads a backup into this instance: all that is in it, or an error before anything is written. The
+   * database must be empty, because a restore on top of live rows is a merge nobody asked for. The
+   * projects' files are on a volume only the supervisor has (spec §1.6), so a backup that holds
+   * some is refused until the caller says that `restore-projects` has them. A backup from an older
    * Perch needs a database no migration has run on (see `restoreDatabase`), which is what the
    * `restore` entrypoint gives it by running before boot.
    *
@@ -367,30 +428,58 @@ export class BackupsService {
    */
   async restore(
     dir: string,
-    options: { force?: boolean } = {},
-  ): Promise<RestoreResult & { files: number; keyMatches: boolean | null }> {
+    options: { withoutProjects?: boolean } = {},
+  ): Promise<
+    RestoreResult & {
+      files: number;
+      keyMatches: boolean | null;
+      /** Projects whose files are in the backup and were left to the supervisor. */
+      projectsLeft: number;
+    }
+  > {
     const manifest = readManifest(dir);
-    if (!options.force && !(await databaseIsEmpty(this.deps.db.db))) {
-      throw new PerchError(
-        "conflict",
-        "this instance already has data; restore into an empty one, or pass force",
-        {},
-        409,
+    if (!(await databaseIsEmpty(this.deps.db.db))) {
+      throw PerchError.conflict(
+        "this instance already has data, and a restore is not a merge: make an empty database and restore into that (docs/backups.md)",
       );
     }
     const dump = join(dir, manifest.database.file);
     if (!existsSync(dump)) throw new Error(`${dir} has no ${manifest.database.file}`);
-    const stream = Readable.toWeb(
-      createReadStream(dump).pipe(createGunzip()),
-    ) as ReadableStream<Uint8Array>;
-    const counts = await restoreDatabase(this.deps.db, linesOf(stream));
-
-    let files = 0;
-    const from = join(dir, manifest.files.dir);
-    if (existsSync(from)) {
-      await cp(from, this.deps.env.filesDir, { recursive: true, force: true });
-      files = sizeOf(this.deps.env.filesDir).count;
+    if (manifest.files.count > 0 && !existsSync(join(dir, manifest.files.dir))) {
+      throw new Error(
+        `${dir} says it has ${manifest.files.count} files and has no ${manifest.files.dir} directory`,
+      );
     }
+    const projects = manifest.projects?.projects ?? 0;
+    if (projects > 0 && !options.withoutProjects) {
+      throw PerchError.conflict(
+        [
+          `this backup holds the files of ${projects} projects, which the supervisor puts back:`,
+          `  docker compose run --rm supervisor restore-projects ${dir}`,
+          "Do that first, then run this again with --without-projects.",
+        ].join("\n"),
+        { projects },
+      );
+    }
+    // The files are copied into their directory first and moved to their places last: a disk that is
+    // full, or a file that cannot be read, is found out with nothing in the database. They are added to
+    // what is there, which can be a live instance's when the database is one beside it.
+    const { filesDir } = this.deps.env;
+    const from = join(dir, manifest.files.dir);
+    const staging = join(filesDir, STAGING);
+    let counts: RestoreResult;
+    try {
+      rmSync(staging, { recursive: true, force: true });
+      if (existsSync(from)) await cp(from, staging, { recursive: true });
+      const stream = Readable.toWeb(
+        createReadStream(dump).pipe(createGunzip()),
+      ) as ReadableStream<Uint8Array>;
+      counts = await restoreDatabase(this.deps.db, linesOf(stream));
+      if (existsSync(staging)) moveInto(staging, filesDir);
+    } finally {
+      rmSync(staging, { recursive: true, force: true });
+    }
+    const files = existsSync(from) ? sizeOf(filesDir).count : 0;
     const keyMatches = manifest.masterKey.fingerprint
       ? manifest.masterKey.fingerprint === fingerprintKey(this.deps.env.masterKey)
       : null;
@@ -404,20 +493,33 @@ export class BackupsService {
       { rows: counts.rows, files, keyMatches, schema: counts.schema },
       "restored a backup",
     );
-    return { ...counts, files, keyMatches };
+    return { ...counts, files, keyMatches, projectsLeft: projects };
   }
 }
 
+/** What a backup says of the projects' files, for whoever has just taken or restored one. */
+export function projectsLine(manifest: BackupManifest): string {
+  const projects = manifest.projects;
+  if (projects && projects.projects > 0) {
+    return `projects: the files of ${projects.projects} are in ${projects.file}; restore-projects puts them back`;
+  }
+  if (projects) return "projects: there were none with files";
+  return manifest.mode === "laptop"
+    ? "projects: their files are not in this backup; copy the projects directory yourself"
+    : "projects: their files are not in this backup; the supervisor had not added them";
+}
+
 /**
- * `bun apps/api/src/index.ts restore <dir> [--force]`: runs before boot, so a database nothing has
+ * `bun apps/api/src/index.ts restore <dir> [--without-projects]`: runs before boot, so a database nothing has
  * migrated stays that way until the backup says which schema its rows were written at; they load
  * at that schema and migrate forward, as they would have in an upgrade (ADR-0175). Returns the
  * process's exit code.
  */
 export async function restoreEntrypoint(argv: string[]): Promise<number> {
-  const dir = argv.find((one) => !one.startsWith("--"));
-  if (!dir) {
-    console.error("usage: restore <backup-dir> [--force]");
+  const [dir, ...more] = argv.filter((one) => !one.startsWith("--"));
+  const flags = argv.filter((one) => one.startsWith("--"));
+  if (!dir || more.length > 0 || flags.some((one) => one !== "--without-projects")) {
+    console.error("usage: restore <backup-dir> [--without-projects]   (into an empty database)");
     return 2;
   }
   const env = loadEnv();
@@ -426,8 +528,9 @@ export async function restoreEntrypoint(argv: string[]): Promise<number> {
   try {
     // A restore writes no manifest, so the version it would record is never read.
     const service = new BackupsService({ env, db, log, version: { version: "restore" } });
-    const result = await service.restore(dir, { force: argv.includes("--force") });
+    const result = await service.restore(dir, { withoutProjects: flags.length > 0 });
     console.log(`restored ${result.rows} rows and ${result.files} files from ${dir}`);
+    console.log(`  ${projectsLine(readManifest(dir))}`);
     if (result.schema.backup < result.schema.current) {
       console.log(
         `  loaded at schema ${result.schema.backup}, the one it was taken at, and migrated to ${result.schema.current}`,
@@ -444,7 +547,7 @@ export async function restoreEntrypoint(argv: string[]): Promise<number> {
     }
     return 0;
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(errorText(error));
     return 1;
   } finally {
     await db.close();

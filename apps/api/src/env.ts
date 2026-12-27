@@ -43,11 +43,6 @@ const rawEnvSchema = z.object({
   PERCH_RUNNER_PROJECTS_VOLUME: z.string().min(1).optional(),
   PERCH_RUNNER_NETWORK: z.string().min(1).optional(),
   PERCH_FILES_DIR: z.string().min(1).optional(),
-  PERCH_S3_ENDPOINT: z.string().optional(),
-  PERCH_S3_BUCKET: z.string().optional(),
-  PERCH_S3_KEY: z.string().optional(),
-  PERCH_S3_SECRET: z.string().optional(),
-  PERCH_S3_REGION: z.string().optional(),
   PERCH_SMTP_URL: z.string().optional(),
   /** The From address on invite and reset mail; `Perch <no-reply@<public host>>` when unset. */
   PERCH_SMTP_FROM: z.string().min(3).optional(),
@@ -73,7 +68,12 @@ const rawEnvSchema = z.object({
   PERCH_OIDC_ISSUER: z.url().optional(),
   PERCH_OIDC_CLIENT_ID: z.string().optional(),
   PERCH_OIDC_CLIENT_SECRET: z.string().optional(),
-  PERCH_ALLOW_LOOPBACK_REDIRECTS: onOff.optional(),
+  /**
+   * Whether somebody who signs in through the provider joins the account that has their address
+   * already (ADR-0224). Only where the provider alone says who has which address; off, the owner of
+   * the account connects the two from Settings, Security.
+   */
+  PERCH_OIDC_LINK_BY_EMAIL: onOff.default(false),
   /**
    * Whether a URL a member supplies (a connection's API base or MCP server, a brain's base URL, a
    * push endpoint) may reach private, loopback and link-local addresses (ADR-0173). On in laptop
@@ -82,7 +82,6 @@ const rawEnvSchema = z.object({
   PERCH_OUTBOUND_ALLOW_PRIVATE: onOff.optional(),
   /** How long a tool of a connection, or of a project's MCP server, may take to answer (ADR-0219). */
   PERCH_TOOL_CALL_MINUTES: z.coerce.number().positive().max(1440).default(10),
-  PERCH_DEFAULT_LOCALE: z.string().min(2).default("en"),
   PERCH_DEMO_WORKSPACE: onOff.optional(),
   /** Feature flags to turn on, comma-separated (spec §9.1; the instance setting `flags` wins). */
   PERCH_FLAGS: z.string().optional(),
@@ -113,6 +112,28 @@ const rawEnvSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   HOST: z.string().default("0.0.0.0"),
 });
+
+/**
+ * Settings of spec §8 that nothing here reads (ADR-0224). Somebody who sets one is told so at boot,
+ * because the files that were meant for a bucket are on this disk and nowhere else.
+ */
+export const UNUSED_SETTINGS: readonly string[] = [
+  "PERCH_S3_ENDPOINT",
+  "PERCH_S3_BUCKET",
+  "PERCH_S3_KEY",
+  "PERCH_S3_SECRET",
+  "PERCH_S3_REGION",
+  "PERCH_ALLOW_LOOPBACK_REDIRECTS",
+  "PERCH_DEFAULT_LOCALE",
+];
+
+/** What a runner reads of its own about engines; the supervisor hands it on to its containers. */
+const ENGINE_SETTINGS = ["PERCH_ACP_AGENT", "PERCH_ACP_AGENTS", "PERCH_OPENCODE_URL"];
+
+/** Those of `names` that somebody gave a value. */
+function given(source: Record<string, string | undefined>, names: readonly string[]) {
+  return Object.fromEntries(names.flatMap((name) => (source[name] ? [[name, source[name]]] : [])));
+}
 
 export type PerchMode = "laptop" | "team";
 
@@ -157,8 +178,11 @@ export type Env = {
     homesVolume: string | undefined;
     projectsVolume: string | undefined;
     network: string | undefined;
+    /** Which engines runner containers have, as the runner's own settings name them. */
+    engines: Record<string, string>;
   };
-  s3: { endpoint: string; bucket: string; key: string; secret: string; region: string } | undefined;
+  /** The names of settings somebody set that do nothing. */
+  unusedSettings: readonly string[];
   smtpUrl: string | undefined;
   smtpFrom: string | undefined;
   /** Proxies whose X-Forwarded-For is believed: IPs, CIDR ranges or hostnames (ADR-0172). */
@@ -190,13 +214,13 @@ export type Env = {
   logPretty: boolean;
   /** Whether pages on WEB_DEV_PORT are Perch's own: only when Perch itself is being developed. */
   webDev: boolean;
-  oidc: { issuer: string; clientId: string; clientSecret: string } | undefined;
-  allowLoopbackRedirects: boolean;
+  oidc:
+    | { issuer: string; clientId: string; clientSecret: string; linkByEmail: boolean }
+    | undefined;
   /** Member-supplied URLs may reach private addresses (ADR-0173). */
   outboundAllowPrivate: boolean;
   /** The longest a tool call may take before Perch cancels it. */
   toolCallMs: number;
-  defaultLocale: string;
   demoWorkspace: boolean;
   commit: string | undefined;
   port: number;
@@ -363,22 +387,13 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
   const masterKey = resolveMasterKey(mode, raw.PERCH_MASTER_KEY, dataDir);
   const publicUrl = (raw.PERCH_PUBLIC_URL ?? `http://localhost:${raw.PORT}`).replace(/\/$/, "");
   if (mode === "laptop" && raw.PERCH_PREVIEW_PORT === WEB_DEV_PORT) refuseWebDevPort();
-  const s3 =
-    raw.PERCH_S3_ENDPOINT && raw.PERCH_S3_BUCKET && raw.PERCH_S3_KEY && raw.PERCH_S3_SECRET
-      ? {
-          endpoint: raw.PERCH_S3_ENDPOINT,
-          bucket: raw.PERCH_S3_BUCKET,
-          key: raw.PERCH_S3_KEY,
-          secret: raw.PERCH_S3_SECRET,
-          region: raw.PERCH_S3_REGION ?? "auto",
-        }
-      : undefined;
   const oidc =
     raw.PERCH_OIDC_ISSUER && raw.PERCH_OIDC_CLIENT_ID && raw.PERCH_OIDC_CLIENT_SECRET
       ? {
           issuer: raw.PERCH_OIDC_ISSUER,
           clientId: raw.PERCH_OIDC_CLIENT_ID,
           clientSecret: raw.PERCH_OIDC_CLIENT_SECRET,
+          linkByEmail: raw.PERCH_OIDC_LINK_BY_EMAIL,
         }
       : undefined;
   return {
@@ -403,8 +418,9 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
       homesVolume: raw.PERCH_RUNNER_HOMES_VOLUME,
       projectsVolume: raw.PERCH_RUNNER_PROJECTS_VOLUME,
       network: raw.PERCH_RUNNER_NETWORK,
+      engines: given(source, ENGINE_SETTINGS),
     },
-    s3,
+    unusedSettings: Object.keys(given(source, UNUSED_SETTINGS)),
     smtpUrl: raw.PERCH_SMTP_URL,
     smtpFrom: raw.PERCH_SMTP_FROM,
     trustedProxies: list(raw.PERCH_TRUSTED_PROXIES),
@@ -433,10 +449,8 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     logPretty: raw.PERCH_LOG_PRETTY ?? false,
     webDev: mode === "laptop" && (raw.PERCH_WEB_DEV ?? false),
     oidc,
-    allowLoopbackRedirects: raw.PERCH_ALLOW_LOOPBACK_REDIRECTS ?? mode === "laptop",
     outboundAllowPrivate: raw.PERCH_OUTBOUND_ALLOW_PRIVATE ?? mode === "laptop",
     toolCallMs: Math.round(raw.PERCH_TOOL_CALL_MINUTES * 60_000),
-    defaultLocale: raw.PERCH_DEFAULT_LOCALE,
     demoWorkspace: raw.PERCH_DEMO_WORKSPACE ?? true,
     commit: raw.PERCH_COMMIT,
     port: raw.PORT,

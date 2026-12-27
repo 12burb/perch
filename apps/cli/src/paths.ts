@@ -25,6 +25,7 @@ export function laptopLayout(dataDir: string) {
     dataDir,
     pglite: join(dataDir, "data"),
     files: join(dataDir, "files"),
+    projects: join(dataDir, "projects"),
     masterKey: join(dataDir, "master.key"),
     databaseUrl: `pglite://${join(dataDir, "data")}`,
   };

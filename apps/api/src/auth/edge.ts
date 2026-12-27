@@ -7,7 +7,8 @@
  * - **Origin.** A state-changing request, or a WebSocket upgrade, that a session cookie
  *   authenticates must come from Perch's own pages. Previews are recommended to sit on the same
  *   site as Perch, and a same-site page's requests carry the Lax session cookie; the Origin (or
- *   Sec-Fetch-Site) header is what tells them apart.
+ *   Sec-Fetch-Site) header is what tells them apart. Perch's own pages are those at the public URL
+ *   and at the other names it is reached by, and that one list also decides who may sign in.
  * - **Client address.** X-Forwarded-For is believed only from a configured proxy, walked from the
  *   right past the proxies to the first address none of them is; any other peer is its own socket
  *   address. The audit log and better-auth's per-address limits both use that one answer.
@@ -20,7 +21,10 @@ import type { AppEnv } from "../context.ts";
 import { type Env, ownOrigins, WEB_DEV_ORIGINS } from "../env.ts";
 import { PerchError } from "../errors.ts";
 
-type EdgeEnv = Pick<Env, "publicUrl" | "mode" | "previewDomain" | "allowedHosts" | "runner">;
+type EdgeEnv = Pick<
+  Env,
+  "publicUrl" | "mode" | "previewDomain" | "allowedHosts" | "runner" | "webDev"
+>;
 
 // ---------------------------------------------------------------------------------------------
 // Origin
@@ -37,17 +41,30 @@ export function trustedOrigins(env: OriginEnv): readonly string[] {
 type RequestView = { header(name: string): string | undefined; url: string };
 
 /**
+ * The origin of the page a request came from, when that page is Perch's own: a trusted origin, or
+ * one at the very host the request was addressed to, if that is a name Perch's pages are served
+ * under. This is the one answer to who may sign in (better-auth is given it), write with a session
+ * cookie and open a socket. Hosts are compared and not whole origins, because behind a proxy that ends
+ * TLS the request itself is plain http; only the public URL says which scheme its own name is on.
+ */
+export function ownOriginOf(req: RequestView, env: EdgeEnv): string | undefined {
+  const origin = req.header("origin");
+  if (origin === undefined || !URL.canParse(origin)) return undefined;
+  if (trustedOrigins(env).includes(origin)) return origin;
+  const host = req.header("host") ?? new URL(req.url).host;
+  if (!isHostOf(host, origin) || !servesPages(hostnameOf(host), env)) return undefined;
+  const own = new URL(env.publicUrl);
+  if (own.protocol === "https:" && isHostOf(host, own.origin)) return undefined;
+  return origin;
+}
+
+/**
  * Whether a request comes from Perch's own pages. Browsers send Origin on every state-changing
- * request and every WebSocket handshake; when it is present it must be a trusted origin or the
- * origin the request was addressed to. Without it, Sec-Fetch-Site (sent by current browsers) must
+ * request and every WebSocket handshake. Without it, Sec-Fetch-Site (sent by current browsers) must
  * not say another site or origin. A request with neither did not come from a browser page.
  */
-export function fromOwnOrigin(req: RequestView, env: OriginEnv): boolean {
-  const origin = req.header("origin");
-  if (origin !== undefined) {
-    if (trustedOrigins(env).includes(origin)) return true;
-    return origin !== "null" && origin === new URL(req.url).origin;
-  }
+export function fromOwnOrigin(req: RequestView, env: EdgeEnv): boolean {
+  if (req.header("origin") !== undefined) return ownOriginOf(req, env) !== undefined;
   const site = req.header("sec-fetch-site");
   return site === undefined || site === "same-origin" || site === "none";
 }
@@ -63,7 +80,7 @@ function refuseCrossOrigin(): PerchError {
  * are not affected: a browser cannot attach an Authorization header across origins without a
  * CORS approval Perch never gives, and a bearer request never reads the cookie.
  */
-export function crossOriginWrites(env: OriginEnv): MiddlewareHandler<AppEnv> {
+export function crossOriginWrites(env: EdgeEnv): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     if (
       c.get("authKind") === "session" &&
@@ -77,7 +94,7 @@ export function crossOriginWrites(env: OriginEnv): MiddlewareHandler<AppEnv> {
 }
 
 /** Refuses a cookie-authenticated WebSocket upgrade from another origin (/api/ws, terminals). */
-export function crossOriginUpgrade(env: OriginEnv): MiddlewareHandler<AppEnv> {
+export function crossOriginUpgrade(env: EdgeEnv): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     if (c.get("authKind") === "session" && !fromOwnOrigin(c.req, env)) throw refuseCrossOrigin();
     await next();
@@ -96,22 +113,33 @@ function hostnameOf(host: string): string {
   return name.replace(/\.$/, "");
 }
 
+/** Whether a name is the preview domain or under it, where the pages are other people's. */
+function isPreviewName(name: string, env: EdgeEnv): boolean {
+  const preview = env.previewDomain ? hostnameOf(env.previewDomain) : "";
+  return preview !== "" && (name === preview || name.endsWith(`.${preview}`));
+}
+
 /**
- * Whether this instance answers to a Host. An IP literal and a loopback name are never a rebound
- * name — a rebinding page is served under a DNS name of the attacker's — so they are always
- * answered; every other name must be the public URL's, the runner URL's, the preview domain (or a
- * name under it), or one PERCH_ALLOWED_HOSTS lists.
+ * The names Perch's own pages are served under: the public URL's, those PERCH_ALLOWED_HOSTS lists,
+ * and an IP literal or a loopback name. Those last two are never a rebound name: a rebinding page
+ * is served under a DNS name of the attacker's.
+ */
+function servesPages(name: string, env: EdgeEnv): boolean {
+  if (name === hostnameOf(new URL(env.publicUrl).host)) return true;
+  if (env.allowedHosts.some((allowed) => hostnameOf(allowed) === name)) return true;
+  if (isPreviewName(name, env)) return false;
+  return isIP(name) !== 0 || name === "localhost" || name.endsWith(".localhost");
+}
+
+/**
+ * Whether this instance answers to a Host: one its own pages are served under, the runner URL's, or
+ * the preview domain (or a name under it).
  */
 export function hostAllowed(host: string, env: EdgeEnv): boolean {
   const name = hostnameOf(host);
   if (name === "") return false;
-  if (isIP(name) !== 0) return true;
-  if (name === "localhost" || name.endsWith(".localhost")) return true;
-  if (name === hostnameOf(new URL(env.publicUrl).host)) return true;
-  if (env.runner.apiUrl && name === hostnameOf(new URL(env.runner.apiUrl).host)) return true;
-  const preview = env.previewDomain ? hostnameOf(env.previewDomain) : "";
-  if (preview && (name === preview || name.endsWith(`.${preview}`))) return true;
-  return env.allowedHosts.some((allowed) => hostnameOf(allowed) === name);
+  if (servesPages(name, env) || isPreviewName(name, env)) return true;
+  return env.runner.apiUrl !== undefined && name === hostnameOf(new URL(env.runner.apiUrl).host);
 }
 
 /**

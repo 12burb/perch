@@ -55,6 +55,23 @@ test("sign up, add a passkey, sign out, sign in with the passkey", async ({ page
   await expect(page).toHaveURL(/\/welcome$/);
 });
 
+test("the sign-in page says what went wrong, and only blames the password when it is that", async ({
+  page,
+}) => {
+  await page.goto("/sign-in?error=account_not_linked");
+  await expect(page.getByRole("alert")).toContainText("connect single sign-on under Settings");
+  await page.getByLabel("Email").fill(uniqueEmail("nobody"));
+  await page.getByLabel("Password").fill("not the password at all");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByText("That email and password do not match")).toBeVisible();
+  // What the api answers a page it does not take for one of Perch's own.
+  await page.route("**/api/auth/sign-in/email", (route) =>
+    route.fulfill({ status: 403, json: { code: "INVALID_ORIGIN" } }),
+  );
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByText("Perch does not take sign-ins at this address")).toBeVisible();
+});
+
 test("an api token is shown once and lists without its secret", async ({ page }) => {
   await signUp(page, "Paige", uniqueEmail("paige"));
   await page.goto("/settings/security");

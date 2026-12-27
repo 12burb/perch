@@ -22,5 +22,19 @@
   "auth.changeSave": "Change password",
   "auth.changed": "Your password is changed, and every other browser is signed out.",
   "auth.changeWrong": "That is not your current password",
-  "auth.changeNone": "This account has no password yet. Sign out and choose “Forgot your password?” to set one."
+  "auth.changeNone": "This account has no password yet. Sign out and choose “Forgot your password?” to set one.",
+  "auth.wrongAddress": "Perch does not take sign-ins at this address. Open it at {url}.",
+  "auth.ssoNotLinked": "There is an account with your address already. Sign in to it with its password, then connect single sign-on under Settings, Security.",
+  "auth.ssoOtherEmail": "Single sign-on has another address for you than this account does.",
+  "auth.ssoTaken": "That single sign-on identity belongs to another account here.",
+  "auth.ssoFailed": "Single sign-on did not go through. Try again, or ask whoever runs this Perch.",
+  "auth.signInTitle": "Sign in to Perch",
+  "auth.signUpTitle": "Create your Perch account",
+  "auth.withPasskey": "Sign in with a passkey",
+  "auth.withOidc": "Continue with single sign-on",
+  "auth.noAccount": "No account yet?",
+  "auth.haveAccount": "Already have an account?",
+  "auth.invalidCredentials": "That email and password do not match",
+  "auth.passkeyFailed": "The passkey sign-in did not complete",
+  "auth.signUpFailed": "Could not create the account"
 }

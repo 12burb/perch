@@ -7,6 +7,9 @@ import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { instanceQuery } from "../lib/queries.ts";
 import { rememberWorkspace } from "../lib/workspace.ts";
 
+/** What an account takes (apps/api/src/routes/setup.ts). */
+const LONGEST_PASSWORD = 128;
+
 /** First run (spec §8, task 0.13): admin account, first workspace, the public URL, telemetry. */
 export const Route = createFileRoute("/setup")({
   beforeLoad: async ({ context }) => {
@@ -22,6 +25,7 @@ function SetupWizard() {
   const instance = useQuery(instanceQuery).data;
   const [error, setError] = useState<string | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
+  const [tooLong, setTooLong] = useState(false);
   const setup = useMutation({
     mutationFn: async (body: {
       admin: { name: string; email: string; password: string };
@@ -55,11 +59,18 @@ function SetupWizard() {
     setError(null);
     setUrlError(null);
     const data = new FormData(event.currentTarget);
+    const password = String(data.get("password") ?? "");
+    // Said here, and not by a `maxLength`: that cuts what is pasted without a word.
+    setTooLong(password.length > LONGEST_PASSWORD);
+    if (password.length > LONGEST_PASSWORD) {
+      event.currentTarget.querySelector<HTMLInputElement>("#password")?.focus();
+      return;
+    }
     setup.mutate({
       admin: {
         name: String(data.get("name") ?? "").trim(),
         email: String(data.get("email") ?? "").trim(),
-        password: String(data.get("password") ?? ""),
+        password,
       },
       workspace: { name: String(data.get("workspace") ?? "").trim() },
       public_url: String(data.get("public_url") ?? "").trim(),
@@ -84,7 +95,12 @@ function SetupWizard() {
                 <Input {...control} name="email" type="email" required autoComplete="email" />
               )}
             </Field>
-            <Field id="password" label={t("auth.password")} hint={t("auth.passwordHint")}>
+            <Field
+              id="password"
+              label={t("auth.password")}
+              hint={t("auth.passwordHint")}
+              error={tooLong ? t("auth.passwordTooLong") : null}
+            >
               {(control) => (
                 <Input
                   {...control}

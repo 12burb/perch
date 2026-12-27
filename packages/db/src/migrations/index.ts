@@ -121,5 +121,5 @@ export const migrationSources: MigrationSource[] = [
   { idx: 40, tag: "0040_policies_unique", when: 1790290113585, breakpoints: true, sql: m40 },
   { idx: 41, tag: "0041_leavers", when: 1798256944775, breakpoints: true, sql: m41 },
   { idx: 42, tag: "0042_merge_queue_branch", when: 1798322954746, breakpoints: true, sql: m42 },
-  { idx: 43, tag: "0043_wave2_schema", when: 1798344349279, breakpoints: true, sql: m43 },
+  { idx: 43, tag: "0043_wave2_schema", when: 1798361779042, breakpoints: true, sql: m43 },
 ];

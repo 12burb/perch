@@ -7,7 +7,7 @@
  * Argument parsing is node:util's parseArgs; no dependency.
  */
 import { PortTaken } from "@perch/api/server";
-import { whyNotStarted } from "@perch/api/startup";
+import { faultOf, whyNotStarted } from "@perch/api/startup";
 import { runBackup, runRestore } from "./commands/backup.ts";
 import { runConnectors } from "./commands/connectors.ts";
 import { runDemo } from "./commands/demo.ts";
@@ -53,7 +53,7 @@ function isUsageError(error: unknown): error is Error {
 /** What went wrong, for the person at the terminal; where in the code only when it is the code's. */
 function inWords(error: unknown): string {
   const why = whyNotStarted(error);
-  if (!why) return error instanceof Error ? (error.stack ?? error.message) : String(error);
+  if (!why) return faultOf(error);
   const movable = error instanceof PortTaken && error.listener === "perch";
   return movable ? `${why}. Stop that program, or choose another port with --port` : why;
 }

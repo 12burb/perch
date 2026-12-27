@@ -5,14 +5,16 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createLogger } from "@perch/api/logging";
 import { BackupsService, fingerprintKey } from "@perch/api/services/backups";
+import { backupVolumes } from "@perch/api/supervisor/volumes";
 import { createDb, schema } from "@perch/db";
 import { generateMasterKey } from "@perch/vault";
 import { within } from "../../../scripts/launch-bar.ts";
@@ -304,6 +306,92 @@ describe("laptop mode (task 0.14)", () => {
       rmSync(resolve(own, ".."), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   }, 90_000);
+
+  test("the nightly backup and the audit retention run here as they do for a team", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "perch-laptop-nightly-"));
+    const backups = join(dir, "backups");
+    const before = process.env.PERCH_BACKUP_DIR;
+    process.env.PERCH_BACKUP_DIR = backups;
+    let laptop: Awaited<ReturnType<typeof startLaptop>> | undefined;
+    try {
+      laptop = await startLaptop({ dataDir: join(dir, "data"), port: 0, logLevel: "error" });
+      const { db } = laptop.booted.db;
+      const [workspace] = await db
+        .insert(schema.workspaces)
+        .values({ slug: "nest", name: "Nest" })
+        .returning();
+      await db.insert(schema.instanceSettings).values({ key: "audit.retention_days", value: 30 });
+      await db.insert(schema.auditLog).values({
+        workspaceId: workspace?.id ?? "",
+        actorType: "system",
+        action: "workspace.updated",
+        targetType: "workspace",
+        ts: new Date("2020-01-01T00:00:00Z"),
+      });
+      // Night falls on both schedules.
+      const due = await db
+        .update(schema.jobs)
+        .set({ runAt: new Date("2020-01-01T03:00:00Z") })
+        .returning({ key: schema.jobs.key });
+      expect(due.map((row) => row.key).sort()).toEqual(["audit:retention", "backup:nightly"]);
+      const done = async () =>
+        (await db.select().from(schema.auditLog)).length === 0 &&
+        existsSync(backups) &&
+        readdirSync(backups).some((one) => existsSync(join(backups, one, "manifest.json")));
+      for (const until = Date.now() + 20_000; !(await done()) && Date.now() < until; ) {
+        await Bun.sleep(100);
+      }
+      expect(await done()).toBe(true);
+    } finally {
+      if (before === undefined) delete process.env.PERCH_BACKUP_DIR;
+      else process.env.PERCH_BACKUP_DIR = before;
+      await laptop?.stop();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 60_000);
+
+  test("a schedule that is none is refused by name, and nothing is left running", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "perch-laptop-cron-"));
+    const names = ["PERCH_BACKUP_DIR", "PERCH_BACKUP_CRON"] as const;
+    const before = names.map((name) => process.env[name]);
+    process.env.PERCH_BACKUP_DIR = join(dir, "backups");
+    process.env.PERCH_BACKUP_CRON = "at three";
+    const start = () => startLaptop({ dataDir: join(dir, "data"), port: 0, logLevel: "silent" });
+    try {
+      await expect(start()).rejects.toThrow(/PERCH_BACKUP_CRON/);
+      process.env.PERCH_BACKUP_CRON = "0 3 * * *";
+      // The database was closed, so the next one can open it.
+      await (await start()).stop();
+    } finally {
+      names.forEach((name, index) => {
+        if (before[index] === undefined) delete process.env[name];
+        else process.env[name] = before[index];
+      });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 60_000);
+
+  test("the public URL is the environment's when no flag names one", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "perch-laptop-url-"));
+    const before = process.env.PERCH_PUBLIC_URL;
+    process.env.PERCH_PUBLIC_URL = "https://perch.example.com";
+    const urlOf = async (options: { publicUrl?: string }) => {
+      const laptop = await startLaptop({ ...options, dataDir: dir, port: 0, logLevel: "silent" });
+      try {
+        return laptop.booted.env.publicUrl;
+      } finally {
+        await laptop.stop();
+      }
+    };
+    try {
+      expect(await urlOf({})).toBe("https://perch.example.com");
+      expect(await urlOf({ publicUrl: "http://perch.lan" })).toBe("http://perch.lan");
+    } finally {
+      if (before === undefined) delete process.env.PERCH_PUBLIC_URL;
+      else process.env.PERCH_PUBLIC_URL = before;
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 60_000);
 
   test("previews have a port of their own, and a second Perch finds itself another", async () => {
     const own = mkdtempSync(join(tmpdir(), "perch-previews-"));
@@ -613,7 +701,37 @@ describe("laptop mode (task 0.14)", () => {
 
       // And back: the team's own backup, into an empty laptop data directory, from its dump.
       const taken = await service.create();
+      // With the working copies, which the team's supervisor has added by the time it is copied.
+      const volume = mkdtempSync(join(tmpdir(), "perch-team-projects-"));
+      const project = join("0190f2d0-0000-7000-8000-000000000009", "p1");
+      mkdirSync(join(volume, project), { recursive: true });
+      writeFileSync(join(volume, project, "never-pushed.txt"), "only here");
+      if (process.platform !== "win32")
+        await backupVolumes(taken.path, silent, { projects: volume });
+      rmSync(volume, { recursive: true, force: true });
       const outcome = await restoreBackup(taken.path, back);
+      if (process.platform !== "win32") {
+        expect(outcome.projects).toBe(1);
+        const copy = join(laptopLayout(back).projects, project, "never-pushed.txt");
+        expect(readFileSync(copy, "utf8")).toBe("only here");
+
+        // The very last step fails, with the rest in its place: none of it stays.
+        const layout = laptopLayout(join(back, "undone"));
+        const stamp = Date.now();
+        const workspace = join(layout.projects, dirname(project));
+        const inTheWay = `${workspace}.old-${stamp}`;
+        for (const one of [workspace, join(inTheWay, "x")]) mkdirSync(one, { recursive: true });
+        const now = spyOn(Date, "now").mockReturnValue(stamp);
+        try {
+          await expect(restoreBackup(taken.path, layout.dataDir)).rejects.toThrow();
+        } finally {
+          now.mockRestore();
+        }
+        expect(existsSync(layout.pglite)).toBe(false);
+        expect(existsSync(layout.files)).toBe(false);
+        expect(readdirSync(workspace)).toEqual([]);
+        expect(readdirSync(layout.projects)).toHaveLength(2);
+      }
       expect(outcome.from).toBe("portable");
       expect(outcome.keyRestored).toBe(false);
       expect(existsSync(join(laptopLayout(back).files, "hello.txt"))).toBe(true);
@@ -626,6 +744,25 @@ describe("laptop mode (task 0.14)", () => {
       } finally {
         await home.close();
       }
+
+      // One that has lost a part of itself is refused, and leaves nothing `perch dev` would open.
+      const manifest = join(taken.path, "manifest.json");
+      const said = JSON.parse(readFileSync(manifest, "utf8"));
+      said.projects = { file: "projects.tar.gz", bytes: 9, projects: 1 };
+      writeFileSync(manifest, JSON.stringify(said));
+      writeFileSync(join(taken.path, "projects.tar.gz"), "no archive");
+      const fresh = join(back, "fresh");
+      const database = laptopLayout(fresh).pglite;
+      await expect(restoreBackup(taken.path, fresh)).rejects.toThrow(/tar .*--without-projects/s);
+      expect(existsSync(database)).toBe(false);
+      // Whoever wants the rest without the working copies says so.
+      const without = { withoutProjects: true };
+      renameSync(join(taken.path, "files"), join(taken.path, "elsewhere"));
+      await expect(restoreBackup(taken.path, fresh, without)).rejects.toThrow(/no files/);
+      expect(existsSync(database)).toBe(false);
+      renameSync(join(taken.path, "elsewhere"), join(taken.path, "files"));
+      const rest = await restoreBackup(taken.path, fresh, without);
+      expect(rest).toMatchObject({ projects: 0, projectsLeft: 1 });
     } finally {
       await team.close();
       for (const dir of [teamFiles, teamBackups, back, laptopBackup]) {

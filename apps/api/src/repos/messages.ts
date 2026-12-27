@@ -56,16 +56,8 @@ function decorate(
   }));
 }
 
-/**
- * A page of a channel, oldest first. Without `threadRootId` this is the channel itself: replies
- * live in their thread and are not repeated in the main flow (spec §5.2).
- */
-export async function listMessages(
-  db: Db,
-  channelId: string,
-  userId: string,
-  options: ListOptions = {},
-): Promise<MessageRow[]> {
+/** One page's rows, unread, so that a test can ask how the database goes about it. */
+export function messagePage(db: Db, channelId: string, options: ListOptions = {}) {
   const limit = Math.min(Math.max(options.limit ?? 50, options.ids?.length ?? 1), 200);
   const where = [eq(messages.channelId, channelId)];
   if (options.ids) where.push(inArray(messages.id, options.ids));
@@ -73,11 +65,7 @@ export async function listMessages(
   else where.push(isNull(messages.threadRootId));
   if (options.before) where.push(lt(messages.id, options.before));
   if (options.after) where.push(gt(messages.id, options.after));
-
-  // `before` reads backwards from the newest, which is what scrolling up asks for; the page is
-  // turned around again so a caller always gets oldest first.
-  const backwards = Boolean(options.before) || !options.after;
-  const rows = await db
+  return db
     .select({
       message: messages,
       name: users.name,
@@ -89,9 +77,28 @@ export async function listMessages(
     .leftJoin(users, and(eq(messages.authorType, "user"), eq(messages.authorId, users.id)))
     .leftJoin(bots, and(eq(messages.authorType, "bot"), eq(messages.authorId, bots.id)))
     .where(and(...where))
-    .orderBy(backwards ? desc(messages.id) : asc(messages.id))
+    .orderBy(readsBackwards(options) ? desc(messages.id) : asc(messages.id))
     .limit(limit);
-  const page = backwards ? rows.reverse() : rows;
+}
+
+/** `before` reads backwards from the newest, which is what scrolling up asks for. */
+function readsBackwards(options: ListOptions): boolean {
+  return Boolean(options.before) || !options.after;
+}
+
+/**
+ * A page of a channel, oldest first. Without `threadRootId` this is the channel itself: replies
+ * live in their thread and are not repeated in the main flow (spec §5.2).
+ */
+export async function listMessages(
+  db: Db,
+  channelId: string,
+  userId: string,
+  options: ListOptions = {},
+): Promise<MessageRow[]> {
+  const rows = await messagePage(db, channelId, options);
+  // The page is turned around again, so a caller always gets oldest first.
+  const page = readsBackwards(options) ? rows.reverse() : rows;
   const ids = page.map((row) => row.message.id);
   return decorate(
     page,

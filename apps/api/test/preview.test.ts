@@ -459,7 +459,8 @@ describe("the preview proxy (task 1.18)", () => {
     const framed = await fetch(`${base}/framed`, { headers: { cookie, host } });
     expect(framed.headers.get("x-frame-options")).toBeNull();
     expect(framed.headers.get("content-security-policy")).toBe(
-      `frame-ancestors ${new URL(base).origin}`,
+      // This machine by its other name is the same Perch (ADR-0225).
+      `frame-ancestors ${new URL(base).origin} http://localhost:${new URL(base).port}`,
     );
     const shared = await fetch(`${base}/framed?perch_share=${shareToken}`, { headers: { host } });
     expect(shared.headers.get("x-frame-options")).toBe("DENY");

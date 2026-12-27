@@ -27,7 +27,12 @@ export const auditLog = pgTable(
     ip: inet("ip"),
     ts: timestamptz("ts").notNull().defaultNow(),
   },
-  (t) => [index("audit_log_workspace_ts_idx").on(t.workspaceId, t.ts.desc())],
+  (t) => [
+    // Both are DESC NULLS LAST, which a query has to spell out to be served by them (repos/audit.ts).
+    index("audit_log_workspace_ts_idx").on(t.workspaceId, t.ts.desc()),
+    // The instance's own page and the nightly prune, which name no workspace.
+    index("audit_log_ts_idx").on(t.ts.desc()),
+  ],
 );
 
 export type AuditRow = typeof auditLog.$inferSelect;
