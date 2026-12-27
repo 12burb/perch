@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -259,6 +259,29 @@ describe("the Bot API (task 2.19)", () => {
       expect(await mentions()).toBe(2);
       expect(await inbox()).toHaveLength(2);
     }
+
+    // Of two edits at once the last one's names count, however late the first hears it is done.
+    const { db } = booted.db;
+    const write = db.transaction.bind(db);
+    const written = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    const slow = spyOn(db, "transaction").mockImplementationOnce(async (...work) => {
+      const done = await write(...work);
+      written.resolve();
+      await answer.promise;
+      return done;
+    });
+    try {
+      const first = bot.chat.update({ ts, text: `${text}, still` });
+      await written.promise;
+      await bot.chat.update({ ts, text: "green" });
+      answer.resolve();
+      await first;
+    } finally {
+      answer.resolve();
+      slow.mockRestore();
+    }
+    expect(await mentions()).toBe(1);
   }, 60_000);
 
   test("a bot is told when somebody puts it in a channel", async () => {

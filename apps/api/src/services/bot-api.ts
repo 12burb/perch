@@ -229,7 +229,7 @@ export class BotApiService {
     }
     const message = await this.deps.db.transaction(async (tx) => {
       await this.requireFiles(tx, caller, input.blocks);
-      return insertMessage(tx, {
+      const inserted = await insertMessage(tx, {
         workspaceId: channel.workspaceId,
         channelId: channel.id,
         threadRootId,
@@ -237,8 +237,9 @@ export class BotApiService {
         authorId: caller.bot.id,
         blocks: input.blocks,
       });
+      await noteMentions(tx, inserted);
+      return inserted;
     });
-    await noteMentions(this.deps.db, message);
     await this.deps.bus.publish(
       "message.created",
       {
@@ -287,15 +288,20 @@ export class BotApiService {
     blocks: MessageBlock[],
   ): Promise<Message> {
     const message = await this.ownMessage(caller, messageId);
-    const updated = await this.deps.db.transaction(async (tx) => {
+    // The names are written under the same lock as the words, as for a person's edit.
+    const edited = await this.deps.db.transaction(async (tx) => {
       const current = await lockMessage(tx, message.id);
       if (!current) return null;
       await this.requireFiles(tx, caller, blocks, current.blocks);
-      return updateMessageBlocks(tx, message, blocks, { type: "bot", id: caller.bot.id });
+      const row = await updateMessageBlocks(tx, message, blocks, {
+        type: "bot",
+        id: caller.bot.id,
+      });
+      return row && { row, mentions: await noteMentions(tx, row) };
     });
     // Deleted between the read and the write: there is nothing of the bot's left to change.
-    if (!updated) throw PerchError.notFound("message");
-    const mentions = await noteMentions(this.deps.db, updated);
+    if (!edited) throw PerchError.notFound("message");
+    const { row: updated, mentions } = edited;
     await this.deps.bus.publish(
       "message.updated",
       {
