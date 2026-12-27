@@ -48,11 +48,12 @@ for (const [what, answer, leads] of answers) {
     const done: string[] = [];
     await signOutHere("dana", () => done.push("forgotten"), {
       release: async () => void done.push("released"),
+      hangUp: () => void done.push("hung up"),
       end: () => endSession(auth(answer)),
       go: (path) => void done.push(path),
     });
     // The device lets go while the session still works, and the page is left last.
-    expect(done).toEqual(["released", "forgotten", leads]);
+    expect(done).toEqual(["released", "hung up", "forgotten", leads]);
     expect([...store.keys()]).toEqual(["perch.draft.robin/channel-1"]);
   });
 }

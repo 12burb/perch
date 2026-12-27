@@ -121,6 +121,10 @@ class QuietSocket extends EventTarget {
   close(): void {}
 }
 beforeEach(() => {
+  // A socket that an earlier file left is not this page's.
+  Reflect.set(globalThis, "document", { removeEventListener() {} });
+  resetSocket();
+  Reflect.deleteProperty(globalThis, "document");
   asked = [];
   answer = () => ({});
   went.length = 0;

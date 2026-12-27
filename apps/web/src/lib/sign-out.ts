@@ -14,11 +14,11 @@ import { resetSocket } from "./ws.ts";
 export async function signOutHere(
   userId: string,
   forget: () => void,
-  deps = { release: releaseForSignOut, end: endSession, go: startFresh },
+  deps = { release: releaseForSignOut, hangUp: resetSocket, end: endSession, go: startFresh },
 ): Promise<void> {
   // While the session still works: this device stops receiving this person's notifications.
   await deps.release();
-  resetSocket();
+  deps.hangUp();
   forgetWorkspace();
   const ended = await deps.end();
   forget();
