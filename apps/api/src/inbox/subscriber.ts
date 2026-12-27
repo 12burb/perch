@@ -17,6 +17,7 @@ import { addItem, resolveRef, resolveSessionPermissions } from "../repos/inbox.t
 import { getMessage, hasReadThread, peopleInThread, usersByHandle } from "../repos/messages.ts";
 import { getSession } from "../repos/sessions.ts";
 import { findMembership } from "../repos/workspaces.ts";
+import { visibleTo } from "../services/channels.ts";
 import { tellResolved } from "../services/inbox.ts";
 import { mentionedHandles, messagePath, spokenBlocks, threadPath } from "../services/messages.ts";
 import { askedDetail, exactly } from "../services/permission-cards.ts";
@@ -150,17 +151,20 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
         const call = await getBotToolCall(db, callId);
         const thread = call?.threadRootId;
         const slug = await slugOf(workspaceId);
+        // A schedule or a webhook set it off: then it is the bot's owner who answers for it.
+        const userId = requestedBy ?? bot.ownerId;
+        // The arguments are built from the thread, so they are for whoever can read it (ADR-0176).
+        const reads = channel !== null && (await visibleTo(deps, channel, userId));
         await put({
           workspaceId,
-          // A schedule or a webhook set it off: then it is the bot's owner who answers for it.
-          userId: requestedBy ?? bot.ownerId,
+          userId,
           kind: "permission",
           refType: "bot_tool_call",
           refId: callId,
           payload: {
             title: `${bot.name} wants to use ${tool}`,
             body: `in ${placeOf(channel)}`,
-            ...(call ? { detail: exactly(call.args) } : {}),
+            ...(call && reads ? { detail: exactly(call.args) } : {}),
             url: thread ? threadPath(slug, channelId, thread) : `/${slug}/home/${channelId}`,
           },
         });

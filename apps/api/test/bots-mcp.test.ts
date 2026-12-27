@@ -798,6 +798,47 @@ describe("MCP attach for bots (task 3.6)", () => {
     expect(await listed(wren.cookie)).not.toContain(parked.id);
   }, 60_000);
 
+  test("an owner who is asked for a room they are not in is not shown what was said there", async () => {
+    const vera = await member("Vera");
+    const room = (await call(`/api/workspaces/${ws}/channels`, vera.cookie, {
+      method: "POST",
+      json: { type: "private", name: "nook" },
+    })) as { status: number; body: { id: string } };
+    expect(room.status).toBe(201);
+    const parked = await insertBotToolCall(booted.db.db, {
+      workspaceId: ws,
+      botId,
+      channelId: room.body.id,
+      connectionId,
+      tool: "create_issue",
+      args: { title: "what the nook said" },
+    });
+    const asks = (requestedBy: string | null) =>
+      booted.bus.publish(
+        "bot.permission_requested",
+        {
+          workspaceId: ws,
+          botId,
+          callId: parked.id,
+          channelId: room.body.id,
+          tool: "github/create_issue",
+          requestedBy,
+        },
+        { actor: { type: "bot", id: botId }, meta: {} },
+      );
+    const detailFor = async (who: Person) => {
+      for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(20)) {
+        const item = (await waitingFor(who)).find((one) => one.ref_id === parked.id);
+        if (item) return item.detail;
+      }
+      throw new Error("nobody was asked");
+    };
+    await asks(null);
+    expect(await detailFor(robin)).toBeNull();
+    await asks(vera.id);
+    expect(await detailFor(vera)).toContain("what the nook said");
+  }, 60_000);
+
   test("only the card the bot posted answers for it, not one somebody typed", async () => {
     // Anybody may post an approve_deny block, and its id is theirs to choose. The call's id is on
     // the workspace's topic, so a member outside the private channel it was asked in knows it.
