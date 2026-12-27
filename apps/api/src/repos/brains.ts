@@ -67,6 +67,7 @@ export async function getCredential(db: Db, id: string): Promise<ProviderCredent
   return row ?? null;
 }
 
+/** What a test of the key said. One that was removed meanwhile stays removed. */
 export async function setCredentialStatus(
   db: Db,
   id: string,
@@ -75,7 +76,7 @@ export async function setCredentialStatus(
   await db
     .update(providerCredentials)
     .set({ status, updatedAt: new Date() })
-    .where(eq(providerCredentials.id, id));
+    .where(and(eq(providerCredentials.id, id), ne(providerCredentials.status, "revoked")));
 }
 
 /**

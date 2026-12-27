@@ -7,6 +7,7 @@ import type { EngineEvent } from "@perch/events";
 import { PROVIDERS } from "@perch/gateway";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
+import { setCredentialStatus } from "../src/repos/brains.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -482,6 +483,9 @@ describe("brains (task 1.15)", () => {
     });
     expect(row?.ciphertext.length).toBe(0);
     expect(row).toMatchObject({ hint: null, baseUrl: null });
+
+    // A test of the key that was under way when it went does not bring it back.
+    await setCredentialStatus(booted.db.db, old, "invalid");
 
     // Its brains are still there, and say so; no session and no call runs on one.
     const listed = (await call(`/api/workspaces/${ws}/model-profiles`, owner.cookie)) as {

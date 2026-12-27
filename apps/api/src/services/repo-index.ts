@@ -13,7 +13,7 @@
  * embedding brain also gets the half that finds a thing by what it does rather than by its name.
  */
 import type { Bus } from "@perch/bus";
-import type { Db, ModelProfile, Project, RepoChunk } from "@perch/db";
+import type { Db, ModelProfile, Project, ProviderCredential, RepoChunk } from "@perch/db";
 import { fsListResultSchema, fsReadResultSchema, type RunnerLink } from "@perch/events";
 import { EmbeddingError, embed } from "@perch/gateway";
 import {
@@ -257,11 +257,12 @@ export class RepoIndexService {
     if (!(await this.mayRead(project, profile))) {
       return { count: 0, skipped: "the policy keeps that embedding model out of this project" };
     }
-    const credential = profile.credentialId
-      ? await this.deps.brains.credentialFor(workspaceId, userId, profile.credentialId)
-      : null;
-    if (profile.credentialId && !credential) {
-      return { count: 0, skipped: "that embedding brain's credential is not this caller's to use" };
+    let credential: ProviderCredential | null;
+    try {
+      credential = await this.deps.brains.credentialOf(profile, userId);
+    } catch (error) {
+      if (!(error instanceof PerchError)) throw error;
+      return { count: 0, skipped: error.message };
     }
     const apiKey = credential ? await this.deps.brains.secretOf(credential) : null;
     let count = 0;
