@@ -253,6 +253,9 @@ describe("the Git panel", async () => {
     expect(warned.page.text()).toContain("Pushed to origin");
     expect(warned.page.text()).toContain("pushed anyway");
     expect(list(warned)).toEqual(["\u2717test: bun test1 failed", "\u2713lint: biome"]);
+    // The marks have words for whoever does not see them.
+    const said = warned.page.all("span").flatMap((one) => one.getAttribute("aria-label") ?? []);
+    expect(said).toEqual(["Failed", "Passed"]);
     await warned.done();
 
     const message = "preflight found something, and this project blocks a push on that";

@@ -143,5 +143,7 @@
   "push.arrived": "Notifications",
   "push.open": "Open",
   "common.dismiss": "Dismiss",
+  "common.passed": "Passed",
+  "common.failed": "Failed",
   "hub.title": "Hub"
 }

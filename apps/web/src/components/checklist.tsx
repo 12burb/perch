@@ -1,3 +1,5 @@
+import { t } from "@perch/ui";
+
 export type Checked = { name: string; ok: boolean; detail?: string; fileId?: string };
 
 /** The rows of a preflight, out of a card's block, a push's answer or a refusal's details. */
@@ -32,7 +34,9 @@ export function Checklist(props: { label: string; rows: Checked[] }) {
           className="flex flex-col gap-0.5 text-sm"
         >
           <span className="flex items-center gap-2">
-            <span aria-hidden="true">{row.ok ? "\u2713" : "\u2717"}</span>
+            <span role="img" aria-label={t(row.ok ? "common.passed" : "common.failed")}>
+              {row.ok ? "\u2713" : "\u2717"}
+            </span>
             <span className={row.ok ? "" : "text-danger"}>{row.name}</span>
           </span>
           {row.detail ? (
