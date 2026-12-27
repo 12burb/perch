@@ -21,8 +21,11 @@ const KIND = IDENTIFIER_KINDS.join("|");
 const REF = "[a-zA-Z0-9](?:[a-zA-Z0-9._-]{0,62}[a-zA-Z0-9])?";
 const NAMED = new RegExp(`(?:^|[\\s(<])(${KIND}):(${REF})`, "g");
 const LINK = new RegExp(`perch://(?:ws/([a-z0-9][a-z0-9-]{0,63})/)?(${KIND})/(${REF})`, "g");
-/** An item as people write it: the project's key in capitals, and its number. */
-const ITEM = /(?:^|[\s(<])([A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?-\d{1,9})(?![\w-])/g;
+/**
+ * An item as people write it: the project's key in capitals, and its number. A key without a letter
+ * takes `item:` in front, or every date would be asked about.
+ */
+const ITEM = /(?:^|[\s(<])((?=[0-9-]*[A-Z])[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?-\d{1,9})(?![\w-])/g;
 
 /** Every identifier in a piece of text, in the order it was written, without repeats. */
 export function identifiersIn(text: string): Identifier[] {

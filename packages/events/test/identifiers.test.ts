@@ -13,8 +13,9 @@ describe("Perch identifiers in a line of text (spec §1, §7.8)", () => {
       "item:THE-SITE-12",
       "item:NEST-123",
     ]);
-    // Somebody else's number, a branch, a version, a word.
-    expect(names("https://x.test/NEST-1 perch/NEST-2-tidy NEST-3b covid-19 NEST-")).toEqual([]);
+    // Somebody else's number, a branch, a version, a word, a date.
+    const others = "https://x.test/NEST-1 perch/NEST-2-tidy NEST-3b covid-19 NEST- 2026-12-27";
+    expect(names(others)).toEqual([]);
   });
 
   test("a link in the spec's form carries its workspace, and is asked for whole", () => {
