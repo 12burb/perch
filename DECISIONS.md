@@ -8924,7 +8924,8 @@ has forgotten does not say it has.
 *What an agent started ends with it.* A process group does not hold it: tools start groups of their own. So
 an agent's environment carries a mark, which its children inherit and `/proc` shows. Stop ends what the
 round's tools had started and leaves the agent and its own helpers. Off Linux the group and its descendants
-have to do, and on Windows the process tree.
+have to do, and on Windows the process tree. An agent in a group of its own is not told when the terminal of
+`perch dev` or `perch runner connect` is closed, so those listen for that themselves and stop as for Ctrl-C.
 
 *One claim per session.* A turn, a restore, a rejected hunk and a fork take it before they wait for anything,
 and the inline editor's lane is claimed by project and person, before its session is looked up.
@@ -8955,6 +8956,8 @@ Finding an agent's programs by process group or session alone: a program put in 
 - A CLI's conversation is known by the runner's process: when that is started again too, the CLI starts afresh,
   and says so.
 - The composer has no way to attach a file. The API does.
+- Stop leaves what an OpenCode session put in the background until its server ends: other sessions can be on
+  the same server, and what they started has the same mark.
 - A session that somebody else's tool has marked off (an agent that clears its children's environment) can
   still leave a program behind. The container's end takes it.
 - A runner from before this has none of the new methods: its agents end after half an hour, a round that was

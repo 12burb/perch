@@ -6,6 +6,7 @@
  */
 import { parseArgs } from "node:util";
 import { laptopPort, previewPortFlag, startLaptop } from "../laptop.ts";
+import { stopSignals } from "../signals.ts";
 
 const HELP = `perch dev [options]
 
@@ -54,8 +55,7 @@ export async function runDev(argv: string[]): Promise<number> {
   // Listened for from before the boot: a stop that arrives while the first one is still making the
   // database (docker stop right after docker run) waits for it, rather than leaving half of one.
   const signalled = new Promise<void>((resolve) => {
-    process.once("SIGINT", () => resolve());
-    process.once("SIGTERM", () => resolve());
+    for (const signal of stopSignals()) process.once(signal, () => resolve());
   });
   const laptop = await startLaptop({
     dataDir: values["data-dir"],

@@ -272,6 +272,27 @@ describe("what a session is told to run on, over ACP (ADR-0204)", () => {
     expect(kept.map((one) => one.n)).toEqual(kept.map((_, i) => 51 - kept.length + i));
   });
 
+  test("and it is counted in bytes, as the message it goes in is", () => {
+    const log = new RoundLog(3_000);
+    for (let i = 1; i <= 50; i++) log.add({ type: "text", delta: "文".repeat(100) });
+    const kept = log.after(0);
+    expect(kept.length).toBeGreaterThan(1);
+    expect(Buffer.byteLength(JSON.stringify(kept))).toBeLessThan(4_000);
+  });
+
+  test("a round stopped before its agent was asked is not asked", async () => {
+    const id = "0190f2d0-0000-7000-8000-000000000209";
+    await newSession(id);
+    events = events.filter((one) => one.session !== id);
+    // The mode is set first, and that is an answer to wait for.
+    await manager.send({ ...ctx, session_id: id, turn: { text: "deaf" }, mode: "plan" });
+    expect(await manager.cancel({ ...ctx, session_id: id })).toEqual({ cancelled: true });
+    await until(() => eventsOf(id).length > 0);
+    expect(eventsOf(id)).toEqual([{ type: "done" }]);
+    expect((await turn(id, "hello")).said).toBe("Hello from the fake agent (turn 1).");
+    await manager.close(id);
+  });
+
   test("text goes with a turn and a picture to an agent that takes one", async () => {
     const id = "0190f2d0-0000-7000-8000-000000000207";
     expect((await newSession(id)).takes).toEqual(["text", "image"]);

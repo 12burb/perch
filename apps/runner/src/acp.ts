@@ -792,6 +792,11 @@ export class AcpSession {
       if (mode) await this.ensureMode(mode);
       // An agent that refuses the option still answers the turn; the level is a preference.
       if (reasoning) await this.ensureReasoning(reasoning).catch(() => {});
+      // An agent that has not been asked yet takes no notice of being told to stop.
+      if (this.isCancelled()) {
+        this.options.emit({ type: "done" });
+        return;
+      }
       let failure: string | null = null;
       const blocks: acp.ContentBlock[] = [
         { type: "text", text },
@@ -831,6 +836,10 @@ export class AcpSession {
       // Stopped: what its tools left running in the background was for a round nobody wants.
       if (this.cancelling && this.beforeTools) endToolPrograms(this.mark, this.beforeTools);
     }
+  }
+
+  private isCancelled(): boolean {
+    return this.cancelling;
   }
 
   private onStop(response: acp.PromptResponse): void {

@@ -19,7 +19,7 @@ export class RoundLog {
 
   /** Keeps an event, and answers its number. */
   add(event: EngineEvent): number {
-    const size = JSON.stringify(event).length;
+    const size = Buffer.byteLength(JSON.stringify(event));
     this.last += 1;
     this.said.push({ n: this.last, event, size });
     this.size += size;

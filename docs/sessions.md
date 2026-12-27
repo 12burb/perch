@@ -491,7 +491,8 @@ brings it back; a fork goes on from it. The states and the moves between them ar
 that hangs, or whose runner is away, is not waited for longer, and its agent is ended. Stop works while the
 agent is still being started (the turn is on the transcript and is never sent), while a permission waits, and
 while the project's tests run after a round: the tests end, and no turn follows them. What the round's own
-tools had started, a dev server or a watcher, ends too.
+tools had started, a dev server or a watcher, ends too; with OpenCode, whose server is shared by the sessions
+of a project, what was put in the background ends with that server.
 
 A stopped round is not a finished one. An [agent bot](bots.md#agent-bots) pushes nothing, a
 [race entrant](work.md#racing-two-engines-at-the-same-thing) is not measured, a work item waits in **Needs you** instead of

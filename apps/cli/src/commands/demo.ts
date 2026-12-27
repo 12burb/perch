@@ -22,6 +22,7 @@ import {
   SETTING_KEYS,
 } from "@perch/api/services/setup";
 import { laptopPort, previewPortFlag, startLaptop } from "../laptop.ts";
+import { stopSignals } from "../signals.ts";
 
 const HELP = `perch demo [options]
 
@@ -167,8 +168,7 @@ export async function runDemo(argv: string[]): Promise<number> {
       await laptop.stop();
       resolve();
     };
-    process.once("SIGINT", () => void stop());
-    process.once("SIGTERM", () => void stop());
+    for (const signal of stopSignals()) process.once(signal, () => void stop());
   });
   return 0;
 }
