@@ -24,12 +24,17 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   asked, what ends when somebody leaves, where a connection's token and a root runner may go. What a
   team or a container has to do when it upgrades is in `.changeset/`: a second port for previews, the
   new compose file and `Caddyfile`, and the runner image together with the api's.
-- **The rest of the list lands in four rounds**, most serious first, each a set of branches that were
-  fixed by one engineer and corrected by another, joined and put through the gate together. The first
-  has landed (ADR-0202 to ADR-0209, ADR-0229): the work board and the merge queue, races and bots that
-  ship, the engines, hosted runners, the model gateway, the editor, chat messages, and previews. Numbers
-  from ADR-0210 to ADR-0228 belong to the rounds after it. `.review/README.md` says how a round is run,
-  and `.review/build.py` which findings are done.
+- **The rest of the list lands in rounds**, each a set of branches that were fixed by one engineer and
+  corrected by another, joined by a third and searched for what the join lost by a fourth, and then put
+  through CI as one commit. Two have landed. The first (ADR-0202 to ADR-0209, ADR-0229): the work board
+  and the merge queue, races and bots that ship, the engines, hosted runners, the model gateway, the
+  editor, chat messages, and previews. The second (ADR-0210 to 0212, 0216, 0217, 0219 and 0224 to 0226):
+  passwords and settings, Work mode, repository bots and the codebase index, the runner's connection, the
+  inspector, tool servers, jobs, backups and single sign-on, the programs people install, and the release.
+  The numbers between belong to the rounds after it. `.review/README.md` says how a round is run, and
+  `.review/build.py` which findings are done.
+- **The release workflow is new and has not run for real** (ADR-0226): it builds, signs, scans and tries
+  everything before it moves a tag anybody uses. Make its first run a pre-release, such as `0.5.0-rc.1`.
 - A team deployment made before v0.3.1 has to take the new `supervisor` section of
   `deploy/docker-compose.yml`.
 - **Perch in one container** (D.2, ADR-0195): `deploy/Dockerfile.runner --target one`, published as
@@ -87,6 +92,18 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 - A red test that "must be flaky" was right, twice. The flood test in `apps/runner/test/exec.test.ts`
   was blamed on garbage collection first; it was Bun's pipe reader, which hands nothing over until the
   pipe is empty (ADR-0201). Measure the mechanism before changing the test.
+- A push to the session branch runs every check on GitHub without touching `main`: that is the gate for a
+  round. A machine that builds five branches at once fails the timing tests, whatever the code does.
+- CI's machines are not yours. They run tests as an ordinary user without a git identity, the Mac reaches
+  its temporary directory through a link, and Git for Windows writes CRLF. `bun run test` leaves out your
+  git identity for that reason.
+- Whatever writes a message has to announce it, or no open page shows it (ADR-0208). Cards go through
+  `apps/api/src/services/cards.ts`.
+- The first paint has a few hundred bytes left of its 180 KB. New strings go in a fragment that is loaded
+  with their page, and a route file that imports a fragment only for its effect puts it in the first
+  download all the same.
+- A merge without a conflict can be wrong: when one side moved code the other side changed, git keeps the
+  move and drops the change. Compare what each side did with what is there.
 - What two branches both improve is rarely a choice between them. Of the clashes in the first round, two
   were the same fix made twice and most were two halves of one: read both sides whole before resolving,
   and keep both sides' tests.

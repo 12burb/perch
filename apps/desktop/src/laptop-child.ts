@@ -3,7 +3,8 @@
  * the main thread owns the native run loop, so the server cannot share it; on macOS, Quit and logging
  * out end the app's process without a word to its JavaScript. The child stops when its stdin closes,
  * which is when its parent has gone, however it went: so the database is closed and the dev servers
- * are stopped (ADR-0225). A process, not a worker thread, because Bun's embedded worker entrypoints
+ * are stopped (ADR-0225). When the app is killed on Windows, the system ends the child with it instead,
+ * and the next start finds the database as after a crash. A process, not a worker thread, because Bun's embedded worker entrypoints
  * resolve to disk paths inside a compiled binary on Windows. The child's output is forwarded line by
  * line, once this process has a moment for it, so a log file is the child's own to write.
  */

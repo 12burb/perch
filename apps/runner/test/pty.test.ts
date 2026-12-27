@@ -167,9 +167,9 @@ describe("shells on a runner (task 1.7)", () => {
       // (Windows' own console answers it, and no terminal ever hears of it.)
       if (!win) {
         first.stream.send("printf 'asked\\033[6n-%s' $((3))\r");
-        for (const { out } of [first, second]) await out.waitFor("-3");
-        expect(first.out.output).toContain("asked-3");
-        expect(second.out.output).toContain("asked\u001b[6n-3");
+        // One of them hears the question, and the other the same line without it.
+        await first.out.waitFor("asked-3");
+        await second.out.waitFor("asked\u001b[6n-3");
       }
       second.stream.close();
       await Bun.sleep(500);

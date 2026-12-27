@@ -101,9 +101,11 @@ describe("the server child process", () => {
   test("it stops when the app has gone, however it went", async () => {
     const server = join(dir, "outlives.ts");
     const stopped = join(dir, "stopped");
+    const alive = join(dir, "server.pid");
     writeFileSync(
       server,
-      `console.log(JSON.stringify({ serve: "ready", url: "http://localhost:1", dataDir: "/d" }));
+      `await Bun.write(${JSON.stringify(alive)}, String(process.pid));
+      console.log(JSON.stringify({ serve: "ready", url: "http://localhost:1", dataDir: "/d" }));
       process.stdin.on("end", async () => { await Bun.write(${JSON.stringify(stopped)}, "yes"); process.exit(0); });
       process.stdin.resume();`,
     );
@@ -118,10 +120,22 @@ describe("the server child process", () => {
     const proc = Bun.spawn([process.execPath, app], { stdout: "pipe", stderr: "inherit" });
     const reader = proc.stdout.getReader();
     expect(new TextDecoder().decode((await reader.read()).value)).toContain("open");
+    const pid = Number(readFileSync(alive, "utf8"));
+    const there = () => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    expect(there()).toBe(true);
     proc.kill("SIGKILL");
     await proc.exited;
-    for (let i = 0; i < 200 && !existsSync(stopped); i += 1) await Bun.sleep(25);
-    expect(existsSync(stopped)).toBe(true);
+    for (let i = 0; i < 200 && there(); i += 1) await Bun.sleep(25);
+    expect(there()).toBe(false);
+    // It hears that nobody is there any more and stops in order. Windows ends the children of a
+    // process that is killed together with it, and leaves nobody to hear anything.
+    if (process.platform !== "win32") expect(existsSync(stopped)).toBe(true);
   }, 30_000);
 });
 
