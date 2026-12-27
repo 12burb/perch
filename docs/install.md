@@ -140,6 +140,8 @@ dev --port 3001`), a setting that cannot be read, a data directory another Perch
 
 ## Upgrading
 
+Coming from 0.4? [What to do for 0.5](upgrading.md) is a page of its own.
+
 `perch upgrade` replaces a downloaded `perch` binary and nothing else: run from the npm package
 (`npx perch-dev`) or from a checkout it refuses, since the running program there is Bun, and says
 how to upgrade that install instead. In [the one-container image](docker.md#back-up-and-upgrade) it

@@ -26,29 +26,29 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   new compose file and `Caddyfile`, and the runner image together with the api's.
 - **The rest of the list lands in rounds**, each a set of branches that were fixed by one engineer and
   corrected by another, joined by a third and searched for what the join lost by a fourth, and then put
-  through CI as one commit. Three have landed. The first (ADR-0202 to ADR-0209, ADR-0229): the work board
-  and the merge queue, races and bots that ship, the engines, hosted runners, the model gateway, the
-  editor, chat messages, and previews. The second (ADR-0210 to 0212, 0216, 0217, 0219 and 0224 to 0226):
+  through CI as one commit. All four have landed, and nothing on the list is open. The first (ADR-0202 to
+  ADR-0209, ADR-0229): the work board and the merge queue, races and bots that ship, the engines, hosted
+  runners, the model gateway, the editor, chat messages, and previews. The second (ADR-0210 to 0212, 0216, 0217, 0219 and 0224 to 0226):
   passwords and settings, Work mode, repository bots and the codebase index, the runner's connection, the
   inspector, tool servers, jobs, backups and single sign-on, the programs people install, and the release.
   The third (ADR-0213 to 0215, 0221, 0222 and 0227): how a session ends, bots that work together, the chat
-  and its threads, webhooks and files, connections, and policy with what it takes to ship. The numbers
-  between belong to the round after it. `.review/README.md` says how a round is run, and
-  `.review/build.py` which findings are done.
+  and its threads, webhooks and files, connections, and policy with what it takes to ship. The fourth
+  (ADR-0218, 0220, 0223 and 0228): what bots are told and may ask for, live updates, mentions and the
+  inbox, the panels of Code mode, and the audit log. What a round left out on purpose is in its ADRs;
+  ADR-0223 has the largest, commands a running session does not have yet. `.review/README.md` says how a
+  round is run, and `.review/build.py` which findings are done.
 - **The release workflow is new and has not run for real** (ADR-0226): it builds, signs, scans and tries
   everything before it moves a tag anybody uses. Make its first run a pre-release, such as `0.5.0-rc.1`.
+  `docs/upgrading.md` is what people have to do for 0.5; GitHub's generated notes do not say it, so link it
+  from the release.
 - A team deployment made before v0.3.1 has to take the new `supervisor` section of
   `deploy/docker-compose.yml`.
 - **Perch in one container** (D.2, ADR-0195): `deploy/Dockerfile.runner --target one`, published as
   `ghcr.io/12burb/perch` since v0.4.0. CI starts and uses it on x64 and arm64.
-- **The scheduled scans are off.** GitHub disabled `security.yml` and `codeql.yml` after sixty days
-  without a commit; the last scan ran on 2026-11-30. The maintainer turns them on again under Actions.
-- **CI on 96fe577 had two red checks, fixed forward on 2026-09-30.** The Windows desktop smoke
-  still read a `path` field that the request log no longer writes (ADR-0172 logs the route pattern
-  instead). The daily image scan found brace-expansion and undici advisories in the npm that ships
-  inside Node 24.21.0. Neither the newest Node 24 nor the newest npm carries the fixes yet, so
-  these are dated exceptions in `.trivyignore.yaml` that return on 2026-10-17, along with the four
-  earlier ones.
+- **CodeQL is off.** GitHub disabled `codeql.yml` after sixty days without a commit; the maintainer turns
+  it on again under Actions. `security.yml` is back and runs every day.
+- **What the scanners found and we accept** is in `.trivyignore.yaml`, each with its reason and a date it
+  comes back on. The next date is 2027-01-31, and CI is red from then until somebody has looked again.
 - **Standing directions from the maintainer**, still in force: work lands on `main` directly
   (ADR-0065) with the full local gate green before every push; a red `main` is fixed forward before
   anything else; there are no paid plans and never will be, anyone connects their own models
@@ -112,6 +112,10 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 - OpenCode audits a package it installs for itself on the thread that answers, and is silent for minutes
   while it does (ADR-0204). A stall that comes and goes with the network is worth looking at with the
   process still running.
+- Some of GitHub's machines run a proxy on 127.0.0.2:443, so nothing there can have 443 on every address.
+  The compose smoke publishes the compose file's ports on 127.0.0.1 for that reason.
+- A web test's page has to be unmounted, also by a test that fails: the socket and the globals it leaves
+  behind are the next file's. `mount` in `apps/web/test/mini-dom.ts` takes the socket with it.
 - `mock.module` in a Bun test lasts for every file that runs after it, and the order differs between
   machines. Put the real module back in `afterAll`, as `apps/web/test/session-pane.test.tsx` does.
 - A version bump is not a release. `chore(release)` only names it; `release.yml` has to be run with the
@@ -179,9 +183,8 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 
 ## Open items, in order
 
-1. **The new review's findings**, in the order the private list gives (see above). Integrate each step
-   on one branch, run the full gate, and push it to `main` once.
-2. **Unit-test memory.** Watch the check job. If PGlite runs out of memory again inside the api
+1. **Release 0.5**, when the maintainer says so: `0.5.0-rc.1` first, then `0.5.0` (see above).
+2. **Unit-test memory and time.** Watch the check job: it takes about 20 of its 40 minutes. If PGlite runs out of memory again inside the api
    workspace's own process, split that run further (by directory) or close what its tests open.
 3. **Renovate's regex managers** (`deploy/agents.json`, the Dockerfile's `BUN_VERSION`,
    `PLAYWRIGHT_VERSION`, `HERMES_VERSION`, and `apps/runner/src/hermes.ts`) have not seen a
