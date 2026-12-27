@@ -116,7 +116,8 @@ the others for that address, and an invite never gives more than its sender coul
   on boot under an advisory lock (ADR-0039). On `SIGTERM` the api stops taking requests first (it
   answers `503` with `Retry-After`), gives the ones already running up to five seconds to finish and be
   answered, then stops its jobs worker and closes. An outbound webhook on its way to a server
-  that says nothing is sent again after the start. Bots that are
+  that says nothing is sent again after the start, and a provider that is slow to say how a deploy is going
+  is asked again then. Bots that are
   answering get four seconds to finish, and then their messages say they were interrupted, so a provider
   that has gone quiet does not hold it up (ADR-0214). Beside that, the sign-ins of somebody who was removed
   a moment ago are handed back to their providers, which have ten seconds for it. The compose file gives it

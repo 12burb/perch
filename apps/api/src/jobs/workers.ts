@@ -45,7 +45,7 @@ export async function startInstanceWorkers(deps: Deps): Promise<StopWorkers> {
       ...auditJobHandlers(deps),
       ...housekeepingJobHandlers(deps),
       ...deps.outboundWebhooks.jobHandlers(),
-      [DEPLOYS_QUEUE]: (job) => deps.deploys.follow(job.payload as JobPayload),
+      [DEPLOYS_QUEUE]: (job, { signal }) => deps.deploys.follow(job.payload as JobPayload, signal),
     },
   });
 }

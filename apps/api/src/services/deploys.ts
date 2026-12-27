@@ -142,6 +142,8 @@ type Refresh = {
   /** One of this workspace's connections, if the caller may use it. */
   connectionOf: (id: string) => Promise<Connection>;
   by: ActorContext;
+  /** Ends the question to the provider before it is answered. */
+  signal?: AbortSignal | undefined;
 };
 
 /** A deploy that is followed: its card, and whose connection it is asked about on. */
@@ -222,9 +224,10 @@ export class DeployService {
    * One look at a build on its way, and the next one put down when it is still going. It is asked on
    * the connection of whoever deployed, for as long as that is theirs to use; a card that was deleted
    * has nobody to tell. A provider that does not answer is asked again like a build that is not done;
-   * what goes wrong on Perch's own side is the queue's to try again.
+   * what goes wrong on Perch's own side is the queue's to try again. `stopping` is the worker's: a Perch
+   * that is going down does not wait for a provider (ADR-0214), and looks again after the start.
    */
-  async follow(payload: JobPayload): Promise<void> {
+  async follow(payload: JobPayload, stopping?: AbortSignal): Promise<void> {
     const about: Followed = {
       workspaceId: String(payload.workspaceId ?? ""),
       projectId: String(payload.projectId ?? ""),
@@ -246,6 +249,7 @@ export class DeployService {
         connectionId,
         connectionOf: async () => connection,
         by: { actor: { type: "system" }, meta: {} },
+        signal: stopping,
       });
       if (DONE.has(state)) return;
     } catch (error) {
@@ -279,7 +283,7 @@ export class DeployService {
    */
   async refresh(input: Refresh): Promise<Deployment> {
     const { connection, card: asked } = await this.askedOf(input);
-    const fresh = await this.read(connection, asked.deploymentId, asked.target);
+    const fresh = await this.read(connection, asked, input.signal);
     // The card as it is by now: the panel and the api both ask, and the slower answer is the older one.
     // A build that has ended does not start again.
     const message = await getMessage(this.deps.db.db, input.message.id);
@@ -350,12 +354,13 @@ export class DeployService {
 
   private async read(
     connection: Connection,
-    deploymentId: string,
-    target: DeployTarget,
+    { deploymentId, target }: Pick<DeployCard, "deploymentId" | "target">,
+    signal?: AbortSignal | undefined,
   ): Promise<Deployment> {
     const answer = await this.call(
       connection,
       `/v13/deployments/${encodeURIComponent(deploymentId)}`,
+      { signal },
     );
     return readDeployment(answer, target);
   }
@@ -364,7 +369,7 @@ export class DeployService {
   private async call(
     connection: Connection,
     path: string,
-    init: { method?: string; body?: string } = {},
+    init: { method?: string; body?: string; signal?: AbortSignal | undefined } = {},
   ): Promise<VercelDeployment> {
     const manifest = this.deps.connections.manifest(connection.provider);
     const base = apiBaseOf(manifest, connection.metadata.apiBase);
@@ -381,7 +386,10 @@ export class DeployService {
           "user-agent": "perch",
         },
         ...(init.body === undefined ? {} : { body: init.body }),
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.any([
+          AbortSignal.timeout(30_000),
+          ...(init.signal ? [init.signal] : []),
+        ]),
       });
     } catch (error) {
       throw new PerchError(

@@ -4,6 +4,7 @@ import { jobs, type MessageBlock, messages, projects } from "@perch/db";
 import type { JobPayload } from "@perch/jobs";
 import { eq, sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { startInstanceWorkers } from "../src/jobs/workers.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { readRows, readTables } from "../src/services/db-browser.ts";
 import { DEPLOYS_QUEUE } from "../src/services/deploys.ts";
@@ -283,6 +284,38 @@ describe("deploys and the database panel (task 2.15)", () => {
     quiet();
     // It has ended, so nobody is asked again.
     expect(await later()).toBeNull();
+  }, 60_000);
+
+  test("a Perch that is stopping does not wait for a provider that says nothing", async () => {
+    await booted.db.db.delete(jobs).where(eq(jobs.queue, DEPLOYS_QUEUE));
+    const { body: deploy } = (await call(
+      `/api/workspaces/${ws}/projects/${projectId}/deploys`,
+      cookie,
+      {
+        method: "POST",
+        json: { connection_id: vercelId, channel_id: channelId, target: "preview" },
+      },
+    )) as { body: Deployment };
+    let answer = () => {};
+    vercel.slow = new Promise((resolve) => {
+      answer = resolve;
+    });
+    const mine = eq(jobs.queue, DEPLOYS_QUEUE);
+    await booted.db.db
+      .update(jobs)
+      .set({ runAt: new Date(0) })
+      .where(mine);
+    // As the api starts them, so that what they are given of a stop is what they have there.
+    const stop = await startInstanceWorkers(booted);
+    while (vercel.slow) await Bun.sleep(5);
+    const from = performance.now();
+    await stop();
+    expect(performance.now() - from).toBeLessThan(3_000);
+    answer();
+    // It is asked again when Perch is back.
+    const waiting = await booted.db.db.select().from(jobs).where(mine);
+    expect(waiting.map((job) => job.payload.messageId)).toEqual([deploy.message_id]);
+    expect(waiting[0]?.lockedBy).toBeNull();
   }, 60_000);
 
   test("an answer that was a long time coming does not take a card back to building", async () => {

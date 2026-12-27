@@ -9672,7 +9672,8 @@ header's numbers for the new side are left out, since they change with every hun
 that tab was closed, which is when people look at the card. A row in the job queue is the next look, so a
 restart does not end it. It is asked on the connection of whoever deployed, while they are a member and it is
 theirs, at growing intervals and for three hours. It has a worker of its own: a provider that is slow to
-answer must not hold up a bot's schedule.
+answer must not hold up a bot's schedule. Nor does it hold up a stop, whose seconds are for the bots that are
+answering (ADR-0214): the question ends with the worker and is asked again after the start.
 
 *A list of the provider's is read to its end*, or to a thousand, and says when there was more. Comments are
 asked for from the newest, so that what is left out of a very long review is its beginning. A check that
