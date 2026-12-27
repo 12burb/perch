@@ -20,7 +20,8 @@ has finished can be picked, the card says why one failed, and **Call off** ends 
 race that was going on when Perch restarted is seen through.
 
 **Ask the agent to address it** ends with the push: the changes are committed under your name and pushed to the
-pull request, and the panel says so, or says why not. A pull request from a fork is refused.
+pull request, and the panel says so, or says why not. A pull request from a fork is refused. An agent you
+stop pushes nothing, and is not sent back to work by the project's tests either.
 
 A commit of ticked files holds those files and nothing else that happened to be staged. **Preflight** now
 also stands in front of Open PR, agent bots and review answers, so a project set to `block` blocks them too.
