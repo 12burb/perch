@@ -107,6 +107,12 @@ test.describe("Shell", () => {
     await page.getByRole("button", { name: "In the panel too" }).click();
     await expect(panel).toHaveValue("a panel");
     await expectNoA11yViolations(page);
+    // Tab goes round in the sheet, from the last thing in it to the first and back.
+    const close = page.getByRole("dialog", { name: "Item" }).getByRole("button", { name: "Close" });
+    await page.keyboard.press("Tab");
+    await expect(close).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(page.getByRole("button", { name: "In the panel too" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog", { name: "Item" })).toHaveCount(0);
     await expect(main).toHaveValue("a page");
