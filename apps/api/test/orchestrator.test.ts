@@ -569,7 +569,11 @@ describe("orchestrators (task 3.10)", () => {
     const said = (await thread(root)).map((row) => row.blocks[0]?.text ?? "");
     expect(said).toContain("Julius: a fact.");
     expect(said).toContain("Middle: with a fact.");
-    expect((await chain(root)).hops.map((hop) => hop.to_name)).toEqual(["Head", "Middle", "Julius"]);
+    expect((await chain(root)).hops.map((hop) => hop.to_name)).toEqual([
+      "Head",
+      "Middle",
+      "Julius",
+    ]);
   }, 90_000);
 
   test("a bot that answers to a word is tagged with a text that has it", async () => {

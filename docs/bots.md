@@ -293,7 +293,7 @@ arriving at noon saying good morning.
 **What it can set off.** What a schedule makes a bot say begins a thread, and other bots can be brought
 into it: an orchestrator woken at nine splits the morning report like any other job, on its own budget
 and its own hop limit. The thread begins with the bot's answer, or with its first tag when it is
-[code](#a-bot-that-is-code).
+[code](#a-bot-that-is-code) and tags somebody first.
 
 **What it did.** Every firing is a `bot_runs` row like any other, and the schedules endpoint reads
 them back:
@@ -320,7 +320,9 @@ day, in the thread's budget and in every budget of the workspace above it. So an
 cannot all find the same dollar unspent. What is set aside is `perRunUsd`, or without one what the bot's
 last twenty answers came to on average, or $0.10 for a bot that has yet to finish one. A bot asked while
 the rest of its budget is set aside says so, and that it can be asked again in a moment. With a
-`dailyUsd` close to what one answer costs, a bot therefore answers one at a time.
+`dailyUsd` close to what one answer costs, a bot therefore answers one at a time. A bot that asks others
+while it is answering keeps at most half of what its thread has left aside for itself, so there is
+something for them to answer with.
 
 A run that fails half-way or that somebody stops is paid for as well: the steps it had taken by then are
 on its row and in the workspace's ledger ([`brains.md`](brains.md#the-ledger)), and it is never logged as
@@ -526,13 +528,13 @@ Four tools do it, and a bot only has the ones its spec lists:
 | Tool | Does |
 |---|---|
 | `mention` | tag another bot in this thread — `consult` to ask, `fanout` to ask several |
-| `wait_for_replies` | wait for the ones you tagged (`all`, `first`, or a `quorum`) and read what they said |
+| `wait_for_replies` | wait for the ones you tagged, or that were named beside you (`all`, `first`, or a `quorum`), and read what they said |
 | `hand_off` | give the task to another bot and stop working on it yourself |
 | `fan_out` | split one job across several bots at once, and get every answer back (orchestrators only) |
 
 A tag that would reach nobody is not made. `mention`, `hand_off` and `fan_out` say which bot cannot
 answer and why: it is not in this channel, it is switched off, it does not work in this channel, it does
-not answer when it is tagged, or the rails below refuse it. A bot that runs outside Perch can always be
+not answer when it is tagged with that text, or the rails below refuse it. A bot that runs outside Perch can always be
 tagged where it is installed; whether its process is connected is not known here, so waiting for one that
 is not takes the minute `wait_for_replies` and `fan_out` wait at most.
 

@@ -9,7 +9,7 @@
 
 **A bot that runs outside Perch is answered for by itself alone.** An agent you installed from the Nest and
 connected with a token used to be answered by the workspace's own model as well, under its name and on your
-bill. Now it is quiet until its own process is connected.
+bill. Now it is quiet until its own process is connected, and it is told when another bot's answer names it.
 
 **`/stop` and Stop reach what is going on now.** They end the answer being written, a bot that is waiting
 for a tool or for another bot, a bot that is code, and the coding sessions agent bots opened from the

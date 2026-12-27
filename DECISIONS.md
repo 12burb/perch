@@ -8928,7 +8928,9 @@ before. And bots could write the thread facts the rails are kept in.
   last twenty finished runs, else $0.10. What reads one of these and takes from it does so one at a time
   in a workspace, in memory, because one process owns a database (ADR-0177). A run that finds the rest set
   aside is refused with that reason; the thread is not paused for it. A refused run costs nothing and
-  counts neither towards the hour nor as a hop.
+  counts neither towards the hour nor as a hop. A bot that tags others while it is answering keeps at most
+  half of what the thread has left aside for itself: with all of it they would be refused until it was
+  done, and it may be waiting for them.
 - **The hop limit is for a request**, as spec §5.4 has it: bot-to-bot hops since somebody who is not a bot
   last asked for something in the thread.
 - **Continue and `/resume` are one thing**, and are a way on for every reason: the hops and the pair are
@@ -8936,9 +8938,12 @@ before. And bots could write the thread facts the rails are kept in.
   that began it may spend on one. Where that would change nothing, because the policy's own ceiling is
   reached or nothing may be spent or tagged at all, the card asks nothing and says what would help.
 - **A tag takes its hop when it is made.** Who can answer is checked first (installed, active, in scope,
-  and with a trigger that fires for a mention), and so are the rails, with the tags made before it already
-  counted. An outside bot can be tagged wherever it is installed.
-- **A run that no message set off begins a thread** with its answer, or with its first tag when it is code.
+  and with a trigger that fires for that message), and so are the rails, with the tags made before it already
+  counted. An outside bot can be tagged wherever it is installed. One that is named in an answer a bot
+  here writes gets its `app_mention` when the answer is written: its message was empty when it was posted.
+- **A bot waits for what is said after it was asked itself**, or after its own tag: one named beside it in a
+  message answers that message, and has begun before the wait does.
+- **A run that no message set off begins a thread** with its answer, or with its first tag when it is code and tags somebody first.
   Its own hop, `system` to the bot, is the first, so the chain runs on its budget and its limits.
 - **The `dm` trigger is for what a person says.** Bots in one group reach each other by name.
 - **Three columns.** `usage_events.owner_id` is whose bot spent it, so a deleted bot's rows stay as they
@@ -8969,5 +8974,5 @@ for runs at once: the budget says how many may.
 `apps/api/test/budgets.test.ts`, `apps/api/test/shutdown.test.ts`, `apps/api/test/restart.test.ts`,
 `apps/api/test/agents.test.ts`, `apps/api/test/agent-bots.test.ts`, `apps/api/test/nest.test.ts`,
 `apps/api/test/repo-index.test.ts`, `packages/bots/test/chains.test.ts`,
-`packages/bots/test/triggers.test.ts`, `apps/web/test/bot-tokens.test.tsx` and
-`apps/web/test/usage-section.test.tsx`.
+`packages/bots/test/triggers.test.ts`, `apps/web/test/bot-tokens.test.tsx`,
+`apps/web/test/channel.test.tsx` and `apps/web/test/usage-section.test.tsx`.
