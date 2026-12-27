@@ -19,7 +19,7 @@ Workspace settings → **Brains**. Two lists:
 - **Brains** — the named models. Each is a provider, a model id, and (optionally) a credential.
   One may be the workspace's **default for code**, which is what a session uses when you don't pick;
   another its **default for chat**, and another its **default for embedding**, which is what the
-  codebase index uses.
+  codebase index and what bots remember use.
 
 ## Credentials
 
@@ -68,7 +68,8 @@ shares (spec §3.6). The model id is then what that engine calls it: `claude-son
 `gpt-5.5` for Codex, `anthropic/claude-sonnet-5` for OpenCode.
 
 **Default for** names what a brain is the workspace's default for: **Code** is what new sessions
-use, **Chat** is what a bot falls back to, and **Embedding** is what the codebase index embeds with.
+use, **Chat** is what a bot falls back to, and **Embedding** is what the codebase index embeds with,
+and what bots [remember](bots.md#the-spec).
 Only one brain per workspace holds each title; giving it to another takes it from the first, and the
 buttons on each row move a title without retyping anything.
 
@@ -216,7 +217,7 @@ Once some of an answer has been sent, a failure ends it rather than starting ove
 
 Every model call Perch makes writes a row in `usage_events`: the workspace, who made it, which key,
 the provider and model, the tokens (with how many of them came from the provider's cache), and what it
-cost. That is `/v1`, chat and embeddings, a bot's runs, and embedding a repository for `@codebase`.
+cost. That is `/v1`, chat and embeddings, a bot's runs and what it embeds to remember it, and embedding a repository for `@codebase`.
 What a bot spent has its owner on it as well. `usage.recorded` goes out on the bus with the same facts. Budgets are counted from it, and the usage
 dashboard is drawn from it.
 

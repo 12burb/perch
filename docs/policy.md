@@ -38,7 +38,7 @@ that will not parse is treated as empty rather than as a locked door.
 
 | Rule | Where it is asked |
 |---|---|
-| `models.*` | before a bot's turn — the brain it is about to use, in the channel it was asked in; when a coding session is opened or forked, and before every turn in one — its model, on its project, and in the channel it answers in when it has one; before a project's files go to an embedding model |
+| `models.*` | before a bot's turn — the brain it is about to use, in the channel it was asked in; when a coding session is opened or forked, and before every turn in one — its model, on its project, and in the channel it answers in when it has one; before a project's files go to an embedding model, and what a bot is to remember, in the channel it was said in |
 | `budgets.*` | the bot's own budget, capped to the lower of the two |
 | `bots.*` | a bot tagging another: whether it may here, and how far a chain may go |
 | `git.protectedBranches` | `POST .../git/push`, before the runner is asked |

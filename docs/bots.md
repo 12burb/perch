@@ -111,9 +111,14 @@ the persona, so a bot can carry a house style or a way of writing show notes wit
 its persona.
 
 **Memory.** `window` is how much of the thread it is shown. `remember` and `recall` keep short facts
-between turns; with an embedding model configured they are matched by meaning, and without one by
-the words themselves (ADR-0096). What a bot is told in a public channel it can recall anywhere. What
-it is told in a private channel, a chat or a group it recalls only there.
+between turns. A fact is found by the words in it, in any script. With a [brain](brains.md) for embedding it
+is found by what it means as well: `embedModel` names one, and without it that is the workspace's. The fact
+and the question are then sent to that model, as the policy of the channel allows, and the calls are on the
+ledger as the bot's. What was kept before there was such a brain, or with another one, is found by its words.
+
+What a bot is told in a public channel it can recall anywhere. What it is told in a private channel, a
+chat or a group it recalls only there, so what you tell it in your own chat comes back only in that chat.
+A fact it keeps for one thread is found in that thread.
 
 ## Who a bot acts for
 

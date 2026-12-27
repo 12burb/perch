@@ -103,10 +103,8 @@ import {
   insertBotToolCall,
   installBot,
   installsOf,
-  keepMemory,
   lastScheduledRuns,
   markBotToolCall,
-  recallMemories,
   runWritesTo,
   spending,
   startHop,
@@ -129,6 +127,7 @@ import {
 import { threadFactsOf, upsertThreadFacts } from "../repos/threads.ts";
 import { findUserById, handleTaken } from "../repos/users.ts";
 import { ids, spanUnder, tracer } from "../telemetry/tracing.ts";
+import { findFacts, keepFact } from "./bot-memory.ts";
 import { cardWords, clipped, deliveryFields, deliveryWords } from "./bot-shown.ts";
 import type { BrainsService } from "./brains.ts";
 import type { BudgetsService } from "./budgets.ts";
@@ -173,7 +172,7 @@ export type BotsDeps = {
   /** The workspace's ceilings, above this bot's own (task 4.2). */
   budgets?: Pick<BudgetsService, "reserve" | "capReached"> | undefined;
   /** The ledger every model call is written to, so one query answers what a workspace spent. */
-  usage?: Pick<ModelGatewayService, "record"> | undefined;
+  usage?: Pick<ModelGatewayService, "record" | "cost"> | undefined;
   /** What a bot's `http_fetch` may reach (ADR-0173); public addresses only when unset. */
   outbound?: OutboundPolicy | undefined;
   /** What makes `http_fetch`'s request under the address checks (tests stand in a server). */
@@ -2961,31 +2960,32 @@ export class BotsService {
           throw PerchError.validation("this bot keeps nothing");
         }
         const { threadRootId } = going;
+        if (scope === "thread" && !threadRootId) {
+          throw PerchError.validation("there is no thread here to keep that in");
+        }
         // What it learned in a room not everybody can open stays in that room (ADR-0198).
         const where =
-          scope === "thread" && threadRootId
+          scope === "thread"
             ? `thread:${threadRootId}`
             : scope === "channel" || channel.type !== "public"
               ? `channel:${channel.id}`
               : "global";
-        await keepMemory(this.deps.db, {
-          botId: bot.id,
-          scope: where,
-          content,
-          ...(input.message ? { sourceMessageId: input.message.id } : {}),
-        });
+        await keepFact(
+          this.deps,
+          { bot, channel, runId: turn.run.id, by: input.by },
+          {
+            scope: where,
+            content,
+            sourceMessageId: input.message?.id,
+          },
+        );
       },
       recall: async ({ query, limit }) => {
         const { threadRootId } = going;
         const scopes = ["global", `channel:${channel.id}`];
         if (threadRootId) scopes.push(`thread:${threadRootId}`);
-        const rows = await recallMemories(this.deps.db, {
-          botId: bot.id,
-          query,
-          scopes,
-          channelId: channel.id,
-          limit,
-        });
+        const who = { bot, channel, runId: turn.run.id, by: input.by };
+        const rows = await findFacts(this.deps, who, { query, scopes, limit });
         return rows.map(
           (row): MemoryHit => ({ content: row.content, at: row.createdAt.toISOString() }),
         );

@@ -610,7 +610,10 @@ const botMemorySchema = z
     window: z.number().int().min(1).max(200).optional(),
     /** Whether `remember` and `recall` do anything. */
     longTerm: z.boolean().optional(),
-    /** The model used to embed what it remembers; without one, recall matches on the words. */
+    /**
+     * The brain that embeds what it remembers, by name; the workspace's own for embedding without one.
+     * Where there is neither, recall matches on the words.
+     */
     embedModel: z.string().min(1).optional(),
   })
   .strict();

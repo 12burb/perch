@@ -422,6 +422,7 @@ export async function keepMemory(
     scope: string;
     content: string;
     embedding?: number[] | null;
+    metadata?: BotMemory["metadata"];
     sourceMessageId?: string | null;
   },
 ): Promise<BotMemory> {
@@ -432,6 +433,7 @@ export async function keepMemory(
       scope: values.scope,
       content: values.content,
       ...(values.embedding ? { embedding: values.embedding } : {}),
+      ...(values.metadata ? { metadata: values.metadata } : {}),
       ...(values.sourceMessageId ? { sourceMessageId: values.sourceMessageId } : {}),
     })
     .returning();
@@ -439,27 +441,22 @@ export async function keepMemory(
   return row;
 }
 
+export type MemoryQuery = {
+  botId: string;
+  query: string;
+  scopes: string[];
+  /** The room the bot is asked in. */
+  channelId: string;
+  limit: number;
+};
+
 /**
- * What the bot kept, nearest first. With an embedding that is cosine distance; without one it is
- * the words themselves, which is what a Perch with no embedding model has (ADR-0096).
+ * What a bot may recall in a room.
  *
  * A `global` memory whose message was said in a room not everybody can open is found only from that
  * room, `channelId` (ADR-0198). They are no longer written; this is for the ones that already were.
  */
-export async function recallMemories(
-  db: Db,
-  input: {
-    botId: string;
-    query: string;
-    scopes: string[];
-    channelId: string;
-    embedding?: number[] | null;
-    limit: number;
-  },
-): Promise<BotMemory[]> {
-  const limit = Math.min(Math.max(input.limit, 1), 20);
-  const where: (SQL | undefined)[] = [eq(botMemories.botId, input.botId)];
-  if (input.scopes.length > 0) where.push(inArray(botMemories.scope, input.scopes));
+function recallable(db: Db, input: MemoryQuery): SQL | undefined {
   const elsewhere = db
     .select({ id: messages.id })
     .from(messages)
@@ -471,37 +468,56 @@ export async function recallMemories(
         ne(channels.id, input.channelId),
       ),
     );
-  where.push(or(ne(botMemories.scope, "global"), notExists(elsewhere)));
-  if (input.embedding) {
-    return db
+  return and(
+    eq(botMemories.botId, input.botId),
+    input.scopes.length > 0 ? inArray(botMemories.scope, input.scopes) : undefined,
+    or(ne(botMemories.scope, "global"), notExists(elsewhere)),
+  );
+}
+
+/** What the bot kept that means the nearest thing, among the facts the same model made a vector of. */
+export async function nearestMemories(
+  db: Db,
+  input: MemoryQuery & { vector: { values: number[]; model: string } },
+): Promise<BotMemory[]> {
+  const { values, model } = input.vector;
+  return (
+    db
       .select()
       .from(botMemories)
-      .where(and(...where, sql`${botMemories.embedding} is not null`))
-      .orderBy(sql`${botMemories.embedding} <=> ${JSON.stringify(input.embedding)}::vector`)
-      .limit(limit);
-  }
+      .where(
+        and(
+          recallable(db, input),
+          sql`${botMemories.embedding} is not null`,
+          sql`${botMemories.metadata} ->> 'embeddedBy' = ${sql.param(model, botMemories.content)}`,
+        ),
+      )
+      // Added to, so that it is worked out for this bot's facts and not looked up in the index over
+      // everybody's: that one answers with the nearest of all of them, and few or none may be this bot's.
+      .orderBy(sql`(${botMemories.embedding} <=> ${JSON.stringify(values)}::vector) + 0`)
+      .limit(input.limit)
+  );
+}
+
+/** The same by the words themselves, newest first, in whatever script they are written. */
+export async function recallMemories(db: Db, input: MemoryQuery): Promise<BotMemory[]> {
+  const where = recallable(db, input);
   const words = input.query
-    .toLowerCase()
-    .split(/[^a-z0-9_]+/i)
-    .filter((word) => word.length > 2)
+    .split(/[^\p{L}\p{M}\p{N}_]+/u)
+    // A short word says little in a script that puts spaces between its words, and a lot in others.
+    .filter((word) => word.length > 2 || /[^\p{ASCII}]/u.test(word))
     .slice(0, 8);
-  if (words.length === 0) {
-    return db
-      .select()
-      .from(botMemories)
-      .where(and(...where))
-      .orderBy(desc(botMemories.createdAt))
-      .limit(limit);
-  }
-  const matches = words.map(
+  // A database may not know which letters outside ASCII are the same one in upper and lower case.
+  const written = new Set(words.flatMap((word) => [word, word.toLowerCase()]));
+  const matches = [...written].map(
     (word) => sql`${botMemories.content} ilike ${sql.param(`%${word}%`, botMemories.content)}`,
   );
   return db
     .select()
     .from(botMemories)
-    .where(and(...where, or(...matches)))
+    .where(and(where, or(...matches)))
     .orderBy(desc(botMemories.createdAt))
-    .limit(limit);
+    .limit(input.limit);
 }
 
 /** Every hop of one thread, oldest first: the chain as it happened (spec §5.4). */

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { keepMemory } from "../src/repos/bots.ts";
 import { type RunningServer, serve } from "../src/server.ts";
@@ -32,6 +33,8 @@ type Step = { text: string } | { tool: string; args: unknown };
 const scripts = new Map<string, Step[]>();
 /** Everything each bot's model was sent. */
 const sent: { bot: string; body: string }[] = [];
+/** Every text that was sent to be embedded. */
+const embedded: string[] = [];
 
 const DM_SAID = "the salary is a private matter";
 const ROOM_SAID = "the reorg is on Monday";
@@ -75,6 +78,16 @@ beforeAll(async () => {
       const url = new URL(request.url);
       if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "stub-1" }] });
       const asked = await request.json();
+      if (url.pathname.endsWith("/embeddings")) {
+        const texts = (asked as { input: string[] }).input;
+        embedded.push(...texts);
+        // Two subjects, and nothing about the words: this one knows that credentials are passwords.
+        const about = (text: string) => (/password|credential/i.test(text) ? [1, 0.1] : [0.1, 1]);
+        return Response.json({
+          data: texts.map((text, index) => ({ index, embedding: about(text) })),
+          usage: { prompt_tokens: 7 },
+        });
+      }
       const body = JSON.stringify(asked);
       const bot = /You are (\w+), a bot/.exec(body)?.[1] ?? "";
       sent.push({ bot, body });
@@ -562,5 +575,80 @@ describe("a bot acts for the person who asked it (ADR-0198)", () => {
     await ask(dana, room.newsroom, "<@desk> remember when the staging key rotates");
     scripts.set("Desk", [{ tool: "recall", args: { query: "staging" } }, { text: "Tuesdays." }]);
     expect(await ask(casey, room.caseysDm, "when does it rotate?")).toContain("on Tuesdays");
+  }, 60_000);
+
+  test("a fact for a thread is not kept where there is none", async () => {
+    scripts.set("Desk", [
+      { tool: "remember", args: { content: "only for this thread", scope: "thread" } },
+      { text: "Hm." },
+    ]);
+    sent.length = 0;
+    await post(`/api/workspaces/${ws}/bots/${desk}/test`, robin, {
+      text: "keep it to this thread",
+      channel_id: room.newsroom,
+    });
+    expect(heardBy("Desk")).toContain("no thread here");
+    scripts.set("Desk", [{ tool: "recall", args: { query: "thread" } }, { text: "Hm." }]);
+    expect(await ask(casey, room.newsroom, "<@desk> and?")).not.toContain("only for this thread");
+  }, 60_000);
+
+  const remember = (content: string) => {
+    scripts.set("Desk", [{ tool: "remember", args: { content } }, { text: "Kept." }]);
+    return ask(dana, room.newsroom, "<@desk> remember that");
+  };
+  /** What came back from `recall`, and nothing else of what the model was sent. */
+  const recalled = async (query: string) => {
+    scripts.set("Desk", [{ tool: "recall", args: { query } }, { text: "Hm." }]);
+    const heard = await ask(casey, room.newsroom, "<@desk> what do you have on it?");
+    return /<untrusted source=\\"recall\\">\\n(.*?)\\n<\/untrusted>/.exec(heard)?.[1];
+  };
+
+  test("what was kept is found by its words in any script", async () => {
+    await remember("Релиз выходит в пятницу");
+    await remember("リリースは金曜日です");
+    await remember("The kettle is on the third floor");
+    expect(await recalled("когда релиз?")).toBe("Релиз выходит в пятницу");
+    expect(await recalled("リリース")).toBe("リリースは金曜日です");
+    expect(await recalled("обед")).toBe("nothing kept about that");
+  }, 60_000);
+
+  test("with a brain for embedding it is found by what it means, and that is on the ledger", async () => {
+    // One from before there was one is still found by its words.
+    await remember("The bicycle shed has a password");
+    expect(embedded).toEqual([]);
+    const { body } = (await call(`/api/workspaces/${ws}/credentials`, robin)) as {
+      body: { credentials: Id[] };
+    };
+    await post(`/api/workspaces/${ws}/model-profiles`, robin, {
+      name: "Embedder",
+      provider: "custom",
+      model_id: "embed-1",
+      credential_id: body.credentials[0]?.id,
+      default_for: "embedding",
+    });
+    await remember("The deploy password rotates in March");
+    expect(embedded).toEqual(["The deploy password rotates in March"]);
+    const found = await recalled("when do credentials change?");
+    expect(found?.split("\\n")[0]).toBe("The deploy password rotates in March");
+    expect(await recalled("bicycle")).toContain("The bicycle shed has a password");
+
+    const { rows } = (await booted.db.db.execute(
+      sql`select actor_type, actor_id, input_tokens, bot_run_id from usage_events where model_id = 'embed-1'`,
+    )) as unknown as { rows: Record<string, unknown>[] };
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toMatchObject({ actor_type: "bot", actor_id: desk, input_tokens: 7 });
+    expect(rows[0]?.bot_run_id).toBeTruthy();
+  }, 60_000);
+
+  test("a channel's policy decides whether what is said there may be embedded", async () => {
+    embedded.length = 0;
+    const policy = await call(`/api/workspaces/${ws}/policy`, robin, {
+      method: "PUT",
+      json: { yaml: "models:\n  allow: ['custom/stub-1']\n" },
+    });
+    expect(policy.status, policy.text).toBe(200);
+    await remember("The lift is out of order");
+    expect(embedded).toEqual([]);
+    expect(await recalled("lift")).toContain("The lift is out of order");
   }, 60_000);
 });
