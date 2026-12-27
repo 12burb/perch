@@ -275,8 +275,11 @@ export async function restoreBackup(
   const layout = laptopLayout(dataDir);
   const lock = lockDataDir(layout.dataDir, "perch restore");
   try {
-    if (existsSync(layout.pglite) && readdirSync(layout.pglite).length > 0 && !options.force) {
-      throw new Error(`${layout.pglite} already holds data; pass --force to replace it`);
+    // The files are somebody's as much as the database is, also where only they are left.
+    for (const place of options.force ? [] : [layout.pglite, layout.files]) {
+      if (existsSync(place) && readdirSync(place).length > 0) {
+        throw new Error(`${place} already holds data; pass --force to replace it`);
+      }
     }
     const runtime = await pgliteRuntime();
     const tarballPath = source.pglite ? join(backupDir, source.pglite) : "";

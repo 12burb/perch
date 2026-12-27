@@ -545,6 +545,15 @@ describe("laptop mode (task 0.14)", () => {
       });
       expect(existsSync(laptopLayout(fresh).pglite)).toBe(false);
       await createBackup(dataDir, backup);
+      // Files with no database beside them are not nothing.
+      const mine = join(laptopLayout(fresh).files, "mine.txt");
+      mkdirSync(laptopLayout(fresh).files);
+      writeFileSync(mine, "mine");
+      await expect(restoreBackup(backup, fresh)).rejects.toThrow(
+        /files already holds data.*--force/,
+      );
+      expect(readFileSync(mine, "utf8")).toBe("mine");
+      rmSync(mine);
       await restoreBackup(backup, fresh);
       const error = spyOn(console, "error").mockImplementation(() => {});
       try {

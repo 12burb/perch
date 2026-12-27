@@ -305,6 +305,8 @@ function writeLockFile(path: string, dataDir: string, holder: LockHolder, kernel
     refuseHeld();
     if (tryCreate(takeover, text)) {
       try {
+        // One that was let go of just now is nobody's to replace: it is made, by whoever is first.
+        if (!existsSync(path)) return false;
         refuseHeld();
         replaceWhole(path, text);
         return true;
