@@ -157,6 +157,27 @@ test("an MCP server that registers clients on the spot, and who may use it after
   await expect(granted).toHaveCount(1, { timeout: 20_000 });
   await expect(granted).toContainText("Deputy");
   await expect(granted).toContainText("On my behalf only");
+  await expect(granted).toContainText("Every tool");
+
+  // What Deputy may do with it is set where it is listed, from the provider's own list of tools,
+  // and on a phone as well.
+  await page.setViewportSize({ width: 390, height: 844 });
+  // The phone's shell is another one, and nothing in it is open yet.
+  await row.getByRole("button", { name: "Who may use it" }).click();
+  await granted.getByRole("button", { name: "Limits for Deputy" }).click();
+  await granted.getByLabel("Every tool, and any it gets later").uncheck();
+  await expect(granted.getByRole("button", { name: "Save" })).toBeDisabled();
+  await granted.getByLabel("What it may do with list_tables").selectOption("Asks a person first");
+  await granted.getByRole("button", { name: "Save" }).scrollIntoViewIfNeeded();
+  const wide = () =>
+    page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+  expect(await wide()).toBeLessThanOrEqual(0);
+  const narrow = await new AxeBuilder({ page }).analyze();
+  expect(narrow.violations.map((v) => v.id)).toEqual([]);
+  await granted.getByRole("button", { name: "Save" }).click();
+  await expect(granted).toContainText("Asks a person first: list_tables", { timeout: 20_000 });
 
   const results = await new AxeBuilder({ page }).analyze();
   expect(

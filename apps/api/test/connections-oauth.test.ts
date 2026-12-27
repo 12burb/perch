@@ -594,11 +594,13 @@ describe("a connection's state is what the provider said", () => {
   type Answer = (sent: Sent) => Response | Promise<Response>;
   const appKey = generateAppKey();
   let userId = "";
+  let una = "";
   let ws = "";
 
   beforeAll(async () => {
     const who = await signUp("Una", `una-state-${Date.now()}@perch.test`);
     userId = who.id;
+    una = who.cookie;
     ws = (
       (await call("/api/workspaces", who.cookie, {
         method: "POST",
@@ -915,6 +917,39 @@ describe("a connection's state is what the provider said", () => {
     return await service.finishOAuth({ state, code: "c", provider: "github", userId, meta: {} });
   }
 
+  test("a registered app is listed without its secret, keeps it, and can be removed", async () => {
+    const at = `/api/workspaces/${ws}/oauth-clients`;
+    const save = async (json: Record<string, unknown>) =>
+      (await call(at, una, { method: "POST", json: { provider: "jira", ...json } })).status;
+    const listed = async () => {
+      const { text, body } = await call(at, una);
+      expect(text).not.toContain("jira-secret");
+      const { clients } = body as { clients: { provider: string }[] };
+      return clients.filter((one) => one.provider === "jira");
+    };
+    const told: unknown[] = [];
+    const stop = booted.bus.subscribe("workspace.updated", (event) => {
+      told.push(event.payload.changes);
+    });
+    expect(await listed()).toEqual([]);
+    expect(await save({ client_id: "app-1", client_secret: "jira-secret" })).toBe(201);
+    const app = { provider: "jira", client_id: "app-1", has_secret: true, instance: false };
+    expect(await listed()).toMatchObject([app]);
+    // An empty box means that nobody typed the secret, not that there is none any more.
+    expect(await save({ client_id: "app-1" })).toBe(201);
+    expect(await listed()).toMatchObject([app]);
+    // Another app has a secret of its own, or none.
+    expect(await save({ client_id: "app-2" })).toBe(201);
+    expect(await listed()).toMatchObject([{ client_id: "app-2", has_secret: false }]);
+    expect(await save({ client_id: "app-2", client_secret: "sec\u200bret" })).toBe(422);
+    const remove = async () => (await call(`${at}/jira`, una, { method: "DELETE" })).status;
+    expect(await remove()).toBe(204);
+    expect(await listed()).toEqual([]);
+    expect(await remove()).toBe(404);
+    expect(told).toEqual(Array.from({ length: 4 }, () => ["oauth_clients"]));
+    stop();
+  }, 30_000);
+
   test("removing one sign-in leaves the others alive at the provider", async () => {
     const { service, sent } = perch(grants());
     await service.registerApp({
@@ -922,6 +957,7 @@ describe("a connection's state is what the provider said", () => {
       provider: "github",
       clientId: "gh-app",
       clientSecret: "gh-secret",
+      by,
     });
     const shared = await signIn(service, "workspace");
     const own = await signIn(service, "user");

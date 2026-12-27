@@ -20,7 +20,9 @@ import {
   connectionGrantsQuery,
   connectionProvidersQuery,
   connectionsQuery,
+  oauthClientsQuery,
 } from "../lib/queries.ts";
+import { GrantForm, limitsOf } from "./grant-form.tsx";
 
 type Lane = "github_app" | "mcp_oauth" | "oauth2" | "token";
 
@@ -140,8 +142,13 @@ export function ConnectionList(props: { workspaceId: string; rows: ConnectionRow
                     : "connections.scope.user",
                 )}
               </Badge>
-              {row.status === "invalid" ? (
-                <Badge tone="danger">{t("connections.invalid")}</Badge>
+              {row.status === "invalid" || row.status === "expired" ? (
+                <Badge tone="danger">{t(`connections.${row.status}`)}</Badge>
+              ) : row.status === "unreachable" ? (
+                <Badge tone="warning">{t("connections.unreachable")}</Badge>
+              ) : null}
+              {row.testable === false ? (
+                <span className="text-sm text-fg-subtle">{t("connections.untestable")}</span>
               ) : null}
               {tested[row.id] ? (
                 <span role="status" className="text-sm text-success">
@@ -157,14 +164,16 @@ export function ConnectionList(props: { workspaceId: string; rows: ConnectionRow
                 >
                   {t("connections.grants")}
                 </Button>
-                <Button
-                  size="sm"
-                  onClick={() => test.mutate(row)}
-                  disabled={test.isPending}
-                  aria-label={t("connections.test", { name })}
-                >
-                  {t("common.test")}
-                </Button>
+                {row.testable === false ? null : (
+                  <Button
+                    size="sm"
+                    onClick={() => test.mutate(row)}
+                    disabled={test.isPending}
+                    aria-label={t("connections.test", { name })}
+                  >
+                    {t("common.test")}
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="danger"
@@ -188,41 +197,26 @@ export function ConnectionList(props: { workspaceId: string; rows: ConnectionRow
  * Who may use a connection (spec §3.5 "grants UI … on-behalf-of rule"; task 2.14). A connection that
  * belongs to one person can be given to a bot the whole workspace talks to only on that person's
  * behalf, and the api refuses anything else — so the box here is a statement of that, not a choice
- * that could quietly widen it.
+ * that could quietly widen it. What each may do with it is under its name (ADR-0222).
  *
  * A session is given its owner's connections when it opens and loses them when it ends. Nobody chose
  * those one by one and they have no name to go by, so they are a number under the ones somebody did.
  */
 export function Grants(props: { workspaceId: string; row: ConnectionRow }) {
   const queryClient = useQueryClient();
-  const id = useId();
   const grants = useQuery(connectionGrantsQuery(props.workspaceId, props.row.id)).data ?? [];
   const given = grants.filter((one) => one.subject_type !== "session");
   const sessions = grants.length - given.length;
   const bots = useQuery(botsQuery(props.workspaceId)).data ?? [];
-  const [botId, setBotId] = useState("");
-  const [obo, setObo] = useState(props.row.owner_type === "user");
+  // Limits name channels by id as well, and a grant without any needs none of them.
+  const limited = given.some((one) => one.channels);
+  const channels = useQuery({ ...channelsQuery(props.workspaceId), enabled: limited }).data ?? [];
+  const [changing, setChanging] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const chosen = botId || (bots[0]?.id ?? "");
   const invalidate = () =>
     queryClient.invalidateQueries({
       queryKey: ["workspace", props.workspaceId, "connections", props.row.id, "grants"],
     });
-
-  const grant = useMutation({
-    mutationFn: async () =>
-      unwrap(
-        await api.POST("/api/workspaces/{ws}/connections/{id}/grants", {
-          params: { path: { ws: props.workspaceId, id: props.row.id } },
-          body: { subject_type: "bot", subject_id: chosen, obo },
-        }),
-      ),
-    onSuccess: () => {
-      setError(null);
-      void invalidate();
-    },
-    onError: (err) => setError(message(err)),
-  });
 
   const revoke = useMutation({
     mutationFn: async (grantId: string) => {
@@ -238,6 +232,8 @@ export function Grants(props: { workspaceId: string; row: ConnectionRow }) {
     onError: (err) => setError(message(err)),
   });
 
+  // One that has it already is changed where it is listed, and not given it a second time.
+  const others = bots.filter((bot) => !given.some((one) => one.subject_id === bot.id));
   const nameOf = (subjectId: string) => bots.find((one) => one.id === subjectId)?.name ?? subjectId;
 
   return (
@@ -252,22 +248,54 @@ export function Grants(props: { workspaceId: string; row: ConnectionRow }) {
       ) : null}
       {given.length > 0 ? (
         <ul className="flex flex-col gap-1">
-          {given.map((one) => (
-            <li key={one.id} data-testid="grant" className="flex items-center gap-2 text-sm">
-              <span>{nameOf(one.subject_id)}</span>
-              {one.obo ? <Badge>{t("connections.grantObo")}</Badge> : null}
-              <Button
-                size="sm"
-                variant="ghost"
-                className="ml-auto"
-                aria-label={t("connections.grantRemove", { name: nameOf(one.subject_id) })}
-                disabled={revoke.isPending}
-                onClick={() => revoke.mutate(one.id)}
-              >
-                {t("settings.removeShort")}
-              </Button>
-            </li>
-          ))}
+          {given.map((one) => {
+            const name = nameOf(one.subject_id);
+            return (
+              <li key={one.id} data-testid="grant" className="flex flex-col gap-1 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>{name}</span>
+                  {one.obo ? <Badge>{t("connections.grantObo")}</Badge> : null}
+                  <span className="ml-auto flex gap-1">
+                    {one.subject_type === "bot" ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={t("connections.limitsChange", { name })}
+                        aria-expanded={changing === one.id}
+                        onClick={() => setChanging(changing === one.id ? null : one.id)}
+                      >
+                        {t("connections.limits")}
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={t("connections.grantRemove", { name })}
+                      disabled={revoke.isPending}
+                      onClick={() => revoke.mutate(one.id)}
+                    >
+                      {t("settings.removeShort")}
+                    </Button>
+                  </span>
+                </div>
+                {changing === one.id ? (
+                  <GrantForm
+                    workspaceId={props.workspaceId}
+                    row={props.row}
+                    bots={bots}
+                    grant={one}
+                    onDone={() => setChanging(null)}
+                  />
+                ) : (
+                  limitsOf(one, channels).map((line) => (
+                    <p key={line} className="break-words text-fg-muted">
+                      {line}
+                    </p>
+                  ))
+                )}
+              </li>
+            );
+          })}
         </ul>
       ) : null}
       {sessions > 0 ? (
@@ -277,33 +305,16 @@ export function Grants(props: { workspaceId: string; row: ConnectionRow }) {
       ) : null}
       {bots.length === 0 ? (
         <p className="text-sm text-fg-subtle">{t("connections.grantNoBots")}</p>
-      ) : (
-        <div className="flex flex-wrap items-end gap-2">
-          <Field id={`${id}-bot`} label={t("connections.grantSubject")}>
-            {(control) => (
-              <select
-                {...control}
-                className="h-9 rounded border border-border bg-surface px-2"
-                value={chosen}
-                onChange={(event) => setBotId(event.target.value)}
-              >
-                {bots.map((one) => (
-                  <option key={one.id} value={one.id}>
-                    {one.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </Field>
-          <label className="flex items-center gap-1 text-sm">
-            <input type="checkbox" checked={obo} onChange={(e) => setObo(e.target.checked)} />
-            {t("connections.grantObo")}
-          </label>
-          <Button size="sm" disabled={grant.isPending || !chosen} onClick={() => grant.mutate()}>
-            {t("connections.grantAdd")}
-          </Button>
-        </div>
-      )}
+      ) : others.length > 0 ? (
+        // A grant is one bot's: the next one starts with nothing of the last one's.
+        <GrantForm
+          key={given.length}
+          workspaceId={props.workspaceId}
+          row={props.row}
+          bots={others}
+          onDone={() => setError(null)}
+        />
+      ) : null}
       {error ? (
         <p role="alert" className="text-sm text-danger">
           {error}
@@ -387,7 +398,11 @@ function Connect(props: {
     }
     // Where the service lives, for anyone running it themselves: an empty box is the public one.
     const apiBase = String(data.get("api_base") ?? "").trim();
-    const base = apiBase ? { api_base: apiBase } : {};
+    const mcpUrl = String(data.get("mcp_url") ?? "").trim();
+    const base = {
+      ...(apiBase ? { api_base: apiBase } : {}),
+      ...(mcpUrl ? { mcp_url: mcpUrl } : {}),
+    };
     connect.mutate(
       chosen === "token"
         ? {
@@ -473,10 +488,10 @@ function Connect(props: {
       ) : null}
 
       {(chosen === "mcp_oauth" || chosen === "oauth2") && provider ? (
-        <ByoApp workspaceId={props.workspaceId} provider={provider} />
+        <ByoApp workspaceId={props.workspaceId} canAdmin={props.canAdmin} provider={provider} />
       ) : null}
 
-      {chosen === "mcp_oauth" ? (
+      {chosen === "mcp_oauth" || (chosen === "token" && lanes.includes("mcp_oauth")) ? (
         <Field
           id={`${formId}-mcp-url`}
           label={t("connections.mcpUrl")}
@@ -529,13 +544,19 @@ function Connect(props: {
  * prefers an app somebody registered here over registering one itself, so this is the first lane
  * tried once it is filled in.
  */
-export function ByoApp(props: { workspaceId: string; provider: ConnectionProviderRow }) {
+export function ByoApp(props: ByoAppProps) {
   // One service's app is not another's: its fields and its "saved" go with the service.
   return <OneApp key={props.provider.id} {...props} />;
 }
 
-function OneApp(props: { workspaceId: string; provider: ConnectionProviderRow }) {
+type ByoAppProps = { workspaceId: string; canAdmin: boolean; provider: ConnectionProviderRow };
+
+function OneApp(props: ByoAppProps) {
   const id = useId();
+  const queryClient = useQueryClient();
+  const clients = oauthClientsQuery(props.workspaceId);
+  const app = useQuery(clients).data?.find((one) => one.provider === props.provider.id);
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: clients.queryKey });
   const [clientId, setClientId] = useState("");
   const [secret, setSecret] = useState("");
   const [saved, setSaved] = useState(false);
@@ -557,6 +578,21 @@ function OneApp(props: { workspaceId: string; provider: ConnectionProviderRow })
       setSaved(true);
       setClientId("");
       setSecret("");
+      void invalidate();
+    },
+    onError: (err) => setError(message(err)),
+  });
+  const forget = useMutation({
+    mutationFn: async () => {
+      const result = await api.DELETE("/api/workspaces/{ws}/oauth-clients/{provider}", {
+        params: { path: { ws: props.workspaceId, provider: props.provider.id } },
+      });
+      if (result.error) throw new RequestFailed(result.response.status, result.error);
+    },
+    onSuccess: () => {
+      setError(null);
+      setSaved(false);
+      void invalidate();
     },
     onError: (err) => setError(message(err)),
   });
@@ -583,6 +619,26 @@ function OneApp(props: { workspaceId: string; provider: ConnectionProviderRow })
       <p className="text-sm text-fg-muted">
         {t("connections.callbackUrl")}: <code>{props.provider.callback_url}</code>
       </p>
+      {app ? (
+        <div data-testid="app-registered" className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="min-w-0 break-all">
+            {t(app.has_secret ? "connections.appIs" : "connections.appIsPublic", {
+              id: app.client_id,
+            })}
+          </span>
+          {props.canAdmin && !app.instance ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={t("connections.appRemove", { name: props.provider.name })}
+              disabled={forget.isPending}
+              onClick={() => forget.mutate()}
+            >
+              {t("settings.removeShort")}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-end gap-2">
         <Field id={`${id}-client`} label={t("connections.clientId")}>
           {(control) => (
@@ -596,7 +652,11 @@ function OneApp(props: { workspaceId: string; provider: ConnectionProviderRow })
             />
           )}
         </Field>
-        <Field id={`${id}-secret`} label={t("connections.clientSecret")}>
+        <Field
+          id={`${id}-secret`}
+          label={t("connections.clientSecret")}
+          hint={app?.has_secret ? t("connections.appSecretKept") : undefined}
+        >
           {(control) => (
             <Input
               {...control}

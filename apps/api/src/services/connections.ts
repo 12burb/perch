@@ -86,6 +86,7 @@ import {
   allConnections,
   deleteConnection,
   deleteGrant,
+  deleteOauthClient,
   findGrant,
   findOauthClient,
   getConnection,
@@ -94,6 +95,7 @@ import {
   leaversConnections,
   listConnections,
   listGrants,
+  listOauthClients,
   markRefreshed,
   nameConnectionServer,
   personalConnections,
@@ -758,23 +760,65 @@ export class ConnectionsService {
     return { url: started.url, state: started.state, lane: choice.lane };
   }
 
-  /** The pre-registered lane (spec §3.5): an app this workspace registered with a provider. */
+  /**
+   * The pre-registered lane (spec §3.5): an app this workspace registered with a provider. Saving
+   * the same app again without its secret keeps the one it has, since every refresh needs it.
+   */
   async registerApp(input: {
     workspaceId: string;
     provider: string;
     clientId: string;
     clientSecret?: string;
+    by: ActorContext;
   }): Promise<OauthClient> {
     this.manifest(input.provider);
-    return upsertOauthClient(this.deps.db, {
-      workspaceId: input.workspaceId,
-      provider: input.provider,
-      clientId: input.clientId.trim(),
-      ciphertextSecret: input.clientSecret
-        ? await this.deps.vault.encrypt(input.clientSecret, AAD(input.workspaceId))
-        : null,
-      redirectUri: this.callback(input.provider),
+    const { workspaceId, provider } = input;
+    const clientId = input.clientId.trim();
+    const secret = input.clientSecret?.trim();
+    for (const [field, value] of [
+      ["client_id", clientId],
+      ["client_secret", secret],
+    ] as const) {
+      if (value !== undefined && !sendable(value)) {
+        throw PerchError.validation(
+          `the ${field} is empty, or has a space or an invisible character in it; copy it again`,
+          { field },
+        );
+      }
+    }
+    const before = (await this.apps(workspaceId)).find(
+      (one) => one.provider === provider && one.workspaceId === workspaceId,
+    );
+    const kept = before?.clientId === clientId ? before.ciphertextSecret : null;
+    const row = await upsertOauthClient(this.deps.db, {
+      workspaceId,
+      provider,
+      clientId,
+      ciphertextSecret: secret ? await this.deps.vault.encrypt(secret, AAD(workspaceId)) : kept,
+      redirectUri: this.callback(provider),
     });
+    await this.appsChanged(workspaceId, input.by);
+    return row;
+  }
+
+  /** The apps a sign-in here can use: the workspace's own, and the instance's behind them. */
+  apps(workspaceId: string): Promise<OauthClient[]> {
+    return listOauthClients(this.deps.db, workspaceId);
+  }
+
+  /** Forgets the workspace's app. What was signed in to through it can no longer be renewed. */
+  async forgetApp(workspaceId: string, provider: string, by: ActorContext): Promise<boolean> {
+    const gone = await deleteOauthClient(this.deps.db, workspaceId, provider);
+    if (gone) await this.appsChanged(workspaceId, by);
+    return gone;
+  }
+
+  private async appsChanged(workspaceId: string, by: ActorContext): Promise<void> {
+    await this.deps.bus.publish(
+      "workspace.updated",
+      { workspaceId, changes: ["oauth_clients"] },
+      by,
+    );
   }
 
   /** Forgets authorizations nobody came back from, so the map cannot grow without bound. */

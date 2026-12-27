@@ -892,6 +892,20 @@ describe("MCP attach for bots (task 3.6)", () => {
     expect((await bot.ask(robin.cookie, [{ text: "No." }])).offered).toBe(false);
   }, 60_000);
 
+  test("the tools a grant can be for are asked of the connection's own server", async () => {
+    const list = (id: string) =>
+      call(`/api/workspaces/${ws}/connections/${id}/tools`, robin.cookie);
+    const { status, text, body } = await list(connectionId);
+    expect(status, text).toBe(200);
+    expect(body).toEqual({
+      tools: [
+        { name: "create_issue", description: "Open an issue" },
+        { name: "list_issues", description: "Issues on a repository" },
+      ],
+    });
+    expect((await list(crypto.randomUUID())).status).toBe(404);
+  }, 30_000);
+
   test("a grant given again keeps the limits it is not told to change", async () => {
     const bot = await reporter("limited", connectionId);
     type Limits = {

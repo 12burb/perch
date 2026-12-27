@@ -352,6 +352,19 @@ export async function upsertOauthClient(
   return row;
 }
 
+/** Forgets the workspace's own app for a provider. The instance's, if there is one, is not its. */
+export async function deleteOauthClient(
+  db: Db,
+  workspaceId: string,
+  provider: string,
+): Promise<boolean> {
+  const rows = await db
+    .delete(oauthClients)
+    .where(and(eq(oauthClients.workspaceId, workspaceId), eq(oauthClients.provider, provider)))
+    .returning({ id: oauthClients.id });
+  return rows.length > 0;
+}
+
 export function listOauthClients(db: Db, workspaceId: string): Promise<OauthClient[]> {
   return db
     .select()
