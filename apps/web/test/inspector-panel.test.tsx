@@ -25,12 +25,16 @@ const realPost = api.POST;
 let written: unknown[] = [];
 let told: unknown[][] = [];
 let opened: unknown[][] = [];
+/** What the page has at the element's place when a write asks; undefined from a page that says nothing. */
+let here: Selection | null | undefined;
 let pick: (selection: Selection) => Promise<void> = async () => {};
 
 beforeEach(() => {
   written = [];
   told = [];
   opened = [];
+  unwritten.clear();
+  here = undefined;
   Reflect.set(api, "POST", async (_path: string, { body }: { body: unknown }) => {
     written.push(body);
     const data = { path: "src/App.tsx", changed: ["text"], diff: "+ it" };
@@ -39,6 +43,7 @@ beforeEach(() => {
 });
 afterEach(() => void Reflect.set(api, "POST", realPost));
 
+const unwritten: InspectorState["unwritten"] = new Map();
 function Panel() {
   const [selection, setSelection] = useState<Selection | null>(null);
   pick = (next) => act(async () => setSelection(next));
@@ -54,6 +59,8 @@ function Panel() {
     reveal() {},
     select: (path) => told.push(["select", path]),
     tweak: (path, change) => told.push(["tweak", path, change]),
+    now: async () => here,
+    unwritten,
     clearStrip() {},
   };
   return (
@@ -136,5 +143,82 @@ test("a row of the tree selects, and the source opens where the element is", asy
   await pick({ ...button, source: null });
   expect(pane.text()).toContain("not published yet");
   expect(cannotWrite(pane)).toBe(true);
+  await pane.unmount();
+});
+
+test("what was typed can still be written after a look at another element", async () => {
+  const pane = await open();
+  const other = { ...button, path: [0, 2], source: "src/App.tsx:20:5" };
+  await pick(button);
+  await typeInto(pane.all("textarea")[0], "Subscribe now");
+  await pick(other);
+  expect(cannotWrite(pane)).toBe(true);
+  // The page says what was typed, and the file still does not.
+  await pick({ ...button, editable: "Subscribe now" });
+  expect(pane.all("textarea")[0]?.value).toBe("Subscribe now");
+  expect(cannotWrite(pane)).toBe(false);
+  await fire(named(pane, "Write to source"), "onClick");
+  await settled();
+  expect(written).toEqual([{ source: button.source, text: "Subscribe now" }]);
+
+  // Written, so there is nothing to come back to.
+  await pick(other);
+  await pick({ ...button, editable: "Subscribe now" });
+  expect(cannotWrite(pane)).toBe(true);
+  await pane.unmount();
+});
+
+test("a text that was emptied can be typed again, also when its element is picked again", async () => {
+  const pane = await open();
+  await pick(button);
+  await typeInto(pane.all("textarea")[0], "");
+  for (const away of [false, true]) {
+    if (away) await pick({ ...button, path: [0, 2] });
+    // An element with nothing in it has no piece of text to report.
+    await pick({ ...button, editable: null });
+    expect(pane.all("textarea")[0]?.hasAttribute("disabled")).toBe(false);
+    expect(pane.all("textarea")[0]?.value).toBe("");
+    expect(cannotWrite(pane)).toBe(false);
+  }
+  await pane.unmount();
+});
+
+test("a write goes to where the element is now, and nowhere when that is another one", async () => {
+  const pane = await open();
+  const alerts = () => pane.all("span").filter((one) => one.getAttribute("role") === "alert");
+  await pick(button);
+  await typeInto(pane.all("input")[0], "p-2");
+  // Three lines were added above it since it was picked.
+  here = { ...button, classes: ["p-2"], source: "src/App.tsx:15:5" };
+  await fire(named(pane, "Write to source"), "onClick");
+  await settled();
+  expect(written).toEqual([{ source: "src/App.tsx:15:5", class_name: "p-2" }]);
+
+  // An emptied element reports no text, and is the same one all the same.
+  await typeInto(pane.all("textarea")[0], "");
+  here = { ...button, classes: ["p-2"], editable: null, source: "src/App.tsx:15:5" };
+  await fire(named(pane, "Write to source"), "onClick");
+  await settled();
+  expect(written.at(-1)).toEqual({ source: "src/App.tsx:15:5", text: "" });
+  await typeInto(pane.all("textarea")[0], "Subscribe");
+
+  await typeInto(pane.all("input")[0], "p-3");
+  for (const moved of [
+    null,
+    { ...button, classes: ["p-3"], tag: "a", source: "src/App.tsx:15:5" },
+    { ...button, classes: ["p-3"], editable: "Cancel", source: "src/App.tsx:15:5" },
+    { ...button, classes: ["m-1"], source: "src/App.tsx:15:5" },
+    { ...button, classes: ["p-3"], source: "src/Other.tsx:12:5" },
+  ]) {
+    here = moved;
+    await fire(named(pane, "Write to source"), "onClick");
+    await settled();
+    expect(alerts()[0]?.textContent).toContain("Pick it again");
+  }
+  expect(written).toHaveLength(2);
+
+  // And that was about that element, not about the next one.
+  await pick({ ...button, path: [0, 2], source: "src/App.tsx:20:5" });
+  expect(alerts()).toEqual([]);
   await pane.unmount();
 });

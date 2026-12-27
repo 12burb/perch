@@ -202,6 +202,11 @@ test("change an element's words and classes in the panel, and they are in its fi
   ).toEqual([]);
 
   const write = panel.getByRole("button", { name: "Write to source" });
+  // A look at another element, and back: what was typed is still there to write.
+  await panel.getByRole("button", { name: "h1 Newsletter" }).click();
+  await expect(write).toBeDisabled();
+  await row.click();
+  await expect(text).toHaveValue("Subscribe to our list");
   await write.click();
   await expect(panel.getByTestId("tweak-diff")).toContainText('+      className="p-1 font-bold"');
   await expect(write).toBeDisabled();

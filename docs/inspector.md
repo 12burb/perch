@@ -93,7 +93,8 @@ and never a picture of the browser saying so.
 With an element selected, the panel gives you its **Text** and its **Classes**. Typing in either
 changes the page as you type — the preview is a page, and changing a page is cheap. Nothing has been
 written anywhere yet. **Text** is there for an element that holds one piece of text and nothing else; in
-any other there is no one text to change.
+any other there is no one text to change. Look at another element and come back, and what you typed is still
+there to write, for as long as the page is.
 
 **Write to source** is the other half:
 
@@ -104,7 +105,9 @@ POST /api/workspaces/{ws}/projects/{p}/element-edit  {source, class_name?, text?
 
 It takes the element's own `data-perch-src`, so you never say which file or which line. That is what
 makes it deterministic: there is no model, and no guess about which `<div className="p-2">` was
-meant. Given the file and the position, it finds the opening tag and changes the one attribute or
+meant. When something was added above the element since you picked it, the page says where it is now, and
+that is where the change goes; when the page has another element in its place, nothing is written and the
+panel asks you to pick it again. Given the file and the position, it finds the opening tag and changes the one attribute or
 the one piece of text it was asked to. The diff comes back with it, and the panel shows it.
 
 **It refuses more than it attempts**, which is the point:

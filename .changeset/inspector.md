@@ -31,6 +31,8 @@ wait for a port that the project does not name.
 Also:
 
 - When a dev server comes up while you are in the editor, Perch says so and opens the Preview for you.
+- What you typed about one element is still there to write after a look at another, and it goes to where
+  the element is now when lines were added above it.
 - Where an element was written is a button that opens the file at that line.
 - The Elements tree works from the keyboard and by touch: pressing a row selects the element.
 - ⌘⇧C pressed inside the page opens the panel too, and Inspect stays on when the page reloads.

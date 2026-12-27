@@ -8927,7 +8927,8 @@ written down as left out.
   is picked, and what has been typed about it are the pane's. The page asks for the shortcut's sake, is
   told on every load, and sends nothing back for a tweak. The text to edit is a field of its own, whole, and
   only there when it is the element's one text node: more than one belong to React separately, and
-  putting one in their place would take them away from it.
+  putting one in their place would take them away from it. A write first asks the page where the element is
+  now, because its file may have changed above it, and is given up when the page has another one there.
 - **The page's policy is widened by one script and by nothing else.** By the response's nonce, or by the
   script's address where the policy allows inline scripts, because a nonce would take those away.
 - **A page the browser could not load, and a request that nobody answered, are failures** in a visit, with

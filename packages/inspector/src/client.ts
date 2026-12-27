@@ -49,6 +49,8 @@ export type ClientMessage =
   | { source: typeof CLIENT_MESSAGE; nonce: string; type: "toggle" }
   | { source: typeof CLIENT_MESSAGE; nonce: string; type: "tree"; tree: ElementNode }
   | { source: typeof CLIENT_MESSAGE; nonce: string; type: "select"; selection: Selection }
+  /** The answer to `now`: null when nothing stands there any more. */
+  | { source: typeof CLIENT_MESSAGE; nonce: string; type: "now"; selection: Selection | null }
   | { source: typeof CLIENT_MESSAGE; nonce: string; type: "console"; line: ConsoleLine }
   | { source: typeof CLIENT_MESSAGE; nonce: string; type: "request"; request: FailedRequest };
 
@@ -59,6 +61,8 @@ export type HostMessage =
   | { source: typeof HOST_MESSAGE; nonce: string; type: "reveal"; path: number[] }
   /** A row of the Elements tree, pressed: answered with that element's selection. */
   | { source: typeof HOST_MESSAGE; nonce: string; type: "select"; path: number[] }
+  /** What stands at a path just now. The page may have changed since the element there was picked. */
+  | { source: typeof HOST_MESSAGE; nonce: string; type: "now"; path: number[] }
   /**
    * A tweak, applied in the page before anybody writes it to source (spec §5.6 "applied
    * instantly"; task 3.21). The page is the thing being looked at, so it changes first; the file
@@ -432,7 +436,10 @@ function client(nonce: string, origin: string): void {
     else if (data.type === "tree") sendTree();
     else if (data.type === "reveal") outline(at(data.path ?? []));
     else if (data.type === "select") select(at(data.path ?? []));
-    else if (data.type === "tweak") tweak(data);
+    else if (data.type === "now") {
+      const element = at(data.path ?? []);
+      send({ type: "now", selection: element && describe(element) });
+    } else if (data.type === "tweak") tweak(data);
   });
 
   win.addEventListener("mousemove", onMove as (event: never) => void, true);

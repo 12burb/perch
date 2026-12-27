@@ -304,6 +304,7 @@
   "inspect.text": "Text",
   "inspect.classes": "Classes",
   "inspect.write": "Write to source",
+  "inspect.moved": "The page has changed since you picked this. Pick it again, then write it.",
   "inspect.noText": "Holds no single piece of text",
   "inspect.openSource": "Open {source}",
   "pr.title": "Pull requests",

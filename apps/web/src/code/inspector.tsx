@@ -84,6 +84,10 @@ export type InspectorState = {
   select: (path: number[]) => void;
   /** Change the selected element where it stands (task 3.21); the file catches up afterwards. */
   tweak: (path: number[], change: { className?: string; text?: string }) => void;
+  /** What the page has at a path just now, null for nothing; undefined when it does not answer. */
+  now: (path: number[]) => Promise<Selection | null | undefined>;
+  /** What the file says of each element that has been typed about in this page and not written. */
+  unwritten: Map<string, Picked>;
   clearStrip: () => void;
 };
 
@@ -113,6 +117,8 @@ export function useInspector(
   const [failures, setFailures] = useState<FailedRequest[]>([]);
   const [nonce, setNonce] = useState("");
   const [loads, setLoads] = useState(0);
+  const answer = useRef<((selection: Selection | null) => void) | null>(null);
+  const { current: unwritten } = useRef(new Map<string, Picked>());
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `key` is the signal, not a value read
   useEffect(() => {
@@ -122,7 +128,8 @@ export function useInspector(
     setLines([]);
     setFailures([]);
     setNonce("");
-  }, [key]);
+    unwritten.clear();
+  }, [key, unwritten]);
 
   useEffect(() => {
     function onMessage(event: MessageEvent) {
@@ -144,9 +151,12 @@ export function useInspector(
         setNonce(data.nonce);
         setReady(true);
         setLoads((count) => count + 1);
+        // A new page has none of what was typed into the last one.
+        unwritten.clear();
       } else if (data.type === "toggle") setOn((value) => !value);
       else if (data.type === "tree" && data.tree) setTree(data.tree);
       else if (data.type === "select" && data.selection) setSelection(data.selection);
+      else if (data.type === "now") answer.current?.(data.selection ?? null);
       else if (data.type === "console" && data.line) {
         const line = data.line;
         setLines((previous) => [...previous, line].slice(-100));
@@ -157,7 +167,7 @@ export function useInspector(
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [frame]);
+  }, [frame, unwritten]);
 
   const post = useCallback(
     (message: Record<string, unknown>) => {
@@ -191,12 +201,39 @@ export function useInspector(
       post({ type: "tweak", path, ...change }),
     [post],
   );
+  const now = useCallback(
+    (path: number[]) =>
+      new Promise<Selection | null | undefined>((resolve) => {
+        answer.current = (selection) => {
+          // One that came too late for the question before this is not this one's.
+          if (!selection || selection.path.join() === path.join()) resolve(selection);
+        };
+        // A page that was loaded before Perch was updated has never heard the question.
+        setTimeout(() => resolve(undefined), 1_000);
+        post({ type: "now", path });
+      }),
+    [post],
+  );
   const clearStrip = useCallback(() => {
     setLines([]);
     setFailures([]);
   }, []);
 
-  return { on, ready, tree, selection, lines, failures, toggle, reveal, select, tweak, clearStrip };
+  return {
+    on,
+    ready,
+    tree,
+    selection,
+    lines,
+    failures,
+    toggle,
+    reveal,
+    select,
+    tweak,
+    now,
+    unwritten,
+    clearStrip,
+  };
 }
 
 /** The Elements tree, the selected element, and the strip — the panel §5.6 describes. */
@@ -248,7 +285,7 @@ export function InspectorPanel(props: {
             workspaceId={props.workspaceId}
             projectId={props.projectId}
             selection={state.selection}
-            onTweak={state.tweak}
+            state={state}
           />
           <ul className="flex flex-wrap gap-1">
             {state.selection.attributes.slice(0, 8).map((one) => (
@@ -350,15 +387,46 @@ function SourceLink(props: { source: string; onOpenPath: (path: string, line: nu
   );
 }
 
-type Edit = { source: string; class_name?: string; text?: string };
+type Edit = { class_name?: string; text?: string };
 
 /** What a tweak starts from: which element, and what it says while nothing has been typed. */
-function asPicked(selection: Selection) {
+type Picked = {
+  where: string;
+  /** Null when there is no one piece of text to change. */
+  text: string | null;
+  classes: string;
+};
+
+function asPicked(selection: Selection): Picked {
   return {
     where: `${selection.path.join(".")} ${selection.source}`,
-    text: selection.editable ?? "",
+    text: selection.editable,
     classes: selection.classes.join(" "),
   };
+}
+
+/** The page has something else where the element was, or nothing: there is no telling where it went. */
+class Moved extends Error {}
+
+/** `src/app.tsx:42:7`: the file, and where in it. */
+const fileOf = (source: string | null) => (source ?? "").replace(/(:\d+)+$/, "");
+
+/**
+ * Where to write to. The file may have changed above the element since it was picked, and the page says
+ * where it is now; but only when it is still the same one, which looks as it did or as it was made to.
+ */
+function sourceNow(picked: Selection, here: Selection | null | undefined, looks: Picked[]): string {
+  const source = picked.source ?? "";
+  // The page did not say.
+  if (here === undefined || here?.source === source) return source;
+  const same =
+    here?.source &&
+    here.tag === picked.tag &&
+    fileOf(here.source) === fileOf(source) &&
+    looks.some((one) => (one.text ?? "") === (here.editable ?? "")) &&
+    looks.some((one) => one.classes.trim().split(/\s+/).join(" ") === here.classes.join(" "));
+  if (!same) throw new Moved();
+  return here.source ?? source;
 }
 
 /**
@@ -372,9 +440,10 @@ function Tweak(props: {
   workspaceId: string;
   projectId: string;
   selection: Selection;
-  onTweak: (path: number[], change: { className?: string; text?: string }) => void;
+  state: Pick<InspectorState, "tweak" | "now" | "unwritten">;
 }) {
   const { selection } = props;
+  const { tweak, now: whatIs, unwritten } = props.state;
   /** What the file is taken to say. The page says what has been typed, which is not the same. */
   const [saved, setSaved] = useState(() => asPicked(selection));
   const [text, setText] = useState(saved.text);
@@ -383,45 +452,64 @@ function Tweak(props: {
   const changed = text !== saved.text || classes !== saved.classes;
   const typed = useRef({ where: saved.where, changed });
   typed.current = { where: saved.where, changed };
+  // Somebody who looks at another element comes back to one whose page is ahead of its file.
+  useEffect(() => {
+    if (changed) unwritten.set(saved.where, saved);
+    else unwritten.delete(saved.where);
+  }, [changed, saved, unwritten]);
+
+  const { ask, question } = useDiscardQuestion(props.projectId);
+  const write = useMutation({
+    mutationFn: async (asked: {
+      picked: Selection;
+      was: Picked;
+      now: Picked;
+      edit: Edit;
+      dropped: Dropped;
+    }) => {
+      const { picked, was, now, edit } = asked;
+      const source = sourceNow(picked, await whatIs(picked.path), [now, was]);
+      return unwrap(
+        await api.POST("/api/workspaces/{ws}/projects/{project}/element-edit", {
+          params: { path: { ws: props.workspaceId, project: props.projectId } },
+          body: { source, ...edit },
+        }),
+      );
+    },
+    onSuccess: (result, { now, dropped }) => {
+      unwritten.delete(now.where);
+      if (typed.current.where === now.where) {
+        setApplied({ path: result.path, diff: result.diff });
+      }
+      setSaved((current) => (current.where === now.where ? now : current));
+      const stale = replaceable(props.projectId, [result.path], dropped);
+      useEditorStore.getState().reload(props.projectId, stale);
+    },
+  });
+  const { reset: forget } = write;
 
   // A new element is a new pair of fields; the page's own words, not the last element's. The same one
   // picked again keeps what was typed: the page already shows it, and the file does not have it yet.
   useEffect(() => {
     const picked = asPicked(selection);
     if (typed.current.changed && typed.current.where === picked.where) return;
-    setSaved(picked);
-    setText(picked.text);
+    const file = unwritten.get(picked.where) ?? picked;
+    setSaved(file);
+    // One that was emptied has no piece of text to report, and may be given one again.
+    setText(picked.text ?? (file.text === null ? null : ""));
     setClasses(picked.classes);
     setApplied(null);
-  }, [selection]);
+    forget();
+  }, [selection, unwritten, forget]);
 
-  const { ask, question } = useDiscardQuestion(props.projectId);
-  const write = useMutation({
-    mutationFn: async ({ body }: { now: typeof saved; body: Edit; dropped: Dropped }) =>
-      unwrap(
-        await api.POST("/api/workspaces/{ws}/projects/{project}/element-edit", {
-          params: { path: { ws: props.workspaceId, project: props.projectId } },
-          body,
-        }),
-      ),
-    onSuccess: (result, { now, dropped }) => {
-      setApplied({ path: result.path, diff: result.diff });
-      setSaved((current) => (current.where === now.where ? now : current));
-      const stale = replaceable(props.projectId, [result.path], dropped);
-      useEditorStore.getState().reload(props.projectId, stale);
-    },
-  });
   const press = async () => {
-    const source = selection.source ?? "";
     const now = { where: saved.where, text, classes };
-    const body = {
-      source,
+    const edit = {
       ...(classes === saved.classes ? {} : { class_name: classes }),
-      ...(text === saved.text ? {} : { text }),
+      ...(text === null || text === saved.text ? {} : { text }),
     };
-    // `src/app.tsx:42:7`: the file, and where in it.
-    const dropped = await ask([source.replace(/(:\d+)+$/, "")]);
-    if (dropped) write.mutate({ now, body, dropped });
+    const dropped = await ask([fileOf(selection.source)]);
+    if (dropped) write.mutate({ picked: selection, was: saved, now, edit, dropped });
   };
 
   return (
@@ -429,14 +517,14 @@ function Tweak(props: {
       <label className="flex items-center gap-2">
         <span className="w-14 shrink-0 text-fg-muted">{t("inspect.text")}</span>
         <textarea
-          rows={text.length > 60 ? 3 : 1}
+          rows={(text ?? "").length > 60 ? 3 : 1}
           className="min-w-0 flex-1 rounded border border-border bg-surface px-1 py-0.5"
-          value={text}
-          disabled={selection.editable === null}
-          placeholder={selection.editable === null ? t("inspect.noText") : undefined}
+          value={text ?? ""}
+          disabled={saved.text === null}
+          placeholder={saved.text === null ? t("inspect.noText") : undefined}
           onChange={(event) => {
             setText(event.target.value);
-            props.onTweak(selection.path, { text: event.target.value });
+            tweak(selection.path, { text: event.target.value });
           }}
         />
       </label>
@@ -447,7 +535,7 @@ function Tweak(props: {
           value={classes}
           onChange={(event) => {
             setClasses(event.target.value);
-            props.onTweak(selection.path, { className: event.target.value });
+            tweak(selection.path, { className: event.target.value });
           }}
         />
       </label>
@@ -464,8 +552,10 @@ function Tweak(props: {
           <span className="truncate font-mono text-xs text-success">{applied.path}</span>
         ) : null}
         {write.error ? (
-          <span role="alert" className="truncate text-xs text-danger">
-            {write.error instanceof RequestFailed ? write.error.message : t("common.error")}
+          <span role="alert" className="min-w-0 break-words text-xs text-danger">
+            {write.error instanceof RequestFailed
+              ? write.error.message
+              : t(write.error instanceof Moved ? "inspect.moved" : "common.error")}
           </span>
         ) : null}
       </span>

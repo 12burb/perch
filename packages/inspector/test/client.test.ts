@@ -40,7 +40,7 @@ class Element {
   parentElement: Element | null = null;
   readonly childNodes: (Element | { nodeType: 3; text: string })[] = [];
   readonly nodeType = 1;
-  readonly attributes = new Map<string, string>();
+  private readonly said = new Map<string, string>();
   readonly style: Record<string, string> = {};
   shown = 0;
   id = "";
@@ -48,8 +48,11 @@ class Element {
   get children() {
     return this.childNodes.filter((one) => one instanceof Element);
   }
+  get attributes() {
+    return [...this.said].map(([name, value]) => ({ name, value }));
+  }
   get classList() {
-    return (this.attributes.get("class") ?? "").split(" ").filter(Boolean);
+    return (this.said.get("class") ?? "").split(" ").filter(Boolean);
   }
   get textContent(): string {
     return this.childNodes
@@ -69,9 +72,9 @@ class Element {
     }
     return this;
   }
-  getAttribute = (name: string) => this.attributes.get(name) ?? null;
-  hasAttribute = (name: string) => this.attributes.has(name);
-  setAttribute = (name: string, value: string) => void this.attributes.set(name, value);
+  getAttribute = (name: string) => this.said.get(name) ?? null;
+  hasAttribute = (name: string) => this.said.has(name);
+  setAttribute = (name: string, value: string) => void this.said.set(name, value);
   getBoundingClientRect = () => ({ top: 0, left: 0, width: 10, height: 10 });
   scrollIntoView = () => {
     this.shown += 1;
@@ -184,6 +187,17 @@ describe("the client in a page", () => {
     expect(button.textContent).toBe("Subscribe ");
     expect(button.getAttribute("class")).toBe("p-2 ");
     expect(it.sent).toHaveLength(before);
+  });
+
+  test("the pane can ask what stands at a place, without anything moving", () => {
+    const button = new Element("BUTTON").append("Go");
+    const it = page(button);
+    button.setAttribute("data-perch-src", "a.tsx:3:4");
+    it.tell({ type: "now", path: [0] });
+    expect(it.last("now")?.selection).toMatchObject({ tag: "button", source: "a.tsx:3:4" });
+    expect(button.shown).toBe(0);
+    it.tell({ type: "now", path: [7] });
+    expect(it.last("now")?.selection).toBeNull();
   });
 
   test("a row of the tree is an element to select, and Perch's own are not in it", () => {

@@ -179,6 +179,8 @@ test("an element edit asks before it writes to a file with unsaved typing", asyn
     reveal() {},
     select() {},
     tweak() {},
+    now: async () => undefined,
+    unwritten: new Map(),
     clearStrip() {},
   };
   const panel = createElement(InspectorPanel, {
