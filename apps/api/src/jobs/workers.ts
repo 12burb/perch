@@ -3,12 +3,14 @@
  * are Perch's rather than somebody's (the nightly backup, the audit retention). The `api` and `worker`
  * entrypoints and laptop mode all start these, so what the settings promise runs wherever Perch does
  * (ADR-0224). A worker runs its jobs one after the other, and an index pass can take minutes, so passes
- * have one to themselves: a bot's nine o'clock does not wait for somebody's repository (ADR-0212).
+ * have one to themselves: a bot's nine o'clock does not wait for somebody's repository (ADR-0212), nor
+ * for a provider that is slow to say how a deploy is going (ADR-0223).
  */
-import type { Queue } from "@perch/jobs";
+import type { JobPayload, Queue } from "@perch/jobs";
 import type { Deps } from "../context.ts";
 import { AUDIT_QUEUE } from "../services/audit.ts";
 import { BACKUPS_QUEUE } from "../services/backups.ts";
+import { DEPLOYS_QUEUE } from "../services/deploys.ts";
 import { REPO_INDEX_QUEUE } from "../services/repo-index.ts";
 import {
   auditJobHandlers,
@@ -33,11 +35,12 @@ export async function startInstanceWorkers(deps: Deps): Promise<StopWorkers> {
       ...repoIndexJobHandlers(deps),
       ...backupJobHandlers(deps),
       ...auditJobHandlers(deps),
+      [DEPLOYS_QUEUE]: (job) => deps.deploys.follow(job.payload as JobPayload),
     },
   });
 }
 
-/** Starts the two: one on these queues, and one on the index's. */
+/** Starts them: one on these queues, one on the index's, and one that asks providers about deploys. */
 export function startWorkers(
   queue: Queue,
   options: { queues: readonly string[]; handlers: JobHandlers },
@@ -46,6 +49,7 @@ export function startWorkers(
   const workers = [
     queue.worker({ queues: [...options.queues], handlers }),
     queue.worker({ queues: [REPO_INDEX_QUEUE], handlers }),
+    queue.worker({ queues: [DEPLOYS_QUEUE], handlers, concurrency: 4, pollIntervalMs: 2_000 }),
   ];
   for (const worker of workers) worker.start();
   return async () => {

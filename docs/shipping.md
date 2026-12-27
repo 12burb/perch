@@ -21,9 +21,14 @@ deploy, so the build runs where the provider's builds run and nothing is uploade
 
 There is no deployments table. The **card posted in the channel is the deploy**: it carries the
 provider, the deployment's id, the branch, where it got to, and the preview URL once there is one.
-The panel keeps asking the provider while the build runs and rewrites that same card, so the thread
-fills itself in — the message says *Building* when it is posted and *Ready* with the URL when the
-build finishes, without a second message under it.
+Perch asks the provider while the build runs and rewrites that same card, whether or not anybody has the
+panel open, so the thread fills itself in — the message says *Building* when it is posted and *Ready*
+with the URL when the build finishes, without a second message under it.
+
+It asks every five seconds at first and once a minute later, for three hours at most, on the connection
+the deploy was made on. It stops when the card is deleted, when that connection is removed, and when
+whoever deployed is not in the workspace any more. A restart of Perch does not end it. The panel keeps
+the last deploy of each project while the tab of your browser is open, with **Check again** on it.
 
 That means scrolling back to a deploy from last week shows what happened, not what somebody hoped
 would happen. It also means a deploy is discussed where everything else is: in the thread under its

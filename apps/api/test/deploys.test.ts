@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
-import { projects } from "@perch/db";
-import { eq } from "drizzle-orm";
+import { jobs, projects } from "@perch/db";
+import type { JobPayload } from "@perch/jobs";
+import { eq, sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { readTables } from "../src/services/db-browser.ts";
+import { DEPLOYS_QUEUE } from "../src/services/deploys.ts";
 import { isReadOnlySql, sqlRefusal } from "../src/services/read-only-sql.ts";
 import { bootTestApp } from "../src/testing.ts";
 import {
@@ -222,6 +224,59 @@ describe("deploys and the database panel (task 2.15)", () => {
     // The connection's token went to the provider and nowhere else.
     expect(vercel.seen.every((one) => one.auth === `Bearer ${vercel.token}`)).toBe(true);
     expect(JSON.stringify(after.body)).not.toContain(vercel.token);
+  }, 60_000);
+
+  test("a card in a channel follows its build with nobody at the panel", async () => {
+    const heard: string[] = [];
+    const quiet = booted.bus.subscribeTopic(`ws:${ws}`, (event) => {
+      if (event.type === "message.updated") heard.push(event.type);
+    });
+    const { body: deploy } = (await call(
+      `/api/workspaces/${ws}/projects/${projectId}/deploys`,
+      cookie,
+      {
+        method: "POST",
+        json: { connection_id: vercelId, channel_id: channelId, target: "preview" },
+      },
+    )) as { body: Deployment };
+    const worker = booted.queue.worker({
+      queues: [DEPLOYS_QUEUE],
+      handlers: { [DEPLOYS_QUEUE]: (job) => booted.deploys.follow(job.payload as JobPayload) },
+    });
+    const mine = sql`${jobs.payload}->>'messageId' = ${deploy.message_id}`;
+    /** The time until the next look, gone by. */
+    const later = async () => {
+      await booted.db.db
+        .update(jobs)
+        .set({ runAt: new Date(0) })
+        .where(mine);
+      return worker.tick();
+    };
+    const card = async () => {
+      const { body } = (await call(
+        `/api/workspaces/${ws}/channels/${channelId}/messages`,
+        cookie,
+      )) as { body: { messages: MessageRow[] } };
+      return body.messages.find((row) => row.id === deploy.message_id)?.blocks[0];
+    };
+
+    // Still going, and a provider that is away for a moment: it is looked at again.
+    expect(await later()).not.toBeNull();
+    expect(await card()).toMatchObject({ state: "building" });
+    vercel.away = true;
+    expect(await later()).not.toBeNull();
+    vercel.away = false;
+
+    vercel.finish(deploy.id, "nest-followed.vercel.app");
+    expect(await later()).not.toBeNull();
+    expect(await card()).toMatchObject({
+      state: "ready",
+      url: "https://nest-followed.vercel.app",
+    });
+    expect(heard).toEqual(["message.updated"]);
+    quiet();
+    // It has ended, so nobody is asked again.
+    expect(await later()).toBeNull();
   }, 60_000);
 
   test("a card goes into a channel the caller can see, and nowhere else", async () => {

@@ -191,7 +191,8 @@ its commands run in its worktree; a branch that is checked out nowhere fails, be
 run them on. The preview serves the project's own directory, so the routes are looked at only for the
 branch that is checked out there; for one in a worktree the checklist says that they were not.
 
-`block` refuses the push with the checklist (`409`); `warn` pushes and returns it anyway; absent is
+`block` refuses the push with the checklist (`409`); `warn` pushes and returns it anyway. The Git panel
+shows the checklist under the buttons in both cases, for **Push** and for **Open PR**. Absent is
 off, because a suite and a browser on every push is a choice a project makes rather than one it
 discovers from its bill.
 

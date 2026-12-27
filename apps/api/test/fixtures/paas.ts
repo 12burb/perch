@@ -18,6 +18,8 @@ export type StandInVercel = {
   seen: { method: string; path: string; auth: string | null }[];
   /** What each deployment was asked for, so a test can prove the ref and target went out. */
   created: { name: string; target: string; ref: string; repo: string; org: string }[];
+  /** While it is, every request is a 503. */
+  away: boolean;
   /** Make the next read of this deployment say it is ready. */
   finish(id: string, url: string): void;
   stop(): void;
@@ -50,6 +52,7 @@ export function startStandInVercel(options: StandInVercelOptions = {}): StandInV
       const url = new URL(request.url);
       const auth = request.headers.get("authorization");
       seen.push({ method: request.method, path: url.pathname, auth });
+      if (stand.away) return Response.json({ error: { message: "away" } }, { status: 503 });
       if (auth !== `Bearer ${token}`) {
         return Response.json({ error: { message: "Not authorized" } }, { status: 403 });
       }
@@ -107,17 +110,19 @@ export function startStandInVercel(options: StandInVercelOptions = {}): StandInV
 
   origin = `http://127.0.0.1:${server.port}`;
 
-  return {
+  const stand: StandInVercel = {
     url: origin,
     token,
     seen,
     created,
+    away: false,
     finish(id, url) {
       const row = deployments.get(id);
       if (row) deployments.set(id, { ...row, readyState: "READY", url });
     },
     stop: () => server.stop(true),
   };
+  return stand;
 }
 
 export type StandInSupabase = {

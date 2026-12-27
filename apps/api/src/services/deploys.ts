@@ -6,7 +6,8 @@
  * project's current branch and posts a card in a channel with where it got to. The card is the
  * record — there is no deployments table (spec §6 has none) — so refreshing rewrites the card in
  * place and the thread always says the truth, which is also what somebody scrolling back tomorrow
- * reads.
+ * reads. Perch asks the provider until the build has ended (ADR-0223): whoever looks at the card is in
+ * the channel, and there is nobody there to ask for them.
  *
  * The connection's token is minted for each call and goes nowhere else (AGENTS.md §1.6).
  */
@@ -14,9 +15,12 @@
 import type { Bus } from "@perch/bus";
 import { apiBaseOf, type FetchLike } from "@perch/connect";
 import type { Channel, Connection, Db, Message, MessageBlock, Project } from "@perch/db";
+import type { JobPayload, Queue } from "@perch/jobs";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
+import type { Logger } from "../logging.ts";
 import { getMessage } from "../repos/messages.ts";
+import { findMembership } from "../repos/workspaces.ts";
 import { postCard, redrawCard } from "./cards.ts";
 import type { ConnectionsService } from "./connections.ts";
 import { repoSlug } from "./pull-requests.ts";
@@ -36,8 +40,23 @@ export type DeployDeps = {
   db: { db: Db };
   bus: Bus;
   connections: ConnectionsService;
+  queue: Pick<Queue, "enqueue">;
+  log: Logger;
   fetch?: FetchLike;
 };
+
+/** Where a build on its way waits for the next look at it. The row outlives a restart of the api. */
+export const DEPLOYS_QUEUE = "deploys";
+
+const DONE: ReadonlySet<DeployState> = new Set(["ready", "error", "canceled"]);
+
+/** A build is over in minutes. One that is not after this long is not asked about any more. */
+const FOLLOWED_MS = 3 * 60 * 60_000;
+
+/** How long until the next look: soon while it is young, and at most a minute. */
+function nextLook(age: number): number {
+  return Math.min(Math.max(5_000, age / 10), 60_000);
+}
 
 /** The provider's word for where a build got to, as one of ours. */
 export function stateOf(raw: unknown): DeployState {
@@ -101,6 +120,9 @@ export function deployCard(input: {
   };
 }
 
+/** A deploy that is followed: its card, and whose connection it is asked about on. */
+type Followed = { workspaceId: string; userId: string; connectionId: string; messageId: string };
+
 export class DeployService {
   constructor(private readonly deps: DeployDeps) {}
 
@@ -143,7 +165,60 @@ export class DeployService {
       },
       input.by,
     );
+    if (!DONE.has(deployment.state)) {
+      await this.lookAgain(
+        {
+          workspaceId: input.project.workspaceId,
+          userId: input.userId,
+          connectionId: input.connection.id,
+          messageId: message.id,
+        },
+        Date.now(),
+      );
+    }
     return { deployment, message };
+  }
+
+  private async lookAgain(about: Followed, since: number): Promise<void> {
+    await this.deps.queue.enqueue({
+      queue: DEPLOYS_QUEUE,
+      payload: { ...about, since },
+      runAt: new Date(Date.now() + nextLook(Date.now() - since)),
+    });
+  }
+
+  /**
+   * One look at a build on its way, and the next one put down when it is still going. It is asked on
+   * the connection of whoever deployed, for as long as that is theirs to use; a card that was deleted
+   * has nobody to tell. A provider that does not answer is asked again like a build that is not done.
+   */
+  async follow(payload: JobPayload): Promise<void> {
+    const about: Followed = {
+      workspaceId: String(payload.workspaceId ?? ""),
+      userId: String(payload.userId ?? ""),
+      connectionId: String(payload.connectionId ?? ""),
+      messageId: String(payload.messageId ?? ""),
+    };
+    const { workspaceId, userId, connectionId, messageId } = about;
+    const since = typeof payload.since === "number" ? payload.since : 0;
+    if (!(await findMembership(this.deps.db.db, workspaceId, userId))) return;
+    const connection = await this.deps.connections.connectionFor(workspaceId, userId, connectionId);
+    if (!connection) return;
+    try {
+      const { state } = await this.refresh({
+        connection,
+        messageId,
+        by: { actor: { type: "system" }, meta: {} },
+      });
+      if (DONE.has(state)) return;
+    } catch (error) {
+      if (!(error instanceof PerchError) || error.code !== "upstream_failed") {
+        this.deps.log.warn({ err: error, messageId }, "a deploy is not followed any more");
+        return;
+      }
+    }
+    if (Date.now() - since < FOLLOWED_MS) await this.lookAgain(about, since);
+    else this.deps.log.warn({ messageId }, "a deploy did not end while it was followed");
   }
 
   /**
