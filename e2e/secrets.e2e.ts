@@ -80,4 +80,21 @@ test("a planted key blocks the commit with a card, and taking it out lets it thr
   await git.getByRole("button", { name: "Commit", exact: true }).click();
   await expect(git.getByTestId("git-note")).toContainText("Committed", { timeout: 30_000 });
   await expect(page.getByTestId("secrets-card")).toHaveCount(0);
+
+  // And when it is no secret after all, an admin lets that one past from the card, with a reason.
+  await editor.locator(".cm-content").click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(` // the provider's own sample is ${PLANTED}`);
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(git.getByRole("list", { name: "Changes" })).toContainText("app.ts", {
+    timeout: 30_000,
+  });
+  await git.getByRole("textbox", { name: "Commit message" }).fill("docs: the sample key");
+  await git.getByRole("button", { name: "Commit", exact: true }).click();
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  await expect(card.getByRole("button", { name: "Commit it anyway" })).toBeDisabled();
+  await card.getByRole("textbox", { name: "Why it may go past the policy" }).fill("a sample");
+  await card.getByRole("button", { name: "Commit it anyway" }).click();
+  await expect(git.getByTestId("git-note")).toContainText("Committed", { timeout: 30_000 });
+  await expect(card).toHaveCount(0);
 });
