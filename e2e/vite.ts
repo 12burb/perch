@@ -17,6 +17,11 @@ function manifest(): Manifest {
   return JSON.parse(readFileSync(path, "utf8")) as Manifest;
 }
 
+/** What a file of that app says. */
+export function viteFile(path: string): string {
+  return readFileSync(join(manifest().vite.dir, path), "utf8");
+}
+
 let running: ChildProcess | null = null;
 // A spec that fails takes its worker along, and the port has to be free for the next one.
 process.on("exit", () => running?.kill("SIGKILL"));
