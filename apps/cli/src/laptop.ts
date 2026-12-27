@@ -126,7 +126,7 @@ async function bootLaptop(
       ? { localUrl: `http://127.0.0.1:${requestedPort}` }
       : {}),
   });
-  const runner = createInProcessRunner({ projectsDir: join(layout.dataDir, "projects") });
+  const runner = createInProcessRunner({ projectsDir: layout.projects });
   let running: ReturnType<typeof serve>;
   try {
     booted.runners.attach(runner);

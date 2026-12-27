@@ -98,7 +98,9 @@ docker start perch
 ```
 
 The backup is the database and the files, not the projects' working copies
-([backups.md](backups.md)). It also restores into a [compose deployment](deploy.md), for when a team
+([backups.md](backups.md)): those are in `/data/projects`, and `docker cp perch:/data/projects ./projects`
+takes them along. `-e PERCH_BACKUP_DIR=/data/backups` has the running Perch take the same backup every
+night. A backup also restores into a [compose deployment](deploy.md), for when a team
 shows up.
 
 To upgrade, replace the container and keep the volume. The database is brought up to date when the

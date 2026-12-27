@@ -1,9 +1,26 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { silentLogger } from "../src/logging.ts";
-import { backupVolumes } from "../src/supervisor/volumes.ts";
+import {
+  BACKUP_FORMAT,
+  BACKUP_VERSION,
+  type BackupManifest,
+  readManifest,
+} from "../src/services/backups.ts";
+import { backupVolumes, restoreVolumes } from "../src/supervisor/volumes.ts";
 
 /**
  * The project volumes in a backup (task 4.4), now that members own their own files (ADR-0171): a
@@ -14,6 +31,23 @@ import { backupVolumes } from "../src/supervisor/volumes.ts";
 
 const root = process.platform === "linux" && process.getuid?.() === 0;
 const supported = process.platform !== "win32";
+
+/** A manifest as the api leaves it, before the projects are added. */
+function writeManifest(path: string): void {
+  const manifest: BackupManifest = {
+    format: BACKUP_FORMAT,
+    version: BACKUP_VERSION,
+    createdAt: "2026-09-16T03:00:00.000Z",
+    perchVersion: "test",
+    mode: "team",
+    driver: "postgres",
+    database: { file: "database.jsonl.gz", tables: 1, rows: 1, bytes: 1, migrations: 1 },
+    files: { dir: "files", count: 0, bytes: 0 },
+    masterKey: { included: false, fingerprint: "" },
+    projects: null,
+  };
+  writeFileSync(join(path, "manifest.json"), JSON.stringify(manifest));
+}
 
 let dir = "";
 beforeAll(() => {
@@ -79,6 +113,47 @@ describe.skipIf(!supported)("the project volumes in a backup", () => {
     const listed = Bun.spawnSync(["tar", "-tzf", join(out, "projects.tar.gz")]).stdout.toString();
     expect(listed).toContain("shared.txt");
     expect(listed).not.toContain("private.key");
+  }, 60_000);
+
+  test("the archive goes back into an empty volume as it was, and never over a project that is there", async () => {
+    const workspace = "0190f2d0-0000-7000-8000-000000000003";
+    const source = join(dir, "whole");
+    for (const id of ["one", "two"]) {
+      const project = join(source, workspace, id);
+      mkdirSync(join(project, "bin"), { recursive: true });
+      writeFileSync(join(project, "bin", "run"), `#!/bin/sh\necho ${id}\n`);
+      chmodSync(join(project, "bin", "run"), 0o755);
+      symlinkSync("bin/run", join(project, "latest"));
+    }
+    const out = join(dir, "whole-backup");
+    mkdirSync(out);
+    writeManifest(out);
+    const taken = await backupVolumes(out, silentLogger(), { projects: source });
+    // What the manifest counts is projects, not the workspaces they are in.
+    expect(taken.projects).toBe(2);
+    expect(readManifest(out).projects?.projects).toBe(2);
+
+    const target = join(dir, "restored");
+    await expect(restoreVolumes(out, { projects: target })).rejects.toThrow(/no projects volume/);
+    mkdirSync(target);
+    expect(await restoreVolumes(out, { projects: target })).toEqual({ projects: 2 });
+    const back = join(target, workspace, "one");
+    expect(readFileSync(join(back, "bin", "run"), "utf8")).toContain("echo one");
+    expect(statSync(join(back, "bin", "run")).mode & 0o777).toBe(0o755);
+    expect(readlinkSync(join(back, "latest"))).toBe("bin/run");
+
+    writeFileSync(join(back, "unsaved.txt"), "work since then");
+    await expect(restoreVolumes(out, { projects: target })).rejects.toThrow(workspace);
+    expect(readFileSync(join(back, "unsaved.txt"), "utf8")).toBe("work since then");
+    expect(readdirSync(target)).toEqual([workspace]);
+
+    // A damaged archive leaves nothing behind either.
+    const archive = join(out, "projects.tar.gz");
+    writeFileSync(archive, readFileSync(archive).subarray(0, 100));
+    const fresh = join(dir, "fresh");
+    mkdirSync(fresh);
+    await expect(restoreVolumes(out, { projects: fresh })).rejects.toThrow(/tar/);
+    expect(readdirSync(fresh)).toEqual([]);
   }, 60_000);
 
   test("files that come and go while they are read do not cost the backup", async () => {

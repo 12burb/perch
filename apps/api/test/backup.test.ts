@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -11,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { schema } from "@perch/db";
+import { databaseIsEmpty, schema } from "@perch/db";
 import { generateMasterKey } from "@perch/vault";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
@@ -216,6 +217,79 @@ describe("backups (task 4.4)", () => {
     }
   }, 120_000);
 
+  test("a backup that was cut off is never one of them, and does not stay on the disk", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "perch-cut-off-"));
+    try {
+      // What a killed process leaves, from this version and from the ones before it.
+      const leave = (name: string, files: string[]) => {
+        mkdirSync(join(dir, name));
+        for (const file of files) writeFileSync(join(dir, name, file), "half");
+      };
+      leave("perch-2026-01-01T03-00-00Z", ["database.jsonl.gz"]);
+      leave("perch-2026-01-02T03-00-00Z.partial", ["database.jsonl.gz", "manifest.json"]);
+      // One that is being written now, by somebody who asked for a backup of their own.
+      leave("perch-2026-01-10T02-59-00Z.partial", ["database.jsonl.gz"]);
+      leave("notes", ["todo.txt"]);
+      const seen: string[] = [];
+      const service = new BackupsService({
+        env: { ...one.env, backup: { ...one.env.backup, dir, keep: 1 } },
+        db: one.db,
+        log: one.log,
+        version: { version: "test" },
+        now: () => new Date(Date.UTC(2026, 0, 10, 3)),
+        // The supervisor is handed the directory the backup will be found in, and finds it whole.
+        requestVolumes: async (path) => {
+          seen.push(path);
+          expect(existsSync(join(path, "manifest.json"))).toBe(true);
+        },
+      });
+      const taken = await service.create();
+      expect(seen).toEqual([taken.path]);
+      expect(service.list().map((backup) => backup.id)).toEqual([taken.id]);
+      expect(readdirSync(dir).sort()).toEqual([
+        "notes",
+        "perch-2026-01-10T02-59-00Z.partial",
+        "perch-2026-01-10T03-00-00Z",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test("a backup that cannot be brought back whole is refused before anything is touched", async () => {
+    const [backup] = one.backups.list();
+    if (!backup) throw new Error("no backup to copy");
+    const dir = mkdtempSync(join(tmpdir(), "perch-whole-"));
+    const files = mkdtempSync(join(tmpdir(), "perch-whole-files-"));
+    const two = await bootTestApp(
+      { PERCH_MASTER_KEY: masterKey, PERCH_FILES_DIR: files },
+      { setup: false },
+    );
+    const write = (change: Partial<typeof backup.manifest>) =>
+      writeFileSync(join(dir, "manifest.json"), JSON.stringify({ ...backup.manifest, ...change }));
+    const untouched = async () => {
+      expect(await databaseIsEmpty(two.db.db)).toBe(true);
+      expect(readdirSync(files)).toEqual([]);
+    };
+    try {
+      cpSync(backup.path, dir, { recursive: true });
+      rmSync(join(dir, "files"), { recursive: true });
+      await expect(two.backups.restore(dir)).rejects.toThrow(/files/);
+      await untouched();
+
+      cpSync(join(backup.path, "files"), join(dir, "files"), { recursive: true });
+      write({ projects: { file: "projects.tar.gz", bytes: 9, projects: 3 } });
+      // The projects' files are on a volume the api does not have: it says who puts them back.
+      await expect(two.backups.restore(dir)).rejects.toThrow(/3 projects.*restore-projects/s);
+      await untouched();
+      const restored = await two.backups.restore(dir, { withoutProjects: true });
+      expect(restored).toMatchObject({ files: 1, projectsLeft: 3 });
+    } finally {
+      await two.close();
+      for (const one of [dir, files]) rmSync(one, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   test("a laptop backup's manifest reads as an instance backup, and a manifest cannot point outside its directory", () => {
     const [backup] = one.backups.list();
     if (!backup) throw new Error("no backup to copy");
@@ -316,7 +390,11 @@ describe("backups (task 4.4)", () => {
       ).toBe(secret);
 
       // Restoring on top of a Perch that already has rows is refused, not merged.
-      await expect(two.backups.restore(backup.path)).rejects.toThrow(/already has data/);
+      const refused = await two.backups.restore(backup.path).catch((error: Error) => error.message);
+      expect(refused).toContain("already has data");
+      // And it does not offer a way around it that has never worked.
+      expect(refused).not.toContain("force");
+      expect(refused).toContain("empty database");
     } finally {
       // stop() closes the instance it is serving, so there is nothing left to close after it.
       await secondServer.stop();

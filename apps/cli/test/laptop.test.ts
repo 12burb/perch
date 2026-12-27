@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createLogger } from "@perch/api/logging";
 import { BackupsService, fingerprintKey } from "@perch/api/services/backups";
+import { backupVolumes } from "@perch/api/supervisor/volumes";
 import { createDb, schema } from "@perch/db";
 import { generateMasterKey } from "@perch/vault";
 import { within } from "../../../scripts/launch-bar.ts";
@@ -413,7 +414,20 @@ describe("laptop mode (task 0.14)", () => {
 
       // And back: the team's own backup, into an empty laptop data directory, from its dump.
       const taken = await service.create();
+      // With the working copies, which the team's supervisor has added by the time it is copied.
+      const volume = mkdtempSync(join(tmpdir(), "perch-team-projects-"));
+      const project = join("0190f2d0-0000-7000-8000-000000000009", "p1");
+      mkdirSync(join(volume, project), { recursive: true });
+      writeFileSync(join(volume, project, "never-pushed.txt"), "only here");
+      if (process.platform !== "win32")
+        await backupVolumes(taken.path, silent, { projects: volume });
+      rmSync(volume, { recursive: true, force: true });
       const outcome = await restoreBackup(taken.path, back);
+      if (process.platform !== "win32") {
+        expect(outcome.projects).toBe(1);
+        const copy = join(laptopLayout(back).projects, project, "never-pushed.txt");
+        expect(readFileSync(copy, "utf8")).toBe("only here");
+      }
       expect(outcome.from).toBe("portable");
       expect(outcome.keyRestored).toBe(false);
       expect(existsSync(join(laptopLayout(back).files, "hello.txt"))).toBe(true);

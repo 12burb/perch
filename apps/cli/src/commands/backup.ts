@@ -39,6 +39,7 @@ import {
   readManifest,
   sizeOf,
 } from "@perch/api/services/backups";
+import { restoreVolumes } from "@perch/api/supervisor/volumes";
 import {
   createDb,
   dumpGzipped,
@@ -160,6 +161,8 @@ type Source = {
   dump: string | null;
   migrations: number | null;
   files: string | null;
+  /** How many projects' files are in it: a team backup's archive, which a laptop has a place for. */
+  projects: number;
   key: { included: boolean; fingerprint: string };
 };
 
@@ -196,6 +199,7 @@ function readSource(backupDir: string): Source {
       dump: null,
       migrations: null,
       files: fields.files === true ? "files" : null,
+      projects: 0,
       key: {
         included,
         fingerprint: included
@@ -211,6 +215,7 @@ function readSource(backupDir: string): Source {
     dump: manifest.database.file,
     migrations: manifest.database.migrations ?? null,
     files: manifest.files.dir,
+    projects: manifest.projects?.projects ?? 0,
     key: manifest.masterKey,
   };
 }
@@ -219,6 +224,8 @@ export type RestoreOutcome = {
   createdAt: string;
   /** Which copy was loaded. */
   from: "exact" | "portable";
+  /** How many projects came back with their files. */
+  projects: number;
   /** Whether the backup carried the vault key, which is now this data directory's key. */
   keyRestored: boolean;
   /**
@@ -286,6 +293,10 @@ export async function restoreBackup(
           await pglite.close();
         }
       }
+      if (source.projects > 0) {
+        mkdirSync(layout.projects, { recursive: true });
+        await restoreVolumes(backupDir, { projects: layout.projects });
+      }
     } catch (error) {
       // Whichever directory it was: where there was no database before, a half-loaded one left
       // here is what `perch dev` would open next.
@@ -311,6 +322,7 @@ export async function restoreBackup(
     return {
       createdAt: source.createdAt,
       from: portable ? "portable" : "exact",
+      projects: source.projects,
       keyRestored,
       keyMatches,
     };
@@ -352,7 +364,7 @@ export async function runBackup(argv: string[]): Promise<number> {
       ? "included (the backup unlocks every credential in it)"
       : `not included (fingerprint ${manifest.masterKey.fingerprint || "-"}); keep ${laptopLayout(dataDir).masterKey} somewhere safe`;
     console.log(
-      `backup written to ${out}\n  pglite: ${manifest.pglite ?? "-"}\n  database: ${manifest.database.file} (${manifest.database.rows} rows)\n  files: ${manifest.files.count}\n  master key: ${key}`,
+      `backup written to ${out}\n  pglite: ${manifest.pglite ?? "-"}\n  database: ${manifest.database.file} (${manifest.database.rows} rows)\n  files: ${manifest.files.count}\n  master key: ${key}\n  projects: not included; their files stay in ${laptopLayout(dataDir).projects}, for you to copy`,
     );
     return 0;
   } catch (error) {
@@ -388,6 +400,11 @@ export async function runRestore(argv: string[]): Promise<number> {
     });
     console.log(
       `restored the backup from ${outcome.createdAt} into ${dataDir} (${outcome.from} copy)`,
+    );
+    console.log(
+      outcome.projects > 0
+        ? `  projects: the files of ${outcome.projects} are in ${laptopLayout(dataDir).projects}`
+        : "  projects: their files were not in this backup",
     );
     if (outcome.keyMatches === false) {
       console.error(

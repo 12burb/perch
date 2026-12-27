@@ -116,7 +116,8 @@ the others for that address, and an invite never gives more than its sender coul
 - Backups: set `PERCH_BACKUP_DIR=/data/backups` (the compose file already mounts the volume for the
   api and the supervisor) and a nightly one is taken at `PERCH_BACKUP_CRON`, keeping
   `PERCH_BACKUP_KEEP` of them. `docker compose exec api bun apps/api/src/index.ts backup` takes one
-  now; the same entrypoint's `restore <dir>` loads one into an empty database. The vault key is
+  now; the same entrypoint's `restore <dir>` loads one into an empty database, and the supervisor's
+  `restore-projects <dir>` puts the projects' files back. The vault key is
   fingerprinted rather than included unless `PERCH_BACKUP_INCLUDE_KEY=on`, so keep
   `PERCH_MASTER_KEY` somewhere else — [`backups.md`](backups.md) has the rest.
 - Previews without a wildcard domain are at `PERCH_PREVIEW_URL`, the public host on port 8443 unless you

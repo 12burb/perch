@@ -9,16 +9,18 @@
  *   bun src/index.ts worker
  *   bun src/index.ts supervisor
  *   bun src/index.ts backup [<dir>]
- *   bun src/index.ts restore <dir> [--force]
+ *   bun src/index.ts restore <dir> [--without-projects]
+ *   bun src/index.ts restore-projects <dir>     # in the supervisor's container, which has the volume
  */
 import { resolve } from "node:path";
 import { errorText } from "@perch/db";
 import { boot, shutdown } from "./boot.ts";
 import { startWorker } from "./jobs/worker.ts";
 import { type RunningServer, serve } from "./server.ts";
-import { restoreEntrypoint } from "./services/backups.ts";
+import { projectsLine, restoreEntrypoint } from "./services/backups.ts";
 import { dockerodeClient } from "./supervisor/docker.ts";
 import { createSupervisor, supervisorConfigFromEnv } from "./supervisor/supervisor.ts";
+import { restoreProjectsEntrypoint } from "./supervisor/volumes.ts";
 
 const entrypoint = process.argv[2] ?? "api";
 
@@ -26,6 +28,11 @@ if (entrypoint === "restore") {
   // Before boot, whose migrations would take an empty database past the schema an older backup's
   // rows were written at; the restore migrates it itself, to that schema and then forward (ADR-0175).
   process.exit(await restoreEntrypoint(process.argv.slice(3)));
+}
+
+if (entrypoint === "restore-projects") {
+  // The supervisor's half of a restore needs its volume and no database.
+  process.exit(await restoreProjectsEntrypoint(process.argv.slice(3)));
 }
 
 const booted = await boot({
@@ -80,6 +87,9 @@ if (entrypoint === "backup") {
     console.log(`backup ${backup.id} written to ${backup.path}`);
     console.log(
       `  ${backup.manifest.database.rows} rows, ${backup.manifest.files.count} files, key ${backup.manifest.masterKey.fingerprint}`,
+    );
+    console.log(
+      `  ${booted.env.mode === "team" ? "projects: the supervisor is adding their files now" : projectsLine(backup.manifest)}`,
     );
     await booted.close();
     process.exit(0);

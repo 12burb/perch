@@ -14,6 +14,7 @@
     "./jobs": "./src/jobs/worker.ts",
     "./services/backups": "./src/services/backups.ts",
     "./services/demo": "./src/services/demo.ts",
+    "./supervisor/volumes": "./src/supervisor/volumes.ts",
     "./services/setup": "./src/services/setup.ts",
     "./routes/projects": "./src/routes/projects.ts",
     "./repos/workspaces": "./src/repos/workspaces.ts"

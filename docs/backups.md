@@ -14,10 +14,18 @@ A directory, with a name that sorts: `perch-2026-09-16T03-00-00Z`, readable by i
 |---|---|
 | `database.jsonl.gz` | every row Perch keeps, as JSON lines — a header, then one line per row, table by table |
 | `files/` | the files directory (`PERCH_FILES_DIR`), as it was |
-| `projects.tar.gz` | the project working copies, added by the supervisor (team mode) |
+| `projects.tar.gz` | the project working copies, added by the supervisor a little later (team mode) |
 | `pglite.tar.gz` | laptop mode only: the PGlite data directory byte for byte, the fastest way back for `perch restore` |
 | `master.key` | the vault key — **only** when `PERCH_BACKUP_INCLUDE_KEY=on` (or `perch backup --include-key`) |
 | `manifest.json` | what is in here, how many rows and files, the schema the rows were read at, and the key's fingerprint |
+
+What is not in one: members' homes on a hosted runner (their own CLI logins and shell history), files in a
+project that a member made private to themselves, and, in laptop mode and the one-container image, the
+projects' files. Those stay in the data directory's `projects/`; copy that yourself, or push what is in it.
+`backup` and `restore` say each time which it was.
+
+While one is written it is called `perch-….partial`; it gets its own name when it is whole. One that a
+restart cut off is never listed or restored, and the next backup a day or more later removes it.
 
 The database dump is logical rather than a `pg_dump` or a copy of PGlite's directory, so **a laptop
 backup restores into a team instance on Postgres and back again**. The schema comes from the
@@ -88,21 +96,41 @@ those rows were encrypted with.
 
 That means a backup alone cannot open anything — and that **you must keep the key somewhere else**.
 A backup without its key restores every message, work item and project, and every credential in it
-stays shut. `PERCH_BACKUP_INCLUDE_KEY=on` puts the key in the directory when that trade is not the
+stays shut until the instance has that key again. `PERCH_BACKUP_INCLUDE_KEY=on` puts the key in the directory when that trade is not the
 one you want; then the backup unlocks everything in it, and belongs wherever you keep secrets.
 
 ## Restoring
 
 Into an **empty** instance, which is what a restore is for. Perch refuses to restore on top of rows
-that are already there rather than merging two histories:
+that are already there rather than merging two histories, and no flag changes that. A restore brings
+back all that is in the backup, or says why not before it has written anything.
+
+**Team mode**, on a new host or in place of what is there, with the same `PERCH_MASTER_KEY` in `.env`
+and the backup in the `backups` volume (`docker compose cp ./perch-2026-… api:/data/backups/`):
 
 ```sh
-# team mode: a database nothing has run on yet (create it; do not start the api against it first),
-# and the same PERCH_MASTER_KEY
-docker compose exec -e DATABASE_URL=postgres://perch:…@postgres:5432/perch_restore \
-  api bun apps/api/src/index.ts restore /data/backups/perch-2026-09-16T03-00-00Z
+docker compose stop api supervisor
+# An empty database that no api has run on. If you opened the new instance and went through its setup
+# wizard first, this is what takes that away again.
+docker compose up -d --wait postgres
+docker compose exec postgres dropdb -U perch --if-exists perch
+docker compose exec postgres createdb -U perch perch
+# The projects' files, when the backup has some: only the supervisor has their volume.
+docker compose run --rm supervisor restore-projects /data/backups/perch-2026-09-16T03-00-00Z
+# The rest. --without-projects says that you have done the line above, or do not want them.
+docker compose run --rm api restore /data/backups/perch-2026-09-16T03-00-00Z --without-projects
+docker compose up -d
+```
 
-# laptop mode (a laptop backup, or a team one: it has no exact copy, so the dump is used)
+`restore-projects` puts back every project or none, keeps modes and links, and does not write over a
+workspace that has files in the volume. The first `restore`, without the flag, tells you whether you need
+it. To look at a backup without touching the live instance, create a database beside it and give
+`restore` that one with `-e DATABASE_URL=postgres://perch:…@postgres:5432/perch_restore`.
+
+**Laptop mode** (a laptop backup, or a team one: it has no exact copy, so the dump is used, and its
+projects come back into the data directory):
+
+```sh
 perch restore ./perch-backup-today --data-dir ~/.perch-restored
 perch restore ./perch-backup-today --portable   # the logical dump, even when the exact copy is there
 ```
@@ -140,6 +168,5 @@ A backup nobody has restored is a hope. CI restores one on every push, in both m
 
 ## What is not here yet
 
-Backups to S3 rather than a local directory (the bucket settings exist for files, not for backups),
-encryption of the backup itself, and a restore that merges rather than replaces. The retention is a
+Backups to S3 rather than a local directory, a copy of members' homes, encryption of the backup itself, and a restore that merges rather than replaces. The retention is a
 count, not a policy: seven directories, not "a daily for a week and a monthly for a year".
