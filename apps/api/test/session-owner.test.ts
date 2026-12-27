@@ -951,8 +951,11 @@ describe("a session on a hosted runner (ADR-0196)", () => {
       ),
     ).rejects.toMatchObject({ status: 409 });
     expect((await booted.sessions.get(idle.sessionId))?.status).toBe("ended");
-    // Nothing was done for it as Ann: no turn, and none of the agent's own tests in her home.
-    expect(calls.slice(from).filter((one) => one.params.user_id === ann.id)).toEqual([]);
+    // Nothing was done for it as Ann: no turn, and none of the agent's own tests in her home. The
+    // project's settings are not the bot's doing: they are read as whoever made the project once the
+    // file `testsItsWork` wrote is noticed, which can be as late as here.
+    const asAnn = calls.slice(from).filter((one) => one.params.user_id === ann.id);
+    expect(asAnn.filter((one) => one.method !== "project.config")).toEqual([]);
 
     // Hers to go on with, as herself and knowing it.
     const forked = await call<SessionBody>(`/api/sessions/${idle.sessionId}/fork`, ann.cookie, {
