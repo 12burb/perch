@@ -12,7 +12,7 @@ import {
   StreamableHTTPClientTransport,
   StreamableHTTPError,
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { McpError as ProtocolError } from "@modelcontextprotocol/sdk/types.js";
+import { ErrorCode, McpError as ProtocolError } from "@modelcontextprotocol/sdk/types.js";
 
 export type UpstreamTool = {
   name: string;
@@ -39,6 +39,10 @@ export class McpError extends Error {
   }
 }
 
+/** What is said of a request the provider took and then hung up on. */
+const UNANSWERED =
+  "the connection closed before an answer came. It may have been done all the same: look before asking for it again";
+
 /** What went wrong on a client's server, sorted into the three that matter to whoever asked. */
 export function mcpFailure(error: unknown, client?: Client): McpError {
   if (error instanceof McpError) return error;
@@ -53,8 +57,9 @@ export function mcpFailure(error: unknown, client?: Client): McpError {
   // for a connection that closed. Only the first is the provider's: the second carries its own
   // limit, and by the third the client has let go of its transport.
   if (error instanceof ProtocolError && (!client || client.transport)) {
-    const gaveUp = (error.data as { timeout?: unknown } | undefined)?.timeout !== undefined;
-    return new McpError(message, gaveUp ? "unreachable" : "refused");
+    const data = error.data as { timeout?: unknown; unanswered?: unknown } | undefined;
+    if (data?.unanswered) return new McpError(UNANSWERED);
+    return new McpError(message, data?.timeout !== undefined ? "unreachable" : "refused");
   }
   return new McpError(message);
 }
@@ -66,6 +71,47 @@ export type UpstreamOptions = {
   /** What makes the requests, when the server's URL is one the platform's fetch may not follow. */
   fetch?: (input: string, init?: RequestInit) => Promise<Response>;
 };
+
+/** How long an answer that arrived with the end of its stream has to be read before it is missed. */
+const LAST_WORDS_MS = 250;
+
+/**
+ * The answer to a request as a stream, watched for its end. A provider that hangs up without having
+ * answered (it was restarted, say) leaves the SDK waiting for as long as the call may take. A stream
+ * whose events have ids is one the SDK picks up again itself, so that is left to it.
+ */
+function watched(response: Response, ended: () => void): Response {
+  const reader = response.body?.getReader();
+  if (!reader) return response;
+  const decoder = new TextDecoder();
+  let resumable = false;
+  let line = "\n";
+  const over = () => {
+    if (!resumable) setTimeout(ended, LAST_WORDS_MS);
+  };
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          over();
+          controller.close();
+          return;
+        }
+        line += decoder.decode(value, { stream: true });
+        resumable ||= /[\r\n]id:/.test(line);
+        line = line.slice(-3);
+        controller.enqueue(value);
+      } catch (error) {
+        over();
+        controller.error(error);
+      }
+    },
+    cancel: (reason) => reader.cancel(reason),
+  });
+  const { status, statusText, headers } = response;
+  return new Response(body, { status, statusText, headers });
+}
 
 /** How long saying goodbye to a provider may take before the connection is dropped all the same. */
 const GOODBYE_MS = 5_000;
@@ -85,8 +131,25 @@ export async function openUpstream(options: UpstreamOptions): Promise<Client> {
     requestInit: { headers: { ...options.headers } },
     // Bun ends a request that has been quiet for five minutes; a tool may take longer than that, and
     // whoever asked has a limit of their own.
-    fetch: (input: string | URL, init?: RequestInit) =>
-      call(String(input), { ...init, timeout: false } as RequestInit),
+    fetch: async (input: string | URL, init?: RequestInit) => {
+      const response = await call(String(input), { ...init, timeout: false } as RequestInit);
+      const streamed = response.headers.get("content-type")?.startsWith("text/event-stream");
+      if (!response.ok || !streamed || typeof init?.body !== "string") return response;
+      const { id } = JSON.parse(init.body) as { id?: number };
+      if (id === undefined) return response;
+      // Said to the client as the provider would have: one that did answer has nobody waiting for it.
+      return watched(response, () =>
+        transport.onmessage?.({
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: ErrorCode.ConnectionClosed,
+            message: UNANSWERED,
+            data: { unanswered: true },
+          },
+        }),
+      );
+    },
   });
   const said = new Set<Promise<unknown>>();
   const send = transport.send.bind(transport);

@@ -262,6 +262,63 @@ describe("a client on the provider's server", () => {
     expect(await waiting).toBe("unreachable");
   });
 
+  test("a provider that hangs up without an answer is not waited for", async () => {
+    // Answers in a stream, as many do, and says nothing or breaks off when the tool is called.
+    let how: "ends" | "breaks" | "answers" = "ends";
+    const http = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        if (request.method !== "POST") return new Response(null, { status: 405 });
+        const { id, method } = (await request.json()) as { id?: number; method: string };
+        if (id === undefined) return new Response(null, { status: 202 });
+        const say = (result: unknown) =>
+          `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id, result })}\n\n`;
+        const text = new TextEncoder();
+        const body = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            if (method === "initialize") {
+              controller.enqueue(
+                text.encode(
+                  say({
+                    protocolVersion: "2025-06-18",
+                    capabilities: { tools: {} },
+                    serverInfo: { name: "stand-in", version: "1" },
+                  }),
+                ),
+              );
+            } else {
+              controller.enqueue(text.encode(": working on it\n\n"));
+              await Bun.sleep(50);
+              if (how === "breaks") return controller.error(new Error("gone"));
+              if (how === "answers") {
+                controller.enqueue(text.encode(say({ content: [{ type: "text", text: "done" }] })));
+              }
+            }
+            controller.close();
+          },
+        });
+        return new Response(body, { headers: { "content-type": "text/event-stream" } });
+      },
+    });
+    const client = await openUpstream({ url: `http://127.0.0.1:${http.port}/mcp` });
+    const input = { tool: "deploy", args: {}, timeoutMs: 4_000 };
+    try {
+      for (how of ["ends", "breaks"] as const) {
+        const failed = await callUpstreamTool(client, input).catch((error: unknown) => error);
+        expect(failed, how).toMatchObject({ failure: "unreachable" });
+        expect(String(failed)).toContain("may have been done all the same");
+      }
+      how = "answers";
+      expect(await callUpstreamTool(client, input)).toMatchObject({
+        content: [{ type: "text", text: "done" }],
+      });
+    } finally {
+      await client.close();
+      await http.stop(true);
+    }
+  }, 20_000);
+
   test("the key goes in the header the manifest names for the MCP server", async () => {
     const manifest = (extra: string) =>
       parseManifest(`
