@@ -14,17 +14,9 @@
 import { resolve } from "node:path";
 import { errorText } from "@perch/db";
 import { boot, shutdown } from "./boot.ts";
-import {
-  auditJobHandlers,
-  backupJobHandlers,
-  scheduleAuditRetention,
-  scheduleBackups,
-} from "./jobs/backups.ts";
-import { repoIndexJobHandlers } from "./jobs/repo-index.ts";
+import { startWorker } from "./jobs/worker.ts";
 import { type RunningServer, serve } from "./server.ts";
-import { AUDIT_QUEUE } from "./services/audit.ts";
-import { BACKUPS_QUEUE, restoreEntrypoint } from "./services/backups.ts";
-import { REPO_INDEX_QUEUE } from "./services/repo-index.ts";
+import { restoreEntrypoint } from "./services/backups.ts";
 import { dockerodeClient } from "./supervisor/docker.ts";
 import { createSupervisor, supervisorConfigFromEnv } from "./supervisor/supervisor.ts";
 
@@ -69,19 +61,7 @@ if (entrypoint === "supervisor") {
 }
 
 if (entrypoint === "worker" || entrypoint === "api") {
-  // The nightly backup is a cron row, put in place (or taken away) every time a worker starts.
-  await scheduleBackups(booted);
-  await scheduleAuditRetention(booted);
-  const worker = booted.queue.worker({
-    queues: ["system", "bots", REPO_INDEX_QUEUE, BACKUPS_QUEUE, AUDIT_QUEUE],
-    handlers: {
-      ...booted.bots.jobHandlers(),
-      ...repoIndexJobHandlers(booted),
-      ...backupJobHandlers(booted),
-      ...auditJobHandlers(booted),
-    },
-  });
-  worker.start();
+  const worker = await startWorker(booted);
   const stop = async () => {
     // The server stops taking requests before anything it relies on goes (A-co-17).
     await shutdown(booted, { server, stops: [() => worker.stop()] });

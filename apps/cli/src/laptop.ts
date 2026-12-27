@@ -7,11 +7,10 @@
  */
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { type Booted, boot } from "@perch/api/boot";
+import { type Booted, boot, shutdown } from "@perch/api/boot";
 import { loadEnv } from "@perch/api/env";
-import { repoIndexJobHandlers } from "@perch/api/jobs";
+import { startWorker } from "@perch/api/jobs";
 import { serve } from "@perch/api/server";
-import { REPO_INDEX_QUEUE } from "@perch/api/services/repo-index";
 import { createInProcessRunner } from "@perch/runner";
 import { lockDataDir } from "./data-lock.ts";
 import { dataDirFrom, laptopLayout, webDistDir } from "./paths.ts";
@@ -153,11 +152,7 @@ async function bootLaptop(
       "random port: PERCH_PUBLIC_URL does not match; use --port for real work",
     );
   }
-  const worker = booted.queue.worker({
-    queues: ["system", "bots", REPO_INDEX_QUEUE],
-    handlers: { ...booted.bots.jobHandlers(), ...repoIndexJobHandlers(booted) },
-  });
-  worker.start();
+  const worker = await startWorker(booted);
   let stopping: Promise<void> | null = null;
   return {
     url,
@@ -168,11 +163,11 @@ async function bootLaptop(
     stop() {
       stopping ??= (async () => {
         try {
-          await worker.stop();
-          // The server's stop closes the instance (Booted.close, ADR-0109): sessions, runners and
-          // their ptys, previews and agents, a bot's run settled, then the database — and only
-          // then may another Perch open the directory.
-          await running.stop();
+          // As a team's api stops: the requests that are running get their answers, the worker its
+          // job done, and then the instance closes (Booted.close, ADR-0109) — sessions, runners and
+          // their ptys, previews and agents, a bot's run settled, the database — and only then may
+          // another Perch open the directory.
+          await shutdown(booted, { server: running, stops: [() => worker.stop()] });
         } finally {
           lock.release();
         }

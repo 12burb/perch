@@ -163,6 +163,49 @@ describe("laptop mode (task 0.14)", () => {
     }
   }, 90_000);
 
+  test("the nightly backup and the audit retention run here as they do for a team", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "perch-laptop-nightly-"));
+    const backups = join(dir, "backups");
+    const before = process.env.PERCH_BACKUP_DIR;
+    process.env.PERCH_BACKUP_DIR = backups;
+    let laptop: Awaited<ReturnType<typeof startLaptop>> | undefined;
+    try {
+      laptop = await startLaptop({ dataDir: join(dir, "data"), port: 0, logLevel: "error" });
+      const { db } = laptop.booted.db;
+      const [workspace] = await db
+        .insert(schema.workspaces)
+        .values({ slug: "nest", name: "Nest" })
+        .returning();
+      await db.insert(schema.instanceSettings).values({ key: "audit.retention_days", value: 30 });
+      await db.insert(schema.auditLog).values({
+        workspaceId: workspace?.id ?? "",
+        actorType: "system",
+        action: "workspace.updated",
+        targetType: "workspace",
+        ts: new Date("2020-01-01T00:00:00Z"),
+      });
+      // Night falls on both schedules.
+      const due = await db
+        .update(schema.jobs)
+        .set({ runAt: new Date("2020-01-01T03:00:00Z") })
+        .returning({ key: schema.jobs.key });
+      expect(due.map((row) => row.key).sort()).toEqual(["audit:retention", "backup:nightly"]);
+      const done = async () =>
+        (await db.select().from(schema.auditLog)).length === 0 &&
+        existsSync(backups) &&
+        readdirSync(backups).some((one) => existsSync(join(backups, one, "manifest.json")));
+      for (const until = Date.now() + 20_000; !(await done()) && Date.now() < until; ) {
+        await Bun.sleep(100);
+      }
+      expect(await done()).toBe(true);
+    } finally {
+      if (before === undefined) delete process.env.PERCH_BACKUP_DIR;
+      else process.env.PERCH_BACKUP_DIR = before;
+      await laptop?.stop();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 60_000);
+
   test("previews have a port of their own, and a second Perch finds itself another", async () => {
     const own = mkdtempSync(join(tmpdir(), "perch-previews-"));
     // Something of this machine's on the port previews would have had.

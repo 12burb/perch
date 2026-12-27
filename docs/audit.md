@@ -42,7 +42,8 @@ An audit log that grows forever is a table nobody prunes and a compliance answer
 **Settings → Audit log → Keep audit rows for** sets the retention in days, for whoever set the
 instance up (`PATCH /api/admin/settings`); `0`, the default, keeps everything.
 
-The prune runs nightly at 04:00 UTC — an hour after the backup, so a row that is about to go is in
+The prune runs nightly at 04:00 UTC, in a team instance, in laptop mode and in the one-container image
+alike (a night Perch was off is made up when it comes back) — an hour after the backup, so a row that is about to go is in
 last night's copy first — and deletes in batches, because a year of an instance's log is not a row
 count to hold in one transaction.
 

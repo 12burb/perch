@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { schema } from "@perch/db";
 import { connectRunner } from "@perch/runner";
 import { eq } from "drizzle-orm";
+import { Hono } from "hono";
 import { type Booted, shutdown } from "../src/boot.ts";
+import type { AppEnv } from "../src/context.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { createRunner, mintRunnerToken } from "../src/services/runners.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -124,6 +126,57 @@ describe("shutting down", () => {
     await within(booted.close(), 20_000, "close");
     await client.close().catch(() => undefined);
     expect(offline).toEqual([before?.id ?? ""]);
+  }, 60_000);
+
+  test("a request that is running gets its answer, and one that comes after is told to go elsewhere", async () => {
+    const booted = await bootTestApp({});
+    let asked = () => {};
+    const reached = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    const app = new Hono<AppEnv>();
+    app.post("/slow", async (c) => {
+      asked();
+      await Bun.sleep(700);
+      return c.json({ saved: true }, 201);
+    });
+    const running = serve({ ...booted, app } as unknown as Booted, {
+      port: 0,
+      hostname: "127.0.0.1",
+    });
+    const slow = fetch(`${running.url}/slow`, { method: "POST" });
+    await reached;
+    const down = shutdown(booted, { server: running });
+    await Bun.sleep(100);
+    const late = await fetch(`${running.url}/slow`, { method: "POST" });
+    expect(late.status).toBe(503);
+    expect(late.headers.get("connection")).toBe("close");
+    const answer = await slow;
+    expect(answer.status).toBe(201);
+    expect(await answer.json()).toEqual({ saved: true });
+    await within(down, 20_000, "shutdown");
+  }, 60_000);
+
+  test("a request that never ends does not hold a stop up past the grace", async () => {
+    const booted = await bootTestApp({});
+    let asked = () => {};
+    const reached = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    const app = {
+      fetch: () => {
+        asked();
+        return new Promise<Response>(() => {});
+      },
+    };
+    const running = serve({ ...booted, app } as unknown as Booted, {
+      port: 0,
+      hostname: "127.0.0.1",
+    });
+    const stuck = fetch(running.url).catch(() => "cut off");
+    await reached;
+    await within(shutdown(booted, { server: running }, 300), 10_000, "shutdown");
+    expect(await stuck).toBe("cut off");
   }, 60_000);
 
   test("a stopping api refuses requests before anything they rely on goes (A-co-17)", async () => {

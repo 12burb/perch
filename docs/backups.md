@@ -58,7 +58,9 @@ docker compose exec api bun apps/api/src/index.ts backup
 curl -X POST https://perch.example.com/api/admin/backup -b cookies.txt   # the instance's admin only
 ```
 
-**Laptop mode.** Stop `perch dev` (and the desktop app) first, then:
+**Laptop mode**, and the [one-container image](docker.md). `PERCH_BACKUP_DIR` turns the same nightly
+backup on, taken by the Perch that is running, so it does not have to stop. By hand, stop `perch dev`
+(and the desktop app) first, then:
 
 ```sh
 perch backup ./perch-backup-today

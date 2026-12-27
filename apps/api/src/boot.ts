@@ -589,30 +589,18 @@ export async function settleInterrupted(deps: {
   return { sessions: sessions.length, runs: runs.length, hops: hops.length };
 }
 
-/** How long a stopping api waits for the requests already in flight before it closes anyway. */
-const SHUTDOWN_GRACE_MS = 5_000;
-
 /**
  * How an entrypoint stops (A-co-17): the server first, so no request is served once the bus
  * subscribers that record it (audit, inbox, push, bots) are gone — those already in flight run to
- * their end, for as long as the grace allows. Then whatever else takes work (the jobs worker, the
+ * their end and are answered, for as long as the grace allows. Then whatever else takes work (the jobs worker, the
  * supervisor), and last the teardown `close()` does in its own order.
  */
 export async function shutdown(
   booted: Pick<Booted, "close">,
   parts: { server?: RunningServer | null; stops?: Array<() => Promise<void>> } = {},
-  graceMs = SHUTDOWN_GRACE_MS,
+  graceMs?: number,
 ): Promise<void> {
-  if (parts.server) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      parts.server.stopListening(),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, graceMs);
-      }),
-    ]);
-    clearTimeout(timer);
-  }
+  await parts.server?.stopListening(graceMs);
   for (const stop of parts.stops ?? []) await stop();
   await booted.close();
 }
