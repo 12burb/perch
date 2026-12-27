@@ -10,7 +10,9 @@ import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { getMessage } from "../repos/messages.ts";
 import { channelFor } from "../services/channels.ts";
+import { channelToWriteIn } from "../services/messages.ts";
 import { getProject } from "../services/projects.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 
@@ -42,7 +44,11 @@ const startBody = z
   .openapi("StartDeploy");
 
 const refreshBody = z
-  .object({ connection_id: z.uuid(), message_id: z.uuid() })
+  .object({
+    /** The connection the deploy was started on, which its card knows; another one is a 409. */
+    connection_id: z.uuid().optional(),
+    message_id: z.uuid(),
+  })
   .openapi("RefreshDeploy");
 
 const startRoute = createRoute({
@@ -61,7 +67,7 @@ const startRoute = createRoute({
       description: "The deployment and where it was announced",
       content: { "application/json": { schema: deploymentSchema } },
     },
-    ...errorResponses(403, 404, 422, 502),
+    ...errorResponses(403, 404, 409, 422, 451, 502),
   },
 });
 
@@ -81,7 +87,7 @@ const refreshRoute = createRoute({
       description: "Where it got to",
       content: { "application/json": { schema: deploymentSchema } },
     },
-    ...errorResponses(403, 404, 422, 502),
+    ...errorResponses(403, 404, 409, 422, 502),
   },
 });
 
@@ -152,12 +158,18 @@ export function registerDeploys(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { ws, project: projectId } = c.req.valid("param");
     const body = c.req.valid("json");
     // Deploying is a write to the outside world on this project's behalf.
-    await authorize(c, deps, "projects.update", { type: "workspace", id: ws });
+    const { role } = await authorize(c, deps, "projects.update", { type: "workspace", id: ws });
     const user = currentUser(c);
     const project = await getProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
+    // Who may, and where to, is the policy's to say (ADR-0227).
+    await deps.policy.enforce(
+      { workspaceId: ws, project, subject: { type: "user", id: user.id } },
+      { kind: "deploy", target: body.target, admin: role !== "member" },
+      actorOf(c),
+    );
     // The caller's own view of the channel (spec §2.1), as for a message.
-    const channel = await channelFor(deps, ws, body.channel_id, user.id);
+    const channel = await channelToWriteIn(deps, ws, body.channel_id, user.id);
     const connection = await connectionOf(ws, user.id, body.connection_id);
     const { deployment, message } = await deps.deploys.start({
       project,
@@ -179,10 +191,15 @@ export function registerDeploys(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const user = currentUser(c);
     const project = await getProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
-    const connection = await connectionOf(ws, user.id, body.connection_id);
+    const message = await getMessage(deps.db.db, body.message_id);
+    if (!message || message.deletedAt) throw PerchError.notFound("message");
+    // A card is only there for who can open the channel it is in.
+    await channelFor(deps, ws, message.channelId, user.id);
     const deployment = await deps.deploys.refresh({
-      connection,
-      messageId: body.message_id,
+      project,
+      message,
+      connectionId: body.connection_id,
+      connectionOf: (id) => connectionOf(ws, user.id, id),
       by: actorOf(c),
     });
     return c.json(view(deployment, body.message_id), 200);

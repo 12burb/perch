@@ -13,7 +13,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { shownRows } from "../lib/paged.ts";
-import { channelsQuery, connectionsQuery, projectsQuery } from "../lib/queries.ts";
+import { channelsQuery, connectionsQuery, mayDeployQuery, projectsQuery } from "../lib/queries.ts";
 import { RepoAddressForm } from "./repo-address.tsx";
 
 function message(error: unknown): string {
@@ -44,6 +44,7 @@ export function DeployPanel(props: { workspaceId: string; projectId: string }) {
   const connections = useQuery(connectionsQuery(props.workspaceId));
   const channels = useQuery(channelsQuery(props.workspaceId));
   const projects = useQuery(projectsQuery(props.workspaceId));
+  const may = useQuery(mayDeployQuery(props.workspaceId, props.projectId));
   const project = (projects.data ?? []).find((row) => row.id === props.projectId);
   const [connectionId, setConnectionId] = useState("");
   const [channelId, setChannelId] = useState("");
@@ -53,7 +54,8 @@ export function DeployPanel(props: { workspaceId: string; projectId: string }) {
 
   // Only a connection that can deploy: the rest of the list would be a choice with one right answer.
   const deployable = (connections.data ?? []).filter((row) => row.provider === "vercel");
-  const named = (channels.data ?? []).filter((row) => row.name);
+  // And only a channel the card can be posted in: one they are in, that is not archived.
+  const named = (channels.data ?? []).filter((row) => row.name && row.member && !row.archived);
   const chosenConnection = connectionId || (deployable[0]?.id ?? "");
   const chosenChannel = channelId || (named[0]?.id ?? "");
 
@@ -77,7 +79,8 @@ export function DeployPanel(props: { workspaceId: string; projectId: string }) {
       unwrap(
         await api.POST("/api/workspaces/{ws}/projects/{project}/deploys/refresh", {
           params: { path: { ws: props.workspaceId, project: props.projectId } },
-          body: { connection_id: chosenConnection, message_id: row.message_id },
+          // The card knows which connection it went through; the choice above may be another by now.
+          body: { message_id: row.message_id },
         }),
       ),
     onSuccess: (row) => setDeployment(row as Deployment),
@@ -93,6 +96,9 @@ export function DeployPanel(props: { workspaceId: string; projectId: string }) {
     const timer = setInterval(() => ask(pending), 5_000);
     return () => clearInterval(timer);
   }, [pending, ask]);
+
+  // Where the policy leaves it to an admin; the api says so too, when this did not load.
+  const refused = may.data && !may.data[target];
 
   if (deployable.length === 0) {
     return <EmptyState title={t("deploy.noConnection")} hint={t("deploy.noConnectionHint")} />;
@@ -165,12 +171,18 @@ export function DeployPanel(props: { workspaceId: string; projectId: string }) {
         </Field>
         <Button
           variant="primary"
-          disabled={start.isPending || !chosenConnection || !chosenChannel}
+          disabled={start.isPending || !chosenConnection || !chosenChannel || refused}
+          aria-describedby={refused ? `${id}-refused` : undefined}
           onClick={() => start.mutate()}
         >
           {start.isPending ? t("deploy.starting") : t("deploy.start")}
         </Button>
       </div>
+      {refused ? (
+        <p id={`${id}-refused`} role="status" className="text-sm text-fg-muted">
+          {t(`deploy.refused.${target}`)}
+        </p>
+      ) : null}
 
       {deployment ? (
         <div

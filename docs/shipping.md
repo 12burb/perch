@@ -11,7 +11,7 @@ Open a project, open the drawer (⌘J), choose **Deploy**.
 | Field | What it is |
 |---|---|
 | **Through** | The Vercel connection to deploy on. Its token is minted for the call and goes nowhere else. |
-| **Announce in** | The channel the card is posted to. A deploy nobody can see is not a deploy anyone can act on. |
+| **Announce in** | The channel the card is posted to: one you are in, that is not archived. A deploy nobody can see is not a deploy anyone can act on. |
 | **What for** | A preview, or production. |
 
 Perch asks the provider to build the project's repository at its current branch — a git-based
@@ -28,6 +28,10 @@ build finishes, without a second message under it.
 That means scrolling back to a deploy from last week shows what happened, not what somebody hoped
 would happen. It also means a deploy is discussed where everything else is: in the thread under its
 own card.
+
+The card is changed by its own deploy and by nothing else. It knows its project and the connection it
+went through, and **Check again** asks that connection: whoever can see the card and use the connection
+may. A card from before it knew that is asked about through a connection of the whole workspace's.
 
 ### Requirements
 
@@ -111,12 +115,21 @@ in read-only mode" is a promise somebody else made.
 
 | Action | owner | admin | member |
 |---|---|---|---|
-| Deploy a project | ✅ | ✅ | ❌ |
+| Deploy a project | ✅ | ✅ | ❌, unless the [policy](./policy.md) says so |
 | Check where a deploy got to | ✅ | ✅ | ✅ |
 | Browse a connection's database | ✅ | ✅ | ✅ |
 
-A member can see a deploy's card like anyone else in the channel; pressing the button is a project
-write, which is an admin's.
+A member can see a deploy's card like anyone else in the channel. Who may press the button is the
+workspace's policy to say, for previews and for production each:
+
+```yaml
+deploys:
+  preview: members      # admins, unless it says members
+  production: admins    # the default
+```
+
+A project's own policy can take it back from members, and cannot give it to them. A refusal is a `451`
+with the rule (`deploys.production`), and an audit line; the panel says it before anybody presses.
 
 ## Not here yet
 

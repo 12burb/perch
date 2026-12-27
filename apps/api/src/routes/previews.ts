@@ -18,9 +18,9 @@ import { mayStayQuiet } from "../idle.ts";
 import { getShare } from "../repos/previews.ts";
 import { findWorkspaceById } from "../repos/workspaces.ts";
 import { postCard } from "../services/cards.ts";
-import { channelFor } from "../services/channels.ts";
 import { editElement } from "../services/element-edit.ts";
 import { storeUpload } from "../services/files.ts";
+import { channelToWriteIn } from "../services/messages.ts";
 import {
   configPath,
   type PreviewRunDeps,
@@ -327,7 +327,7 @@ const preflightRoute = createRoute({
         },
       },
     },
-    ...errorResponses(403, 404, 422, 502),
+    ...errorResponses(403, 404, 409, 422, 502),
   },
 });
 
@@ -396,6 +396,10 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const user = currentUser(c);
     const project = await getProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
+    // Asked before the checks: ten minutes later is no time to hear that there is nowhere to say it.
+    const channel = body.channel_id
+      ? await channelToWriteIn(deps, ws, body.channel_id, user.id)
+      : null;
     // Each of the project's own commands has ten minutes.
     mayStayQuiet(c);
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
@@ -429,10 +433,7 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     }
 
     let messageId: string | null = null;
-    if (body.channel_id) {
-      // The caller's own view of the channel (spec §2.1): a private one they are not in is not
-      // a place they can post a card, any more than a message.
-      const channel = await channelFor(deps, ws, body.channel_id, user.id);
+    if (channel) {
       const message = await postCard(
         { db: deps.db.db, bus: deps.bus },
         {
@@ -540,7 +541,7 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     if (body.channel_id) {
       // The caller's own view of the channel (spec §2.1): a private one they are not in is not
       // a place they can post a card, any more than a message.
-      const channel = await channelFor(deps, ws, body.channel_id, user.id);
+      const channel = await channelToWriteIn(deps, ws, body.channel_id, user.id);
       const message = await postCard(
         { db: deps.db.db, bus: deps.bus },
         {

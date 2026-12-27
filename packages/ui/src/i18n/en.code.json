@@ -351,6 +351,8 @@
   "deploy.target.preview": "A preview",
   "deploy.target.production": "Production",
   "deploy.start": "Deploy",
+  "deploy.refused.preview": "Deploying is an admin's here. An admin can let members deploy previews under Settings → Policy.",
+  "deploy.refused.production": "Deploying to production is an admin's here. An admin can change that under Settings → Policy.",
   "deploy.starting": "Asking…",
   "deploy.refresh": "Check again",
   "deploy.waiting": "Building — the URL arrives when it is ready.",

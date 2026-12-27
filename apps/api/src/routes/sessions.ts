@@ -18,8 +18,8 @@ import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
-import { channelFor } from "../services/channels.ts";
 import { engineId, firstPrompt } from "../services/limits.ts";
+import { channelToWriteIn } from "../services/messages.ts";
 import { openSession } from "../services/open-session.ts";
 import { getProject } from "../services/projects.ts";
 import { codebaseContextFor } from "../services/repo-index.ts";
@@ -574,7 +574,7 @@ export function registerSessions(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const project = await getProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
     // The caller's own view of the channel (spec §2.1), as for a message: the card is posted there.
-    const channel = await channelFor(deps, ws, body.channel_id, currentUser(c).id);
+    const channel = await channelToWriteIn(deps, ws, body.channel_id, currentUser(c).id);
     const started = await deps.background.start({
       project,
       prompt: body.prompt,

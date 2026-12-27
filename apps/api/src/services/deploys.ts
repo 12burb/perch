@@ -81,23 +81,25 @@ function readDeployment(body: VercelDeployment, target: DeployTarget): Deploymen
 /** The card a deploy is, in the one shape both halves of this file agree on. */
 export function deployCard(input: {
   deployment: Deployment;
-  provider: string;
-  projectName: string;
+  connection: Pick<Connection, "id" | "provider">;
+  project: Pick<Project, "id" | "name">;
   branch?: string | undefined;
   commit?: string | undefined;
 }): Extract<MessageBlock, { type: "deploy_card" }> {
   const { deployment } = input;
   return {
     type: "deploy_card",
-    provider: input.provider,
+    provider: input.connection.provider,
     deploymentId: deployment.id,
+    projectId: input.project.id,
+    connectionId: input.connection.id,
     target: deployment.target,
     state: deployment.state,
     ...(deployment.url ? { url: deployment.url } : {}),
     ...(deployment.inspectorUrl ? { inspectorUrl: deployment.inspectorUrl } : {}),
     ...(input.branch ? { branch: input.branch } : {}),
     ...(input.commit ? { commit: input.commit } : {}),
-    text: input.projectName,
+    text: input.project.name,
   };
 }
 
@@ -160,23 +162,45 @@ export class DeployService {
 
   /**
    * Ask again, and rewrite the card. Nothing here trusts what the card said before: the provider is
-   * the only thing that knows whether a build finished.
+   * the only thing that knows whether a build finished. It is asked through the connection that
+   * started the deploy and no other, because another one may lead to another account, or to a server
+   * that says what somebody would like the card to say (ADR-0227).
    */
   async refresh(input: {
-    connection: Connection;
-    messageId: string;
+    project: Project;
+    message: Message;
+    /** The connection the caller goes by, when they say; the card's own otherwise. */
+    connectionId?: string | undefined;
+    /** One of this workspace's connections, if the caller may use it. */
+    connectionOf: (id: string) => Promise<Connection>;
     by: ActorContext;
   }): Promise<Deployment> {
-    const message = await getMessage(this.deps.db.db, input.messageId);
-    if (!message || message.workspaceId !== input.connection.workspaceId) {
-      throw PerchError.notFound("message");
-    }
+    const { message } = input;
     const at = message.blocks.findIndex((block) => block.type === "deploy_card");
     const card = message.blocks[at];
     if (card?.type !== "deploy_card") {
       throw PerchError.validation("that message is not a deploy");
     }
-    const fresh = await this.read(input.connection, card.deploymentId, card.target);
+    if (card.projectId && card.projectId !== input.project.id) throw PerchError.notFound("deploy");
+    const wanted = card.connectionId ?? input.connectionId;
+    if (!wanted)
+      throw PerchError.validation("this deploy's card does not say what it went through");
+    if (input.connectionId && input.connectionId !== wanted) {
+      throw PerchError.conflict(
+        "this deploy went through another connection, which is the one to ask",
+      );
+    }
+    const connection = await input.connectionOf(wanted);
+    // A card from before it had its connection: at least one the whole workspace runs on.
+    if (
+      !card.connectionId &&
+      (connection.ownerType !== "workspace" || connection.provider !== card.provider)
+    ) {
+      throw PerchError.conflict(
+        "this deploy went through another connection, which is the one to ask",
+      );
+    }
+    const fresh = await this.read(connection, card.deploymentId, card.target);
     if (fresh.state === card.state && fresh.url === (card.url ?? null)) return fresh;
     const blocks = [...message.blocks];
     blocks[at] = {
@@ -296,8 +320,8 @@ export class DeployService {
   ): Promise<Message> {
     const block = deployCard({
       deployment,
-      provider: input.connection.provider,
-      projectName: input.project.name,
+      connection: input.connection,
+      project: input.project,
       branch: input.branch?.trim() || input.project.defaultBranch,
     });
     return postCard(

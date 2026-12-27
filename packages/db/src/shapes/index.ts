@@ -310,6 +310,9 @@ export const messageBlockSchema = z.discriminatedUnion("type", [
       provider: z.string().min(1),
       /** The provider's own id, which is what a refresh asks about. */
       deploymentId: z.string().min(1),
+      /** What was deployed, and through which connection: the only one its news comes through. */
+      projectId: z.uuid().optional(),
+      connectionId: z.uuid().optional(),
       /** Where it is being deployed from, for a card that outlives the branch. */
       target: z.enum(["preview", "production"]),
       state: z.enum(["queued", "building", "ready", "error", "canceled"]),
