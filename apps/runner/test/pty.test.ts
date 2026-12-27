@@ -136,7 +136,14 @@ describe("shells on a runner (task 1.7)", () => {
   }, 60_000);
 
   test("two tabs on one shell both see it and both type in it, and it waits for the last to go", async () => {
-    const manager = new PtyManager({ root, tmux: false, graceMs: 300, shell: "/bin/sh" });
+    const manager = new PtyManager({
+      root,
+      tmux: false,
+      graceMs: 300,
+      ...(win ? {} : { shell: "/bin/sh" }),
+    });
+    // Typed in a way that only the shell's own answer reads `from-1`.
+    const say = (n: number) => (win ? `echo from-^${n}\r` : `echo from-$((${n}))\r`);
     const at = { ...ctx, cols: 80, rows: 24, cwd: ".", user: USER };
     const attached = async (pty_id?: string) => {
       const opened = await manager.open({ ...at, ...(pty_id ? { pty_id } : {}) });
@@ -150,11 +157,19 @@ describe("shells on a runner (task 1.7)", () => {
       const second = await attached(first.pty_id);
       expect(second.pty_id).toBe(first.pty_id);
       expect(first.stream.closed).toBe(false);
-      first.stream.send("echo from-$((1))\r");
-      second.stream.send("echo from-$((2))\r");
+      first.stream.send(say(1));
+      second.stream.send(say(2));
       for (const { out } of [first, second]) {
         await out.waitFor("from-1");
         await out.waitFor("from-2");
+      }
+      // What a program asks the terminal gets one answer: a second is typed into whatever runs next.
+      // (Windows' own console answers it, and no terminal ever hears of it.)
+      if (!win) {
+        first.stream.send("printf 'asked\\033[6n-%s' $((3))\r");
+        for (const { out } of [first, second]) await out.waitFor("-3");
+        expect(first.out.output).toContain("asked-3");
+        expect(second.out.output).toContain("asked\u001b[6n-3");
       }
       second.stream.close();
       await Bun.sleep(500);

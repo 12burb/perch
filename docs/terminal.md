@@ -22,7 +22,8 @@ per person, that survives a reload, a closed drawer, and a dropped connection. S
   running process and scrollback included, whichever connection it was: yours, or the runner's.
   "Shell ended" is said only when it has. **New shell** discards the shell and starts another.
 - **Two tabs, one shell.** A duplicated tab has the same shell: both show what it writes and both type
-  in it. Its size is the one the last of them asked for.
+  in it. Its size is the one the last of them asked for, and only the last one answers what a program asks
+  the terminal itself (where the cursor is, which colours it has).
 - **It ends with your access.** Signing out, or revoking the api token it was opened with, closes the
   terminal and keeps the shell for the usual while, so you find it again when you sign in. Leaving the
   workspace, or being removed, ends the shell and everything running in it at once (ADR-0199).

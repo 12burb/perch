@@ -8927,7 +8927,8 @@ in it running.
   and the runner answers on the socket a request came on or not at all.
 - **A shell has ended when the runner says so**, by closing its stream with 1000. Any other end is a lost
   connection: the browser's socket closes with 1012 and Reconnect finds the shell. Several streams may be
-  attached to one shell, and a shell that none ever reached is let go after the usual ten minutes.
+  attached to one shell; only the last of them is shown what a program asks the terminal itself, or it
+  would be answered twice. A shell that none ever reached is let go after the usual ten minutes.
 - **A registration is a new beginning.** The ports are reported again, as the sessions are, and so are the
   files below.
 - **The files Perch reads in a project are read again when they change, whoever changed them.** What a

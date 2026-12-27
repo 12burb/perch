@@ -8,8 +8,9 @@
  * PERCH_USER and project environment (ADR-0171). Output goes to the stream the api opens for the stream token;
  * a shell whose last stream closes stays alive for a grace period so a reload or a closed drawer
  * reattaches to it, scrollback replayed. A second tab on the same shell has a stream of its own: both
- * see it and both type in it, and its size is what the last of them asked for (ADR-0216). Somebody who has left the workspace gets no such grace:
- * `end` finishes every shell they have in it, tmux and all (ADR-0199).
+ * see it and both type in it, and its size is what the last of them asked for (ADR-0216). Somebody who
+ * has left the workspace gets no such grace: `end` finishes every shell they have in it, tmux and all
+ * (ADR-0199).
  */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
@@ -300,7 +301,12 @@ export class PtyManager {
     };
     const cap = this.options.scrollbackBytes ?? 64 * 1024;
     pty.onData((data) => {
-      for (const stream of shell.streams.keys()) stream.send(data);
+      // Every terminal answers a query, and one answer was asked for: only the last to come sees it.
+      const streams = [...shell.streams.keys()];
+      const answering = streams.pop();
+      const shown = streams.length > 0 ? stripTerminalQueries(data) : "";
+      if (shown) for (const stream of streams) stream.send(shown);
+      answering?.send(data);
       // Queries may be split across chunks: keep a short tail unscanned until the next chunk.
       const scan = carry + data;
       const keep = Math.min(scan.length, 64);
