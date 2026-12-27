@@ -8901,3 +8901,67 @@ paint is what everybody waits for, on a phone too.
 
 **Consequences.** `scripts/perf-budget.ts` and docs/ci.md say 800. A change that adds to the first paint
 has to take something else out of it.
+
+## ADR-0217: A parser finds the elements, the pane holds what was typed, and the plugin is a package nobody has published
+
+**Status:** accepted; amends ADR-0107 and ADR-0140 · **Task:** code review, inspector · **Spec:** §5.6, §7.7
+
+**Context.** ADR-0107 tags JSX with a scanner, because a missed tag costs a link and a wrong one a build, and
+because a parser would be a second toolchain in every project. In TSX the scanner was wrong all the time:
+`useRef<HTMLDivElement>(null)` has the shape of an element, and only a grammar says that it is none.
+Direct tweaks (task 3.21) had never worked in a browser. And parts of spec §5.6 were neither built nor
+written down as left out.
+
+**Decision.**
+
+- **`@babel/parser` finds the elements.** It is what reads JSX nearly everywhere, it takes TypeScript, and it is
+  one file of JavaScript without a native part. A file it refuses is left alone, which keeps ADR-0107's
+  bargain. It is bundled into the built package, so a project still takes in one package, and Perch itself
+  does not load it. Fragments get no tag, nor do elements that are not the DOM's: React and three.js
+  report the attribute as a mistake.
+- **The package is `perch-inspector`**, unscoped like `perch-dev` and `perch-bot-sdk`. `bun run
+  build:inspector` stages it, a test installs it in an empty project, and nothing publishes it. That is
+  the maintainer's to do, and so is its licence: it is AGPL-3.0-only like the rest (ADR-0007), and it is
+  meant to be loaded by other people's dev servers. The docs and the panel say that it is not on npm.
+- **The pane holds the state of a conversation, and the page only reports.** Whether the inspector is on, what
+  is picked, and what has been typed about it are the pane's. The page asks for the shortcut's sake, is
+  told on every load, and sends nothing back for a tweak. The text to edit is a field of its own, whole, and
+  only there when it is the element's one text node: more than one belong to React separately, and
+  putting one in their place would take them away from it.
+- **The page's policy is widened by one script and by nothing else.** By the response's nonce, or by the
+  script's address where the policy allows inline scripts, because a nonce would take those away.
+- **A page the browser could not load, and a request that nobody answered, are failures** in a visit, with
+  the browser's reason and with status 0. The profile goes when the browser has.
+- **Start waits for a port or for the end of the process**, whichever comes first, and without a
+  `preview.port` for neither. A command that puts its server in the background and ends (`docker compose
+  up -d`) is reported as ended; the tab shows the port once it is up, as it does for any other.
+- **`preview.port_detected` is a toast** in Code mode. It goes to the whole workspace, and the project's own
+  list decides whether to say anything, so nobody is told of a port they could not open. In laptop mode it
+  goes to the workspace that owns the port, without a `runnerId`.
+
+**Not built**, of what §5.6 names:
+
+- *Device pixel ratio, dark or light, and reduced motion.* A page cannot set them for a frame inside it; they
+  belong to the browser. The runner's own browser could, for a screenshot, and that is where to put them
+  if they are wanted.
+- *Reading `Local: http://localhost:5173` in the terminal.* The runner sees the port itself within two
+  seconds, whatever printed it and whether anything did.
+- *A share link as a card in a thread.* The link can be pasted. A card would have to know when the link has
+  ended.
+- *Selecting the element again after a reload.* After a hot update it is still selected. A full reload runs
+  the client before the app has drawn anything, so there is nothing to select yet, and the wait for it
+  would be a guess.
+- *Tags in `.vue`, `.svelte` and `.astro` files*, for which the plugin has no parser, and *Turbopack*, which
+  takes loaders in a configuration of its own.
+
+**Rejected.** Teaching the scanner which token may come before an element: that is a parser with holes.
+TypeScript's own parser: a project in JavaScript has none, and it is many times the size. Declaring the
+parser as a dependency of the package: then the empty project of the test needs a registry, and somebody
+else's version of the parser decides what is tagged.
+
+**Evidence.** `packages/inspector/test/tag.test.ts`, `client.test.ts` and `edit.test.ts`,
+`packages/preview/test/inject.test.ts`, `apps/web/test/inspector-panel.test.tsx`,
+`inspector-reload.test.tsx`, `preview-pane.test.tsx` and `port-toast.test.tsx`,
+`apps/runner/test/screenshot.test.ts`, `apps/api/test/preflight.test.ts`, `templates.test.ts` and
+`runner-ports.test.ts`, `scripts/build-inspector.test.ts`, and `e2e/inspector.e2e.ts`, which goes from the
+shortcut in the page to the changed file in the editor, on a desktop and on a phone.

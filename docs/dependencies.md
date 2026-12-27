@@ -58,6 +58,7 @@ only the packages it declares.
 | `@xterm/xterm` | 6.0.0 | apps/web | terminal |
 | `@xterm/addon-fit` | 0.11.0 | apps/web | |
 | `@xterm/addon-web-links` | 0.12.0 | apps/web | |
+| `@babel/parser` | 7.29.8 | packages/inspector | finds the JSX elements the dev plugins tag, in TSX too (ADR-0217); the version the build tools bring already, MIT, and bundled into the built `perch-inspector` with its licence |
 | `vite-plugin-pwa` | 1.3.0 | apps/web (dev) | PWA manifest and service worker |
 | `hono` | 4.13.7 | apps/api | `Bun.serve` with native WebSockets |
 | `@hono/zod-openapi` | 1.6.3 | apps/api | OpenAPI document (peer `zod ^4`) |

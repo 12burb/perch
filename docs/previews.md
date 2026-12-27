@@ -20,10 +20,16 @@ dev server on a laptop has to be started in the project's directory on the runne
 say. A port whose process the runner may not look at is listed too: a dev server in a container of its
 own is held by the container engine. On Windows that is every port.
 
+**When a dev server comes up** while a project is open and its Preview is not (from the terminal, by an
+agent), Perch says so over the editor, with **Open preview**. It finds the port itself, so what the
+server prints in the terminal does not matter.
+
 A port the project's own config names — `preview.port` in `.perch/project.json` — is marked with a
 star and opens on `preview.path`. Nothing running yet? The tab shows the project's own
 `preview.command` and a **Start** button that runs it on the runner; **Stop** is in the toolbar once
-it is up. If it does not come up, the tail of its output is right there. See
+it is up. If it ends instead, Perch says so at once, with its exit code and the tail of its output. A project
+that names a command and no `preview.port` is started all the same, and the tab asks for the port. When
+Stop leaves the port serving, somebody else started what is on it, and the tab says that too. See
 [templates.md](templates.md) for what Start does and the routes behind it. The terminal is still one
 **⌘J** away if you would rather run it yourself.
 
@@ -239,6 +245,9 @@ short page.
 ⌘⇧C, click-to-source, the Elements tree, the console and failed-requests strip, and screenshots live
 in [the inspector](./inspector.md). A share link never carries any of it (§5.6).
 
-## Not here yet
+## Not here
 
-Direct tweaks from the panel, the agent's own Playwright eyes, and preflight visual smoke — Phase 3.
+Spec §5.6 also names a pixel density, a dark or light theme and reduced motion to look at a page in, a card
+for a share link in a thread, and an element that is selected again after a reload. They are not built
+(ADR-0217). Your browser's own developer tools do the first three, in the tab that **Open in a new tab**
+opens.
