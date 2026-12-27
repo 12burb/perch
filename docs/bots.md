@@ -232,8 +232,9 @@ POST /api/workspaces/{ws}/projects/{project}/bots/reload
 
 A **push from the Git panel does this on its own** (spec §5.3's "hot-reload on push"), and its answer
 and the panel say what came of it. The panel's **Reload bots** button does it after a pull or an edit.
-Only the project's **default branch** has a say: a push of another branch leaves the bots alone, and
-Reload bots on one is a `409` that names both. A bot made in the Forge is never touched.
+Only the project's **default branch** says that a bot is gone: a push of another branch leaves the bots
+alone, and Reload bots on one makes and changes what is there, to try a bot before it is merged, and lists
+in `failed` which bots are not there and were left as they are. A bot made in the Forge is never touched.
 
 The repository says what a bot is, and people keep what they gave it (ADR-0212):
 

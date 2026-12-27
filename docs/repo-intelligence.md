@@ -27,7 +27,7 @@ POST /api/workspaces/{ws}/projects/{project}/index
 
 Without `wait` the pass is queued and `project.updated` says when it landed — which is what you want
 for anything larger than a toy, because reading a repository takes longer than a request should. Asking
-again before it has begun adds no second one. Passes run one after the other on a worker of their own, so
+again before yours has begun adds no second one. Passes run one after the other on a worker of their own, so
 nothing else that Perch does on a schedule waits for them.
 With `wait: true` the pass runs inline and the reply says what it indexed; that is what the panel's
 button uses, and what a script should use.

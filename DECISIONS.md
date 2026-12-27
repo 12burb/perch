@@ -8398,8 +8398,10 @@ listed file that cannot be read is an error, and an error never becomes a smalle
   its rows stay and the answer names it; and when the runner cannot say, the pass fails with the index as it
   was. More than a hundred such files is a failing runner and not a hundred odd files.
 
-*One branch speaks for the bots*: the project's default one, for Reload bots as for a push, since a branch
-from before a bot would switch it off either way. It is looked at before the read and after.
+*Only the default branch says that a bot is gone.* A push of another branch syncs nothing, since nobody
+asked for it. Reload bots is somebody asking, and also how a bot is tried before it is merged, so on
+another branch it makes and changes what is there, and names in `failed` what is not there and was left.
+The branch is looked at before the read and after.
 
 *A bot is its directory, or its handle where the directory is gone.* Without a `handle:` in the file a
 renamed folder is another handle, and so another bot; the old one is there, switched off.
@@ -8418,17 +8420,21 @@ are errors with their line, and pause the bot like any other error. That is stri
 file with a leftover key pauses its bot at the first sync after an upgrade, and says so.
 
 *A template's provider is where its bot starts*, when the workspace has a brain on it that the installer
-may use. Local Llama is only made on Ollama, because its own words are a promise about where a
-conversation goes. The other templates are made on the default brain, and the card says which that is.
-An installation looks up everything that can refuse before it makes anything.
+may use. One on the installer's own key is passed over, because everybody talks to the bot: that is theirs
+to choose, by hand. Local Llama is only made on Ollama, and an old one on another brain is not put in a
+channel, because its own words are a promise about where a conversation goes. The other templates are made
+on the default brain, and the card says which that is. An installation looks up everything that can refuse
+before it makes anything.
 
 *Index passes have a worker of their own*, in the same process: a job runs to its end before the worker
-takes the next one, and a pass takes minutes. One waits per project; one that is running does not count.
+takes the next one, and a pass takes minutes. One waits for each person who asked about a project, since a
+pass runs as them; one that is running does not count.
 
 **Rejected.** Reading the default branch from git's objects whatever is checked out: the runner has no call
-for it, and Reload bots is also how somebody tries an edit before it is committed. Telling "no such file"
-from other errors by the runner's message: the listing says it without one. Keeping a bot whose folder and
-handle both changed by comparing what is in the files: a guess, with somebody's tokens on it.
+for it, and Reload bots is also how somebody tries an edit before it is committed. Refusing Reload bots on
+another branch: that is where a new bot is written. Telling "no such file" from other errors by the
+runner's message: the listing says it without one. Keeping a bot whose folder and handle both changed by
+comparing what is in the files: a guess, with somebody's tokens on it.
 
 **What is left.** Two requests for a pass in the same instant can still queue two. An index that is over
 the limit of files is its first 3,000, whichever were in it before. Whether an Ollama endpoint is on the

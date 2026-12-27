@@ -13,7 +13,7 @@
 **A bot that lives in a repository is no longer lost to a bad moment.** A runner that dropped after a
 push, a push from a branch older than the bot, or a renamed folder used to delete the bot with its
 channels, tokens, memories and history. Now a sync changes only what it has read, and only the project's
-default branch counts. A bot whose folder is gone is switched off, says why on its card, and goes on when
+default branch says that a bot is gone. A bot whose folder is gone is switched off, says why on its card, and goes on when
 the folder is back. To be rid of one, press Delete on its card in Settings → Bots, which is new.
 
 **What you decide about such a bot stays.** One you paused or switched off stays off over every later
@@ -25,8 +25,7 @@ bot whose file has such a leftover is paused at its next sync until the line is 
 repository no longer takes a handle that a person has.
 
 After a push the Git panel says what became of the bots. For scripts: the answer to a push has `bots`, a
-bot has `source_error`, `removed` in a sync means switched off, and `bots/reload` on another branch than
-the default one is a `409`.
+bot has `source_error`, and `removed` in a sync means switched off.
 
 **The codebase index** finds the whole of a long class or section, where it used to stop after 4,000
 characters: press Index now once to have it. A pass that loses its runner leaves the index it had, and one
