@@ -513,6 +513,10 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const user = currentUser(c);
     const project = await getProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
+    // Before the picture is taken and kept: a channel they cannot write in is not a place for it.
+    const channel = body.channel_id
+      ? await channelToWriteIn(deps, ws, body.channel_id, user.id)
+      : null;
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
     // A picture shows what the tab would: this project's page, and nothing else on the machine.
     deps.previews.reach(ws, body.port, user.id, project.id);
@@ -538,10 +542,7 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     );
 
     let messageId: string | null = null;
-    if (body.channel_id) {
-      // The caller's own view of the channel (spec §2.1): a private one they are not in is not
-      // a place they can post a card, any more than a message.
-      const channel = await channelToWriteIn(deps, ws, body.channel_id, user.id);
+    if (channel) {
       const message = await postCard(
         { db: deps.db.db, bus: deps.bus },
         {

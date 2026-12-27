@@ -465,13 +465,14 @@ export function ScreenshotButton(props: {
   projectId: string;
   port: number;
   path: string;
-  channels: { id: string; name: string | null }[];
+  channels: { id: string; name: string | null; member: boolean; archived: boolean }[];
   onChip: (chip: Omit<ContextChip, "id">) => void;
 }) {
   const [channelId, setChannelId] = useState("");
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const named = props.channels.filter((one) => one.name);
+  // Only a channel it can be posted in: one they are in, that is not archived.
+  const named = props.channels.filter((one) => one.name && one.member && !one.archived);
 
   const take = useMutation({
     mutationFn: async (channel: string | null) =>

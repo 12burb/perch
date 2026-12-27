@@ -417,6 +417,7 @@ describe("deploys and the database panel (task 2.15)", () => {
       expect((await deploy(cookie, { channel_id: channel })).status).toBe(409);
       for (const [path, json] of [
         ["preflight", {}],
+        ["screenshot", { port: 5173, path: "/" }],
         ["sessions/background", { prompt: "tidy up" }],
       ] as const) {
         const posted = await call(`/api/workspaces/${ws}/projects/${projectId}/${path}`, cookie, {
