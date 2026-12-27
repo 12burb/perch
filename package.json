@@ -41,6 +41,7 @@
     "ct": "bun run --filter @perch/ui test:ct",
     "build:cli": "bun scripts/build-cli.ts",
     "build:bot-sdk": "bun scripts/build-bot-sdk.ts",
+    "build:inspector": "bun scripts/build-inspector.ts",
     "version": "changeset version && bun install",
     "gate": "bash scripts/gate.sh"
   },
