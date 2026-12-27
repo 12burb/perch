@@ -1015,8 +1015,8 @@ export function ChannelTranscript(props: {
   const [discarding, setDiscarding] = useState<Unsent | null>(null);
   /** The message that is becoming something else, and what. */
   const [making, setMaking] = useState<{ what: "work" | "share"; row: MessageRow } | null>(null);
-  /** Whether the next reply goes to the channel as well. */
-  const [alsoHere, setAlsoHere] = useState(false);
+  /** The thread whose next reply goes to the channel as well. */
+  const [alsoFrom, setAlsoFrom] = useState<string | null>(null);
   /** Forms that are half filled in. A row that scrolls away is taken down, and these are not. */
   const halfMade = useRef(new Map<string, BlockDrafts>());
   const draftsOf = useCallback((messageId: string): BlockDrafts => {
@@ -1261,9 +1261,9 @@ export function ChannelTranscript(props: {
       ...placeHere(threadRootId),
       text,
       files: attachments.take(threadRootId ? threadDraft(threadRootId) : flowDraft),
-      inChannel: threadRootId !== null && alsoHere,
+      inChannel: threadRootId !== null && alsoFrom === threadRootId,
     });
-    setAlsoHere(false);
+    setAlsoFrom(null);
     // It is said at the end, so that is where the reader is taken.
     if (chat || threadRootId) {
       if (threadAround) toLatest("thread");
@@ -1834,8 +1834,8 @@ export function ChannelTranscript(props: {
               <label className="mt-1 flex w-fit items-center gap-2 text-sm text-fg-muted max-md:min-h-touch">
                 <input
                   type="checkbox"
-                  checked={alsoHere}
-                  onChange={(event) => setAlsoHere(event.target.checked)}
+                  checked={alsoFrom === threadRoot}
+                  onChange={(event) => setAlsoFrom(event.target.checked ? threadRoot : null)}
                 />
                 {t("chat.alsoInChannel", {
                   name: props.direct ? props.channelName : `#${props.channelName}`,

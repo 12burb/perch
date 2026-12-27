@@ -1043,6 +1043,22 @@ describe("the composer", () => {
     await leave(page);
   });
 
+  test("what was asked for one thread's reply is not done with another's", async () => {
+    perch.add({ text: "lunch?" });
+    perch.add({ text: "and the raise I asked about?" });
+    const page = await open(room());
+    const also = () => page.all("input").find((one) => one.type === "checkbox");
+    await fire(button(page, "Reply"), "onClick");
+    await fire(also(), "onChange", { target: { checked: true } });
+    await fire(button(page, "Reply", 1), "onClick");
+    await settled();
+    expect(also()?.checked).toBe(false);
+    await send(box(page, "Reply in this thread"), "you have it");
+    await until(() => perch.rows.length === 3);
+    expect(perch.rows[2]?.in_channel).toBe(false);
+    await leave(page);
+  });
+
   test("the up arrow in an empty box edits the last thing one said", async () => {
     perch.add({ author_id: DANA, text: "teh key" });
     perch.add({ text: "thanks" });
