@@ -8,6 +8,7 @@ import {
   newId,
   schema,
 } from "../src/index.ts";
+import { createPostgresTestDb } from "../src/testing.ts";
 
 /**
  * Migration 0045 (ADR-0220): the unread mentions somebody had when it runs are the ones they have after
@@ -39,8 +40,10 @@ async function refusal(write: PromiseLike<unknown>): Promise<string | null> {
     await write;
     return null;
   } catch (error) {
-    const { cause } = error as { cause?: { code?: string; constraint?: string } };
-    return `${cause?.code} ${cause?.constraint}`;
+    // The one driver calls it `constraint`, the other `constraint_name`.
+    type Refused = { code?: string; constraint?: string; constraint_name?: string };
+    const { cause } = error as { cause?: Refused };
+    return `${cause?.code} ${cause?.constraint_name ?? cause?.constraint}`;
   }
 }
 const CLASH = "23505 workspace_handle_unique";
@@ -155,4 +158,57 @@ describe("migration 0045", () => {
     expect(await refusal(change("bee"))).toBe(CLASH);
     expect(await refusal(change("deployer"))).toBeNull();
   });
+});
+
+describe.skipIf(!process.env.PERCH_TEST_DATABASE_URL)("two who take one name at once", () => {
+  test("one of them gets it, on a database that does several things at a time", async () => {
+    const postgres = await createPostgresTestDb();
+    if (!postgres) return;
+    const { db } = postgres;
+    const lite = handle;
+    handle = postgres;
+    try {
+      await person(ada, "ada");
+      await db.insert(workspaces).values({ id: nest, name: "Nest", slug: "nest" });
+      for (let round = 0; round < 25; round++) {
+        const [id, name] = [newId(), `r${round}`];
+        // Somebody inside takes the name a bot is given, and somebody who has it comes in as it is.
+        await person(id, `was-${name}`);
+        await db.insert(memberships).values({ workspaceId: nest, userId: id, role: "member" });
+        const takes = await Promise.all([
+          refusal(bot(nest, name)),
+          refusal(db.update(users).set({ handle: name }).where(eq(users.id, id))),
+        ]);
+        expect(takes.filter((one) => one === CLASH)).toHaveLength(1);
+        const joining = newId();
+        await person(joining, `j${round}`);
+        const joins = await Promise.all([
+          refusal(
+            db.insert(memberships).values({ workspaceId: nest, userId: joining, role: "member" }),
+          ),
+          refusal(bot(nest, `j${round}`)),
+        ]);
+        expect(joins.filter((one) => one === CLASH)).toHaveLength(1);
+        // And comes in while changing to it.
+        const changing = newId();
+        await person(changing, `c${round}`);
+        await bot(nest, `k${round}`);
+        const both = await Promise.all([
+          refusal(
+            db.insert(memberships).values({ workspaceId: nest, userId: changing, role: "member" }),
+          ),
+          refusal(
+            db
+              .update(users)
+              .set({ handle: `k${round}` })
+              .where(eq(users.id, changing)),
+          ),
+        ]);
+        expect(both.filter((one) => one === CLASH)).toHaveLength(1);
+      }
+    } finally {
+      handle = lite;
+      await postgres.close();
+    }
+  }, 60_000);
 });

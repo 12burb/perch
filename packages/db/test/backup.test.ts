@@ -316,6 +316,21 @@ describe.skipIf(!process.env.PERCH_TEST_DATABASE_URL)("a restore as an ordinary 
         authorType: "system",
         authorId: newId(),
       });
+      // A bot and a person who shared a name from before that was refused (ADR-0220).
+      const ada = { id: newId(), handle: "ada", name: "Ada", email: "ada@perch.test" };
+      await source.db
+        .insert(schema.authUser)
+        .values({ id: "auth-ada", name: ada.name, email: ada.email });
+      await source.db.insert(schema.users).values({ ...ada, authUserId: "auth-ada" });
+      await source.db
+        .insert(schema.memberships)
+        .values({ workspaceId, userId: ada.id, role: "owner" });
+      await source.db.transaction(async (tx) => {
+        await tx.execute(sql`select set_config('perch.restoring', 'on', true)`);
+        await tx
+          .insert(schema.bots)
+          .values({ workspaceId, ownerId: ada.id, handle: "ada", name: "Ada" });
+      });
       const lines: string[] = [];
       await dumpDatabase(source.db, (line) => {
         lines.push(line);
@@ -330,7 +345,7 @@ describe.skipIf(!process.env.PERCH_TEST_DATABASE_URL)("a restore as an ordinary 
       expect(await databaseIsEmpty(target.db)).toBe(true);
       expect(await foreignKeys(target)).toEqual(before);
 
-      expect((await restoreDatabase(target, replay(lines))).rows).toBe(3);
+      expect((await restoreDatabase(target, replay(lines))).rows).toBe(7);
       const [message] = await target.db.select().from(schema.messages);
       expect(message?.threadRootId).toBe(messageId);
       expect(await foreignKeys(target)).toEqual(before);
