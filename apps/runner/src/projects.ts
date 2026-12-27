@@ -32,7 +32,9 @@ import {
   asUserFs,
   asUserGit,
   CREDENTIALED_GIT,
+  closeProjectDir,
   isolation,
+  openProjectDir,
   prepareProjectDir,
   prepareWorkspaceDir,
   type RunAs,
@@ -334,7 +336,8 @@ export async function setupProject(
   if (source.kind === "clone") {
     let keyDir: string | null = null;
     // A clone that holds a credential runs as the account nothing else runs as, so neither the
-    // token in git's environment nor the key file is readable by the member's own processes.
+    // token in git's environment nor the key file is readable by the member's own processes. What it
+    // brings is the member's all the same, once git is done (ADR-0216).
     const who: RunAs = source.auth ? CREDENTIALED_GIT : params.user_id;
     try {
       let keyFile: string | undefined;
@@ -362,12 +365,14 @@ export async function setupProject(
         source.url,
         dir,
       ];
+      if (source.auth) closeProjectDir(dir);
       await runGit(args, {
         cwd: join(options.root, params.workspace_id),
         env: cloneEnv(process.env, auth.env),
         timeoutMs: options.cloneTimeoutMs ?? 600_000,
         user: who,
       });
+      if (source.auth) await openProjectDir(dir, params.user_id);
     } catch (error) {
       rmSync(dir, { recursive: true, force: true });
       throw error;

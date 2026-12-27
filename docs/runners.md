@@ -364,6 +364,10 @@ the agent as root, and on Linux with root the agent starts nothing as root:
 - **git holding a credential** (a clone or push with a token or the deploy key) runs as
   `perch-git` (uid 19999), which nothing else runs as: git's environment and the key file are
   readable by every process of the uid git runs as, and the member's own agent is one of those.
+  The directory of a clone like that is closed to everybody else while git fills it; then the files
+  are given to the member who asked for the project, as after a clone of a public repository, and the
+  directory is opened (ADR-0216). Every member can change them; their mode and times are, as anywhere,
+  their owner's to set. What was cloned before this stays `perch-git`'s.
 
 The connect token is then out of every child's reach: `/proc/1/environ` is root's. A runner that is
 not isolated — a local runner (`perch runner connect`), a hosted one without root — runs its

@@ -426,9 +426,18 @@ describe.skipIf(!rootOnLinux)(
           },
         });
         const checkout = join(projects, WS, project);
-        // Cloned by perch-git, in the workspace's group, and shared.
-        expect(statSync(join(checkout, "README.md")).uid).toBe(GIT_UID);
-        expect(statSync(join(checkout, "README.md")).gid).toBe(PERCH_GID);
+        // Cloned by perch-git, and Alice's once it is there: in the workspace's group, and shared.
+        for (const path of ["README.md", ".git", ".git/config", ".git/refs/heads/main"]) {
+          expect(ownership(join(checkout, path))).toMatchObject({
+            uid: iso.uidOf(ALICE),
+            gid: PERCH_GID,
+          });
+        }
+        expect(ownership(join(checkout, ".git")).mode & 0o2070).toBe(0o2070);
+        expect(ownership(checkout)).toEqual({ uid: 0, gid: PERCH_GID, mode: 0o2775 });
+        // A mode and a time are the owner's to set, which is what setup scripts do.
+        const setup = "chmod +x README.md && touch -d yesterday README.md && test -x README.md";
+        expect(as(ALICE, ["sh", "-c", setup], checkout)).toMatchObject({ exitCode: 0, stderr: "" });
         // Alice changes it and commits as herself; the push goes out as perch-git again.
         await services.handlers["fs.write"]?.({
           ...ctx,
@@ -452,6 +461,57 @@ describe.skipIf(!rootOnLinux)(
         expect(landed.stdout.toString().trim()).toBe("alice's change");
         // The record of where it came from is the runner's, in the root-owned homes directory.
         expect(statSync(join(homes, ".perch-remotes.json")).uid).toBe(0);
+      } finally {
+        host.stop();
+      }
+    }, 60_000);
+
+    test("a clone with a credential is nobody else's until it is there, and then its setup runs", async () => {
+      const host = startGitHost("ghs_isolated-token");
+      const project = "0190f2d0-0000-7000-8000-0000000000c3";
+      const elsewhere = join(dir, "not-the-clones");
+      writeFileSync(elsewhere, "root's\n");
+      try {
+        // What the repository brings: a script that is not executable yet, and a link out of it.
+        const work = join(dir, "work");
+        const git = (...args: string[]) => {
+          const done = Bun.spawnSync(["git", "-c", "user.name=x", "-c", "user.email=x@x", ...args]);
+          if (done.exitCode !== 0) throw new Error(done.stderr.toString());
+        };
+        git("clone", "-q", host.bare, work);
+        writeFileSync(join(work, "setup.sh"), "#!/bin/sh\necho made > made.txt\n");
+        const command = "chmod +x setup.sh && ./setup.sh";
+        writeFileSync(
+          join(work, ".devcontainer.json"),
+          JSON.stringify({ postCreateCommand: command }),
+        );
+        symlinkSync(elsewhere, join(work, "link"));
+        git("-C", work, "add", "-A");
+        git("-C", work, "commit", "-qm", "setup");
+        git("-C", work, "push", "-q", "origin", "HEAD:main");
+        const seen = new Set<string>();
+        const checkout = join(projects, WS, project);
+        const watch = setInterval(() => {
+          if (!existsSync(checkout)) return;
+          const { uid, mode } = ownership(checkout);
+          seen.add(`${uid}:${mode.toString(8)}`);
+        }, 1);
+        const setup = await services.handlers["project.setup"]?.({
+          workspace_id: WS,
+          cap: "test",
+          project,
+          user_id: ALICE,
+          source: {
+            kind: "clone",
+            url: host.url,
+            auth: { kind: "token", token: "ghs_isolated-token" },
+          },
+        });
+        clearInterval(watch);
+        expect([...seen][0]).toBe(`${GIT_UID}:2700`);
+        expect(setup).toMatchObject({ postCreate: { command, exitCode: 0 } });
+        expect(readFileSync(join(checkout, "made.txt"), "utf8")).toBe("made\n");
+        expect(statSync(elsewhere).uid).toBe(0);
       } finally {
         host.stop();
       }

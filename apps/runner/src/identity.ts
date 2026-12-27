@@ -550,6 +550,39 @@ export class Isolation {
   }
 
   /**
+   * A project's directory while credentialed git fills it: that account's, and closed to everybody
+   * else. Nobody can change what is in it, or put a link there, before `openProjectDir`.
+   */
+  closeProjectDir(dir: string): void {
+    chownSync(dir, GIT_UID, PERCH_GID);
+    setDirMode(dir, 0o2700);
+  }
+
+  /**
+   * What credentialed git left in it becomes `who`'s, as it is after a clone of their own, and then
+   * the directory is the workspace's again. Only a file's owner may change its mode or its time,
+   * which setup scripts and builds do. Links are changed and not followed, and the rest of the runner
+   * has its turn on the way: a repository can be a few hundred thousand files.
+   */
+  async openProjectDir(dir: string, who: RunAs): Promise<void> {
+    const { uid } = this.account(who);
+    const left = [dir];
+    let turn = performance.now();
+    for (let at = left.pop(); at !== undefined; at = left.pop()) {
+      for (const entry of readdirSync(at, { withFileTypes: true })) {
+        const path = join(at, entry.name);
+        lchownSync(path, uid, PERCH_GID);
+        if (entry.isDirectory()) left.push(path);
+      }
+      if (performance.now() - turn < 20) continue;
+      await new Promise((resolve) => setImmediate(resolve));
+      turn = performance.now();
+    }
+    chownSync(dir, 0, PERCH_GID);
+    setDirMode(dir, 0o2775);
+  }
+
+  /**
    * The directory beside a project that its worktrees are in: root's, like the project's own, so a
    * member can put a worktree in it and cannot swap it for a link. One git made for the first
    * member who asked is theirs, and is taken over here; `lchown` takes over a link rather than what
@@ -775,6 +808,16 @@ export function prepareWorkspaceDir(dir: string): void {
 export function prepareProjectDir(dir: string): void {
   if (active) active.prepareProjectDir(dir);
   else makeNewDir(dir);
+}
+
+/** The same directory, for as long as credentialed git fills it: nobody else's. */
+export function closeProjectDir(dir: string): void {
+  active?.closeProjectDir(dir);
+}
+
+/** And the workspace's again, with what is in it `who`'s. */
+export async function openProjectDir(dir: string, who: RunAs): Promise<void> {
+  await active?.openProjectDir(dir, who);
 }
 
 /** Where a project's worktrees go, made (and made shared) before git is asked to put one there. */
