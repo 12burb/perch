@@ -7,7 +7,6 @@ import {
   Avatar,
   Badge,
   Button,
-  CommandPalette,
   Dialog,
   type MobileTab,
   MobileTabBar,
@@ -54,6 +53,10 @@ import { rememberWorkspace } from "../lib/workspace.ts";
 import { type ChatKey, useChatKeys } from "./chat-keys.ts";
 import { ModeSidebar, SettingsSidebar } from "./sidebars.tsx";
 
+// They come after the first paint; a key that was pressed before then has its answer when they do.
+const CommandPalette = lazy(async () => ({
+  default: (await import("@perch/ui/palette")).CommandPalette,
+}));
 const NewMessage = lazy(async () => await import("../chat/new-message.tsx"));
 
 export type ShellContextValue = {
@@ -557,7 +560,9 @@ export function AppShell(props: { me: Me; workspace: MyWorkspace | null; childre
             />
           }
         />
-        <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} commands={commands} />
+        <Suspense fallback={null}>
+          <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} commands={commands} />
+        </Suspense>
         {accountMenu}
         {switcher}
         {mobile ? more : null}

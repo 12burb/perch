@@ -17,15 +17,12 @@ import {
   Separator,
   Textarea,
 } from "../components/primitives.tsx";
-import {
-  CommandPalette,
-  type PaletteCommand,
-  useCommandPaletteShortcut,
-} from "./command-palette.tsx";
+import { CommandPalette, type PaletteCommand } from "./command-palette.tsx";
 import { Composer, type MentionQuery } from "./composer.tsx";
 import { Drawer } from "./drawer.tsx";
 import { EmptyState } from "./empty-state.tsx";
 import { MobileTabBar } from "./mobile-tab-bar.tsx";
+import { useCommandPaletteShortcut } from "./palette-key.ts";
 import { Panel } from "./panel.tsx";
 import { Peek } from "./peek.tsx";
 import { Rail, type RailMode } from "./rail.tsx";

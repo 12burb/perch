@@ -222,9 +222,12 @@ function OpenProjectPreviews(props: { workspace: MyWorkspace; empty: MessageKey 
   const ports = previews.data?.ports ?? [];
   return (
     <SidebarSection title={t("shell.code.previews")}>
-      {!open || ports.length === 0 ? (
+      {!open ? (
         <li className="px-2 py-1 text-sm text-fg-subtle">{t(props.empty)}</li>
       ) : (
+        <SectionNote query={previews} count={ports.length} empty={t(props.empty)} />
+      )}
+      {open &&
         ports.map((port) => (
           <NavItem
             key={port.port}
@@ -232,8 +235,7 @@ function OpenProjectPreviews(props: { workspace: MyWorkspace; empty: MessageKey 
             href={`/${props.workspace.slug}/code/${open.key}?view=preview&port=${port.port}`}
             muted={port.runner_id === ""}
           />
-        ))
-      )}
+        ))}
     </SidebarSection>
   );
 }
@@ -243,14 +245,13 @@ const SIDEBAR_ROWS = 30;
 
 /** Bots mode's Bots section: each one leads to its card in the settings. */
 function WorkspaceBots(props: { workspace: MyWorkspace; empty: MessageKey }) {
-  const bots = useQuery(botsQuery(props.workspace.id)).data;
+  const query = useQuery(botsQuery(props.workspace.id));
+  const bots = query.data ?? [];
   const home = `/${props.workspace.slug}`;
   return (
     <SidebarSection title={t("shell.bots.bots")}>
-      {bots?.length === 0 ? (
-        <li className="px-2 py-1 text-sm text-fg-subtle">{t(props.empty)}</li>
-      ) : null}
-      {(bots ?? []).slice(0, SIDEBAR_ROWS).map((bot) => (
+      <SectionNote query={query} count={bots.length} empty={t(props.empty)} />
+      {bots.slice(0, SIDEBAR_ROWS).map((bot) => (
         <NavItem
           key={bot.id}
           label={`@${bot.handle}`}
@@ -258,7 +259,7 @@ function WorkspaceBots(props: { workspace: MyWorkspace; empty: MessageKey }) {
           muted={bot.status !== "active"}
         />
       ))}
-      {bots && bots.length > SIDEBAR_ROWS ? (
+      {bots.length > SIDEBAR_ROWS ? (
         <NavItem label={t("shell.bots.allBots", { count: bots.length })} href={`${home}/bots`} />
       ) : null}
     </SidebarSection>
@@ -270,7 +271,8 @@ function WorkspaceBots(props: { workspace: MyWorkspace; empty: MessageKey }) {
  * project's file tree (task 1.6) with a way back to the list.
  */
 function ProjectsSection(props: { workspace: MyWorkspace; empty: MessageKey }) {
-  const projects = useQuery(projectsQuery(props.workspace.id)).data ?? [];
+  const query = useQuery(projectsQuery(props.workspace.id));
+  const projects = query.data ?? [];
   const params = useParams({ strict: false }) as { project?: string };
   const open = projectNamed(projects, params.project);
   const navigate = useNavigate();
@@ -291,6 +293,8 @@ function ProjectsSection(props: { workspace: MyWorkspace; empty: MessageKey }) {
         <li className="h-[60vh] min-h-48">
           {open.status === "ready" ? (
             <FileTree
+              // What is unfolded and looked for in one project is not the next one's.
+              key={open.id}
               workspaceId={props.workspace.id}
               projectId={open.id}
               selectedPath={activePath}
@@ -305,26 +309,21 @@ function ProjectsSection(props: { workspace: MyWorkspace; empty: MessageKey }) {
   }
   return (
     <SidebarSection title={t("shell.code.projects")}>
-      {projects.length === 0 ? (
-        <li className="px-2 py-1 text-sm text-fg-subtle">{t(props.empty)}</li>
-      ) : (
-        <>
-          {projects.slice(0, SIDEBAR_ROWS).map((project) => (
-            <NavItem
-              key={project.id}
-              label={project.name}
-              href={`/${props.workspace.slug}/code/${project.key}`}
-              muted={project.status !== "ready"}
-            />
-          ))}
-          {projects.length > SIDEBAR_ROWS ? (
-            <NavItem
-              label={t("shell.code.allProjects", { count: projects.length })}
-              href={`/${props.workspace.slug}/code`}
-            />
-          ) : null}
-        </>
-      )}
+      <SectionNote query={query} count={projects.length} empty={t(props.empty)} />
+      {projects.slice(0, SIDEBAR_ROWS).map((project) => (
+        <NavItem
+          key={project.id}
+          label={project.name}
+          href={`/${props.workspace.slug}/code/${project.key}`}
+          muted={project.status !== "ready"}
+        />
+      ))}
+      {projects.length > SIDEBAR_ROWS ? (
+        <NavItem
+          label={t("shell.code.allProjects", { count: projects.length })}
+          href={`/${props.workspace.slug}/code`}
+        />
+      ) : null}
     </SidebarSection>
   );
 }
@@ -346,6 +345,7 @@ function OpenProjectSessions(props: { workspace: MyWorkspace; empty: MessageKey 
   }
   return (
     <SessionsSection
+      key={open.id}
       workspaceId={props.workspace.id}
       projectId={open.id}
       activeSessionId={search.session ?? null}

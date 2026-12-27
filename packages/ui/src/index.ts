@@ -6,7 +6,8 @@
 // the same reason with a library instead of strings: the virtualizer belongs to the screens that
 // have long lists, not to the first paint (ADR-0113). `@perch/ui/composer` is off it because what
 // this file names lands in the entry chunk, and only a chat or a session has something to write in;
-// `@perch/ui/editor-group` and `@perch/ui/drawer` because only an open project has either.
+// `@perch/ui/editor-group` and `@perch/ui/drawer` because only an open project has either; and
+// `@perch/ui/palette` because nobody presses ⌘K before there is a page.
 export const packageName = "@perch/ui";
 
 export {
@@ -34,13 +35,10 @@ export {
   VisuallyHidden,
 } from "./components/primitives.tsx";
 export { getLocale, type Locale, type MessageKey, setLocale, t } from "./i18n/index.ts";
-export {
-  CommandPalette,
-  type PaletteCommand,
-  useCommandPaletteShortcut,
-} from "./shell/command-palette.tsx";
+export type { PaletteCommand } from "./shell/command-palette.tsx";
 export { EmptyState } from "./shell/empty-state.tsx";
 export { type MobileTab, MobileTabBar } from "./shell/mobile-tab-bar.tsx";
+export { useCommandPaletteShortcut } from "./shell/palette-key.ts";
 export { Panel } from "./shell/panel.tsx";
 export { Peek } from "./shell/peek.tsx";
 export { RAIL_MODES, Rail, type RailMode, type RailProps } from "./shell/rail.tsx";
