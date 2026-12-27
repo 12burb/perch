@@ -95,16 +95,17 @@ export async function runGit(
   // A workspace's repositories are its members' together (ADR-0171): see Isolation.git.
   const safe = isolation() ? ["-c", "safe.directory=*"] : [];
   const run = asUser(options.user, ["git", ...safe, ...args], options.env, options.cwd);
-  const given = { cwd: options.cwd, env: run.env, stdin: "ignore" } as const;
+  const { env } = run;
+  const given = { cwd: options.cwd, stdin: "ignore" } as const;
   let proc: Bun.Subprocess;
   let said: [Promise<string>, Promise<string>];
   if (options.max === undefined) {
-    const all = Bun.spawn(run.argv, { ...given, stdout: "pipe", stderr: "pipe" });
+    const all = Bun.spawn(run.argv, { ...given, env, stdout: "pipe", stderr: "pipe" });
     proc = all;
     said = [new Response(all.stdout).text(), new Response(all.stderr).text()];
   } else {
     const some = collectOutputs(options.max, (stdout, stderr) =>
-      Bun.spawn(run.argv, { ...given, stdout, stderr }),
+      Bun.spawn(run.argv, { ...given, env, stdout, stderr }),
     );
     proc = some.proc;
     said = [some.out.text, some.err.text];
