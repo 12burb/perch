@@ -37,23 +37,69 @@ export function dbOf(manifest: Manifest): DbManifest {
   return manifest.db;
 }
 
-/** MCP answers in content blocks; the useful half is the JSON one of them holds. */
-export function jsonOf(result: unknown): unknown {
-  if (typeof result !== "object" || result === null) return null;
-  const row = result as { structuredContent?: unknown; content?: unknown };
-  if (row.structuredContent !== undefined) return row.structuredContent;
-  if (!Array.isArray(row.content)) return null;
-  for (const piece of row.content) {
-    if (typeof piece !== "object" || piece === null) continue;
-    const block = piece as { type?: unknown; text?: unknown };
-    if (block.type !== "text" || typeof block.text !== "string") continue;
-    try {
-      return JSON.parse(block.text) as unknown;
-    } catch {
-      // A server that answers prose rather than JSON has nothing for the panel to draw.
+/** The text blocks of an answer, in order. */
+function textsOf(result: unknown): string[] {
+  const content = (result as { content?: unknown } | null)?.content;
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((piece: unknown) => {
+    const block = piece as { type?: unknown; text?: unknown } | null;
+    return block?.type === "text" && typeof block.text === "string" ? [block.text] : [];
+  });
+}
+
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A list in what a server answered: bare, under `key`, or in the note some put around it for a model
+ * that reads it (Supabase: `<untrusted-data-…>`, under `result`). Null when there is none, which is not
+ * an empty one.
+ */
+function listIn(value: unknown, key: string): unknown[] | null {
+  if (Array.isArray(value)) return value;
+  if (typeof value === "string") {
+    const marked = /<(untrusted-data-[\w-]+)>\s*([[{][\s\S]*?)\s*<\/\1>/.exec(value)?.[2];
+    return marked === undefined ? null : listIn(parsed(marked), key);
+  }
+  if (typeof value !== "object" || value === null) return null;
+  const row = value as Record<string, unknown>;
+  return Array.isArray(row[key]) ? row[key] : listIn(row.result ?? null, key);
+}
+
+/** The most of a server's own words that an error passes on. */
+const SAID = 500;
+
+/**
+ * The list a tool was asked for. A server says that a tool failed inside an answer that is otherwise
+ * fine (`isError`), and an answer can be words where data was due; to somebody at the panel neither may
+ * look like a table with nothing in it.
+ */
+function listOf(result: unknown, key: string, from: string): unknown[] {
+  const answer = result as { isError?: unknown; structuredContent?: unknown } | null;
+  const texts = textsOf(result);
+  if (answer?.isError !== true) {
+    for (const value of [answer?.structuredContent, ...texts.map((text) => parsed(text) ?? text)]) {
+      const list = listIn(value, key);
+      if (list) return list;
     }
   }
-  return null;
+  const error = texts.map(
+    (text) => (parsed(text) as { error?: { message?: unknown } } | null)?.error?.message,
+  );
+  const said = String(error.find((one) => typeof one === "string") ?? texts.join(" ")).trim();
+  throw new PerchError(
+    "upstream_failed",
+    said
+      ? `${from}: ${said.slice(0, SAID)}`
+      : `${from} answered with nothing Perch can read as ${key}`,
+    undefined,
+    502,
+  );
 }
 
 function str(value: unknown, fallback = ""): string {
@@ -62,11 +108,7 @@ function str(value: unknown, fallback = ""): string {
 
 /** The shapes an MCP server lists tables in, narrowed to the one the panel draws. */
 export function readTables(value: unknown): Table[] {
-  const list = Array.isArray(value)
-    ? value
-    : Array.isArray((value as { tables?: unknown } | null)?.tables)
-      ? ((value as { tables: unknown[] }).tables as unknown[])
-      : [];
+  const list = listIn(value, "tables") ?? [];
   return list.flatMap((entry) => {
     if (typeof entry !== "object" || entry === null) return [];
     const row = entry as Record<string, unknown>;
@@ -99,11 +141,7 @@ export function readTables(value: unknown): Table[] {
 
 /** A result set as rows of named values, whichever way the server shaped it. */
 export function readRows(value: unknown): QueryResult {
-  const list = Array.isArray(value)
-    ? value
-    : Array.isArray((value as { rows?: unknown } | null)?.rows)
-      ? ((value as { rows: unknown[] }).rows as unknown[])
-      : [];
+  const list = listIn(value, "rows") ?? [];
   const rows = list.flatMap((entry) =>
     typeof entry === "object" && entry !== null ? [entry as Record<string, unknown>] : [],
   );
@@ -124,7 +162,8 @@ export class DbBrowser {
     schemas?: string[] | undefined;
     by: ActorContext;
   }): Promise<Table[]> {
-    const db = dbOf(this.deps.connections.manifest(input.connection.provider));
+    const manifest = this.deps.connections.manifest(input.connection.provider);
+    const db = dbOf(manifest);
     const schemas = input.schemas?.length ? input.schemas : db.schemas;
     const result = await this.deps.gateway.call({
       connection: input.connection,
@@ -136,7 +175,7 @@ export class DbBrowser {
       by: input.by,
       callerId: input.userId,
     });
-    return readTables(jsonOf(result));
+    return readTables(listOf(result, "tables", manifest.name));
   }
 
   /** One read. A statement that writes never reaches the provider. */
@@ -146,7 +185,8 @@ export class DbBrowser {
     sql: string;
     by: ActorContext;
   }): Promise<QueryResult> {
-    const db = dbOf(this.deps.connections.manifest(input.connection.provider));
+    const manifest = this.deps.connections.manifest(input.connection.provider);
+    const db = dbOf(manifest);
     const refusal = sqlRefusal(input.sql);
     if (refusal) {
       throw new PerchError("policy_violation", refusal.message, {
@@ -163,6 +203,6 @@ export class DbBrowser {
       by: input.by,
       callerId: input.userId,
     });
-    return readRows(jsonOf(result));
+    return readRows(listOf(result, "rows", manifest.name));
   }
 }

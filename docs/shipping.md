@@ -62,6 +62,10 @@ db:
 
 So the next provider whose MCP server can list tables needs a YAML file, not a release.
 
+What the provider would not do is an error with its own words (`502`): a mistyped table is not a table with
+no rows, and a project the token may not read is not one with no tables. **No rows.** is said only when
+the statement ran. A `NULL` is shown as such, apart from an empty string, and `json` as `json`.
+
 ### Read-only by default
 
 The panel reads. A statement that is not plainly a read is refused **before the provider is

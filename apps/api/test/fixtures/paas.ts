@@ -128,11 +128,16 @@ export type StandInSupabase = {
   called: { tool: string; args: Record<string, unknown> }[];
   /** The query string of each request it had, which is where its read-only mode is asked for. */
   asked: string[];
+  /** What it answers the next statement with, in place of the one row it always finds. */
+  answers: { text: string; isError?: boolean }[];
   stop(): void;
 };
 
 /** The two tools connectors/supabase/manifest.yaml names, over real Streamable HTTP MCP. */
-function databaseServer(called: StandInSupabase["called"]): Server {
+function databaseServer(
+  called: StandInSupabase["called"],
+  answers: StandInSupabase["answers"],
+): Server {
   const server = new Server({ name: "stand-in-db", version: "1" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [
@@ -165,6 +170,13 @@ function databaseServer(called: StandInSupabase["called"]): Server {
       ];
       return { content: [{ type: "text" as const, text: JSON.stringify(tables) }] };
     }
+    const next = answers.shift();
+    if (next) {
+      return {
+        content: [{ type: "text" as const, text: next.text }],
+        ...(next.isError ? { isError: true } : {}),
+      };
+    }
     const rows = [{ id: "1", name: "swift" }];
     return { content: [{ type: "text" as const, text: JSON.stringify(rows) }] };
   });
@@ -175,6 +187,7 @@ export function startStandInSupabase(): StandInSupabase {
   const token = "sbp_stand_in_0000000000000000000000";
   const called: StandInSupabase["called"] = [];
   const asked: string[] = [];
+  const answers: StandInSupabase["answers"] = [];
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -187,7 +200,7 @@ export function startStandInSupabase(): StandInSupabase {
       if (url.pathname === "/v1/projects") return Response.json([{ id: "nest", name: "Nest" }]);
       if (url.pathname !== "/mcp") return Response.json({ message: "not found" }, { status: 404 });
       asked.push(url.search);
-      const mcp = databaseServer(called);
+      const mcp = databaseServer(called, answers);
       const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
       await mcp.connect(transport);
       return transport.handleRequest(request);
@@ -199,6 +212,7 @@ export function startStandInSupabase(): StandInSupabase {
     token,
     called,
     asked,
+    answers,
     stop: () => server.stop(true),
   };
 }
