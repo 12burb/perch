@@ -14,7 +14,7 @@ import type { Logger } from "../logging.ts";
 import { getBot, getBotToolCall } from "../repos/bots.ts";
 import { findMember, getChannel } from "../repos/channels.ts";
 import { addItem, resolveRef, resolveSessionPermissions } from "../repos/inbox.ts";
-import { getMessage, peopleInThread, usersByHandle } from "../repos/messages.ts";
+import { getMessage, hasReadThread, peopleInThread, usersByHandle } from "../repos/messages.ts";
 import { getSession } from "../repos/sessions.ts";
 import { findMembership } from "../repos/workspaces.ts";
 import { tellResolved } from "../services/inbox.ts";
@@ -285,8 +285,9 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
             },
           });
         }
+        if (!threadRootId) return;
         // One line for a thread, about the last thing said in it. Whoever it named has theirs.
-        for (const userId of threadRootId ? answered : []) {
+        for (const userId of answered) {
           if (userId === message.authorId || named.some((person) => person.id === userId)) continue;
           if (!(await findMember(db, channel.id, "user", userId))) continue;
           await put({
@@ -294,13 +295,17 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
             userId,
             kind: "reply",
             refType: "thread",
-            refId: threadRootId ?? "",
+            refId: threadRootId,
             payload: {
               title: `${said} replied in a thread in ${placeOf(channel)}`,
               body: preview(message.blocks),
               url: messagePath(slug, message),
             },
           });
+          // Whoever has the thread open may have read it by now, before there was a line to take away.
+          if (await hasReadThread(db, { userId, threadRootId, messageId: message.id })) {
+            await resolved({ kind: "reply", refType: "thread", refId: threadRootId, userId });
+          }
         }
       }),
     ),

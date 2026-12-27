@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { echoScript, FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
+import { markThreadRead } from "../src/repos/messages.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -298,6 +299,31 @@ describe("the inbox (task 2.10)", () => {
     off();
     expect(left).toEqual([item.id]);
     expect((await inbox(ada.cookie)).items.some((row) => row.id === item.id)).toBe(false);
+  }, 60_000);
+
+  test("a reply that was read before its line was written leaves none", async () => {
+    const say = async (cookie: string, text: string, root?: string) =>
+      (
+        (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, cookie, {
+          method: "POST",
+          json: { text, ...(root ? { thread_root_id: root } : {}) },
+        })) as { body: { id: string } }
+      ).body.id;
+    const root = await say(ada.cookie, "is the door open?");
+    // Ada has the thread on screen: it is read the moment it is there, ahead of everything else.
+    const off = booted.bus.subscribeTopic(`ws:${ws}`, async (event) => {
+      if (event.type !== "message.created") return;
+      const { messageId } = event.payload as { messageId: string };
+      const { db } = booted.db;
+      await markThreadRead(db, {
+        userId: ada.id,
+        threadRootId: root,
+        lastReadMessageId: messageId,
+      });
+    });
+    await say(bo.cookie, "it is now", root);
+    off();
+    expect((await inbox(ada.cookie)).items.filter((row) => row.ref_id === root)).toEqual([]);
   }, 60_000);
 
   test("every way out of the queue is told to the queue's own topic", async () => {

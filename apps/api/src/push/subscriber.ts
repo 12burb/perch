@@ -66,21 +66,22 @@ async function pushFor(
   if (!channel) return;
   const named = await usersByHandle(deps.db.db, mentionedHandles(spokenBlocks(message)));
   const told = new Set(named.map((person) => person.id));
-  const people = (await listMembers(deps.db.db, channel.id)).filter(
-    (one) => one.memberType === "user",
-  );
   // What a person says: a bot's answer is written after it is posted, and is there when they look.
-  if (message.authorType === "user") {
-    if (channel.type === "dm" || channel.type === "group") {
-      for (const { memberId } of people) told.add(memberId);
-    }
-    if (message.threadRootId) {
-      for (const id of await peopleInThread(deps.db.db, message.threadRootId)) told.add(id);
-    }
+  const byPerson = message.authorType === "user";
+  if (byPerson && message.threadRootId) {
+    for (const id of await peopleInThread(deps.db.db, message.threadRootId)) told.add(id);
   }
   // Saying something is not a notification to oneself, and neither is naming somebody who is not here.
   told.delete(message.authorId);
-  const here = people.filter((one) => told.has(one.memberId));
+  const toAll = byPerson && (channel.type === "dm" || channel.type === "group");
+  // Most of what is said in a channel is for nobody in particular: its list is not read for that.
+  if (!toAll && told.size === 0) return;
+  const here = (await listMembers(deps.db.db, channel.id)).filter(
+    (one) =>
+      one.memberType === "user" &&
+      one.memberId !== message.authorId &&
+      (toAll || told.has(one.memberId)),
+  );
   if (here.length === 0) return;
 
   const [author] =

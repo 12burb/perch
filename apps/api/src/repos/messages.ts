@@ -5,7 +5,7 @@
  */
 import type { Db, Message, MessageBlock, MessageEdit } from "@perch/db";
 import { newId, schema } from "@perch/db";
-import { and, asc, desc, eq, gt, inArray, isNull, lt, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, or, type SQL, sql } from "drizzle-orm";
 import { storable } from "./storable.ts";
 
 const {
@@ -581,6 +581,24 @@ export async function markThreadRead(
         updatedAt: new Date(),
       },
     });
+}
+
+/** Whether somebody has read a thread as far as this message. */
+export async function hasReadThread(
+  db: Db,
+  input: { userId: string; threadRootId: string; messageId: string },
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: threadReads.id })
+    .from(threadReads)
+    .where(
+      and(
+        eq(threadReads.userId, input.userId),
+        eq(threadReads.threadRootId, input.threadRootId),
+        gte(threadReads.lastReadMessageId, input.messageId),
+      ),
+    );
+  return row !== undefined;
 }
 
 /**
