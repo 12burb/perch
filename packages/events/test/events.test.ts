@@ -70,7 +70,7 @@ const ADDITIVE_API_TO_RUNNER = [
  * Events beyond the spec's catalog, each with an ADR: session.turn / session.status (ADR-0074),
  * deploy.started (ADR-0106), bot.permission_requested / bot.permission_answered (ADR-0121),
  * merge.* (ADR-0131), race.* (ADR-0132), agent.stopped (ADR-0136), cycle.* / module.* / view.*
- * (ADR-0144), invite.* (ADR-0199), merge.cancelled (ADR-0202), runner.starting (ADR-0205), webhook.created|deleted and
+ * (ADR-0144), invite.* (ADR-0199), merge.cancelled (ADR-0202), runner.starting (ADR-0205), webhook.created|updated|deleted and
  * bot.token_created|token_revoked (ADR-0221).
  */
 const ADDITIVE_BUS_EVENTS = [
@@ -111,6 +111,7 @@ const ADDITIVE_BUS_EVENTS = [
   "runner.starting",
   // Who made or took away an endpoint or a bot's token (ADR-0221).
   "webhook.created",
+  "webhook.updated",
   "webhook.deleted",
   "bot.token_created",
   "bot.token_revoked",

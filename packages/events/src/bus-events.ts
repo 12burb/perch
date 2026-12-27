@@ -446,6 +446,8 @@ export const busEventPayloads = {
     direction: z.enum(["inbound", "outbound"]),
     provider: z.string().optional(),
   }),
+  /** An outbound endpoint switched on or off by hand. */
+  "webhook.updated": z.object({ ...ws, webhookId: uuid, enabled: z.boolean() }),
   "webhook.received": z.object({ ...ws, webhookId: uuid, provider: z.string() }),
   /** `url` is no more than the origin: the rest of an endpoint's address can be its secret. */
   "webhook.delivered": z.object({ ...ws, webhookId: uuid, url: z.string() }),

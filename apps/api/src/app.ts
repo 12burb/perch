@@ -40,6 +40,7 @@ import { registerMcpServers } from "./routes/mcp-servers.ts";
 import { registerMe } from "./routes/me.ts";
 import { registerMergeQueue } from "./routes/merge-queue.ts";
 import { registerMessages } from "./routes/messages.ts";
+import { registerOutboundWebhooks } from "./routes/outbound-webhooks.ts";
 import { registerPlanning } from "./routes/planning.ts";
 import { registerPolicy } from "./routes/policy.ts";
 import { isPreviewRequest, registerHostPreviews, registerMovedPreviews } from "./routes/preview.ts";
@@ -221,6 +222,7 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
   registerRepoIndex(app, deps);
   registerSpecBots(app, deps);
   registerWebhooks(app, deps);
+  registerOutboundWebhooks(app, deps);
   registerPush(app, deps);
   registerSearch(app, deps);
 

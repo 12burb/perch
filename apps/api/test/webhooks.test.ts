@@ -2,11 +2,18 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { ed25519Keypair, parseManifest, signDelivery } from "@perch/connect";
 import { MANIFESTS } from "@perch/connectors";
-import { sql } from "drizzle-orm";
+import { schema } from "@perch/db";
+import { eq, sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { findUserByEmail } from "../src/repos/users.ts";
 import { insertMembership } from "../src/repos/workspaces.ts";
 import { type RunningServer, serve } from "../src/server.ts";
+import {
+  OUTBOUND_ATTEMPTS,
+  OUTBOUND_GIVE_UPS,
+  OUTBOUND_QUEUE,
+  OutboundWebhooksService,
+} from "../src/services/outbound-webhooks.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /**
@@ -960,5 +967,214 @@ describe("where a webhook's cards go, and what is read to get them there", () =>
       cookie = owner;
     }
     expect(await wire()).toBe(201);
+  }, 60_000);
+});
+
+/** The other way round: a workspace's events, posted to an address of an admin's (ADR-0221). */
+describe("outbound webhooks", () => {
+  type Hook = {
+    id: string;
+    url: string;
+    enabled: boolean;
+    last_error: string | null;
+    last_delivery_at: string | null;
+  };
+  type Got = { headers: Headers; body: string };
+  const got: Got[] = [];
+  let answer = 200;
+  let receiver: ReturnType<typeof Bun.serve>;
+  let project = "";
+  let path = "";
+
+  beforeAll(async () => {
+    receiver = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        got.push({ headers: request.headers, body: await request.text() });
+        const headers = { location: `${receiver.url}elsewhere` };
+        return new Response("so it goes", { status: answer, headers });
+      },
+    });
+    path = `/api/workspaces/${ws}/webhooks/outbound`;
+    project = (
+      (await call(`/api/workspaces/${ws}/projects`, {
+        method: "POST",
+        json: { name: "Outbound", key: "OUT", source: "empty" },
+      })) as { body: Id }
+    ).body.id;
+  });
+  afterAll(() => receiver.stop(true));
+
+  const make = async (events: string[], url = `${receiver.url}hook?token=in-the-address`) =>
+    (await call(path, { method: "POST", json: { url, events } })) as {
+      status: number;
+      text: string;
+      body: { webhook: Hook; secret: string };
+    };
+  const one = async (id: string) =>
+    ((await call(path)).body as { webhooks: Hook[] }).webhooks.find((row) => row.id === id);
+  const addItem = async (title: string) =>
+    (
+      (await call(`/api/workspaces/${ws}/projects/${project}/work-items`, {
+        method: "POST",
+        json: { title },
+      })) as { body: Id }
+    ).body.id;
+  /** What the worker of the api and of laptop mode does, one job at a time. */
+  const tick = async () =>
+    booted.queue
+      .worker({
+        queues: [OUTBOUND_QUEUE],
+        handlers: booted.outboundWebhooks.jobHandlers(),
+        onError: () => {},
+      })
+      .tick();
+  const waiting = () =>
+    booted.db.db.select().from(schema.jobs).where(eq(schema.jobs.queue, OUTBOUND_QUEUE));
+
+  test("an event somebody asked for arrives once, signed, and is said to have", async () => {
+    const made = await make(["work_item.created"]);
+    expect(made.status, made.text).toBe(201);
+    const { webhook, secret } = made.body;
+    expect(secret).toMatch(/^whsec_/);
+    // Shown once: the list has the address and not the secret.
+    expect((await call(path)).text).not.toContain(secret);
+
+    const delivered: unknown[] = [];
+    const stop = booted.bus.subscribe("webhook.delivered", (event) => {
+      delivered.push(event.payload);
+    });
+    const item = await addItem("Tell the others");
+    expect(await tick()).not.toBeNull();
+    // Nothing else that happened in the workspace was asked for.
+    expect(await tick()).toBeNull();
+    stop();
+
+    expect(got).toHaveLength(1);
+    const { headers, body } = got[0] as Got;
+    expect(JSON.parse(body)).toMatchObject({
+      type: "work_item.created",
+      workspace_id: ws,
+      data: { workItemId: item, projectId: project },
+    });
+    const id = headers.get("webhook-id") ?? "";
+    expect(JSON.parse(body).id).toBe(id);
+    const at = headers.get("webhook-timestamp") ?? "";
+    expect(Math.abs(Date.now() / 1000 - Number(at))).toBeLessThan(60);
+    const mac = createHmac("sha256", Buffer.from(secret.slice("whsec_".length), "base64"))
+      .update(`${id}.${at}.${body}`)
+      .digest("base64");
+    expect(headers.get("webhook-signature")).toBe(`v1,${mac}`);
+    // The whole workspace hears this one, so it has the origin and not what comes after it.
+    expect(delivered).toEqual([
+      { workspaceId: ws, webhookId: webhook.id, url: receiver.url.origin },
+    ]);
+    expect((await one(webhook.id))?.last_delivery_at).not.toBeNull();
+
+    expect((await call(`${path}/${webhook.id}`, { method: "DELETE" })).status).toBe(204);
+    await addItem("Nobody hears this one");
+    expect(await tick()).toBeNull();
+  }, 60_000);
+
+  test("one that fails is tried again, and an endpoint that never answers is switched off", async () => {
+    const { webhook } = (await make(["work_item.created"])).body;
+    got.length = 0;
+    answer = 500;
+    await addItem("Not now");
+    await tick();
+    const [job] = await waiting();
+    expect(job).toMatchObject({ attempts: 1, maxAttempts: OUTBOUND_ATTEMPTS });
+    expect(job?.runAt.getTime()).toBeGreaterThan(Date.now());
+    expect(await one(webhook.id)).toMatchObject({ enabled: true, last_error: "it answered 500" });
+
+    // The same event, under the id it had, once there is somebody to take it.
+    answer = 200;
+    if (job) await booted.outboundWebhooks.deliver({ ...job, attempts: 2 });
+    expect(new Set(got.map((each) => each.headers.get("webhook-id"))).size).toBe(1);
+    expect(got).toHaveLength(2);
+    expect(await one(webhook.id)).toMatchObject({ enabled: true, last_error: null });
+
+    // A redirect is not followed: that would take the event where nobody sent it.
+    answer = 307;
+    const last = { payload: job?.payload ?? {}, attempts: 12, maxAttempts: 12 };
+    const failed: { error: string }[] = [];
+    const stop = booted.bus.subscribe("webhook.failed", (event) => {
+      failed.push(event.payload);
+    });
+    for (let at = 0; at < OUTBOUND_GIVE_UPS; at += 1) await booted.outboundWebhooks.deliver(last);
+    stop();
+    expect(got).toHaveLength(2 + OUTBOUND_GIVE_UPS);
+    expect(failed).toHaveLength(OUTBOUND_GIVE_UPS);
+    expect(failed.at(-1)?.error).toContain("switched off");
+    expect(await one(webhook.id)).toMatchObject({ enabled: false, last_error: "it answered 307" });
+    await addItem("Nor this one");
+    expect((await waiting()).length).toBe(1);
+
+    // On again when an admin says so, with a clean record.
+    const on = await call(`${path}/${webhook.id}`, { method: "PATCH", json: { enabled: true } });
+    expect(on.body).toMatchObject({ enabled: true, last_error: null });
+    await call(`${path}/${webhook.id}`, { method: "DELETE" });
+    answer = 200;
+  }, 60_000);
+
+  test("it is an admin's to make, for events everybody may see, at an address Perch may reach", async () => {
+    // What is said in a channel is the channel's.
+    expect((await make(["message.created"])).status).toBe(422);
+    expect((await make(["work_item.created"], "ftp://example.com/")).status).toBe(422);
+    expect((await make(["work_item.created"], "https://me:pw@example.com/")).status).toBe(422);
+    const owner = cookie;
+    const signed = await fetch(`${base}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({
+        name: "Cy",
+        email: `cy-hooks-${Date.now()}@perch.test`,
+        password: "correct horse battery staple",
+      }),
+    });
+    cookie = cookiesFrom(signed);
+    const me = ((await call("/api/me")).body as Id).id;
+    await insertMembership(booted.db.db, { workspaceId: ws, userId: me, role: "member" });
+    expect((await call(path)).status).toBe(403);
+    expect((await make(["work_item.created"])).status).toBe(403);
+    cookie = owner;
+
+    // In team mode an address on the instance's own network is nobody's to post to, whether it
+    // looks like one when it is entered or only later.
+    let addresses = ["93.184.216.34"];
+    const sent: string[] = [];
+    const team = new OutboundWebhooksService({
+      db: booted.db.db,
+      bus: booted.bus,
+      vault: booted.vault,
+      queue: booted.queue,
+      log: booted.log,
+      outbound: {
+        policy: { allowPrivate: false },
+        resolve: async () => addresses,
+        transport: async (url) => {
+          sent.push(url);
+          return new Response(null, { status: 204 });
+        },
+      },
+    });
+    const by = { actor: { type: "system" as const }, meta: {} };
+    const add = (url: string) =>
+      team.create({ workspaceId: ws, url, events: ["work_item.created"], createdBy: me, by });
+    for (const url of ["https://127.0.0.1/", "https://[::1]/", "http://example.com/"]) {
+      await expect(add(url), url).rejects.toThrow();
+    }
+    const { webhook } = await add("https://example.com/hook");
+    const payload = {
+      webhookId: webhook.id,
+      event: { id: crypto.randomUUID(), type: "work_item.created", ts: "", payload: {} },
+    };
+    await team.deliver({ payload, attempts: 1, maxAttempts: 12 });
+    expect(sent).toEqual(["https://example.com/hook"]);
+    addresses = ["169.254.169.254"];
+    await team.deliver({ payload, attempts: 1, maxAttempts: 12 });
+    expect(sent).toHaveLength(1);
+    expect((await one(webhook.id))?.enabled).toBe(false);
   }, 60_000);
 });

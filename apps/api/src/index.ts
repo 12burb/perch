@@ -94,6 +94,7 @@ if (entrypoint === "worker" || entrypoint === "api") {
       ...backupJobHandlers(booted),
       ...auditJobHandlers(booted),
       ...housekeepingJobHandlers(booted),
+      ...booted.outboundWebhooks.jobHandlers(),
     },
   });
   const stop = async () => {

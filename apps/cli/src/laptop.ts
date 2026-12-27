@@ -171,6 +171,7 @@ async function bootLaptop(
       ...booted.bots.jobHandlers(),
       ...repoIndexJobHandlers(booted),
       ...housekeepingJobHandlers(booted),
+      ...booted.outboundWebhooks.jobHandlers(),
     },
   });
   let stopping: Promise<void> | null = null;
