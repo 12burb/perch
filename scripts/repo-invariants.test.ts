@@ -171,6 +171,13 @@ describe("repository invariants", () => {
     }
   });
 
+  test("CI runs the tests that keep a runner's members apart as root, where a skip fails (ADR-0171)", () => {
+    const ci = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8");
+    expect(ci).toMatch(
+      /^\s+sudo env .*PERCH_REQUIRE_ROOT=1 bun test apps\/runner\/test\/identity\.test\.ts$/m,
+    );
+  });
+
   test("no workspace ships an .env file", () => {
     for (const dir of [root, ...dirs]) {
       expect(existsSync(join(dir, ".env")), `${dir}/.env`).toBe(false);
