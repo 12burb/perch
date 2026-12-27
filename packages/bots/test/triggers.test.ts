@@ -54,6 +54,18 @@ describe("triggers (task 2.6)", () => {
     expect(names("<@robin> knows", "wren")).toBe(false);
   });
 
+  test("a conversation is with a person: what another bot says in it is not one", () => {
+    const wren = bot({ triggers: [{ on: "dm" }, { on: "mention" }] });
+    for (const channelType of ["dm", "group"]) {
+      expect(firesOn(wren, said("hello", { channelType }))?.on).toBe("dm");
+      expect(firesOn(wren, said("…", { channelType, authorType: "bot" }))).toBeNull();
+      // Naming it is how a bot reaches it there, as everywhere.
+      expect(firesOn(wren, said("<@wren> yours", { channelType, authorType: "bot" }))?.on).toBe(
+        "mention",
+      );
+    }
+  });
+
   test("mention fires, and a bot never answers itself", () => {
     const wren = bot({ triggers: [{ on: "mention" }] });
     expect(firesOn(wren, said("<@wren> what broke?"))?.on).toBe("mention");

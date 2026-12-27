@@ -232,7 +232,14 @@ function fires(
 ): boolean {
   switch (trigger.on) {
     case "dm":
-      return isSaid(event) && (event.channelType === "dm" || event.channelType === "group");
+      // Said by a person: two bots in one group would answer each other's every word, the
+      // placeholder first. Naming a bot is how another one reaches it (spec §5.4: bot-to-bot DMs are
+      // off by default).
+      return (
+        isSaid(event) &&
+        event.authorType === "user" &&
+        (event.channelType === "dm" || event.channelType === "group")
+      );
     case "mention":
       return isSaid(event) && event.mentions.includes(bot.handle.toLowerCase());
     case "keyword":
