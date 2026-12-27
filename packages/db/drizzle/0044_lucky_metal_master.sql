@@ -1,0 +1,2 @@
+ALTER TABLE "connections" DROP CONSTRAINT "connections_status_check";--> statement-breakpoint
+ALTER TABLE "connections" ADD CONSTRAINT "connections_status_check" CHECK ("connections"."status" in ('active', 'invalid', 'expired', 'revoked', 'unreachable'));

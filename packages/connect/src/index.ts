@@ -25,8 +25,10 @@ export {
   type FetchLike,
   GitHubAppError,
   type InstallationToken,
+  installationAccount,
   installationToken,
   installUrl,
+  refusalStatus,
 } from "./github-app.ts";
 export {
   checkManifest,
@@ -50,6 +52,7 @@ export {
   parseManifest,
   SIGNATURE_KINDS,
   type SignatureKind,
+  sendable,
   tokenHeaders,
   type WebhookScheme,
 } from "./manifest.ts";

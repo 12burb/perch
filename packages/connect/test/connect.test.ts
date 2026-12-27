@@ -11,6 +11,7 @@ import {
   installationToken,
   lanesOf,
   ManifestError,
+  OAuthError,
   parseManifest,
   startAuthorization,
   webhookUrl,
@@ -213,28 +214,73 @@ describe("the OAuth2 lane", () => {
     expect(start.codeVerifier.length).toBeGreaterThan(20);
   });
 
-  test("a provider that refuses the code is an OAuthError, not a crash", async () => {
-    const manifest = parseManifest(GITHUB);
-    // Arctic calls the global fetch, so the provider is stood in for here rather than dialled.
-    const real = globalThis.fetch;
-    const asked: string[] = [];
-    globalThis.fetch = (async (input: Request | string | URL) => {
-      asked.push(input instanceof Request ? input.url : String(input));
-      return Response.json({ error: "bad_verification_code" }, { status: 400 });
-    }) as typeof fetch;
-    try {
-      await expect(
-        exchangeCode({
-          manifest,
-          clientId: "Iv1.test",
-          redirectUri: "https://perch.example.com/cb",
-          code: "nope",
-          codeVerifier: "v".repeat(43),
+  /** Trades a code with the shipped GitHub manifest, against an answer of the test's own. */
+  async function trade(answer: () => Response, clientSecret?: string) {
+    const asked: { url: string; headers: Headers; form: URLSearchParams }[] = [];
+    const traded = exchangeCode({
+      manifest: parseManifest(GITHUB),
+      clientId: "Iv1.test",
+      clientSecret,
+      redirectUri: "https://perch.example.com/cb",
+      code: "a-code",
+      codeVerifier: "v".repeat(43),
+      fetcher: async (url, init) => {
+        asked.push({
+          url,
+          headers: new Headers(init?.headers),
+          form: new URLSearchParams(String(init?.body)),
+        });
+        return answer();
+      },
+    });
+    const tokens = await traded.catch((error: unknown) => error);
+    return { tokens, asked };
+  }
+
+  test("a provider that refuses the code is an OAuthError that says why, not a crash", async () => {
+    const refused = await trade(() =>
+      Response.json({ error: "bad_verification_code" }, { status: 400 }),
+    );
+    expect(refused.asked[0]?.url).toBe("https://github.com/login/oauth/access_token");
+    expect(refused.tokens).toBeInstanceOf(OAuthError);
+    expect(String(refused.tokens)).toContain("bad_verification_code");
+    // GitHub and Slack say no with a 200, which is no less a refusal.
+    const politely = await trade(() => Response.json({ error: "bad_verification_code" }));
+    expect(politely.tokens).toMatchObject({ status: 400 });
+    expect(String(politely.tokens)).toContain("bad_verification_code");
+    // Only a code of the protocol's is repeated, never whatever else an answer has in it.
+    const chatty = await trade(() =>
+      Response.json({ error: "you sent a-code and gh-secret" }, { status: 400 }),
+    );
+    expect(String(chatty.tokens)).not.toContain("gh-secret");
+  });
+
+  test("a refresh token that is sent is kept, and permissions are one each", async () => {
+    // What a GitHub App's client id is answered with, from a manifest that says `refresh: false`.
+    const { tokens, asked } = await trade(
+      () =>
+        Response.json({
+          access_token: "ghu_1",
+          refresh_token: "ghr_1",
+          expires_in: 28_800,
+          scope: "repo,read:org",
         }),
-      ).rejects.toThrow(/refused the code/);
-      expect(asked[0]).toBe("https://github.com/login/oauth/access_token");
-    } finally {
-      globalThis.fetch = real;
-    }
+      "gh-secret",
+    );
+    expect(tokens).toMatchObject({
+      accessToken: "ghu_1",
+      refreshToken: "ghr_1",
+      scopes: ["repo", "read:org"],
+    });
+    expect(asked[0]?.headers.get("authorization")).toBe(`Basic ${btoa("Iv1.test:gh-secret")}`);
+    expect(asked[0]?.form.get("code_verifier")).toBe("v".repeat(43));
+    const none = await trade(() => Response.json({ access_token: "gho_1", scope: "" }));
+    expect(none.tokens).toMatchObject({ scopes: [] });
+  });
+
+  test("a token no request can carry is refused, and not quoted", async () => {
+    const { tokens } = await trade(() => Response.json({ access_token: "gho_se\u200bcret" }));
+    expect(tokens).toBeInstanceOf(OAuthError);
+    expect(String(tokens)).not.toContain("cret");
   });
 });

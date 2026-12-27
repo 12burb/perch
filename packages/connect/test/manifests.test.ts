@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MANIFESTS } from "@perch/connectors";
 import { checkManifest, reportLines } from "../src/harness.ts";
-import { gitOriginsOf, parseManifest } from "../src/manifest.ts";
+import { accountFrom, gitOriginsOf, parseManifest, tokenHeaders } from "../src/manifest.ts";
+import { startAuthorization } from "../src/oauth.ts";
 
 /**
  * Task 3.11: every connector this build ships, put through the harness. A manifest is a YAML file
@@ -179,5 +180,39 @@ api_base: https://api.partial.test
     const report = await checkManifest(MANIFESTS.github ?? "", "gitbub");
     expect(report.ok).toBe(false);
     expect(JSON.stringify(report.findings)).toContain("the directory is gitbub");
+  });
+
+  test("a token goes out the way the provider takes it, pasted or signed in", () => {
+    const sent = (id: string, how?: "signed_in") =>
+      tokenHeaders(parseManifest(MANIFESTS[id] ?? ""), "t0ken", how);
+    // Discord's bot token and Linear's API key are their own; what either signs in with is a bearer.
+    expect(sent("discord")).toEqual({ authorization: "Bot t0ken" });
+    expect(sent("discord", "signed_in")).toEqual({ authorization: "Bearer t0ken" });
+    expect(sent("linear")).toEqual({ authorization: "t0ken" });
+    expect(sent("linear", "signed_in")).toEqual({ authorization: "Bearer t0ken" });
+    expect(sent("heygen")).toEqual({ "x-api-key": "t0ken" });
+    expect(sent("github")).toEqual({ authorization: "Bearer t0ken" });
+  });
+
+  test("a manifest with no test call has none, and not the provider's front page", () => {
+    for (const id of ["linear", "railway"]) {
+      expect(parseManifest(MANIFESTS[id] ?? "").test_path, id).toBeUndefined();
+    }
+  });
+
+  test("what a provider asks for, and where it says who a token is", () => {
+    const of = (id: string) => parseManifest(MANIFESTS[id] ?? "");
+    // Vercel answers GET /v2/user with an object, and the name is in it.
+    expect(accountFrom(of("vercel"), { user: { id: "u1", username: "ada" } })).toBe("ada");
+    // Atlassian's /me is the User Identity API, which has a scope of its own.
+    expect(of("jira").oauth?.scopes).toContain("read:me");
+    const { url } = startAuthorization({
+      manifest: of("notion"),
+      clientId: "c",
+      redirectUri: "https://perch.example.com/cb",
+    });
+    expect(new URL(url).searchParams.get("owner")).toBe("user");
+    // Slack says no with a 200, and `ok` is where it says it.
+    expect(of("slack").ok_field).toBe("ok");
   });
 });

@@ -4,6 +4,8 @@
 # of its own. An internal integration's token is pasted; a public one comes through OAuth. Notion's
 # webhooks are verified with a token you copy once when the subscription is created, which is not
 # the HMAC shape this schema describes, so deliveries here are unsigned.
+#
+# `owner=user` is part of Notion's authorize URL, and its token answer has a refresh token in it.
 id: notion
 name: Notion
 summary: Read and write pages and databases in a Notion workspace.
@@ -24,5 +26,7 @@ oauth:
   token_url: https://api.notion.com/v1/oauth/token
   scopes: []
   scope_separator: " "
-  refresh: false
+  refresh: true
+  authorize_params:
+    owner: user
 webhook_signature: none

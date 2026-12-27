@@ -34,7 +34,18 @@ export type ConnectionOwner = (typeof CONNECTION_OWNERS)[number];
 export const CONNECTION_KINDS = ["mcp_oauth", "oauth2", "github_app", "token"] as const;
 export type ConnectionKind = (typeof CONNECTION_KINDS)[number];
 
-export const CONNECTION_STATUSES = ["active", "invalid", "expired", "revoked"] as const;
+/**
+ * What the last use of a connection said of it. `invalid`: the provider refused the credential.
+ * `expired`: it has run out, and there is nothing to renew it with. `unreachable`: the provider could
+ * not be asked, which says nothing about the credential, so it goes on being used (ADR-0222).
+ */
+export const CONNECTION_STATUSES = [
+  "active",
+  "invalid",
+  "expired",
+  "revoked",
+  "unreachable",
+] as const;
 export type ConnectionStatus = (typeof CONNECTION_STATUSES)[number];
 
 /** What a connection remembers beyond its secret: never anything that could stand in for one. */
@@ -105,7 +116,7 @@ export const connections = pgTable(
     ),
     check(
       "connections_status_check",
-      sql`${t.status} in ('active', 'invalid', 'expired', 'revoked')`,
+      sql`${t.status} in ('active', 'invalid', 'expired', 'revoked', 'unreachable')`,
     ),
   ],
 );

@@ -236,7 +236,7 @@ export class DeployService {
   ): Promise<VercelDeployment> {
     const manifest = this.deps.connections.manifest(connection.provider);
     const base = apiBaseOf(manifest, connection.metadata.apiBase);
-    const token = await this.deps.connections.tokenFor(connection);
+    const token = await this.deps.connections.apiToken(connection);
     const call: FetchLike = this.deps.fetch ?? fetch;
     let response: Response;
     try {

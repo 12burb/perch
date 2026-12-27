@@ -12,7 +12,7 @@ auth:
 api_base: https://api.vercel.com
 token_prefix: []
 test_path: /v2/user
-account_field: user
+account_field: user.username
 mcp_url: https://mcp.vercel.com
 webhook_signature: hmac_sha256
 webhook:

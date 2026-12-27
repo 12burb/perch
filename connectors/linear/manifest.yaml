@@ -1,8 +1,9 @@
 # Linear (spec §5.5 seed list; task 3.11).
 #
 # Linear's API is GraphQL over POST, so there is no GET that proves a key works: Test connection
-# has nothing to call, and a key is checked the first time it is used. Linear wants the key by
-# itself rather than behind `Bearer`.
+# has nothing to call, and a key is checked the first time it is used. Linear wants an API key by
+# itself rather than behind `Bearer`; what a sign-in gets is a bearer that lasts a day, with a
+# refresh token to go on with.
 id: linear
 name: Linear
 summary: Read and create issues, and hear about them when they change.
@@ -22,7 +23,7 @@ oauth:
     - read
     - write
   scope_separator: ","
-  refresh: false
+  refresh: true
 webhook_signature: hmac_sha256
 # A bare hex HMAC over the raw body, with the event in its own header. Linear puts the delivery's
 # time in the payload rather than a header, so the tolerance check does not apply here.

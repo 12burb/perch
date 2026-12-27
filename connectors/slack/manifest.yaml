@@ -16,6 +16,8 @@ token_prefix:
   - xoxp-
   - xoxe.xoxp-
 test_path: /auth.test
+# Slack answers 200 to everything, and says in the body whether it meant yes.
+ok_field: ok
 account_field: user
 oauth:
   authorize_url: https://slack.com/oauth/v2/authorize

@@ -50,11 +50,17 @@ const connectionSchema = z
     owner_type: z.enum(["user", "workspace"]),
     owner_id: z.uuid(),
     scopes: z.array(z.string()),
+    /**
+     * What the last use of it said: `active`, `invalid` (the provider refused it), `expired` (it ran
+     * out and cannot be renewed) or `unreachable` (the provider could not be asked).
+     */
     status: z.string(),
     /** Who the provider says this connection speaks as. */
     account: z.string().nullable(),
     /** The first two and last four characters of a pasted token, never the token. */
     hint: z.string().nullable(),
+    /** Whether Test has anything to ask: some providers have no call that proves a pasted token. */
+    testable: z.boolean(),
     expires_at: z.string().nullable(),
     created_at: z.string(),
   })
@@ -228,7 +234,7 @@ const testRoute = createRoute({
         },
       },
     },
-    ...errorResponses(403, 404, 502),
+    ...errorResponses(403, 404, 422, 502),
   },
 });
 
@@ -703,6 +709,7 @@ function toConnection(view: ReturnType<Deps["connections"]["view"]>) {
     status: view.status,
     account: view.account,
     hint: view.hint,
+    testable: view.testable,
     expires_at: view.expiresAt,
     created_at: view.createdAt,
   };

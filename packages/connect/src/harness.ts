@@ -206,8 +206,8 @@ export async function checkManifest(source: string, id?: string): Promise<Manife
     }
   }
   // The paste lane is always available (§3.5), so a manifest that offers it should say how to
-  // check a pasted token. `/` is the schema's default, which means nobody said: hitting a
-  // provider's root proves the network works and nothing about the token.
+  // check a pasted token. `/` is no answer to that either: hitting a provider's root proves the
+  // network works and nothing about the token.
   if (manifest.auth.includes("token") && (!manifest.test_path || manifest.test_path === "/")) {
     findings.push({
       level: "warning",

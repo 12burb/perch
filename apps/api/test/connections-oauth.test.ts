@@ -2,14 +2,17 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Writable } from "node:stream";
+import type { ConnectionMetadata } from "@perch/db";
 import type { BusEvent } from "@perch/events";
 import type { Booted } from "../src/boot.ts";
-import { silentLogger } from "../src/logging.ts";
-import { getConnection } from "../src/repos/connections.ts";
+import { createLogger, silentLogger } from "../src/logging.ts";
+import { getConnection, insertConnection } from "../src/repos/connections.ts";
 import { insertMembership } from "../src/repos/workspaces.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { ConnectionsService } from "../src/services/connections.ts";
 import { bootTestApp } from "../src/testing.ts";
+import { generateAppKey } from "./fixtures/github.ts";
 
 /**
  * The OAuth lanes, hardened (ADR-0173; spec §3.5):
@@ -567,4 +570,306 @@ describe("OAuth hardening (ADR-0173)", () => {
     expect(deleted[0]?.authorization).toBe(basic("gh-app", "gh-secret"));
     expect(JSON.parse(deleted[0]?.body ?? "{}")).toEqual({ access_token: "gh-access" });
   }, 60_000);
+});
+
+/**
+ * What a connection's state says (ADR-0222): refused when the provider refused, not reached when it
+ * could not be asked, active again when it works. The connectors are the ones that ship and every
+ * request goes to a stand-in in here, so what is asserted is the request each provider would get.
+ */
+describe("a connection's state is what the provider said", () => {
+  type Sent = { method: string; url: URL; authorization: string | null; body: string };
+  type Answer = (sent: Sent) => Response | Promise<Response>;
+  const appKey = generateAppKey();
+  let userId = "";
+  let ws = "";
+
+  beforeAll(async () => {
+    const who = await signUp("Una", `una-state-${Date.now()}@perch.test`);
+    userId = who.id;
+    ws = (
+      (await call("/api/workspaces", who.cookie, {
+        method: "POST",
+        json: { name: "State Nest" },
+      })) as { body: { id: string } }
+    ).body.id;
+  }, 60_000);
+
+  /** Perch's connections, with `answer` in place of every provider, and the log it writes. */
+  function perch(answer: Answer) {
+    const sent: Sent[] = [];
+    const lines: string[] = [];
+    const destination = new Writable({
+      write(chunk, _encoding, done) {
+        lines.push(String(chunk));
+        done();
+      },
+    });
+    const service = new ConnectionsService({
+      db: booted.db.db,
+      bus: booted.bus,
+      vault: booted.vault,
+      log: createLogger({ level: "warn", destination }),
+      publicUrl: "https://perch.example.test",
+      outbound: { allowPrivate: true },
+      fetch: async (input, init) => {
+        const request = new Request(input, init as RequestInit);
+        const one = {
+          method: request.method,
+          url: new URL(request.url),
+          authorization: request.headers.get("authorization"),
+          body: await request.text(),
+        };
+        sent.push(one);
+        return await answer(one);
+      },
+    });
+    return { service, sent, log: () => lines.join("") };
+  }
+
+  const by = { actor: { type: "user" as const, id: "" }, meta: {} };
+  const paste = (service: ConnectionsService, provider: string, token: string) =>
+    service.addToken({ workspaceId: ws, userId, provider, token, ownerType: "user", by });
+  const read = async (id: string) => {
+    const row = await getConnection(booted.db.db, id);
+    if (!row) throw new Error("the connection went missing");
+    return row;
+  };
+  const count = async () => (await booted.connections.connections(ws, userId)).length;
+
+  /** A row as a sign-in left it, a while ago. */
+  async function signedIn(values: {
+    provider: string;
+    kind: "oauth2" | "mcp_oauth";
+    pair: Record<string, string>;
+    expiresInMs?: number;
+    metadata?: ConnectionMetadata;
+  }) {
+    return await insertConnection(booted.db.db, {
+      workspaceId: ws,
+      ownerType: "user",
+      ownerId: userId,
+      provider: values.provider,
+      kind: values.kind,
+      ciphertext: await booted.vault.encrypt(JSON.stringify(values.pair), `connection:${ws}`),
+      scopes: [],
+      expiresAt:
+        values.expiresInMs === undefined ? null : new Date(Date.now() + values.expiresInMs),
+      metadata: values.metadata ?? {},
+    });
+  }
+
+  test("a token with a character no request can carry is refused before there is one", async () => {
+    const before = await count();
+    for (const token of ["github_pat_11AAAA_sec\nret", "github_pat_11AAAA_sec\u200bret"]) {
+      const { service, sent, log } = perch(() => Response.json({ login: "ada" }));
+      const refused = await paste(service, "github", token).catch((error: unknown) => error);
+      expect(refused).toMatchObject({ status: 422 });
+      expect(String(refused)).not.toContain("11AAAA");
+      expect(log()).not.toContain("11AAAA");
+      expect(sent).toEqual([]);
+    }
+    expect(await count()).toBe(before);
+  }, 30_000);
+
+  test("Slack's no comes with a 200, and is a no", async () => {
+    const before = await count();
+    const { service, sent } = perch(() => Response.json({ ok: false, error: "invalid_auth" }));
+    await expect(paste(service, "slack", "xoxb-revoked-last-week")).rejects.toThrow(/invalid_auth/);
+    expect(await count()).toBe(before);
+    expect(sent.map((one) => one.url.href)).toEqual(["https://slack.com/api/auth.test"]);
+
+    let answer: Record<string, unknown> = { ok: true, user: "perchbot" };
+    const working = perch(() => Response.json(answer));
+    const row = await paste(working.service, "slack", "xoxb-good");
+    expect(row.metadata.account).toBe("perchbot");
+    // Slack being unwell is not Slack refusing the token, and does not take a refusal back.
+    const unwell = async () => {
+      answer = { ok: false, error: "internal_error" };
+      await expect(working.service.test(await read(row.id))).rejects.toThrow();
+      return (await read(row.id)).status;
+    };
+    expect(await unwell()).toBe("unreachable");
+    answer = { ok: false, error: "token_revoked" };
+    await expect(working.service.test(await read(row.id))).rejects.toThrow(/token_revoked/);
+    expect((await read(row.id)).status).toBe("invalid");
+    expect(await unwell()).toBe("invalid");
+    answer = { ok: true, user: "perchbot" };
+    await working.service.test(await read(row.id));
+    expect((await read(row.id)).status).toBe("active");
+  }, 30_000);
+
+  test("a Discord bot token goes out behind Bot", async () => {
+    const { service } = perch((one) =>
+      one.authorization === "Bot MTk4.bot-token"
+        ? Response.json({ username: "perch-bot" })
+        : Response.json({ message: "401: Unauthorized" }, { status: 401 }),
+    );
+    const row = await paste(service, "discord", "MTk4.bot-token");
+    expect(row.metadata.account).toBe("perch-bot");
+  }, 30_000);
+
+  test("a provider with no test call is asked nothing, and is said to have none", async () => {
+    const { service, sent } = perch(() => {
+      throw new Error("nobody was to be called");
+    });
+    const row = await paste(service, "linear", "lin_api_1234567890");
+    expect(sent).toEqual([]);
+    expect(row.status).toBe("active");
+    expect(service.view(row).testable).toBe(false);
+    await expect(service.test(row)).rejects.toMatchObject({ status: 422 });
+    expect(service.view({ ...row, provider: "github" }).testable).toBe(true);
+  }, 30_000);
+
+  /** An app installed on an organization, as `POST .../connections` makes one. */
+  const install = async (service: ConnectionsService) =>
+    await service.addGitHubApp({
+      workspaceId: ws,
+      userId,
+      provider: "github",
+      appId: "424242",
+      privateKey: await appKey,
+      installationId: "77",
+      ownerType: "user",
+      by,
+    });
+  /** GitHub as an app sees it: no user behind an installation token, and `mint` for the rest. */
+  const github = (mint: () => Response): Answer =>
+    function answer({ url, method }) {
+      if (url.pathname.endsWith("/access_tokens")) return mint();
+      if (method === "GET" && url.pathname === "/app/installations/77") {
+        return Response.json({ account: { login: "acme-org" } });
+      }
+      return Response.json({ message: "Resource not accessible by integration" }, { status: 403 });
+    };
+  const minted = () => Response.json({ token: "ghs_minted", expires_at: null }, { status: 201 });
+
+  test("an app connection that can mint works, and is its installation's", async () => {
+    const { service } = perch(github(minted));
+    const row = await install(service);
+    expect(row.metadata.account).toBe("acme-org");
+    expect(await service.test(row)).toEqual({ account: "acme-org", scopes: [] });
+    expect((await read(row.id)).status).toBe("active");
+  }, 30_000);
+
+  test("an app is refused by a no, not by a line that dropped, and works again when it does", async () => {
+    let mint: () => Response = minted;
+    const { service } = perch(github(() => mint()));
+    const row = await install(service);
+    const state = async (now: () => Response) => {
+      mint = now;
+      await service.tokenFor(await read(row.id)).catch(() => undefined);
+      return (await read(row.id)).status;
+    };
+    const dropped = () => {
+      throw new Error("ECONNRESET");
+    };
+    expect(await state(dropped)).toBe("unreachable");
+    expect(await state(minted)).toBe("active");
+    const tooMany = () =>
+      Response.json({ message: "slow down" }, { status: 403, headers: { "retry-after": "60" } });
+    expect(await state(tooMany)).toBe("unreachable");
+    expect(await state(() => new Response("gone", { status: 404 }))).toBe("invalid");
+    expect(await state(dropped)).toBe("invalid");
+    expect(await state(minted)).toBe("active");
+  }, 30_000);
+
+  test("a token endpoint that is down is not a refusal, and a session gets the connection anyway", async () => {
+    let answer: () => Response = () => new Response("down", { status: 503 });
+    const { service } = perch(() => answer());
+    const due = (expiresInMs: number) =>
+      signedIn({
+        provider: "supabase",
+        kind: "mcp_oauth",
+        pair: { access: "old", refresh: "refresh-1" },
+        expiresInMs,
+        metadata: { clientId: "c", lane: "cimd", tokenEndpoint: "https://auth.example.test/token" },
+      });
+    const row = await due(-1_000);
+    await expect(service.tokenFor(row)).rejects.toThrow(/503/);
+    expect((await read(row.id)).status).toBe("unreachable");
+    // A token with some life left in it is used for as long as it has.
+    expect(await service.tokenFor(await due(30_000))).toBe("old");
+
+    const sessionId = crypto.randomUUID();
+    await booted.mcp.grantSession({ workspaceId: ws, userId, sessionId });
+    expect((await service.grants(row.id)).map((one) => one.subjectId)).toEqual([sessionId]);
+
+    answer = () => Response.json({ access_token: "new", expires_in: 3600 });
+    expect(await service.tokenFor(await read(row.id))).toBe("new");
+    expect((await read(row.id)).status).toBe("active");
+
+    // Atlassian and GitHub each say no their own way.
+    for (const no of [
+      () => Response.json({ error: "invalid_grant" }, { status: 403 }),
+      () => Response.json({ error: "bad_refresh_token" }),
+    ]) {
+      answer = no;
+      const refused = await due(-1_000);
+      await expect(service.tokenFor(refused)).rejects.toThrow(/invalid_grant|bad_refresh_token/);
+      expect((await read(refused.id)).status).toBe("invalid");
+    }
+  }, 30_000);
+
+  test("a sign-in that ran out with nothing to renew it is said to have", async () => {
+    const { service, sent } = perch(() => Response.json({}));
+    const row = await signedIn({
+      provider: "netlify",
+      kind: "oauth2",
+      pair: { access: "yesterday" },
+      expiresInMs: -1_000,
+    });
+    await expect(service.tokenFor(row)).rejects.toThrow(/run out/);
+    expect((await read(row.id)).status).toBe("expired");
+    expect(sent).toEqual([]);
+  }, 30_000);
+
+  /** An MCP server that takes one token, and a REST API that takes none of its tokens. */
+  function server(token: string, host: string): Answer {
+    return ({ url, method, authorization, body }) => {
+      if (url.host !== host) return Response.json({ message: "who?" }, { status: 401 });
+      if (authorization !== `Bearer ${token}`) return new Response("no", { status: 401 });
+      if (method !== "POST") return new Response(null, { status: 405 });
+      const asked = JSON.parse(body) as { id?: number; method: string };
+      if (asked.id === undefined) return new Response(null, { status: 202 });
+      const result =
+        asked.method === "initialize"
+          ? {
+              protocolVersion: "2025-06-18",
+              capabilities: { tools: {} },
+              serverInfo: { name: "stand-in", version: "1" },
+            }
+          : { tools: [{ name: "list_projects", inputSchema: { type: "object" } }] };
+      return Response.json({ jsonrpc: "2.0", id: asked.id, result });
+    };
+  }
+
+  test("a sign-in at an MCP server is tested there, and its token goes nowhere else", async () => {
+    const metadata = { clientId: "c", lane: "dcr", mcpUrl: "https://mcp.example.test/mcp" };
+    const pair = { access: "mcp-only-token" };
+    const { service, sent } = perch(server("mcp-only-token", "mcp.example.test"));
+    const row = await signedIn({ provider: "supabase", kind: "mcp_oauth", pair, metadata });
+    await service.test(row);
+    expect((await read(row.id)).status).toBe("active");
+    expect(new Set(sent.map((one) => one.url.host))).toEqual(new Set(["mcp.example.test"]));
+
+    // The server itself saying no is a no.
+    const other = perch(server("another-token", "mcp.example.test"));
+    await expect(other.service.test(row)).rejects.toMatchObject({ status: 502 });
+    expect((await read(row.id)).status).toBe("invalid");
+
+    // Nor does anything else that needs the provider's own API get it: a deploy, a push.
+    const before = sent.length;
+    const elsewhere = await signedIn({ provider: "vercel", kind: "mcp_oauth", pair, metadata });
+    await expect(service.apiToken(elsewhere)).rejects.toMatchObject({ status: 422 });
+    const forge = await signedIn({ provider: "github", kind: "mcp_oauth", pair, metadata });
+    await expect(
+      service.repositoryToken(forge, "https://github.com/o/r.git"),
+    ).rejects.toMatchObject({ status: 422 });
+    expect(sent.length).toBe(before);
+    // The provider's own server with parameters on its address is still the provider's.
+    const own = { ...metadata, mcpUrl: "https://mcp.vercel.com/?project=nest" };
+    const narrowed = await signedIn({ provider: "vercel", kind: "mcp_oauth", pair, metadata: own });
+    expect(await service.apiToken(narrowed)).toBe("mcp-only-token");
+  }, 30_000);
 });

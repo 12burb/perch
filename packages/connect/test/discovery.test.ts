@@ -168,6 +168,25 @@ describe("MCP OAuth discovery", () => {
     );
   });
 
+  test("an address with parameters in it is the same server, asked for less", async () => {
+    // What Supabase gives out for one project, read only: the document is the server's own.
+    const typed = "https://mcp.example.test/mcp?read_only=true&project_ref=abc";
+    const says = (resource: string) => async (url: string) =>
+      url === "https://mcp.example.test/.well-known/oauth-protected-resource/mcp"
+        ? Response.json({ resource, authorization_servers: ["https://auth.example.test"] })
+        : new Response("no", { status: 404 });
+    const found = await protectedResource(typed, says("https://mcp.example.test/mcp"));
+    expect(found?.resource).toBe("https://mcp.example.test/mcp");
+    // One about other parameters, or another path, is about something else.
+    for (const other of [
+      "https://mcp.example.test/mcp?project_ref=xyz",
+      "https://mcp.example.test/other",
+      "https://elsewhere.example.test/mcp",
+    ]) {
+      expect(await protectedResource(typed, says(other)), other).toBeNull();
+    }
+  });
+
   test("a document a 401 points at is held to the same rule", async () => {
     const { fetcher } = server(
       {

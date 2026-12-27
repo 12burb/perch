@@ -90,16 +90,30 @@ export async function getConnection(db: Db, id: string): Promise<Connection | nu
   return row ?? null;
 }
 
+/**
+ * What the last use of it said, and the account it speaks as when that is known now. A provider that
+ * could not be reached takes nothing back: one that had refused has still refused.
+ */
 export async function setConnectionStatus(
   db: Db,
   id: string,
   status: ConnectionStatus,
-  metadata?: ConnectionMetadata,
+  account?: string,
 ): Promise<void> {
+  const known: ConnectionMetadata = account ? { account } : {};
   await db
     .update(connections)
-    .set({ status, ...(metadata ? { metadata } : {}), updatedAt: new Date() })
-    .where(eq(connections.id, id));
+    .set({
+      status,
+      metadata: sql`${connections.metadata} || ${sql.param(known, connections.metadata)}`,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(connections.id, id),
+        status === "unreachable" ? eq(connections.status, "active") : undefined,
+      ),
+    );
 }
 
 /** After a refresh: a new secret, a new expiry, and the moment it happened. */

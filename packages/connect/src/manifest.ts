@@ -23,7 +23,11 @@ const oauthSchema = z
     scopes: z.array(z.string()).default([]),
     /** How scopes are joined in the request; GitHub wants a comma, most want a space. */
     scope_separator: z.string().default(" "),
-    /** Whether the provider issues refresh tokens, so the refresh job knows to run. */
+    /**
+     * Whether the provider is known to issue refresh tokens. For whoever reads the file: one that
+     * is sent is kept and used whatever this says, since the same provider may issue them to one
+     * kind of app and not to another (GitHub does).
+     */
     refresh: z.boolean().default(false),
     /**
      * Query parameters this provider's authorize URL needs beyond the standard ones: Google wants
@@ -160,13 +164,23 @@ const manifestSchema = z
       .default([]),
     /** What a pasted token should look like, so an obvious paste error is caught before a call. */
     token_prefix: z.array(z.string()).default([]),
-    /** The call that proves a connection works, relative to api_base. */
-    test_path: z.string().default("/"),
     /**
-     * How the token goes on the request (task 3.11). Most providers want `Authorization: Bearer
-     * <token>`; some — Linear, Notion's older tokens — want the token by itself.
+     * The call that proves a connection works, relative to api_base. Left out when the provider has
+     * none, and then nothing is called: its front page would say nothing about a token.
      */
-    token_scheme: z.enum(["bearer", "raw"]).default("bearer"),
+    test_path: z.string().optional(),
+    /**
+     * The field of the test call's answer that has to be `true`, for a provider that says no with a
+     * 200: Slack answers `{"ok": false, "error": "invalid_auth"}`.
+     */
+    ok_field: z.string().optional(),
+    /**
+     * How a pasted token goes on the request (task 3.11). Most providers want `Authorization:
+     * Bearer <token>`; some — Linear, Notion's older tokens — want the token by itself, and Discord
+     * wants a bot's behind `Bot`. A token somebody signed in for is a bearer (RFC 6750) whatever
+     * this says.
+     */
+    token_scheme: z.enum(["bearer", "raw", "bot"]).default("bearer"),
     /**
      * The header the token rides in. `authorization` for almost everybody; HeyGen wants its key in
      * `X-Api-Key` and nothing else (task 3.25).
@@ -300,13 +314,29 @@ export function mcpUrlOf(manifest: Manifest, override?: string | null): string |
  * The headers a REST call to this provider carries the token in (task 3.25). One place, because the
  * test call and the REST helpers must put it in the same header the same way — and because a token
  * that ends up in a second header is a token in a second log.
+ *
+ * A token from a sign-in goes behind `Bearer` in `Authorization`, which is what OAuth says of it;
+ * one that rides in a header of the provider's own rides there either way.
  */
 export function tokenHeaders(
   manifest: Pick<Manifest, "token_scheme" | "token_header" | "headers">,
   token: string,
+  how: "pasted" | "signed_in" = "pasted",
 ): Record<string, string> {
-  const value = manifest.token_scheme === "raw" ? token : `Bearer ${token}`;
-  return { [manifest.token_header.toLowerCase()]: value, ...manifest.headers };
+  const header = manifest.token_header.toLowerCase();
+  const scheme =
+    how === "signed_in" && header === "authorization" ? "bearer" : manifest.token_scheme;
+  const value = { bearer: `Bearer ${token}`, bot: `Bot ${token}`, raw: token }[scheme];
+  return { [header]: value, ...manifest.headers };
+}
+
+/**
+ * Whether a header can carry this at all: visible ASCII and nothing else. A token copied off a page
+ * can bring a line break or a character of no width with it, and a request made with one fails with
+ * an error that quotes the whole header (AGENTS.md §1.6), so it is asked before there is a request.
+ */
+export function sendable(token: string): boolean {
+  return /^[\x21-\x7e]+$/.test(token);
 }
 
 /** The same for the provider's MCP server, which takes it as a bearer unless the manifest says not. */

@@ -7,7 +7,7 @@
  * when the provider insisted on one, comes from the vault at the moment of the exchange.
  */
 import { CodeChallengeMethod, generateCodeVerifier, generateState, OAuth2Client } from "arctic";
-import type { Manifest } from "./manifest.ts";
+import { type Manifest, sendable } from "./manifest.ts";
 
 export class OAuthError extends Error {
   constructor(
@@ -88,51 +88,53 @@ export type OAuthTokens = {
   scopes: string[];
 };
 
-/** Trades the code for tokens. Nothing here is logged: the answer is a secret in both directions. */
+/**
+ * Trades the code for tokens at the endpoint the manifest names. Nothing here is logged: the answer
+ * is a secret in both directions.
+ */
 export async function exchangeCode(options: {
   manifest: Manifest;
   clientId: string;
-  clientSecret?: string | null;
+  clientSecret?: string | null | undefined;
   redirectUri: string;
   code: string;
   codeVerifier: string;
+  fetcher?: ((input: string, init?: RequestInit) => Promise<Response>) | undefined;
 }): Promise<OAuthTokens> {
-  const { manifest } = options;
+  const { manifest, ...rest } = options;
   if (!manifest.oauth) throw new OAuthError(`${manifest.name} has no OAuth2 lane`);
-  const client = new OAuth2Client(
-    options.clientId,
-    options.clientSecret ?? null,
-    options.redirectUri,
-  );
-  try {
-    const tokens = await client.validateAuthorizationCode(
-      manifest.oauth.token_url,
-      options.code,
-      options.codeVerifier,
-    );
-    const refresh = manifest.oauth.refresh ? safely(() => tokens.refreshToken()) : undefined;
-    const expires = safely(() => tokens.accessTokenExpiresAt());
-    const scopes = safely(() => tokens.scopes()) ?? [];
-    return {
-      accessToken: tokens.accessToken(),
-      ...(refresh ? { refreshToken: refresh } : {}),
-      ...(expires ? { expiresAt: expires } : {}),
-      scopes,
-    };
-  } catch (error) {
-    throw new OAuthError(
-      `${manifest.name} refused the code: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
+  const tokenUrl = manifest.oauth.token_url;
+  // Who is asking is said once: with the secret when there is one, else in the form (RFC 6749 §2.3).
+  return await exchangeCodeAt({ ...rest, tokenUrl, idInForm: !options.clientSecret });
 }
 
-/** Arctic throws rather than returning undefined for fields a provider left out. */
-function safely<T>(read: () => T): T | undefined {
-  try {
-    return read();
-  } catch {
-    return undefined;
+/**
+ * What a token endpoint answered. A no is an `OAuthError` with a status, also from a provider that
+ * says it with a 200 (GitHub, Slack), and with the protocol's word for why (RFC 6749 §5.2) when
+ * there is one. Nothing else of the answer is repeated: it may have a secret in it.
+ */
+async function tokensFrom(response: Response): Promise<OAuthTokens> {
+  const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  const said = typeof body?.error === "string" ? body.error : null;
+  if (!response.ok || said !== null) {
+    const status = response.ok ? 400 : response.status;
+    const why = said !== null && /^[a-z_]{3,64}$/.test(said) ? `${said} ` : "";
+    throw new OAuthError(`the token endpoint answered ${why}(${response.status})`, status);
   }
+  const access = typeof body?.access_token === "string" ? body.access_token : "";
+  if (!access) throw new OAuthError("the token endpoint answered without an access token");
+  if (!sendable(access)) {
+    throw new OAuthError("the token endpoint answered with a token that no request can carry");
+  }
+  const expiresIn = typeof body?.expires_in === "number" ? body.expires_in : undefined;
+  const scope = typeof body?.scope === "string" ? body.scope : "";
+  return {
+    accessToken: access,
+    ...(typeof body?.refresh_token === "string" ? { refreshToken: body.refresh_token } : {}),
+    ...(expiresIn ? { expiresAt: new Date(Date.now() + expiresIn * 1000) } : {}),
+    // One each, whether the provider puts spaces or commas between them.
+    scopes: scope.split(/[\s,]+/).filter(Boolean),
+  };
 }
 
 /**
@@ -174,15 +176,17 @@ export async function exchangeCodeAt(options: {
   code: string;
   codeVerifier: string;
   resource?: string | undefined;
+  /** Whether the form names the client, beside the header that a secret goes in. */
+  idInForm?: boolean | undefined;
   fetcher?: ((input: string, init?: RequestInit) => Promise<Response>) | undefined;
 }): Promise<OAuthTokens> {
   const form = new URLSearchParams({
     grant_type: "authorization_code",
     code: options.code,
     redirect_uri: options.redirectUri,
-    client_id: options.clientId,
     code_verifier: options.codeVerifier,
   });
+  if (options.idInForm !== false) form.set("client_id", options.clientId);
   if (options.resource) form.set("resource", options.resource);
   const headers: Record<string, string> = {
     "content-type": "application/x-www-form-urlencoded",
@@ -203,20 +207,7 @@ export async function exchangeCodeAt(options: {
       `could not reach ${options.tokenUrl}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  if (!response.ok) {
-    throw new OAuthError(`the token endpoint answered ${response.status}`, response.status);
-  }
-  const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-  const access = typeof body?.access_token === "string" ? body.access_token : "";
-  if (!access) throw new OAuthError("the token endpoint answered without an access token");
-  const expiresIn = typeof body?.expires_in === "number" ? body.expires_in : undefined;
-  const scope = typeof body?.scope === "string" ? body.scope : "";
-  return {
-    accessToken: access,
-    ...(typeof body?.refresh_token === "string" ? { refreshToken: body.refresh_token } : {}),
-    ...(expiresIn ? { expiresAt: new Date(Date.now() + expiresIn * 1000) } : {}),
-    scopes: scope.split(/[\s,]+/).filter(Boolean),
-  };
+  return await tokensFrom(response);
 }
 
 /**
@@ -261,22 +252,8 @@ export async function refreshTokens(options: {
       `could not reach ${options.tokenUrl}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  if (!response.ok) {
-    throw new OAuthError(`the token endpoint answered ${response.status}`, response.status);
-  }
-  const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-  const access = typeof body?.access_token === "string" ? body.access_token : "";
-  if (!access) throw new OAuthError("the token endpoint answered without an access token");
-  const expiresIn = typeof body?.expires_in === "number" ? body.expires_in : undefined;
-  const scope = typeof body?.scope === "string" ? body.scope : "";
-  return {
-    accessToken: access,
-    // Kept, not dropped: a provider that does not rotate sends no refresh_token back.
-    refreshToken:
-      typeof body?.refresh_token === "string" ? body.refresh_token : options.refreshToken,
-    ...(expiresIn ? { expiresAt: new Date(Date.now() + expiresIn * 1000) } : {}),
-    scopes: scope.split(/[\s,]+/).filter(Boolean),
-  };
+  // Kept, not dropped: a provider that does not rotate sends no refresh_token back.
+  return { refreshToken: options.refreshToken, ...(await tokensFrom(response)) };
 }
 
 /** How long a provider gets to take a token back before Perch stops waiting (RFC 7009, GitHub). */
