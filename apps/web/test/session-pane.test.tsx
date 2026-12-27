@@ -41,10 +41,17 @@ mock.module("@perch/ui/composer", () => ({
 mock.module("@perch/ui", () => ({ ...ui, Dialog: PlainDialog }));
 mock.module("@perch/ui/diff", () => ({
   DiffView: (props: {
-    onDecide?: (path: string, hunk: number, action: "reject") => void;
+    files: { path: string; hunks: { index: number; decision?: string }[] }[];
+    onDecide?: (path: string, hunk: number, action: "accept" | "reject") => void;
     onOpen?: (path: string) => void;
   }) => (
     <>
+      <output>
+        {props.files.flatMap((file) => file.hunks.map((hunk) => hunk.decision ?? "open")).join(" ")}
+      </output>
+      <button type="button" onClick={() => props.onDecide?.("a.ts", 0, "accept")}>
+        accept
+      </button>
       <button type="button" onClick={() => props.onDecide?.("a.ts", 0, "reject")}>
         reject
       </button>
@@ -83,11 +90,13 @@ class QuietSocket extends EventTarget {
 }
 const realSocket = globalThis.WebSocket;
 const realGet = api.GET;
+const PATCH = "--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-before\n+after\n";
+let patch = PATCH;
 beforeEach(() => {
   Reflect.set(globalThis, "WebSocket", QuietSocket);
   // The transcript's replay: an empty one; and what the Changes view asks for. Everything else is
   // already in the query cache.
-  const patch = "--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-before\n+after\n";
+  patch = PATCH;
   Reflect.set(api, "GET", async (route: string) => ({
     data: {
       events: [],
@@ -426,7 +435,56 @@ test("Open in the diff is the screen's to do, which is where the file can be see
   const opened: string[] = [];
   const page = await pane({ me: "ann", onOpenPath: (path) => opened.push(path) });
   await fire(button(page, "Changes"), "onClick");
+  await settled(client);
   await fire(button(page, "open"), "onClick");
   expect(opened).toEqual(["a.ts"]);
+  await leave(page);
+});
+
+test("an accepted change that is written again is a new one, and one that only moved is not", async () => {
+  const page = await pane({ me: "ann" });
+  await fire(button(page, "Changes"), "onClick");
+  await settled(client);
+  const decisions = () => page.all("output")[0]?.textContent;
+  const rewrite = async (now: string) => {
+    patch = `--- a/a.ts\n+++ b/a.ts\n${now}`;
+    await act(async () => client.invalidateQueries({ queryKey: ["session", "s", "diff"] }));
+    await settled(client);
+  };
+  await rewrite("@@ -9 +9 @@\n-before\n+after\n");
+  await fire(button(page, "accept"), "onClick");
+  expect(decisions()).toBe("accept");
+
+  // A hunk above it, which moves it down.
+  await rewrite("@@ -1 +1,2 @@\n-one\n+one\n+two\n@@ -9 +10 @@\n-before\n+after\n");
+  expect(decisions()).toBe("open accept");
+
+  // The same place and the same number of lines, and something else in them.
+  await rewrite("@@ -9 +9 @@\n-before\n+afterwards\n");
+  expect(decisions()).toBe("open");
+  await leave(page);
+});
+
+test("a transcript that could not be read is not one with nothing in it", async () => {
+  const answers = api.GET;
+  let away = true;
+  Reflect.set(api, "GET", async (route: string) =>
+    away && route === "/api/sessions/{s}/events"
+      ? {
+          error: { error: { code: "internal", message: "the database is away" } },
+          response: new Response(null, { status: 500 }),
+        }
+      : answers(route as never),
+  );
+  const page = await pane({ me: "ann" });
+  await settled(client);
+  expect(page.text()).toContain("the database is away");
+  // The transcript, which is where an empty one says that it is.
+  expect(page.all("pre")).toHaveLength(0);
+  away = false;
+  await fire(button(page, "Try again"), "onClick");
+  await settled(client);
+  expect(page.text()).not.toContain("the database is away");
+  expect(page.all("pre")).toHaveLength(1);
   await leave(page);
 });
