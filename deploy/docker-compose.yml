@@ -33,6 +33,9 @@ services:
   api:
     image: ghcr.io/12burb/perch-api:${PERCH_IMAGE_TAG:-latest}
     restart: unless-stopped
+    # What is being answered and written when it is told to stop is finished first: up to five seconds of
+    # requests and ten of bots. Docker's own patience is ten in all.
+    stop_grace_period: 30s
     command: ["api"]
     env_file: .env
     environment:
