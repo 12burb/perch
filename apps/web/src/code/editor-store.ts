@@ -97,9 +97,14 @@ export const useEditorStore = create<EditorState>((set) => ({
       const existing = editor.files.find((file) => file.path === path);
       const files = existing
         ? editor.files.map((file) =>
-            // A line is in the source: the rendered page has none to show.
-            file.path === path && options?.line
-              ? { ...file, preview: false, revealLine: options.line }
+            file.path === path && (file.error || options?.line)
+              ? {
+                  ...file,
+                  // One that could not be read is asked for again: the runner may be back by now.
+                  ...(file.error ? { loaded: false, error: null } : {}),
+                  // A line is in the source: the rendered page has none to show.
+                  ...(options?.line ? { preview: false, revealLine: options.line } : {}),
+                }
               : file,
           )
         : [

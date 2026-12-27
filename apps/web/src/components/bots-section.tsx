@@ -25,6 +25,8 @@ import {
   modelProfilesQuery,
   nestQuery,
 } from "../lib/queries.ts";
+import { useConfirm } from "./confirm.tsx";
+import { Loaded } from "./loaded.tsx";
 
 function message(err: unknown): string {
   return err instanceof RequestFailed ? err.message : t("common.error");
@@ -194,7 +196,9 @@ export function BotsSection(props: {
           ))}
         </ul>
       ) : (
-        <EmptyState title={t("forge.emptyTitle")} hint={t("forge.emptyHint")} />
+        <Loaded query={bots}>
+          {() => <EmptyState title={t("forge.emptyTitle")} hint={t("forge.emptyHint")} />}
+        </Loaded>
       )}
 
       <Nest workspaceId={props.workspaceId} canAdmin={props.canAdmin} />
@@ -244,7 +248,7 @@ function Nest(props: { workspaceId: string; canAdmin: boolean }) {
     onError: (err: unknown) => setError(message(err)),
   });
   const agents = roster.data ?? [];
-  if (agents.length === 0) return null;
+  if (agents.length === 0) return <Loaded query={roster}>{() => null}</Loaded>;
   const missing = agents.filter((one) => !one.installed).length;
   return (
     <div className="flex flex-col gap-2" data-testid="nest">
@@ -294,7 +298,11 @@ function Nest(props: { workspaceId: string; canAdmin: boolean }) {
           ))}
         </div>
       ) : null}
-      {error ? <p className="text-sm text-danger">{error}</p> : null}
+      {error ? (
+        <p role="alert" className="text-sm text-danger">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -621,6 +629,7 @@ export function BotTokens(props: { workspaceId: string; botId: string }) {
     onError: (err: unknown) => setError(message(err)),
   });
 
+  const { ask, question } = useConfirm();
   const toggle = (scope: BotScope, on: boolean) =>
     setScopes((was) => (on ? [...was, scope] : was.filter((one) => one !== scope)));
 
@@ -660,16 +669,28 @@ export function BotTokens(props: { workspaceId: string; botId: string }) {
                 variant="ghost"
                 className="ml-auto"
                 aria-label={`${t("forge.revoke")} ${row.name}`}
-                onClick={() => revoke.mutate(row.id)}
+                onClick={() =>
+                  ask({
+                    title: t("forge.revokeTitle", { name: row.name }),
+                    words: t("forge.revokeWords"),
+                    action: t("forge.revoke"),
+                    onConfirm: () => revoke.mutate(row.id),
+                  })
+                }
               >
                 {t("forge.revoke")}
               </Button>
             </li>
           ))}
           {(tokens.data ?? []).length === 0 ? (
-            <li className="text-sm text-fg-muted">{t("forge.noTokens")}</li>
+            <li>
+              <Loaded query={tokens}>
+                {() => <p className="text-sm text-fg-muted">{t("forge.noTokens")}</p>}
+              </Loaded>
+            </li>
           ) : null}
         </ul>
+        {question}
 
         {minted ? (
           <div className="flex flex-col gap-1 rounded bg-raised p-2">
@@ -891,7 +912,8 @@ export function BotCard(props: {
         {props.bot.visibility === "workspace" ? <Badge>{t("forge.shared")}</Badge> : null}
         {props.bot.status !== "active" ? <Badge tone="warning">{t("forge.paused")}</Badge> : null}
         <span className="ml-auto text-sm text-fg-muted">
-          {t("forge.spent", { amount: spent.toFixed(2) })} ·{" "}
+          {/* Not known is not nothing spent. */}
+          {t("forge.spent", { amount: runs.data ? spent.toFixed(2) : "?" })} ·{" "}
           {daily === undefined
             ? t("forge.noCap")
             : t("forge.cap", { amount: daily < 0.01 ? String(daily) : daily.toFixed(2) })}
@@ -963,6 +985,7 @@ export function BotCard(props: {
                 #{channel.name}
               </label>
             ))}
+          <Loaded query={channels}>{() => null}</Loaded>
         </div>
       </fieldset>
 

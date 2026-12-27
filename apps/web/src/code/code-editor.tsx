@@ -290,7 +290,8 @@ export function CodeEditor(props: CodeEditorProps) {
             return true;
           },
         },
-        ...defaultKeymap,
+        // ⌘I is the agent's panel in Code mode (spec §4), from the editor too.
+        ...defaultKeymap.filter(({ key }) => key !== "Mod-i"),
         ...searchKeymap,
         ...historyKeymap,
         indentWithTab,

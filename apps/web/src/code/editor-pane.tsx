@@ -3,6 +3,7 @@ import { Button, Input, t } from "@perch/ui";
 import { EditorGroup, type EditorTab } from "@perch/ui/editor-group";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { NotLoaded } from "../components/not-loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { type FsFile, fsKey, fsReadQuery } from "../lib/queries.ts";
 import { CodeEditor, type CodeEditorHandle } from "./code-editor.tsx";
@@ -94,7 +95,8 @@ function openFile(projectId: string, path: string): OpenFile | undefined {
 export function EditorPane(props: { workspaceId: string; projectId: string }) {
   const queryClient = useQueryClient();
   const editor = useEditorStore((state) => editorFor(state, props.projectId));
-  const { close, select, loaded, failed, edit, markSaved, setPreview, revealed } = useEditorStore();
+  const { open, close, select, loaded, failed, edit, markSaved, setPreview, revealed } =
+    useEditorStore();
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** A save that was refused because the file had changed, until somebody says which one stays. */
@@ -375,9 +377,11 @@ export function EditorPane(props: { workspaceId: string; projectId: string }) {
             {t("editor.loading", { name: active.path })}
           </p>
         ) : active.error ? (
-          <p className="p-3 text-sm text-danger" role="alert">
-            {active.error}
-          </p>
+          <NotLoaded
+            className="p-3"
+            what={active.error}
+            onRetry={() => open(props.projectId, active.path)}
+          />
         ) : image ? (
           <div className="flex h-full items-center justify-center p-4">
             <img

@@ -59,6 +59,8 @@
   "work.view.shared": "Share with the workspace",
   "work.view.saved": "Saved “{name}”",
   "work.view.delete": "Delete this view",
+  "work.view.deleteTitle": "Delete the view {name}?",
+  "work.view.deleteWords": "Its filters and columns go with it, for everybody it is shared with. The work items stay.",
   "work.views": "Views",
   "work.cycles": "Cycles",
   "work.cycle": "Cycle",
@@ -68,6 +70,8 @@
   "work.cycle.starts": "Starts",
   "work.cycle.ends": "Ends",
   "work.cycle.close": "Close this cycle",
+  "work.cycle.closeTitle": "Close {name}?",
+  "work.cycle.closeWords": "Its burndown stays as it is now, and what is not done leaves the cycle. A closed cycle is not opened again.",
   "work.cycle.closing": "Closing…",
   "work.cycle.closed": "Closed. {count} carried over.",
   "work.cycle.status.planned": "Planned",
@@ -160,5 +164,7 @@
   "work.race.more": "Add an entrant",
   "work.race.fewer": "Remove the last one",
   "work.race.go": "Start the race",
-  "work.relation.save": "Relate"
+  "work.relation.save": "Relate",
+  "shell.work.emptyTitle": "No work items yet",
+  "shell.work.emptyHint": "Create the first item from chat or the board once projects exist (Phase 3)."
 }

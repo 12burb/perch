@@ -50,5 +50,16 @@
   "setup.publicUrlMismatch": "PERCH_PUBLIC_URL is set to {configured}. Change it in .env and restart, or keep the configured value.",
   "setup.telemetry": "Send a daily anonymous ping (instance id, version, OS, rough size). Off by default.",
   "setup.telemetryLink": "What is sent",
-  "setup.submit": "Finish setup"
+  "setup.submit": "Finish setup",
+  "auth.signUp": "Create account",
+  "auth.passwordHint": "10 to 128 characters",
+  "invite.title": "You're invited",
+  "invite.body": "{email} was invited to join {workspace} as {role}.",
+  "invite.accept": "Accept invite",
+  "invite.accepted": "This invite was already accepted.",
+  "invite.expired": "This invite has expired.",
+  "invite.notFound": "This invite link is not valid.",
+  "invite.signUpToAccept": "Create an account to accept",
+  "invite.signInToAccept": "Sign in to accept",
+  "invite.wrongEmail": "This invite was sent to a different email address."
 }

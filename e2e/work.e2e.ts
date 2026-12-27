@@ -137,6 +137,10 @@ test("a cycle, a saved view, and the five layouts", async ({ page }, info) => {
   await expect(burndown).toBeVisible();
   await expect(burndown).toContainText("1 of 1 done");
   await burndown.getByRole("button", { name: "Close this cycle" }).click();
+  await page
+    .getByRole("dialog", { name: "Close Cycle 12?" })
+    .getByRole("button", { name: "Close this cycle" })
+    .click();
   await expect(page.getByTestId("work-cycle-closed")).toContainText("carried over");
   await openSidebar();
   await expect(page.getByRole("button", { name: /^Cycle 12 · Closed/ })).toBeVisible();

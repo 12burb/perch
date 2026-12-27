@@ -171,3 +171,13 @@ export function reduceTranscript(
   if (!streaming) closeText();
   return { items, usage, pendingPermission };
 }
+
+/** The turn to undo next: the last one that no restore has already gone back to before. */
+export function lastStanding(items: readonly TranscriptItem[]): number | undefined {
+  let turns: number[] = [];
+  for (const item of items) {
+    if (item.kind === "turn") turns.push(item.turn);
+    else if (item.kind === "restore") turns = turns.filter((turn) => turn < item.turn);
+  }
+  return turns.at(-1);
+}

@@ -279,7 +279,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   const policy = new PolicyService({ db: db.db, bus });
   // The Deploy button and the database panel (task 2.15): both run on a connection's own token —
   // the first against the provider's REST API, the second through the MCP gateway.
-  const deploys = new DeployService({ db, bus, connections });
+  const deploys = new DeployService({ db, bus, connections, queue, log });
   // The gateway at /v1, and the keys it is reached with (task 4.1).
   const modelGateway = new ModelGatewayService({ db, bus, log, brains });
   const virtualKeys = new VirtualKeysService({ db, bus, log });

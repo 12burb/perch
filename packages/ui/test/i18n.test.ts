@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import auth from "../src/i18n/en.auth.json" with { type: "json" };
-import code from "../src/i18n/en.code.json" with { type: "json" };
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import core from "../src/i18n/en.json" with { type: "json" };
-import settings from "../src/i18n/en.settings.json" with { type: "json" };
 import { loadedKeys, type MessageKey, t } from "../src/i18n/index.ts";
 
 describe("i18n", () => {
@@ -38,7 +37,14 @@ describe("i18n", () => {
   });
 
   test("no key is in two catalogs, and the split is where it says it is", () => {
-    const fragments = { auth, code, settings } as Record<string, Record<string, string>>;
+    const dir = join(import.meta.dir, "..", "src", "i18n");
+    const fragments: Record<string, Record<string, string>> = {};
+    for (const file of readdirSync(dir)) {
+      if (/^en\.[a-z]+\.json$/.test(file)) {
+        fragments[file] = JSON.parse(readFileSync(join(dir, file), "utf8"));
+      }
+    }
+    expect(Object.keys(fragments).length).toBeGreaterThan(5);
     const seen = new Map<string, string>();
     for (const [name, catalog] of Object.entries({ core, ...fragments })) {
       for (const key of Object.keys(catalog)) {

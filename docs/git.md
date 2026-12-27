@@ -99,8 +99,12 @@ POST /api/workspaces/{ws}/projects/{p}/pull-requests/{number}/address  {engine?}
 | | |
 |---|---|
 | **Inline comments** | each with the file and the line it was left on, which is the whole difference between a review and a chat |
-| **Reviews** | who has approved and who has asked for changes |
-| **Checks** | on the head commit, because a pull request whose head moved has different checks from the one you were reading |
+| **Reviews** | who has approved and who has asked for changes, with what they said |
+| **Checks** | on the head commit, because a pull request whose head moved has different checks from the one you were reading; what failed comes first |
+
+Perch reads every page of them, up to a thousand of each. Past that `truncated` is true and the panel says
+that the pull request's own page has the rest. When the provider does not say what the checks made of it
+`checks_unread` is true, which is not that there are none.
 
 **Approve**, **Request changes** and **Comment** go straight back to the provider on the
 connection's own delegated token. What you write goes with the pull request you wrote it about: open
@@ -111,7 +115,8 @@ changes that does not say what to change is not a request.
 
 **Ask the agent to address it** starts a session on the pull request's own branch, in a worktree of
 its own, opens it in the panel, and says so under the button; the first turn is the review — every comment with its file and line, plus what the
-reviewers said, in the order they said it. It ends:
+reviewers said, in the order they said it. Of a review of more than 100 KB it is the newest part, and it says so.
+It ends:
 
 > Change the code to answer them. Do not reply in the pull request; the push is the answer, and Perch
 > makes it when you are done.

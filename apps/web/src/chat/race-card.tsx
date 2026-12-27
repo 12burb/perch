@@ -2,6 +2,7 @@ import "@perch/ui/i18n/chat";
 import { Badge, Button, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { useConfirm } from "../components/confirm.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import type { MessageRow } from "../lib/queries.ts";
 import { canPick, isOpen, raceView } from "./cards.ts";
@@ -64,6 +65,7 @@ export function RaceCard(props: {
     },
     onError: (error: unknown) => setFailed(message(error)),
   });
+  const { ask, question } = useConfirm();
   const busy = pick.isPending || cancel.isPending;
   const tone = (one: string) =>
     one === "won"
@@ -101,7 +103,15 @@ export function RaceCard(props: {
             className="ml-auto"
             aria-label={t("chat.raceCancelThis")}
             disabled={busy}
-            onClick={() => cancel.mutate()}
+            onClick={() =>
+              ask({
+                title: t("chat.raceCancelTitle"),
+                words: t("chat.raceCancelWords"),
+                action: t("chat.raceCancel"),
+                keep: t("chat.raceKeep"),
+                onConfirm: () => cancel.mutate(),
+              })
+            }
           >
             {t("chat.raceCancel")}
           </Button>
@@ -162,6 +172,7 @@ export function RaceCard(props: {
           {failed}
         </span>
       ) : null}
+      {question}
     </div>
   );
 }

@@ -131,6 +131,10 @@ test("an endpoint for a provider's webhook is made, listed and removed in the se
   ).toEqual([]);
 
   await payments.getByRole("button", { name: "Remove Payments" }).click();
+  await page
+    .getByRole("dialog", { name: "Remove Payments?" })
+    .getByRole("button", { name: "Remove", exact: true })
+    .click();
   await expect(rows).toHaveCount(1);
   await page.reload();
   await expect(section.getByRole("listitem")).toHaveCount(1);

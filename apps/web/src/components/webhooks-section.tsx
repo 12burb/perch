@@ -17,7 +17,9 @@ import {
   connectionProvidersQuery,
   type WebhookRow,
 } from "../lib/queries.ts";
+import { useConfirm } from "./confirm.tsx";
 import { CopyRow } from "./connections-section.tsx";
+import { Loaded } from "./loaded.tsx";
 
 const SELECT = "h-9 max-w-full rounded border border-border bg-surface px-2";
 
@@ -39,8 +41,10 @@ function webhooksQuery(workspaceId: string) {
 export function WebhooksSection(props: { workspaceId: string }) {
   const queryClient = useQueryClient();
   const webhooks = useQuery(webhooksQuery(props.workspaceId));
-  const providers = useQuery(connectionProvidersQuery(props.workspaceId)).data ?? [];
-  const channels = useQuery(channelsQuery(props.workspaceId)).data ?? [];
+  const offered = useQuery(connectionProvidersQuery(props.workspaceId));
+  const providers = offered.data ?? [];
+  const rooms = useQuery(channelsQuery(props.workspaceId));
+  const channels = rooms.data ?? [];
   const [copied, setCopied] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const refresh = () =>
@@ -63,6 +67,7 @@ export function WebhooksSection(props: { workspaceId: string }) {
     },
     onError: (err) => setError(message(err)),
   });
+  const { ask, question } = useConfirm();
   const rows = webhooks.data ?? [];
   return (
     <section aria-labelledby="webhooks-heading" className="flex flex-col gap-4">
@@ -72,13 +77,15 @@ export function WebhooksSection(props: { workspaceId: string }) {
         </h2>
         <p className="max-w-prose text-sm text-fg-muted">{t("webhooks.hint")}</p>
       </div>
-      {error || webhooks.error ? (
+      {error ? (
         <p role="alert" className="text-sm text-danger">
-          {error ?? message(webhooks.error)}
+          {error}
         </p>
       ) : null}
-      {webhooks.data && rows.length === 0 ? (
-        <EmptyState title={t("webhooks.emptyTitle")} hint={t("webhooks.empty")} />
+      {rows.length === 0 ? (
+        <Loaded query={webhooks}>
+          {() => <EmptyState title={t("webhooks.emptyTitle")} hint={t("webhooks.empty")} />}
+        </Loaded>
       ) : (
         <ul className="flex flex-col gap-2">
           {rows.map((row) => {
@@ -101,7 +108,14 @@ export function WebhooksSection(props: { workspaceId: string }) {
                     size="sm"
                     variant="danger"
                     className="ml-auto"
-                    onClick={() => remove.mutate(row)}
+                    onClick={() =>
+                      ask({
+                        title: t("webhooks.removeTitle", { name: row.name }),
+                        words: t("webhooks.removeWords"),
+                        action: t("settings.removeShort"),
+                        onConfirm: () => remove.mutate(row),
+                      })
+                    }
                     disabled={remove.isPending}
                     aria-label={t("webhooks.remove", { name: row.name })}
                   >
@@ -130,14 +144,23 @@ export function WebhooksSection(props: { workspaceId: string }) {
           })}
         </ul>
       )}
-      <MakeWebhook
-        workspaceId={props.workspaceId}
-        providers={providers}
-        channels={channels}
-        copied={copied}
-        onCopy={copy}
-        onMade={() => void refresh()}
-      />
+      {question}
+      <Loaded query={offered}>
+        {() => (
+          <Loaded query={rooms}>
+            {() => (
+              <MakeWebhook
+                workspaceId={props.workspaceId}
+                providers={providers}
+                channels={channels}
+                copied={copied}
+                onCopy={copy}
+                onMade={() => void refresh()}
+              />
+            )}
+          </Loaded>
+        )}
+      </Loaded>
     </section>
   );
 }

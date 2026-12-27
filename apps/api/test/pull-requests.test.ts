@@ -10,6 +10,7 @@ import { type Booted, boot } from "../src/boot.ts";
 import { loadEnv } from "../src/env.ts";
 import { silentLogger } from "../src/logging.ts";
 import { type RunningServer, serve } from "../src/server.ts";
+import { type PullRequestDetail, reviewTurn } from "../src/services/pull-requests.ts";
 import { bootTestApp, sessionIs } from "../src/testing.ts";
 import { generateAppKey, type StandInGitHub, startStandInGitHub } from "./fixtures/github.ts";
 
@@ -315,6 +316,102 @@ describe("the Pull Requests page (task 3.20)", () => {
     // The token that fetched all of that is in none of it.
     expect(one.text).not.toContain("ghs_minted");
   }, 120_000);
+
+  test("what comes after the first page is there too, and what failed comes first", async () => {
+    const seven = github.pulls.get(7);
+    if (!seven) throw new Error("no pull request 7");
+    type Page = {
+      status: number;
+      body: {
+        comments: { id: number }[];
+        reviews: unknown[];
+        checks: { name: string }[];
+        truncated: boolean;
+        checks_unread: boolean;
+      };
+    };
+    const read = (number: number) =>
+      call(
+        `/api/workspaces/${ws}/projects/${project}/pull-requests/${number}?connection_id=${connection}`,
+      ) as Promise<Page>;
+    const many = <T>(count: number, one: (n: number) => T) =>
+      Array.from({ length: count }, (_, at) => one(at + 1));
+    github.pulls.set(9, {
+      ...seven,
+      number: 9,
+      sha: "9".repeat(40),
+      comments: many(130, (id) => ({ id, path: "answer.txt", line: id, body: `no. ${id}` })),
+      reviews: many(130, (id) => ({ id, state: "COMMENTED", body: "" })),
+      checks: many(145, (n) => ({
+        name: `check ${n}`,
+        status: n === 5 ? "in_progress" : "completed",
+        conclusion: n === 5 ? null : n === 141 ? "failure" : n === 7 ? "skipped" : "success",
+      })),
+    });
+    const { status, body } = await read(9);
+    expect(status).toBe(200);
+    expect(body.checks).toHaveLength(145);
+    expect(body.checks.slice(0, 2).map((one) => one.name)).toEqual(["check 141", "check 5"]);
+    // In the order they were left, up to the newest.
+    expect(body.comments.map((one) => one.id)).toEqual(many(130, (id) => id));
+    expect(body.reviews).toHaveLength(130);
+    expect(body).toMatchObject({ truncated: false, checks_unread: false });
+
+    // Past a thousand it stops, and says so; what is left out is the beginning.
+    github.pulls.set(9, {
+      ...seven,
+      number: 9,
+      sha: "9".repeat(40),
+      comments: many(1_050, (id) => ({ id, path: "answer.txt", line: id, body: "" })),
+    });
+    const long = await read(9);
+    expect(long.body.truncated).toBe(true);
+    expect(long.body.comments).toHaveLength(1_000);
+    expect(long.body.comments.at(-1)?.id).toBe(1_050);
+    github.pulls.delete(9);
+  }, 120_000);
+
+  test("a review that is too long for one turn is cut at its beginning, and says so", () => {
+    const comment = (id: number, body: string) => ({
+      id,
+      path: "answer.txt",
+      line: id,
+      body,
+      author: "wren",
+      diffHunk: null,
+    });
+    const pr: PullRequestDetail = {
+      number: 7,
+      title: "The answer",
+      url: "",
+      state: "open",
+      draft: false,
+      head: { branch: "answer", sha: "7", repo: null },
+      base: { branch: "main", repo: null },
+      author: "robin",
+      updatedAt: "",
+      body: "",
+      checks: [],
+      checksUnread: false,
+      comments: [comment(1, "first"), comment(2, "second")],
+      reviews: [{ id: 1, author: "wren", state: "CHANGES_REQUESTED", body: "Two things." }],
+      truncated: false,
+    };
+    const short = reviewTurn(pr);
+    expect(short).toContain("Two things.");
+    expect(short).toContain("answer.txt:1 — wren: first");
+    expect(short).not.toContain("longer than this");
+
+    const long = reviewTurn({
+      ...pr,
+      comments: Array.from({ length: 1_000 }, (_, at) => comment(at + 1, "\u00e9".repeat(200))),
+    });
+    // What one argument of a command can be on Linux.
+    expect(Buffer.byteLength(long)).toBeLessThan(128 * 1024);
+    expect(long).toContain("longer than this");
+    expect(long).toContain("answer.txt:1000 ");
+    expect(long).not.toContain("answer.txt:1 ");
+  });
 
   test("request changes says why, or it is not a request", async () => {
     const empty = await call(`/api/workspaces/${ws}/projects/${project}/pull-requests/7/reviews`, {

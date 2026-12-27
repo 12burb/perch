@@ -10,8 +10,12 @@ export type ChatKey = {
   run: () => void;
 };
 
-/** Binds them where chat is on screen: elsewhere the same keys are somebody else's. */
-export function useChatKeys(keys: readonly ChatKey[]): void {
+/**
+ * Binds them where what they are for is on screen: elsewhere the same keys are somebody else's. Whoever
+ * is nearer to a key has it first: the terminal's Ctrl+L clears it. A key that is held down is pressed
+ * once: it goes on being ours, so that the browser does not take it, and runs nothing more.
+ */
+export function useKeys(keys: readonly Pick<ChatKey, "key" | "shift" | "run">[]): void {
   useEffect(() => {
     if (keys.length === 0) return;
     const onKey = (event: KeyboardEvent) => {
@@ -21,7 +25,7 @@ export function useChatKeys(keys: readonly ChatKey[]): void {
       );
       if (!pressed) return;
       event.preventDefault();
-      pressed.run();
+      if (!event.repeat) pressed.run();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

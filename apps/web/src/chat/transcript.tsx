@@ -41,6 +41,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { AppLink } from "../components/app-link.tsx";
+import { Checklist, checkedRows } from "../components/checklist.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import {
   type BotRow,
@@ -2041,9 +2042,6 @@ function QueueCard(props: { block: Record<string, unknown> }) {
  */
 function PreflightCard(props: { block: Record<string, unknown> }) {
   const state = String(props.block.state ?? "failed");
-  const rows = Array.isArray(props.block.rows)
-    ? (props.block.rows as Record<string, unknown>[])
-    : [];
   return (
     <div
       data-testid="preflight-card"
@@ -2062,33 +2060,7 @@ function PreflightCard(props: { block: Record<string, unknown> }) {
           </span>
         ) : null}
       </span>
-      <ul aria-label={t("chat.preflight")} className="flex flex-col gap-1">
-        {rows.map((row, index) => (
-          <li
-            // biome-ignore lint/suspicious/noArrayIndexKey: a checklist's rows have no id of their own
-            key={index}
-            data-testid="preflight-row"
-            className="flex flex-col gap-0.5 text-sm"
-          >
-            <span className="flex items-center gap-2">
-              <span aria-hidden="true">{row.ok === true ? "\u2713" : "\u2717"}</span>
-              <span className={row.ok === true ? "" : "text-danger"}>{String(row.name ?? "")}</span>
-            </span>
-            {row.detail ? (
-              <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words text-xs text-fg-subtle">
-                {String(row.detail)}
-              </pre>
-            ) : null}
-            {row.fileId ? (
-              <img
-                src={`/api/files/${String(row.fileId)}/preview`}
-                alt={String(row.name ?? "")}
-                className="max-h-40 rounded border border-border object-contain"
-              />
-            ) : null}
-          </li>
-        ))}
-      </ul>
+      <Checklist label={t("chat.preflight")} rows={checkedRows(props.block.rows)} />
     </div>
   );
 }

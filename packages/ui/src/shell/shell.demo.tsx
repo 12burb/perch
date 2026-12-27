@@ -124,6 +124,38 @@ export function ShellDemo(props: { initial?: Partial<ShellState> }) {
   );
 }
 
+/** Somewhere to type in every region, which none of them keeps anywhere but in itself. */
+export function ShellTypingDemo() {
+  const [state, setState] = useState<ShellState>({
+    sidebarOpen: false,
+    panelOpen: true,
+    drawerOpen: true,
+  });
+  return (
+    <TooltipProvider>
+      <Shell
+        state={state}
+        onStateChange={setState}
+        rail={<p>Rail</p>}
+        main={
+          <>
+            <ShellToggles state={state} onStateChange={setState} hasPanel hasDrawer />
+            <Input aria-label="In the page" />
+          </>
+        }
+        panelTitle="Item"
+        panel={
+          <>
+            <Input aria-label="In the panel" />
+            <Button>In the panel too</Button>
+          </>
+        }
+        drawer={<Input aria-label="In the drawer" />}
+      />
+    </TooltipProvider>
+  );
+}
+
 export function PaletteDemo() {
   const [open, setOpen] = useState(false);
   const [ran, setRan] = useState<string | null>(null);

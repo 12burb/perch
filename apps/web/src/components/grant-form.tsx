@@ -3,6 +3,7 @@
  * channels, tools)"; ADR-0222): which tools, which of them a person is asked about each time, and in
  * which channels. The same form changes a grant that is there, starting from what it says.
  */
+import "@perch/ui/i18n/settings";
 import { Badge, Button, Field, t } from "@perch/ui";
 import { VirtualList } from "@perch/ui/virtual-list";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

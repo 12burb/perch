@@ -21,7 +21,7 @@ import {
 } from "../src/lib/queries.ts";
 import { asksAgain } from "../src/lib/query-client.ts";
 import { resetSocket } from "../src/lib/ws.ts";
-import { type ChatKey, useChatKeys } from "../src/shell/chat-keys.ts";
+import { type ChatKey, useKeys } from "../src/shell/chat-keys.ts";
 import { button, fire, type Mounted, miniWindow, mount, PlainDialog, settled } from "./mini-dom.ts";
 
 /** Home, its sidebar and what opens from a channel: what is there, what waits, and what failed. */
@@ -315,19 +315,30 @@ describe("what waits", () => {
       }),
     );
     const Keys = () => {
-      useChatKeys(keys);
+      useKeys(keys);
       return null;
     };
     const page = await mount(<Keys />);
     const press = (over: object) => {
-      const event = { ctrlKey: true, shiftKey: false, preventDefault() {}, ...over };
+      let kept = false;
+      const event = {
+        ctrlKey: true,
+        shiftKey: false,
+        preventDefault: () => {
+          kept = true;
+        },
+        ...over,
+      };
       for (const hear of listeners) hear(event);
+      return kept;
     };
     press({ key: "A", shiftKey: true });
     press({ key: "a" });
     press({ key: "g" });
     press({ key: "g", ctrlKey: false });
     press({ key: "g", defaultPrevented: true });
+    // Held down it is pressed once, and is still not the browser's.
+    expect(press({ key: "g", repeat: true })).toBe(true);
     expect(ran).toEqual(["a", "g"]);
     await leave(page);
     Object.assign(miniWindow, { addEventListener() {} });

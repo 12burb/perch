@@ -3697,7 +3697,7 @@ and carries the outcome to that workspace's Connections card.
 
 ## ADR-0106: A deploy's card is the deploy; the database panel is the MCP gateway
 
-- Status: accepted; amended by ADR-0200 (a read calls only functions known to read; the server's own read-only mode is a second layer) and ADR-0227 (who deploys, and what changes a card)
+- Status: accepted; amended by ADR-0200 (a read calls only functions known to read; the server's own read-only mode is a second layer), ADR-0223 (the api follows a build, and not the panel) and ADR-0227 (who deploys, and what changes a card)
 - Date: 2026-09-15
 - Task: 2.15
 
@@ -9637,6 +9637,77 @@ for an installation and Vercel's `user.username` are from knowledge. None was tr
 `seed-connectors.test.ts`, `brains.test.ts`; `packages/connect/test/connect.test.ts`, `manifests.test.ts`,
 `discovery.test.ts`; `packages/gateway/test/catalog.test.ts`, `embeddings.test.ts`;
 `apps/web/test/connection-grants.test.tsx`; `apps/cli/test/laptop.test.ts`; `e2e/connections.e2e.ts`.
+
+## ADR-0223: Nothing that cannot be undone happens on one click, a list says what it knows, and a build is followed by the api
+
+**Status:** accepted; amends ADR-0055, ADR-0079, ADR-0085 and ADR-0106, extends ADR-0207 and ADR-0215 · **Task:** code review, the panels of Code, Work and Settings · **Spec:** §4, §5.1, §5.5, §5.6, §5.7, §7.1
+
+**Context.** The screens beside the editor had grown one at a time, each with its own idea of what to do when
+something is about to be lost, when the api does not answer, and when the window changes. One click removed a
+project with everything nobody had pushed. A list that was refused looked like an empty one. A phone turned
+on its side emptied every form.
+
+**Decision.**
+
+*What cannot be undone asks first*, and says what goes with it. The line is whether the screen it is done on
+can bring it back: a budget, a grant, an invite or a shared link is made again there, so those are one click;
+a project, a membership, a machine, a connection, an endpoint a provider posts to, a key, a token, a value
+nobody can read any more (a registered app's secret is one), a closed cycle and a race are not. The question is the page's. The API does what it is told.
+
+*Being read, refused and empty are three things.* `Loaded` draws them, from a query, for a list in a page or
+a panel, with the api's own words and Try again; `SectionNote` does it for a section of the sidebar. "None
+yet" is written inside it, so that it can only be drawn from an answer, and a number that is not known is not
+0. A list that is there stays up through a later failure.
+
+*The shell is one tree.* The page and the drawer are the same elements at every width. The sidebar and the
+panel stand in two different places, so what is in them is drawn into an element of its own, and that is
+moved. It is drawn while it is in sight, and kept through a change of width that put it out of sight. A sheet
+goes by where things are on the page to tell a press inside from one outside, because in the tree what it
+shows is not inside it.
+
+*A decision about a hunk is about what it says*: the lines, and where they are in the file it changes. The
+header's numbers for the new side are left out, since they change with every hunk above it.
+
+*The api follows a build.* ADR-0106 left it to the panel, and the card in the channel stood still as soon as
+that tab was closed, which is when people look at the card. A row in the job queue is the next look, so a
+restart does not end it. It is asked on the connection of whoever deployed, while they are a member and it is
+theirs, at growing intervals and for three hours. It has a worker of its own: a provider that is slow to
+answer must not hold up a bot's schedule.
+
+*A list of the provider's is read to its end*, or to a thousand, and says when there was more. Comments are
+asked for from the newest, so that what is left out of a very long review is its beginning. A check that
+failed is first.
+
+*A tool's failure is an error to the panel that asked.* `isError`, and words where a list was due, are a 502
+with the provider's words. To an agent the same answer goes on as it came (ADR-0219): it can read it.
+
+*Keys in Code mode.* ⌘I and ⌘L are the project's, bound where a project is on screen, and whoever is nearer
+to a key has it first, which keeps the terminal's Ctrl+L. CodeMirror's own ⌘I is given up. In a session's
+composer `/plan`, `/build` and `/undo` are Perch's; undoing is the restore that is there already, with its
+question. `/redo`, `/share` and `/model` are refused with a word. Any other `/word` goes to the agent, and so
+does `/compact`: several agents have commands of their own, and Perch cannot tell a command from a path.
+
+*Strings.* Whatever is not said by the first screen is in a fragment, the setup, invite, profile and Hub pages
+included, which amends ADR-0085's sixth point: those pages are components now. A test finds a module that
+says a fragment's string without importing it.
+
+**Rejected.** Typing the name of a project to delete it: the list of what goes is what stops a slip. A
+provider's webhook for deploys in place of asking: it needs an address the provider can reach, which a Perch
+on a laptop does not have. Keeping the panel mounted whenever it is folded away: a pane nobody sees would go
+on reading, and take a queued action.
+
+**Not built.**
+
+- Of §4's list for Code mode: `/redo`, `/share`, `/model` and a brain picker in a running session, an `ask`
+  mode, a `/compact` of Perch's own, and rebinding any key.
+- A deploy that is still going after three hours is not asked about again; **Check again** is on the panel.
+- The panel's last deploy is the browser tab's. After a reload only the card has it.
+- Deploys are Vercel's only, as ADR-0106 has it, and a provider's webhook does not update the card.
+- A pull request is red on some hosts through commit statuses, which are not check runs and are not read.
+
+**Evidence.** `apps/web/test/` (asks-first, loaded, session-pane, open-session, ship-panel, git-refresh,
+pull-requests-panel, file-tree, editor-store, strings), `packages/ui/src/shell/shell.ct.tsx` in Chromium at
+both widths, `apps/api/test/deploys.test.ts` and `pull-requests.test.ts`.
 
 ## ADR-0224: What the settings promise is done in every mode, a restore is whole or not at all, and one list says which names are Perch's
 

@@ -5,12 +5,13 @@
  * wherever Perch does (ADR-0224). A worker runs its jobs one after the other, and an index pass can take
  * minutes, so passes have one to themselves: a bot's nine o'clock does not wait for somebody's repository
  * (ADR-0212). Nor does it wait for a server that does not answer, so outbound webhooks have one too
- * (ADR-0221).
+ * (ADR-0221), and so does asking a provider how a deploy is going (ADR-0223).
  */
-import type { Queue } from "@perch/jobs";
+import type { JobPayload, Queue } from "@perch/jobs";
 import type { Deps } from "../context.ts";
 import { AUDIT_QUEUE } from "../services/audit.ts";
 import { BACKUPS_QUEUE } from "../services/backups.ts";
+import { DEPLOYS_QUEUE } from "../services/deploys.ts";
 import { OUTBOUND_QUEUE } from "../services/outbound-webhooks.ts";
 import { REPO_INDEX_QUEUE } from "../services/repo-index.ts";
 import {
@@ -44,11 +45,12 @@ export async function startInstanceWorkers(deps: Deps): Promise<StopWorkers> {
       ...auditJobHandlers(deps),
       ...housekeepingJobHandlers(deps),
       ...deps.outboundWebhooks.jobHandlers(),
+      [DEPLOYS_QUEUE]: (job) => deps.deploys.follow(job.payload as JobPayload),
     },
   });
 }
 
-/** Starts them, on these queues, the index's and the webhooks', and answers with what stops them. */
+/** Starts them, on these queues, the index's, the webhooks' and the deploys', and answers with what stops them. */
 export function startWorkers(
   queue: Queue,
   options: { queues: readonly string[]; handlers: JobHandlers },
@@ -58,6 +60,7 @@ export function startWorkers(
     queue.worker({ queues: [...options.queues], handlers }),
     queue.worker({ queues: [REPO_INDEX_QUEUE], handlers }),
     queue.worker({ queues: [OUTBOUND_QUEUE], handlers }),
+    queue.worker({ queues: [DEPLOYS_QUEUE], handlers, concurrency: 4, pollIntervalMs: 2_000 }),
   ];
   for (const worker of workers) worker.start();
   return async () => {

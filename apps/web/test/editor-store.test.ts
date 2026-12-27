@@ -49,6 +49,17 @@ describe("the editor store", () => {
     expect(file()?.content).toBe("applied");
     expect(file()?.original).toBe("applied");
   });
+
+  test("a file that could not be read is asked for again when it is opened again", () => {
+    const store = useEditorStore.getState();
+    store.failed(P, "a.ts", "the runner is offline");
+    store.open(P, "a.ts");
+    expect(file()).toMatchObject({ loaded: false, error: null });
+    // One that is there is not: opening it again is no reason to read it.
+    store.loaded(P, "a.ts", { content: "base", encoding: "utf8", size: 4, truncated: false });
+    store.open(P, "a.ts");
+    expect(file()?.loaded).toBe(true);
+  });
 });
 
 describe("opening at a line", () => {

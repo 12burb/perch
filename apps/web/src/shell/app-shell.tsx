@@ -51,7 +51,7 @@ import {
 } from "../lib/queries.ts";
 import { signOutHere } from "../lib/sign-out.ts";
 import { rememberWorkspace } from "../lib/workspace.ts";
-import { type ChatKey, useChatKeys } from "./chat-keys.ts";
+import { type ChatKey, useKeys } from "./chat-keys.ts";
 import { Palette } from "./palette.tsx";
 import { ModeSidebar, SettingsSidebar } from "./sidebars.tsx";
 
@@ -242,7 +242,7 @@ export function AppShell(props: { me: Me; workspace: MyWorkspace | null; childre
       { id: "dms", key: "d", shift: true, shortcut: "⌘⇧D", run: startMessage },
     ];
   }, [rooms, workspace, navigate, goMode, startMessage]);
-  useChatKeys(mode === "home" ? chatKeys : []);
+  useKeys(mode === "home" ? chatKeys : []);
 
   const commands = useMemo<PaletteCommand[]>(() => {
     const modes: RailMode[] = ["home", "code", "work", "bots", "inbox", "search"];

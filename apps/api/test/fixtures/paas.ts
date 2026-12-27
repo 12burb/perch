@@ -18,6 +18,10 @@ export type StandInVercel = {
   seen: { method: string; path: string; auth: string | null }[];
   /** What each deployment was asked for, so a test can prove the ref and target went out. */
   created: { name: string; target: string; ref: string; repo: string; org: string }[];
+  /** While it is, every request is a 503. */
+  away: boolean;
+  /** What the next read of a deployment waits for, after it was looked up and before it is answered. */
+  slow: Promise<void> | null;
   /** Make the next read of this deployment say it is ready. */
   finish(id: string, url: string): void;
   stop(): void;
@@ -50,6 +54,7 @@ export function startStandInVercel(options: StandInVercelOptions = {}): StandInV
       const url = new URL(request.url);
       const auth = request.headers.get("authorization");
       seen.push({ method: request.method, path: url.pathname, auth });
+      if (stand.away) return Response.json({ error: { message: "away" } }, { status: 503 });
       if (auth !== `Bearer ${token}`) {
         return Response.json({ error: { message: "Not authorized" } }, { status: 403 });
       }
@@ -93,6 +98,9 @@ export function startStandInVercel(options: StandInVercelOptions = {}): StandInV
         const done =
           options.readyAfterMs !== undefined && Date.now() - row.at >= options.readyAfterMs;
         const state = done ? "READY" : row.readyState;
+        const { slow } = stand;
+        stand.slow = null;
+        await slow;
         const url = done && !row.url ? `${id.replace(/_/g, "-")}.vercel.test` : row.url;
         return Response.json({
           id,
@@ -107,17 +115,20 @@ export function startStandInVercel(options: StandInVercelOptions = {}): StandInV
 
   origin = `http://127.0.0.1:${server.port}`;
 
-  return {
+  const stand: StandInVercel = {
     url: origin,
     token,
     seen,
     created,
+    away: false,
+    slow: null,
     finish(id, url) {
       const row = deployments.get(id);
       if (row) deployments.set(id, { ...row, readyState: "READY", url });
     },
     stop: () => server.stop(true),
   };
+  return stand;
 }
 
 export type StandInSupabase = {
@@ -128,11 +139,16 @@ export type StandInSupabase = {
   called: { tool: string; args: Record<string, unknown> }[];
   /** The query string of each request it had, which is where its read-only mode is asked for. */
   asked: string[];
+  /** What it answers the next statement with, in place of the one row it always finds. */
+  answers: { text: string; isError?: boolean }[];
   stop(): void;
 };
 
 /** The two tools connectors/supabase/manifest.yaml names, over real Streamable HTTP MCP. */
-function databaseServer(called: StandInSupabase["called"]): Server {
+function databaseServer(
+  called: StandInSupabase["called"],
+  answers: StandInSupabase["answers"],
+): Server {
   const server = new Server({ name: "stand-in-db", version: "1" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [
@@ -165,6 +181,13 @@ function databaseServer(called: StandInSupabase["called"]): Server {
       ];
       return { content: [{ type: "text" as const, text: JSON.stringify(tables) }] };
     }
+    const next = answers.shift();
+    if (next) {
+      return {
+        content: [{ type: "text" as const, text: next.text }],
+        ...(next.isError ? { isError: true } : {}),
+      };
+    }
     const rows = [{ id: "1", name: "swift" }];
     return { content: [{ type: "text" as const, text: JSON.stringify(rows) }] };
   });
@@ -175,6 +198,7 @@ export function startStandInSupabase(): StandInSupabase {
   const token = "sbp_stand_in_0000000000000000000000";
   const called: StandInSupabase["called"] = [];
   const asked: string[] = [];
+  const answers: StandInSupabase["answers"] = [];
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -187,7 +211,7 @@ export function startStandInSupabase(): StandInSupabase {
       if (url.pathname === "/v1/projects") return Response.json([{ id: "nest", name: "Nest" }]);
       if (url.pathname !== "/mcp") return Response.json({ message: "not found" }, { status: 404 });
       asked.push(url.search);
-      const mcp = databaseServer(called);
+      const mcp = databaseServer(called, answers);
       const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
       await mcp.connect(transport);
       return transport.handleRequest(request);
@@ -199,6 +223,7 @@ export function startStandInSupabase(): StandInSupabase {
     token,
     called,
     asked,
+    answers,
     stop: () => server.stop(true),
   };
 }

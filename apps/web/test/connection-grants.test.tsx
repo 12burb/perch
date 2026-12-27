@@ -1,7 +1,6 @@
 import "@perch/ui/i18n/settings";
-import { afterAll, expect, spyOn, test } from "bun:test";
+import { afterAll, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ByoApp, ConnectionList, Grants } from "../src/components/connections-section.tsx";
 import { api } from "../src/lib/api.ts";
 import {
   botsQuery,
@@ -12,12 +11,19 @@ import {
   connectionToolsQuery,
   oauthClientsQuery,
 } from "../src/lib/queries.ts";
-import { button, fire, type Mounted, mount, settled } from "./mini-dom.ts";
+import { button, fire, type Mounted, mount, PlainDialog, settled } from "./mini-dom.ts";
+
+const ui = { ...(await import("@perch/ui")) };
+mock.module("@perch/ui", () => ({ ...ui, Dialog: PlainDialog }));
+const { ByoApp, ConnectionList, Grants } = await import(
+  "../src/components/connections-section.tsx"
+);
 
 const spies = [spyOn(api, "GET"), spyOn(api, "POST"), spyOn(api, "DELETE")] as const;
 const [get, post, del] = spies;
 afterAll(() => {
   for (const spy of spies) spy.mockRestore();
+  mock.module("@perch/ui", () => ui);
 });
 const answers = (data: unknown) =>
   ({ data, response: new Response(null, { status: 200 }) }) as never;
@@ -263,6 +269,17 @@ test("an app that is registered is shown, says that it has a secret, and can be 
   expect(labelled(page, "button", "Remove the Jira app")).toBeUndefined();
   await page.render(show(true));
   await fire(labelled(page, "button", "Remove the Jira app"), "onClick");
+  await settled(client);
+  // Its secret is not to be had back from here, so it asks first.
+  expect(page.text()).toContain("Remove your Jira app?");
+  expect(del).not.toHaveBeenCalled();
+  await fire(
+    page
+      .all("button")
+      .filter((one) => one.textContent === "Remove")
+      .at(-1),
+    "onClick",
+  );
   await settled(client);
   expect(del.mock.calls[0]?.[1]).toMatchObject({ params: { path: { ws: "w", provider: "jira" } } });
   expect(page.text()).not.toContain("app-1");

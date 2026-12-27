@@ -20,6 +20,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { GitFork, Pencil, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Loaded } from "../components/loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import {
   botsQuery,
@@ -39,7 +40,7 @@ import { type Dropped, NOTHING, replaceable, useDiscardQuestion } from "./discar
 import { editorFor, useEditorStore } from "./editor-store.ts";
 import { asIn } from "./file-text.ts";
 import { useTerminalQueue } from "./terminal-store.ts";
-import { reduceTranscript, type TranscriptRecord } from "./transcript.ts";
+import { lastStanding, reduceTranscript, type TranscriptRecord } from "./transcript.ts";
 import { type FeedPage, TranscriptFeed } from "./transcript-feed.ts";
 
 type Mode = "plan" | "build";
@@ -81,21 +82,30 @@ function messageOf(failure: unknown): string {
   return failure instanceof Error ? failure.message : String(failure);
 }
 
+const NOT_READ = { read: false, error: null };
+
 /** The transcript so far: a replay, then every event the topic announces (deltas inline). */
 function useTranscript(sessionId: string) {
   const [records, setRecords] = useState<TranscriptRecord[]>([]);
   const [answers, setAnswers] = useState<Map<string, PermissionAnswerKind>>(() => new Map());
+  /** Whether the replay has got through once, and what stopped the last one. */
+  const [replay, setReplay] = useState<{ read: boolean; error: Error | null }>(NOT_READ);
   const queryClient = useQueryClient();
   // One feed for the pane's life; a new session id switches it, and whatever the old session's
   // replay still answers lands nowhere (ADR-0167).
   const feedRef = useRef<TranscriptFeed | null>(null);
-  if (feedRef.current === null) feedRef.current = new TranscriptFeed(fetchRows, setRecords);
+  if (feedRef.current === null) {
+    feedRef.current = new TranscriptFeed(fetchRows, setRecords, (error) =>
+      setReplay((now) => ({ read: now.read || error === null, error })),
+    );
+  }
   const feed = feedRef.current;
   const catchUp = useCallback(() => feed.catchUp(), [feed]);
 
   useEffect(() => {
     feed.switchTo(sessionId);
     setAnswers(new Map());
+    setReplay(NOT_READ);
     void feed.catchUp();
     const socket = getSocket();
     const topic = `session:${sessionId}`;
@@ -129,14 +139,22 @@ function useTranscript(sessionId: string) {
     };
   }, [sessionId, feed, queryClient]);
 
-  return { records, answers, catchUp };
+  return { records, answers, catchUp, replay };
 }
 
 type View = "transcript" | "changes";
 /** Which diff the Changes view shows: the whole session or one turn. */
 type Scope = "all" | number;
 
-const decisionKey = (path: string, header: string) => `${path}@@${header}`;
+/**
+ * One hunk as it was when somebody looked at it: where it is in the file it changes, and every line of
+ * it. Written again it is another one, whatever its header says (a header has line numbers and no
+ * more), and one that only moved because of a hunk above it is the same.
+ */
+function decisionKey(path: string, hunk: { header: string; lines: readonly string[] }): string {
+  const from = /^@@ -(\d+(?:,\d+)?)/.exec(hunk.header)?.[1] ?? hunk.header;
+  return JSON.stringify([path, from, hunk.lines]);
+}
 
 export type SessionPaneProps = {
   workspaceId: string;
@@ -162,7 +180,7 @@ export function SessionPane(props: SessionPaneProps) {
   const { sessionId } = props;
   const queryClient = useQueryClient();
   const session = useQuery(sessionQuery(sessionId));
-  const { records, answers, catchUp } = useTranscript(sessionId);
+  const { records, answers, catchUp, replay } = useTranscript(sessionId);
   const me = useQuery(meQuery);
   const ownerId = session.data?.user_id;
   // The api refuses everybody but the owner; this is about not offering what it would refuse, so
@@ -218,9 +236,7 @@ export function SessionPane(props: SessionPaneProps) {
           index,
           header: hunk.header,
           lines: hunk.lines,
-          ...(accepted.has(decisionKey(file.path, hunk.header))
-            ? { decision: "accept" as const }
-            : {}),
+          ...(accepted.has(decisionKey(file.path, hunk)) ? { decision: "accept" as const } : {}),
         })),
       })),
     [diff.data, accepted],
@@ -290,7 +306,36 @@ export function SessionPane(props: SessionPaneProps) {
     [sessionId, mode, chips, dropChip, projectId, refresh],
   );
 
-  const send = useCallback((text: string) => sendTurn(text), [sendTurn]);
+  const lastTurn = lastStanding(transcript.items);
+  /**
+   * What the composer sends: a turn, or one of the session's own commands (spec §4), which are about
+   * the session and not for the agent. A command that cannot be done is refused like a turn is: said,
+   * and thrown, so that it is back in the box. Any other `/word` is the agent's business; so is
+   * `/compact`, which some of them have.
+   */
+  const send = useCallback(
+    async (text: string) => {
+      const [, command, rest = ""] =
+        /^\/(plan|build|undo|redo|share|model)(?:\s+([\s\S]*))?$/.exec(text.trim()) ?? [];
+      if (!command) return sendTurn(text);
+      const refuse = (why: string) => {
+        setError(why);
+        throw new Error(why);
+      };
+      setError(null);
+      if (command === "plan" || command === "build") {
+        setMode(command);
+        if (rest) return sendTurn(rest, { mode: command });
+        setNotice(t("session.command.mode", { mode: t(`session.mode.${command}`) }));
+      } else if (command === "undo") {
+        if (running) refuse(t("session.command.busy"));
+        if (lastTurn === undefined) refuse(t("session.command.nothing"));
+        else setRestoreTurn(lastTurn);
+      } else if (command === "model") refuse(t("session.command.model"));
+      else refuse(t("session.command.none", { command }));
+    },
+    [sendTurn, running, lastTurn],
+  );
 
   /** How hard this session thinks from the next round on (task 2.18). */
   const setReasoning = useCallback(
@@ -335,12 +380,15 @@ export function SessionPane(props: SessionPaneProps) {
   // on the queue and runs when that round ends.
   const waitingAction = useActionQueue((store) => store.queued[projectId] ?? null);
   const dispatching = useRef(false);
+  const asked = useRef(false);
   useEffect(() => {
+    // Nothing waits: it went to a session of one's own, or none could be had and the next one asks again.
+    if (!waitingAction) asked.current = false;
     if (!waitingAction || dispatching.current || !session.data) return;
     if (!mine) {
       // Once: the session it opens takes this pane's place, and the action with it.
-      dispatching.current = true;
-      props.onNeedOwnSession?.();
+      if (!asked.current) props.onNeedOwnSession?.();
+      asked.current = true;
       return;
     }
     if (running) return;
@@ -485,7 +533,7 @@ export function SessionPane(props: SessionPaneProps) {
       const hunk = file?.hunks.find((h) => h.index === hunkIndex);
       if (!hunk) return;
       if (action === "accept") {
-        setAccepted((current) => new Set(current).add(decisionKey(path, hunk.header)));
+        setAccepted((current) => new Set(current).add(decisionKey(path, hunk)));
         return;
       }
       void reject([{ path, hunk: hunk.index, header: hunk.header }]);
@@ -501,7 +549,7 @@ export function SessionPane(props: SessionPaneProps) {
       if (action === "accept") {
         setAccepted((current) => {
           const next = new Set(current);
-          for (const hunk of open) next.add(decisionKey(path, hunk.header));
+          for (const hunk of open) next.add(decisionKey(path, hunk));
           return next;
         });
         return;
@@ -647,6 +695,11 @@ export function SessionPane(props: SessionPaneProps) {
           <X aria-hidden className="size-4" />
         </Button>
       </div>
+      {session.isError ? (
+        <Loaded query={session} className="px-3 py-1">
+          {() => null}
+        </Loaded>
+      ) : null}
       {session.data?.forked_from_id ? (
         <p className="px-3 py-1 text-fg-muted text-xs">{t("session.forkedFrom")}</p>
       ) : null}
@@ -681,14 +734,27 @@ export function SessionPane(props: SessionPaneProps) {
           aria-labelledby={`session-tab-transcript-${sessionId}`}
           className="flex min-h-0 flex-1 flex-col"
         >
-          <SessionTranscript
-            items={transcript.items}
-            status={status}
-            onPermission={(id, choice) => void answer(id, choice)}
-            waitingFor={mine ? undefined : owner}
-            onRestore={running || !mine ? undefined : (turn) => setRestoreTurn(turn)}
-            onApply={(block) => void apply(block)}
-          />
+          {/* What is there is shown, with a word about the rest that could not be read. */}
+          {replay.read && !replay.error ? null : (
+            <Loaded
+              className="px-3 py-2"
+              query={{ data: undefined, error: replay.error, refetch: catchUp }}
+            >
+              {() => null}
+            </Loaded>
+          )}
+          {replay.read || transcript.items.length > 0 ? (
+            <SessionTranscript
+              items={transcript.items}
+              status={status}
+              onPermission={(id, choice) => void answer(id, choice)}
+              waitingFor={mine ? undefined : owner}
+              onRestore={running || !mine ? undefined : (turn) => setRestoreTurn(turn)}
+              onApply={(block) => void apply(block)}
+            />
+          ) : (
+            <div className="flex-1" />
+          )}
         </div>
       ) : (
         <div
@@ -715,19 +781,22 @@ export function SessionPane(props: SessionPaneProps) {
                 </option>
               ))}
             </select>
-            {diff.isError ? <span className="text-danger">{t("session.diffError")}</span> : null}
             {diff.data?.truncated ? (
               <span role="status" className="text-warning">
                 {t("session.diffCut")}
               </span>
             ) : null}
           </div>
-          <DiffView
-            files={files}
-            busy={reviewing || running}
-            {...(mine ? { onDecide: decide, onDecideFile: decideFile } : {})}
-            {...(props.onOpenPath ? { onOpen: props.onOpenPath } : {})}
-          />
+          <Loaded query={diff} className="px-3 py-1">
+            {() => (
+              <DiffView
+                files={files}
+                busy={reviewing || running}
+                {...(mine ? { onDecide: decide, onDecideFile: decideFile } : {})}
+                {...(props.onOpenPath ? { onOpen: props.onOpenPath } : {})}
+              />
+            )}
+          </Loaded>
         </div>
       )}
       <Dialog

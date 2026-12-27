@@ -13,6 +13,7 @@ import "@perch/ui/i18n/code";
 import { Badge, Button, Dialog, EmptyState, Field, Input, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
+import { Loaded } from "../components/loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { type Dropped, replaceable, unsaved } from "./discard.tsx";
 import { useEditorStore } from "./editor-store.ts";
@@ -128,7 +129,9 @@ export function CodebasePanel(props: {
   return (
     <section aria-label={t("codebase.title")} className="flex flex-col gap-3 p-2">
       <div className="flex flex-wrap items-center gap-2">
-        {indexed ? (
+        {!status.data ? (
+          <Loaded query={status}>{() => null}</Loaded>
+        ) : indexed ? (
           <>
             <Badge tone="success">
               {t("codebase.indexed", {

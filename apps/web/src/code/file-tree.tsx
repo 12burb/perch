@@ -4,6 +4,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronDown, ChevronRight, File, Folder, Search } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Loaded } from "../components/loaded.tsx";
+import { NotLoaded } from "../components/not-loaded.tsx";
 import { RequestFailed } from "../lib/api.ts";
 import { type FsEntry, type FsListing, fsListQuery, fsSearchQuery } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
@@ -28,6 +30,13 @@ function join(dir: string, name: string): string {
   return dir ? `${dir}/${name}` : name;
 }
 
+function without(from: Map<string, string>, key: string): Map<string, string> {
+  if (!from.has(key)) return from;
+  const next = new Map(from);
+  next.delete(key);
+  return next;
+}
+
 /** Why a listing or a search failed: the api's own words (a runner offline, a timeout). */
 function failure(error: unknown): string {
   return error instanceof RequestFailed ? error.message : t("common.error");
@@ -37,6 +46,8 @@ export function FileTree(props: FileTreeProps) {
   const queryClient = useQueryClient();
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [listings, setListings] = useState<Map<string, FsListing>>(() => new Map());
+  /** The folders whose listing was refused, and why; a folder that is only shut is not one of them. */
+  const [unread, setUnread] = useState<Map<string, string>>(() => new Map());
   const [focused, setFocused] = useState(0);
   const [query, setQuery] = useState("");
   const root = useQuery(fsListQuery(props.workspaceId, props.projectId, ""));
@@ -47,8 +58,20 @@ export function FileTree(props: FileTreeProps) {
         fsListQuery(props.workspaceId, props.projectId, dir),
       );
       setListings((current) => new Map(current).set(dir, listing));
+      setUnread((current) => without(current, dir));
     },
     [props.projectId, props.workspaceId, queryClient],
+  );
+
+  /** What somebody opened and is waiting for: a refusal is said, under the name of the folder. */
+  const open = useCallback(
+    (dir: string) => {
+      setUnread((current) => without(current, dir));
+      load(dir).catch((error: unknown) =>
+        setUnread((current) => new Map(current).set(dir, failure(error))),
+      );
+    },
+    [load],
   );
 
   // Edits, uploads and an agent's round change the tree: refetch what is expanded when they do.
@@ -99,9 +122,9 @@ export function FileTree(props: FileTreeProps) {
         else next.add(row.path);
         return next;
       });
-      if (!expanded.has(row.path) && !listings.has(row.path)) void load(row.path);
+      if (!expanded.has(row.path) && !listings.has(row.path)) open(row.path);
     },
-    [expanded, listings, load],
+    [expanded, listings, open],
   );
 
   function activate(row: Row) {
@@ -224,13 +247,21 @@ export function FileTree(props: FileTreeProps) {
         </div>
       ) : (
         <div ref={scroller} className="min-h-0 flex-1 overflow-auto">
-          {root.isError ? (
-            <p className="px-3 py-2 text-sm text-danger" role="alert">
-              {failure(root.error)}
-            </p>
-          ) : root.isSuccess && rows.length === 0 ? (
-            <p className="px-3 py-2 text-sm text-fg-subtle">{t("files.empty")}</p>
+          {rows.length === 0 ? (
+            <Loaded query={root} className="px-3 py-2">
+              {() => <p className="px-3 py-2 text-sm text-fg-subtle">{t("files.empty")}</p>}
+            </Loaded>
           ) : null}
+          {[...unread]
+            .filter(([path]) => expanded.has(path))
+            .map(([path, why]) => (
+              <NotLoaded
+                key={path}
+                className="px-3 py-1"
+                what={t("files.folderNotRead", { folder: `${path}/`, why })}
+                onRetry={() => open(path)}
+              />
+            ))}
           {cut.map(({ path, count }) => (
             <p key={path} role="status" className="px-3 py-1 text-xs text-fg-muted">
               {t("files.cut", { folder: `${path}/`, count })}
@@ -282,6 +313,13 @@ export function FileTree(props: FileTreeProps) {
                     <File className="size-4 shrink-0 text-fg-muted" aria-hidden="true" />
                   )}
                   <span className="truncate">{row.name}</span>
+                  {row.expanded &&
+                  !unread.has(row.path) &&
+                  !listings.get(row.path)?.entries.length ? (
+                    <span className="shrink-0 pl-1 text-xs text-fg-subtle">
+                      {listings.has(row.path) ? t("files.folderEmpty") : t("common.loading")}
+                    </span>
+                  ) : null}
                 </div>
               );
             })}

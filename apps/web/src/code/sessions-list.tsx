@@ -10,6 +10,7 @@ import { type FormEvent, useEffect, useId, useState } from "react";
 import { api, unwrap } from "../lib/api.ts";
 import { meQuery, modelProfilesQuery, sessionsQuery } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
+import { SectionNote } from "../shell/section-note.tsx";
 import { ENGINES } from "./engines.ts";
 
 /** The brain that is none: the engine's own model, on its own login. */
@@ -36,6 +37,7 @@ export function SessionsSection(props: {
 }) {
   useLiveSessions(props.workspaceId, props.projectId);
   const sessions = useQuery(sessionsQuery(props.workspaceId, props.projectId));
+  const rows = sessions.data ?? [];
   const me = useQuery(meQuery);
   const brains = useQuery(modelProfilesQuery(props.workspaceId));
   const queryClient = useQueryClient();
@@ -168,31 +170,28 @@ export function SessionsSection(props: {
           </Button>
         )}
       </li>
-      {(sessions.data ?? []).length === 0 ? (
-        <li className="px-2 py-1 text-fg-subtle text-sm">{t("shell.code.sessionsEmpty")}</li>
-      ) : (
-        (sessions.data ?? []).map((session) => (
-          <SidebarItem
-            key={session.id}
-            label={session.title ?? t("session.untitled")}
-            active={session.id === props.activeSessionId}
-            onSelect={() => props.onOpen(session.id)}
-            muted={session.status === "ended"}
-            trailing={
-              session.status === "needs_you" || session.status === "running" ? (
-                <span className="text-xs">
-                  {t(
-                    // It needs its owner and nobody else, as its pane says (ADR-0196).
-                    session.status === "needs_you" && me.data && session.user_id !== me.data.id
-                      ? "session.status.waiting"
-                      : `session.status.${session.status}`,
-                  )}
-                </span>
-              ) : undefined
-            }
-          />
-        ))
-      )}
+      <SectionNote query={sessions} count={rows.length} empty={t("shell.code.sessionsEmpty")} />
+      {rows.map((session) => (
+        <SidebarItem
+          key={session.id}
+          label={session.title ?? t("session.untitled")}
+          active={session.id === props.activeSessionId}
+          onSelect={() => props.onOpen(session.id)}
+          muted={session.status === "ended"}
+          trailing={
+            session.status === "needs_you" || session.status === "running" ? (
+              <span className="text-xs">
+                {t(
+                  // It needs its owner and nobody else, as its pane says (ADR-0196).
+                  session.status === "needs_you" && me.data && session.user_id !== me.data.id
+                    ? "session.status.waiting"
+                    : `session.status.${session.status}`,
+                )}
+              </span>
+            ) : undefined
+          }
+        />
+      ))}
     </SidebarSection>
   );
 }
