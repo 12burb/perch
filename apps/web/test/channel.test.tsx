@@ -651,12 +651,20 @@ describe("saying something", () => {
     await settled();
     expect(flow(page)?.scrollTop).toBe(at);
 
-    perch.post = () => Bun.sleep(300);
+    let arrive = () => {};
+    perch.post = () =>
+      new Promise((resolve) => {
+        arrive = resolve;
+      });
     await send(composer(page), "fine");
     await until(() => (flow(page)?.scrollTop ?? 0) > at);
     expect(flow(page)?.scrollTop).toBeGreaterThan(at);
-    // Gone up to read again before it had arrived.
+    // The way there takes a few frames; gone up to read again once it is over, before it arrived.
+    await wait(200);
     await scroll(flow(page), 1_200);
+    await wait();
+    expect(flow(page)?.scrollTop).toBe(1_200);
+    await act(async () => arrive());
     await until(() => perch.rows.length === 151 && getOutbox().snapshot().length === 2);
     await settled();
     await settled();
@@ -752,6 +760,39 @@ describe("saying something", () => {
       expect.stringContaining("hello"),
       expect.stringContaining("and another thing"),
     ]);
+    await leave(page);
+  });
+
+  test("a bot answers on the brain that was picked just before it was spoken to", async () => {
+    const page = await open(
+      <BotChat
+        workspaceId={W}
+        workspaceSlug="nest"
+        channelId={C}
+        bot={{ id: GROK, name: "Grok", handle: "grok" } as BotRow}
+        canPickBrain
+        brain={null}
+        archived={false}
+      />,
+    );
+    const { answer } = perch;
+    let picked = () => {};
+    const asked: string[] = [];
+    perch.answer = async (method, path, init) => {
+      if (method !== "GET") asked.push(path.endsWith("/install/{channel}") ? "pick" : "say");
+      if (!path.endsWith("/install/{channel}")) return answer(method, path, init);
+      return new Promise((resolve) => {
+        picked = () => resolve({});
+      });
+    };
+    const brain = page.all("select").find((one) => one.getAttribute("id")?.endsWith("-brain"));
+    await fire(brain, "onChange", { target: { value: "" } });
+    await send(box(page, "Say something to Grok"), "who are you on?");
+    await wait();
+    expect(asked).toEqual(["pick"]);
+    await act(async () => picked());
+    await until(() => messages(page).length === 1);
+    expect(asked.slice(0, 2)).toEqual(["pick", "say"]);
     await leave(page);
   });
 });

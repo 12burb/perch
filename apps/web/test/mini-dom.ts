@@ -277,6 +277,9 @@ export async function mount(node: ReactNode): Promise<Mounted> {
     text: () => container.textContent,
     async unmount() {
       await act(async () => root.unmount());
+      // What a query had already told its listeners to do is still queued, and React looks at the
+      // window even for a component that has gone.
+      await new Promise((resolve) => setTimeout(resolve, 5));
       for (const [key, value] of before) {
         if (value === undefined) Reflect.deleteProperty(globalThis, key);
         else Reflect.set(globalThis, key, value);
