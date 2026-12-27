@@ -405,6 +405,8 @@ While it works, everything a person would have to answer comes to them where the
   request. The thread gets a **diff card**: what changed, Open in IDE, and the pull request. One more
   turn in the session goes to the same branch and the same pull request. A turn that failed gets a card
   too, with the reason and the way into the session.
+- **Stopped.** When somebody stops it, nothing is pushed and no pull request is opened. What it had written
+  is committed on its branch, and the card says so.
 
 Each session works in a **directory and on a branch of its own**, a git worktree beside the project's
 directory like [a work item's](work.md#a-directory-of-its-own), made from the default branch. Two asks at

@@ -89,6 +89,12 @@ function never(): never {
 type Listener = (runner: RegisteredRunner, notification: RunnerNotification) => void;
 type Entry = RegisteredRunner & { raw: RunnerLink; unsubscribe: () => void };
 
+/** Hears of a runner's connections at once, before anything arrives on a new one (ADR-0213). */
+export type RunnerWatcher = {
+  attached: (link: RunnerLink) => void;
+  detached: (runnerId: string) => void;
+};
+
 export class RunnerRegistry {
   private readonly runners = new Map<string, Entry>();
   private readonly listeners = new Set<Listener>();
@@ -96,6 +102,7 @@ export class RunnerRegistry {
   private readonly own = new Set<number>();
   /** The ports each runner last told of, kept while it is away: a list it repeats on its return is not news. */
   private readonly told = new Map<string, Set<number>>();
+  private readonly watchers = new Set<RunnerWatcher>();
 
   /** `hosted`: how to get a runner that is not here, on an instance with a supervisor to ask. */
   constructor(
@@ -111,6 +118,11 @@ export class RunnerRegistry {
   /** Whether a port on this runner's machine is Perch's own, which is nobody's preview. */
   isOwnPort(link: RunnerLink, port: number): boolean {
     return this.own.has(port) && isInProcess(link);
+  }
+
+  watch(watcher: RunnerWatcher): () => void {
+    this.watchers.add(watcher);
+    return () => this.watchers.delete(watcher);
   }
 
   attach(
@@ -172,6 +184,7 @@ export class RunnerRegistry {
       }
     });
     this.runners.set(link.id, entry);
+    for (const watcher of this.watchers) watcher.attached(link);
     return entry;
   }
 
@@ -188,6 +201,7 @@ export class RunnerRegistry {
     if (only && entry.raw !== only) return;
     entry.unsubscribe();
     this.runners.delete(id);
+    for (const watcher of this.watchers) watcher.detached(id);
     await entry.link.close();
   }
 

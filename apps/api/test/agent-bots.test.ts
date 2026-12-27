@@ -379,6 +379,30 @@ describe("agent bots (task 3.7)", () => {
     expect(git(github.bare, "rev-list", "--count", `main..${branch}`)).toBe("2");
   }, 120_000);
 
+  test("one that is stopped pushes nothing, and what it had written is on its branch", async () => {
+    const pulls = () =>
+      github.seen.filter((one) => one.path.endsWith("/pulls") && one.method === "POST").length;
+    const before = pulls();
+    const asked = (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, owner.cookie, {
+      method: "POST",
+      json: { text: "<@dawn> edit the notes, no wait" },
+    })) as { body: MessageBody };
+    const rootId = asked.body.id;
+    await waitForBlock(rootId, "approve_deny");
+    const card = await waitForBlock(rootId, "session_card");
+    const { branch, dir } = await workOf(card.sessionId);
+    writeFileSync(join(dir, "half.txt"), "half of it\n");
+    await call(`/api/sessions/${card.sessionId}/cancel`, owner.cookie, { method: "POST" });
+    const diff = await waitForBlock(rootId, "diff_card");
+    expect(diff.summary).toBe("Stopped before it was done.");
+    expect(diff.text).toContain(branch);
+    expect(diff.text).toContain("nothing was pushed");
+    expect(diff.prNumber).toBeUndefined();
+    expect(pulls()).toBe(before);
+    expect(git(github.bare, "branch", "--list", branch)).toBe("");
+    expect(git(checkout(), "show", `${branch}:half.txt`)).toBe("half of it");
+  }, 120_000);
+
   test("a key is not shipped, and nothing is out of the project's own directory", async () => {
     // Nor is what would not get past the scanner, whose file is still where the agent wrote it.
     const planted = `AKIA${"IOSFODNN7QQWERTY"}`;
@@ -413,7 +437,7 @@ describe("agent bots (task 3.7)", () => {
     if (!link) throw new Error("no runner attached");
     const real = link.call;
     link.call = async (method, params, options) => {
-      if (method !== "git.commit_branch") return await real(method, params, options);
+      if (method !== "worktree.status") return await real(method, params, options);
       throw new RunnerRpcError(JSON_RPC_ERRORS.methodNotFound, `unknown method ${method}`);
     };
     try {

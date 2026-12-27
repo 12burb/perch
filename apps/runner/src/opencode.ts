@@ -7,6 +7,7 @@
  * code touching OpenCode's API; the events are the pinned server's, whose types are the SDK's `v2`.
  */
 import { type ChildProcess, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { isAbsolute, join, sep } from "node:path";
@@ -23,6 +24,7 @@ import type {
   EngineEvent,
   FileDiff,
   PermissionAnswer,
+  SessionFile,
   SessionMcpServer,
   SessionMode,
 } from "@perch/events";
@@ -30,6 +32,7 @@ import { unifiedDiff } from "./diff.ts";
 import { asUser, asUserFs, type RunAs, userTempDir } from "./identity.ts";
 import { note } from "./note.ts";
 import { projectRelative } from "./paths.ts";
+import { AGENT_SPAWN, endAgent, endPrograms, marked } from "./programs.ts";
 import { worktreesDir } from "./projects.ts";
 
 export type OpenCodeOptions = {
@@ -137,6 +140,8 @@ type Server = {
   cwd: string;
   url: string;
   proc: ChildProcess | null;
+  /** What it and all it started carry (programs.ts). */
+  mark: string;
   client: OpencodeClient;
   /** The permissions it is waiting for an answer to, of every session on it: only `v2` lists them. */
   permissions: ReturnType<typeof createClientV2>["permission"];
@@ -235,26 +240,22 @@ function mcpConfig(server: SessionMcpServer) {
       };
 }
 
-/** How long a server is given to stop when it is asked to. */
-const STOP_MS = 2_000;
+/** Whether a server this runner started is there no more. */
+function isGone({ proc }: Server): boolean {
+  return proc !== null && (proc.exitCode !== null || proc.signalCode !== null);
+}
 
 /**
- * Stops a server, and answers once it is gone. One with a round in flight does not leave on
- * SIGTERM, and would be left behind with the key it was started with. `now` is for a runner that is
- * leaving itself, and may not be there to look again.
+ * Stops a server and what its sessions started, and answers once it is gone. One with a round in
+ * flight does not leave on SIGTERM, and would be left behind with the key it was started with. `now`
+ * is for a runner that is leaving itself, and may not be there to look again.
  */
 async function stop(server: Server, now = false): Promise<void> {
   server.events.close();
-  const { proc } = server;
-  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
-  await new Promise<void>((resolve) => {
-    const kill = setTimeout(() => proc.kill("SIGKILL"), STOP_MS);
-    proc.once("exit", () => {
-      clearTimeout(kill);
-      resolve();
-    });
-    proc.kill(now ? "SIGKILL" : "SIGTERM");
-  });
+  const { proc, mark } = server;
+  if (!proc) return;
+  if (now) endPrograms(mark, proc);
+  await endAgent(mark, proc);
 }
 
 /** Starts `opencode serve` for a directory and waits for its "listening" line (as the SDK does). */
@@ -265,7 +266,7 @@ async function serve(
   user: RunAs,
   timeoutMs: number,
   log?: (line: string) => void,
-): Promise<{ url: string; proc: ChildProcess }> {
+): Promise<{ url: string; proc: ChildProcess; mark: string }> {
   const port = await freePort();
   // The binary unpacks a library of some megabytes for every process and leaves it behind, so each
   // has a place for that which goes when it does.
@@ -278,10 +279,12 @@ async function serve(
     cwd,
   );
   const [file = binary, ...args] = run.argv;
+  const mark = randomUUID();
   const proc = spawn(file, args, {
     cwd,
-    env: run.env,
+    env: { ...run.env, ...marked(mark) },
     stdio: ["ignore", "pipe", "pipe"],
+    ...AGENT_SPAWN,
   });
   const clear = () => {
     try {
@@ -299,7 +302,7 @@ async function serve(
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      proc.kill();
+      endPrograms(mark, proc);
       reject(new Error(`opencode serve did not start within ${timeoutMs} ms`));
     }, timeoutMs);
     const onData = (chunk: Buffer) => {
@@ -329,7 +332,7 @@ async function serve(
       reject(error);
     });
   });
-  return { url, proc };
+  return { url, proc, mark };
 }
 
 /**
@@ -414,6 +417,7 @@ export class OpenCodeHost {
   ): Promise<Server> {
     let url: string;
     let proc: ChildProcess | null = null;
+    let mark = "";
     // It listens on the loopback of a machine other people have shells on, and answers as the
     // member it runs as: only this runner knows what to say to it.
     const password = crypto.randomUUID();
@@ -438,15 +442,17 @@ export class OpenCodeHost {
       );
       url = started.url;
       proc = started.proc;
+      mark = started.mark;
       if (this.closed) {
-        proc.kill("SIGKILL");
+        endPrograms(mark, proc);
         throw new Error("the runner is shutting down");
       }
       proc.on("exit", () => {
         const current = this.servers.get(key);
         if (current?.proc === proc) {
-          current.events.close();
           this.servers.delete(key);
+          // What its sessions had running is nobody's now.
+          void stop(current);
         }
       });
     }
@@ -464,6 +470,7 @@ export class OpenCodeHost {
       cwd,
       url,
       proc,
+      mark,
       client,
       permissions: createClientV2({ ...reach }).permission,
       events,
@@ -479,16 +486,14 @@ export class OpenCodeHost {
     const tools = options.mcpServers ?? [];
     const server = await this.server(options, tools.length > 0 && !this.external);
     if (this.external && options.model) await offers(server, options.model);
-    const created = await server.client.session.create({
-      body: { title: options.title ?? `Perch ${options.sessionId.slice(0, 8)}` },
-    });
-    if (created.error || !created.data) {
-      throw new Error(`OpenCode refused the session: ${describeError(created.error)}`);
-    }
-    const id = created.data.id;
+    // OpenCode keeps its sessions on disk: one from before is there on any server of this member's.
+    const again = options.resume
+      ? await server.client.session.get({ path: { id: options.resume } }).catch(() => null)
+      : null;
+    const id = again?.data?.id ?? (await this.conversation(server, options));
     server.sessions.add(id);
     server.lastUsed = Date.now();
-    const session = new OpenCodeSession(options, server, id, {
+    const session = new OpenCodeSession(options, server, id, Boolean(again?.data), {
       own: async () => {
         if (this.external) {
           throw new Error("OpenCode is a server of its own here, which other sessions are on too");
@@ -501,6 +506,16 @@ export class OpenCodeHost {
     });
     if (tools.length > 0) session.setMcpServers(tools);
     return session;
+  }
+
+  private async conversation(server: Server, options: OpenCodeSessionOptions): Promise<string> {
+    const created = await server.client.session.create({
+      body: { title: options.title ?? `Perch ${options.sessionId.slice(0, 8)}` },
+    });
+    if (created.error || !created.data) {
+      throw new Error(`OpenCode refused the session: ${describeError(created.error)}`);
+    }
+    return created.data.id;
   }
 
   private drop(server: Server): Promise<void> {
@@ -578,6 +593,8 @@ export type OpenCodeSessionOptions = {
   /** Perch's MCP servers for this session (task 1.17, 3.21). */
   mcpServers?: SessionMcpServer[];
   title?: string;
+  /** OpenCode's own id of the conversation to go on with, when this session had one. */
+  resume?: string;
   emit: (event: EngineEvent) => void;
 };
 
@@ -686,8 +703,15 @@ export class OpenCodeSession {
     private readonly options: OpenCodeSessionOptions,
     private server: Server,
     readonly engineSessionId: string,
+    /** Whether it has what was said in this session before. */
+    readonly resumed: boolean,
     private readonly hosting: Hosting,
   ) {}
+
+  /** The server it is on has gone, and no turn can reach it. */
+  get dead(): boolean {
+    return isGone(this.server);
+  }
 
   get busy(): boolean {
     return this.turn !== null;
@@ -771,7 +795,11 @@ export class OpenCodeSession {
   }
 
   /** One round: the prompt as the plan or build agent; its events become EngineEvents. */
-  async runTurn(text: string, mode?: SessionMode): Promise<void> {
+  async runTurn(
+    text: string,
+    mode?: SessionMode,
+    images: readonly SessionFile[] = [],
+  ): Promise<void> {
     if (this.closed) {
       this.options.emit({ type: "error", message: "the OpenCode server is gone" });
       return;
@@ -809,7 +837,15 @@ export class OpenCodeSession {
       const response = await this.server.client.session.prompt({
         path: { id: this.engineSessionId },
         body: {
-          parts: [{ type: "text", text }],
+          parts: [
+            { type: "text", text },
+            ...images.map((one) => ({
+              type: "file" as const,
+              mime: one.mime,
+              filename: one.name,
+              url: `data:${one.mime};base64,${one.data}`,
+            })),
+          ],
           agent: mode ?? this.options.mode,
           ...(this.options.model ? { model: this.options.model } : {}),
           // Its question tool waits for an answer Perch has no way to ask a person for, so the

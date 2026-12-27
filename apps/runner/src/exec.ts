@@ -18,6 +18,8 @@ export type ExecOptions = {
   policy: RunnerPolicy;
   /** Each of stdout and stderr is cut at this many bytes (default 1 MiB). */
   maxOutputBytes?: number;
+  /** The commands running now that were given a name, and how to end each (`exec.cancel`). */
+  running?: Map<string, () => void>;
 };
 
 export type ExecResult = {
@@ -175,14 +177,19 @@ export async function exec(
     Bun.spawn(run.argv, { cwd, stdin: "ignore", stdout, stderr, env: run.env }),
   );
   let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
+  const end = () => {
     killTree(proc, group);
     out.stop();
     err.stop();
+  };
+  const timer = setTimeout(() => {
+    timedOut = true;
+    end();
   }, params.timeout);
+  if (params.id) options.running?.set(params.id, end);
   const [stdout, stderr, exitCode] = await Promise.all([out.text, err.text, proc.exited]);
   clearTimeout(timer);
+  if (params.id) options.running?.delete(params.id);
   return {
     exitCode: timedOut ? null : exitCode,
     stdout: cap(stdout, max),

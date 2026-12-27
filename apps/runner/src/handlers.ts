@@ -7,7 +7,6 @@ import { fsList, fsRead, fsSearch, fsStat, fsWrite } from "./fs.ts";
 import {
   gitBranch,
   gitCommit,
-  gitCommitBranch,
   gitDiff,
   gitMerge,
   gitPush,
@@ -145,6 +144,7 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     ...(options.notify ? { notify: options.notify } : {}),
     ...(projects.watchIntervalMs === undefined ? {} : { intervalMs: projects.watchIntervalMs }),
   });
+  const commands = new Map<string, () => void>();
   const handlers: RunnerHandlers = {
     "ports.list": async ({ owners }) => {
       const found = await ports.look();
@@ -176,6 +176,8 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     "session.send": (params) => sessions.send(params),
     "session.permission": (params) => sessions.permission(params),
     "session.cancel": (params) => sessions.cancel(params),
+    "session.close": async (params) => ({ closed: await sessions.close(params.session_id) }),
+    "session.events": async (params) => sessions.events(params),
     "session.checkpoint": (params) => checkpoint(git, params),
     "session.restore": (params) => restore(git, params),
     "pty.open": (params) => ptys.open(params),
@@ -201,7 +203,6 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     "git.diff": (params) => gitDiff(git, params),
     "git.apply": (params) => gitApply(git, params),
     "git.commit": (params) => gitCommit(git, params),
-    "git.commit_branch": (params) => gitCommitBranch(git, params),
     "git.push": (params) => gitPush(git, params),
     "git.branch": (params) => gitBranch(git, params),
     "git.merge": (params) => gitMerge(git, params),
@@ -209,7 +210,12 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     "worktree.remove": (params) => worktreeRemove(git, params),
     "worktree.status": (params) => worktreeStatus(git, params),
     "worktree.commit": (params) => worktreeCommit(git, params),
-    exec: (params) => exec(git, params),
+    exec: (params) => exec({ ...git, running: commands }, params),
+    "exec.cancel": async ({ id }) => {
+      const end = commands.get(id);
+      end?.();
+      return { cancelled: end !== undefined };
+    },
   };
   return {
     handlers: watching(watch, handlers),

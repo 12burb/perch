@@ -49,8 +49,6 @@ const ADDITIVE_API_TO_RUNNER = [
   "project.remove",
   "project.config",
   "git.apply",
-  // What a session left in its worktree, put on its branch (ADR-0203).
-  "git.commit_branch",
   // The merge queue's one new method: rebase and fast-forward as one operation, because two of
   // them racing from the api side is what a queue exists to prevent (task 3.15, ADR-0131).
   "git.merge",
@@ -62,6 +60,11 @@ const ADDITIVE_API_TO_RUNNER = [
   "preview.status",
   // Everything one person has open in a workspace's terminals, when they leave it (ADR-0199).
   "pty.end",
+  // A session that is over, what a round said while nobody was connected, and the end of a command
+  // that was running for a round somebody stopped (ADR-0213).
+  "session.close",
+  "session.events",
+  "exec.cancel",
   // What an agent left uncommitted in its worktree, and committing it (ADR-0202).
   "worktree.status",
   "worktree.commit",

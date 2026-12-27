@@ -13,6 +13,7 @@ import {
 import { worktreePath } from "../src/git.ts";
 import { runnerPolicy } from "../src/policy.ts";
 import { projectDir } from "../src/projects.ts";
+import { RoundLog } from "../src/round-log.ts";
 import { SessionManager } from "../src/sessions.ts";
 import { removeTree } from "./helpers/tmp.ts";
 
@@ -42,6 +43,12 @@ const agents = {
     command: process.execPath,
     args: [fixture],
     env: { FAKE_AGENT: "plain" },
+  },
+  loads: {
+    name: "Loading Agent",
+    command: process.execPath,
+    args: [fixture],
+    env: { FAKE_AGENT: "loads" },
   },
   started: {
     name: "Started Agent",
@@ -79,6 +86,12 @@ const notify = (n: RunnerNotification) => {
 
 function eventsOf(session: string): EngineEvent[] {
   return events.filter((e) => e.session === session).map((e) => e.event);
+}
+
+/** The id of the permission a session is asking for. */
+function asking(session: string): string {
+  const last = eventsOf(session).findLast((event) => event.type === "permission");
+  return last?.type === "permission" ? last.id : "";
 }
 
 async function until(predicate: () => boolean, ms = 15_000): Promise<void> {
@@ -141,6 +154,210 @@ async function turn(
 }
 
 describe("what a session is told to run on, over ACP (ADR-0204)", () => {
+  test("a session that is open is gone on with, whoever forgot it, and not a second time", async () => {
+    const id = "0190f2d0-0000-7000-8000-000000000201";
+    const first = await newSession(id);
+    expect(first.resumed).toBe(false);
+    const { said } = await turn(id, "pid?");
+    const again = await newSession(id);
+    expect(again).toMatchObject({ resumed: true, engine_session_id: first.engine_session_id });
+    expect((await turn(id, "pid?")).said).toBe(said);
+    // For somebody else it is not there to be had.
+    const other = "0190f2d0-0000-7000-8000-0000000000ab";
+    await expect(newSession(id, { user_id: other })).rejects.toThrow(/somebody else/);
+    // A round the api has lost is nobody's to wait for.
+    await manager.send({ ...ctx, session_id: id, turn: { text: "deaf" } });
+    await until(() => eventsOf(id).at(-1)?.type === "text");
+    await newSession(id);
+    expect((await turn(id, "pid?")).said).not.toBe(said);
+    await manager.close(id);
+  });
+
+  test("two calls for one session while its agent starts leave one agent", async () => {
+    const id = "0190f2d0-0000-7000-8000-000000000202";
+    const store = mkdtempSync(join(root, "store-"));
+    const env = { FAKE_STORE: store, FAKE_START_MS: "300" };
+    const [one, two] = await Promise.all([newSession(id, { env }), newSession(id, { env })]);
+    expect(two.engine_session_id).toBe(one.engine_session_id);
+    expect(readFileSync(join(store, "opened"), "utf8").trim().split("\n")).toHaveLength(1);
+    await manager.close(id);
+  });
+
+  test("an agent that never answers does not start for ever", async () => {
+    const slow = new SessionManager({
+      root,
+      policy: runnerPolicy(),
+      agents,
+      defaultAgent: "fake",
+      startMs: 300,
+    });
+    const opening = slow.create({
+      ...ctx,
+      session_id: "0190f2d0-0000-7000-8000-000000000203",
+      project: PROJECT,
+      engine: "acp",
+      model: { provider: "fake", modelId: "default" },
+      mode: "build",
+      env: { FAKE_START_MS: "60000" },
+    });
+    await expect(opening).rejects.toThrow(/did not start within/);
+    await slow.closeAll();
+  });
+
+  test("an agent that died is refused by its code, and the next one has the conversation where it can", async () => {
+    const id = "0190f2d0-0000-7000-8000-000000000204";
+    for (const [agent, takesUp] of [
+      ["fake", true],
+      ["loads", true],
+      ["plain", false],
+    ] as const) {
+      const env = { FAKE_STORE: mkdtempSync(join(root, "store-")) };
+      const model = { provider: "engine", modelId: "default" };
+      const { engine_session_id: resume = "" } = await newSession(id, { agent, env, model });
+      await turn(id, "hello");
+      expect((await turn(id, "crash")).round.at(-1)).toMatchObject({ type: "error" });
+      await expect(
+        manager.send({ ...ctx, session_id: id, turn: { text: "again" } }),
+      ).rejects.toMatchObject({ code: -32404 });
+      const again = await newSession(id, { agent, env, model, resume });
+      expect(again.resumed).toBe(takesUp);
+      expect(again.engine_session_id === resume).toBe(takesUp);
+      // Only what this turn says: what a loaded session plays back is in the transcript already.
+      expect((await turn(id, "hello")).said).toBe(
+        `Hello from the fake agent (turn ${takesUp ? 3 : 1}).`,
+      );
+      await manager.close(id);
+    }
+  });
+
+  test("a permission's id is no other's, whatever agent asks", async () => {
+    const id = "0190f2d0-0000-7000-8000-000000000205";
+    const asked = async () => {
+      events = events.filter((one) => one.session !== id);
+      await manager.send({ ...ctx, session_id: id, turn: { text: "edit" } });
+      await until(() => asking(id) !== "");
+      return asking(id);
+    };
+    await newSession(id);
+    const before = await asked();
+    await newSession(id);
+    const now = await asked();
+    expect(now).not.toBe(before);
+    await expect(
+      manager.permission({ ...ctx, session_id: id, permission_id: before, answer: "allow" }),
+    ).rejects.toThrow(/no permission/);
+    await manager.close(id);
+  });
+
+  test("a round's events are numbered, and what came after one of them can be asked for", async () => {
+    const id = "0190f2d0-0000-7000-8000-000000000206";
+    await newSession(id);
+    await turn(id, "hello");
+    const { round } = await turn(id, "hello");
+    const said = notifications.flatMap((one) =>
+      one.method === "session.event" && one.params.session_id === id ? [one.params.n] : [],
+    );
+    expect(said.slice(-round.length)).toEqual(round.map((_, i) => i + 1));
+    const { events: rest } = manager.events({ ...ctx, session_id: id, after: 1 });
+    expect(rest.map((one) => one.event)).toEqual(round.slice(1));
+    await manager.close(id);
+  });
+
+  test("a round that has said too much to keep lets go of its beginning", () => {
+    const log = new RoundLog(200);
+    for (let i = 1; i <= 50; i++) log.add({ type: "text", delta: `piece ${i}` });
+    const kept = log.after(0);
+    expect(kept.at(-1)).toEqual({ n: 50, event: { type: "text", delta: "piece 50" } });
+    expect(kept.length).toBeLessThan(10);
+    expect(kept.map((one) => one.n)).toEqual(kept.map((_, i) => 51 - kept.length + i));
+  });
+
+  test("and it is counted in bytes, as the message it goes in is", () => {
+    const log = new RoundLog(3_000);
+    for (let i = 1; i <= 50; i++) log.add({ type: "text", delta: "文".repeat(100) });
+    const kept = log.after(0);
+    expect(kept.length).toBeGreaterThan(1);
+    expect(Buffer.byteLength(JSON.stringify(kept))).toBeLessThan(4_000);
+  });
+
+  test("and what no answer could hold is kept without its content, under its number", () => {
+    const log = new RoundLog(1_000);
+    log.add({ type: "text", delta: "before" });
+    log.add({ type: "tool_result", id: "call", output: "x".repeat(2_000) });
+    log.add({ type: "done" });
+    const kept = log.after(0);
+    expect(kept.map((one) => one.n)).toEqual([1, 2, 3]);
+    expect(kept[1]?.event).toMatchObject({ type: "tool_result", id: "call" });
+    expect(JSON.stringify(kept[1])).toContain("too large to be shown here");
+  });
+
+  test("a round stopped before its agent was asked is not asked", async () => {
+    const id = "0190f2d0-0000-7000-8000-000000000209";
+    await newSession(id);
+    events = events.filter((one) => one.session !== id);
+    // The mode is set first, and that is an answer to wait for.
+    await manager.send({ ...ctx, session_id: id, turn: { text: "deaf" }, mode: "plan" });
+    expect(await manager.cancel({ ...ctx, session_id: id })).toEqual({ cancelled: true });
+    await until(() => eventsOf(id).length > 0);
+    expect(eventsOf(id)).toEqual([{ type: "done" }]);
+    expect((await turn(id, "hello")).said).toBe("Hello from the fake agent (turn 1).");
+    await manager.close(id);
+  });
+
+  test("text goes with a turn and a picture to an agent that takes one", async () => {
+    const id = "0190f2d0-0000-7000-8000-000000000207";
+    expect((await newSession(id)).takes).toEqual(["text", "image"]);
+    const files = [
+      { name: "log.txt", kind: "text" as const, mime: "text/plain", data: "line one" },
+      { name: "shot.png", kind: "image" as const, mime: "image/png", data: "aGk=" },
+    ];
+    expect((await turn(id, "echo", { turn: { text: "echo", files } })).said).toBe(
+      "echo\n\nAttached: log.txt\n\nline one [image/png, 4]",
+    );
+    await manager.close(id);
+    const model = { provider: "engine", modelId: "default" };
+    expect((await newSession(id, { agent: "plain", model })).takes).toEqual(["text"]);
+    await manager.close(id);
+  });
+
+  const isThere = (pid: number) => {
+    try {
+      // A zombie has ended, and waits for somebody to ask how.
+      return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8"));
+    } catch {
+      return false;
+    }
+  };
+
+  test.skipIf(process.platform !== "linux")(
+    "what an agent started ends with it, and what a stopped round started ends with that",
+    async () => {
+      const id = "0190f2d0-0000-7000-8000-000000000208";
+      await newSession(id);
+      const started = Number((await turn(id, "background")).said.replace("pid ", ""));
+      const itself = Number((await turn(id, "pid?")).said.replace("pid ", ""));
+      expect(isThere(started)).toBe(true);
+      events = events.filter((one) => one.session !== id);
+      await manager.send({ ...ctx, session_id: id, turn: { text: "background and stay" } });
+      await until(() => eventsOf(id).at(-1)?.type === "text");
+      const last = eventsOf(id).at(-1);
+      const stopped = Number(last?.type === "text" ? last.delta.replace("pid ", "") : 0);
+      expect(isThere(stopped)).toBe(true);
+      await manager.cancel({ ...ctx, session_id: id });
+      await until(() => !isThere(stopped));
+      // The agent goes on, and so does what an earlier round was asked to leave running.
+      expect([isThere(itself), isThere(started)]).toEqual([true, true]);
+      await manager.close(id);
+      expect([isThere(itself), isThere(started)]).toEqual([false, false]);
+      // And with one that dies.
+      await newSession(id);
+      const orphan = Number((await turn(id, "background")).said.replace("pid ", ""));
+      await turn(id, "crash");
+      await until(() => !isThere(orphan));
+      await manager.close(id);
+    },
+  );
+
   test("the model a session names is the one its agent is on", async () => {
     const id = "0190f2d0-0000-7000-8000-0000000001a1";
     await newSession(id, { model: { provider: "openai", modelId: "small-cheap-model" } });
@@ -301,7 +518,8 @@ describe("the ACP adapter (task 1.9)", () => {
     expect(first[1]).toMatchObject({ type: "tool_call", id: "call_read", name: "Read README.md" });
     expect(first[2]).toMatchObject({ type: "tool_result", id: "call_read", output: "# Project" });
     const permission = first[4] as Extract<EngineEvent, { type: "permission" }>;
-    expect(permission).toMatchObject({ id: "p1", tool: "Edit notes.txt" });
+    expect(permission.id).toMatch(/^p1-/);
+    expect(permission.tool).toBe("Edit notes.txt");
     // A wrong id is refused; a round already running is refused.
     await expect(
       manager.permission({ ...ctx, session_id: id, permission_id: "nope", answer: "allow" }),
@@ -310,7 +528,12 @@ describe("the ACP adapter (task 1.9)", () => {
       /already running/,
     );
     expect(
-      await manager.permission({ ...ctx, session_id: id, permission_id: "p1", answer: "always" }),
+      await manager.permission({
+        ...ctx,
+        session_id: id,
+        permission_id: asking(id),
+        answer: "always",
+      }),
     ).toEqual({
       answered: true,
     });
@@ -372,7 +595,7 @@ describe("the ACP adapter (task 1.9)", () => {
     events = [];
     await manager.send({ ...ctx, session_id: id, turn: { text: "edit" } });
     await until(() => eventsOf(id).some((e) => e.type === "permission"));
-    await manager.permission({ ...ctx, session_id: id, permission_id: "p1", answer: "deny" });
+    await manager.permission({ ...ctx, session_id: id, permission_id: asking(id), answer: "deny" });
     await until(() => eventsOf(id).at(-1)?.type === "done");
     const denied = eventsOf(id);
     expect(denied.find((e) => e.type === "tool_result" && e.id === "call_edit")).toMatchObject({
@@ -407,9 +630,14 @@ describe("the ACP adapter (task 1.9)", () => {
     await until(() => asked().length === 1);
     await Bun.sleep(100);
     expect(asked().map((e) => e.type === "permission" && e.tool)).toEqual(["Write one"]);
-    await manager.permission({ ...ctx, session_id: id, permission_id: "p1", answer: "allow" });
+    await manager.permission({
+      ...ctx,
+      session_id: id,
+      permission_id: asking(id),
+      answer: "allow",
+    });
     await until(() => asked().length === 2);
-    await manager.permission({ ...ctx, session_id: id, permission_id: "p2", answer: "deny" });
+    await manager.permission({ ...ctx, session_id: id, permission_id: asking(id), answer: "deny" });
     await until(() => eventsOf(id).at(-1)?.type === "done");
     expect(eventsOf(id).filter((e) => e.type === "text")).toEqual([
       { type: "text", delta: "once no" },
@@ -490,6 +718,7 @@ describe("the ACP adapter (task 1.9)", () => {
       "fake",
       "broken",
       "plain",
+      "loads",
       "started",
       "held",
       "named",

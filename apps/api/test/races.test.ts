@@ -142,6 +142,18 @@ beforeAll(async () => {
         // An entrant that answers and writes nothing, and one that stops on a permission and
         // stays mid-round until something cancels it (A-sm-24).
         new FakeEngine({ id: "plain", script: echoScript }),
+        // One that has written its answer, and then asks: whoever stops it finds half of one.
+        new FakeEngine({
+          id: "half",
+          script: (_turn, context) => {
+            const dir = worktree(context.params.worktree ?? "");
+            writeFileSync(join(dir, "footer.txt"), "half of a footer\n");
+            return [
+              { type: "permission", id: "half-1", tool: "fs.write", args: { path: "a.txt" } },
+              { type: "done" },
+            ];
+          },
+        }),
         new FakeEngine({
           id: "hold",
           script: () => [
@@ -651,6 +663,25 @@ describe("race mode (task 3.16)", () => {
     const loser = entrants.find((one) => one.state === "discarded");
     const again = await call(`/api/races/${raceId}/pick/${loser?.id ?? ""}`, { method: "POST" });
     expect(again.status).toBe(409);
+  }, 120_000);
+
+  test("an entrant that somebody stopped has no answer, and what it wrote is on its branch", async () => {
+    const { id } = await race(["half", "hold"]);
+    const half = await entrantOf(id, "half");
+    await until(async () => (await sessionStatus(half)) === "needs_you");
+    expect(
+      (await call(`/api/sessions/${half.session_id}/cancel`, { method: "POST" })).body,
+    ).toEqual({ cancelled: true });
+    await isState(id, "half", "failed");
+    expect(await entrantOf(id, "half")).toMatchObject({
+      detail: "stopped before it was done",
+      checks_exit_code: null,
+    });
+    expect(git(checkout(), "show", `${half.branch}:footer.txt`)).toBe("half of a footer\n");
+    const pick = await call(`/api/races/${id}/pick/${half.id}`, { method: "POST" });
+    expect(pick.status).toBe(409);
+    expect((await raceNow(id)).state).toBe("running");
+    await call(`/api/races/${id}/cancel`, { method: "POST" });
   }, 120_000);
 
   test("picking a winner stops an entrant still mid-round before its worktree goes (A-sm-24)", async () => {

@@ -24,6 +24,7 @@ import {
 } from "@perch/api/services/setup";
 import { errorText } from "@perch/db";
 import { laptopPort, previewPortFlag, startLaptop } from "../laptop.ts";
+import { stopSignals } from "../signals.ts";
 
 const HELP = `perch demo [options]
 
@@ -95,8 +96,7 @@ export async function runDemo(argv: string[]): Promise<number> {
   }
   // Listened for from before the boot, as `perch dev` does.
   const signalled = new Promise<null>((resolve) => {
-    process.once("SIGINT", () => resolve(null));
-    process.once("SIGTERM", () => resolve(null));
+    for (const signal of stopSignals()) process.once(signal, () => resolve(null));
   });
   const laptop = await startLaptop({
     dataDir: values["data-dir"] ?? process.env.PERCH_DATA_DIR ?? "~/.perch-demo",

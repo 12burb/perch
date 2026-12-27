@@ -122,7 +122,7 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
     deps.bus.subscribe("session.status", (event) =>
       guard("a round ending", async () => {
         const { sessionId, status } = event.payload;
-        if (status !== "idle" && status !== "ended" && status !== "error") return;
+        if (!["idle", "stopped", "ended", "error"].includes(status)) return;
         const session = await getSession(db, sessionId);
         if (session) await resolveSessionPermissions(db, session);
       }),

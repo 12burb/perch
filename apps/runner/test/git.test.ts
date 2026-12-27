@@ -12,10 +12,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { splitPatches } from "@perch/events";
 import {
   gitBranch,
   gitCommit,
-  gitCommitBranch,
   gitDiff,
   gitMerge,
   gitPush,
@@ -282,20 +282,32 @@ describe("what a session left in its worktree (ADR-0203)", () => {
     return { dir, opts, branch, path };
   }
 
+  /** What the branch would bring to main, read and then committed: what the api does. */
+  async function shipped(opts: Parameters<typeof worktreeStatus>[0], branch: string) {
+    const at = { ...ctx, branch };
+    const read = await worktreeStatus(opts, { ...at, diff: true, since: ["origin/x", "main"] });
+    if (read.changed === 0) return { read, commit: null };
+    const tree = read.tree ?? "";
+    const { commit } = await worktreeCommit(opts, { ...at, tree, message: "a fix", author });
+    return { read, commit };
+  }
+
   test("is committed on its branch, and the project's own directory is left alone", async () => {
     const { dir, opts, branch, path } = await working();
-    const commit = () => gitCommitBranch(opts, { ...ctx, branch, message: "a fix", author });
-    expect(await commit()).toEqual({ commit: null });
+    expect(await shipped(opts, branch)).toMatchObject({ read: { diff: "" }, commit: null });
     writeFileSync(join(path, "a.txt"), "two\n");
     writeFileSync(join(path, "new.txt"), "new\n");
     expect((await gitStatus(opts, { ...ctx, worktree: branch })).files).toHaveLength(2);
 
-    const { commit: made } = await commit();
+    const { commit: made } = await shipped(opts, branch);
     expect(made).toBe(git(path, "rev-parse", "HEAD"));
     expect(git(dir, "show", "--name-only", "--format=%an", branch)).toBe(
       `${author.name}\n\na.txt\nnew.txt`,
     );
-    expect(await commit()).toEqual({ commit: null });
+    // Nothing is left to commit, and what the branch brings is still read whole.
+    const { read, commit } = await shipped(opts, branch);
+    expect(commit).toBeNull();
+    expect(splitPatches(read.diff ?? "").map((one) => one.path)).toEqual(["a.txt", "new.txt"]);
     expect(await gitStatus(opts, { ...ctx, worktree: branch })).toMatchObject({
       branch,
       clean: true,
@@ -305,21 +317,23 @@ describe("what a session left in its worktree (ADR-0203)", () => {
     expect(git(dir, "rev-list", "--count", "main")).toBe("1");
   }, 30_000);
 
-  test("is not committed anywhere else, nor with a conflict in it", async () => {
+  test("is said to be elsewhere when it is, and is not read with a conflict in it", async () => {
     const { opts, branch, path } = await working();
-    const commit = (name: string) => gitCommitBranch(opts, { ...ctx, branch: name, message: "x" });
-    await expect(commit("dawn/none")).rejects.toThrow(/worktree dawn\/none does not exist/);
+    expect(await worktreeStatus(opts, { ...ctx, branch: "dawn/none", diff: true })).toMatchObject({
+      path: null,
+      own: false,
+    });
 
     // The agent moved its directory to a branch of its own choosing.
     git(path, "checkout", "-q", "-b", "elsewhere");
     writeFileSync(join(path, "a.txt"), "theirs\n");
-    await expect(commit(branch)).rejects.toThrow(/is on elsewhere/);
+    expect((await worktreeStatus(opts, { ...ctx, branch, diff: true })).branch).toBe("elsewhere");
     git(path, "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qam", "theirs");
     git(path, "checkout", "-q", branch);
     writeFileSync(join(path, "a.txt"), "ours\n");
-    expect((await commit(branch)).commit).not.toBeNull();
+    expect((await shipped(opts, branch)).commit).not.toBeNull();
     expect(mergeOf(path, "elsewhere").exitCode).not.toBe(0);
-    await expect(commit(branch)).rejects.toThrow(/a\.txt.*conflict/);
+    await expect(shipped(opts, branch)).rejects.toThrow(/conflicts in a\.txt/);
   }, 30_000);
 
   test("is not all changed where git writes files with other line endings than it keeps", async () => {
@@ -333,29 +347,34 @@ describe("what a session left in its worktree (ADR-0203)", () => {
     const { path } = await worktreeCreate(opts, { ...ctx, branch, base: "main" });
     expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("one\r\n");
     writeFileSync(join(path, "new.txt"), "new\r\n");
-    for (const merge_base of [true, false]) {
-      const { files } = await gitDiff(opts, { ...ctx, ref: "main", worktree: branch, merge_base });
-      expect(files).toEqual([{ path: "new.txt", additions: 1, deletions: 0, binary: false }]);
-    }
+    const { files } = await gitDiff(opts, { ...ctx, ref: "main", worktree: branch });
+    expect(files).toEqual([{ path: "new.txt", additions: 1, deletions: 0, binary: false }]);
+    const { read } = await shipped(opts, branch);
+    expect(splitPatches(read.diff ?? "")).toMatchObject([
+      { path: "new.txt", additions: 1, deletions: 0 },
+    ]);
   }, 30_000);
 
-  test("is compared with where its branch left the other, up to a size", async () => {
+  test("is compared with where its branch left the first of the others that is here", async () => {
     const { dir, opts, branch, path } = await working();
     git(dir, "add", "a.txt");
     writeFileSync(join(dir, "later.txt"), "landed since\n");
     await gitCommit(opts, { ...ctx, message: "main went on", author, paths: ["later.txt"] });
     writeFileSync(join(path, "new.txt"), "new\n");
-    const against = { ...ctx, ref: "main", worktree: branch };
-    const tip = await gitDiff(opts, against);
+    const tip = await gitDiff(opts, { ...ctx, ref: "main", worktree: branch });
     expect(tip.files.map((one) => one.path)).toEqual(["later.txt", "new.txt"]);
-    const parted = await gitDiff(opts, { ...against, merge_base: true });
-    expect(parted.files).toEqual([{ path: "new.txt", additions: 1, deletions: 0, binary: false }]);
-    await gitCommitBranch(opts, { ...ctx, branch, message: "new", author });
-    expect(await gitDiff(opts, { ...against, merge_base: true })).toEqual(parted);
+    const { read } = await shipped(opts, branch);
+    expect(splitPatches(read.diff ?? "")).toMatchObject([
+      { path: "new.txt", additions: 1, deletions: 0 },
+    ]);
+    expect((await shipped(opts, branch)).read.diff).toBe(read.diff ?? "");
 
-    await expect(gitDiff(opts, { ...against, merge_base: true, max_bytes: 20 })).rejects.toThrow(
-      /more than/,
-    );
+    // What the remote has already is not read again.
+    git(dir, "update-ref", "refs/remotes/origin/x", git(path, "rev-parse", "HEAD"));
+    expect((await shipped(opts, branch)).read.diff).toBe("");
+    await expect(
+      worktreeStatus(opts, { ...ctx, branch, diff: true, since: ["none", "nor-this"] }),
+    ).rejects.toThrow(/no history in common with none or nor-this/);
   }, 30_000);
 });
 

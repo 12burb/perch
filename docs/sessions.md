@@ -204,6 +204,8 @@ interface Engine {
   send(sessionId, input: UserTurn, opts?: { mode?: "plan" | "build" }): AsyncIterable<EngineEvent>;
   respondPermission(sessionId, permissionId, answer: "allow" | "always" | "deny"): Promise<void>;
   cancel(sessionId): Promise<void>;
+  close?(sessionId): Promise<void>; // the session is over, or its round was given up on
+  handOver?(sessionId, next: Engine): boolean; // its runner is back on another connection
 }
 ```
 
@@ -217,7 +219,7 @@ Three things the package ships today:
 |---|---|
 | `EngineRegistry` | The engines an api knows: a static engine, or a factory built per runner link (memoised, so a session's state lives in one object) |
 | `FakeEngine` | A scripted engine for tests and demos: echoes the turn by default; a `permission` event in the script pauses the round until it is answered; `cancel` ends the round with `done` |
-| `runnerEngine({ id, link })` | The api-side half of every runner-hosted adapter: `createSession`, `send`, `respondPermission`, `cancel` map onto §7.6 `session.create/send/permission/cancel`, and the runner's `session.event` notifications become the round's events |
+| `runnerEngine({ id, link })` | The api-side half of every runner-hosted adapter: `createSession`, `send`, `respondPermission`, `cancel` map onto §7.6 `session.create/send/permission/cancel`, and the runner's `session.event` notifications become the round's events. One is made per connection: when the runner comes back on another, the round is handed over and asks for what it missed (`session.events`) |
 
 Adding an engine: implement `Engine` (or `runnerEngine` for one hosted in the runner image) and
 register it at boot (`boot({ engines: [...] })` or `engines.register(id, factory)`); a project's
@@ -379,7 +381,7 @@ never a message per event.
 | The card says | While running | At the end |
 |---|---|---|
 | What it was asked | ✅ | ✅ |
-| Where it got to — working, needs you, done, stopped | ✅ | ✅ |
+| Where it got to — working, needs you, done, stopped by somebody, failed | ✅ | ✅ |
 | The tool it stopped to ask about | ✅ | — |
 | Turns, tools, files changed, cost | ✅ | ✅ |
 | How long it took | — | ✅ |
@@ -410,7 +412,7 @@ agent that cannot fix what it broke will not fix it on the fifth try, and every 
 money.
 
 A round that answered a question rather than writing anything is not tested, a round that errored
-is not told off for it, and a test command that cannot be run at all is a warning in the log rather
+is not told off for it, one that somebody stopped is not sent back to work, and a test command that cannot be run at all is a warning in the log rather
 than a failure the agent is blamed for. Leaving `testLoop` out, or setting `enabled: false`, turns
 the whole thing off — running a suite after every turn is a choice a project makes, not a default
 somebody discovers from their bill.
@@ -425,8 +427,9 @@ somebody discovers from their bill.
 | `always` | those, and the finish |
 | `never` | nothing; the card speaks for itself |
 
-One notification per state and one per session, so an evening of state changes replaces itself on
-the lock screen rather than stacking up. A push that fails is a notification somebody misses, never
+One notification for each thing it waits for, however often its card is rewritten meanwhile: a second
+question is news like the first. A session's notifications replace each other on the lock screen rather than
+stacking up. A push that fails is a notification somebody misses, never
 a run that fails.
 
 ## What is working right now (task 3.19)
@@ -458,20 +461,68 @@ that can disagree with them.
 ## The lifecycle
 
 ```
-idle ──turn──▶ running ──permission──▶ needs_you ──answer──▶ running ──done──▶ idle
-                  │                                                  └──error──▶ error
-                  └── cancel ──▶ (the engine's done) ──▶ idle
+        ┌──────────────────────────── the next turn ─────────────────────────┐
+        ▼                                                                    │
+     running ──asks──▶ needs_you ──answer──▶ running ──the agent is done──▶ idle
+        │                  │                    │
+        ├──────────────────┴──────── Stop ──────┴──▶ stopped ── the next turn ──▶ running
+        └── the engine's error, or given up on ────▶ error ──── the next turn ──▶ running
 ```
 
-- One round per session at a time: a turn while one runs is `409 conflict`.
+`ended` is where a session goes when it is over: one that nobody watches (a background run, a work item, a
+race entrant) by itself when its round is done or stopped, any other when what it was for is gone. Nothing
+brings it back; a fork goes on from it. The states and the moves between them are one table in the code
+(`apps/api/src/session-state.ts`, ADR-0213).
+
+- One round per session at a time: a turn while one runs is `409 conflict`. A turn, a restore, a rejected
+  hunk and a fork exclude each other in the same way, and the `409` says which of them has the session.
 - A `permission` event parks the round in `needs_you`; `POST /permissions/{id}` answers it and the
-  round continues. Answers are `allow` (once), `always` (this session), `deny`.
-- `cancel` asks the engine to stop; the round ends with the engine's `done`.
-- An engine that emits nothing for ten minutes mid-round is cancelled (a waiting permission does
-  not count: people take their time).
-- `error` from the engine, or a failure talking to it, marks the session `error` with the message;
-  the next turn runs again.
+  round continues. Answers are `allow` (once), `always` (this session), `deny`. A permission's id is never
+  used again, so an old card cannot answer a new question; once its round is over an answer is a `404`.
+- While Perch is at what follows a round, committing it and running the project's tests, the session is still
+  `running` and says what it is at in `status_message`.
+- `error` from the engine, or a failure talking to it, marks the session `error` with the message. What you
+  asked is in the transcript too, also when the agent could not be started.
 - Cost accrues from `usage` events into `cost_usd`.
+
+### Stop
+
+**Stop always ends in `stopped`, within a few seconds.** The engine is asked to stop and has five seconds; one
+that hangs, or whose runner is away, is not waited for longer, and its agent is ended. Stop works while the
+agent is still being started (the turn is on the transcript and is never sent), while a permission waits, and
+while the project's tests run after a round: the tests end, and no turn follows them. What the round's own
+tools had started, a dev server or a watcher, ends too; with OpenCode, whose server is shared by the sessions
+of a project, what was put in the background ends with that server.
+
+A stopped round is not a finished one. An [agent bot](bots.md#agent-bots) pushes nothing, a
+[race entrant](work.md#racing-two-engines-at-the-same-thing) is not measured, a work item waits in **Needs you** instead of
+going to review, and a background card says **Stopped**. The transcript's `done` has `stopped: true`.
+
+### What waits has an end
+
+| What is waited for | Until | Then |
+|---|---|---|
+| An agent that says nothing in a round | ten minutes | `error`: the agent said nothing |
+| A runner that has gone, whatever the round was at | two minutes | `error`: the runner was disconnected. Back sooner, the round goes on, and what the agent said meanwhile is there |
+| Somebody's answer to a permission | three days | `error`: nobody answered |
+| An agent to start | three minutes | the turn is refused with the reason |
+| The inline editor's answer (⌘K, a commit message) | a minute without a word, two in all, the agent's start included | the request fails, and the lane is free |
+
+### An agent that is gone
+
+An agent is closed when nobody has used its session for thirty minutes, ends with its session, and can die.
+What it started in the background ends with it. The next turn starts it again and carries on with the
+conversation where the engine can: Codex, Claude, OpenCode, Qwen and the CLIs do. Where it cannot, a line in
+the transcript says that what was said before is not in the agent's memory; the files are as they were. The
+same goes for a session whose round an api restart cut short.
+
+### Attachments
+
+A turn's `attachments` are the ids of files uploaded to the workspace (`POST /api/workspaces/{ws}/files`) that
+its sender can read. Text goes in with the words, under the file's name, up to 256 KB each. PNG, JPEG, GIF
+and WebP go as pictures, up to 5 MB each, to engines that take them: `opencode`, and ACP agents that say so.
+8 MB in all. Anything else is a `422` that names the file, before the turn is stored. The composer in the app
+has no button for this yet.
 
 ## Persistence and replay
 
@@ -488,7 +539,7 @@ reports `last_seq`. A client that lost its socket subscribes again and asks for 
 Every event is republished on the bus and reaches the WS topic `session:<id>` (spec §7.2):
 `session.turn`, `session.delta`, `session.tool_call`, `session.tool_result`,
 `session.permission_requested`, `session.permission_answered`, `session.usage`, `session.done`,
-`session.error`, and `session.status` (idle, running, needs_you, error, ended). The milestones
+`session.error`, and `session.status` (idle, running, needs_you, stopped, error, ended). The milestones
 (`created`, `turn`, `permission_requested`, `done`, `error`, `status`) also reach `ws:<workspace>`
 so lists and the inbox can follow without subscribing to every session. Subscribing to
 `session:<id>` needs a membership in the session's workspace.
@@ -500,9 +551,9 @@ so lists and the inbox can follow without subscribing to every session. Subscrib
 | `POST /api/workspaces/{ws}/projects/{p}/sessions` `{engine?, model?, mode?, title?, prompt?}` | Opens a session (`prompt` sends the first turn right away) |
 | `GET /api/workspaces/{ws}/projects/{p}/sessions` | The project's sessions, newest first |
 | `GET /api/sessions/{s}` | The session: status, model, turns, `last_seq`, cost |
-| `POST /api/sessions/{s}/turns` `{text, attachments?, mode?}` | Starts a round → `202 {seq, session}` (the owner) |
+| `POST /api/sessions/{s}/turns` `{text, attachments?, mode?}` | Starts a round → `202 {seq, session}` (the owner). One that was stopped while its agent was being started answers with the session `stopped` |
 | `POST /api/sessions/{s}/permissions/{id}` `{answer}` | Answers a waiting permission (the owner) |
-| `POST /api/sessions/{s}/cancel` | Stops the running round → `{cancelled}` |
+| `POST /api/sessions/{s}/cancel` | Stops the running round, or what follows it → `{cancelled}`, `false` when nothing was going on |
 | `PATCH /api/sessions/{s}` `{title?, reasoning?}` | Renames the session; `reasoning` is the owner's to change |
 | `POST /api/sessions/{s}/fork` | A new session with the transcript, turn count, and checkpoints so far → `201 Session` (`forked_from_id` set) |
 | `GET /api/sessions/{s}/events?after_seq&limit` | Replays the transcript |

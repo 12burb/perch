@@ -154,7 +154,8 @@ function described(
 
 /**
  * A session's status, as a place on the board. `idle` is not here: a session between turns has
- * not moved, and saying so would drag an item somebody has already reviewed back to `running`.
+ * not moved, and saying so would drag an item somebody has already reviewed back to `running`. One
+ * that ended because somebody stopped it has nothing to review: that item waits for a person.
  */
 const FOLLOWS: Record<string, WorkItemState | undefined> = {
   running: "running",
@@ -642,10 +643,11 @@ export class WorkService {
       // from every other one: the engine it was on may be what is wrong.
       const before = item.sessionId ? await getSession(this.db, item.sessionId) : null;
       if (before && before.status !== "ended") {
-        if (before.status !== "error" || working(this.deps.sessions, before)) throw TAKEN();
+        const failed = before.status === "error" || before.status === "stopped";
+        if (!failed || working(this.deps.sessions, before)) throw TAKEN();
       }
       const started = await this.startClaimed(item, input);
-      if (before?.status === "error") await this.deps.sessions.finish(before);
+      if (before && before.status !== "ended") await this.deps.sessions.finish(before);
       return started;
     } finally {
       this.starting.delete(item.id);
@@ -702,7 +704,13 @@ export class WorkService {
     await this.moved(updated, item.state, "running", input.by);
     // The first turn is what the agent was asked to do; the item's own words when nothing else.
     const prompt = input.prompt?.trim() || `${item.title}\n\n${item.description.text}`.trim();
-    await this.deps.sessions.sendTurn(session, input.userId, { text: prompt }, { by: input.by });
+    const turn = { text: prompt };
+    const sent = await this.deps.sessions.sendTurn(session, input.userId, turn, { by: input.by });
+    // Closed while its agent was being started: the turn was stopped before it began.
+    if (sent.session.status === "ended") {
+      const now = await getWorkItem(this.db, item.id);
+      if (now && over(now.state)) throw PerchError.conflict("this item has been closed");
+    }
     return { item: updated, sessionId: session.id };
   }
 
@@ -771,7 +779,8 @@ export class WorkService {
    * rather than keeping a second opinion about the same thing.
    *
    * `ended` lands in `in_review`, never `done`: an agent finishing is not a person agreeing. Nor is
-   * a race being decided, which is the same answer from several of them.
+   * a race being decided, which is the same answer from several of them. An agent that was stopped
+   * has not finished, and its item is in `needs_you` (ADR-0213).
    */
   start(): () => void {
     const stopRaces = this.deps.bus.subscribe("race.decided", async (event) => {
@@ -803,6 +812,9 @@ export class WorkService {
     try {
       const item = await workItemForSession(this.db, sessionId);
       if (!item) return;
+      if (options.clearSession && (await getSession(this.db, sessionId))?.stoppedAt) {
+        state = "needs_you";
+      }
       const letGo = options.clearSession ? { sessionId: null } : {};
       // Somebody who has already reviewed it, closed it or cancelled it has said more than the
       // session can: never drag a settled item back onto the board. That its session has ended is

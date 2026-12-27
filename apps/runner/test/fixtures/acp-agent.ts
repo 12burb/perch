@@ -7,8 +7,13 @@
  * the prompt's first word. Where the agents Perch ships were run to see (ADR-0204), it does as they
  * do: a prompt's tokens are its own while the cost is the session's so far, and a model it does not
  * have is refused. `FAKE_AGENT=plain` is one that can do neither of the optional things.
+ *
+ * With `FAKE_STORE`, a directory, its sessions outlive it, as they do with the real ones: another
+ * process resumes them, or loads them with `FAKE_AGENT=loads`, playing back what was said.
+ * `FAKE_START_MS` is how long it takes to open one.
  */
-import { readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -30,6 +35,16 @@ const sessions = new Map<string, Session>();
 let endpoint = "its own";
 
 const plain = process.env.FAKE_AGENT === "plain";
+const loads = process.env.FAKE_AGENT === "loads";
+const store = process.env.FAKE_STORE;
+const stored = (id: string) => `${store}/${id}.json`;
+/** A session of an earlier process, as it was put away. */
+function fromStore(id: string): Session | undefined {
+  if (!store || !existsSync(stored(id))) return undefined;
+  const session = { ...(JSON.parse(readFileSync(stored(id), "utf8")) as Session), pending: null };
+  sessions.set(id, session);
+  return session;
+}
 const MODELS = ["gpt-5", "gpt-test", "gpt-test-mini", "llama-test", "small-cheap-model"];
 /** Started on a model it does not list, it lists that one too. */
 const startedOn = process.env.FAKE_MODEL;
@@ -320,6 +335,10 @@ async function runTurn(
         "Here is a note to apply:\n```txt path=snippet.txt\nhello from a code block\n```\n",
       );
       return;
+    // Everything it was given, a line of it at a time.
+    case "echo":
+      await say(text);
+      return;
     case "mode?":
       await say(session.mode);
       return;
@@ -411,6 +430,38 @@ async function runTurn(
     }
     case "fail":
       throw new Error("the model is unavailable");
+    // Gone without a word, as one that has run out of memory is.
+    case "crash":
+      process.exit(9);
+      return;
+    // At it for good, and nothing it is told reaches it.
+    case "deaf":
+      await say("Working");
+      await new Promise(() => {});
+      return;
+    // A tool that puts a program in the background: under nobody, in a group of its own.
+    case "background": {
+      await notify({
+        sessionUpdate: "tool_call",
+        toolCallId: "call_background",
+        title: "sleep",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: {},
+      });
+      const shell = spawn("sh", ["-c", "sleep 4711 >/dev/null 2>&1 & echo $!"], {
+        stdio: ["ignore", "pipe", "ignore"],
+        detached: true,
+      });
+      let pid = "";
+      for await (const chunk of shell.stdout) pid += String(chunk);
+      await say(`pid ${pid.trim()}`);
+      while (text.includes("and stay") && !signal.aborted) await sleep(20);
+      return;
+    }
+    case "pid?":
+      await say(`pid ${process.pid}`);
+      return;
     default:
       await say("Hello from the fake agent");
       await say(` (turn ${session.turns}).`);
@@ -424,8 +475,9 @@ acp
   .onRequest("initialize", () => ({
     protocolVersion: acp.PROTOCOL_VERSION,
     agentCapabilities: {
-      loadSession: false,
-      ...(plain ? {} : { providers: {}, sessionCapabilities: { resume: {} } }),
+      loadSession: loads,
+      promptCapabilities: { image: !plain },
+      ...(plain || loads ? {} : { providers: {}, sessionCapabilities: { resume: {} } }),
     },
     authMethods: [],
   }))
@@ -437,7 +489,9 @@ acp
     return {};
   })
   .onRequest("authenticate", () => ({}))
-  .onRequest("session/new", (ctx) => {
+  .onRequest("session/new", async (ctx) => {
+    await sleep(Number(process.env.FAKE_START_MS ?? 0));
+    if (store) appendFileSync(`${store}/opened`, `${process.pid}\n`);
     const sessionId = `fake-${crypto.randomUUID().slice(0, 8)}`;
     const session: Session = {
       cwd: ctx.params.cwd,
@@ -476,8 +530,21 @@ acp
     return { configOptions: configOptions(session) };
   })
   // The conversation goes on, with the servers it is resumed with and no others.
+  .onRequest("session/load", async (ctx) => {
+    const { sessionId } = ctx.params;
+    const session = fromStore(sessionId);
+    if (!session) throw new Error(`unknown session ${sessionId}`);
+    await ctx.client.notify("session/update", {
+      sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "what was said before" },
+      },
+    });
+    return { configOptions: configOptions(session) };
+  })
   .onRequest("session/resume", (ctx) => {
-    const session = sessions.get(ctx.params.sessionId);
+    const session = sessions.get(ctx.params.sessionId) ?? fromStore(ctx.params.sessionId);
     if (!session) throw new Error(`unknown session ${ctx.params.sessionId}`);
     session.mcpServers = ctx.params.mcpServers ?? [];
     return { configOptions: configOptions(session) };
@@ -486,11 +553,18 @@ acp
     const session = sessions.get(ctx.params.sessionId);
     if (!session) throw new Error(`unknown session ${ctx.params.sessionId}`);
     const text = ctx.params.prompt
-      .map((block) => (block.type === "text" ? block.text : ""))
+      .map((block) =>
+        block.type === "text"
+          ? block.text
+          : block.type === "image"
+            ? ` [${block.mimeType}, ${block.data.length}]`
+            : "",
+      )
       .join("");
     session.pending?.abort();
     session.pending = new AbortController();
     session.turns += 1;
+    if (store) writeFileSync(stored(ctx.params.sessionId), JSON.stringify(session));
     await runTurn(ctx.params.sessionId, session, text, session.pending.signal, ctx.client);
     const stopReason = session.pending.signal.aborted ? "cancelled" : "end_turn";
     session.pending = null;

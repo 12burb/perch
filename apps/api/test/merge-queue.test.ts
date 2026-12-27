@@ -12,6 +12,7 @@ import type { Booted } from "../src/boot.ts";
 import { enqueue, getEntry, listQueue, updateEntry } from "../src/repos/merge.ts";
 import { findProject } from "../src/repos/projects.ts";
 import { sessionsForWorkItem } from "../src/repos/sessions.ts";
+import { getWorkItem } from "../src/repos/work.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { MergeQueueService } from "../src/services/merge-queue.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -840,7 +841,10 @@ describe("the merge queue (task 3.15)", () => {
     expect((await itemNow(item.id)).state).toBe("needs_you");
     const [session] = await sessionsForWorkItem(booted.db.db, item.id);
     if (session) await booted.sessions.cancel(session);
-    await until(async () => (await itemNow(item.id)).state === "in_review");
+    // Stopped is not finished: nobody has anything to review, and the item waits for a person.
+    await until(async () => (await booted.sessions.get(session?.id ?? ""))?.status === "ended");
+    await until(async () => (await getWorkItem(booted.db.db, item.id))?.sessionId === null);
+    expect((await itemNow(item.id)).state).toBe("needs_you");
   }, 120_000);
 
   test("a branch queued by name can be checked out again once its checks have run", async () => {

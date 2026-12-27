@@ -309,6 +309,13 @@
       "when": 1798361779042,
       "tag": "0043_wave2_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1798365998954,
+      "tag": "0044_wave3_schema",
+      "breakpoints": true
     }
   ]
 }

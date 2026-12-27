@@ -12,9 +12,11 @@
 import type { CodingSession, Db, Project, WorkItemUncommitted } from "@perch/db";
 import {
   type RunnerLink,
+  type WorktreeStatusResult,
   worktreeCommitResultSchema,
   worktreeStatusResultSchema,
 } from "@perch/events";
+import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import { findUserById } from "../repos/users.ts";
 import type { PolicyService } from "./policy.ts";
@@ -60,6 +62,66 @@ export function leftBy(error: unknown, projectId: string, branch: string): KeptW
   return leftIn(projectId, branch, answered ? "refused" : "runner", said(error));
 }
 
+/** A session's own worktree, and whom its runner is asked as. */
+export type WorktreeAt = { project: Project; link: RunnerLink; userId: string; branch: string };
+
+const at = ({ project, userId, branch }: WorktreeAt) => ({
+  workspace_id: project.workspaceId,
+  user_id: userId,
+  project: project.id,
+  branch,
+});
+
+/**
+ * What a commit of everything in a branch's worktree would hold, and what the secrets scan says of it
+ * (ADR-0213: every commit Perch makes in a worktree starts here, so there is one scan, and one size
+ * above which nothing is read and nothing committed). `since` reads what the whole branch would bring
+ * instead: from where it left the first of these branches, with the commits the agent made itself.
+ */
+export async function readWork(
+  deps: Pick<KeepWorkDeps, "policy">,
+  where: WorktreeAt,
+  input: { since?: string[]; subject: { type: "user" | "bot"; id: string }; by: ActorContext },
+): Promise<{ status: WorktreeStatusResult; secrets: { name: string; path: string }[] }> {
+  const { project, link } = where;
+  const status = worktreeStatusResultSchema.parse(
+    await runnerCall(link, "worktree.status", {
+      ...at(where),
+      diff: true,
+      ...(input.since ? { since: input.since } : {}),
+    }),
+  );
+  if (!status.own || !status.diff) return { status, secrets: [] };
+  const scope = { workspaceId: project.workspaceId, project };
+  const secrets = await deps.policy.secretsIn(scope, status.diff);
+  if (secrets.length > 0) {
+    await deps.policy.violated(
+      { ...scope, subject: input.subject },
+      { kind: "fs.write", path: secrets[0]?.path ?? "" },
+      { allow: false, rule: "secrets.scan", reason: `${secrets.length} found` },
+      input.by,
+    );
+  }
+  return { status, secrets };
+}
+
+/** Commits what `readWork` read, and nothing that was written since. */
+export async function commitRead(
+  where: WorktreeAt,
+  tree: string,
+  message: string,
+  author: { name: string; email: string } | null,
+): Promise<{ commit: string; branch: string }> {
+  return worktreeCommitResultSchema.parse(
+    await runnerCall(where.link, "worktree.commit", {
+      ...at(where),
+      tree,
+      message,
+      ...(author ? { author } : {}),
+    }),
+  );
+}
+
 export async function keepWork(
   deps: KeepWorkDeps,
   input: { session: CodingSession; project: Project; link: RunnerLink },
@@ -67,48 +129,31 @@ export async function keepWork(
   const { session, project, link } = input;
   const branch = session.worktree;
   if (!branch) return { kind: "nothing" };
-  const base = {
-    workspace_id: project.workspaceId,
-    user_id: runsAs(session, link),
-    project: project.id,
-    branch,
-  };
+  const where = { project, link, userId: runsAs(session, link), branch };
   const left = (reason: WorkItemUncommitted["reason"], detail: string) =>
     leftIn(project.id, branch, reason, detail);
-  let status: ReturnType<typeof worktreeStatusResultSchema.parse>;
+  let read: Awaited<ReturnType<typeof readWork>>;
   try {
-    status = worktreeStatusResultSchema.parse(
-      await runnerCall(link, "worktree.status", { ...base, diff: true }),
-    );
+    const subject = { type: "user" as const, id: session.userId };
+    read = await readWork(deps, where, { subject, by: SYSTEM });
   } catch (error) {
     return leftBy(error, project.id, branch);
   }
+  const { status, secrets } = read;
   // Only the branch's own directory: somebody looking at the branch in the project's has their own
   // changes there, and they are theirs to commit.
   if (!status.own || status.changed === 0) return { kind: "nothing" };
-
-  const scope = { workspaceId: project.workspaceId, project };
-  const found = await deps.policy.secretsIn(scope, status.diff ?? "");
-  if (found.length > 0) {
-    const first = found[0];
-    await deps.policy.violated(
-      { ...scope, subject: { type: "user", id: session.userId } },
-      { kind: "fs.write", path: first?.path ?? "" },
-      { allow: false, rule: "secrets.scan", reason: `${found.length} found` },
-      SYSTEM,
-    );
-    return left("secret", [...new Set(found.map((one) => one.path))].slice(0, 5).join(", "));
+  if (secrets.length > 0) {
+    return left("secret", [...new Set(secrets.map((one) => one.path))].slice(0, 5).join(", "));
   }
 
   const owner = await findUserById(deps.db, session.userId);
   try {
-    const made = worktreeCommitResultSchema.parse(
-      await runnerCall(link, "worktree.commit", {
-        ...base,
-        tree: status.tree ?? "",
-        message: session.title?.trim() || `What an agent wrote on ${branch}`,
-        ...(owner ? { author: { name: owner.name || owner.handle, email: owner.email } } : {}),
-      }),
+    const made = await commitRead(
+      where,
+      status.tree ?? "",
+      session.title?.trim() || `What an agent wrote on ${branch}`,
+      owner && { name: owner.name || owner.handle, email: owner.email },
     );
     return { kind: "committed", branch: made.branch, commit: made.commit };
   } catch (error) {

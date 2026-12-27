@@ -55,7 +55,6 @@ export {
   type GitOptions,
   gitBranch,
   gitCommit,
-  gitCommitBranch,
   gitDiff,
   gitPush,
   gitStatus,

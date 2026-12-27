@@ -291,6 +291,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       mcp,
       policy,
       vault,
+      filesDir: env.filesDir,
       log,
       // Eyes on a preview, when there is one to look at and a command to look with (task 3.21).
       previews,
@@ -425,8 +426,9 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   });
   // The tests first, and what comes back from them is fixed before a review is answered with it.
   sessions.onRoundEnd(
-    async (session) =>
-      (await testingLoop.afterRound(session)) || (await pullRequests.afterRound(session)),
+    async (session, stop) =>
+      (await testingLoop.afterRound(session, stop)) ||
+      (await pullRequests.afterRound(session, stop)),
   );
   // Perch's own MCP server (task 3.12): the same services the REST handlers use, behind an api
   // token's scopes.

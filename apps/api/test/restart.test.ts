@@ -11,9 +11,9 @@ import { silentLogger } from "../src/logging.ts";
 import { startRun } from "../src/repos/bots.ts";
 import { enqueue, getEntry, updateEntry } from "../src/repos/merge.ts";
 import { getEntrant, getRace, insertEntrant, insertRace } from "../src/repos/races.ts";
-import { getSession, insertSession, listEvents, updateSession } from "../src/repos/sessions.ts";
+import { getSession, insertSession, listEvents } from "../src/repos/sessions.ts";
 import { getWorkItem, insertWorkItem } from "../src/repos/work.ts";
-import { bootTestApp, TEST_ADMIN } from "../src/testing.ts";
+import { bootTestApp, sessionIs, TEST_ADMIN } from "../src/testing.ts";
 
 /**
  * What a restart leaves behind (ADR-0165, ADR-0177). A session's round, a bot's run and a landing
@@ -106,7 +106,7 @@ async function leaveItRunning(db: Db): Promise<Left> {
       title: status,
       unattended,
     });
-    await updateSession(db, row.id, { status });
+    await sessionIs(db, row.id, status);
     return row.id;
   };
   const running = await session("running");

@@ -379,6 +379,11 @@ describe("runner client (task 1.1)", () => {
       expect(result?.output).toMatch(/^\(16(\.\d)? MB, too large to be shown here\)$/);
       expect(result?.diff).toBeUndefined();
       expect(said()).toContainEqual({ type: "text", delta: "Written." });
+      // It has its number like the others, by which the api knows it is of this round (ADR-0213).
+      const numbers = api.notifications
+        .filter((one) => one.method === "session.event")
+        .map((one) => (one.params as { n?: number }).n);
+      expect(numbers).toEqual(numbers.map((_, i) => i + 1));
     } finally {
       await client.close();
       removeTree(root);

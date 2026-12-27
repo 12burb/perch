@@ -179,7 +179,10 @@ describe("sessions on the hermes engine (task 3.8)", () => {
     expect(waiting.engine_session_id).toBeTruthy();
     // One engine, one agent: a Hermes session names no program, because there is only the one.
     expect(waiting.agent).toBeNull();
-    const answered = await call(`/api/sessions/${id}/permissions/p1`, owner.cookie, {
+    const asked = (await call(`/api/sessions/${id}/events`, owner.cookie)) as { body: EventsBody };
+    const last = asked.body.events.at(-1)?.event;
+    const permission = last?.type === "permission" ? last.id : "";
+    const answered = await call(`/api/sessions/${id}/permissions/${permission}`, owner.cookie, {
       method: "POST",
       json: { answer: "allow" },
     });

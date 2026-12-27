@@ -7,6 +7,7 @@
  * session's directory and the runner's policy.
  */
 import { type ChildProcess, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -16,6 +17,8 @@ import type {
   FileDiff,
   PermissionAnswer,
   ReasoningLevel,
+  SessionFile,
+  SessionFileKind,
   SessionMode,
 } from "@perch/events";
 import { type Endpoint, INSTEAD, onOwnLogin, type SessionModel } from "./brain.ts";
@@ -27,6 +30,14 @@ import type { Notify } from "./notify.ts";
 import { OPENCODE_ENV } from "./opencode.ts";
 import { projectRelative } from "./paths.ts";
 import { enforce, type RunnerPolicy } from "./policy.ts";
+import {
+  AGENT_SPAWN,
+  endAgent,
+  endPrograms,
+  endToolPrograms,
+  marked,
+  running,
+} from "./programs.ts";
 import { scrubUrl } from "./projects.ts";
 
 /** How a registry agent is launched: a binary on PATH, or an npm package through npx. */
@@ -343,6 +354,10 @@ export type AcpSessionOptions = {
   /** The brain's endpoint, for an agent that takes one over ACP and not from its environment. */
   endpoint?: Endpoint;
   mcpServers?: acp.McpServer[];
+  /** The agent's own id of the conversation to go on with, when this session had one. */
+  resume?: string;
+  /** How long the agent has to start and open a session (default three minutes). */
+  startMs?: number;
   emit: (event: EngineEvent) => void;
   notify?: Notify;
   /** stderr of the agent, one line at a time (logging). */
@@ -403,6 +418,38 @@ class ModelRefused extends Error {}
 
 const LISTED_MODELS = 12;
 
+/** An agent that has to be fetched first takes a minute or two. */
+const START_MS = 180_000;
+
+/**
+ * The conversation this session had, taken up again: `session/resume`, or `session/load`, which plays
+ * it once more as updates before it answers, and nobody listens for those yet. Null when the agent
+ * can do neither, or no longer has it, and then it is a new one.
+ */
+async function reopen(
+  ctx: acp.ClientContext,
+  request: acp.NewSessionRequest,
+  sessionId: string | undefined,
+  can: acp.AgentCapabilities | undefined,
+): Promise<acp.ActiveSession | null> {
+  if (!sessionId) return null;
+  const { resume } = can?.sessionCapabilities ?? {};
+  if (!resume && !can?.loadSession) return null;
+  const params = { ...request, mcpServers: request.mcpServers ?? [], sessionId };
+  try {
+    const answer = resume
+      ? await ctx.request(acp.methods.agent.session.resume, params)
+      : await ctx.request(acp.methods.agent.session.load, params);
+    // The SDK reads a session's updates through what its builder makes, and that only opens new ones.
+    const attaching = ctx as unknown as {
+      attachSession(response: acp.NewSessionResponse): acp.ActiveSession;
+    };
+    return attaching.attachSession({ ...answer, sessionId });
+  } catch {
+    return null;
+  }
+}
+
 /** One agent process speaking ACP for one Perch session. */
 export class AcpSession {
   readonly agentSessionId: string;
@@ -411,6 +458,10 @@ export class AcpSession {
   /** The reasoning value already set on the agent, so a repeat turn does not ask again. */
   private currentThought: string | null = null;
   private pending: PendingPermission | null = null;
+  /** Permissions are numbered per agent, and a session can have had several: this tells them apart. */
+  private readonly permissionsOf = randomUUID().slice(0, 8);
+  /** What was running before the round's first tool, once there has been one. */
+  private beforeTools: ReadonlySet<number> | null = null;
   /** The permission being asked and those behind it: a person sees one at a time. */
   private asking: Promise<unknown> = Promise.resolve();
   private permissionCounter = 0;
@@ -436,6 +487,11 @@ export class AcpSession {
     private readonly active: acp.ActiveSession,
     /** Whether the agent can be told of other servers without losing the conversation. */
     private readonly resumes: boolean,
+    /** Whether it has what was said in this session before. */
+    readonly resumed: boolean,
+    /** Which attachments it takes. */
+    readonly takes: SessionFileKind[],
+    private readonly mark: string,
     closedSignal: Deferred<void>,
   ) {
     this.agentSessionId = active.sessionId;
@@ -461,10 +517,12 @@ export class AcpSession {
       options.cwd,
     );
     const [file = options.launch.file, ...args] = launch.argv;
+    const mark = randomUUID();
     const proc = spawn(file, args, {
       cwd: options.cwd,
-      env: launch.env,
+      env: { ...launch.env, ...marked(mark) },
       stdio: ["pipe", "pipe", "pipe"],
+      ...AGENT_SPAWN,
     });
     proc.stderr?.setEncoding("utf8");
     let stderrCarry = "";
@@ -530,9 +588,19 @@ export class AcpSession {
           cwd: options.cwd,
           mcpServers: options.mcpServers ?? [],
         };
-        const active = await ctx.buildSession(request).start();
-        const resumes = Boolean(agentCapabilities?.sessionCapabilities?.resume);
-        session = new AcpSession(options, proc, ctx, active, resumes, closedSignal);
+        const again = await reopen(ctx, request, options.resume, agentCapabilities);
+        const active = again ?? (await ctx.buildSession(request).start());
+        session = new AcpSession(
+          options,
+          proc,
+          ctx,
+          active,
+          Boolean(agentCapabilities?.sessionCapabilities?.resume),
+          again !== null,
+          agentCapabilities?.promptCapabilities?.image ? ["text", "image"] : ["text"],
+          mark,
+          closedSignal,
+        );
         await session.ensureModel().catch((error: unknown) => {
           ready.reject(error as Error);
           throw error;
@@ -547,22 +615,33 @@ export class AcpSession {
       ready.reject(new Error(`the agent did not open a session: ${message}`));
       session?.onConnectionLost(message);
     });
+    const startMs = options.startMs ?? START_MS;
+    const late = setTimeout(() => {
+      ready.reject(new Error(`the agent did not start within ${Math.round(startMs / 1000)} s`));
+    }, startMs);
     try {
       return await ready.promise;
     } catch (error) {
       closedSignal.resolve();
-      proc.kill();
+      endPrograms(mark, proc);
       if (error instanceof ModelRefused) throw error;
       // The exit can arrive ahead of the last of stderr; a grandchild holding it open is not waited for.
       await Promise.race([drained.promise, new Promise((done) => setTimeout(done, 500))]);
       const said = lastWordsOf([...lastWords, stderrCarry], options.env);
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(said ? `${message}. It said:\n${said}` : message);
+    } finally {
+      clearTimeout(late);
     }
   }
 
   get busy(): boolean {
     return this.turning;
+  }
+
+  /** The agent has gone, and no turn can reach it. */
+  get dead(): boolean {
+    return this.closed;
   }
 
   get pendingPermission(): string | null {
@@ -578,6 +657,8 @@ export class AcpSession {
     if (this.closed) return;
     this.closed = true;
     this.closedSignal.resolve();
+    // Nobody is left to look after what it had running.
+    endPrograms(this.mark, this.proc);
     if (this.pending) {
       this.pending.resolve("cancelled");
       this.pending = null;
@@ -692,7 +773,12 @@ export class AcpSession {
   }
 
   /** One round: the prompt, its updates as EngineEvents, and done or error at the end. */
-  async runTurn(text: string, mode?: SessionMode, reasoning?: ReasoningLevel): Promise<void> {
+  async runTurn(
+    text: string,
+    mode?: SessionMode,
+    reasoning?: ReasoningLevel,
+    images: readonly SessionFile[] = [],
+  ): Promise<void> {
     if (this.closed) {
       this.options.emit({ type: "error", message: "the agent is gone" });
       return;
@@ -700,13 +786,23 @@ export class AcpSession {
     if (this.turning) throw new Error("a round is already running");
     this.turning = true;
     this.cancelling = false;
+    this.beforeTools = null;
     try {
       await this.ensureServers();
       if (mode) await this.ensureMode(mode);
       // An agent that refuses the option still answers the turn; the level is a preference.
       if (reasoning) await this.ensureReasoning(reasoning).catch(() => {});
+      // An agent that has not been asked yet takes no notice of being told to stop.
+      if (this.isCancelled()) {
+        this.options.emit({ type: "done" });
+        return;
+      }
       let failure: string | null = null;
-      const prompt = this.active.prompt(text).catch((error: unknown) => {
+      const blocks: acp.ContentBlock[] = [
+        { type: "text", text },
+        ...images.map((one) => ({ type: "image" as const, data: one.data, mimeType: one.mime })),
+      ];
+      const prompt = this.active.prompt(blocks).catch((error: unknown) => {
         failure = describeError(error);
         return null;
       });
@@ -737,7 +833,13 @@ export class AcpSession {
         this.pending.resolve("cancelled");
         this.pending = null;
       }
+      // Stopped: what its tools left running in the background was for a round nobody wants.
+      if (this.cancelling && this.beforeTools) endToolPrograms(this.mark, this.beforeTools);
     }
+  }
+
+  private isCancelled(): boolean {
+    return this.cancelling;
   }
 
   private onStop(response: acp.PromptResponse): void {
@@ -770,6 +872,7 @@ export class AcpSession {
         }
         return;
       case "tool_call": {
+        this.beforeTools ??= running(this.mark);
         this.tools.set(update.toolCallId, { title: update.title, reported: false });
         this.options.emit({
           type: "tool_call",
@@ -851,7 +954,7 @@ export class AcpSession {
     if (!this.turning || this.cancelling || this.closed) {
       return { outcome: { outcome: "cancelled" } };
     }
-    const id = `p${++this.permissionCounter}`;
+    const id = `p${++this.permissionCounter}-${this.permissionsOf}`;
     const call = params.toolCall;
     const known = call.toolCallId ? this.tools.get(call.toolCallId) : undefined;
     this.options.emit({
@@ -890,34 +993,15 @@ export class AcpSession {
     return true;
   }
 
-  /** Ends the agent process. */
-  async close(): Promise<void> {
-    if (this.closed) return;
+  /** Ends the agent and everything it started, also when it had gone by itself. */
+  async close(now = false): Promise<void> {
     this.closed = true;
     this.closedSignal.resolve();
     if (this.pending) {
       this.pending.resolve("cancelled");
       this.pending = null;
     }
-    if (this.proc.exitCode === null && !this.proc.killed) {
-      this.proc.kill("SIGTERM");
-      const timer = setTimeout(() => {
-        if (this.proc.exitCode === null) this.proc.kill("SIGKILL");
-      }, 2_000);
-      timer.unref?.();
-      // Closed means gone: a killed process still holds its working directory until it has
-      // exited (Windows refuses to remove it until then), so this waits for the exit, bounded.
-      await new Promise<void>((resolve) => {
-        const done = () => {
-          clearTimeout(limit);
-          resolve();
-        };
-        const limit = setTimeout(done, 3_000);
-        limit.unref?.();
-        this.proc.once("exit", done);
-        this.proc.once("error", done);
-      });
-    }
+    await endAgent(this.mark, this.proc, now);
   }
 
   /** An absolute path the agent named, kept inside the session's directory. */

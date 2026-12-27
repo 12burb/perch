@@ -60,12 +60,10 @@ was on disappears while it is still talking.
 Eight seconds is the silence window plus the grace after it: the round is cancelled when the engine
 has said nothing for `silenceMs` (ten minutes by default, three seconds in the drill), and if the
 engine cannot even be *cancelled* — which is what a dead runner means — Perch ends the round itself
-five seconds later. The session says "the agent stopped answering and its runner could not be
-reached" instead of claiming to be running for ever.
-
-That last part is a fix this drill produced: before it, a session whose runner died stayed `running`
-until somebody deleted it, because the watchdog asked a machine that was no longer there to stop and
-had no other plan.
+at once, or five seconds later when nothing answers at all. With the clocks as they are shipped a dead
+runner is noticed sooner than silence is: a round whose runner has been gone for two minutes ends with
+"the runner was disconnected", whether it was working or waiting for somebody. A runner that comes back
+before that finds its round where it was ([sessions](sessions.md#what-waits-has-an-end)).
 
 ## What the drills do not cover
 

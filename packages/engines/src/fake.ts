@@ -3,13 +3,14 @@
  * returns (by default an echo of the turn, a usage line, and done); a `permission` event pauses
  * the round until respondPermission answers it; cancel ends the round with done.
  */
-import type { EngineEvent, PermissionAnswer, SessionMode, UserTurn } from "@perch/events";
+import type { EngineEvent, PermissionAnswer, SessionFileKind, SessionMode } from "@perch/events";
 import {
   type CreateSessionParams,
   type Engine,
   type EngineCapabilities,
   EngineError,
   type EngineSession,
+  type EngineTurn,
   type SendOptions,
 } from "./engine.ts";
 
@@ -20,13 +21,15 @@ export type FakeTurnContext = {
   params: CreateSessionParams;
 };
 /** What the fake answers a turn with; the round ends at the first done or error, or after the last event. */
-export type FakeScript = (turn: UserTurn, context: FakeTurnContext) => EngineEvent[];
+export type FakeScript = (turn: EngineTurn, context: FakeTurnContext) => EngineEvent[];
 
 export type FakeEngineOptions = {
   id?: string;
   script?: FakeScript;
   /** A pause before each event (ms), so a caller can observe a round in flight. */
   delayMs?: number;
+  /** Which attachments it takes; none unless a test says. */
+  takes?: SessionFileKind[];
   capabilities?: Partial<EngineCapabilities>;
 };
 
@@ -40,7 +43,7 @@ type FakeSession = {
 };
 
 /** The default script: the turn echoed word by word, a usage line, done. */
-export function echoScript(turn: UserTurn, context: FakeTurnContext): EngineEvent[] {
+export function echoScript(turn: EngineTurn, context: FakeTurnContext): EngineEvent[] {
   const words = `Echo (${context.mode}): ${turn.text}`.split(" ");
   return [
     ...words.map((word, i): EngineEvent => ({ type: "text", delta: i === 0 ? word : ` ${word}` })),
@@ -55,6 +58,7 @@ export class FakeEngine implements Engine {
   readonly id: string;
   readonly capabilities: EngineCapabilities;
   private readonly sessions = new Map<string, FakeSession>();
+  private readonly closed = new Set<string>();
 
   constructor(private readonly options: FakeEngineOptions = {}) {
     this.id = options.id ?? "fake";
@@ -68,15 +72,26 @@ export class FakeEngine implements Engine {
   }
 
   async createSession(params: CreateSessionParams): Promise<EngineSession> {
+    const engineSessionId = `fake-${params.sessionId.slice(0, 8)}`;
+    // It has everything it was ever told, so a conversation it is to go on with is always there.
+    const resumed = params.resume === engineSessionId;
+    const before = resumed ? this.sessions.get(params.sessionId) : undefined;
+    this.closed.delete(params.sessionId);
     this.sessions.set(params.sessionId, {
       params,
-      round: 0,
+      round: before?.round ?? 0,
       running: false,
       cancelled: false,
       waiting: null,
-      answers: [],
+      answers: before?.answers ?? [],
     });
-    return { id: params.sessionId, engineSessionId: `fake-${params.sessionId.slice(0, 8)}` };
+    const { takes } = this.options;
+    return {
+      id: params.sessionId,
+      engineSessionId,
+      ...(params.resume ? { resumed } : {}),
+      ...(takes ? { takes } : {}),
+    };
   }
 
   private session(sessionId: string): FakeSession {
@@ -85,7 +100,13 @@ export class FakeEngine implements Engine {
     return session;
   }
 
-  /** The answers a session's permissions got, in order (tests). */
+  /** A session that can take a turn: not one that was closed. */
+  private open(sessionId: string): FakeSession {
+    if (!this.closed.has(sessionId)) return this.session(sessionId);
+    throw new EngineError(`unknown session ${sessionId}`, "unknown_session");
+  }
+
+  /** The answers a session's permissions got, in order (tests), also once it is closed. */
   answers(sessionId: string): { id: string; answer: PermissionAnswer }[] {
     return [...this.session(sessionId).answers];
   }
@@ -97,10 +118,10 @@ export class FakeEngine implements Engine {
 
   async *send(
     sessionId: string,
-    input: UserTurn,
+    input: EngineTurn,
     options?: Partial<SendOptions>,
   ): AsyncIterable<EngineEvent> {
-    const session = this.session(sessionId);
+    const session = this.open(sessionId);
     if (session.running) throw new EngineError("a round is already running", "busy");
     session.running = true;
     session.cancelled = false;
@@ -148,7 +169,7 @@ export class FakeEngine implements Engine {
     permissionId: string,
     answer: PermissionAnswer,
   ): Promise<void> {
-    const session = this.session(sessionId);
+    const session = this.open(sessionId);
     if (!session.waiting || session.waiting.id !== permissionId) {
       throw new EngineError(`no permission ${permissionId} is waiting`, "unknown_permission");
     }
@@ -156,12 +177,13 @@ export class FakeEngine implements Engine {
   }
 
   async cancel(sessionId: string): Promise<void> {
-    const session = this.session(sessionId);
+    const session = this.open(sessionId);
     session.cancelled = true;
     session.waiting?.resolve("deny");
   }
 
   async close(sessionId: string): Promise<void> {
-    this.sessions.delete(sessionId);
+    if (this.sessions.has(sessionId) && !this.closed.has(sessionId)) await this.cancel(sessionId);
+    this.closed.add(sessionId);
   }
 }

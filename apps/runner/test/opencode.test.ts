@@ -497,8 +497,9 @@ describe.skipIf(REAL === null)("the adapter with the pinned OpenCode", () => {
     on: { id: string },
     extra: Partial<Parameters<SessionManager["create"]>[0]> = {},
   ) {
-    const id = `0190f2d0-0000-7000-8000-0000000ff${String(++made).padStart(3, "0")}`;
-    await live.create({
+    const id =
+      extra.session_id ?? `0190f2d0-0000-7000-8000-0000000ff${String(++made).padStart(3, "0")}`;
+    const opened = await live.create({
       ...ctx,
       session_id: id,
       project: on.id,
@@ -516,6 +517,7 @@ describe.skipIf(REAL === null)("the adapter with the pinned OpenCode", () => {
       live.send({ ...ctx, session_id: id, turn: { text }, ...more });
     return {
       id,
+      opened,
       send,
       turn: async (text: string, ms = 60_000, more: Parameters<typeof send>[1] = {}) => {
         events = events.filter((one) => one.session !== id);
@@ -820,6 +822,34 @@ describe.skipIf(REAL === null)("the adapter with the pinned OpenCode", () => {
     expect(during.filter((name) => !scratch().includes(name)).length).toBeGreaterThan(0);
     await expect(fetch(`${url}/session`)).rejects.toThrow();
     await round;
+  }, 120_000);
+
+  test("a server that dies is started again by the next turn, with the conversation and without its programs", async () => {
+    const alive = join(home, "pid");
+    const command = `sleep 4712 >/dev/null 2>&1 & echo $! > ${alive}; kill -9 $PPID`;
+    const on = project((_, index) =>
+      index === 1
+        ? { tools: [{ name: "bash", args: { command, description: "end it" } }] }
+        : { text: "Here." },
+    );
+    const { id, opened, send, turn } = await session(on);
+    await turn("remember the heron");
+    expect((await turn("now go")).at(-1)?.type).toBe("error");
+    await expect(send("still there?")).rejects.toMatchObject({ code: -32404 });
+    const running = () => {
+      const { stdout } = Bun.spawnSync(["ps", "-o", "stat=", "-p", readFileSync(alive, "utf8")]);
+      return /^[^Z]/.test(stdout.toString().trim());
+    };
+    await until(() => !running());
+
+    // As the api opens it again: under its own id, naming the conversation.
+    const again = await session(on, { session_id: id, resume: opened.engine_session_id });
+    expect(again.opened).toMatchObject({
+      resumed: true,
+      engine_session_id: opened.engine_session_id,
+    });
+    expect(said(await again.turn("still there?"))).toBe("Here.");
+    expect(JSON.stringify(on.model.requests.at(-1))).toContain("remember the heron");
   }, 120_000);
 
   test.each(["serve", "acp"] as const)(

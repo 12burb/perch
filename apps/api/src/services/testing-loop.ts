@@ -12,6 +12,8 @@
  * session settles the moment its round goes quiet (ADR-0133), and a session that has ended cannot
  * be told anything. So the loop answers first, and holds the session open when it has something
  * to say.
+ *
+ * Stop ends all of it (ADR-0213): the tests that are running, and the turn that would follow them.
  */
 import type { CodingSession, Db, DbHandle, Project } from "@perch/db";
 import {
@@ -31,7 +33,7 @@ import type { SessionService } from "./sessions.ts";
 export type TestingLoopDeps = {
   db: DbHandle;
   log: Logger;
-  sessions: Pick<SessionService, "sendTurn" | "park" | "settle">;
+  sessions: Pick<SessionService, "sendTurn" | "park" | "settle" | "busyWith">;
   registry: Parameters<typeof projectRunnerLink>[0]["registry"];
   /** How long the project's tests get. */
   testTimeoutMs?: number;
@@ -71,10 +73,10 @@ export class TestingLoopService {
   }
 
   /**
-   * A round has gone quiet. Returns true when the session should stay open because another turn
-   * is coming.
+   * A round has gone quiet. Answers with what sends another turn, once the round has let go of the
+   * session, or true when a person is asked instead; either way the session stays open.
    */
-  async afterRound(session: CodingSession): Promise<boolean> {
+  async afterRound(session: CodingSession, stop: AbortSignal): Promise<boolean | (() => void)> {
     const project = await findProject(this.db, session.workspaceId, session.projectId);
     if (!project) return false;
     const loop = project.config.background?.testLoop;
@@ -86,8 +88,9 @@ export class TestingLoopService {
     if (!(await this.wrote(session))) return false;
 
     const attempts = loop.attempts ?? DEFAULT_ATTEMPTS;
-    const result = await this.run(project, session, tests.command);
-    if (!result) return false;
+    await this.deps.sessions.busyWith(session, `running the project's tests: ${tests.command}`);
+    const result = await this.run(project, session, tests.command, stop);
+    if (!result || stop.aborted) return false;
     if (result.exitCode === 0) {
       // Green again: the next thing a person says starts the count over.
       if (session.fixAttempts > 0) await updateSession(this.db, session.id, { fixAttempts: 0 });
@@ -105,14 +108,10 @@ export class TestingLoopService {
     }
 
     await updateSession(this.db, session.id, { fixAttempts: told + 1 });
-    this.later(session, tests.command, result.output);
-    return true;
+    return () => this.later(session, tests.command, result.output);
   }
 
-  /**
-   * The next turn, sent once this round has let go of the session. A round is still on the books
-   * while its own ending is being handled, and a turn sent into that is a `409`.
-   */
+  /** The next turn. Nobody waits for it: a round's end is over before another one begins. */
   private later(session: CodingSession, command: string, output: string): void {
     const timer = setTimeout(() => {
       this.sending.delete(timer);
@@ -130,7 +129,8 @@ export class TestingLoopService {
 
   private async tell(session: CodingSession, command: string, output: string): Promise<void> {
     const fresh = await getSession(this.db, session.id);
-    if (!fresh || fresh.status === "ended" || fresh.status === "needs_you") return;
+    // Somebody had something to say or to stop in the moment between.
+    if (fresh?.status !== "idle") return;
     await this.deps.sessions.sendTurn(
       fresh,
       fresh.userId,
@@ -168,6 +168,7 @@ export class TestingLoopService {
     project: Project,
     session: CodingSession,
     command: string,
+    stop: AbortSignal,
   ): Promise<{ exitCode: number; output: string } | null> {
     let link: RunnerLink;
     try {
@@ -205,16 +206,38 @@ export class TestingLoopService {
       }
     }
 
+    const at = { workspace_id: project.workspaceId, user_id: as };
+    const id = crypto.randomUUID();
+    let stopped: (() => void) | undefined;
     try {
-      const raw = await runnerCall(link, "exec", {
-        workspace_id: project.workspaceId,
-        user_id: as,
+      const tests = runnerCall(link, "exec", {
+        ...at,
+        id,
         command,
         timeout: this.deps.testTimeoutMs ?? TEST_TIMEOUT_MS,
         // The worktree when the session has one, and otherwise the project's own directory,
         // whichever one that is on this runner.
         ...(cwd ? { cwd } : { project: project.id }),
       });
+      // Whoever pressed Stop waits for the tests no more than for the agent: they are ended on the
+      // runner, and a runner that is too old to end them is left to it.
+      const raw = await Promise.race([
+        tests,
+        new Promise<null>((resolve) => {
+          stopped = () => {
+            void link.call("exec.cancel", { ...at, id }).catch((error: unknown) => {
+              this.deps.log.warn({ err: error, sessionId: session.id }, "tests were not ended");
+            });
+            resolve(null);
+          };
+          if (stop.aborted) stopped();
+          else stop.addEventListener("abort", stopped, { once: true });
+        }),
+      ]);
+      if (raw === null) {
+        tests.catch(() => undefined);
+        return null;
+      }
       const result = execResultSchema.parse(raw);
       return {
         exitCode: result.exitCode ?? 1,
@@ -224,6 +247,8 @@ export class TestingLoopService {
       // A test command that cannot be run is not a test failure: nobody is told off for it.
       this.deps.log.warn({ err: error, sessionId: session.id }, "the project's tests did not run");
       return null;
+    } finally {
+      if (stopped) stop.removeEventListener("abort", stopped);
     }
   }
 }

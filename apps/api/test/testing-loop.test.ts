@@ -91,6 +91,19 @@ beforeAll(async () => {
       engines: [
         engine("fixer", (round) => (round <= 1 ? "41" : "42")),
         engine("stubborn", () => "41"),
+        // It has written the wrong answer, and is still at it when somebody stops it.
+        new FakeEngine({
+          id: "asks",
+          script: () => {
+            writeFileSync(join(where, "answer.txt"), "41\n");
+            const diff = { path: "answer.txt", patch: "+41\n", additions: 1, deletions: 0 };
+            return [
+              { type: "tool_result", id: "w", output: "", diff: [{ ...diff, status: "modified" }] },
+              { type: "permission", id: "p", tool: "fs.write", args: {} },
+              { type: "done" },
+            ];
+          },
+        }),
       ],
       sessions: { silenceMs: 60_000 },
     },
@@ -327,11 +340,67 @@ describe("the testing loop (task 3.18)", () => {
         .status,
     ).toBe(200);
 
+  /** The agent has had its say, and the project's tests are what is running. */
+  const underTest = (session: string) =>
+    until(async () => {
+      const row = await booted.sessions.get(session);
+      return row?.statusMessage?.startsWith("running the project's tests") ?? false;
+    });
+
+  test("a round that was stopped is not sent back to work", async () => {
+    const id = await project("stopped-at-work", 2, "echo ran >> tests.log; sh test.sh");
+    const opened = (await call(`/api/workspaces/${ws}/projects/${id}/sessions`, {
+      method: "POST",
+      json: { engine: "asks", prompt: "set the answer" },
+    })) as { body: { id: string } };
+    const session = opened.body.id;
+    await until(async () => (await status(session)) === "needs_you");
+    expect((await call(`/api/sessions/${session}/cancel`, { method: "POST" })).body).toEqual({
+      cancelled: true,
+    });
+    await until(async () => (await status(session)) === "stopped");
+    await Bun.sleep(500);
+    expect(await turnsOf(session)).toHaveLength(1);
+    expect(await status(session)).toBe("stopped");
+    expect(existsSync(join(where, "tests.log"))).toBe(false);
+  }, 120_000);
+
+  test("while the tests run the session says so, and Stop ends them and all that would follow", async () => {
+    const id = await project("stopped-under-test", 2, "sleep 4713; sh test.sh");
+    const opened = (await call(`/api/workspaces/${ws}/projects/${id}/sessions`, {
+      method: "POST",
+      json: { engine: "stubborn", prompt: "set the answer" },
+    })) as { status: number; text: string; body: { id: string } };
+    expect(opened.status, opened.text).toBe(201);
+    const session = opened.body.id;
+    await underTest(session);
+    // It is not free for a turn, and does not look as if it were.
+    expect(await status(session)).toBe("running");
+    const early = await call(`/api/sessions/${session}/turns`, {
+      method: "POST",
+      json: { text: "and another thing" },
+    });
+    expect(early.status).toBe(409);
+    const tests = () =>
+      Bun.spawnSync(["pgrep", "-f", "^sleep 4713"]).stdout.toString().trim() !== "";
+    await until(tests);
+    const pressed = Date.now();
+    expect((await call(`/api/sessions/${session}/cancel`, { method: "POST" })).body).toEqual({
+      cancelled: true,
+    });
+    await until(async () => (await status(session)) === "stopped");
+    expect(Date.now() - pressed).toBeLessThan(8_000);
+    await until(() => !tests());
+    await Bun.sleep(200);
+    expect(await turnsOf(session)).toHaveLength(1);
+    expect(await status(session)).toBe("stopped");
+  }, 300_000);
+
   test("an item closed while the tests run is not sent another turn", async () => {
     const id = await project("closed-under-test", 2, "sleep 2 && sh test.sh");
     const { item, session, branch } = await handed(id);
     // The agent has had its say; what is running is the project's tests.
-    await until(async () => (await status(session)) === "idle");
+    await underTest(session);
     expect(booted.sessions.running(session)).toBe(true);
     await close(item);
     await until(async () => (await status(session)) === "ended");

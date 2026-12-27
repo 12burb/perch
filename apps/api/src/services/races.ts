@@ -534,7 +534,9 @@ export class RaceService {
     const { userId } = session;
     const base = { finishedAt: new Date(), costUsd: String(session.costUsd) };
     const failed = (detail: string | null) => ({ ...base, state: "failed" as const, detail });
-    const fell = session.status === "error";
+    // One that somebody stopped has ended like the others, and was not done: it has no answer to
+    // compare, whatever it had written by then (ADR-0213).
+    const fell = session.status === "error" || session.stoppedAt !== null;
     const project = await findProject(this.db, race.workspaceId, race.projectId);
     if (!project) return failed("the project is gone");
     let link: RunnerLink;

@@ -21,7 +21,6 @@ import type { RunnerCapabilities } from "@perch/db";
 import {
   type ApiToRunnerMethod,
   apiToRunnerParams,
-  type EngineEvent,
   JSON_RPC_ERRORS,
   type JsonRpcMessage,
   type JsonRpcRequest,
@@ -49,6 +48,7 @@ import {
 } from "./handlers.ts";
 import { createNotifier } from "./notify.ts";
 import { watchPorts } from "./ports.ts";
+import { megabytes, shortened } from "./round-log.ts";
 import { streamOverSocket } from "./streams.ts";
 
 export type RunnerClientStatus =
@@ -149,31 +149,6 @@ export function measureLoad(): RunnerNotificationParams<"runner.heartbeat">["loa
     cpu: Math.max(0, oneMinute / cores),
     memoryMb: Math.max(0, Math.round((totalmem() - freemem()) / 1_048_576)),
   };
-}
-
-function megabytes(bytes: number): string {
-  return `${Math.ceil(bytes / 104_857.6) / 10} MB`;
-}
-
-/**
- * Something an engine said that is more than one message can hold, without the part that is: a round
- * goes on, and a call in it is answered, or it would be waited for (ADR-0216).
- */
-function shortened(event: EngineEvent, bytes: number): EngineEvent | null {
-  const note = `(${megabytes(bytes)}, too large to be shown here)`;
-  switch (event.type) {
-    case "text":
-      return { ...event, delta: note };
-    case "tool_call":
-    case "permission":
-      return { ...event, args: { note } };
-    case "tool_result":
-      return { type: event.type, id: event.id, output: note };
-    case "error":
-      return { ...event, message: note };
-    default:
-      return null;
-  }
 }
 
 export function connectRunner(options: RunnerClientOptions): RunnerClient {
@@ -302,8 +277,8 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
       log("error", "a message was too large to send", { method, bytes });
       return;
     }
-    const { session_id } = params as RunnerNotificationParams<"session.event">;
-    send({ jsonrpc: "2.0", method, params: { session_id, event } });
+    // With its number: without one the api would take what follows for another round's (ADR-0213).
+    send({ jsonrpc: "2.0", method, params: { ...params, event } });
   }
 
   // Handler-originated notifications (fs.changed) and the ports watcher go out on the socket.

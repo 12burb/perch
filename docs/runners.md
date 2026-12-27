@@ -114,7 +114,7 @@ that mounts the Docker socket) runs the hosted runners:
   open (the agent closes one nobody has used for half an hour), no terminal, no server on a port, no
   call in flight. After `PERCH_RUNNER_IDLE_MINUTES` (30) of that the supervisor stops and removes the
   container, and whatever needs it next starts a new one. A dev server or a job left running in a
-  terminal keeps it up for as long as it runs, and so does an agent that waits for somebody's answer; the
+  terminal keeps it up for as long as it runs, and so does an agent that waits for somebody's answer, for three days at the longest; the
   rounds that a restart of the api interrupted are stopped when the runner is back. A runner that had
   work when it was last heard of keeps its container for a day: it may be the api that is away.
 - **One thing at a time.** Starting and stopping a workspace's container take turns, so a runner that is
@@ -237,21 +237,21 @@ each one resolves paths inside the project directory and goes through the policy
 | `fs.stat` | `{project, path}` | `{exists, type?, size?, mtime?}` |
 | `fs.search` | `{project, query, glob?, limit?, regex?, ignoreCase?}` | `{matches: [{path, line, column, text}], truncated, tookMs, engine}`. Of a line over 500 characters, `text` is the part around the match; a pattern or a glob that cannot be read is `invalidParams` |
 | `git.status` | `{project, worktree?, cut?}` | `{branch, tracking, ahead, behind, clean, files: [{path, index, workingTree}], truncated?}`. With `cut`, the first 10,000 files and `truncated` |
-| `git.diff` | `{project, ref?, to?, merge_base?, max_bytes?, worktree?, cut?}` | `{diff, files: [{path, additions, deletions, binary}], patches: FileDiff[], truncated?}`. No `ref`: the working tree against HEAD, tracked files only (the index on an unborn branch). With `ref`: that ref against the tree as it is now, untracked files included and ignores honored. With `to`: one ref against another. `merge_base` compares with where the two parted, and a diff longer than `max_bytes` is refused. With `cut`, files that do not fit in 4 MB are in `files` only, and `truncated` says so |
+| `git.diff` | `{project, ref?, to?, worktree?, cut?}` | `{diff, files: [{path, additions, deletions, binary}], patches: FileDiff[], truncated?}`. No `ref`: the working tree against HEAD, tracked files only (the index on an unborn branch). With `ref`: that ref against the tree as it is now, untracked files included and ignores honored. With `to`: one ref against another. With `cut`, files that do not fit in 4 MB are in `files` only, and `truncated` says so |
 | `git.apply` | `{project, patch, reverse?}` | `{files}`; a unified patch applied to the working tree, `--reverse` to take it back out. Every path goes through the policy's `fs.write` rules; emits `fs.changed` |
 | `session.checkpoint` | `{session_id, turn, project}` | `{git_ref}`; snapshots the working tree as a parentless commit under `refs/perch/checkpoints/<session>/<turn>` (ADR-0079). Line-ending conversion is off in this lane, so a snapshot and a restore do not rewrite a file's endings |
 | `session.restore` | `{session_id, turn, project, git_ref?}` | `{git_ref, files}`; rewrites what differs from that checkpoint and deletes what did not exist then. `git_ref` names the commit (a fork's checkpoints live under the session it copied); without it the session's own ref is resolved |
 | `git.commit` | `{project, message, paths?, author?}` | `{commit, branch, summary}`; all changes when `paths` is omitted, and with them those files alone, whatever else is staged |
-| `git.commit_branch` | `{project, branch, message, author?}` | `{commit}`; everything in the branch's worktree, committed on that branch, or null when there is nothing to commit. Refused when the worktree is on another branch, or has a conflict. A method of its own, so that a runner from before it refuses rather than commits the project's directory (ADR-0203) |
 | `git.push` | `{project, branch?, auth?}` | `{pushed, remote, branch, output}`; `auth` as for a clone (token or ssh key), or `{kind: "connection", token, username?, origins}`: a connection's token and the origins (`https://github.com`) it may be shown to |
 | `git.branch` | `{project, name?, create?}` | `{current, branches, created?}`; switches or creates when `name` is given |
 | `worktree.create` | `{project, branch, base?}` | `{path, branch}` at `<project>.worktrees/<branch>`; one that is there already is answered when git lists it as this project's, and refused otherwise |
 | `git.merge` | `{project, branch, into?, rebase?}` | `{merged, head?, conflict?, reason?}`; rebases in a worktree of its own and fast-forwards `into`, without switching the project's directory. `conflict` only when the two sides disagree |
-| `worktree.status` | `{project, branch, diff?}` | `{path, own, branch, files, changed, tree?, diff?}`: where the branch is checked out, what is checked out there now and what is not committed; `own` is the directory `worktree.create` gives it. With `diff`, and only for that directory, the tree a commit of all of it would have and its diff against `HEAD`; refused over 4 MB, with merge conflicts, or with a repository inside it that is the only copy of something |
-| `worktree.commit` | `{project, branch, tree, message, author?}` | `{commit, branch}`; commits everything in the branch's own worktree, if it still is that `tree` |
+| `worktree.status` | `{project, branch, diff?, since?}` | `{path, own, branch, files, changed, tree?, diff?}`: where the branch is checked out, what is checked out there now and what is not committed; `own` is the directory `worktree.create` gives it. With `diff`, and only for that directory, the tree a commit of all of it would have and its diff against `HEAD`; refused over 4 MB, with merge conflicts, or with a repository inside it that is the only copy of something. `since` names branches, and the diff is then from where this one left the first of them that is here, its own commits included |
+| `worktree.commit` | `{project, branch, tree, message, author?}` | `{commit, branch}`; commits everything in the branch's own worktree, if it still is that `tree`: what was not read is not committed. The only method that commits a worktree (ADR-0213) |
 | `worktree.remove` | `{project, branch, discard?}` | `{removed}`; refused while something in it is uncommitted, committed on no branch, or in a repository inside it and nowhere else, unless `discard` |
 | `ports.list` | `{owners?}` | `{ports: [{port, pid?}]}` (Linux: /proc/net/tcp; macOS: lsof; Windows: netstat); with `owners`, also each port's `address` and `owner`, below |
-| `exec` | `{command, cwd, timeout}` | `{exitCode, stdout, stderr, timedOut, durationMs}` (1 MiB caps; the process tree is killed at the budget) |
+| `exec` | `{command, cwd, timeout, id?}` | `{exitCode, stdout, stderr, timedOut, durationMs}` (1 MiB caps; the process tree is killed at the budget) |
+| `exec.cancel` | `{id}` | `{cancelled}`; ends the command that was given this `id`, with its process tree |
 
 A runner measures every message before it sends it (ADR-0216): the api's end of the control socket
 closes on one of 16 MB, and everybody's calls would go with it. An answer over 15 MB is an error for
@@ -394,15 +394,18 @@ points outside it is not followed, and a write never goes through a link.
 
 The `session.*` methods run agent sessions where the project is (spec §7.6); the runner answers
 `session.create` and `session.send` and streams a round's EngineEvents back as `session.event
-{session_id, event}` notifications (`session.send` returns `{started}` as soon as the round is
-under way).
+{session_id, event, n}` notifications (`session.send` returns `{started}` as soon as the round is
+under way). `n` counts the round's events from 1, so that an api whose connection dropped can ask for the
+ones it missed.
 
 | Method | Params (beyond `workspace_id`, `user_id`, `cap`) | Result |
 |---|---|---|
-| `session.create` | `{session_id, project, engine, agent?, model, mode, worktree?, env?}` | `{engine_session_id?, agent?: {id, name}, modes?: {current, available}}`. `agent` names the program to run — an ACP agent id, a CLI id — and is additive to §7.6 (ADR-0081); without it the runner uses its default agent, and cli-harness asks for the name unless it hosts exactly one CLI. `env` carries the brain's provider key and base URL, which go to the process and nowhere else |
-| `session.send` | `{session_id, turn: {text, attachments?}, mode?}` | `{started}` |
+| `session.create` | `{session_id, project, engine, agent?, model, mode, worktree?, env?, resume?}` | `{engine_session_id?, agent?: {id, name}, modes?: {current, available}, resumed?, takes?}`. A session that is open and at rest is gone on with; one whose agent has died, or is at a round the api has lost, is replaced; a second call while the agent starts waits for the first. `resume` is the engine's own id of the conversation to go on with, and `resumed` whether it did. `takes` says which attachments a turn may have (`text`, `image`). `agent` names the program to run — an ACP agent id, a CLI id — and is additive to §7.6 (ADR-0081); without it the runner uses its default agent, and cli-harness asks for the name unless it hosts exactly one CLI. `env` carries the brain's provider key and base URL, which go to the process and nowhere else |
+| `session.send` | `{session_id, turn: {text, attachments?, files?}, mode?}` | `{started}`; `files` is what the attachments hold: `{name, kind, mime, data}`. A session that is not open, or whose agent has died, is refused with -32404, and the api opens it again |
 | `session.permission` | `{session_id, permission_id, answer}` | `{answered}` |
-| `session.cancel` | `{session_id}` | `{cancelled}` |
+| `session.cancel` | `{session_id}` | `{cancelled}`; what the round's tools had started ends too |
+| `session.close` | `{session_id}` | `{closed}`; the agent ends, with everything it started |
+| `session.events` | `{session_id, after}` | `{events: [{n, event}]}` of the running round, or the last one, after the `after`th; up to 8 MB of them are kept, and one larger than that without its content |
 
 `engine` is `acp` (ADR-0075), `opencode` (ADR-0076), or `cli-harness` (ADR-0077; local runners
 only, behind the api's `cli_harness` flag; `model.provider` is `codex` or `claude`). For

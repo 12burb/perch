@@ -4,6 +4,10 @@
  * one on the bus (topic session:<id>; the milestones also reach ws:<workspace>). One round runs per
  * session at a time; a permission request parks the round in needs_you until someone answers; an
  * engine that goes silent mid-round is cancelled after `silenceMs`.
+ *
+ * A session's states and the moves between them are `session-state.ts`, and `move` is what makes
+ * them. A round ends in one place, `end`, whoever ended it: its engine, somebody who pressed Stop,
+ * the watchdog, or a runner that did not come back (ADR-0213).
  */
 
 import { context, type Span, trace } from "@opentelemetry/api";
@@ -17,8 +21,15 @@ import type {
   SessionCheckpoint,
   SessionReasoning,
 } from "@perch/db";
-import { type Engine, EngineError, type EngineRegistry } from "@perch/engines";
 import {
+  type Engine,
+  EngineError,
+  type EngineRegistry,
+  type EngineTurn,
+  type SendOptions,
+} from "@perch/engines";
+import {
+  type EngineEvent,
   type FileDiff,
   gitApplyResultSchema,
   gitDiffResultSchema,
@@ -28,9 +39,10 @@ import {
   type RunnerLink,
   RunnerRpcError,
   type SessionEvent,
+  type SessionFile,
+  type SessionFileKind,
   type SessionMcpServer,
   type SessionMode,
-  type SessionStatus,
   selectHunks,
   sessionCheckpointResultSchema,
   sessionRestoreResultSchema,
@@ -58,12 +70,13 @@ import {
   listCheckpoints,
   listEvents,
   listSessions,
+  moveSession,
   sessionsIn,
-  updateLiveSession,
   updateSession,
   upsertCheckpoint,
 } from "../repos/sessions.ts";
 import { isInProcess, type RunnerRegistry } from "../runners/registry.ts";
+import type { SessionMove } from "../session-state.ts";
 import { ids, tracer } from "../telemetry/tracing.ts";
 import type { BrainsService } from "./brains.ts";
 import { type KeptWork, keepWork, leftBy } from "./keep-work.ts";
@@ -72,6 +85,7 @@ import type { PolicyService } from "./policy.ts";
 import { envBesideCredentials, secretsOf } from "./project-env.ts";
 import { getProject, projectRunnerLink, type RunnerLinkOptions } from "./projects.ts";
 import { runnerCall, runnerError } from "./runners.ts";
+import { filesOfTurn } from "./session-files.ts";
 import { requireSessionOwner, runsAs } from "./session-owner.ts";
 
 export type SessionDeps = {
@@ -88,6 +102,8 @@ export type SessionDeps = {
   policy: Pick<PolicyService, "enforce" | "secretsIn" | "violated">;
   /** Where a project's own environment is sealed (task 2.13). */
   vault: Vault;
+  /** Where uploads are, for the files a turn carries (ADR-0213). */
+  filesDir: string;
   /**
    * What is running in this workspace, so a session can be given eyes on it (task 3.21), and the
    * command that does the looking. Both absent means an agent works blind, as it did before.
@@ -104,6 +120,10 @@ export type SessionServiceOptions = {
   silenceMs?: number;
   /** An inline edit (task 1.14) waits this long for the agent (default 60 s); a person is waiting. */
   inlineMs?: number;
+  /** A round whose runner has been gone for this long is ended (default 2 minutes). */
+  awayMs?: number;
+  /** A permission nobody answers ends its round after this long (default 3 days: a weekend is two). */
+  permissionMs?: number;
 };
 
 /** "Whatever the engine uses" until model profiles (brains, task 1.15) pick one. */
@@ -254,24 +274,106 @@ export function inlineEditPrompt(input: {
   ].join("\n");
 }
 
+/** How a round came to its end. Only the first of them is an agent that was done. */
+type Outcome = { kind: "finished" } | { kind: "stopped" } | { kind: "failed"; message: string };
+
 type Round = {
   engine: Engine;
   /** Who sent the turn: a runner checks its owner against them (ADR-0196). */
   userId: string;
+  /** The connection its runner is reached by; the id stays when the runner comes back on another. */
+  runnerId: string;
   timer: Timer | null;
-  /** The second timer: the one that ends a round its engine could not even be told to stop. */
+  /** The second timer: the one that ends a round its engine would not end when it was told to. */
   giveUp: Timer | null;
-  cancelled: boolean;
+  /** The third: its runner has gone, and has this long to come back. */
+  away: Timer | null;
+  /** Why its engine was told to stop, when it was: what the round then ends as, whatever it says. */
+  ending: Outcome | null;
+  /** The engine has had its say. What follows is Perch's: the commit, the tests, a push. */
+  over: boolean;
+  /** Heard by what follows a round (`RoundEndHook`): somebody wants no more of it. */
+  stop: AbortController;
+  /** Ends the round here, once its engine has had its time to. */
+  abandon: () => Promise<void>;
+};
+
+/** An engine this process has opened a session on. */
+type Opened = { engine: Engine; runnerId: string; takes: SessionFileKind[] };
+
+/**
+ * What has a session to itself just now. Taken before anything is waited for, so that of two that
+ * come together one is told no (ADR-0165): a restore under a running turn would put files back that
+ * the agent has just written, and a turn under a restore would begin in the middle of one.
+ */
+type Claim = { what: "turn" | "restore" | "decisions" | "fork"; stop: AbortController };
+
+const CLAIMED: Record<Claim["what"], string> = {
+  turn: "a round is already running; wait until it ends, or stop it",
+  restore: "the project is being put back to an earlier turn; wait until that is done",
+  decisions: "hunks of its diff are being taken back; wait until that is done",
+  fork: "it is being forked just now; try again in a moment",
 };
 
 type PendingPermission = { id: string; tool: string; seq: number };
 
 /**
  * How long a cancelled round is given to end itself before the session service ends it (task 4.10).
- * A healthy engine answers a cancel in milliseconds; this is the window for one whose runner is
- * gone, where nothing is ever going to answer.
+ * A healthy engine answers a cancel in milliseconds; this is the window for one that hangs, or whose
+ * runner is gone, where nothing is ever going to answer.
  */
 const GIVE_UP_MS = 5_000;
+
+/** Why a session nobody watches ended without being done. */
+const STOPPED = "stopped before it was done";
+
+const FORGOTTEN =
+  "The agent was started again, and what was said before this is not in its memory. The files are as they were.";
+
+/** `work`, or nothing once `ms` have gone by: for what may be waited for, and not for ever. */
+function atMost(ms: number, work: Promise<unknown>): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, ms);
+    work.then(() => resolve(), reject).finally(() => clearTimeout(timer));
+  });
+}
+
+/** `work`, unless the claim is stopped first: the work goes on then, and nobody waits for it. */
+function unless({ stop }: Claim, work: Promise<unknown>): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (stop.signal.aborted) resolve();
+    stop.signal.addEventListener("abort", () => resolve(), { once: true });
+    work.then(() => resolve(), reject);
+  });
+}
+
+/** Asked again after something was waited for: somebody may have pressed Stop meanwhile. */
+function isStopped(round: Round): boolean {
+  return round.ending?.kind === "stopped";
+}
+
+/** The same of whatever else may have ended it: its engine is not to be sent anything more. */
+function isCalledOff(round: Round): boolean {
+  return round.over || round.ending !== null;
+}
+
+/** No timer of a round's goes off any more. */
+function quiet(round: Round): void {
+  for (const timer of [round.timer, round.giveUp, round.away]) if (timer) clearTimeout(timer);
+  round.timer = null;
+  round.giveUp = null;
+  round.away = null;
+}
+
+function minutes(ms: number): string {
+  const whole = Math.round(ms / 60_000);
+  if (whole < 1) return `${Math.round(ms / 1000)} seconds`;
+  return whole === 1 ? "a minute" : `${whole} minutes`;
+}
+
+function isUnknownSession(error: unknown): boolean {
+  return error instanceof EngineError && error.code === "unknown_session";
+}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -374,10 +476,14 @@ function traceEvent(round: Span, tools: Map<string, Span>, event: SessionEvent):
 }
 
 /**
- * What a round's end may hand back (task 3.18): `true` means something is about to send another
- * turn, so the session should stay open instead of settling.
+ * What follows a round that was done (task 3.18). It answers `true` when the session is not to be
+ * settled, or with what is to happen once the round has let go of the session: another turn can be
+ * sent then, and not before. `stop` is somebody who wants no more of it.
  */
-export type RoundEndHook = (session: CodingSession) => Promise<boolean>;
+export type RoundEndHook = (
+  session: CodingSession,
+  stop: AbortSignal,
+) => Promise<boolean | (() => void)>;
 
 /** Hears what became of the work in a session's worktree, each time it was looked at (ADR-0202). */
 export type KeptWorkHook = (session: CodingSession, kept: KeptWork) => Promise<void>;
@@ -391,10 +497,15 @@ export class SessionService {
   /** What is going on in each worktree, which is one thing at a time (`oneAtATime`). */
   private readonly byWorktree = new Map<string, Promise<unknown>>();
   private readonly pending = new Map<string, PendingPermission>();
-  /** Sessions whose next round is being set up: claimed before the first await (ADR-0165). */
-  private readonly starting = new Set<string>();
+  private readonly claims = new Map<string, Claim>();
+  /** The ⌘K lanes in use, by project and person: claimed before the lane's session is looked up. */
+  private readonly lanes = new Set<string>();
   /** Sessions this process has opened on their engine (engines forget across api restarts). */
-  private readonly known = new Set<string>();
+  private readonly known = new Map<string, Opened>();
+  /** Sessions being opened on theirs, which goes on when whoever asked for it has gone. */
+  private readonly opening = new Map<string, Promise<Engine>>();
+  /** Sessions whose agent has just been started again without the conversation, and has yet to say so. */
+  private readonly forgotten = new Set<string>();
   /** Which MCP servers each session was last told of, and ones it has yet to be (ADR-0204). */
   private readonly told = new Map<string, string>();
   private readonly untold = new Map<string, SessionMcpServer[]>();
@@ -404,6 +515,8 @@ export class SessionService {
   private readonly held = new Map<string, string>();
   private readonly silenceMs: number;
   private readonly inlineMs: number;
+  private readonly awayMs: number;
+  private readonly permissionMs: number;
 
   constructor(
     private readonly deps: SessionDeps,
@@ -411,6 +524,8 @@ export class SessionService {
   ) {
     this.silenceMs = options.silenceMs ?? 10 * 60_000;
     this.inlineMs = options.inlineMs ?? 60_000;
+    this.awayMs = options.awayMs ?? 2 * 60_000;
+    this.permissionMs = options.permissionMs ?? 3 * 24 * 60 * 60_000;
   }
 
   get engines(): EngineRegistry {
@@ -433,7 +548,19 @@ export class SessionService {
 
   /** Whether a round is being set up, running, or waiting on a permission for the session right now. */
   running(sessionId: string): boolean {
-    return this.starting.has(sessionId) || this.rounds.has(sessionId);
+    return this.claims.get(sessionId)?.what === "turn" || this.rounds.has(sessionId);
+  }
+
+  /** The session for one thing alone, or the 409 that says what has it. The caller lets go of it. */
+  private claim(session: CodingSession, what: Claim["what"], busy = CLAIMED.turn): Claim {
+    const held = this.claims.get(session.id);
+    if (held || this.rounds.has(session.id)) {
+      const why = held && held.what !== "turn" ? CLAIMED[held.what] : busy;
+      throw PerchError.conflict(why, { status: session.status });
+    }
+    const claim = { what, stop: new AbortController() };
+    this.claims.set(session.id, claim);
+    return claim;
   }
 
   /**
@@ -444,7 +571,13 @@ export class SessionService {
    */
   watchRunners(): Unsubscribe {
     const { bus, registry } = this.deps;
-    return bus.subscribe("runner.registered", (event) => {
+    // Told by the registry itself and not on the bus: a runner that is back sends what its agents
+    // say at once, and somebody has to be listening by then.
+    const stopWatching = registry.watch({
+      attached: (link) => this.runnerBack(link),
+      detached: (id) => this.runnerGone(id),
+    });
+    const off = bus.subscribe("runner.registered", (event) => {
       const link = registry.get(event.payload.runnerId)?.link;
       if (!link) return;
       // Its first heartbeat follows at once, and names the sessions it has.
@@ -456,17 +589,62 @@ export class SessionService {
         });
       });
     });
+    return () => {
+      stopWatching();
+      off();
+    };
   }
 
-  /** A session without a round has nothing to stop, and stays open on its runner like the others. */
+  /**
+   * A session without a round has nothing to stop, and stays open on its runner like the others. One
+   * that ended while its runner was away has an agent there that nobody will ask anything again.
+   */
   private async stopUnfollowed(link: RunnerLink, sessionIds: readonly string[]): Promise<void> {
     for (const id of sessionIds) {
       const session = await this.get(id);
-      if (!session || this.rounds.has(id) || this.starting.has(id)) continue;
-      const ctx = { workspace_id: session.workspaceId, user_id: session.userId };
-      await link.call("session.cancel", { ...ctx, session_id: id }).catch((error: unknown) => {
+      if (!session || this.rounds.has(id) || this.claims.has(id)) continue;
+      const at = { workspace_id: session.workspaceId, user_id: session.userId, session_id: id };
+      const method = session.status === "ended" ? "session.close" : "session.cancel";
+      await link.call(method, at).catch((error: unknown) => {
         this.deps.log.warn({ err: error, sessionId: id }, "an old round was not stopped");
       });
+    }
+  }
+
+  /**
+   * A runner's connection dropped. The agents on it go on, and it may be back in a second: what they
+   * said is asked for then. A round, one that waits for an answer included, is not kept open for a
+   * machine that has gone.
+   */
+  private runnerGone(runnerId: string): void {
+    for (const [id, round] of this.rounds) {
+      if (round.runnerId !== runnerId || round.over || round.away) continue;
+      round.away = setTimeout(() => {
+        this.deps.log.warn({ sessionId: id, runnerId }, "a round's runner did not come back");
+        round.ending ??= {
+          kind: "failed",
+          message: `the runner was disconnected for ${minutes(this.awayMs)}, so the round was given up on`,
+        };
+        void round.abandon();
+      }, this.awayMs);
+      round.away.unref?.();
+    }
+  }
+
+  /** It is back, on a connection of its own: whatever is open on it goes on there. */
+  private runnerBack(link: RunnerLink): void {
+    for (const [id, opened] of this.known) {
+      if (opened.runnerId !== link.id) continue;
+      const next = this.deps.engines.resolve(opened.engine.id, { link });
+      if (next === opened.engine || !opened.engine.handOver?.(id, next)) continue;
+      const round = this.rounds.get(id);
+      if (round && round.engine === opened.engine) round.engine = next;
+      opened.engine = next;
+    }
+    for (const round of this.rounds.values()) {
+      if (round.runnerId !== link.id || !round.away) continue;
+      clearTimeout(round.away);
+      round.away = null;
     }
   }
 
@@ -585,11 +763,23 @@ export class SessionService {
    * their runner access, their home, their connections, and a brain they may use (ADR-0196).
    */
   async fork(session: CodingSession, userId: string, by: ActorContext): Promise<CodingSession> {
-    if (this.rounds.has(session.id)) {
-      throw PerchError.conflict(
-        "a round is running, and a session is forked between rounds; anybody here may stop it, or wait until it ends",
-      );
+    this.claim(
+      session,
+      "fork",
+      "a round is running, and a session is forked between rounds; anybody here may stop it, or wait until it ends",
+    );
+    try {
+      return await this.forked(session, userId, by);
+    } finally {
+      this.claims.delete(session.id);
     }
+  }
+
+  private async forked(
+    session: CodingSession,
+    userId: string,
+    by: ActorContext,
+  ): Promise<CodingSession> {
     const project = await getProject(this.deps.db, session.workspaceId, session.projectId);
     if (!project) throw PerchError.notFound("project");
     const model = await this.brainForFork(session, userId);
@@ -606,6 +796,7 @@ export class SessionService {
       agent: session.agent,
       model,
       mode: session.mode,
+      reasoning: session.reasoning,
       title: session.title ? `${session.title} (fork)` : null,
       forkedFromId: session.id,
       turns: session.turns,
@@ -656,51 +847,52 @@ export class SessionService {
     if (session.status === "ended") throw ENDED();
     // The slot is claimed before the first await: two turns arriving together both used to pass
     // this check, start two rounds, and leave the survivor untracked (ADR-0165).
-    if (this.rounds.has(session.id) || this.starting.has(session.id)) {
-      throw PerchError.conflict("a round is already running; wait until it ends, or stop it", {
-        status: session.status,
-      });
-    }
-    this.starting.add(session.id);
-    let engine: Engine;
+    const claim = this.claim(session, "turn");
     let seq: number;
     let updated: CodingSession;
     let round: Round;
+    let files: SessionFile[] = [];
     const mode = options.mode ?? session.mode;
     try {
       // As it is now: whoever holds this row may have read it before the session ended.
-      if ((await this.get(session.id))?.status === "ended") throw ENDED();
+      const now = (await this.get(session.id)) ?? session;
+      if (now.status === "ended") throw ENDED();
+      session = now;
       // Asked on every turn: a rule written since the session was opened holds for it too. A
       // refusal leaves the session as it was, so the turn can be sent again once it is allowed.
       await this.allowTurn(session, options.by);
+      const said = () => this.recordTurn(session, turn, mode, userId, options.by);
       try {
-        engine = await this.engineFor(session, userId);
+        await unless(claim, this.engineFor(session, userId));
       } catch (error) {
-        // The engine could not be reached or opened: the transcript says so, and so does the caller.
+        // The engine could not be reached or opened: the transcript says so, after what was asked of
+        // it, and so does the caller.
         const failure = engineFailure(error);
+        await said();
         await this.record(session, { type: "error", message: failure.message }, options.by);
-        await this.setStatus(session, "error", failure.message, options.by);
+        await this.move(session, "failed", failure.message, options.by);
         throw failure;
       }
-      await this.checkpoint(session, userId, session.turns + 1, options.by);
-      ({ seq } = await this.record(
-        session,
-        {
-          type: "turn",
-          text: turn.text,
-          ...(turn.attachments ? { attachments: turn.attachments } : {}),
-          mode,
-          userId,
-        },
-        options.by,
-      ));
-      await updateSession(this.deps.db, session.id, { turns: session.turns + 1 });
+      const opened = this.known.get(session.id);
+      if (!claim.stop.signal.aborted && opened) {
+        files = await this.filesFor(session, turn, opened.takes);
+        await unless(claim, this.checkpoint(session, userId, session.turns + 1, options.by));
+      }
+      seq = await said();
+      // Stopped while its agent was being started. That goes on, and is there for the next turn.
+      if (claim.stop.signal.aborted || !opened) {
+        await this.record(session, { type: "done", stopped: true }, options.by);
+        updated = await this.move(session, "stopped", null, options.by);
+        if (session.unattended) updated = await this.move(session, "ended", STOPPED, options.by);
+        return { seq, session: updated };
+      }
       // On the books before the status says so: whatever ends the session from here on finds a round
       // to stop, and this finds that it did (`wasEnded`).
-      round = { engine, userId, timer: null, giveUp: null, cancelled: false };
+      round = this.newRound(opened, userId);
+      round.abandon = () => this.giveUp(session, round);
       this.rounds.set(session.id, round);
       try {
-        updated = await this.setStatus(session, "running", null, options.by);
+        updated = await this.move(session, "turn", null, options.by);
       } catch (error) {
         this.rounds.delete(session.id);
         throw error;
@@ -708,30 +900,76 @@ export class SessionService {
       if (this.rounds.get(session.id) !== round) updated = (await this.get(session.id)) ?? updated;
       if (updated.status === "ended") {
         this.rounds.delete(session.id);
-        this.forget(session.id);
+        await this.forget(session.id);
         throw ENDED();
       }
     } finally {
-      this.starting.delete(session.id);
+      this.claims.delete(session.id);
     }
-    const input: UserTurn = options.context
-      ? { ...turn, text: `${options.context}\n\n${turn.text}` }
-      : turn;
+    const input: EngineTurn = {
+      ...turn,
+      ...(options.context ? { text: `${options.context}\n\n${turn.text}` } : {}),
+      ...(files.length > 0 ? { files } : {}),
+    };
     const reasoning = options.reasoning ?? session.reasoning;
     void this.runRound(session, round, input, mode, reasoning).catch(async (error: unknown) => {
       this.deps.log.error({ err: error, sessionId: session.id }, "session round crashed");
       // Only a failure before the round's own try/catch can land here (the prelude that reads the
       // project); the round it never began is ended, rather than left "running" for ever.
-      if (this.rounds.get(session.id) === round) this.rounds.delete(session.id);
-      if (round.timer) clearTimeout(round.timer);
-      try {
-        await this.record(session, { type: "error", message: "the round could not start" });
-        await this.setStatus(session, "error", "the round could not start");
-      } catch (inner) {
-        this.deps.log.error({ err: inner, sessionId: session.id }, "could not record the failure");
-      }
+      await this.end(session, round, { kind: "failed", message: "the round could not start" });
     });
     return { seq, session: updated };
+  }
+
+  private newRound(opened: Opened, userId: string): Round {
+    return {
+      engine: opened.engine,
+      userId,
+      runnerId: opened.runnerId,
+      timer: null,
+      giveUp: null,
+      away: null,
+      ending: null,
+      over: false,
+      stop: new AbortController(),
+      abandon: async () => {},
+    };
+  }
+
+  /** What somebody asked, on the transcript. Every turn that is there counts, whatever came of it. */
+  private async recordTurn(
+    session: CodingSession,
+    turn: UserTurn,
+    mode: SessionMode,
+    userId: string,
+    by: ActorContext,
+  ): Promise<number> {
+    const { seq } = await this.record(
+      session,
+      {
+        type: "turn",
+        text: turn.text,
+        ...(turn.attachments?.length ? { attachments: turn.attachments } : {}),
+        mode,
+        userId,
+      },
+      by,
+    );
+    await updateSession(this.deps.db, session.id, { turns: session.turns + 1 });
+    return seq;
+  }
+
+  private filesFor(
+    session: CodingSession,
+    turn: UserTurn,
+    takes: readonly SessionFileKind[],
+  ): Promise<SessionFile[]> {
+    return filesOfTurn(this.deps, {
+      workspaceId: session.workspaceId,
+      userId: session.userId,
+      ids: turn.attachments ?? [],
+      takes,
+    });
   }
 
   /**
@@ -749,15 +987,22 @@ export class SessionService {
     this.workKept = hook;
   }
 
+  /** Says what Perch is at with what a round wrote: the session is not free for a turn meanwhile. */
+  async busyWith(session: CodingSession, what: string): Promise<void> {
+    await this.move(session, "after", what);
+  }
+
   /** Stop and ask a person, with the reason on the row where the inbox and the card read it. */
   async park(session: CodingSession, why: string): Promise<CodingSession> {
-    return this.setStatus(session, "needs_you", why);
+    return this.move(session, "parked", why);
   }
 
   /** End a session nothing is going to send another turn to (task 3.18's failure path). */
   async settle(session: CodingSession, said: string | null = null): Promise<void> {
     const fresh = await getSession(this.deps.db, session.id);
-    if (fresh?.status === "idle") await this.setStatus(fresh, "ended", said);
+    if (!fresh) return;
+    const over = fresh.status === "running" && this.rounds.get(fresh.id)?.over === true;
+    if (over || fresh.status === "idle") await this.move(fresh, "ended", said);
   }
 
   /**
@@ -766,7 +1011,7 @@ export class SessionService {
    */
   async finish(session: CodingSession): Promise<void> {
     const fresh = await getSession(this.deps.db, session.id);
-    if (fresh && !this.rounds.has(fresh.id)) await this.setStatus(fresh, "ended");
+    if (fresh && !this.rounds.has(fresh.id)) await this.move(fresh, "ended");
   }
 
   /**
@@ -806,12 +1051,15 @@ export class SessionService {
     if (!pending || pending.id !== permissionId || !round) throw PerchError.notFound("permission");
     // Back to running before the engine moves on, so the round's own updates always land later.
     this.pending.delete(session.id);
-    const running = await this.setStatus(session, "running", null, by);
+    const running = await this.move(session, "answered", null, by);
     try {
       await round.engine.respondPermission(session.id, permissionId, answer, userId);
     } catch (error) {
-      this.pending.set(session.id, pending);
-      await this.setStatus(session, "needs_you", null, by);
+      // Stopped meanwhile, or given up on: then there is nothing left to ask.
+      if (!round.ending && !round.over) {
+        this.pending.set(session.id, pending);
+        await this.move(session, "asked", null, by);
+      }
       throw engineFailure(error);
     }
     this.armSilence(session, round);
@@ -824,27 +1072,44 @@ export class SessionService {
   }
 
   /**
-   * Asks the engine to stop the round; the round then ends with the engine's done or error. Any
-   * member may: stopping an agent gives nobody anything of its owner's.
+   * Stops what the session is at: its round, the agent being started for one, or the tests that
+   * follow it. It is `stopped` within seconds, whatever its engine does about it. Any member may:
+   * stopping an agent gives nobody anything of its owner's.
    */
   async cancel(session: CodingSession): Promise<{ cancelled: boolean }> {
+    // The round first: once there is one, nobody asks the claim it was made under any more.
     const round = this.rounds.get(session.id);
-    if (!round) return { cancelled: false };
-    round.cancelled = true;
+    if (round) {
+      await this.interrupt(session, round, { kind: "stopped" });
+      return { cancelled: true };
+    }
+    const claim = this.claims.get(session.id);
+    if (claim?.what !== "turn") return { cancelled: false };
+    claim.stop.abort();
+    return { cancelled: true };
+  }
+
+  /**
+   * Tells a round's engine to stop, and says what the round is then to end as. An engine that hangs,
+   * or cannot be told because its runner has gone, is not waited for longer than `GIVE_UP_MS`.
+   */
+  private async interrupt(session: CodingSession, round: Round, why: Outcome): Promise<void> {
+    if (round.ending?.kind !== "stopped") round.ending = why;
     // A permission the round was stopped on is moot once it is cancelled (the engine answers it
     // no). Left in place it held an unattended session at `idle` for ever: auto-settle waits for
     // nobody to owe an answer (A-sm-24).
     this.pending.delete(session.id);
+    if (round.timer) clearTimeout(round.timer);
+    round.timer = null;
+    round.stop.abort();
+    if (round.over) return;
+    round.giveUp ??= setTimeout(() => void round.abandon(), GIVE_UP_MS);
     try {
-      await round.engine.cancel(session.id);
+      await atMost(GIVE_UP_MS, round.engine.cancel(session.id));
     } catch (error) {
-      // An engine that cannot be told to stop (its runner has gone, or came back without the
-      // session) will not end the round either, and a round parked on a permission has no silence
-      // timer to end it: the session stayed at `needs_you` until the api restarted.
       this.deps.log.warn({ err: error, sessionId: session.id }, "cancel did not reach the engine");
-      await this.abandon(session, round);
+      await round.abandon();
     }
-    return { cancelled: true };
   }
 
   /**
@@ -856,11 +1121,13 @@ export class SessionService {
   async wasEnded(session: CodingSession, why: string, by: ActorContext): Promise<void> {
     const round = this.rounds.get(session.id);
     this.rounds.delete(session.id);
+    this.claims.get(session.id)?.stop.abort();
     if (round) {
-      round.cancelled = true;
-      if (round.timer) clearTimeout(round.timer);
-      if (round.giveUp) clearTimeout(round.giveUp);
-      await round.engine.cancel(session.id).catch((error: unknown) => {
+      round.ending = { kind: "stopped" };
+      round.over = true;
+      quiet(round);
+      round.stop.abort();
+      await atMost(GIVE_UP_MS, round.engine.cancel(session.id)).catch((error: unknown) => {
         this.deps.log.warn(
           { err: error, sessionId: session.id },
           "cancel did not reach the engine",
@@ -868,7 +1135,7 @@ export class SessionService {
       });
     }
     await this.record(session, { type: "error", message: why }, by);
-    this.forget(session.id);
+    await this.forget(session.id);
     await this.announce(session, "ended", by);
   }
 
@@ -885,7 +1152,7 @@ export class SessionService {
    */
   async fellShort(session: CodingSession, why: string): Promise<void> {
     await this.record(session, { type: "error", message: why });
-    await this.setStatus(session, "error", why);
+    await this.move(session, "failed", why);
   }
 
   checkpoints(session: CodingSession): Promise<SessionCheckpoint[]> {
@@ -937,11 +1204,25 @@ export class SessionService {
     by: ActorContext,
   ): Promise<{ files: string[] }> {
     requireSessionOwner(session, userId);
-    if (this.rounds.has(session.id)) {
-      throw PerchError.conflict(
-        "stop the running round, or wait until it ends, before changing its diff",
-      );
+    this.claim(
+      session,
+      "decisions",
+      "stop the running round, or wait until it ends, before changing its diff",
+    );
+    try {
+      return await this.takeBack(session, userId, turn, decisions, by);
+    } finally {
+      this.claims.delete(session.id);
     }
+  }
+
+  private async takeBack(
+    session: CodingSession,
+    userId: string,
+    turn: number | null,
+    decisions: DiffDecision[],
+    by: ActorContext,
+  ): Promise<{ files: string[] }> {
     const rejects = decisions.filter((d) => d.action === "reject");
     if (rejects.length === 0) return { files: [] };
     const current = await this.diff(session, userId, turn);
@@ -996,9 +1277,24 @@ export class SessionService {
     by: ActorContext,
   ): Promise<{ turn: number; gitRef: string; files: string[] }> {
     requireSessionOwner(session, userId);
-    if (this.rounds.has(session.id)) {
-      throw PerchError.conflict("stop the running round, or wait until it ends, before restoring");
+    this.claim(
+      session,
+      "restore",
+      "stop the running round, or wait until it ends, before restoring",
+    );
+    try {
+      return await this.putBack(session, userId, turn, by);
+    } finally {
+      this.claims.delete(session.id);
     }
+  }
+
+  private async putBack(
+    session: CodingSession,
+    userId: string,
+    turn: number,
+    by: ActorContext,
+  ): Promise<{ turn: number; gitRef: string; files: string[] }> {
     const row = await getCheckpoint(this.deps.db, session.id, turn);
     if (!row) throw PerchError.notFound("checkpoint", { turn });
     const { link } = await this.linkFor(session, userId);
@@ -1050,83 +1346,119 @@ export class SessionService {
     input: { project: Project; userId: string; engine?: string; by: ActorContext },
     prompt: string,
   ): Promise<{ text: string; sessionId: string }> {
-    const session = await this.inlineSession(input);
-    if (this.rounds.has(session.id)) {
+    // Claimed by whose lane it is and not by its session, which there may not be yet: two first uses
+    // together each made one.
+    const lane = `${input.project.id} ${input.userId}`;
+    if (this.lanes.has(lane)) {
       throw PerchError.conflict("an inline edit is already running on this project");
     }
-    await this.allowTurn(session, input.by);
-    let engine: Engine;
+    this.lanes.add(lane);
     try {
-      engine = await this.engineFor(session, input.userId);
-    } catch (error) {
-      const failure = engineFailure(error);
-      await this.setStatus(session, "error", failure.message, input.by);
-      throw failure;
+      return await this.inLane(await this.inlineSession(input), input, prompt);
+    } finally {
+      this.lanes.delete(lane);
     }
-    await this.record(
-      session,
-      { type: "turn", text: prompt, mode: session.mode, userId: input.userId },
-      input.by,
-    );
-    await updateSession(this.deps.db, session.id, { turns: session.turns + 1 });
-    const running = await this.setStatus(session, "running", null, input.by);
-    const round: Round = {
-      engine,
-      userId: input.userId,
-      timer: null,
-      giveUp: null,
-      cancelled: false,
-    };
-    this.rounds.set(session.id, round);
-    let text = "";
+  }
+
+  /**
+   * A person is waiting for this one, so it is not waited for as a round in the pane is: not for
+   * longer than `inlineMs` without a word, the agent's start included, nor than twice that in all.
+   */
+  private async inLane(
+    session: CodingSession,
+    input: { userId: string; by: ActorContext },
+    prompt: string,
+  ): Promise<{ text: string; sessionId: string }> {
+    const claim = this.claim(session, "turn", "an inline edit is already running on this project");
+    const latest = Date.now() + 2 * this.inlineMs;
+    const slow = new PerchError("upstream_failed", "the agent did not answer in time");
+    let round: Round;
+    let gone: Promise<void>;
     try {
-      this.armInline(running, round);
-      const options = {
-        mode: running.mode,
-        userId: input.userId,
-        ...this.newServers(session.id),
-      };
-      for await (const event of engine.send(session.id, { text: prompt }, options)) {
-        if (event.type === "text") {
-          await this.hear(running, event.delta);
-          text += event.delta;
-          this.armInline(running, round);
-          continue;
+      const waiting = setTimeout(() => claim.stop.abort(), this.inlineMs);
+      try {
+        await this.allowTurn(session, input.by);
+        await unless(claim, this.engineFor(session, input.userId));
+      } catch (error) {
+        const failure = engineFailure(error);
+        // What the policy says no to has not failed: the lane is as it was.
+        if (failure.code !== "policy_violation") {
+          await this.move(session, "failed", failure.message, input.by);
         }
-        await this.record(running, event);
+        throw failure;
+      } finally {
+        clearTimeout(waiting);
+      }
+      const opened = this.known.get(session.id);
+      if (claim.stop.signal.aborted || !opened) {
+        await this.move(session, "failed", slow.message, input.by);
+        throw slow;
+      }
+      const turn = { text: prompt };
+      await this.recordTurn(session, turn, session.mode, input.userId, input.by);
+      round = this.newRound(opened, input.userId);
+      const mine = round;
+      gone = new Promise((resolve) => {
+        mine.abandon = async () => {
+          resolve();
+          await this.letGoOf(session.id);
+        };
+      });
+      this.rounds.set(session.id, round);
+      await this.move(session, "turn", null, input.by);
+    } finally {
+      this.claims.delete(session.id);
+    }
+    const arm = () => {
+      if (round.ending) return;
+      if (round.timer) clearTimeout(round.timer);
+      round.timer = setTimeout(
+        () => {
+          this.deps.log.warn({ sessionId: session.id }, "inline edit took too long; cancelling");
+          void this.interrupt(session, round, { kind: "failed", message: slow.message });
+        },
+        Math.max(0, Math.min(this.inlineMs, latest - Date.now())),
+      );
+      round.timer.unref?.();
+    };
+    let text = "";
+    const reading = async () => {
+      const options = { mode: session.mode, userId: input.userId };
+      for await (const event of this.play(session, round, { text: prompt }, options)) {
+        if (this.rounds.get(session.id) !== round || event.type === "done") return;
+        if (event.type === "error") throw new PerchError("upstream_failed", event.message);
+        if (event.type === "text") {
+          await this.hear(session, event.delta);
+          text += event.delta;
+        } else {
+          await this.record(session, event);
+        }
         if (event.type === "permission") {
           // Nobody is watching this round, and the edit belongs in the buffer, not on disk.
-          await engine.respondPermission(session.id, event.id, "deny", input.userId);
+          await round.engine.respondPermission(session.id, event.id, "deny", input.userId);
         } else if (event.type === "usage" && event.costUsd > 0) {
           await addCost(this.deps.db, session.id, event.costUsd);
-        } else if (event.type === "done") {
-          break;
-        } else if (event.type === "error") {
-          throw new PerchError("upstream_failed", event.message);
         }
-        this.armInline(running, round);
+        arm();
       }
-      if (round.cancelled) {
-        throw new PerchError("upstream_failed", "the agent did not answer in time");
-      }
-      // An engine that stopped without saying `done` has said all it is going to.
-      await this.letGo(running);
+    };
+    try {
+      arm();
+      await Promise.race([reading(), gone]);
+      if (round.ending) throw slow;
+      await this.record(session, { type: "done" });
+      await this.move(session, "finished", null, input.by);
+      return { text, sessionId: session.id };
     } catch (error) {
-      // The runner reconnected and forgot the session. The inline lane is long-lived, so without
-      // this it would stay broken forever; the next ⌘K re-opens it, as a pane round does.
-      if (error instanceof EngineError && error.code === "unknown_session") {
-        this.known.delete(session.id);
-      }
-      const failure = error instanceof PerchError ? error : engineFailure(error);
-      await this.record(running, { type: "error", message: failure.message }, input.by);
-      await this.setStatus(running, "error", failure.message, input.by);
+      const failure = round.ending ? slow : engineFailure(error);
+      await this.record(session, { type: "error", message: failure.message }, input.by);
+      await this.move(session, "failed", failure.message, input.by);
       throw failure;
     } finally {
-      if (round.timer) clearTimeout(round.timer);
-      this.rounds.delete(session.id);
+      quiet(round);
+      round.over = true;
+      if (this.rounds.get(session.id) === round) this.rounds.delete(session.id);
     }
-    await this.setStatus(running, "idle", null, input.by);
-    return { text, sessionId: session.id };
   }
 
   /** The project's inline session for this person, opened the first time ⌘K is used. */
@@ -1167,22 +1499,8 @@ export class SessionService {
     }
   }
 
-  /** A person is waiting on an inline round, so a quiet agent is cancelled sooner than a chat one. */
-  private armInline(session: CodingSession, round: Round): void {
-    if (round.timer) clearTimeout(round.timer);
-    round.timer = setTimeout(() => {
-      round.cancelled = true;
-      this.deps.log.warn({ sessionId: session.id }, "inline edit went silent; cancelling");
-      void round.engine.cancel(session.id).catch(() => {});
-    }, this.inlineMs);
-    round.timer.unref?.();
-  }
-
   close(): void {
-    for (const round of this.rounds.values()) {
-      if (round.timer) clearTimeout(round.timer);
-      if (round.giveUp) clearTimeout(round.giveUp);
-    }
+    for (const round of this.rounds.values()) quiet(round);
   }
 
   private wide(session: CodingSession): string[] {
@@ -1615,7 +1933,19 @@ export class SessionService {
     }
   }
 
+  /**
+   * The session's engine, with the session open on it. Opening one can take minutes, and goes on when
+   * whoever asked has stopped waiting; the next one to ask waits for the same.
+   */
   private async engineFor(session: CodingSession, userId: string): Promise<Engine> {
+    const going = this.opening.get(session.id);
+    if (going) return going;
+    const opening = this.openOn(session, userId).finally(() => this.opening.delete(session.id));
+    this.opening.set(session.id, opening);
+    return opening;
+  }
+
+  private async openOn(session: CodingSession, userId: string): Promise<Engine> {
     const { link } = await this.linkFor(session, userId);
     const as = runsAs(session, link);
     let engine: Engine;
@@ -1624,6 +1954,10 @@ export class SessionService {
     } catch (error) {
       throw engineFailure(error);
     }
+    // Open on another connection, that did not hand it on: the project's runner was set up again as
+    // a new one, and what the session had is on a machine nobody asks any more.
+    const held = this.known.get(session.id);
+    if (held && held.engine !== engine) await this.letGoOf(session.id);
     // The credential goes into the engine's environment and nowhere else (AGENTS.md §1.6) — and
     // so it is on the list of what the transcript may not carry, before the engine can say a word.
     const injected = await this.engineEnv(session, as);
@@ -1643,6 +1977,10 @@ export class SessionService {
     if (open && changed) this.untold.set(session.id, servers ?? []);
     if (!open) {
       this.untold.delete(session.id);
+      // As it is now: the round before this one may have been the first to have one.
+      const before = await this.get(session.id);
+      const resume = before?.engineSessionId;
+      let takes: SessionFileKind[] = [];
       try {
         const created = await engine.createSession({
           sessionId: session.id,
@@ -1660,74 +1998,208 @@ export class SessionService {
           ...(session.worktree ? { worktree: session.worktree } : {}),
           ...injected,
           ...(servers?.length ? { mcpServers: servers } : {}),
+          ...(resume ? { resume } : {}),
         });
-        if (created.engineSessionId && created.engineSessionId !== session.engineSessionId) {
+        takes = created.takes ?? [];
+        if (created.engineSessionId && created.engineSessionId !== resume) {
           await updateSession(this.deps.db, session.id, {
             engineSessionId: created.engineSessionId,
           });
         }
+        // A fork's first turn is not one of these: its agent starts afresh, and it is known to.
+        const had = resume ?? (session.forkedFromId ? null : "a conversation");
+        if (created.resumed === false && had && (before?.turns ?? 0) > 0) {
+          this.forgotten.add(session.id);
+        }
       } catch (error) {
         throw engineFailure(error);
       }
-      this.known.add(session.id);
+      this.known.set(session.id, { engine, runnerId: link.id, takes });
+      // Ended while it was being opened: nobody is going to send it anything.
+      if ((await this.get(session.id))?.status === "ended") {
+        await this.forget(session.id);
+        throw ENDED();
+      }
     }
     if (changed) this.told.set(session.id, which);
     return engine;
   }
 
   private armSilence(session: CodingSession, round: Round): void {
+    if (round.ending || round.over) return;
     if (round.timer) clearTimeout(round.timer);
-    if (round.giveUp) {
-      clearTimeout(round.giveUp);
-      round.giveUp = null;
-    }
     round.timer = setTimeout(() => {
       round.timer = null;
       if (this.pending.has(session.id)) return;
       this.deps.log.warn({ sessionId: session.id }, "session round went silent; cancelling");
-      round.cancelled = true;
-      void round.engine.cancel(session.id).catch(() => {});
-      // A cancel reaches the agent through its runner, so an engine whose runner has gone cannot
-      // be cancelled at all: the round would iterate for ever and the session would go on telling
-      // everybody it was running (task 4.10's chaos drill found exactly that). The cancel gets a
-      // moment to land, and then the round is ended from this side.
-      round.giveUp = setTimeout(() => {
-        void this.abandon(session, round);
-      }, GIVE_UP_MS);
-      round.giveUp.unref?.();
+      void this.interrupt(session, round, {
+        kind: "failed",
+        message: `the agent said nothing for ${minutes(this.silenceMs)}, so its round was ended`,
+      });
     }, this.silenceMs);
     round.timer.unref?.();
   }
 
+  /** A round that waits for a person waits for days, and not for ever: it holds a runner. */
+  private armPermission(session: CodingSession, round: Round): void {
+    if (round.timer) clearTimeout(round.timer);
+    round.timer = setTimeout(() => {
+      const days = Math.max(1, Math.round(this.permissionMs / (24 * 60 * 60_000)));
+      void this.interrupt(session, round, {
+        kind: "failed",
+        message: `nobody answered what the agent asked for ${days === 1 ? "a day" : `${days} days`}, so its round was ended`,
+      });
+    }, this.permissionMs);
+    round.timer.unref?.();
+  }
+
   /**
-   * Ends a round nothing is going to end: the engine went quiet and would not be cancelled. The
-   * session says what happened rather than sitting at `running`, and the next turn can start.
+   * Ends a round nothing else is going to end: its engine was told to stop and has not, or cannot be
+   * told. The engine is let go of with it, so that its agent goes and the next turn starts another.
    */
-  private async abandon(session: CodingSession, round: Round): Promise<void> {
-    // It may have finished on its own while the grace ran; the round map is the arbiter.
-    if (this.rounds.get(session.id) !== round) return;
-    this.rounds.delete(session.id);
-    this.pending.delete(session.id);
-    const message = "the agent stopped answering and its runner could not be reached";
+  private async giveUp(session: CodingSession, round: Round): Promise<void> {
+    // It may have finished on its own while the grace ran; the round itself is the arbiter.
+    if (round.over || this.rounds.get(session.id) !== round) return;
     this.deps.log.warn({ sessionId: session.id }, "session round abandoned");
+    const gone = this.letGoOf(session.id);
+    await this.end(session, round, {
+      kind: "failed",
+      message: "the agent stopped answering and its runner could not be reached",
+    });
+    await gone;
+  }
+
+  /**
+   * A round is over, and this is the one place where one ends (ADR-0213). `outcome` is what its
+   * engine says; when the engine had been told to stop, the round ends as what it was told for. A
+   * `done` that answers a Stop is a stopped round, and one that answers the watchdog a failed one.
+   */
+  private async end(session: CodingSession, round: Round, outcome: Outcome): Promise<void> {
+    if (round.over || this.rounds.get(session.id) !== round) return;
+    round.over = true;
+    // The engine has had its say. What follows is Perch's own work, and is not its silence.
+    quiet(round);
+    this.pending.delete(session.id);
+    let next: (() => void) | null = null;
     try {
-      await this.record(session, { type: "error", message });
-      await this.setStatus(session, "error", message);
+      next = await this.afterwards(session, round, round.ending ?? outcome);
     } catch (error) {
-      this.deps.log.error({ err: error, sessionId: session.id }, "abandoning the round failed");
+      this.deps.log.error({ err: error, sessionId: session.id }, "a round's end was not handled");
+      const message = error instanceof Error ? error.message : String(error);
+      await this.move(session, "failed", message).catch(() => session);
+    } finally {
+      if (this.rounds.get(session.id) === round) {
+        this.rounds.delete(session.id);
+        this.pending.delete(session.id);
+      }
+    }
+    // Once the slot is free: what is sent is a turn like any other.
+    if (next && round.ending === null) next();
+  }
+
+  /** What a round's end is for the session, and what Perch does with what the round wrote. */
+  private async afterwards(
+    session: CodingSession,
+    round: Round,
+    outcome: Outcome,
+  ): Promise<(() => void) | null> {
+    if (outcome.kind === "finished") {
+      await this.record(session, { type: "done" });
+      // It stays `running` until Perch is done with it too, and takes no turn before that. One whose
+      // agent was done without the answer it had asked for goes on from `needs_you` too.
+      const now = await getSession(this.deps.db, session.id);
+      if (now?.status === "needs_you") await this.move(session, "after");
+    } else if (outcome.kind === "stopped") {
+      await this.record(session, { type: "done", stopped: true });
+      await this.move(session, "stopped");
+    } else {
+      await this.record(session, { type: "error", message: outcome.message });
+      await this.move(session, "failed", outcome.message);
+    }
+    await this.keepRound(session);
+    // The project's own tests on what this round wrote, with a failure fed back as the next turn
+    // (task 3.18), and the push of a review's answer. Before auto-settle, because a session that has
+    // ended cannot be told anything — and only for a round that was done: an agent that errored has a
+    // different problem from a failing test, and one that was stopped is not to be sent back to work.
+    let held: boolean | (() => void) = false;
+    const after = await getSession(this.deps.db, session.id);
+    if (outcome.kind === "finished" && !round.ending && after?.status === "running") {
+      try {
+        held = (await this.roundEnd?.(after, round.stop.signal)) ?? false;
+      } catch (error) {
+        this.deps.log.warn({ err: error, sessionId: session.id }, "the round-end hook failed");
+      }
+    }
+    // Stopped during all that. Said of a round that had failed too: whoever stopped it is done with
+    // it, and a session nobody watches ends then.
+    const stopped = outcome.kind === "stopped" || isStopped(round);
+    if (stopped) {
+      if (outcome.kind !== "stopped") await this.move(session, "stopped");
+    } else if (outcome.kind === "finished") {
+      const now = await getSession(this.deps.db, session.id);
+      if (now?.status === "running") await this.move(session, "finished");
+    }
+    // Auto-settle: a background run that finished with nothing waiting on a person lets its
+    // session go, so a runner is not held open by a conversation nobody is having.
+    //
+    // An unattended session always settles (ADR-0133). A session the board opened belongs to
+    // the card rather than to a person at a keyboard, and its ending is what moves the card to
+    // review — a session that never ends is a card that never moves. A race entrant is the same
+    // thing: its ending is what gets it measured and compared (task 3.16).
+    if (stopped) {
+      if (session.unattended) await this.move(session, "ended", STOPPED);
+    } else if (outcome.kind === "finished" && !held) {
+      const project = await getProject(this.deps.db, session.workspaceId, session.projectId);
+      if (session.unattended || project?.config.background?.autoSettle) await this.settle(session);
+    }
+    return typeof held === "function" ? held : null;
+  }
+
+  /**
+   * One round on the engine: its events. When the engine turns out not to have the session — its
+   * agent died or was closed for being idle, or its runner was started again — the session is opened
+   * once more and the turn sent to that, so what somebody typed after lunch is not lost. A round that
+   * was ended before its turn had gone is sent nothing: its engine had nothing to stop.
+   */
+  private async *play(
+    session: CodingSession,
+    round: Round,
+    turn: EngineTurn,
+    options: SendOptions,
+  ): AsyncGenerator<EngineEvent> {
+    for (let again = false; !isCalledOff(round); again = true) {
+      if (this.forgotten.delete(session.id) && session.kind !== "inline") {
+        const id = `note-${crypto.randomUUID()}`;
+        yield { type: "tool_call", id, name: "note", args: FORGOTTEN };
+        yield { type: "tool_result", id, output: FORGOTTEN };
+      }
+      if (isCalledOff(round)) return;
+      let said = false;
+      try {
+        const sent = { ...options, ...this.newServers(session.id) };
+        for await (const event of round.engine.send(session.id, turn, sent)) {
+          said = true;
+          yield event;
+        }
+        return;
+      } catch (error) {
+        if (!isUnknownSession(error)) throw error;
+        this.known.delete(session.id);
+        if (said || again || round.ending) throw error;
+      }
+      round.engine = await this.engineFor(session, round.userId);
     }
   }
 
   private async runRound(
     session: CodingSession,
     round: Round,
-    turn: UserTurn,
+    turn: EngineTurn,
     mode: SessionMode,
     reasoning: SessionReasoning,
   ): Promise<void> {
-    let ended = false;
     // The project's background policy (task 2.18, ADR-0111): which tools may run with nobody
-    // watching, and whether the session lets itself go once the round is over.
+    // watching.
     const project = await getProject(this.deps.db, session.workspaceId, session.projectId);
     const background = project?.config.background ?? {};
     const tools = new Map<string, Span>();
@@ -1752,131 +2224,84 @@ export class SessionService {
       },
       async (round_) => {
         try {
-          this.armSilence(session, round);
-          for await (const event of round.engine.send(session.id, turn, {
-            userId: round.userId,
-            mode,
-            ...(reasoning === "auto" ? {} : { reasoning }),
-            ...this.newServers(session.id),
-          })) {
-            // Abandoned meanwhile: the session has moved on, and what this round says is not its.
-            if (this.rounds.get(session.id) !== round) return;
-            if (event.type === "text") {
-              await this.hear(session, event.delta);
-              this.armSilence(session, round);
-              continue;
-            }
-            const { seq, event: written } = await this.record(session, event);
-            if (this.rounds.get(session.id) !== round) return;
-            // A trace is exported, so it gets what the transcript got.
-            traceEvent(round_, tools, written);
-            if (event.type === "permission") {
-              if (unattended(background.unattended, event.tool)) {
-                // Answered by the project's own policy, and the transcript says so rather than
-                // pretending a person pressed Allow.
-                await this.record(session, {
-                  type: "tool_result",
-                  id: event.id,
-                  output: `allowed without asking: ${event.tool} is unattended in this project`,
-                });
-                await round.engine
-                  .respondPermission(session.id, event.id, "allow", round.userId)
-                  .catch(() => {});
-                this.armSilence(session, round);
-                continue;
-              }
-              this.pending.set(session.id, { id: event.id, tool: event.tool, seq });
-              if (round.timer) clearTimeout(round.timer);
-              round.timer = null;
-              await this.setStatus(session, "needs_you");
-              continue;
-            }
-            this.armSilence(session, round);
-            if (event.type === "usage" && event.costUsd > 0) {
-              await addCost(this.deps.db, session.id, event.costUsd);
-            } else if (event.type === "done") {
-              ended = true;
-              await this.setStatus(session, "idle");
-              break;
-            } else if (event.type === "error") {
-              ended = true;
-              await this.setStatus(session, "error", event.message);
-              break;
-            }
-          }
-          // Ended from outside meanwhile, and its engine fell silent without a word: the same.
-          if (this.rounds.get(session.id) !== round) return;
-          if (!ended) {
-            await this.record(session, { type: "done" });
-            await this.setStatus(session, "idle");
-          }
-          // The engine has had its say. What follows is Perch's own work, and is not its silence.
-          if (round.timer) clearTimeout(round.timer);
-          round.timer = null;
-          if (round.giveUp) clearTimeout(round.giveUp);
-          round.giveUp = null;
-          await this.keepRound(session);
-          // Auto-settle: a background run that finished with nothing waiting on a person lets its
-          // session go, so a runner is not held open by a conversation nobody is having.
-          //
-          // An unattended session always settles (ADR-0133). A session the board opened belongs to
-          // the card rather than to a person at a keyboard, and its ending is what moves the card to
-          // review — a session that never ends is a card that never moves. A race entrant is the same
-          // thing: its ending is what gets it measured and compared (task 3.16).
-          // The project's own tests on what this round wrote, with a failure fed back as the next
-          // turn (task 3.18). It answers before auto-settle, because a session that has ended cannot
-          // be told anything — and only for a round that finished cleanly: an agent that errored, or
-          // one parked on a permission, has a different problem from a failing test, and one that was
-          // stopped is not to be sent back to work.
-          let held = false;
-          const after = await getSession(this.deps.db, session.id);
-          if (after?.status === "idle" && !round.cancelled) {
-            try {
-              held = (await this.roundEnd?.(after)) ?? false;
-            } catch (error) {
-              this.deps.log.warn(
-                { err: error, sessionId: session.id },
-                "the round-end hook failed",
-              );
-            }
-          }
-          const settles = background.autoSettle || session.unattended;
-          // Stopped while its tests ran: whatever they came to, nobody is waiting for it.
-          const stopped = held && round.cancelled;
-          if (settles && (!held || stopped) && !this.pending.has(session.id)) {
-            const fresh = await getSession(this.deps.db, session.id);
-            if (fresh && (stopped || fresh.status === "idle")) await this.setStatus(fresh, "ended");
-          }
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          this.deps.log.warn({ err: error, sessionId: session.id }, "session round failed");
-          if (error instanceof EngineError && error.code === "unknown_session") {
-            this.known.delete(session.id);
-          }
-          if (this.rounds.get(session.id) !== round) return;
-          try {
-            await this.record(session, { type: "error", message });
-            await this.setStatus(session, "error", message);
-          } catch (inner) {
-            this.deps.log.error(
-              { err: inner, sessionId: session.id },
-              "could not record the failure",
-            );
-          }
-          await this.keepRound(session);
+          const outcome = await this.follow(
+            session,
+            round,
+            background.unattended,
+            (event) => traceEvent(round_, tools, event),
+            this.play(session, round, turn, {
+              userId: round.userId,
+              mode,
+              ...(reasoning === "auto" ? {} : { reasoning }),
+            }),
+          );
+          await this.end(session, round, outcome);
         } finally {
           // A tool the engine never finished is still a span that has to end.
           for (const open of tools.values()) open.end();
           round_.end();
-          if (round.timer) clearTimeout(round.timer);
-          if (round.giveUp) clearTimeout(round.giveUp);
-          if (this.rounds.get(session.id) === round) {
-            this.rounds.delete(session.id);
-            this.pending.delete(session.id);
-          }
         }
       },
     );
+  }
+
+  /** Reads a round's events to its end, and answers how its engine says it went. */
+  private async follow(
+    session: CodingSession,
+    round: Round,
+    allowed: readonly string[] | undefined,
+    trace: (event: SessionEvent) => void,
+    events: AsyncIterable<EngineEvent>,
+  ): Promise<Outcome> {
+    // Ended from this side meanwhile: the session has moved on, and what this round says is not its.
+    const isOver = () => round.over || this.rounds.get(session.id) !== round;
+    try {
+      this.armSilence(session, round);
+      for await (const event of events) {
+        if (isOver()) break;
+        if (event.type === "done") break;
+        if (event.type === "error") {
+          trace(event);
+          return { kind: "failed", message: event.message };
+        }
+        if (event.type === "text") {
+          await this.hear(session, event.delta);
+          this.armSilence(session, round);
+          continue;
+        }
+        const { seq, event: written } = await this.record(session, event);
+        if (isOver()) break;
+        // A trace is exported, so it gets what the transcript got.
+        trace(written);
+        if (event.type === "permission" && !round.ending) {
+          if (unattended(allowed, event.tool)) {
+            // Answered by the project's own policy, and the transcript says so rather than
+            // pretending a person pressed Allow.
+            await this.record(session, {
+              type: "tool_result",
+              id: event.id,
+              output: `allowed without asking: ${event.tool} is unattended in this project`,
+            });
+            await round.engine
+              .respondPermission(session.id, event.id, "allow", round.userId)
+              .catch(() => {});
+          } else {
+            this.pending.set(session.id, { id: event.id, tool: event.tool, seq });
+            this.armPermission(session, round);
+            await this.move(session, "asked");
+            continue;
+          }
+        }
+        this.armSilence(session, round);
+        if (event.type === "usage" && event.costUsd > 0) {
+          await addCost(this.deps.db, session.id, event.costUsd);
+        }
+      }
+      return { kind: "finished" };
+    } catch (error) {
+      this.deps.log.warn({ err: error, sessionId: session.id }, "session round failed");
+      return { kind: "failed", message: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   /**
@@ -1893,43 +2318,60 @@ export class SessionService {
     }
   }
 
-  private async setStatus(
+  /**
+   * Makes a move of the session's life, and says so on the bus. A move that is not one from where the
+   * session is by now is not made: an ended session is not brought back by a round, or a turn, that
+   * was on its way when it ended. Answers with the row as it is.
+   */
+  private async move(
     session: CodingSession,
-    status: SessionStatus,
+    move: SessionMove,
     message: string | null = null,
     by?: ActorContext,
   ): Promise<CodingSession> {
-    // Only while it is still going: an ended session is not brought back by a round, or a turn, that
-    // was on its way when it ended.
-    const updated = await updateLiveSession(this.deps.db, session.id, {
-      status,
-      // Read by the card in a channel, a notification and the Bot API: no more of a secret in it
-      // than in the transcript.
-      statusMessage: message === null ? null : redact(message, this.secrets.get(session.id) ?? []),
-      ...(status === "ended" ? { endedAt: new Date() } : {}),
-    });
+    // Read by the card in a channel, a notification and the Bot API: no more of a secret in it
+    // than in the transcript.
+    const said = message === null ? null : redact(message, this.secrets.get(session.id) ?? []);
+    const updated = await moveSession(this.deps.db, session.id, move, said);
     if (!updated) return (await getSession(this.deps.db, session.id)) ?? session;
-    if (status === "ended") this.forget(session.id);
-    await this.announce(session, status, by);
+    // Before anybody hears it: what the agent had running is gone by the time its directory goes.
+    if (updated.status === "ended") await this.forget(session.id);
+    await this.announce(session, updated.status, by);
     return updated;
   }
 
   /**
-   * Nothing more will arrive for it: its engine handle, its redaction list (which holds the secret
+   * Nothing more will arrive for it: its engine's session, its redaction list (which holds the secret
    * values) and any permission nobody answered are let go of.
    */
-  private forget(sessionId: string): void {
-    this.known.delete(sessionId);
+  private async forget(sessionId: string): Promise<void> {
+    this.pending.delete(sessionId);
     this.told.delete(sessionId);
     this.untold.delete(sessionId);
+    this.forgotten.delete(sessionId);
+    await this.letGoOf(sessionId);
     this.secrets.delete(sessionId);
     this.held.delete(sessionId);
-    this.pending.delete(sessionId);
+  }
+
+  /**
+   * Ends the session's agent, with what it started. The next turn, when there is one, opens it again.
+   * A runner that is away does it when it is back, or by itself half an hour later.
+   */
+  private async letGoOf(sessionId: string): Promise<void> {
+    const opened = this.known.get(sessionId);
+    this.known.delete(sessionId);
+    if (!opened?.engine.close) return;
+    try {
+      await atMost(GIVE_UP_MS, opened.engine.close(sessionId));
+    } catch (error) {
+      this.deps.log.warn({ err: error, sessionId }, "an agent was not told that it is done");
+    }
   }
 
   private async announce(
     session: CodingSession,
-    status: SessionStatus,
+    status: CodingSession["status"],
     by?: ActorContext,
   ): Promise<void> {
     await this.deps.bus.publish(
@@ -2033,7 +2475,11 @@ export class SessionService {
         );
         break;
       case "done":
-        await bus.publish("session.done", base, wide);
+        await bus.publish(
+          "session.done",
+          { ...base, ...(event.stopped ? { stopped: true as const } : {}) },
+          wide,
+        );
         break;
       case "error":
         await bus.publish("session.error", { ...base, message: event.message }, wide);
