@@ -1,0 +1,1 @@
+ALTER TABLE "bots" ADD COLUMN "own_brain" jsonb;

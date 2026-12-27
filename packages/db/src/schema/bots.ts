@@ -70,8 +70,13 @@ export const bots = pgTable(
      * sandbox instead of a model. Null for every other kind of bot.
      */
     code: text("code"),
-    /** What was wrong with its files the last time they were read; null when they were fine. */
+    /**
+     * Why a sync switched it off: its files stopped making sense, or are gone. Null when nothing is
+     * wrong, and null on a bot a person switched off, which no sync turns on again (ADR-0212).
+     */
     sourceError: text("source_error"),
+    /** The brain somebody here gave a bot whose file names another; kept over every sync. */
+    ownBrain: jsonb("own_brain").$type<BotSpec["brain"]>(),
     ...timestamps(),
   },
   (t) => [

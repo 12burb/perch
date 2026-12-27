@@ -1,13 +1,18 @@
 /**
  * Spec bots, synced from a project's repository (spec §5.3 "hot-reload on push"; task 3.1).
  *
- * The repository is the source of truth. A sync reads `bots/<handle>/` on the project's runner,
- * turns each directory into a bot, and makes the workspace's bots match: new directories become
- * bots, changed ones are rewritten, and a directory that is gone takes its bot with it. A bot made
- * in the Forge is never touched — this service only ever looks at rows that name this project.
+ * The repository is the source of truth for what a bot is. A sync reads `bots/<handle>/` on the
+ * project's runner, turns each directory into a bot, and makes the workspace's bots match: new
+ * directories become bots, changed ones are rewritten, and one whose directory is gone is switched
+ * off. What people gave a bot stays theirs (ADR-0212): the channels it is in, a switch they turned
+ * off, a brain they chose. So does the bot itself, until somebody deletes it. A bot made in the Forge
+ * is never touched — this service only ever looks at rows that name this project.
  *
- * A directory Perch cannot read is not a reason to lose the rest: the error is kept on the row, the
- * bot is paused, and every other bot in the repository still syncs.
+ * Everything is read before anything is written, from the project's default branch only. A read that
+ * failed says nothing about what is in the repository, so whatever it was about stays as it is.
+ *
+ * A directory that does not make a bot is not a reason to lose the rest: the error is kept on the
+ * row, the bot is paused, and every other bot in the repository still syncs.
  */
 
 import {
@@ -23,16 +28,23 @@ import {
   type SpecBotFiles,
 } from "@perch/bots/spec";
 import type { Bot, Db, NewBot, Project } from "@perch/db";
-import { fsReadResultSchema, type RunnerLink } from "@perch/events";
+import {
+  fsListResultSchema,
+  fsReadResultSchema,
+  gitStatusResultSchema,
+  type RunnerLink,
+} from "@perch/events";
 import { can } from "@perch/policy";
+import { isUniqueViolation, PerchError } from "../errors.ts";
 import type { Logger } from "../logging.ts";
 import { findBotByHandle, insertBot, listSpecBots, updateBot } from "../repos/bots.ts";
+import { handleTaken } from "../repos/users.ts";
 import { findMembership } from "../repos/workspaces.ts";
 import type { BotsService } from "./bots.ts";
 import { runnerCall } from "./runners.ts";
 
-/** Files bigger than this are not a bot definition; a repository is not asked to prove it. */
-const MAX_BOT_FILE_BYTES = 200_000;
+/** A skill bigger than this is not one; a repository is not asked to prove it. */
+const MAX_SKILL_FILE_BYTES = 200_000;
 /** How many bot directories one sync reads. */
 const MAX_BOTS = 50;
 /** How many skills one bot may carry, matching `botSpecSchema`. */
@@ -41,7 +53,7 @@ const MAX_SKILLS = 20;
 export type SpecBotsDeps = {
   db: Db;
   /** A synced bot's `schedule` triggers become cron jobs like any other bot's (task 2.6). */
-  bots: Pick<BotsService, "reschedule" | "remove">;
+  bots: Pick<BotsService, "reschedule">;
   log: Logger;
 };
 
@@ -49,14 +61,27 @@ export type SpecBotsDeps = {
 export type SpecBotSync = {
   added: string[];
   updated: string[];
+  /** Switched off, because their directory is gone from the repository. */
   removed: string[];
-  /** A directory that could not be read, and why. Nothing else in the repository is held up by it. */
+  /** What could not be read or done, and why. Nothing else in the repository is held up by it. */
   failed: { handle: string; error: string }[];
 };
 
 type Ctx = { workspaceId: string; userId: string; projectId: string };
 
 type Entry = { name: string; type: "file" | "dir" | "symlink" | "other"; size: number };
+
+/** What one directory under `bots/` turned out to be. */
+type Found =
+  | { kind: "bot"; bot: SpecBot }
+  /** Its files do not make a bot. */
+  | { kind: "wrong"; error: string }
+  /** The runner did not hand its files over, so nothing is known about it. */
+  | { kind: "unread"; error: string }
+  /** No `bot.yaml`, which means it is not a bot. */
+  | { kind: "none" };
+
+const NOT_DEFAULT_BRANCH = "not_default_branch";
 
 export class SpecBotsService {
   constructor(private readonly deps: SpecBotsDeps) {}
@@ -71,77 +96,149 @@ export class SpecBotsService {
   }
 
   private async list(link: RunnerLink, ctx: Ctx, at: string): Promise<Entry[]> {
-    const raw = (await runnerCall(link, "fs.list", {
+    const raw = await runnerCall(link, "fs.list", {
       workspace_id: ctx.workspaceId,
       user_id: ctx.userId,
       project: ctx.projectId,
       path: at,
-    }).catch(() => null)) as {
-      entries?: { name?: unknown; type?: unknown; size?: unknown }[];
-    } | null;
-    const out: Entry[] = [];
-    for (const entry of raw?.entries ?? []) {
-      const name = typeof entry.name === "string" ? entry.name : "";
-      if (!name) continue;
-      const type =
-        entry.type === "dir" || entry.type === "symlink" || entry.type === "other"
-          ? entry.type
-          : "file";
-      out.push({ name, type, size: typeof entry.size === "number" ? entry.size : 0 });
-    }
-    return out;
+    });
+    return fsListResultSchema.parse(raw).entries;
   }
 
-  private async read(link: RunnerLink, ctx: Ctx, path: string): Promise<string | null> {
-    const raw = await runnerCall(link, "fs.read", {
-      workspace_id: ctx.workspaceId,
-      user_id: ctx.userId,
-      project: ctx.projectId,
-      path,
-    })
-      .then((answer) => fsReadResultSchema.parse(answer))
-      .catch(() => null);
-    if (!raw || raw.encoding === "base64") return null;
+  /** The text of a file that is there. One that is not text, or not whole, is not a bot's file. */
+  private async read(link: RunnerLink, ctx: Ctx, path: string): Promise<string> {
+    const raw = fsReadResultSchema.parse(
+      await runnerCall(link, "fs.read", {
+        workspace_id: ctx.workspaceId,
+        user_id: ctx.userId,
+        project: ctx.projectId,
+        path,
+      }),
+    );
+    if (raw.encoding === "base64") throw new SpecBotError(path, "is not text");
+    if (raw.truncated) throw new SpecBotError(path, "is too large to be read whole");
     return raw.content;
   }
 
   /** Every `skills/**\/SKILL.md` under one bot, two directories deep, which is as deep as it goes. */
-  private async skillsOf(link: RunnerLink, ctx: Ctx, dir: string): Promise<SpecBotFiles["skills"]> {
-    const root = `${SPEC_BOTS_DIR}/${dir}/${SPEC_SKILLS_DIR}`;
+  private async skillsOf(
+    link: RunnerLink,
+    ctx: Ctx,
+    dir: string,
+  ): Promise<{ path: string; text: string }[]> {
     const out: { path: string; text: string }[] = [];
-    for (const entry of await this.list(link, ctx, root)) {
-      if (out.length >= MAX_SKILLS) break;
-      const at = `${root}/${entry.name}`;
-      if (entry.type === "file" && entry.name.toUpperCase() === "SKILL.MD") {
-        const text = await this.read(link, ctx, at);
-        if (text !== null) out.push({ path: `${SPEC_SKILLS_DIR}/${entry.name}`, text });
+    const add = async (at: string, entry: Entry) => {
+      if (entry.type !== "file" || entry.name.toUpperCase() !== "SKILL.MD") return;
+      const path = `${dir}/${at}/${entry.name}`;
+      if (entry.size > MAX_SKILL_FILE_BYTES)
+        throw new SpecBotError(path, "is too large for a skill");
+      if (out.length >= MAX_SKILLS) {
+        throw new SpecBotError(path, `is one skill too many: a bot has at most ${MAX_SKILLS}`);
+      }
+      out.push({ path: `${at}/${entry.name}`, text: await this.read(link, ctx, path) });
+    };
+    for (const entry of await this.list(link, ctx, `${dir}/${SPEC_SKILLS_DIR}`)) {
+      if (entry.type !== "dir") {
+        await add(SPEC_SKILLS_DIR, entry);
         continue;
       }
-      if (entry.type !== "dir") continue;
-      for (const inner of await this.list(link, ctx, at)) {
-        if (inner.type !== "file" || inner.name.toUpperCase() !== "SKILL.MD") continue;
-        if (inner.size > MAX_BOT_FILE_BYTES) continue;
-        const text = await this.read(link, ctx, `${at}/${inner.name}`);
-        if (text !== null) {
-          out.push({ path: `${SPEC_SKILLS_DIR}/${entry.name}/${inner.name}`, text });
-        }
-      }
+      const at = `${SPEC_SKILLS_DIR}/${entry.name}`;
+      for (const inner of await this.list(link, ctx, `${dir}/${at}`)) await add(at, inner);
     }
     return out;
   }
 
-  /** Reads one bot directory. `null` when there is no `bot.yaml`, which means it is not a bot. */
-  private async readBot(link: RunnerLink, ctx: Ctx, dir: string): Promise<SpecBot | null> {
-    const yaml = await this.read(link, ctx, `${SPEC_BOTS_DIR}/${dir}/${SPEC_BOT_FILE}`);
-    if (yaml === null) return null;
-    const systemMd = await this.read(link, ctx, `${SPEC_BOTS_DIR}/${dir}/${SPEC_PERSONA_FILE}`);
-    const code = await this.read(link, ctx, `${SPEC_BOTS_DIR}/${dir}/${SPEC_CODE_FILE}`);
-    return parseSpecBot(dir, {
+  /**
+   * One bot directory's files, or null when it has no `bot.yaml`. What is there is decided by the
+   * listing: a file that is listed and cannot be read is an error, never a file that is not there.
+   */
+  private async filesOf(link: RunnerLink, ctx: Ctx, dir: string): Promise<SpecBotFiles | null> {
+    const entries = await this.list(link, ctx, dir);
+    const read = async (name: string) =>
+      entries.some((one) => one.name === name && one.type !== "dir")
+        ? await this.read(link, ctx, `${dir}/${name}`)
+        : undefined;
+    const yaml = await read(SPEC_BOT_FILE);
+    if (yaml === undefined) return null;
+    return {
       yaml,
-      ...(systemMd === null ? {} : { systemMd }),
-      ...(code === null ? {} : { code }),
-      skills: await this.skillsOf(link, ctx, dir),
-    });
+      systemMd: await read(SPEC_PERSONA_FILE),
+      code: await read(SPEC_CODE_FILE),
+      skills: entries.some((one) => one.name === SPEC_SKILLS_DIR && isFolder(one))
+        ? await this.skillsOf(link, ctx, dir)
+        : [],
+    };
+  }
+
+  private async find(link: RunnerLink, ctx: Ctx, name: string): Promise<Found> {
+    let files: SpecBotFiles | null;
+    try {
+      files = await this.filesOf(link, ctx, `${SPEC_BOTS_DIR}/${name}`);
+    } catch (error) {
+      return error instanceof SpecBotError
+        ? { kind: "wrong", error: error.message }
+        : { kind: "unread", error: `could not be read, so nothing was changed: ${reason(error)}` };
+    }
+    if (!files) return { kind: "none" };
+    try {
+      return { kind: "bot", bot: parseSpecBot(name, files) };
+    } catch (error) {
+      return { kind: "wrong", error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /** Every directory under `bots/`, by its path. Throws when the runner cannot say which there are. */
+  private async findAll(link: RunnerLink, ctx: Ctx): Promise<Map<string, Found>> {
+    const found = new Map<string, Found>();
+    const root = await this.list(link, ctx, ".");
+    if (!root.some((one) => one.name === SPEC_BOTS_DIR && isFolder(one))) return found;
+    for (const entry of await this.list(link, ctx, SPEC_BOTS_DIR)) {
+      if (entry.type !== "dir") continue;
+      found.set(
+        `${SPEC_BOTS_DIR}/${entry.name}`,
+        found.size < MAX_BOTS
+          ? await this.find(link, ctx, entry.name)
+          : { kind: "unread", error: `was not read: a project has at most ${MAX_BOTS} bots` },
+      );
+    }
+    return found;
+  }
+
+  /** Bots are what the default branch says; any other one is somebody's work in progress. */
+  private async requireDefaultBranch(link: RunnerLink, ctx: Ctx, project: Project): Promise<void> {
+    const { branch } = gitStatusResultSchema.parse(
+      await runnerCall(link, "git.status", {
+        workspace_id: ctx.workspaceId,
+        user_id: ctx.userId,
+        project: ctx.projectId,
+      }),
+    );
+    if (branch === project.defaultBranch) return;
+    throw PerchError.conflict(
+      `this project's bots are the ones on ${project.defaultBranch}, and ${branch ?? "no branch"} is checked out: nothing was changed`,
+      { reason: NOT_DEFAULT_BRANCH, branch, default_branch: project.defaultBranch },
+    );
+  }
+
+  /**
+   * The sync a push brings (spec §5.3 "hot-reload on push"), or null when the push was not of what
+   * the bots are read from. It never fails the push: what went wrong is in the report.
+   */
+  async afterPush(
+    link: RunnerLink,
+    project: Project,
+    userId: string,
+    branch: string,
+  ): Promise<SpecBotSync | null> {
+    if (branch !== project.defaultBranch) return null;
+    try {
+      return await this.sync(link, project, userId);
+    } catch (error) {
+      if (error instanceof PerchError && error.details?.reason === NOT_DEFAULT_BRANCH) return null;
+      this.deps.log.warn({ err: error, projectId: project.id }, "spec bots did not sync");
+      const failed = [{ handle: SPEC_BOTS_DIR, error: `was not read: ${reason(error)}` }];
+      return { added: [], updated: [], removed: [], failed };
+    }
   }
 
   /**
@@ -150,115 +247,118 @@ export class SpecBotsService {
    */
   async sync(link: RunnerLink, project: Project, userId: string): Promise<SpecBotSync> {
     const ctx: Ctx = { workspaceId: project.workspaceId, userId, projectId: project.id };
+    await this.requireDefaultBranch(link, ctx, project);
+    const found = await this.findAll(link, ctx);
+    // Somebody may have switched branches while the files were read.
+    await this.requireDefaultBranch(link, ctx, project);
+
     // Who is syncing decides what the sync may do, as it does in the Forge (ADR-0096): a bot the
     // whole workspace can talk to, or one that directs others, is an admin's to make, and a bot
     // somebody else made is theirs or an admin's to change. The file does not get a say in that.
     const admin = await this.answersForBots(project.workspaceId, userId);
+    const mine = (bot: Bot) => admin || bot.ownerId === userId;
     const existing = await listSpecBots(this.deps.db, project.id);
     const byPath = new Map<string, Bot>(existing.map((bot) => [bot.sourcePath ?? bot.handle, bot]));
+    /** Bots whose directory is gone. A new directory with the handle of one is that one, renamed. */
+    const gone = new Map<string, Bot>();
+    for (const [path, bot] of byPath) {
+      if ((found.get(path)?.kind ?? "none") === "none") gone.set(bot.handle.toLowerCase(), bot);
+    }
     const report: SpecBotSync = { added: [], updated: [], removed: [], failed: [] };
-    const seen = new Set<string>();
 
-    const dirs = (await this.list(link, ctx, SPEC_BOTS_DIR))
-      .filter((entry) => entry.type === "dir")
-      .slice(0, MAX_BOTS);
-
-    for (const entry of dirs) {
-      const path = `${SPEC_BOTS_DIR}/${entry.name}`;
-      const was = byPath.get(path);
-      let parsed: SpecBot | null = null;
-      try {
-        parsed = await this.readBot(link, ctx, entry.name);
-      } catch (error) {
-        const message =
-          error instanceof SpecBotError || error instanceof Error ? error.message : String(error);
-        report.failed.push({ handle: entry.name, error: message });
+    for (const [path, one] of found) {
+      if (one.kind === "none") continue;
+      if (one.kind !== "bot") {
+        const was = byPath.get(path);
+        report.failed.push({ handle: path.slice(SPEC_BOTS_DIR.length + 1), error: one.error });
         // A bot whose files stopped making sense stops answering, and says why on its row.
-        if (was) {
-          seen.add(path);
-          const row = await updateBot(this.deps.db, was.id, {
-            status: "paused",
-            sourceError: message,
-          });
-          if (row) await this.deps.bots.reschedule(row);
-        }
+        if (one.kind === "wrong" && was && mine(was)) await this.switchOff(was, one.error);
         continue;
       }
-      if (!parsed) continue;
-      seen.add(path);
+      const parsed = one.bot;
+      let was = byPath.get(path);
+      if (!was) {
+        was = gone.get(parsed.handle);
+        gone.delete(parsed.handle);
+      }
 
-      const values: Partial<NewBot> = {
+      const values = {
         handle: parsed.handle,
         name: parsed.name,
         level: parsed.level,
         code: parsed.code,
-        spec: parsed.spec,
+        // The brain somebody gave it here is not the file's to take back.
+        spec: was?.ownBrain ? { ...parsed.spec, brain: was.ownBrain } : parsed.spec,
         // A file that does not say is as wide as its syncer may make it; one that asks for more
         // than that gets less, and the report says so.
         visibility: admin ? (parsed.visibility ?? "workspace") : "private",
         orchestrator: admin && parsed.orchestrator,
         budget: parsed.budget,
-        status: "active",
+        // A sync turns on what a sync turned off, which is what the error on the row says.
+        status: was && was.sourceError === null ? was.status : "active",
         sourceProjectId: project.id,
         sourcePath: path,
         sourceError: null,
-      };
+      } satisfies Partial<NewBot>;
       const narrowed = !admin && (parsed.visibility === "workspace" || parsed.orchestrator);
       const narrowedNote = {
         handle: parsed.handle,
         error: `@${parsed.handle} is private: a bot the whole workspace talks to, or an orchestrator, is an admin's to make`,
       };
 
-      if (was) {
-        // Somebody else's bot is theirs or an admin's to change, from a repository as in the
-        // Forge. Its reach is not this sync's to judge, so only the rest of the file is compared.
-        if (!admin && was.ownerId !== userId) {
-          const rest = { ...values, visibility: was.visibility, orchestrator: was.orchestrator };
-          if (changed(was, rest)) {
-            report.failed.push({
-              handle: was.handle,
-              error: `@${was.handle} is somebody else's: their sync or an admin's changes it`,
-            });
-          }
-          continue;
+      // Somebody else's bot is theirs or an admin's to change, from a repository as in the Forge.
+      // Its reach is not this sync's to judge, so only the rest of the file is compared.
+      if (was && !mine(was)) {
+        const rest = { ...values, visibility: was.visibility, orchestrator: was.orchestrator };
+        if (changed(was, rest)) {
+          report.failed.push({
+            handle: was.handle,
+            error: `@${was.handle} is somebody else's: their sync or an admin's changes it`,
+          });
         }
+        continue;
+      }
+      if (was && !changed(was, values)) {
         if (narrowed) report.failed.push(narrowedNote);
-        if (!changed(was, values)) continue;
-        const row = await updateBot(this.deps.db, was.id, values);
-        if (row) await this.deps.bots.reschedule(row);
-        report.updated.push(parsed.handle);
         continue;
       }
       // A handle is a name people type; a repository may not take one the workspace already uses.
-      const taken = await findBotByHandle(this.deps.db, project.workspaceId, parsed.handle);
-      if (taken) {
+      const taken =
+        was?.handle.toLowerCase() === parsed.handle
+          ? null
+          : await this.takenBy(project.workspaceId, parsed.handle);
+      const saved = taken ? null : await this.save(was, values, project.workspaceId, userId);
+      if (!saved) {
         report.failed.push({
           handle: parsed.handle,
-          error: `@${parsed.handle} is already a bot in this workspace`,
+          error: `@${parsed.handle} is already ${taken ?? "a bot"} in this workspace`,
         });
         continue;
       }
       if (narrowed) report.failed.push(narrowedNote);
-      const row = await insertBot(this.deps.db, {
-        ...(values as NewBot),
-        workspaceId: project.workspaceId,
-        ownerId: userId,
-      });
-      await this.deps.bots.reschedule(row);
-      report.added.push(parsed.handle);
+      await this.deps.bots.reschedule(saved);
+      (was ? report.updated : report.added).push(parsed.handle);
     }
 
-    for (const [path, bot] of byPath) {
-      if (seen.has(path)) continue;
-      if (!admin && bot.ownerId !== userId) {
+    // One of the directories that could not be read may be a bot under its new name.
+    const blind = [...found.values()].some((one) => one.kind === "unread");
+    for (const bot of gone.values()) {
+      const why = `${bot.sourcePath}/${SPEC_BOT_FILE} is not in the repository any more`;
+      if (!onForSync(bot, why)) continue;
+      if (blind) {
         report.failed.push({
           handle: bot.handle,
-          error: `@${bot.handle} is somebody else's: their sync or an admin's removes it`,
+          error: `${why}, but not all of it could be read`,
         });
-        continue;
+      } else if (!mine(bot)) {
+        report.failed.push({
+          handle: bot.handle,
+          error: `@${bot.handle} is somebody else's: their sync or an admin's switches it off`,
+        });
+      } else {
+        await this.switchOff(bot, why);
+        report.removed.push(bot.handle);
       }
-      await this.deps.bots.remove(bot, { actor: { type: "user", id: userId }, meta: {} });
-      report.removed.push(bot.handle);
     }
     this.deps.log.info(
       {
@@ -272,6 +372,55 @@ export class SpecBotsService {
     );
     return report;
   }
+
+  /** Whose a handle is already, or null when a bot may have it: the Forge's rule (`create`). */
+  private async takenBy(workspaceId: string, handle: string): Promise<string | null> {
+    if (await findBotByHandle(this.deps.db, workspaceId, handle)) return "a bot";
+    return (await handleTaken(this.deps.db, handle, workspaceId)) ? "somebody's handle" : null;
+  }
+
+  /** Writes one bot; null when another took its handle in the meantime. */
+  private async save(
+    was: Bot | undefined,
+    values: Partial<NewBot> & Pick<NewBot, "handle" | "name">,
+    workspaceId: string,
+    ownerId: string,
+  ): Promise<Bot | null> {
+    try {
+      return was
+        ? await updateBot(this.deps.db, was.id, values)
+        : await insertBot(this.deps.db, { ...values, workspaceId, ownerId });
+    } catch (error) {
+      if (!isUniqueViolation(error, "bots_workspace_handle_idx")) throw error;
+      return null;
+    }
+  }
+
+  /** Switches a bot off and keeps why: its channels, tokens, memories and runs stay with it. */
+  private async switchOff(bot: Bot, why: string): Promise<void> {
+    if (!onForSync(bot, why)) return;
+    const row = await updateBot(this.deps.db, bot.id, { status: "paused", sourceError: why });
+    if (row) await this.deps.bots.reschedule(row);
+  }
+}
+
+/**
+ * Whether switching this bot off for this reason changes anything. One that is off with no reason on
+ * its row was switched off by a person, and stays theirs to switch on: a reason would make it a
+ * sync's, and the next one would turn it on again.
+ */
+function onForSync(bot: Bot, why: string): boolean {
+  return bot.sourceError === null ? bot.status === "active" : bot.sourceError !== why;
+}
+
+/** A directory, or a link that may lead to one. */
+function isFolder(entry: Entry): boolean {
+  return entry.type === "dir" || entry.type === "symlink";
+}
+
+/** What a failed call says to a person. Anything that was not meant for one is not repeated. */
+function reason(error: unknown): string {
+  return error instanceof PerchError ? error.message : "the runner's answer made no sense";
 }
 
 /**
@@ -291,6 +440,7 @@ function changed(was: Bot, values: Partial<NewBot>): boolean {
     was.orchestrator !== values.orchestrator ||
     was.status !== values.status ||
     was.sourceError !== values.sourceError ||
+    was.sourcePath !== values.sourcePath ||
     !same(was.spec, values.spec) ||
     !same(was.budget, values.budget)
   );

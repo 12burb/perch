@@ -267,6 +267,24 @@ function textOf(blocks: MessageBlock[]): string {
     .join("\n");
 }
 
+/**
+ * What a change by hand leaves for the next sync of the bot's repository to respect (ADR-0212). The
+ * switch is a person's from here on, so a sync's reason goes off the row. A brain other than the one
+ * it was on is theirs too; taking the brain out leaves it to the file again.
+ */
+function ownChoices(
+  bot: Bot,
+  values: Partial<Pick<Bot, "spec" | "status">>,
+): Partial<Pick<Bot, "sourceError" | "ownBrain">> {
+  if (!bot.sourceProjectId) return {};
+  return {
+    ...(values.status === undefined ? {} : { sourceError: null }),
+    ...(values.spec === undefined || Bun.deepEquals(values.spec.brain, bot.spec.brain)
+      ? {}
+      : { ownBrain: values.spec.brain ?? null }),
+  };
+}
+
 /** What a card Perch posted says, as a model reads it: words somebody outside may have written. */
 function cardWords(blocks: MessageBlock[]): string {
   return untrusted(blocks[0]?.type ?? "card", textOf(blocks));
@@ -1584,13 +1602,16 @@ export class BotsService {
     >,
   ): Promise<Bot> {
     if (values.spec !== undefined) checkTriggers(values.spec);
-    const updated = await updateBot(this.deps.db, bot.id, values);
+    const updated = await updateBot(this.deps.db, bot.id, {
+      ...values,
+      ...ownChoices(bot, values),
+    });
     if (!updated) throw PerchError.notFound("bot");
     if (values.spec !== undefined || values.status !== undefined) await this.reschedule(updated);
     return updated;
   }
 
-  /** Deletes a bot, whoever asks: its own page, or a repository its directory is gone from. */
+  /** Deletes a bot, which only a person asks for: a repository it is gone from switches it off. */
   async remove(bot: Bot, by: ActorContext): Promise<void> {
     await this.reschedule({ ...bot, status: "disabled" });
     const why = `@${bot.handle}, the bot this session was for, was deleted. Fork it to go on yourself.`;

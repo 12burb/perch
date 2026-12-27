@@ -30,6 +30,7 @@ import { runnerCall } from "../services/runners.ts";
 import { wholeChange } from "../services/ship.ts";
 import { projectDeps } from "./projects.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
+import { specBotSyncSchema } from "./spec-bots.ts";
 
 export { wholeChange };
 
@@ -90,6 +91,8 @@ const pushSchema = z
     branch: z.string(),
     /** Present when the project asked for a preflight (task 3.21). */
     preflight: z.object({ passed: z.boolean(), rows: z.array(preflightRowSchema) }).optional(),
+    /** What became of the bots this repository defines; absent unless its default branch was pushed. */
+    bots: specBotSyncSchema.optional(),
   })
   .openapi("GitPush");
 
@@ -429,16 +432,14 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       connectionId: body.connection_id,
     });
     const pushed = await pushBranch({ project, link, userId: user.id, branch, credential });
-    // Spec §5.3: a bot that lives in this repository hot-reloads on push. The sync reads files on
-    // the runner, so it never fails the push — the panel's Reload bots says what went wrong.
-    await deps.specBots.sync(link, project, user.id).catch((error: unknown) => {
-      deps.log.warn({ err: error, projectId: project.id }, "spec bots did not sync after a push");
-    });
+    // Spec §5.3: a bot that lives in this repository hot-reloads on push.
+    const bots = await deps.specBots.afterPush(link, project, user.id, pushed.branch);
     return c.json(
       {
         pushed: true,
         remote: pushed.remote,
         branch: pushed.branch,
+        ...(bots ? { bots } : {}),
         ...(preflight
           ? { preflight: { passed: preflight.passed, rows: preflight.rows.map(bare) } }
           : {}),
