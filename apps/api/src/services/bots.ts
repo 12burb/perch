@@ -103,8 +103,8 @@ import {
   insertBotToolCall,
   installBot,
   installsOf,
-  lastScheduledRuns,
   markBotToolCall,
+  refusedLately,
   runWritesTo,
   spending,
   startHop,
@@ -632,12 +632,14 @@ export class BotsService {
 
   /**
    * A firing that had nowhere to go is on the record like any other, and its owner hears of it once: a
-   * schedule can fire every few minutes, and the same line each time is a line nobody reads.
+   * schedule can fire every few minutes, and the same line each time is a line nobody reads. A run says
+   * which cron it was and not which trigger, so of `n` at the same time, one firing of each is looked past.
    */
   private async firedNowhere(bot: Bot, cron: string, reason: string): Promise<void> {
     const { db, bus, log } = this.deps;
     const { workspaceId } = bot;
-    const last = (await lastScheduledRuns(db, bot.id)).get(cron);
+    const n = schedules(bot.spec).filter((one) => one.cron === cron).length;
+    const told = await refusedLately(db, { botId: bot.id, cron, reason, within: 2 * n - 1 });
     const run = await startRun(db, {
       workspaceId,
       botId: bot.id,
@@ -649,7 +651,7 @@ export class BotsService {
       endedAt: new Date(),
     });
     log.warn({ botId: bot.id, cron, reason }, "a scheduled trigger has nowhere to post");
-    if (last?.status === "refused" && last.error === reason) return;
+    if (told) return;
     await bus.publish(
       "bot.run_failed",
       { workspaceId, botId: bot.id, runId: run.id, error: reason },

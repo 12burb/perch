@@ -354,6 +354,36 @@ describe("a bot that wakes up on a timer (task 3.5)", () => {
     expect(modelCalls).toBe(before);
   }, 60_000);
 
+  test("one of two at the same hour that has lost its channel is told of once as well", async () => {
+    const [kept, lost] = [await room("kept"), await room("lost")];
+    const at = { on: "schedule", cron: "0 6 * * *", prompt: "good morning" };
+    const bot = await botWith(
+      "both",
+      [
+        { ...at, channel: "kept" },
+        { ...at, channel: "lost" },
+      ],
+      [kept],
+    );
+    const morning = async () => {
+      for (const index of [0, 1]) await booted.bots.runScheduled({ botId: bot, index });
+      await booted.bots.settled();
+    };
+    const told = async () => (await failures()).filter((why) => why.includes("#lost")).length;
+    await morning();
+    await morning();
+    expect([await saidIn(kept), await saidIn(lost), await told()]).toEqual([2, 0, 1]);
+    // It is news again once it had worked in between.
+    await call(`/api/workspaces/${ws}/bots/${bot}/install`, {
+      method: "POST",
+      json: { channel_id: lost },
+    });
+    await morning();
+    await call(`/api/workspaces/${ws}/bots/${bot}/install/${lost}`, { method: "DELETE" });
+    await morning();
+    expect([await saidIn(kept), await saidIn(lost), await told()]).toEqual([4, 1, 2]);
+  }, 60_000);
+
   test("one that names no channel posts in the first it was put in, and not in a chat", async () => {
     const triggers = [{ on: "schedule", cron: "0 7 * * *", prompt: "good morning" }];
     const bot = await botWith("early", triggers, []);

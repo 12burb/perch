@@ -642,6 +642,26 @@ export async function lastScheduledRuns(
   return out;
 }
 
+/** Whether one of the last `within` firings of a cron was refused for that reason. */
+export async function refusedLately(
+  db: Db,
+  input: { botId: string; cron: string; reason: string; within: number },
+): Promise<boolean> {
+  const rows = await db
+    .select({ status: botRuns.status, error: botRuns.error })
+    .from(botRuns)
+    .where(
+      and(
+        eq(botRuns.botId, input.botId),
+        eq(botRuns.trigger, "schedule"),
+        eq(botRuns.triggerRef, input.cron),
+      ),
+    )
+    .orderBy(desc(botRuns.startedAt))
+    .limit(input.within);
+  return rows.some((row) => row.status === "refused" && row.error === input.reason);
+}
+
 /** A tool call a bot wants to make and a person has to approve (task 3.6). */
 export async function insertBotToolCall(db: Db, values: NewBotToolCall): Promise<BotToolCall> {
   const [row] = await db.insert(botToolCalls).values(values).returning();
