@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 /**
  * Ground rule: every user-facing string goes through `t("key")` (AGENTS.md §5), so a locale can
@@ -34,6 +34,43 @@ describe("user-facing strings", () => {
           const line = source.slice(0, match.index).split("\n").length;
           offenders.push(`${relative(root, path)}:${line} ${match[0]}`);
         }
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  /**
+   * A fragment's strings arrive with the module that imports it (ADR-0085). A module that says one
+   * and reaches no such import shows the key itself, unless some other screen was opened before.
+   */
+  test("a module that says a fragment's string has the fragment among what it imports", () => {
+    const i18n = join(root, "packages/ui/src/i18n");
+    const fragmentOf = new Map<string, string>();
+    for (const file of readdirSync(i18n)) {
+      const name = /^en\.([a-z]+)\.json$/.exec(file)?.[1];
+      if (!name) continue;
+      for (const key of Object.keys(JSON.parse(readFileSync(join(i18n, file), "utf8")))) {
+        fragmentOf.set(key, name);
+      }
+    }
+    const web = join(root, "apps/web/src");
+    const reached = (path: string, seen: Set<string>): Set<string> => {
+      if (seen.has(path)) return seen;
+      seen.add(path);
+      const source = readFileSync(path, "utf8");
+      for (const [, from = ""] of source.matchAll(/^(?:import|export)[^;]*?"([^"]+)";/gm)) {
+        if (from.startsWith("@perch/ui/i18n/")) seen.add(from.slice("@perch/ui/i18n/".length));
+        else if (/^\.{1,2}\/.*\.tsx?$/.test(from)) reached(resolve(dirname(path), from), seen);
+      }
+      return seen;
+    };
+    const offenders: string[] = [];
+    for (const path of tsxFiles(web)) {
+      const source = readFileSync(path, "utf8");
+      const has = reached(path, new Set());
+      for (const [, key = ""] of source.matchAll(/\bt\(\s*"([^"]+)"/g)) {
+        const fragment = fragmentOf.get(key);
+        if (fragment && !has.has(fragment)) offenders.push(`${relative(web, path)}: ${key}`);
       }
     }
     expect(offenders).toEqual([]);

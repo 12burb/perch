@@ -433,5 +433,12 @@
   "git.reloadBots": "Reload bots",
   "git.botsSynced": "Bots: {added} added, {updated} updated, {removed} switched off",
   "git.botsFailed": "{handle}: {error}",
-  "markdown.task": "Task"
+  "markdown.task": "Task",
+  "files.title": "Files",
+  "files.empty": "No files yet",
+  "files.search": "Search files",
+  "files.searchPlaceholder": "Search in project",
+  "files.searchEmpty": "No matches",
+  "files.searchResults": "{count} matches",
+  "files.searchTruncated": "Showing the first {count} matches."
 }

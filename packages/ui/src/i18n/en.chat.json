@@ -198,7 +198,7 @@
   "chat.backgroundWaiting": "waiting on {tool}",
   "chat.backgroundTurns": "{turns} turns",
   "chat.backgroundTools": "{tools} tools",
-  "chat.backgroundFiles": "{files} files, +{additions} \u2212{deletions}",
+  "chat.backgroundFiles": "{files} files, +{additions} −{deletions}",
   "chat.backgroundCost": "${cost}",
   "chat.backgroundElapsed": "{minutes} min",
   "chat.chatUnread": "Unread in another chat",
@@ -270,5 +270,8 @@
   "home.presence.away": "away",
   "home.presence.offline": "offline",
   "search.looking": "Looking…",
-  "search.failed": "The search did not get an answer."
+  "search.failed": "The search did not get an answer.",
+  "shell.search.placeholder": "Search messages, code, items, sessions…",
+  "shell.search.emptyTitle": "Search everything",
+  "shell.search.emptyHint": "Type above to search across messages, code, work items, and sessions."
 }

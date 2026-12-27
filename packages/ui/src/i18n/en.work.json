@@ -160,5 +160,7 @@
   "work.race.more": "Add an entrant",
   "work.race.fewer": "Remove the last one",
   "work.race.go": "Start the race",
-  "work.relation.save": "Relate"
+  "work.relation.save": "Relate",
+  "shell.work.emptyTitle": "No work items yet",
+  "shell.work.emptyHint": "Create the first item from chat or the board once projects exist (Phase 3)."
 }
