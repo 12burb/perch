@@ -62,7 +62,16 @@ export async function visibleTo(
   userId: string,
 ): Promise<boolean> {
   if (channel.type === "public") return true;
-  if (await findMember(deps.db.db, channel.id, "user", userId)) return true;
+  return (await findMember(deps.db.db, channel.id, "user", userId)) !== null;
+}
+
+/**
+ * Whether somebody may look into a channel: one that is there for them, and a private one nobody is
+ * left in when they may archive channels (ADR-0220). To do anything there but look, rename or archive
+ * it, they come in first.
+ */
+async function mayOpen(deps: ChannelDeps, channel: Channel, userId: string): Promise<boolean> {
+  if (await visibleTo(deps, channel, userId)) return true;
   return channel.type === "private" && (await isLeftTo(deps.db.db, channel.id, userId));
 }
 
@@ -84,6 +93,19 @@ export async function channelFor(
   const channel = await getChannel(deps.db.db, channelId);
   if (!channel || channel.workspaceId !== workspaceId) throw PerchError.notFound("channel");
   if (!(await visibleTo(deps, channel, userId))) throw PerchError.notFound("channel");
+  return channel;
+}
+
+/** The same for whoever only looks into it, keeps it in order, or comes in: see `mayOpen`. */
+export async function channelToOpen(
+  deps: ChannelDeps,
+  workspaceId: string,
+  channelId: string,
+  userId: string,
+): Promise<Channel> {
+  const channel = await getChannel(deps.db.db, channelId);
+  if (!channel || channel.workspaceId !== workspaceId) throw PerchError.notFound("channel");
+  if (!(await mayOpen(deps, channel, userId))) throw PerchError.notFound("channel");
   return channel;
 }
 
@@ -251,7 +273,7 @@ export async function joinChannel(
   if (channel.archivedAt) throw PerchError.conflict("this channel is archived");
   const targetId = input.targetId ?? input.userId;
   if (targetId === input.userId) {
-    if (!(await visibleTo(deps, channel, targetId))) throw PerchError.notFound("channel");
+    if (!(await mayOpen(deps, channel, targetId))) throw PerchError.notFound("channel");
   } else {
     const inside = await findMember(deps.db.db, channel.id, "user", input.userId);
     if (!inside) throw PerchError.notFound("channel");

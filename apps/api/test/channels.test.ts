@@ -460,6 +460,12 @@ describe("channels (task 2.1)", () => {
     expect(await names(owner.cookie)).toContain("ops");
     expect((await call(path, owner.cookie)).body).toMatchObject({ member: false, member_count: 0 });
     expect((await call(`${path}/messages`, owner.cookie)).text).toContain("the runbook is here");
+    // Looking is not being in it: nothing is said there, or sent there, from outside.
+    const from = await call(`${path}/messages`, owner.cookie, {
+      method: "POST",
+      json: { text: "hello?" },
+    });
+    expect(from.status).toBe(404);
     const archived = await call(path, owner.cookie, { method: "PATCH", json: { archived: true } });
     expect(archived.status).toBe(200);
     await call(path, owner.cookie, { method: "PATCH", json: { archived: false } });

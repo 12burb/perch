@@ -14,7 +14,7 @@ import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import type { MessageRow } from "../repos/messages.ts";
 import { getMessage, getMessageRow, listPinned } from "../repos/messages.ts";
-import { channelFor } from "../services/channels.ts";
+import { channelFor, channelToOpen } from "../services/channels.ts";
 import { fileIdsIn, filesByIds } from "../services/files.ts";
 import { act } from "../services/interactions.ts";
 import { messageText } from "../services/limits.ts";
@@ -383,10 +383,15 @@ function editBody(row: MessageEdit) {
 
 export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   /** The channel a message is in, refused the same way the channel itself would be. */
-  const channelOfMessage = async (ws: string, messageId: string, userId: string) => {
+  const channelOfMessage = async (
+    ws: string,
+    messageId: string,
+    userId: string,
+    through: typeof channelFor = channelFor,
+  ) => {
     const message = await getMessage(deps.db.db, messageId);
     if (!message || message.workspaceId !== ws) throw PerchError.notFound("message");
-    const channel: Channel = await channelFor(deps, ws, message.channelId, userId);
+    const channel: Channel = await through(deps, ws, message.channelId, userId);
     return { message, channel };
   };
 
@@ -409,7 +414,7 @@ export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const query = c.req.valid("query");
     await authorize(c, deps, "messages.read", { type: "workspace", id: ws });
     const user = currentUser(c);
-    const channel = await channelFor(deps, ws, channelId, user.id);
+    const channel = await channelToOpen(deps, ws, channelId, user.id);
     const rows = await listChannelMessages(deps, channel, user.id, query);
     return c.json({ messages: await bodies(rows) }, 200);
   });
@@ -437,7 +442,7 @@ export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { ws, message: messageId } = c.req.valid("param");
     await authorize(c, deps, "messages.read", { type: "workspace", id: ws });
     const user = currentUser(c);
-    const { message, channel } = await channelOfMessage(ws, messageId, user.id);
+    const { message, channel } = await channelOfMessage(ws, messageId, user.id, channelToOpen);
     const rootId = message.threadRootId ?? message.id;
     const query = c.req.valid("query");
     const replies = await thread(deps, channel, rootId, user.id, query);
@@ -491,7 +496,7 @@ export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { ws, channel: channelId } = c.req.valid("param");
     await authorize(c, deps, "messages.read", { type: "workspace", id: ws });
     const user = currentUser(c);
-    const channel = await channelFor(deps, ws, channelId, user.id);
+    const channel = await channelToOpen(deps, ws, channelId, user.id);
     const rows = await listPinned(deps.db.db, channel.id, user.id);
     return c.json({ messages: await bodies(rows) }, 200);
   });
