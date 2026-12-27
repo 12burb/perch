@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type BotRun, schema } from "@perch/db";
 import { and, desc, eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { getBot } from "../src/repos/bots.ts";
+import { getChannel } from "../src/repos/channels.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { BudgetsService } from "../src/services/budgets.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -24,6 +26,8 @@ let me = "";
 let channelId = "";
 let botId = "";
 let provider: ReturnType<typeof Bun.serve> | null = null;
+/** What the provider waits for before it answers. */
+let hold: () => Promise<void> = async () => {};
 
 function cookiesFrom(res: Response): string {
   return res.headers
@@ -73,6 +77,7 @@ beforeAll(async () => {
       if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "gpt-4o" }] });
       if (!url.pathname.endsWith("/chat/completions")) return new Response("no", { status: 404 });
       const body = await request.json();
+      await hold();
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           const send = (payload: unknown) =>
@@ -508,6 +513,76 @@ describe("budgets and the ledger (task 4.2)", () => {
     // Nobody is called by an id that means nothing any more.
     expect(after.slices.map((one) => one.key)).toEqual([me]);
     await dropBudgets();
+  }, 60_000);
+
+  test("so does what its last run was still spending when it was deleted", async () => {
+    const mine = { subject_type: "user", subject_id: me, limit_usd: 1, period: "total" };
+    const { spent_usd: before } = await setBudget(mine);
+    const made = (await call(`/api/workspaces/${ws}/bots`, {
+      method: "POST",
+      json: { handle: "leaving", name: "Leaving", spec: { brain: { profile: "chat" } } },
+    })) as { status: number; text: string; body: { id: string } };
+    expect(made.status, made.text).toBe(201);
+    await call(`/api/workspaces/${ws}/bots/${made.body.id}/install`, {
+      method: "POST",
+      json: { channel_id: channelId },
+    });
+    const bot = await getBot(booted.db.db, made.body.id);
+    const channel = await getChannel(booted.db.db, channelId);
+    if (!bot || !channel) throw new Error("no bot");
+    let reached = () => {};
+    const asked = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    let answer = () => {};
+    hold = () => {
+      reached();
+      return new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+    };
+    const by = { actor: { type: "user" as const, id: me }, meta: {} };
+    const run = booted.bots.test(bot, channel, "think about it", by);
+    await asked;
+    expect((await call(`/api/workspaces/${ws}/bots/${bot.id}`, { method: "DELETE" })).status).toBe(
+      204,
+    );
+    hold = async () => {};
+    answer();
+    await run;
+    expect((await setBudget(mine)).spent_usd).toBeGreaterThan(before);
+    const { slices } = (await call(`/api/workspaces/${ws}/usage?group_by=actor`)).body as {
+      slices: { key: string }[];
+    };
+    expect(slices.map((one) => one.key)).toEqual([me]);
+    await dropBudgets();
+  }, 60_000);
+
+  test("what Perch had to count itself says that it is an estimate", async () => {
+    const slices = async () =>
+      (
+        (await call(`/api/workspaces/${ws}/usage?group_by=model`)).body as {
+          slices: { key: string; calls: number; estimated_calls: number }[];
+        }
+      ).slices;
+    const row = {
+      workspaceId: ws,
+      actorType: "user" as const,
+      actorId: me,
+      provider: "custom",
+      modelId: "says-nothing",
+      inputTokens: 10,
+      outputTokens: 10,
+      costUsd: 0,
+      by: { actor: { type: "system" as const }, meta: {} },
+    };
+    await booted.modelGateway.record({ ...row, estimated: true });
+    await booted.modelGateway.record(row);
+    const found = await slices();
+    expect(found.find((one) => one.key === "says-nothing")).toMatchObject({
+      calls: 2,
+      estimated_calls: 1,
+    });
   }, 60_000);
 
   test("the total is the whole of it, however many slices there are", async () => {

@@ -82,6 +82,7 @@ export async function insertUsageEvent(
     workspaceId: string;
     actorType: UsageActor;
     actorId?: string | null;
+    ownerId?: string | null;
     sessionId?: string | null;
     botRunId?: string | null;
     virtualKeyId?: string | null;
@@ -90,6 +91,7 @@ export async function insertUsageEvent(
     inputTokens: number;
     outputTokens: number;
     cachedTokens?: number;
+    estimated?: boolean;
     costUsd: number;
   },
 ): Promise<UsageEvent> {
@@ -99,6 +101,7 @@ export async function insertUsageEvent(
       workspaceId: input.workspaceId,
       actorType: input.actorType,
       actorId: input.actorId ?? null,
+      ownerId: input.ownerId ?? null,
       sessionId: input.sessionId ?? null,
       botRunId: input.botRunId ?? null,
       virtualKeyId: input.virtualKeyId ?? null,
@@ -107,6 +110,7 @@ export async function insertUsageEvent(
       inputTokens: Math.max(0, Math.round(input.inputTokens)),
       outputTokens: Math.max(0, Math.round(input.outputTokens)),
       cachedTokens: Math.max(0, Math.round(input.cachedTokens ?? 0)),
+      estimated: input.estimated ?? false,
       // The column is numeric(12,6); a string keeps it exact all the way down.
       costUsd: input.costUsd.toFixed(6),
     })
@@ -157,6 +161,8 @@ export type UsageSlice = {
   /** The model, the provider, the actor's id, the day, or the key — whichever was asked for. */
   key: string;
   calls: number;
+  /** How many of those calls Perch had to count itself, because the provider did not say. */
+  estimatedCalls: number;
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
@@ -192,6 +198,7 @@ export async function usageTotal(
  * The ledger, added up one way, the most expensive first. One query per question: a dashboard asks
  * three times and draws three charts, rather than pulling every row into the api and grouping it
  * there. One slice more than `USAGE_SLICES` comes back when there are more, so a caller can say so.
+ * What a bot spent that has been deleted is its owner's: nobody is called by its id any more.
  */
 export async function usageBy(
   db: Db,
@@ -205,7 +212,7 @@ export async function usageBy(
       : group === "provider"
         ? sql`${usageEvents.provider}`
         : group === "actor"
-          ? sql`coalesce(${usageEvents.actorId}::text, ${usageEvents.actorType})`
+          ? sql`coalesce(case when ${usageEvents.actorType} = 'bot' and ${bots.id} is null then ${usageEvents.ownerId} end::text, ${usageEvents.actorId}::text, ${usageEvents.actorType})`
           : group === "key"
             ? sql`coalesce(${usageEvents.virtualKeyId}::text, '')`
             : sql`to_char(${usageEvents.ts}, 'YYYY-MM-DD')`;
@@ -213,11 +220,13 @@ export async function usageBy(
     .select({
       key: sql<string>`${column}`,
       calls: sql<string>`count(*)`,
+      estimatedCalls: sql<string>`count(*) filter (where ${usageEvents.estimated})`,
       inputTokens: sql<string>`coalesce(sum(${usageEvents.inputTokens}), 0)`,
       outputTokens: sql<string>`coalesce(sum(${usageEvents.outputTokens}), 0)`,
       costUsd: sql<string>`coalesce(sum(${usageEvents.costUsd}), 0)`,
     })
     .from(usageEvents)
+    .leftJoin(bots, eq(bots.id, usageEvents.actorId))
     .where(usageWindow(workspaceId, window))
     .groupBy(column)
     .orderBy(sql`coalesce(sum(${usageEvents.costUsd}), 0) desc`)
@@ -225,6 +234,7 @@ export async function usageBy(
   return rows.map((row) => ({
     key: row.key ?? "",
     calls: Number(row.calls),
+    estimatedCalls: Number(row.estimatedCalls),
     inputTokens: Number(row.inputTokens),
     outputTokens: Number(row.outputTokens),
     costUsd: Number(row.costUsd),
@@ -240,9 +250,14 @@ export async function spentBy(
 ): Promise<number> {
   const where = [eq(usageEvents.workspaceId, workspaceId)];
   if (subject.type === "user" && subject.id) {
-    // A bot spends as itself and on its owner's account (ADR-0148), so both are the person's.
+    // A bot spends as itself and on its owner's account (ADR-0148), so both are the person's. A row
+    // from before it said whose bot it was is read from the bot, which leaves that when it is deleted.
     const theirs = db.select({ id: bots.id }).from(bots).where(eq(bots.ownerId, subject.id));
-    const either = or(eq(usageEvents.actorId, subject.id), inArray(usageEvents.actorId, theirs));
+    const either = or(
+      eq(usageEvents.actorId, subject.id),
+      eq(usageEvents.ownerId, subject.id),
+      and(isNull(usageEvents.ownerId), inArray(usageEvents.actorId, theirs)),
+    );
     if (either) where.push(either);
   } else if (subject.type === "bot" && subject.id) {
     where.push(eq(usageEvents.actorId, subject.id));

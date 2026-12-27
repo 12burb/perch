@@ -10,7 +10,7 @@ import { type Booted, shutdown } from "../src/boot.ts";
 import type { AppEnv } from "../src/context.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { createRunner, mintRunnerToken } from "../src/services/runners.ts";
-import { bootTestApp } from "../src/testing.ts";
+import { bootTestApp, TEST_ADMIN } from "../src/testing.ts";
 
 /**
  * Shutdown (ADR-0109). Closing a booted app used to depend on how many times `close()` yielded: one
@@ -212,5 +212,86 @@ describe("shutting down", () => {
     await within(down, 20_000, "shutdown");
     // And it closed properly behind that.
     await expect(booted.db.db.select().from(schema.workspaces).execute()).rejects.toThrow();
+  }, 60_000);
+
+  test("a model that has gone quiet does not hold the api up, and its run says why it ended", async () => {
+    // It begins an answer and never sends another word.
+    const model = Bun.serve({
+      port: 0,
+      idleTimeout: 0,
+      fetch: () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              const delta = { index: 0, delta: { content: "Half a" }, finish_reason: null };
+              const chunk = { id: "1", object: "chat.completion.chunk", created: 1, model: "m" };
+              controller.enqueue(`data: ${JSON.stringify({ ...chunk, choices: [delta] })}\n\n`);
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    });
+    const booted = await bootTestApp({});
+    const running = serve(booted, { port: 0, hostname: "127.0.0.1" });
+    try {
+      const signed = await fetch(`${running.url}/api/auth/sign-in/email`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: running.url },
+        body: JSON.stringify({ email: TEST_ADMIN.email, password: TEST_ADMIN.password }),
+      });
+      const cookie = signed.headers
+        .getSetCookie()
+        .map((one) => one.split(";")[0])
+        .join("; ");
+      const [workspace] = await booted.db.db.select().from(schema.workspaces).limit(1);
+      const post = async (path: string, json: unknown) => {
+        const res = await fetch(`${running.url}/api/workspaces/${workspace?.id}${path}`, {
+          method: "POST",
+          headers: { cookie, "content-type": "application/json", origin: running.url },
+          body: JSON.stringify(json),
+        });
+        expect(res.status).toBeLessThan(300);
+        return (await res.json()) as { id: string };
+      };
+      const channel = await post("/channels", { type: "public", name: "quiet" });
+      const credential = await post("/credentials", {
+        provider: "custom",
+        kind: "endpoint",
+        scope: "workspace",
+        label: "Stub",
+        base_url: `http://127.0.0.1:${model.port}/v1`,
+      });
+      await post("/model-profiles", {
+        name: "Stub",
+        provider: "custom",
+        model_id: "m",
+        credential_id: credential.id,
+        default_for: "chat",
+      });
+      const spec = { triggers: [{ on: "mention" }], tools: [] };
+      const bot = await post("/bots", { handle: "wren", name: "Wren", spec });
+      await post(`/bots/${bot.id}/install`, { channel_id: channel.id });
+      const began = new Promise<void>((resolve) => {
+        booted.bus.subscribe("message.updated", () => resolve());
+      });
+      const failed: string[] = [];
+      booted.bus.subscribe("bot.run_failed", (event) => {
+        failed.push(event.payload.error);
+      });
+      await post(`/channels/${channel.id}/messages`, { text: "<@wren> hello" });
+      await within(began, 10_000, "the answer");
+      // Its row says which message it is writing, for the next boot in case this one is killed.
+      const [run] = await booted.db.db.select().from(schema.botRuns);
+      const [answer] = await booted.db.db
+        .select()
+        .from(schema.messages)
+        .where(eq(schema.messages.authorType, "bot"));
+      expect(answer).toBeDefined();
+      expect(run?.messageId).toBe(answer?.id ?? "");
+      await within(shutdown(booted, { server: running }), 12_000, "shutdown");
+      expect(failed).toEqual(["interrupted by a restart"]);
+    } finally {
+      model.stop(true);
+    }
   }, 60_000);
 });

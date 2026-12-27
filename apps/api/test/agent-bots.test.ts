@@ -350,6 +350,31 @@ describe("agent bots (task 3.7)", () => {
     expect(git(checkout(), "status", "--porcelain")).toBe("?? half-done.txt");
   }, 180_000);
 
+  test("/stop in the thread stops the session its bot opened there, and ships nothing", async () => {
+    const pulls = () => github.seen.filter((one) => one.path.endsWith("/pulls")).length;
+    const say = async (json: { text: string; thread_root_id?: string }) =>
+      (
+        (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, owner.cookie, {
+          method: "POST",
+          json,
+        })) as { body: MessageBody }
+      ).body.id;
+    const before = pulls();
+    // Once it has come to its question, and once as soon as its card is there.
+    for (const reached of ["approve_deny", "session_card"]) {
+      const rootId = await say({ text: "<@dawn> edit notes.txt and take your time" });
+      await waitForBlock(rootId, reached);
+      await say({ text: "/stop", thread_root_id: rootId });
+      const end = await waitForBlock(rootId, "diff_card");
+      expect(end.summary).toBe("Stopped before it was done.");
+      expect(end.text).toMatch(/nothing was pushed|had changed nothing/);
+      const over = Date.now() + 10_000;
+      while (booted.sessions.running(end.sessionId ?? "") && Date.now() < over) await Bun.sleep(50);
+      expect(booted.sessions.running(end.sessionId ?? "")).toBe(false);
+    }
+    expect(pulls()).toBe(before);
+  }, 120_000);
+
   test("one more turn in its session goes to the same pull request", async () => {
     const { rootId, diff } = await askFor("<@dawn> edit the notes, and I will want more");
     expect(diff.prNumber).toBe(9);

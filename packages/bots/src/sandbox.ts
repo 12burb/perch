@@ -18,6 +18,7 @@ import type {
   QuickJSRuntime,
 } from "quickjs-emscripten";
 import { quickJS } from "./quickjs.ts";
+import { unlessStopped } from "./stop.ts";
 
 /** What one run may take (spec §9.3: "a 200 ms CPU budget"). */
 export type CodeBotLimits = {
@@ -245,6 +246,8 @@ export async function runCodeBot(input: {
   event: CodeBotEvent;
   tools?: CodeBotTools;
   limits?: Partial<CodeBotLimits>;
+  /** Ends the run where it is, with the signal's reason as its error. */
+  signal?: AbortSignal | undefined;
 }): Promise<CodeBotRun> {
   const limits = { ...CODE_BOT_LIMITS, ...input.limits };
   const run: CodeBotRun = { returned: null, logs: [], calls: [], error: null };
@@ -262,6 +265,7 @@ export async function runCodeBot(input: {
 
   let sb: Sandbox | null = null;
   try {
+    input.signal?.throwIfAborted();
     sb = await open({ tools, limits, run, deadlineAt, slice });
     const ctx = sb.ctx;
     ctx.unwrapResult(ctx.evalCode(preamble(Object.keys(tools)), "perch.js")).dispose();
@@ -283,15 +287,18 @@ export async function runCodeBot(input: {
     sb.runtime.executePendingJobs();
     // The wall-clock ceiling has to hold even when the bot is waiting on a tool, where the
     // interrupt handler never fires.
-    const value = await Promise.race([
-      settled,
-      new Promise<never>((_, reject) =>
-        setTimeout(
-          () => reject(new Error("the run took longer than it is allowed to")),
-          Math.max(0, deadlineAt - Date.now()),
+    const value = await unlessStopped(
+      input.signal,
+      Promise.race([
+        settled,
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error("the run took longer than it is allowed to")),
+            Math.max(0, deadlineAt - Date.now()),
+          ),
         ),
-      ),
-    ]);
+      ]),
+    );
     const out = ctx.unwrapResult(value);
     run.returned = ctx.dump(out) as unknown;
     out.dispose();

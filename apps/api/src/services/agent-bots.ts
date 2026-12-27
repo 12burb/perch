@@ -22,7 +22,7 @@ import { getChannel } from "../repos/channels.ts";
 import { listConnections } from "../repos/connections.ts";
 import { insertMessage } from "../repos/messages.ts";
 import { listProjects } from "../repos/projects.ts";
-import { getSession, sessionsInWorktree } from "../repos/sessions.ts";
+import { botSessionsOf, getSession, sessionsInWorktree } from "../repos/sessions.ts";
 import { findUserById } from "../repos/users.ts";
 import { findWorkspaceById } from "../repos/workspaces.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
@@ -50,7 +50,14 @@ export type AgentBotsDeps = {
   botEvents: BotEvents;
   sessions: Pick<
     SessionService,
-    "create" | "sendTurn" | "respondPermission" | "get" | "waitsFor" | "wasEnded" | "dropWorktree"
+    | "create"
+    | "sendTurn"
+    | "respondPermission"
+    | "get"
+    | "waitsFor"
+    | "wasEnded"
+    | "dropWorktree"
+    | "cancel"
   >;
   connections: ConnectionsService;
   policy: PolicyService;
@@ -168,6 +175,22 @@ export class AgentBotsService {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Somebody stopped the bots in a thread, or the one that was just opening this session: its round
+   * is stopped as the Stop button in the session does it.
+   */
+  async stop(which: { threadRootId: string } | { sessionId: string }): Promise<void> {
+    const sessions =
+      "sessionId" in which
+        ? [await getSession(this.deps.db, which.sessionId)]
+        : await botSessionsOf(this.deps.db, which.threadRootId);
+    await Promise.all(
+      sessions.map(async (session) => {
+        if (session) await this.deps.sessions.cancel(session);
+      }),
+    );
   }
 
   /** The sessions of a bot that was just deleted, which ended with it. */

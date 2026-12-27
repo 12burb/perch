@@ -115,10 +115,12 @@ the others for that address, and an invite never gives more than its sender coul
   fetched`; without a route to the registry, `docker load` or `docker pull` the image yourself. Migrations run
   on boot under an advisory lock (ADR-0039). On `SIGTERM` the api stops taking requests first (it
   answers `503` with `Retry-After`), gives the ones already running up to five seconds to finish and be
-  answered, then stops its jobs worker and closes. The api that
-  starts next settles what the restart cut off: a project setup is failed, a coding session or bot
-  reply that was mid-flight is marked as an error ("interrupted by a restart") and stopped on its runner,
-  and the merge queue picks up where it was within a minute (ADR-0165, ADR-0177, ADR-0205). Only the
+  answered, then stops its jobs worker and closes. Bots that are
+  answering get four seconds to finish, and then their messages say they were interrupted, so a provider
+  that has gone quiet does not hold it up (ADR-0214). The api that starts next settles what the restart
+  cut off: a project setup is failed, a coding session or bot reply that was mid-flight is marked as an
+  error ("interrupted by a restart") and stopped on its runner, half an answer says so under itself, and
+  the merge queue picks up where it was within a minute (ADR-0165, ADR-0177, ADR-0205). Only the
   `api` entrypoint does this: the `supervisor`, a separate `worker`, and `backup`/`restore` boot beside
   a running api and leave its work alone.
 - Back again: a database does not go back. An older image on one that a newer one has migrated does not

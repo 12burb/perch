@@ -38,7 +38,6 @@ import type { Context } from "hono";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import { mayStayQuiet } from "../idle.ts";
-import { getBot } from "../repos/bots.ts";
 import type { Subject } from "../services/budgets.ts";
 import type { Chosen, ResolvedKey } from "../services/model-gateway.ts";
 
@@ -147,10 +146,7 @@ export function registerV1(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     if (key.subjectType === "user" || key.subjectType === "bot") {
       subjects.push({ type: key.subjectType, id: key.subjectId });
     }
-    if (key.subjectType === "bot" && key.subjectId) {
-      const owner = (await getBot(deps.db.db, key.subjectId))?.ownerId;
-      if (owner) subjects.push({ type: "user", id: owner });
-    }
+    if (key.ownerId) subjects.push({ type: "user", id: key.ownerId });
     const verdict = await deps.budgets.check(key.workspaceId, subjects, {
       actor: { type: "system" },
       meta: {},
@@ -178,6 +174,7 @@ export function registerV1(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       workspaceId: key.workspaceId,
       actorType: key.subjectType,
       actorId: key.subjectId,
+      ownerId: key.ownerId,
       virtualKeyId: key.row.id,
       provider: model.provider,
       modelId: model.modelId,

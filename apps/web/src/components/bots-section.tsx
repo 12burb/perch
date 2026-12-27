@@ -966,26 +966,29 @@ export function BotCard(props: {
         </div>
       </fieldset>
 
-      <div className="flex flex-wrap items-end gap-2">
-        <div className="flex min-w-48 flex-1 flex-col gap-1">
-          <label htmlFor={`test-${props.bot.id}`} className="text-sm font-medium">
-            {t("forge.test")}
-          </label>
-          <Input
-            id={`test-${props.bot.id}`}
-            value={asked}
-            placeholder={t("forge.testPlaceholder")}
-            onChange={(event) => setAsked(event.target.value)}
-          />
+      {/* An outside bot answers from where it runs, so there is nothing here to try it with. */}
+      {props.bot.level === "external" ? null : (
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="flex min-w-48 flex-1 flex-col gap-1">
+            <label htmlFor={`test-${props.bot.id}`} className="text-sm font-medium">
+              {t("forge.test")}
+            </label>
+            <Input
+              id={`test-${props.bot.id}`}
+              value={asked}
+              placeholder={t("forge.testPlaceholder")}
+              onChange={(event) => setAsked(event.target.value)}
+            />
+          </div>
+          <Button
+            variant="secondary"
+            disabled={test.isPending || asked.trim() === ""}
+            onClick={() => test.mutate()}
+          >
+            {test.isPending ? t("forge.asking") : t("forge.ask")}
+          </Button>
         </div>
-        <Button
-          variant="secondary"
-          disabled={test.isPending || asked.trim() === ""}
-          onClick={() => test.mutate()}
-        >
-          {test.isPending ? t("forge.asking") : t("forge.ask")}
-        </Button>
-      </div>
+      )}
       <BotTokens workspaceId={props.workspaceId} botId={props.bot.id} />
 
       {reply ? (

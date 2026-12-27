@@ -193,7 +193,8 @@ bot meant its tag (`consult` unless it said otherwise; `null` for a person's), a
 it. A mention of an outside bot is recorded as a hop, so a chain through outside bots meets the hop
 limit and the repeat-pair breaker too; a hop the rails refuse, or any mention in a thread somebody
 has `/stop`ped, is not delivered at all. What an outside bot spends it spends outside, so its hops
-cost the thread nothing.
+cost the thread nothing. A bot Perch runs writes its answer into a message that is there first, as `…`:
+whom the answer names gets the `app_mention` when it is written, with all of its text.
 
 ### When a handler fails, or the socket drops
 

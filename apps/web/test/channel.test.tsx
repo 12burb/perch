@@ -59,6 +59,8 @@ class FakePerch {
   rows: MessageRow[] = [];
   asked: Asked[] = [];
   reads: string[] = [];
+  /** What a thread's bots have asked of each other. */
+  chain = { hops: [] as object[], cost_usd: 0, stopped: false, breaker: null };
   /** How long an answer takes, and what stands in the way of a post. */
   slow = 0;
   /** How many answers are still on their way. */
@@ -140,7 +142,7 @@ class FakePerch {
     if (found) return { messages: found };
     if (method === "PATCH") return this.change(at.message ?? "", init.body as object);
     if (path.endsWith("/reactions")) return this.find(at.message ?? "");
-    if (path.endsWith("/chain")) return { hops: [], cost_usd: 0, stopped: false, breaker: null };
+    if (path.endsWith("/chain")) return this.chain;
     if (path.endsWith("/unfurl")) return { cards: [] };
     if (path.endsWith("/channels")) return { channels: [] };
     return {};
@@ -566,6 +568,21 @@ describe("reading a conversation", () => {
     const thread = page.all("section").find((one) => one.getAttribute("data-testid") === "thread");
     expect(thread?.textContent).toContain("what do you think?");
     expect(focused()?.getAttribute("data-message-id")).toBe(reply.id);
+    await leave(page);
+  });
+
+  test("a thread's header counts the bots that were let in, not the ones that were refused", async () => {
+    const root = perch.add();
+    const reply = perch.add({ thread_root_id: root.id });
+    const hop = { from_name: null, mode: "consult" };
+    perch.chain.hops = [
+      { ...hop, hop: 1, to_name: "Alpha", status: "done" },
+      { ...hop, hop: 2, to_name: "Beta", status: "refused" },
+    ];
+    const page = await open(room({ linked: { message: reply.id } }));
+    await until(() => page.text().includes("1 hops"));
+    expect(page.text()).toContain("Alpha");
+    expect(page.text()).not.toContain("Beta");
     await leave(page);
   });
 

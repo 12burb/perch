@@ -449,8 +449,8 @@ changing status, a bot run starting or finishing, and a stop all land on the wor
 each of them means the list is out of date.
 
 Beside every row is **Stop**, and it is the same button whatever the row is. For a session it
-cancels the round the way the pane's Esc does; for a bot run it aborts the model call itself, and
-the run ends saying it was stopped by a person rather than sitting `running` for ever. Stopping
+cancels the round the way the pane's Esc does; for a bot run it ends whatever it is at, a model call, a
+tool, or the JavaScript of a bot that is code, and the run and its message say that a person stopped it. Stopping
 something that finished a moment ago answers `{"stopped": false}` rather than an error — that is
 the honest answer, and a race between a person's finger and an agent finishing is not a failure.
 

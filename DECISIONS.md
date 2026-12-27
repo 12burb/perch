@@ -8975,6 +8975,81 @@ Finding an agent's programs by process group or session alone: a program put in 
 beside it; `apps/runner/test/acp.test.ts`, `exec.test.ts`, `git.test.ts`, and `opencode.test.ts` against the
 pinned OpenCode; `packages/engines/test/runner-engine.test.ts`.
 
+## ADR-0214: A chain's rules are the server's, a budget is set aside before it is spent, and a run can always be stopped
+
+**Status:** accepted; amends ADR-0096, ADR-0097, ADR-0124, ADR-0177 and ADR-0206 · **Task:** code review, bots · **Spec:** §5.3, §5.4, §5.7, §6 (`bot_runs`, `bot_chains`, `usage_events`), §7.3, §7.7
+
+**Context.** The rails of a chain were read at one moment and used at another, and nothing held in between.
+Runs that began together all found the budget unspent. A bot was told that it had tagged somebody before
+anybody had looked whether that one could answer. `/stop` wrote down that a thread was stopped and stopped
+nothing that was going on. Continue cleared the pause and left the rule that had caused it as broken as
+before. And bots could write the thread facts the rails are kept in.
+
+**Decision.**
+
+- **An external bot is answered by its own process alone.** No trigger, arrival, schedule or test chat runs
+  it on a brain of the workspace. Its hops are still counted.
+- **What begins with `chain.` in a thread's facts is the server's.** A bot's `thread_facts` reads it and is
+  refused when it would write it.
+- **A run is one signal, from before its row until its last write**, and everything it waits for listens to
+  it: `/stop` and Stop end it with "stopped by a person", ten minutes with "this took longer than a bot
+  may", and a closing Perch, after four seconds, with "interrupted by a restart". `/stop` also ends the
+  coding sessions agent bots opened from the thread. The jobs worker begins a schedule's run and does not
+  wait for it.
+- **A budget is set aside when a run begins and settled when it ends**: in the bot's day, in the thread, and
+  under every ceiling of the workspace above it. The amount is `perRunUsd`, else the average of the bot's
+  last twenty finished runs, else $0.10. What reads one of these and takes from it does so one at a time
+  in a workspace, in memory, because one process owns a database (ADR-0177). A run that finds the rest set
+  aside is refused with that reason; the thread is not paused for it. A refused run costs nothing and
+  counts neither towards the hour nor as a hop. A bot that tags others while it is answering keeps at most
+  half of what the thread has left aside for itself: with all of it they would be refused until it was
+  done, and it may be waiting for them.
+- **The hop limit is for a request**, as spec §5.4 has it: bot-to-bot hops since somebody who is not a bot
+  last asked for something in the thread.
+- **Continue and `/resume` are one thing**, and are a way on for every reason: the hops and the pair are
+  counted from there, shares are given up, and a thread whose money ran out gets as much again as the bot
+  that began it may spend on one. Where that would change nothing, because the policy's own ceiling is
+  reached or nothing may be spent or tagged at all, the card asks nothing and says what would help.
+- **A tag takes its hop when it is made.** Who can answer is checked first (installed, active, in scope,
+  and with a trigger that fires for that message), and so are the rails, with the tags made before it already
+  counted. An outside bot can be tagged wherever it is installed. One that is named in an answer a bot
+  here writes gets its `app_mention` when the answer is written: its message was empty when it was posted.
+- **A bot waits for what is said after it was asked itself**, or after its own tag: one named beside it in a
+  message answers that message, and has begun before the wait does.
+- **A run that no message set off begins a thread** with its answer, or with its first tag when it is code and tags somebody first.
+  Its own hop, `system` to the bot, is the first, so the chain runs on its budget and its limits.
+- **The `dm` trigger is for what a person says.** Bots in one group reach each other by name.
+- **Three columns.** `usage_events.owner_id` is whose bot spent it, so a deleted bot's rows stay as they
+  were and still count for its owner; ADR-0206 rewrote them, which missed what its last run spent
+  afterwards. `usage_events.estimated` is for the Spending screen. `bot_runs.message_id` lets the boot after
+  a crash write under half an answer that it is one.
+
+**Rejected.** Setting money aside in the database: a second process would need it and there is none, and a
+crash would leave it set aside. Setting aside nothing for a bot without `perRunUsd`: most have none. Taking
+up the tag that was refused when somebody presses Continue: it may be hours old, and the person can name the
+bot again. Pausing a thread whose money is only set aside: it will be there in a moment. A separate limit
+for runs at once: the budget says how many may.
+
+**Spec deviations.** None in the contracts. `estimated_calls` is additive to §7.1's usage answer, and the
+`mention` tool can say no for more reasons.
+
+**Not done.**
+
+- An estimate of what a run will cost can be too low, and then the runs that were let in together overrun
+  the budget by the difference. Every one of them says so under its answer.
+- Whether an outside bot's process is connected is not checked before it is tagged, so waiting for one that
+  is not takes the minute a wait may last.
+- What was set aside is for bots' runs. Calls that arrive together through `/v1` are each checked against
+  what had been spent when they came.
+- The cost of a run that is killed with its process is still in no ledger (ADR-0206).
+
+**Evidence.** `apps/api/test/chains.test.ts`, `apps/api/test/orchestrator.test.ts`,
+`apps/api/test/budgets.test.ts`, `apps/api/test/shutdown.test.ts`, `apps/api/test/restart.test.ts`,
+`apps/api/test/agents.test.ts`, `apps/api/test/agent-bots.test.ts`, `apps/api/test/nest.test.ts`,
+`apps/api/test/repo-index.test.ts`, `packages/bots/test/chains.test.ts`,
+`packages/bots/test/triggers.test.ts`, `apps/web/test/bot-tokens.test.tsx`,
+`apps/web/test/channel.test.tsx` and `apps/web/test/usage-section.test.tsx`.
+
 ## ADR-0216: What goes wrong on a runner is one call's, and what Perch knows about a runner is asked for again
 
 **Status:** accepted; amends ADR-0070, ADR-0073, ADR-0111, ADR-0163 and ADR-0171 · **Task:** code review, runner agent · **Spec:** §1.6, §5.1, §7.6

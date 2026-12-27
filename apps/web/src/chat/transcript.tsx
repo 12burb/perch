@@ -1578,10 +1578,12 @@ export function ChannelTranscript(props: {
 
   // Which bots have been in this thread, how far it went and what it cost (task 2.7). A room shows
   // it inside the thread panel; a chat with a bot is the thread, so it goes above the flow.
+  // A hop the rails refused is on the record and counts for nothing (ADR-0214).
+  const hops = chain.data?.hops.filter((hop) => hop.status !== "refused") ?? [];
   const chainHeader =
-    chain.data && chain.data.hops.length > 0 ? (
+    chain.data && hops.length > 0 ? (
       <ChainHeader
-        hops={chain.data.hops.map(
+        hops={hops.map(
           (hop): ChainHop => ({
             hop: hop.hop,
             fromName: hop.from_name,

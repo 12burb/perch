@@ -21,6 +21,8 @@ export type Hop = {
   toBotId: string;
   mode: ChainMode;
   costUsd: number;
+  /** What is set aside for it while it runs, because what it costs is known when it ends. */
+  heldUsd?: number | undefined;
 };
 
 export type ChainState = {
@@ -30,17 +32,24 @@ export type ChainState = {
   budgetUsd: number | null;
   maxHops?: number;
   /**
+   * How many of these hops had happened when a person last let the thread carry on. The hop limit and
+   * the repeat pair are counted from there: a yes that left them where they were would be no way on.
+   */
+  countedFrom?: number | undefined;
+  /**
    * What a fan-out promised each specialist of the root's budget, by bot id (spec §5.4 "per-thread
    * token/dollar budget inherited from the root and split across hops"; task 3.10).
    *
    * A pool alone is first-come-first-served: the first child to run can spend everything and the
    * other two get a refusal for a reason that is not about them. A share is the orchestrator saying
-   * how much of the pool is whose, so three specialists asked at once each get their third.
+   * how much of the pool is whose, so three specialists asked at once each get their third. It is
+   * a ceiling on what that bot has cost the thread in all.
    */
   shares?: Record<string, number> | undefined;
 };
 
-export type BreakerKind = "self" | "hops" | "repeat" | "budget";
+/** `held` is no reason to pause: the money is there, and set aside for runs that will end. */
+export type BreakerKind = "self" | "hops" | "repeat" | "budget" | "held";
 export type ChainVerdict =
   | { ok: true; hop: number; spentUsd: number; leftUsd: number | null }
   | { ok: false; kind: BreakerKind; reason: string };
@@ -57,9 +66,29 @@ export function spentBy(state: ChainState, botId: string): number {
     .reduce((total, hop) => total + hop.costUsd, 0);
 }
 
-/** The bot-to-bot hops, which are the ones the limit counts: a person tagging a bot is not one. */
+/** What is set aside for the hops still running, or for those to one bot. */
+export function setAside(state: ChainState, botId?: string): number {
+  return state.hops
+    .filter((hop) => botId === undefined || hop.toBotId === botId)
+    .reduce((total, hop) => total + (hop.heldUsd ?? 0), 0);
+}
+
+/** What one bot may still cost this thread by its share, or null when it was given none. */
+export function shareLeft(state: ChainState, botId: string): number | null {
+  const share = state.shares?.[botId];
+  if (share === undefined) return null;
+  return Math.max(share - spentBy(state, botId) - setAside(state, botId), 0);
+}
+
+/**
+ * The bot-to-bot hops the limit counts (spec §5.4 "per root request"): those since somebody who is
+ * not a bot last asked for something, or since a person let the thread carry on. A person tagging a
+ * bot is not one.
+ */
 export function botHops(state: ChainState): Hop[] {
-  return state.hops.filter((hop) => hop.fromType === "bot");
+  const asked = state.hops.findLastIndex((hop) => hop.fromType !== "bot");
+  const from = Math.max(asked, state.countedFrom ?? 0, 0);
+  return state.hops.slice(from).filter((hop) => hop.fromType === "bot");
 }
 
 function samePair(a: { fromId: string; toBotId: string }, b: { fromId: string; toBotId: string }) {
@@ -112,6 +141,15 @@ export function mayHop(
       reason: "this conversation has spent its budget",
     };
   }
+  const held = setAside(state);
+  if (state.budgetUsd !== null && already + held >= state.budgetUsd) {
+    return {
+      ok: false,
+      kind: "held",
+      reason:
+        "what is left of this conversation's budget is set aside for the answers still being written; ask again when they are done",
+    };
+  }
   // A share is this one's alone: spending it stops this bot, and leaves the others theirs.
   const share = state.shares?.[next.toBotId];
   if (share !== undefined && spentBy(state, next.toBotId) >= share) {
@@ -121,11 +159,18 @@ export function mayHop(
       reason: "this bot has spent the share of the thread it was given",
     };
   }
+  if (shareLeft(state, next.toBotId) === 0) {
+    return {
+      ok: false,
+      kind: "held",
+      reason: "this bot is still writing the answer its share of the thread is set aside for",
+    };
+  }
   return {
     ok: true,
     hop: state.hops.length + 1,
     spentUsd: already,
-    leftUsd: state.budgetUsd === null ? null : Math.max(state.budgetUsd - already, 0),
+    leftUsd: state.budgetUsd === null ? null : Math.max(state.budgetUsd - already - held, 0),
   };
 }
 

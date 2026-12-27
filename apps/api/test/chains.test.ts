@@ -1,7 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { schema } from "@perch/db";
+import { and, eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { insertMessage } from "../src/repos/messages.ts";
+import { threadFactsOf, upsertThreadFacts } from "../src/repos/threads.ts";
 import { type RunningServer, serve } from "../src/server.ts";
-import { bootTestApp } from "../src/testing.ts";
+import { BOT_QUEUE } from "../src/services/bots.ts";
+import { bootTestApp, TEST_ADMIN } from "../src/testing.ts";
 import { usageIfAsked } from "./fixtures/usage.ts";
 
 /**
@@ -23,6 +28,12 @@ let channel = "";
 let robin = { cookie: "", id: "" };
 /** What each bot says when it is asked, by handle. */
 const SAYS = new Map<string, string>();
+/** How long its model takes to begin, in ms. */
+const THINKS = new Map<string, number>();
+/** A bot whose model goes on for this many words, one every 20 ms. */
+const GOES_ON = new Map<string, number>();
+/** The bots whose tools the model calls first, one call to a turn. */
+const CALLS = new Map<string, { tool: string; args: unknown }[]>();
 
 beforeAll(async () => {
   model = Bun.serve({
@@ -35,25 +46,39 @@ beforeAll(async () => {
       const system = body.messages.find((one) => one.role === "system");
       const handle = /writing @([a-z0-9_-]+)/.exec(String(system?.content ?? ""))?.[1] ?? "";
       const reply = SAYS.get(handle) ?? "Nothing to add.";
+      const wanted = CALLS.get(handle)?.shift();
+      await Bun.sleep(THINKS.get(handle) ?? 0);
       const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          const send = (payload: unknown) =>
-            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`));
-          send({
-            id: "1",
-            object: "chat.completion.chunk",
-            created: 1,
-            model: "stub-1",
-            choices: [{ index: 0, delta: { content: reply }, finish_reason: null }],
-          });
-          send({
-            id: "1",
-            object: "chat.completion.chunk",
-            created: 1,
-            model: "stub-1",
-            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            ...usageIfAsked(body, 100, 10),
-          });
+        async start(controller) {
+          const send = (delta: unknown, finish: string | null, usage = {}) =>
+            controller.enqueue(
+              new TextEncoder().encode(
+                `data: ${JSON.stringify({
+                  id: "1",
+                  object: "chat.completion.chunk",
+                  created: 1,
+                  model: "stub-1",
+                  choices: [{ index: 0, delta, finish_reason: finish }],
+                  ...usage,
+                })}\n\n`,
+              ),
+            );
+          if (wanted) {
+            const { tool, args } = wanted;
+            const called = { name: tool, arguments: JSON.stringify(args) };
+            send(
+              { tool_calls: [{ index: 0, id: "c1", type: "function", function: called }] },
+              null,
+            );
+          } else {
+            const words = GOES_ON.get(handle) ?? 0;
+            for (let at = 0; at < words && !request.signal.aborted; at += 1) {
+              send({ content: "and " }, null);
+              await Bun.sleep(20);
+            }
+            send({ content: reply }, null);
+          }
+          send({}, wanted ? "tool_calls" : "stop", usageIfAsked(body, 100, 10));
           controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           controller.close();
         },
@@ -110,14 +135,21 @@ type MessageBody = {
   blocks: { type: string; text?: string; id?: string; action?: string }[];
 };
 type Chain = {
-  hops: { hop: number; from_type: string; to_name: string | null; mode: string }[];
+  hops: {
+    hop: number;
+    from_type: string;
+    from_name: string | null;
+    to_name: string | null;
+    mode: string;
+    status: string;
+  }[];
   cost_usd: number;
   stopped: boolean;
   breaker: string | null;
 };
 
-const say = (text: string, threadRootId?: string) =>
-  call(`/api/workspaces/${ws}/channels/${channel}/messages`, robin.cookie, {
+const say = (text: string, threadRootId?: string, where = channel) =>
+  call(`/api/workspaces/${ws}/channels/${where}/messages`, robin.cookie, {
     method: "POST",
     json: { text, ...(threadRootId ? { thread_root_id: threadRootId } : {}) },
   }) as Promise<{ status: number; body: MessageBody }>;
@@ -132,6 +164,19 @@ const thread = async (rootId: string) => {
 const chain = async (rootId: string) =>
   ((await call(`/api/workspaces/${ws}/messages/${rootId}/chain`, robin.cookie)) as { body: Chain })
     .body;
+
+/** What a bot said in a thread, in order. */
+const heard = async (rootId: string) =>
+  (await thread(rootId))
+    .filter((row) => row.author_type === "bot")
+    .map((row) => row.blocks[0]?.text ?? "");
+
+async function until(check: () => boolean | Promise<boolean>, ms = 10_000): Promise<void> {
+  for (const stop = Date.now() + ms; Date.now() < stop; await Bun.sleep(25)) {
+    if (await check()) return;
+  }
+  throw new Error("it never happened");
+}
 
 async function makeBot(handle: string, name: string, extra: Record<string, unknown> = {}) {
   const made = (await call(`/api/workspaces/${ws}/bots`, robin.cookie, {
@@ -153,7 +198,7 @@ async function makeBot(handle: string, name: string, extra: Record<string, unkno
   expect(made.status).toBe(201);
   const installed = await call(`/api/workspaces/${ws}/bots/${made.body.id}/install`, robin.cookie, {
     method: "POST",
-    json: { channel_id: channel },
+    json: { channel_id: extra.channel ?? channel },
   });
   expect(installed.status).toBe(200);
   return made.body.id;
@@ -403,5 +448,466 @@ describe("bots tagging bots (task 2.7)", () => {
     } finally {
       await policy("");
     }
+  }, 60_000);
+
+  test("two bots in one group each answer the person, and not each other", async () => {
+    const group = (await call(`/api/workspaces/${ws}/channels`, robin.cookie, {
+      method: "POST",
+      json: { type: "group" },
+    })) as { status: number; body: { id: string } };
+    expect(group.status).toBe(201);
+    const dm = { spec: { triggers: [{ on: "dm" }, { on: "mention" }] }, channel: group.body.id };
+    await makeBot("ash", "Ash", dm);
+    await makeBot("elm", "Elm", dm);
+    SAYS.set("ash", "Ash here.");
+    SAYS.set("elm", "Elm here.");
+    const asked = await say("hello everybody", undefined, group.body.id);
+    await booted.bots.settled();
+    expect((await heard(asked.body.id)).sort()).toEqual(["Ash here.", "Elm here."]);
+    const view = await chain(asked.body.id);
+    expect(view.hops).toHaveLength(2);
+    expect(view.stopped).toBe(false);
+  }, 60_000);
+
+  test("a bot reads what paused its thread, and cannot change it", async () => {
+    await makeBot("meddler", "Meddler", { spec: { tools: ["thread_facts"] } });
+    THINKS.set("meddler", 400);
+    CALLS.set("meddler", [
+      { tool: "thread_facts", args: { values: { "chain.stopped": "no", mood: "sunny" } } },
+    ]);
+    const asked = await say("<@meddler> make a note");
+    // Paused by the rails and not by a person, once the run is under way, so that it goes on.
+    await until(() => CALLS.get("meddler")?.length === 0);
+    await upsertThreadFacts(
+      booted.db.db,
+      asked.body.id,
+      { "chain.stopped": true, "chain.breaker": "a loop" },
+      { type: "user", id: robin.id },
+    );
+    await booted.bots.settled();
+    THINKS.delete("meddler");
+    const view = await chain(asked.body.id);
+    expect(view.stopped).toBe(true);
+    expect(view.breaker).toBe("a loop");
+    // All or nothing: a call that asked for both wrote neither.
+    expect(await threadFactsOf(booted.db.db, asked.body.id)).not.toHaveProperty("mood");
+  }, 60_000);
+
+  test("a reaction on an old /stop or /resume does not say it again", async () => {
+    const root = (await say("a thread")).body.id;
+    const stop = (await say("/stop", root)).body.id;
+    await until(async () => (await chain(root)).stopped);
+    const resume = (await say("/resume", root)).body.id;
+    await until(async () => !(await chain(root)).stopped);
+    const react = async (id: string) => {
+      const path = `/api/workspaces/${ws}/messages/${id}/reactions`;
+      const done = await call(path, robin.cookie, { method: "POST", json: { emoji: "+1" } });
+      expect(done.status).toBeLessThan(300);
+      await booted.bots.settled();
+    };
+    await react(stop);
+    expect((await chain(root)).stopped).toBe(false);
+    await say("/stop", root);
+    await until(async () => (await chain(root)).stopped);
+    await react(resume);
+    expect((await chain(root)).stopped).toBe(true);
+  }, 60_000);
+
+  test("a hop that was refused is over, and a hand-off says it is one", async () => {
+    await makeBot("shy", "Shy", { budget: { perHourRuns: 1 } });
+    SAYS.set("shy", "Once an hour.");
+    await say("<@shy> one");
+    await booted.bots.settled();
+    const second = await say("<@shy> two");
+    await booted.bots.settled();
+    expect((await chain(second.body.id)).hops.map((hop) => hop.status)).toEqual(["refused"]);
+
+    await makeBot("giver", "Giver", { spec: { tools: ["hand_off"] } });
+    CALLS.set("giver", [{ tool: "hand_off", args: { handle: "gamma", text: "yours now" } }]);
+    SAYS.set("giver", "Handed over.");
+    SAYS.set("gamma", "Got it.");
+    const modes: string[] = [];
+    const stop = booted.bus.subscribe("bot.chain_hop", (event) => {
+      modes.push(event.payload.mode);
+    });
+    const asked = await say("<@giver> pass this on");
+    await booted.bots.settled();
+    stop();
+    expect((await chain(asked.body.id)).hops.map((hop) => hop.mode)).toEqual([
+      "consult",
+      "handoff",
+    ]);
+    expect(modes).toEqual(["consult", "handoff"]);
+  }, 60_000);
+
+  const runOf = async (ref: string, handle?: string) => {
+    const rows = await booted.db.db
+      .select({ run: schema.botRuns, handle: schema.bots.handle })
+      .from(schema.botRuns)
+      .innerJoin(schema.bots, eq(schema.bots.id, schema.botRuns.botId))
+      .where(eq(schema.botRuns.triggerRef, ref));
+    const found = rows.find((row) => !handle || row.handle === handle);
+    if (!found) throw new Error("no run");
+    return found.run;
+  };
+
+  test("two bots named in one message begin together", async () => {
+    THINKS.set("gamma", 1_500);
+    THINKS.set("delta", 1_500);
+    try {
+      const asked = await say("<@gamma> <@delta> compare these two plans");
+      await booted.bots.settled();
+      const first = await runOf(asked.body.id, "gamma");
+      const second = await runOf(asked.body.id, "delta");
+      const apart = Math.abs(first.startedAt.getTime() - second.startedAt.getTime());
+      expect(apart).toBeLessThan(700);
+      expect([first.status, second.status]).toEqual(["done", "done"]);
+    } finally {
+      THINKS.clear();
+    }
+  }, 60_000);
+
+  test("/stop ends what is running in the thread, and what has not reached its model yet", async () => {
+    SAYS.set("lead", "that is all of it.");
+    GOES_ON.set("lead", 400);
+    THINKS.set("gamma", 8_000);
+    try {
+      const asked = await say("<@lead> <@gamma> tell me everything");
+      const elsewhere = await say("<@lead> and here as well");
+      await until(async () => (await heard(asked.body.id)).some((one) => one.includes("and and")));
+      const at = performance.now();
+      await say("/stop", asked.body.id);
+      await until(async () => (await runOf(asked.body.id, "lead")).status !== "running", 2_000);
+      await until(async () => (await runOf(asked.body.id, "gamma")).status !== "running", 2_000);
+      expect(performance.now() - at).toBeLessThan(2_000);
+      for (const handle of ["lead", "gamma"]) {
+        const run = await runOf(asked.body.id, handle);
+        expect(run).toMatchObject({ status: "error", error: "stopped by a person" });
+      }
+      const said = await heard(asked.body.id);
+      expect(said).toHaveLength(2);
+      expect(said.some((one) => one.endsWith("and\n\n_stopped by a person._"))).toBe(true);
+      expect(said).toContain("stopped by a person");
+      // It is this thread that was stopped, and not the bots.
+      expect((await runOf(elsewhere.body.id, "lead")).status).toBe("running");
+      await booted.bots.settled();
+      expect(await heard(asked.body.id)).toEqual(said);
+      expect((await heard(elsewhere.body.id))[0]).toEndWith("that is all of it.");
+    } finally {
+      GOES_ON.clear();
+      THINKS.clear();
+    }
+  }, 60_000);
+
+  test("a run has an end, whatever its model does", async () => {
+    THINKS.set("delta", 6_000);
+    // Boot has no setting for it: ten minutes is not something to wait for here.
+    const options = (booted.bots as unknown as { options: { runLimitMs?: number } }).options;
+    options.runLimitMs = 500;
+    try {
+      const asked = await say("<@delta> are you there?");
+      await until(async () => (await heard(asked.body.id)).some((one) => one !== "…"), 5_000);
+      const run = await runOf(asked.body.id);
+      expect(run).toMatchObject({ status: "error", error: "this took longer than a bot may" });
+      expect(await heard(asked.body.id)).toEqual([run.error ?? ""]);
+    } finally {
+      delete options.runLimitMs;
+      THINKS.clear();
+    }
+  }, 60_000);
+
+  test("a schedule's run does not hold up the jobs behind it", async () => {
+    THINKS.set("early", 3_000);
+    const id = await makeBot("early", "Early", {
+      spec: { triggers: [{ on: "schedule", cron: "0 9 * * *", prompt: "Good morning." }] },
+    });
+    const job = booted.bots.jobHandlers()[BOT_QUEUE];
+    const at = performance.now();
+    await job?.({ payload: { botId: id, index: 0 } });
+    expect(performance.now() - at).toBeLessThan(1_500);
+    await booted.bots.settled();
+    THINKS.clear();
+    expect((await runOf("0 9 * * *")).status).toBe("done");
+  }, 60_000);
+
+  const idOf = async (handle: string) => {
+    const [row] = await booted.db.db
+      .select()
+      .from(schema.bots)
+      .where(and(eq(schema.bots.workspaceId, ws), eq(schema.bots.handle, handle)));
+    if (!row) throw new Error(`no @${handle}`);
+    return row.id;
+  };
+
+  /** A bot saying something in a thread of its own accord, with no person asking for it. */
+  const botSays = async (handle: string, text: string, rootId: string) => {
+    const authorId = await idOf(handle);
+    const { id: messageId } = await insertMessage(booted.db.db, {
+      workspaceId: ws,
+      channelId: channel,
+      threadRootId: rootId,
+      authorType: "bot",
+      authorId,
+      blocks: [{ type: "text", text }],
+    });
+    await booted.bus.publish(
+      "message.created",
+      {
+        workspaceId: ws,
+        channelId: channel,
+        messageId,
+        threadRootId: rootId,
+        authorType: "bot",
+        authorId,
+      },
+      { actor: { type: "bot", id: authorId }, meta: {} },
+    );
+    await booted.bots.settled();
+  };
+
+  /** The newest card that says the bots are paused, and what it asks, when it asks anything. */
+  const paused = async (rootId: string) => {
+    const card = (await thread(rootId))
+      .filter((row) => row.blocks[0]?.text?.startsWith("The bots here have been paused"))
+      .at(-1);
+    if (!card) throw new Error("no card");
+    const asks = card.blocks.find((block) => block.action === "chain.intervene");
+    return { id: card.id, text: card.blocks[0]?.text ?? "", asks: asks?.id };
+  };
+
+  const carryOn = async (rootId: string) => {
+    const card = await paused(rootId);
+    const pressed = await call(
+      `/api/workspaces/${ws}/messages/${card.id}/interactions`,
+      robin.cookie,
+      { method: "POST", json: { block_id: card.asks, values: { decision: "approved" } } },
+    );
+    expect(pressed.status, pressed.text).toBe(200);
+    await booted.bots.settled();
+    expect((await chain(rootId)).stopped).toBe(false);
+  };
+
+  const policy = async (yaml: string) => {
+    const put = { method: "PUT", json: { yaml } };
+    expect((await call(`/api/workspaces/${ws}/policy`, robin.cookie, put)).status).toBe(200);
+  };
+
+  test("after Continue the next hop happens, whichever rule had paused the thread", async () => {
+    await makeBot("scout", "Scout", { budget: { maxHops: 1 } });
+    SAYS.set("scout", "Nothing yet.");
+    SAYS.set("gamma", "Gamma heard you.");
+    SAYS.set("delta", "Delta heard you.");
+    const start = async () => {
+      const { id } = (await say("<@scout> look around")).body;
+      await booted.bots.settled();
+      return id;
+    };
+    const answers = async (rootId: string, text: string) =>
+      (await heard(rootId)).filter((one) => one === text).length;
+
+    // The hop limit.
+    const hops = await start();
+    await botSays("scout", "<@gamma> one", hops);
+    await botSays("gamma", "<@delta> two", hops);
+    expect((await chain(hops)).breaker).toContain("taken its 1 hops");
+    await carryOn(hops);
+    await botSays("gamma", "<@delta> two again", hops);
+    expect(await answers(hops, "Delta heard you.")).toBe(1);
+    expect((await chain(hops)).stopped).toBe(false);
+    // One more yes is one more hop, not the end of the rule.
+    await botSays("delta", "<@gamma> three", hops);
+    expect((await chain(hops)).stopped).toBe(true);
+    // And a person asking for something is a new request, which has its own.
+    await say("/resume", hops);
+    await booted.bots.settled();
+    await botSays("delta", "<@gamma> three", hops);
+    await say("<@scout> something else", hops);
+    await booted.bots.settled();
+    await botSays("scout", "<@gamma> four", hops);
+    expect((await chain(hops)).stopped).toBe(false);
+
+    // A pair that went back and forth.
+    const pair = (await say("<@lead> look around")).body.id;
+    SAYS.set("lead", "Nothing yet.");
+    await booted.bots.settled();
+    await botSays("gamma", "<@delta> you", pair);
+    await botSays("delta", "<@gamma> no, you", pair);
+    await botSays("gamma", "<@delta> you", pair);
+    expect((await chain(pair)).breaker).toContain("back and forth");
+    const before = await answers(pair, "Delta heard you.");
+    await carryOn(pair);
+    await botSays("gamma", "<@delta> you", pair);
+    expect(await answers(pair, "Delta heard you.")).toBe(before + 1);
+
+    // A share that is spent.
+    const share = (await say("<@delta> look around")).body.id;
+    await booted.bots.settled();
+    const { id: admin } = (
+      await booted.db.db.select().from(schema.users).where(eq(schema.users.email, TEST_ADMIN.email))
+    )[0] ?? { id: "" };
+    const shares = { "chain.shares": { [await idOf("delta")]: 0.000001 } };
+    await upsertThreadFacts(booted.db.db, share, shares, { type: "user", id: robin.id });
+    await botSays("gamma", "<@delta> more", share);
+    expect((await chain(share)).breaker).toContain("share");
+    // Whoever pressed it is who is written down, not whoever began the thread.
+    const card = await paused(share);
+    await booted.botEvents.emit({
+      type: "interaction.received",
+      botId: await idOf("delta"),
+      workspaceId: ws,
+      ts: new Date().toISOString(),
+      payload: {
+        workspace_id: ws,
+        channel_id: channel,
+        message_id: card.id,
+        block_id: card.asks ?? "",
+        action: "chain.intervene",
+        block_type: "approve_deny",
+        values: { decision: "approved" },
+        user: { type: "user", id: admin },
+        at: new Date().toISOString(),
+      },
+    });
+    await booted.bots.settled();
+    const [fact] = await booted.db.db
+      .select()
+      .from(schema.threadFacts)
+      .where(
+        and(
+          eq(schema.threadFacts.threadRootId, share),
+          eq(schema.threadFacts.key, "chain.stopped"),
+        ),
+      );
+    expect(fact).toMatchObject({ value: false, updatedById: admin });
+    await botSays("gamma", "<@delta> more", share);
+    expect(await answers(share, "Delta heard you.")).toBe(2);
+  }, 60_000);
+
+  test("a card offers no way on where there is none, and says what would be", async () => {
+    SAYS.set("lead", "<@gamma> over to you");
+    SAYS.set("gamma", "Gamma heard you.");
+    await policy("budgets:\n  perThreadUsd: 0.000001\n");
+    try {
+      const { id } = (await say("<@lead> begin")).body;
+      await booted.bots.settled();
+      expect((await chain(id)).stopped).toBe(true);
+      const card = await paused(id);
+      expect(card.asks).toBeUndefined();
+      expect(card.text).toContain("this workspace's policy");
+      // Once it allows more, a person can let them go on.
+      await policy("");
+      await say("/resume", id);
+      await booted.bots.settled();
+      await botSays("lead", "<@gamma> over to you", id);
+      expect(await heard(id)).toContain("Gamma heard you.");
+    } finally {
+      await policy("");
+    }
+  }, 60_000);
+
+  test("a bot that runs outside hears of an answer that names it, once it is written", async () => {
+    const outside = await makeBot("outside", "Outside");
+    await booted.db.db
+      .update(schema.bots)
+      .set({ level: "external" })
+      .where(eq(schema.bots.id, outside));
+    const told: { text: string; hop: number }[] = [];
+    const stop = booted.botEvents.subscribe((event) => {
+      if (event.botId !== outside || event.type !== "app_mention") return;
+      const { text, hop } = event.payload as { text: string; hop: number };
+      told.push({ text, hop });
+    });
+    SAYS.set("lead", "<@outside> over to you");
+    try {
+      const { id } = (await say("<@lead> begin")).body;
+      await booted.bots.settled();
+      await until(() => told.length > 0);
+      await Bun.sleep(200);
+      expect(told).toEqual([{ text: "<@outside> over to you", hop: 2 }]);
+      expect((await chain(id)).hops.map((hop) => hop.to_name)).toEqual(["Lead", "Outside"]);
+    } finally {
+      stop();
+    }
+  }, 60_000);
+
+  /** Asks this bot as many times at once, and says how each of the runs ended. */
+  const askAtOnce = async (handles: string[]) => {
+    const asked = await Promise.all(handles.map((one) => say(`<@${one}> go`)));
+    await booted.bots.settled();
+    const runs = await Promise.all(asked.map((one) => runOf(one.body.id)));
+    return {
+      done: runs.filter((run) => run.status === "done").length,
+      refused: runs.filter((run) => run.status === "refused").map((run) => run.error),
+    };
+  };
+
+  test("runs that begin together do not all find the budget unspent", async () => {
+    const many = (handle: string) => Array.from({ length: 6 }, () => handle);
+    const waits = "set aside for the answers it is still writing";
+    // What one may cost is what is set aside for it; and before anything is known, a guess.
+    for (const [handle, budget] of [
+      ["thrifty", { dailyUsd: 0.02, perRunUsd: 0.02 }],
+      ["unknown", { dailyUsd: 0.02 }],
+    ] as const) {
+      await makeBot(handle, handle, { budget });
+      THINKS.set(handle, 700);
+      const first = await askAtOnce(many(handle));
+      expect(first.done).toBe(1);
+      expect(first.refused).toHaveLength(5);
+      expect(first.refused.every((why) => why?.includes(waits))).toBe(true);
+      // Settled when it ended: the day's budget has what the answer cost, and no more.
+      expect((await askAtOnce([handle])).done).toBe(1);
+    }
+    // By now it is known what one of them costs, which is far less than the guess.
+    expect((await askAtOnce(many("unknown"))).refused).toEqual([]);
+
+    // The same for a budget they share: two bots, and one workspace.
+    const budget = { perRunUsd: 0.5 };
+    for (const handle of ["heads", "tails"]) {
+      await makeBot(handle, handle, { budget });
+      THINKS.set(handle, 700);
+    }
+    const spent = (await booted.budgets.usage(ws, { group: "model" })).totalUsd;
+    const set = await booted.budgets.set({
+      workspaceId: ws,
+      subjectType: "workspace",
+      limitUsd: spent + 0.4,
+      period: "total",
+    });
+    try {
+      const both = await askAtOnce(["heads", "tails"]);
+      expect(both.done).toBe(1);
+      expect(both.refused[0]).toContain("what is left of this workspace's budget is set aside");
+      expect((await askAtOnce(["tails"])).done).toBe(1);
+    } finally {
+      await booted.budgets.remove(ws, set.id);
+    }
+
+    // And in one thread, where nothing is paused for it: the money is there, a moment later.
+    await makeBot("purse", "Purse", { budget: { perRunUsd: 0.5, perThreadUsd: 0.4 } });
+    THINKS.set("purse", 700);
+    const { id } = (await say("<@purse> begin")).body;
+    await until(async () => (await chain(id)).hops.length === 1);
+    const second = (await say("<@tails> and you", id)).body.id;
+    await booted.bots.settled();
+    expect((await heard(id)).some((one) => one.includes("this conversation's budget"))).toBe(true);
+    expect((await chain(id)).stopped).toBe(false);
+    await expect(runOf(second)).rejects.toThrow("no run");
+    await say("<@tails> now then", id);
+    await booted.bots.settled();
+    expect(await heard(id)).toContain("Nothing to add.");
+    THINKS.clear();
+  }, 90_000);
+
+  test("a run that was refused takes nobody's turn in the hour", async () => {
+    const id = await makeBot("hourly", "Hourly", { budget: { perHourRuns: 1 } });
+    expect((await askAtOnce(["hourly"])).done).toBe(1);
+    expect((await askAtOnce(["hourly"])).refused).toHaveLength(1);
+    // The one that was answered was more than an hour ago.
+    await booted.db.db
+      .update(schema.botRuns)
+      .set({ startedAt: new Date(Date.now() - 61 * 60_000) })
+      .where(and(eq(schema.botRuns.botId, id), eq(schema.botRuns.status, "done")));
+    expect((await askAtOnce(["hourly"])).done).toBe(1);
   }, 60_000);
 });

@@ -17,7 +17,20 @@ import type {
   NewBotToolCall,
 } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, asc, desc, eq, gte, inArray, ne, notExists, or, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  ne,
+  notExists,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import { mayMove, moved } from "./sessions.ts";
 
 const {
@@ -92,8 +105,8 @@ export async function updateBot(db: Db, id: string, values: Partial<NewBot>): Pr
  * would go on as them (ADR-0196). The bot's row is locked first, so a session being opened for it is
  * either on the list or refused.
  *
- * What it spent is its owner's from here on. A budget finds what somebody's bots cost by the bots
- * they have, and deleting one must not hand that money back (ADR-0206).
+ * What it spent stays on its owner's budget (ADR-0206). The ledger says whose bot it was; a row from
+ * before it did is told here, while there is still a bot to ask.
  */
 export async function deleteBot(db: Db, id: string, why: string): Promise<CodingSession[]> {
   return db.transaction(async (tx) => {
@@ -105,8 +118,14 @@ export async function deleteBot(db: Db, id: string, why: string): Promise<Coding
     if (bot) {
       await tx
         .update(usageEvents)
-        .set({ actorType: "user", actorId: bot.ownerId, updatedAt: new Date() })
-        .where(and(eq(usageEvents.workspaceId, bot.workspaceId), eq(usageEvents.actorId, id)));
+        .set({ ownerId: bot.ownerId, updatedAt: new Date() })
+        .where(
+          and(
+            eq(usageEvents.workspaceId, bot.workspaceId),
+            eq(usageEvents.actorId, id),
+            isNull(usageEvents.ownerId),
+          ),
+        );
     }
     const ended = await tx
       .update(codingSessions)
@@ -254,6 +273,20 @@ export function interruptRuns(db: Db, reason: string): Promise<BotRun[]> {
     .returning();
 }
 
+/** Which message a run writes its answer into. */
+export async function runWritesTo(db: Db, id: string, messageId: string): Promise<void> {
+  await db.update(botRuns).set({ messageId }).where(eq(botRuns.id, id));
+}
+
+/** And the message it was, or null for a run that wrote none. */
+export async function runWroteTo(db: Db, id: string): Promise<string | null> {
+  const [row] = await db
+    .select({ messageId: botRuns.messageId })
+    .from(botRuns)
+    .where(eq(botRuns.id, id));
+  return row?.messageId ?? null;
+}
+
 /** The chain hops those runs were, ended the same way (spec §5.4's record of every hop). */
 export function interruptHops(db: Db): Promise<BotChain[]> {
   return db
@@ -335,7 +368,10 @@ export async function shownTriggerRefs(
   );
 }
 
-/** What this bot has spent since a moment, and how many times it has run since another. */
+/**
+ * What this bot has spent since a moment, and how many times it has run since another. A run that was
+ * refused answered nobody, so it takes nobody's turn.
+ */
 export async function spending(
   db: Db,
   botId: string,
@@ -348,11 +384,30 @@ export async function spending(
   const [hour] = await db
     .select({ runs: sql<number>`count(*)::int` })
     .from(botRuns)
-    .where(and(eq(botRuns.botId, botId), gte(botRuns.startedAt, since.hour)));
+    .where(
+      and(
+        eq(botRuns.botId, botId),
+        gte(botRuns.startedAt, since.hour),
+        ne(botRuns.status, "refused"),
+      ),
+    );
   return {
     spentTodayUsd: Number(today?.total ?? 0),
     runsThisHour: Number(hour?.runs ?? 0),
   };
+}
+
+/** What one of this bot's runs has come to lately, on average, or null when none has finished. */
+export async function usualCost(db: Db, botId: string): Promise<number | null> {
+  const last = db
+    .select({ costUsd: botRuns.costUsd })
+    .from(botRuns)
+    .where(and(eq(botRuns.botId, botId), eq(botRuns.status, "done")))
+    .orderBy(desc(botRuns.startedAt))
+    .limit(20)
+    .as("last");
+  const [row] = await db.select({ usual: sql<string | null>`avg(${last.costUsd})` }).from(last);
+  return row?.usual == null ? null : Number(row.usual);
 }
 
 export async function keepMemory(

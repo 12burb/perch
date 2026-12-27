@@ -12,6 +12,7 @@
  * index — the tsvector half — and `@codebase` still cites the right file; a workspace that names an
  * embedding brain also gets the half that finds a thing by what it does rather than by its name.
  */
+import { unlessStopped } from "@perch/bots";
 import type { Bus } from "@perch/bus";
 import type { Db, ModelProfile, Project, RepoChunk } from "@perch/db";
 import {
@@ -396,16 +397,10 @@ export class RepoIndexService {
       const refused = await this.overBudget(workspaceId, userId, by);
       if (refused) return { count, skipped: refused };
       try {
-        const vectors = await this.embed(
-          profile,
-          userId,
-          slice.map((one) =>
-            one.symbol
-              ? `${one.path} ${one.symbol}\n${one.content}`
-              : `${one.path}\n${one.content}`,
-          ),
-          by,
+        const texts = slice.map((one) =>
+          one.symbol ? `${one.path} ${one.symbol}\n${one.content}` : `${one.path}\n${one.content}`,
         );
+        const vectors = await unlessStopped(signal, this.embed(profile, userId, texts, by));
         for (let i = 0; i < slice.length; i++) {
           const chunk = slice[i];
           const vector = vectors[i];
@@ -415,6 +410,8 @@ export class RepoIndexService {
           }
         }
       } catch (error) {
+        // Stopped is not a provider that failed: the index stays as it was, for the next pass.
+        signal?.throwIfAborted();
         // Never repeat the request: it carried a key. The index is still written, without vectors.
         const why = error instanceof EmbeddingError ? error.message : "the embedding call failed";
         this.deps.log.warn({ workspaceId, err: error }, "embedding a repository failed");

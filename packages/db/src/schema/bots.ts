@@ -171,6 +171,8 @@ export const botRuns = pgTable(
     trigger: text("trigger").notNull(),
     /** What it fired on: a message id, a channel id, a cron key. */
     triggerRef: text("trigger_ref"),
+    /** The message its answer is written into, so that one a restart cut off can say so. */
+    messageId: uuid("message_id"),
     status: text("status").$type<BotRunStatus>().notNull().default("running"),
     engine: text("engine"),
     modelId: text("model_id"),

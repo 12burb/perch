@@ -16,7 +16,7 @@ import {
   schema,
 } from "@perch/db";
 import type { ModelRef, SessionEvent } from "@perch/events";
-import { and, asc, count, desc, eq, gt, inArray, max, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, max, ne, or, sql } from "drizzle-orm";
 import { SESSION_MOVES, type SessionMove } from "../session-state.ts";
 import { storable } from "./storable.ts";
 
@@ -392,6 +392,20 @@ export async function itemsWithSessions(db: Db, workItemIds: string[]): Promise<
     .from(codingSessions)
     .where(inArray(codingSessions.workItemId, workItemIds));
   return new Set(rows.flatMap((row) => row.id ?? []));
+}
+
+/** The sessions bots opened from this chat thread that have not ended (spec §5.4 `/stop`). */
+export async function botSessionsOf(db: Db, threadRootId: string): Promise<CodingSession[]> {
+  return db
+    .select()
+    .from(codingSessions)
+    .where(
+      and(
+        eq(codingSessions.threadRootId, threadRootId),
+        isNotNull(codingSessions.botId),
+        ne(codingSessions.status, "ended"),
+      ),
+    );
 }
 
 /** Every session that has worked on this item, newest first (task 3.14). */

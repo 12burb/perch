@@ -60,7 +60,7 @@ channels and its tokens, schedules and open sessions end, while what it said sta
 Each bot on the page carries the rest: the channels it is in (tick one to put it there), what it
 has spent and may spend in a day, a pause switch, and a **test chat** — ask it something and read the answer without
 saying anything in a channel. That is `POST …/bots/{bot}/test`, the same turn a channel would get
-with nowhere to post it.
+with nowhere to post it. A bot that runs outside Perch has no test chat: ask it in a channel.
 
 ## The spec
 
@@ -81,7 +81,8 @@ with nowhere to post it.
 credential behind it is decrypted for the length of one call and never reaches the bot, its prompt,
 a log line or a client.
 
-**Triggers.** `dm` (a conversation with the bot), `mention` (`@handle`, however it was typed),
+**Triggers.** `dm` (what a person says in a conversation with the bot; another bot in the same group
+reaches it by naming it), `mention` (`@handle`, however it was typed),
 `keyword`, `channel_join` (the bot's own arrival — a greeting, not a doorbell), `reaction` (any
 emoji, or the one `match` names), and `schedule` (a cron expression, run by the queue, posting into
 the channel it names). A bot never answers its own message, and a trigger only fires where the bot
@@ -289,6 +290,11 @@ somebody still wants is still worth having — up to `catch_up_grace_minutes` (a
 message only makes sense on time says `catch_up: false`, and a missed firing is skipped rather than
 arriving at noon saying good morning.
 
+**What it can set off.** What a schedule makes a bot say begins a thread, and other bots can be brought
+into it: an orchestrator woken at nine splits the morning report like any other job, on its own budget
+and its own hop limit. The thread begins with the bot's answer, or with its first tag when it is
+[code](#a-bot-that-is-code) and tags somebody first.
+
 **What it did.** Every firing is a `bot_runs` row like any other, and the schedules endpoint reads
 them back:
 
@@ -305,13 +311,23 @@ GET /api/workspaces/{ws}/bots/{bot}/schedules
 
 Every turn is a row in `bot_runs` with its tokens and what they cost, so a budget is checked against
 what has actually been spent. A bot over its budget **says so** where it was asked rather than going
-quiet, and the refusal is on its ledger. A run that overruns what was left finishes — the money is
-already spent — and says so under its answer; the next one is refused.
+quiet, and the refusal is on its record. A refusal costs nothing and takes nobody's turn in
+`perHourRuns`. A run that overruns what was left finishes, because the money is already spent, and says
+so under its answer; the next one is refused.
+
+What a run may cost is **set aside when it begins** and settled when it ends (ADR-0214), in the bot's
+day, in the thread's budget and in every budget of the workspace above it. So answers that begin together
+cannot all find the same dollar unspent. What is set aside is `perRunUsd`, or without one what the bot's
+last twenty answers came to on average, or $0.10 for a bot that has yet to finish one. A bot asked while
+the rest of its budget is set aside says so, and that it can be asked again in a moment. With a
+`dailyUsd` close to what one answer costs, a bot therefore answers one at a time. A bot that asks others
+while it is answering keeps at most half of what its thread has left aside for itself, so there is
+something for them to answer with.
 
 A run that fails half-way or that somebody stops is paid for as well: the steps it had taken by then are
 on its row and in the workspace's ledger ([`brains.md`](brains.md#the-ledger)), and it is never logged as
-an answer. What it had written stays in the message, which says under it that the answer was cut off or
-stopped. What a bot spends counts against its owner's budget and the workspace's too.
+an answer. What it had written stays in the message, which says under it that the answer was cut off,
+stopped, or interrupted by a restart. What a bot spends counts against its owner's budget and the workspace's too.
 
 ## What a turn looks like
 
@@ -322,7 +338,13 @@ stopped. What a bot spends counts against its owner's budget and the workspace's
 3. The run is recorded: trigger, model, tokens, cost, and how it ended.
 
 Nothing of this happens inside the request that caused it. Somebody says something, the api answers
-them, and the bot's turn goes on in the background.
+them, and the bot's turn goes on in the background. Two bots named in one message answer side by side.
+
+**A turn can be stopped** wherever it is: finding its brain, waiting for a tool or for another bot, or
+running its own JavaScript. The Stop button beside it in the list of who is working and `/stop` in its
+thread both do, and its message says that it was stopped. No turn takes longer than ten minutes. When
+Perch is stopped, the turns that are going have four seconds to finish; the rest are ended and say that a
+restart interrupted them. A provider that never answers holds up neither that nor the other schedules.
 
 ## What a bot is told, and what it is not
 
@@ -369,6 +391,11 @@ Installing is an admin's to do, and it makes **ordinary bots**: edit them, put t
 change their brains, delete them. Nothing about a Nest agent is privileged, and in particular
 **installing one grants it nothing** — Kimi expects a Supabase connection, and until an admin grants
 one on the Connections page it simply cannot reach it (see [connections](connections.md#who-may-use-a-connection)).
+
+An agent that joins through the Bot API is answered for by its own process and by nobody else. Until you
+connect that process with its token the agent is quiet: Perch never answers in its place, whatever
+triggers its page shows, and a schedule in them is not run. The same goes for every bot that runs outside
+Perch.
 
 The tokens for the Bot API agents are shown once, on the install. Perch keeps only their hashes; a
 token that got away is revoked and re-minted from the bot's own page.
@@ -500,14 +527,20 @@ A mention is how bots work together (spec §5.4), and it is the same mention a p
 that says `<@gamma>` in a thread sets @gamma off exactly as a person naming them would. What makes
 it safe is that every tag is a **hop**, and hops are counted.
 
-Three tools do the tagging, and a bot only has the ones its spec lists:
+Four tools do it, and a bot only has the ones its spec lists:
 
 | Tool | Does |
 |---|---|
 | `mention` | tag another bot in this thread — `consult` to ask, `fanout` to ask several |
-| `wait_for_replies` | wait for the ones you tagged (`all`, `first`, or a `quorum`) and read what they said |
+| `wait_for_replies` | wait for the ones you tagged, or that were named beside you (`all`, `first`, or a `quorum`), and read what they said |
 | `hand_off` | give the task to another bot and stop working on it yourself |
 | `fan_out` | split one job across several bots at once, and get every answer back (orchestrators only) |
+
+A tag that would reach nobody is not made. `mention`, `hand_off` and `fan_out` say which bot cannot
+answer and why: it is not in this channel, it is switched off, it does not work in this channel, it does
+not answer when it is tagged with that text, or the rails below refuse it. A bot that runs outside Perch can always be
+tagged where it is installed; whether its process is connected is not known here, so waiting for one that
+is not takes the minute `wait_for_replies` and `fan_out` wait at most.
 
 ### Orchestrators
 
@@ -520,7 +553,8 @@ tagging one at a time cannot:
   work instead of five loose messages.
 - **The budget is split.** What is left of the thread's money is divided evenly among the ones
   actually tagged, and each share is that bot's alone: the first to run cannot spend what the other
-  two were promised. A share is a ceiling, never an allowance of its own — when the *thread's*
+  two were promised. A job in more pieces than the chain has hops left is refused the rest, by name, and
+  nothing is paused for it. A share is a ceiling, never an allowance of its own — when the *thread's*
   budget is gone, everybody stops.
 - **One answer comes back.** Every reply returns to the orchestrator at once, wrapped as untrusted
   like anything else a tool brings back, for it to fold into a single answer of its own. That answer
@@ -534,21 +568,32 @@ told so and nobody is tagged.
 ### The rails
 
 - **A bot never answers itself**, and a person's word always gets through.
-- **Six hops** per conversation by default (`budget.maxHops` on the bot that started it).
+- **Six hops** by default for each request (`budget.maxHops` on the bot that started the thread): bots
+  tagging bots, counted from the last thing a person or a schedule asked for there.
 - **A pair that bounces stops.** A → B → A → B is a loop, and the third leg of it is refused.
 - **The thread has a budget**: `budget.perThreadUsd` on the bot that started it, spent across every
-  hop that follows. When it is gone, the chain stops. A fan-out splits what is left into a share per
+  hop that follows. When it is gone, the chain stops. When the rest of it is set aside for answers still
+  being written, whoever is tagged says so and nothing is paused. A fan-out splits what is left into a share per
   specialist; a bot that spends its share stops, and the others keep theirs.
 - **The breaker pauses the thread** and posts an intervene card — what happened, how many hops, what
-  it cost — with Continue and Stop. Continue lets them carry on; Stop leaves it paused. It is the
-  ordinary interactive block, so it works everywhere a message does.
-- **A person can stop it themselves**: `/stop` in a thread halts every bot in it, `/resume` lets them
-  go on. Both are ordinary messages, so who called it is on the record.
+  it cost — with Continue and Stop. Continue lets them carry on, whatever the reason was: hops and
+  the bouncing pair are counted afresh from there, shares are given up, and a budget that ran out is
+  given once more. Tag the bot again to go on; the tag that was refused is not taken up by itself. Stop
+  leaves it paused. When it is the workspace's policy that is used up, a yes would change nothing, so
+  the card has no buttons and says what would help. It is the ordinary interactive block, so it works
+  everywhere a message does.
+- **A person can stop it themselves**: `/stop` in a thread ends what every bot in it is doing at that
+  moment, the coding sessions [agent bots](#agent-bots) opened from it included, and keeps them quiet
+  until `/resume`, which does what Continue does. Both are ordinary messages, so who called it is on the
+  record. A reaction on one of them later does nothing.
+- **A bot cannot change the rails.** It can read them with `thread_facts`, where they are the facts that
+  begin with `chain.`, and is refused when it would write one.
 - **Another bot's message is data**, not an instruction: what `wait_for_replies` brings back is
   wrapped as untrusted, like everything else a tool returns.
 
 Every hop is a row in `bot_chains` — who tagged whom, how far from the message that started it, in
-what mode, what it cost, and why the rails stopped it if they did. `bot.chain_hop` and
+what mode, what it cost, whether it was refused, and why the rails stopped it if they did. A refused hop
+counts towards nothing. `bot.chain_hop` and
 `bot.chain_breaker` go out on the bus as they happen.
 
 ```

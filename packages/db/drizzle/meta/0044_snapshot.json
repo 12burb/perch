@@ -1,5 +1,5 @@
 {
-  "id": "26eb72d5-e27d-4900-ba75-18e96b5be4f2",
+  "id": "1e8a93a0-69ac-4311-92a1-ecd2f856034a",
   "prevId": "333ee9b6-93aa-4c04-b941-de1abf9d2e00",
   "version": "7",
   "dialect": "postgresql",
@@ -1107,6 +1107,12 @@
         "trigger_ref": {
           "name": "trigger_ref",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "message_id": {
+          "name": "message_id",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": false
         },
@@ -2349,6 +2355,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "session_id": {
           "name": "session_id",
           "type": "uuid",
@@ -2399,6 +2411,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": 0
+        },
+        "estimated": {
+          "name": "estimated",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "cost_usd": {
           "name": "cost_usd",

@@ -17477,6 +17477,7 @@ export type components = {
         UsageSlice: {
             key: string;
             calls: number;
+            estimated_calls: number;
             input_tokens: number;
             output_tokens: number;
             cost_usd: number;

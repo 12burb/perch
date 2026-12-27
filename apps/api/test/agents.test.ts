@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -354,5 +354,63 @@ describe("agent presence (task 3.19)", () => {
     ).toBe(404);
     // And the one still working is still working.
     expect((await agents()).some((one) => one.id === slowSession)).toBe(true);
+  }, 60_000);
+
+  test("stopping reaches a bot that is code, and one that has not come to its model yet", async () => {
+    const make = async (handle: string, tools: string[]) => {
+      const made = (await call(`/api/workspaces/${ws}/bots`, {
+        method: "POST",
+        json: {
+          handle,
+          name: handle,
+          visibility: "workspace",
+          spec: { triggers: [{ on: "mention" }], tools },
+        },
+      })) as { status: number; body: { id: string } };
+      expect(made.status).toBe(201);
+      await call(`/api/workspaces/${ws}/bots/${made.body.id}/install`, {
+        method: "POST",
+        json: { channel_id: channel },
+      });
+      return made.body.id;
+    };
+    const coded = await make("coded", ["wait_for_replies"]);
+    const code = `export default bot({
+      async onMessage(event, perch) {
+        await perch.wait_for_replies({ handles: ["scribe"] });
+        return "waited";
+      },
+    });`;
+    await booted.db.db.update(schema.bots).set({ code }).where(eq(schema.bots.id, coded));
+    const stuck = await make("stuck", []);
+    // Whatever it is that takes for ever before the model is asked: here, finding its brain.
+    const found = spyOn(booted.brains, "namedBy").mockImplementation(() => new Promise(() => {}));
+    try {
+      for (const [handle, id] of [
+        ["coded", coded],
+        ["stuck", stuck],
+      ] as const) {
+        await call(`/api/workspaces/${ws}/channels/${channel}/messages`, {
+          method: "POST",
+          json: { text: `<@${handle}> go` },
+        });
+        await until(async () => (await agents()).some((one) => one.bot?.handle === handle));
+        const row = (await agents()).find((one) => one.bot?.handle === handle);
+        const at = performance.now();
+        const stopped = await call(`/api/workspaces/${ws}/agents/bot/${row?.id}/stop`, {
+          method: "POST",
+        });
+        expect(stopped.body).toEqual({ stopped: true });
+        await until(async () => !(await agents()).some((one) => one.bot?.handle === handle), 3_000);
+        expect(performance.now() - at).toBeLessThan(2_000);
+        const [run] = await booted.db.db
+          .select()
+          .from(schema.botRuns)
+          .where(eq(schema.botRuns.botId, id));
+        expect(run).toMatchObject({ status: "error", error: "stopped by a person" });
+      }
+    } finally {
+      found.mockRestore();
+    }
   }, 60_000);
 });

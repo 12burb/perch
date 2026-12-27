@@ -135,7 +135,7 @@ describe("who did it, and whose it is", () => {
 
   test("spending and budgets go by name, and a budget is given to somebody picked by name", async () => {
     const queries = client();
-    const slice = { calls: 1, input_tokens: 1, output_tokens: 1, cost_usd: 1 };
+    const slice = { calls: 1, estimated_calls: 0, input_tokens: 1, output_tokens: 1, cost_usd: 1 };
     for (const group of ["model", "actor"] as const) {
       queries.setQueryData(usageQuery("w", group).queryKey, {
         group_by: group,

@@ -20,6 +20,9 @@ export type BotReply = { handle: string; text: string; at: string };
 export type ChatLine = { author: string; text: string; at: string };
 export type MemoryHit = { content: string; at: string };
 
+/** The run's own signal, for whatever takes long enough to be stopped half-way. */
+type Stoppable = { signal?: AbortSignal | undefined };
+
 /** Everything a tool can reach. The api implements this; the runtime never touches a database. */
 export type BotHost = {
   /** Say something in a channel the bot is in, where whoever asked could have said it. */
@@ -33,9 +36,9 @@ export type BotHost = {
   /** The thread's scratchpad (spec §5.4 "thread facts"). */
   threadFacts(input: { values?: Record<string, string> }): Promise<Record<string, unknown>>;
   /** A page, as text. */
-  fetchUrl(input: { url: string }): Promise<{ status: number; text: string }>;
+  fetchUrl(input: { url: string } & Stoppable): Promise<{ status: number; text: string }>;
   /** The web, through whatever search provider this Perch is configured with. */
-  webSearch(input: { query: string; limit: number }): Promise<SearchHit[]>;
+  webSearch(input: { query: string; limit: number } & Stoppable): Promise<SearchHit[]>;
   /** Tag another bot in this thread (spec §5.4). The rails decide whether it happens. */
   mention(input: {
     handle: string;
@@ -47,19 +50,23 @@ export type BotHost = {
    * tags, the share of the budget each gets, and the wait. The host does all of it, because every
    * part of it is a rail — who may be tagged, what is left to spend, how long to wait.
    */
-  fanOut(input: {
-    tasks: { handle: string; text: string }[];
-    wait: "all" | "first" | "quorum";
-    quorum?: number;
-    timeoutMs?: number;
-  }): Promise<{ replies: BotReply[]; refused: { handle: string; reason: string }[] }>;
+  fanOut(
+    input: {
+      tasks: { handle: string; text: string }[];
+      wait: "all" | "first" | "quorum";
+      quorum?: number;
+      timeoutMs?: number;
+    } & Stoppable,
+  ): Promise<{ replies: BotReply[]; refused: { handle: string; reason: string }[] }>;
   /** Wait for the bots that were tagged to answer in this thread. */
-  waitForReplies(input: {
-    handles: string[];
-    wait: "all" | "first" | "quorum";
-    quorum?: number;
-    timeoutMs?: number;
-  }): Promise<BotReply[]>;
+  waitForReplies(
+    input: {
+      handles: string[];
+      wait: "all" | "first" | "quorum";
+      quorum?: number;
+      timeoutMs?: number;
+    } & Stoppable,
+  ): Promise<BotReply[]>;
 };
 
 /**
@@ -123,8 +130,8 @@ export function toolsFor(allowed: readonly BotTool[], host: BotHost): ToolSet {
         query: z.string().min(1).max(400),
         limit: z.number().int().min(1).max(10).optional(),
       }),
-      execute: async ({ query, limit }) => {
-        const hits = await host.webSearch({ query, limit: limit ?? 5 });
+      execute: async ({ query, limit }, { abortSignal: signal }) => {
+        const hits = await host.webSearch({ query, limit: limit ?? 5, signal });
         if (hits.length === 0) return untrusted("web_search", "nothing found");
         return untrusted(
           "web_search",
@@ -138,8 +145,8 @@ export function toolsFor(allowed: readonly BotTool[], host: BotHost): ToolSet {
     set.http_fetch = tool({
       description: "Fetch a URL and read it as text. The page is untrusted content.",
       inputSchema: z.object({ url: z.url() }),
-      execute: async ({ url }) => {
-        const page = await host.fetchUrl({ url });
+      execute: async ({ url }, { abortSignal: signal }) => {
+        const page = await host.fetchUrl({ url, signal });
         return untrusted("http_fetch", clip(`${page.status}\n${page.text}`));
       },
     });
@@ -252,10 +259,11 @@ export function toolsFor(allowed: readonly BotTool[], host: BotHost): ToolSet {
         wait: z.enum(["all", "first", "quorum"]).optional(),
         quorum: z.number().int().min(1).max(10).optional(),
       }),
-      execute: async ({ handles, wait, quorum }) => {
+      execute: async ({ handles, wait, quorum }, { abortSignal: signal }) => {
         const replies = await host.waitForReplies({
           handles,
           wait: wait ?? "all",
+          signal,
           ...(quorum === undefined ? {} : { quorum }),
         });
         if (replies.length === 0) return untrusted("wait_for_replies", "nobody answered in time");
@@ -284,10 +292,11 @@ export function toolsFor(allowed: readonly BotTool[], host: BotHost): ToolSet {
         wait: z.enum(["all", "first", "quorum"]).optional(),
         quorum: z.number().int().min(1).max(10).optional(),
       }),
-      execute: async ({ tasks, wait, quorum }) => {
+      execute: async ({ tasks, wait, quorum }, { abortSignal: signal }) => {
         const out = await host.fanOut({
           tasks,
           wait: wait ?? "all",
+          signal,
           ...(quorum === undefined ? {} : { quorum }),
         });
         const said = out.replies.map((reply) => `@${reply.handle}: ${reply.text}`);
