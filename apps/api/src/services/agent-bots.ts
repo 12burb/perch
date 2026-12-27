@@ -507,8 +507,11 @@ function isCalled(project: Project, wanted: string): boolean {
   return wanted === project.id || wanted.toLowerCase() === project.name.toLowerCase();
 }
 
+/** What goes on a word: a letter of a script that puts spaces between its words, a digit, `_`, `-`. */
+const IN_WORD = String.raw`(?:(?![\p{scx=Han}\p{scx=Hira}\p{scx=Kana}\p{scx=Hang}\p{scx=Thai}])\p{L}|[\p{N}_-])`;
+
 /** Whether something said has this name in it as a word: `web` is not in `webapp`, or in `web-app`. */
 function names(said: string, name: string): boolean {
   const literal = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?<![\\p{L}\\p{N}_-])${literal}(?![\\p{L}\\p{N}_-])`, "iu").test(said);
+  return new RegExp(`(?<!${IN_WORD})${literal}(?!${IN_WORD})`, "iu").test(said);
 }

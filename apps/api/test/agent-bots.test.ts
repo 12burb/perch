@@ -724,6 +724,7 @@ describe("agent bots (task 3.7)", () => {
       ["hello on web", "web"],
       ["hello from the web-thing", "webapp"],
       ["hello, web or webapp", "webapp"],
+      ["webのヘッダーを直して", "web"],
     ] as const) {
       const card = (await answer(text)).find((one) => one.type === "session_card");
       expect(card?.text, text).toBe(project);
