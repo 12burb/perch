@@ -9859,10 +9859,11 @@ at one door and not at the others: how large one may be, and that an answer is P
 - **An answered question stays as it was.** An edit gets its own words for everything else. The answer was
   given to those words, so they stay with it; what an author can always do is take the block out.
 - **A zero byte is refused at the boundary**, by what every route's schema has read, with the name of the
-  field. Replacing it was kind to messages and a 500 everywhere else. What Perch writes itself is still
-  replaced (`storable`), since nobody is there to be told. Three things have a rule of their own: what
-  somebody looks for has it taken out, a project's file may have it, an environment variable is refused by its
-  own name.
+  field; it was a 500. What Perch writes itself is replaced (`storable`), since nobody is there to be told.
+  Four things have a rule of their own: a message is said with the byte replaced, as it was before, since it
+  is what somebody pasted or a bot's tool printed and one that waits in an outbox could never be sent; what
+  somebody looks for has it taken out, a project's file may have it, an environment variable is refused by
+  its own name.
 - **An error's words come from `errorText`**, wherever a route or a service keeps or repeats them.
 
 **Rejected.** A table of its own for what belongs to the instance: two logs to read for one question. Naming a

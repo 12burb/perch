@@ -93,7 +93,8 @@ the discriminated union in `packages/db/src/shapes`; anything else is refused be
 A message has at most 100,000 characters however it is sent: as `text`, or as blocks with everything in
 them that is text counted together, a tool card's output and arguments and a question's options included.
 More is a `422`, for an edit too; send it as a file. What a bot of Perch's own has to say beyond that is
-cut, and says so. A zero byte is a `422` that names the field it is in, here and in every other route.
+cut, and says so. A zero byte or half an emoji in a message is kept as `�`; in every other route a zero
+byte is a `422` that names the field it is in.
 
 The cards Perch posts about its own work — `session_card`, `diff_card`, `race_card`,
 `deploy_card`, `queue_card`, `background_card`, `preflight_card`, `plan_card`, `webhook_card` —

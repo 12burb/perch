@@ -37,10 +37,13 @@ export function zeroByteError(field: string): PerchError {
 }
 
 /**
- * Two routes have a rule of their own. A file of a project may hold any byte there is; and one in an
- * environment variable is refused by the name of the variable, with what to do instead (`checkEnv`).
+ * Where there is a rule of its own. A file of a project may hold any byte there is; one in an
+ * environment variable is refused by the name of the variable, with what to do instead (`checkEnv`); and
+ * a message is what somebody pasted or a bot's tool printed, and is said with the byte replaced, as half
+ * an emoji is (`storable`).
  */
-const OWN_RULE = /\/projects\/[^/]+\/(fs\/write|env)$/;
+const OWN_RULE =
+  /\/(projects\/[^/]+\/(fs\/write|env)|channels\/[^/]+\/messages|messages\/[^/]+(\/interactions)?|bot\/chat\.(postMessage|update))$/;
 
 /** The api's `defaultHook`: what every route's schema has read goes by here. */
 export function shapeAndText(result: Checked, c: Context<AppEnv>) {

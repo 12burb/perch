@@ -488,8 +488,8 @@ describe("Perch as an MCP server (task 3.12)", () => {
       expect(await refusal("messages.post", { channel, text: "hi", thread: "x" })).toContain(
         "thread",
       );
-      expect(await refusal("messages.post", { channel, text: "GIF89a\u0000" })).toContain(
-        "text has a zero byte in it",
+      expect(await refusal("work.create", { project, title: "GIF89a\u0000" })).toContain(
+        "title has a zero byte in it",
       );
       // Looked for, it is only never found.
       const search = { name: "messages.search", arguments: { query: "hel\u0000lo" } };

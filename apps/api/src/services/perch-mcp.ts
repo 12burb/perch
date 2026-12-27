@@ -195,8 +195,8 @@ export const PERCH_TOOLS: PerchTool[] = [
 function understood<T extends ToolName>(name: T, args: Record<string, unknown>): ArgsOf<T> {
   const read = ARGS[name].safeParse(args);
   if (read.success) {
-    // The same as a REST route answers (boundary.ts), but for what is looked for.
-    const { query: _lookedFor, ...kept } = read.data as Record<string, unknown>;
+    // The same as a REST route answers (boundary.ts), but for what is looked for and what is said.
+    const { query: _lookedFor, text: _said, ...kept } = read.data as Record<string, unknown>;
     const field = zeroByteIn(kept);
     if (field !== null) throw zeroByteError(field);
     return read.data as ArgsOf<T>;

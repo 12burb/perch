@@ -52,7 +52,8 @@ up with. It is the view for "what happened here last night", rather than "what h
 workspace" — and it is the only audit view that crosses a workspace boundary.
 
 It also has what belongs to no workspace, with `workspace_id: null`: `instance.settings_changed` (the
-retention, and what it was), `backup.created` (the nightly ones too, by Perch itself), `user.updated`, and
+retention, and what it was), `backup.created` (the nightly ones too, by Perch itself), `user.updated`,
+`runner.registered`, `runner.online` and `runner.offline` of the runner every workspace shares, and
 `api_token.created` and `api_token.revoked` for a token that is good in every workspace of its maker. A
 token bound to one workspace is in that workspace's log.
 
