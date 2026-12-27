@@ -264,6 +264,12 @@ default is OpenCode's own configured model). The server's SSE stream becomes the
 | the `step-finish` parts, subagents' included | `usage {input, output, costUsd}`, their sum |
 | the diff of the person's message (`GET /session/{id}/diff?messageID=…`) | changes no tool reported this turn arrive as a `diff` tool call with the FileDiffs (a file `bash` wrote, a subagent's edits) |
 
+At its start OpenCode installs a package beside the person's configuration (`~/.config/opencode`) and
+beside a project's `.opencode`, where it can reach the npm registry; without one it goes on as it is.
+Perch starts it with `npm_config_audit=false`, because the audit of that install would keep it from
+answering for minutes. What the agent installs in a session is not audited unasked either; `npm audit`
+works as ever.
+
 OpenCode's `question` tool is turned off for Perch's sessions: it waits for an answer there is no way
 to ask a person for. The agent says what it wants to know, and the next turn answers it.
 

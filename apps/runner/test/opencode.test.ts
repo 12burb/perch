@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineEvent, RunnerNotification } from "@perch/events";
+import { ACP_AGENTS } from "../src/acp.ts";
 import { openCodeModel } from "../src/brain.ts";
 import { OpenCodeHost, opencodeBinary, opencodeUrl, serverKey } from "../src/opencode.ts";
 import { runnerPolicy } from "../src/policy.ts";
@@ -17,6 +18,7 @@ import { projectDir } from "../src/projects.ts";
 import { SessionManager } from "../src/sessions.ts";
 import { startMcpServer } from "./fixtures/mcp-server.ts";
 import { STEP_USAGE, startModelServer } from "./fixtures/model-server.ts";
+import { startRegistry } from "./fixtures/npm-registry.ts";
 import { type FakeOpenCode, startFakeOpenCode } from "./fixtures/opencode-server.ts";
 import { pinnedOpenCode } from "./helpers/opencode.ts";
 import { removeTree } from "./helpers/tmp.ts";
@@ -425,6 +427,19 @@ describe.skipIf(REAL === null)("the adapter with the pinned OpenCode", () => {
   let home = "";
   let made = 0;
   const models: { close(): void }[] = [];
+  /**
+   * Nothing here leaves the machine: whatever it asks the network for is refused. The lower-case
+   * names are looked at first, and the ones of whoever runs the tests may let a registry through.
+   */
+  const OFFLINE = {
+    OPENCODE_DISABLE_MODELS_FETCH: "1",
+    HTTP_PROXY: "http://127.0.0.1:9",
+    http_proxy: "http://127.0.0.1:9",
+    HTTPS_PROXY: "http://127.0.0.1:9",
+    https_proxy: "http://127.0.0.1:9",
+    NO_PROXY: "127.0.0.1",
+    no_proxy: "127.0.0.1",
+  };
 
   beforeAll(() => {
     home = mkdtempSync(join(tmpdir(), "perch-opencode-home-"));
@@ -490,11 +505,7 @@ describe.skipIf(REAL === null)("the adapter with the pinned OpenCode", () => {
       ...extra,
       env: {
         HOME: home,
-        OPENCODE_DISABLE_MODELS_FETCH: "1",
-        // Nothing here leaves the machine: whatever else it asks the network for is refused.
-        HTTP_PROXY: "http://127.0.0.1:9",
-        HTTPS_PROXY: "http://127.0.0.1:9",
-        NO_PROXY: "127.0.0.1",
+        ...OFFLINE,
         ...extra.env,
       },
     });
@@ -714,9 +725,7 @@ describe.skipIf(REAL === null)("the adapter with the pinned OpenCode", () => {
       env: {
         PATH: process.env.PATH ?? "",
         HOME: home,
-        OPENCODE_DISABLE_MODELS_FETCH: "1",
-        HTTPS_PROXY: "http://127.0.0.1:9",
-        NO_PROXY: "127.0.0.1",
+        ...OFFLINE,
       },
       user: null,
       mode: "build",
@@ -736,6 +745,46 @@ describe.skipIf(REAL === null)("the adapter with the pinned OpenCode", () => {
     await expect(fetch(`${url}/session`)).rejects.toThrow();
     await round;
   }, 120_000);
+
+  test.each(["serve", "acp"] as const)(
+    "the package it installs for itself is not audited, which would stop it answering (%s)",
+    async (way) => {
+      const paths: string[] = [];
+      const registry = startRegistry(paths);
+      const own = mkdtempSync(join(home, "installs-"));
+      const env = { HOME: own, npm_config_registry: registry.url };
+      const on = project(() => ({ text: "Here." }));
+      const overAcp = new SessionManager({
+        root,
+        policy: runnerPolicy(),
+        notify,
+        agents: { opencode: { ...ACP_AGENTS.opencode, name: "OpenCode", command: REAL ?? "" } },
+      });
+      try {
+        if (way === "serve") {
+          expect(said(await (await session(on, { env })).turn("anyone?"))).toBe("Here.");
+        } else {
+          await overAcp.create({
+            ...ctx,
+            session_id: "0190f2d0-0000-7000-8000-0000000ffacb",
+            project: on.id,
+            engine: "acp",
+            agent: "opencode",
+            model: { provider: "engine", modelId: "default" },
+            mode: "build",
+            env: { ...OFFLINE, ...env },
+          });
+        }
+        await until(() => existsSync(join(own, ".config/opencode/package-lock.json")), 60_000);
+        expect(paths.some((path) => path.endsWith(".tgz"))).toBe(true);
+        expect(paths.filter((path) => path.includes("/security/"))).toEqual([]);
+      } finally {
+        await overAcp.closeAll();
+        registry.close();
+      }
+    },
+    120_000,
+  );
 
   test("a prompt without credentials says so instead of hanging", async () => {
     // OpenCode's own free models are a provider like any other, and off this machine.

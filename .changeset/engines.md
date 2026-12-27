@@ -19,7 +19,8 @@ message until you pick one it can.
 OpenCode sessions work as they should: tools your `opencode.json` marks `ask` ask you in the pane, the
 reply no longer starts with your own question (which broke AI commit messages and ⌘K edits), tool cards show
 what was run, every file the agent changed is counted, and so is every step's cost. A model that does not
-answer ends the round with the reason instead of ten minutes of silence.
+answer ends the round with the reason instead of ten minutes of silence. A person's first OpenCode session
+no longer goes silent for minutes while OpenCode audits a package it installs for itself.
 
 Brains on Ollama and on your own OpenAI-compatible endpoint run on OpenCode, with the endpoint's key if it
 has one; the settings form has a field for it now. A base URL for Anthropic or Google reaches the agent.

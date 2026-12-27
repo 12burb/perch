@@ -8109,6 +8109,11 @@ address and its connections were dropped by the engines that had no code for the
 - **The servers the runner starts have a password.** `opencode serve` listens on the loopback of a machine
   other members have shells on, and answers anybody as the member it runs as. It is killed when it does
   not leave on SIGTERM, because one with a round in flight does not.
+- **OpenCode is started with npm's audit off** (`npm_config_audit=false`), as a server and over ACP. At
+  its start it installs `@opencode-ai/plugin` beside the person's configuration and beside a project's
+  `.opencode`, and that install's audit computes on the thread that answers everything else. Where the
+  registry can be reached, a person's first server went silent some seconds in, for minutes, and an install
+  that is cut off starts over with the next one. OpenCode has no setting of its own for the install.
 - **OpenCode's question tool is off.** It waits for an answer to a list of questions, for which there is
   no event, no card and no way to reply. The agent asks in words.
 - **A provider that does not answer ends the round at OpenCode's fourth try**, some fifteen seconds in, or

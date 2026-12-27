@@ -58,6 +58,14 @@ export function opencodeUrl(env: Record<string, string | undefined> = process.en
   }
 }
 
+/**
+ * What every OpenCode is started with, `serve` or `acp`. It installs a package beside a person's
+ * configuration and beside a project's, and npm's audit of that runs on the thread that answers us:
+ * minutes without a word, in the middle of somebody's first round. This is npm's own setting for
+ * it; an agent that runs `npm audit` still gets its answer.
+ */
+export const OPENCODE_ENV = { npm_config_audit: "false" };
+
 /** The binary this runner would launch, or null. */
 export function opencodeBinary(options: Pick<OpenCodeOptions, "binary"> = {}): string | null {
   if (options.binary) {
@@ -262,7 +270,7 @@ async function serve(
   const run = asUser(
     user,
     [binary, "serve", "--hostname=127.0.0.1", `--port=${port}`],
-    { ...env, BUN_TMPDIR: scratch },
+    { ...env, ...OPENCODE_ENV, BUN_TMPDIR: scratch },
     cwd,
   );
   const [file = binary, ...args] = run.argv;

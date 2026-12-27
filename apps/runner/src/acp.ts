@@ -24,6 +24,7 @@ import { readRegularFile, writeRegularFile } from "./files.ts";
 import { asUser, asUserFs, type RunAs } from "./identity.ts";
 import { note } from "./note.ts";
 import type { Notify } from "./notify.ts";
+import { OPENCODE_ENV } from "./opencode.ts";
 import { projectRelative } from "./paths.ts";
 import { enforce, type RunnerPolicy } from "./policy.ts";
 import { scrubUrl } from "./projects.ts";
@@ -80,7 +81,7 @@ export const ACP_AGENTS: Record<string, AcpAgentSpec> = {
         : {},
   },
   goose: { name: "goose", command: "goose", args: ["acp"] },
-  opencode: { name: "OpenCode", command: "opencode", args: ["acp"] },
+  opencode: { name: "OpenCode", command: "opencode", args: ["acp"], env: OPENCODE_ENV },
   qwen: {
     name: "Qwen Code",
     command: "qwen",
