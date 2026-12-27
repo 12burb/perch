@@ -1,13 +1,14 @@
 /**
- * @perch/jobs: the Postgres queue (spec §2, §6 jobs). Claims use `FOR UPDATE SKIP LOCKED`; a worker that
- * dies mid-job loses its lock after `lockTimeoutMs` and another worker reclaims the row; failures retry
- * with exponential backoff up to max_attempts; cron rows (croner) reschedule themselves after each run,
- * and after a run whose retries all failed, so a bad night costs that night and not the schedule
- * (ADR-0175).
+ * @perch/jobs: the Postgres queue (spec §2, §6 jobs). Claims use `FOR UPDATE SKIP LOCKED` and are
+ * renewed for as long as the job runs, so a long one is not run twice; a worker that dies mid-job loses
+ * its lock after `lockTimeoutMs` and another worker reclaims the row; failures retry with exponential
+ * backoff up to max_attempts; cron rows (croner) reschedule themselves after each run, and after a run
+ * whose retries all failed or whose worker died every time, so a bad night costs that night and not the
+ * schedule (ADR-0175, ADR-0224).
  */
 import { type Db, errorText, type Job, newId, schema } from "@perch/db";
 import { Cron } from "croner";
-import { and, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 
 const { jobs } = schema;
 
@@ -46,8 +47,12 @@ export type WorkerOptions = {
   handlers: Record<string, JobHandler>;
   workerId?: string;
   pollIntervalMs?: number;
-  /** A lock older than this is considered abandoned (crashed worker) and can be reclaimed. */
+  /**
+   * A lock older than this is considered abandoned (crashed worker) and can be reclaimed. A worker
+   * renews its own three times in this long, so it says nothing about how long a job may take.
+   */
   lockTimeoutMs?: number;
+  /** How many jobs this worker has at once; one when unset. */
   concurrency?: number;
   /** Unset, the queue's own `onError` is told. */
   onError?: (error: unknown, job: Job) => void;
@@ -82,6 +87,8 @@ export type Queue = {
   get(id: string): Promise<Job | null>;
   /** Claims one due job for a worker, or null. Exposed for tests and for the worker loop. */
   claim(queues: string[], workerId: string, lockTimeoutMs: number): Promise<Job | null>;
+  /** Says that the job is still being worked on by whoever claimed it. */
+  renew(job: Job): Promise<void>;
   complete(job: Job): Promise<void>;
   fail(job: Job, error: unknown): Promise<void>;
   worker(options: WorkerOptions): Worker;
@@ -152,6 +159,46 @@ export function createQueue(options: QueueOptions): Queue {
   const reportLoop =
     options.onLoopError ??
     ((error: unknown) => console.error(`[jobs] the worker loop failed: ${errorText(error)}`));
+
+  /** The row while this claim holds it: a worker that lost its claim has no say over the next one's. */
+  const held = (job: Job) => and(eq(jobs.id, job.id), eq(jobs.lockedBy, job.lockedBy ?? ""));
+
+  /** Free to be claimed: unlocked, or locked by a worker that has not been heard of since. */
+  const unheld = (staleBefore: Date) => or(isNull(jobs.lockedAt), lt(jobs.lockedAt, staleBefore));
+
+  /**
+   * Schedules whose worker was killed at every attempt. `fail()` never heard of them, so the row is
+   * out of attempts and the claim passes it by, for ever: they start over at the next occurrence, as
+   * one whose attempts all failed does, and somebody is told.
+   */
+  async function reviveSchedules(queues: string[], at: Date, staleBefore: Date): Promise<void> {
+    const dead = and(
+      inArray(jobs.queue, queues),
+      isNotNull(jobs.cron),
+      gte(jobs.attempts, jobs.maxAttempts),
+      unheld(staleBefore),
+    );
+    for (const job of await db.select().from(jobs).where(dead)) {
+      const next = nextOccurrence(job.cron ?? "", at, job.timezone);
+      if (!next) continue;
+      const error = new Error(
+        `the worker stopped during this job ${job.attempts} times; it runs again at ${next.toISOString()}`,
+      );
+      const [revived] = await db
+        .update(jobs)
+        .set({
+          lockedBy: null,
+          lockedAt: null,
+          attempts: 0,
+          lastError: error.message,
+          runAt: next,
+          updatedAt: at,
+        })
+        .where(and(eq(jobs.id, job.id), dead))
+        .returning();
+      if (revived) reportJob(error, revived);
+    }
+  }
 
   const queue: Queue = {
     async enqueue(o) {
@@ -233,7 +280,7 @@ export function createQueue(options: QueueOptions): Queue {
             inArray(jobs.queue, queues),
             lte(jobs.runAt, at),
             lt(jobs.attempts, jobs.maxAttempts),
-            or(isNull(jobs.lockedAt), lt(jobs.lockedAt, staleBefore)),
+            unheld(staleBefore),
           ),
         )
         .orderBy(jobs.runAt)
@@ -249,7 +296,13 @@ export function createQueue(options: QueueOptions): Queue {
         })
         .where(eq(jobs.id, due))
         .returning();
-      return row ?? null;
+      if (row) return row;
+      await reviveSchedules(queues, at, staleBefore);
+      return null;
+    },
+
+    async renew(job) {
+      await db.update(jobs).set({ lockedAt: now() }).where(held(job));
     },
 
     async complete(job) {
@@ -265,10 +318,10 @@ export function createQueue(options: QueueOptions): Queue {
             runAt,
             updatedAt: now(),
           })
-          .where(and(eq(jobs.id, job.id), eq(jobs.lockedBy, job.lockedBy ?? "")));
+          .where(held(job));
         return;
       }
-      await db.delete(jobs).where(eq(jobs.id, job.id));
+      await db.delete(jobs).where(held(job));
     },
 
     async fail(job, error) {
@@ -291,7 +344,7 @@ export function createQueue(options: QueueOptions): Queue {
           ...(next ? { attempts: 0 } : {}),
           updatedAt: at,
         })
-        .where(eq(jobs.id, job.id));
+        .where(held(job));
     },
 
     worker(o) {
@@ -303,11 +356,11 @@ export function createQueue(options: QueueOptions): Queue {
       const onLoopError = o.onLoopError ?? reportLoop;
       const abort = new AbortController();
       let running = false;
-      let inFlight = 0;
-      let loop: Promise<void> | null = null;
+      let lanes: Promise<void>[] = [];
 
       const runJob = async (job: Job): Promise<void> => {
         const handler = o.handlers[job.queue];
+        const beat = setInterval(() => void queue.renew(job).catch(onLoopError), lockTimeoutMs / 3);
         try {
           if (!handler) throw new Error(`no handler for queue ${job.queue}`);
           await handler(job, { workerId: id, signal: abort.signal });
@@ -321,53 +374,47 @@ export function createQueue(options: QueueOptions): Queue {
             // another claim retries the job; the worker itself carries on.
             onLoopError(failed);
           }
+        } finally {
+          clearInterval(beat);
         }
       };
 
       const tick = async (): Promise<Job | null> => {
         const job = await queue.claim(o.queues, id, lockTimeoutMs);
-        if (!job) return null;
-        inFlight += 1;
-        try {
-          await runJob(job);
-        } finally {
-          inFlight -= 1;
-        }
+        if (job) await runJob(job);
         return job;
       };
 
       const sleep = (ms: number) => abortableSleep(abort.signal, ms);
+
+      /** One job after another for as long as the worker runs; `concurrency` of these side by side. */
+      const lane = async (): Promise<void> => {
+        while (running) {
+          let job: Job | null = null;
+          try {
+            job = await tick();
+          } catch (error) {
+            // Nobody awaits this loop until stop(), so an error leaving it would be an
+            // unhandled rejection, and Bun ends the process on one. A database that restarts
+            // under a running worker is ordinary: report it, wait a poll, and try again.
+            onLoopError(error);
+          }
+          if (!job) await sleep(pollIntervalMs);
+        }
+      };
 
       return {
         id,
         start() {
           if (running) return;
           running = true;
-          loop = (async () => {
-            while (running) {
-              let claimed = 0;
-              try {
-                while (running && inFlight < concurrency) {
-                  const job = await tick();
-                  if (!job) break;
-                  claimed += 1;
-                }
-              } catch (error) {
-                // Nobody awaits this loop until stop(), so an error leaving it would be an
-                // unhandled rejection, and Bun ends the process on one. A database that restarts
-                // under a running worker is ordinary: report it, wait a poll, and try again.
-                onLoopError(error);
-                claimed = 0;
-              }
-              if (claimed === 0) await sleep(pollIntervalMs);
-            }
-          })();
+          lanes = Array.from({ length: concurrency }, lane);
         },
         async stop() {
           running = false;
           abort.abort();
-          await loop;
-          loop = null;
+          await Promise.all(lanes);
+          lanes = [];
         },
         tick,
       };

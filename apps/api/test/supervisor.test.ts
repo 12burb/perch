@@ -30,6 +30,7 @@ import { isPinned, mountsFor, parseLimits } from "../src/supervisor/docker.ts";
 import {
   createSupervisor,
   requestRunner,
+  requestVolumeBackup,
   SUPERVISOR_QUEUE,
   type SupervisorConfig,
 } from "../src/supervisor/supervisor.ts";
@@ -422,6 +423,42 @@ describe("containers nobody has a row for", () => {
     const made = await supervisor.ensure(wsA);
     expect(docker.containers.get(made.containerId)?.running).toBe(true);
     expect(docker.containers.size).toBe(1);
+  });
+
+  test("a runner is started while the projects are being archived for a backup", async () => {
+    const docker = fakeDocker();
+    let finish = () => {};
+    const archived = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    let archiving = false;
+    const supervisor = createSupervisor({
+      db: booted.db.db,
+      queue: booted.queue,
+      docker: docker.client,
+      config: config(),
+      log: silentLogger(),
+      backup: async () => {
+        archiving = true;
+        await archived;
+        return { file: "projects.tar.gz", bytes: 1, projects: 1 };
+      },
+    });
+    await supervisor.start();
+    try {
+      await requestVolumeBackup(booted.queue, "/data/backups/tonight");
+      for (const until = Date.now() + 5_000; !archiving && Date.now() < until; )
+        await Bun.sleep(20);
+      expect(archiving).toBe(true);
+      await requestRunner(booted.queue, wsA);
+      for (const until = Date.now() + 5_000; docker.containers.size === 0 && Date.now() < until; ) {
+        await Bun.sleep(20);
+      }
+      expect(docker.containers.size).toBe(1);
+    } finally {
+      finish();
+      await supervisor.stop();
+    }
   });
 
   test("a removed runner's container goes while the supervisor runs, not at its next start", async () => {

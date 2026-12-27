@@ -18,7 +18,7 @@
  * for a single team, and says so in docs/security.md.
  */
 import { createHash } from "node:crypto";
-import type { Db, Runner } from "@perch/db";
+import type { Db, Job, Runner } from "@perch/db";
 import { schema } from "@perch/db";
 import type { Queue, Worker } from "@perch/jobs";
 import { and, eq, isNotNull, isNull, lt, or, type SQL } from "drizzle-orm";
@@ -104,6 +104,8 @@ export type SupervisorDeps = {
   config: SupervisorConfig;
   log: Logger;
   now?: () => Date;
+  /** Adds the project volumes to a backup; tests stand one in that takes its time. */
+  backup?: typeof backupVolumes;
 };
 
 export type EnsureResult = { runner: Runner; containerId: string; created: boolean };
@@ -144,7 +146,8 @@ function shortOf(instance: string): string {
 export function createSupervisor(deps: SupervisorDeps) {
   const { db, docker, config, log } = deps;
   const now = deps.now ?? (() => new Date());
-  let worker: Worker | null = null;
+  const backup = deps.backup ?? backupVolumes;
+  let workers: Worker[] = [];
   let ticker: Timer | null = null;
   let volumes: { homes: string; projects: string; network: string | undefined } | null = null;
   let fetching: Promise<void> | null = null;
@@ -555,25 +558,37 @@ export function createSupervisor(deps: SupervisorDeps) {
       sayAlive(config.aliveFile);
       // Not waited for: a workspace whose container is running needs no image.
       void prepareImage();
-      worker = deps.queue.worker({
-        queues: [SUPERVISOR_QUEUE, SUPERVISOR_BACKUP_QUEUE],
-        handlers: {
-          [SUPERVISOR_QUEUE]: async (job) => {
-            const workspaceId = job.payload.workspaceId;
-            await ensure(typeof workspaceId === "string" ? workspaceId : null, {
-              restart: job.payload.restart === true,
-            });
+      const onError = (error: unknown, job: Job) =>
+        log.error({ err: error, job: job.id }, "supervisor job failed");
+      // A worker each: the nightly archive of every project takes minutes, and somebody who needs a
+      // runner meanwhile is not to wait for it.
+      workers = [
+        deps.queue.worker({
+          queues: [SUPERVISOR_QUEUE],
+          handlers: {
+            [SUPERVISOR_QUEUE]: async (job) => {
+              const workspaceId = job.payload.workspaceId;
+              await ensure(typeof workspaceId === "string" ? workspaceId : null, {
+                restart: job.payload.restart === true,
+              });
+            },
           },
-          [SUPERVISOR_BACKUP_QUEUE]: async (job) => {
-            const dir = job.payload.dir;
-            if (typeof dir !== "string") return;
-            const result = await backupVolumes(dir, log);
-            log.info({ dir, ...result }, "added the project volumes to a backup");
+          onError,
+        }),
+        deps.queue.worker({
+          queues: [SUPERVISOR_BACKUP_QUEUE],
+          handlers: {
+            [SUPERVISOR_BACKUP_QUEUE]: async (job) => {
+              const dir = job.payload.dir;
+              if (typeof dir !== "string") return;
+              const result = await backup(dir, log);
+              log.info({ dir, ...result }, "added the project volumes to a backup");
+            },
           },
-        },
-        onError: (error, job) => log.error({ err: error, job: job.id }, "supervisor job failed"),
-      });
-      worker.start();
+          onError,
+        }),
+      ];
+      for (const worker of workers) worker.start();
       ticker = setInterval(() => {
         tick().catch((error: unknown) => log.error({ err: error }, "idle stop failed"));
       }, config.tickMs ?? 60_000);
@@ -585,8 +600,8 @@ export function createSupervisor(deps: SupervisorDeps) {
     async stop(): Promise<void> {
       if (ticker) clearInterval(ticker);
       ticker = null;
-      await worker?.stop();
-      worker = null;
+      await Promise.all(workers.map((worker) => worker.stop()));
+      workers = [];
     },
   };
 }
