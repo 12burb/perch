@@ -6,13 +6,14 @@ import { projects, schema } from "@perch/db";
 import { echoScript, FakeEngine } from "@perch/engines";
 import type { BusEvent, RunnerLink } from "@perch/events";
 import { connectRunner, createInProcessRunner, type RunnerClient } from "@perch/runner";
-import { eq } from "drizzle-orm";
+import { DrizzleQueryError, eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { updateProject } from "../src/repos/projects.ts";
 import { removalsOwed } from "../src/repos/removals.ts";
 import { findHostedRunner, updateRunner } from "../src/repos/runners.ts";
 import { projectDeps } from "../src/routes/projects.ts";
 import { HostedRunners } from "../src/runners/hosted.ts";
+import { RunnerRegistry } from "../src/runners/registry.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { decryptDeployKey } from "../src/services/deploy-keys.ts";
 import {
@@ -611,6 +612,39 @@ describe("projects api (task 1.4)", () => {
     expect(row.body.status).toBe("error");
     expect(row.body.status_message).toContain("interrupted");
     expect(await resetInterruptedSetups(booted.db.db)).toBe(0);
+  });
+
+  test("a setup that fell over a query says why, and not what the query was given", async () => {
+    const owner = await signUp("Quin", "quin-projects@perch.test");
+    const ws = await workspaceFor(owner.cookie);
+    const registry = new RunnerRegistry(booted.bus);
+    registry.attach({
+      id: "falls-over",
+      info: { name: "falls-over", kind: "local", capabilities: {}, versions: {} },
+      call: async () => {
+        throw new DrizzleQueryError(
+          'update "projects" set "clone_url" = $1',
+          [TOKEN],
+          new Error('invalid input syntax for type uuid: "ghp_SecretToken_1234567890"'),
+        );
+      },
+      onNotification: () => () => {},
+      close: async () => {},
+    });
+    const { setup } = await createProject(
+      { ...projectDeps(booted), registry },
+      {
+        workspaceId: ws,
+        userId: owner.id,
+        name: "Fell over",
+        source: { kind: "empty" },
+        by: { actor: { type: "user", id: owner.id }, meta: {} },
+      },
+    );
+    const row = await setup;
+    expect(row.status).toBe("error");
+    expect(row.statusMessage).toContain("invalid input syntax for type uuid: a value");
+    expect(row.statusMessage).not.toContain(TOKEN);
   });
 
   test("a project goes to the workspace's runner, and to a machine of one's own only when that is chosen (ADR-0205)", async () => {

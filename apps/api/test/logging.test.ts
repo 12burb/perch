@@ -1,4 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { Writable } from "node:stream";
 import { complete, modelFor, streamCompletion } from "@perch/gateway";
 import { DrizzleQueryError } from "drizzle-orm";
@@ -282,5 +284,15 @@ describe("a query that failed says which, and not what it was asked about", () =
     expect(line.err.message).toContain('null value in column "blocks"');
     expect(line.err.stack).toContain("logging.test.ts");
     expect(line.msg).toBe("unhandled error");
+  });
+
+  test("no route or service keeps or answers with an error's own message", () => {
+    // `errorText` is that message without the values; what a project, a race, a queue's entry or a
+    // session says went wrong is read by everybody who can see it.
+    const root = join(import.meta.dir, "..", "src");
+    const raw = readdirSync(root, { recursive: true, encoding: "utf8" })
+      .filter((name) => name.endsWith(".ts"))
+      .filter((name) => /\.message : String\(/.test(readFileSync(join(root, name), "utf8")));
+    expect(raw).toEqual([]);
   });
 });

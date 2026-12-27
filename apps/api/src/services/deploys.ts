@@ -14,6 +14,7 @@
 import type { Bus } from "@perch/bus";
 import { apiBaseOf, type FetchLike } from "@perch/connect";
 import type { Channel, Connection, Db, Message, MessageBlock, Project } from "@perch/db";
+import { errorText } from "@perch/db";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import { getMessage } from "../repos/messages.ts";
@@ -278,7 +279,7 @@ export class DeployService {
     } catch (error) {
       throw new PerchError(
         "upstream_failed",
-        `could not reach ${manifest.name}: ${error instanceof Error ? error.message : String(error)}`,
+        `could not reach ${manifest.name}: ${errorText(error)}`,
         undefined,
         502,
       );

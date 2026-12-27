@@ -15,6 +15,7 @@
  * Outside the OpenAPI document on purpose: the contract here is the dev server's, not Perch's.
  */
 import type { Workspace } from "@perch/db";
+import { errorText } from "@perch/db";
 import { inspectorClient } from "@perch/inspector";
 import {
   framableBy,
@@ -261,7 +262,7 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
     // that out for a stream, and a video player asks for two bytes to see whether it is there.
     if (Number(answer.headers.get("content-length") ?? Number.NaN) <= SMALL) {
       const whole = await answer.arrayBuffer().catch((error: unknown) => {
-        throw new PreviewFailed(error instanceof Error ? error.message : String(error));
+        throw new PreviewFailed(errorText(error));
       });
       return new Response(whole, answer);
     }

@@ -7,6 +7,7 @@
  * `http.open`, gets a stream token, and the whole exchange — the browser's request, the dev
  * server's answer, or a WebSocket relayed frame for frame — crosses that stream.
  */
+import { errorText } from "@perch/db";
 import {
   decodeTunnelFrame,
   encodeTunnelFrame,
@@ -71,7 +72,7 @@ async function openStream(
   try {
     return { stream: await target.link.openStream(stream_token), window };
   } catch (error) {
-    throw PerchError.upstream(error instanceof Error ? error.message : String(error), {
+    throw PerchError.upstream(errorText(error), {
       port: target.port,
     });
   }

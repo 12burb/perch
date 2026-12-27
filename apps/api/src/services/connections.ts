@@ -60,6 +60,7 @@ import type {
   OauthClient,
   Project,
 } from "@perch/db";
+import { errorText } from "@perch/db";
 import {
   hostnameOf,
   originText,
@@ -604,7 +605,7 @@ export class ConnectionsService {
   private refusedCode(manifest: Manifest, error: unknown): PerchError {
     this.deps.log.warn({ err: error, provider: manifest.id }, "a sign-in could not be finished");
     return PerchError.validation(
-      `${manifest.name} did not finish the sign-in: ${error instanceof Error ? error.message : String(error)}`,
+      `${manifest.name} did not finish the sign-in: ${errorText(error)}`,
     );
   }
 
@@ -1691,7 +1692,7 @@ export class ConnectionsService {
         signal: AbortSignal.timeout(TEST_MS),
       });
     } catch (error) {
-      const why = error instanceof Error ? error.message : String(error);
+      const why = errorText(error);
       throw no("unreachable", `could not reach ${base}: ${why}`);
     }
     if (!response.ok) {
@@ -1768,7 +1769,7 @@ export class ConnectionsService {
     }
     return new PerchError(
       "upstream_failed",
-      `${manifest.name} refused: ${error instanceof Error ? error.message : String(error)}`,
+      `${manifest.name} refused: ${errorText(error)}`,
       undefined,
       502,
     );

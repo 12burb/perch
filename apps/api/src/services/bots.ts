@@ -68,7 +68,7 @@ import type {
   ModelProfile,
   ThreadFactValue,
 } from "@perch/db";
-import { newId } from "@perch/db";
+import { errorText, newId } from "@perch/db";
 import type { ModelMessage } from "@perch/gateway";
 import { abortableSleep, type Queue } from "@perch/jobs";
 import type { Logger } from "pino";
@@ -1095,7 +1095,7 @@ export class BotsService {
       });
       return await answered(wrapResult(connection.provider, call.tool, result), "done");
     } catch (error) {
-      const said = error instanceof Error ? error.message : String(error);
+      const said = errorText(error);
       // As much the provider's words as an answer is.
       const why = untrusted(`${connection.provider}/${call.tool}`, said);
       return await answered(`${call.tool} failed:\n${why}`, "error", said);

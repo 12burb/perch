@@ -29,6 +29,7 @@ import {
   type SpecBotFiles,
 } from "@perch/bots/spec";
 import type { Bot, Db, NewBot, Project } from "@perch/db";
+import { errorText } from "@perch/db";
 import {
   fsListResultSchema,
   fsReadResultSchema,
@@ -182,7 +183,7 @@ export class SpecBotsService {
     try {
       return { kind: "bot", bot: parseSpecBot(name, files) };
     } catch (error) {
-      return { kind: "wrong", error: error instanceof Error ? error.message : String(error) };
+      return { kind: "wrong", error: errorText(error) };
     }
   }
 

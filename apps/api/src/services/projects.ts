@@ -6,7 +6,14 @@
  * runner over the control channel: a token is never stored, the deploy key is decrypted only here.
  */
 import type { Bus } from "@perch/bus";
-import { type Db, type Project, projectConfigSchema, projects, type Runner } from "@perch/db";
+import {
+  type Db,
+  errorText,
+  type Project,
+  projectConfigSchema,
+  projects,
+  type Runner,
+} from "@perch/db";
 import {
   type ProjectConfigResult,
   type ProjectSetupResult,
@@ -590,7 +597,7 @@ async function runSetup(
       }
       return project;
     }
-    return fail(error instanceof Error ? error.message : String(error));
+    return fail(errorText(error));
   }
 }
 

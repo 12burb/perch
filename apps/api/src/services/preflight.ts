@@ -14,6 +14,7 @@
  * request, and the answer to a review (ADR-0203).
  */
 import type { Project } from "@perch/db";
+import { errorText } from "@perch/db";
 import {
   execResultSchema,
   gitStatusResultSchema,
@@ -198,7 +199,7 @@ export class PreflightService {
           name: `${key}: ${command}`,
           kind: "command",
           ok: false,
-          detail: error instanceof Error ? error.message : String(error),
+          detail: errorText(error),
         });
       }
     }
@@ -265,7 +266,7 @@ export class PreflightService {
           name: route,
           kind: "route",
           ok: false,
-          detail: error instanceof Error ? error.message : String(error),
+          detail: errorText(error),
         });
       }
     }

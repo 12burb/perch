@@ -8,6 +8,7 @@
  */
 import { apiBaseOf, type FetchLike } from "@perch/connect";
 import type { CodingSession, Db, Project } from "@perch/db";
+import { errorText } from "@perch/db";
 import { gitBranchResultSchema, gitPushResultSchema, type RunnerLink } from "@perch/events";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
@@ -237,7 +238,7 @@ async function askProvider<T>(
   } catch (error) {
     throw new PerchError(
       "upstream_failed",
-      `could not reach ${at.repo}: ${error instanceof Error ? error.message : String(error)}`,
+      `could not reach ${at.repo}: ${errorText(error)}`,
       undefined,
       502,
     );
@@ -704,7 +705,7 @@ export class PullRequestsService {
       }
     } catch (error) {
       this.deps.log.warn({ err: error, sessionId: session.id, number }, "an answer was not pushed");
-      const why = error instanceof Error ? error.message : String(error);
+      const why = errorText(error);
       await this.deps.sessions.fellShort(
         session,
         `The answer to #${number} was not pushed: ${why}`,
