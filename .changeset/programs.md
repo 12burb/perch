@@ -28,8 +28,8 @@ beside the new one, because your earlier backups need it.
 
 Also:
 
-- `perch dev` works at `http://localhost:3000` as well as at `127.0.0.1`: setting up, signing in, and
-  passkeys, which a browser keeps only for a name. Settings → Security says where to add one.
+- `perch dev` works at `http://localhost:3000` as well as at `127.0.0.1`: setting up, signing in,
+  previews, and passkeys, which a browser keeps only for a name. Settings → Security says where to add one.
 - `~/.perch` is readable by your account and no other.
 - After a power cut or a restart on macOS or Windows, Perch no longer takes another program for
   itself, and two that start at the same moment no longer both get the data.

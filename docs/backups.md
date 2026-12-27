@@ -117,7 +117,7 @@ cannot be inserted in any order at all with the keys on.
 In laptop mode, `perch restore --force` replaces what a data directory already holds: the database, the
 uploaded files, and `master.key` when the backup carries one. Everything is loaded and copied beside the
 old data first and put in place last, so a restore that fails (a damaged backup, a full disk) leaves the
-directory as it was. A key that made way for another one is kept as `master.key.old-<time>`, and the
+directory as it was. Without `--force` it touches neither a database nor uploaded files. A key that made way for another one is kept as `master.key.old-<time>`, and the
 command says so, because the backups you made with it need it.
 
 A backup that carried the key (`master.key`) puts it in place in laptop mode. Otherwise the restore

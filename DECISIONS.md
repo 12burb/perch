@@ -8486,7 +8486,9 @@ that was not so.
   window's on macOS and Linux. It stops when its parent's end of a pipe closes, which the system does
   however the parent goes. AppKit ends an app for Quit, for the Dock and for a logout without returning to
   its JavaScript, so nothing that is written there could stop the dev servers and close the database. It
-  costs a second Bun process. `PERCH_DESKTOP_SERVER=inprocess` is what the other tests run on.
+  costs a second Bun process, and a moment in which the app has gone and its server has not: one that is
+  opened then waits, ten seconds at the most, for a holder of the directory that no longer answers.
+  `PERCH_DESKTOP_SERVER=inprocess` is what the other tests run on.
 - **It has the PATH of the person's login shell** where no terminal started it. The shell is asked for it
   between two marks, as a login and interactive one, because that is where people's profiles put it; for
   three seconds at the most, and with the usual places added in any case. In a process of its own that is an
@@ -8501,15 +8503,15 @@ that was not so.
   after an upgrade away from operators; the backup from before is the way back.
 - **On a machine of one's own, `localhost` and `127.0.0.1` are the same Perch.** Both are its own origins in
   laptop mode, on its port and scheme, and a preview has the name of the page that shows it: to a browser
-  the two are different sites, and a frame on the other one keeps no cookie. Passkeys are `localhost`'s, since an address cannot have any. The
-  address `perch dev` works out for itself stays `127.0.0.1`: provider callbacks and MCP clients are
-  registered with it.
+  the two are different sites, and a frame on the other one keeps no cookie. Passkeys are `localhost`'s,
+  since an address cannot have any. The address `perch dev` works out for itself stays `127.0.0.1`:
+  provider callbacks and MCP clients are registered with it.
 - **Where the lock file decides (macOS, Windows, musl), it is believed less.** A lock from before the machine
   started is a leftover; one leftover is replaced by one process; and the refusal names the file whenever
   it was the file that said so.
 - **A restore replaces, all or nothing.** Everything is made beside the old data, then renamed into place;
-  the files are replaced with the database they belong to, where they used to be mixed. Only the key that
-  makes way is kept.
+  the files are replaced with the database they belong to, where they used to be mixed, and so either of
+  the two is reason to ask for `--force`. Only the key that makes way is kept.
 - **The compose file sets what its own profiles need**: where its Ollama is, and that its tunnel's
   `X-Forwarded-For` is believed. A name that is not running resolves to nothing and costs nothing. The
   tunnel leads to the api and not to Caddy, which would redirect to https what Cloudflare has already
