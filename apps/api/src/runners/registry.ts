@@ -137,20 +137,26 @@ export class RunnerRegistry {
       } else if (notification.method === "ports.changed") {
         const known = new Set(entry.ports.map((p) => p.port));
         entry.ports = notification.params.ports;
-        // A new port on a workspace's runner is a preview candidate (spec §5.6); the shared and
-        // in-process runners have no workspace to tell.
-        if (entry.workspaceId && UUID.test(link.id)) {
-          for (const one of notification.params.ports) {
-            const { port } = one;
-            if (known.has(port) || !mayPreview(one, { workspaceId: entry.workspaceId })) continue;
-            void this.bus
-              .publish(
-                "preview.port_detected",
-                { workspaceId: entry.workspaceId, runnerId: link.id, port },
-                { actor: { type: "runner", id: link.id } },
-              )
-              .catch(() => {});
-          }
+        // A new port is a preview candidate (spec §5.6). A runner without a workspace of its own says
+        // whose each port is, and one that is nobody's is told to nobody.
+        for (const one of notification.params.ports) {
+          const { port, owner } = one;
+          const workspaceId = entry.workspaceId ?? owner?.workspace_id;
+          if (known.has(port) || this.isOwnPort(link, port)) continue;
+          if (!workspaceId || !mayPreview(one, { workspaceId })) continue;
+          const row = isInProcess(link) ? undefined : link.id;
+          void this.bus
+            .publish(
+              "preview.port_detected",
+              {
+                workspaceId,
+                ...(row ? { runnerId: row } : {}),
+                ...(owner ? { projectId: owner.project } : {}),
+                port,
+              },
+              { actor: { type: "runner", ...(row ? { id: row } : {}) } },
+            )
+            .catch(() => {});
         }
       }
     });

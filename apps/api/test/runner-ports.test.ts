@@ -182,4 +182,40 @@ describe("runner ports (task 1.5)", () => {
       await booted.runners.detach(runnerId);
     }
   });
+
+  test("laptop mode's own runner announces a project's port, and nobody's to nobody", async () => {
+    const project = { workspace_id: crypto.randomUUID(), project: crypto.randomUUID() };
+    let tell: (ports: unknown[]) => void = () => {};
+    const stub: RunnerLink = {
+      id: "in-process-2",
+      info: { name: "Here", kind: "local", capabilities: {}, versions: {} },
+      call: async () => ({}),
+      onNotification(handler) {
+        const say = handler as (n: { method: string; params: unknown }) => void;
+        tell = (ports) => say({ method: "ports.changed", params: { ports } });
+        return () => {};
+      },
+      close: async () => {},
+    };
+    booted.runners.attach(stub);
+    try {
+      const before = events.length;
+      // Perch's own listener, something else on the laptop, one nobody can place, and the project's.
+      tell([
+        { port: Number(new URL(base).port), owner: project },
+        { port: 40_001, owner: null },
+        { port: 40_002 },
+        { port: 40_003, owner: project },
+      ]);
+      await Bun.sleep(20);
+      expect(events.slice(before).map(({ type, payload }) => ({ type, payload }))).toEqual([
+        {
+          type: "preview.port_detected",
+          payload: { workspaceId: project.workspace_id, projectId: project.project, port: 40_003 },
+        },
+      ]);
+    } finally {
+      await booted.runners.detach(stub.id);
+    }
+  });
 });
