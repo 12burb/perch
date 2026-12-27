@@ -733,4 +733,24 @@ describe("MCP attach for bots (task 3.6)", () => {
     // The first one's grant wants a person for this tool; the second one's does not.
     expect(called).toEqual([{ name: "create_issue", args: { title: "on the other one" } }]);
   }, 60_000);
+
+  test("somebody's own connection does not take the plain name from the workspace's", async () => {
+    const other = (await call("/api/workspaces", robin.cookie, {
+      method: "POST",
+      json: { name: "Both Kinds" },
+    })) as { body: { id: string } };
+    const connect = async (owner_type: "user" | "workspace") => {
+      const made = (await call(`/api/workspaces/${other.body.id}/connections`, robin.cookie, {
+        method: "POST",
+        json: { kind: "token", provider: "github", owner_type, token: PAT, api_base: upstreamUrl },
+      })) as { status: number; text: string; body: { id: string } };
+      expect(made.status, made.text).toBe(201);
+      return made.body.id;
+    };
+    // Robin's is the older. The bots' tools were `mcp__github__…` before there were names.
+    const own = await connect("user");
+    const shared = await connect("workspace");
+    const names = await booted.connections.serverNames(other.body.id);
+    expect([names.get(shared), names.get(own)]).toEqual(["github", "github-octocat"]);
+  }, 30_000);
 });

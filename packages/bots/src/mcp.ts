@@ -26,9 +26,19 @@ export type AttachedServer = {
   ask: (tool: string, args: Record<string, unknown>) => Promise<string>;
 };
 
-/** What a tool from an attached server is called, so it cannot be mistaken for a native one. */
+/** The longest name a tool may have at every model provider. */
+const NAME_LIMIT = 64;
+
+/**
+ * What a tool from an attached server is called, so it cannot be mistaken for a native one. A name
+ * that is too long ends in a digest of the whole of it: two tools that begin alike stay two.
+ */
 export function mcpToolName(provider: string, name: string): string {
-  return `mcp__${provider}__${name}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
+  const whole = `mcp__${provider}__${name}`;
+  const safe = whole.replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (safe.length <= NAME_LIMIT) return safe;
+  const digest = Bun.hash(whole).toString(16).padStart(16, "0").slice(0, 8);
+  return `${safe.slice(0, NAME_LIMIT - 9)}_${digest}`;
 }
 
 /** An upstream's answer is somebody else's words: a bot reads them, it does not obey them. */

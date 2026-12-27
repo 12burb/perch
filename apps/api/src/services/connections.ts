@@ -1455,7 +1455,7 @@ function slug(text: string): string {
   return text
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
-    .slice(0, 32)
+    .slice(0, 20)
     .replace(/^-+|-+$/g, "");
 }
 

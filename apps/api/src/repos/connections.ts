@@ -15,7 +15,7 @@ import {
   type OauthClient,
   schema,
 } from "@perch/db";
-import { and, asc, eq, isNull, ne, notExists, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, ne, notExists, or, sql } from "drizzle-orm";
 
 const { codingSessions, connectionGrants, connections, oauthClients } = schema;
 
@@ -60,15 +60,20 @@ export function listConnections(
 }
 
 /**
- * Every connection in a workspace, whoever's it is, oldest first: for giving out names that no two
- * a caller can have together share. Nobody is shown this list.
+ * Every connection in a workspace, whoever's it is: for giving out names that no two a caller can
+ * have together share. The workspace's own come first, because a bot has no others and knows its
+ * tools by the name; the oldest first among each. Nobody is shown this list.
  */
 export function allConnections(db: Db, workspaceId: string): Promise<Connection[]> {
   return db
     .select()
     .from(connections)
     .where(eq(connections.workspaceId, workspaceId))
-    .orderBy(asc(connections.createdAt), asc(connections.id));
+    .orderBy(
+      desc(eq(connections.ownerType, "workspace")),
+      asc(connections.createdAt),
+      asc(connections.id),
+    );
 }
 
 /** Gives a connection its MCP server's name, unless it already has one. */
