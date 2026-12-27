@@ -11,7 +11,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createDb } from "../../../packages/db/src/index.ts";
 import { lockDataDir, lockFile } from "../../cli/src/data-lock.ts";
+import { laptopLayout } from "../../cli/src/paths.ts";
 import type { WindowRequest } from "../src/desktop.ts";
 import { messageCommand, showFailure } from "../src/failure.ts";
 import { childLaptopStarter, serveArgs } from "../src/laptop-child.ts";
@@ -140,6 +142,21 @@ describe("perch-desktop --serve itself", () => {
     } finally {
       lock.release();
     }
+  }, 60_000);
+
+  test("a query that fails while it starts is told without the values it was given (ADR-0224)", async () => {
+    const dataDir = join(dir, "broken");
+    mkdirSync(dataDir, { recursive: true });
+    const handle = await createDb({ url: laptopLayout(dataDir).databaseUrl });
+    await handle.migrate();
+    await handle.db.execute('drop table "projects" cascade');
+    await handle.close();
+    const why = await childLaptopStarter(() => {}, { command })({ ...at, dataDir }).then(
+      () => "it started",
+      (error: Error) => error.message,
+    );
+    expect(why).toStartWith('relation "projects" does not exist (update "projects" set');
+    expect(why).not.toContain("params:");
   }, 60_000);
 
   test("the log file is written while the app's own thread is the window's", async () => {

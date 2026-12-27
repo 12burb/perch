@@ -7,7 +7,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dataDirFrom, startLaptop } from "@perch/cli/laptop";
+import { dataDirFrom, errorText, startLaptop } from "@perch/cli/laptop";
 import { parseDesktopArgs, probePerch, runDesktop } from "./desktop.ts";
 import { showFailure } from "./failure.ts";
 import { childLaptopStarter } from "./laptop-child.ts";
@@ -54,7 +54,11 @@ export async function main(argv: string[]): Promise<number> {
             ? {}
             : { env: async () => ({ ...process.env, PATH: await terminalPath() }) }),
         })
-      : (options) => startLaptop({ ...options, ...(logTo ? { logTo } : {}) }),
+      : (options) =>
+          startLaptop({ ...options, ...(logTo ? { logTo } : {}) }).catch((cause: unknown) => {
+            // It goes on a screen and in a log file: without what a failed query was given (ADR-0224).
+            throw new Error(errorText(cause), { cause });
+          }),
     openWindow,
     checkWebview,
     isPerchAt: probePerch,

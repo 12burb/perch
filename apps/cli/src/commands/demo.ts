@@ -22,6 +22,7 @@ import {
   isSetupComplete,
   SETTING_KEYS,
 } from "@perch/api/services/setup";
+import { errorText } from "@perch/db";
 import { laptopPort, previewPortFlag, startLaptop } from "../laptop.ts";
 
 const HELP = `perch demo [options]
@@ -172,7 +173,7 @@ export async function runDemo(argv: string[]): Promise<number> {
       ].join("\n"),
     );
   } catch (error) {
-    console.error(`perch demo: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`perch demo: ${errorText(error)}`);
     await laptop.stop();
     return 1;
   }

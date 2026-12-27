@@ -18,6 +18,7 @@ import { dataDirFrom, laptopLayout, webDistDir } from "./paths.ts";
 import { pgliteRuntime } from "./pglite-runtime.ts";
 import { webAssets } from "./web-assets.gen.ts";
 
+export { errorText } from "@perch/db";
 export { ownDataDir } from "./data-lock.ts";
 export { dataDirFrom } from "./paths.ts";
 
