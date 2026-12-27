@@ -71,6 +71,9 @@ describe("triggers (task 2.6)", () => {
     expect(names("ask @wren_", "wren_")).toBe(true);
     expect(names("ask @wren.b.", "wren.b")).toBe(true);
     expect(names("wren@wren.example", "wren")).toBe(false);
+    // Pasted code: a package is not somebody.
+    expect(handlesIn('import { up } from "@wren/nest"; // npm i @wren/nest')).toEqual([]);
+    expect(names("either of @wren/@robin", "wren")).toBe(true);
   });
 
   test("what was asked is left when the handles are out of it", () => {

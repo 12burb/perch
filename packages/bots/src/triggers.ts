@@ -48,9 +48,10 @@ export type TriggerMatch = { on: BotTriggerKind; trigger: BotTrigger };
 
 /**
  * A `<@handle>`, or a bare `@handle` somebody typed without the composer: at the start of a word, in
- * quotes or Markdown's emphasis too.
+ * quotes or Markdown's emphasis too. `@scope/package` is code and names nobody.
  */
-const HANDLE = /<@([a-z0-9._-]{1,64})>|(?<=^|[\s(*_"'])@([a-z0-9._-]{1,64})/gi;
+const HANDLE =
+  /<@([a-z0-9._-]{1,64})>|(?<=^|[\s(*_"'])@([a-z0-9._-]{1,64})(?![a-z0-9._-]|\/[a-z0-9])/gi;
 /** The same with the quotes or the emphasis that is around nothing else. */
 const DRESSED = /(?<=^|[\s(])([*_]{1,3}|["'])(?:<@[a-z0-9._-]{1,64}>|@[a-z0-9._-]{1,64})\1/gi;
 

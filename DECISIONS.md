@@ -9590,7 +9590,8 @@ wrapped output, and says neither how much they show nor where a schedule goes th
 **Decision.**
 
 - **What a bot is shown is whole, cut only for size, and marked for what it is.** An attached tool comes with
-  the schema its server published. A card is shown with everything on it, and the bot a delivery set off gets the
+  the schema its server published, without a choice between schemas at its top: model providers refuse the whole
+  request over one, and the server holds the call to it anyway. A card is shown with everything on it, and the bot a delivery set off gets the
   body as well, to 12,000 characters; a bot that is code gets it as an object up to 256 KB. A reaction is told in
   words. Another bot's message is wrapped as untrusted wherever one is read. Spec §5.4 excepts a trusted
   orchestrator; there is no exception here, because what an orchestrator passes on is as often a page it
@@ -9610,13 +9611,15 @@ wrapped output, and says neither how much they show nor where a schedule goes th
   `session.permission_answered` goes out for it without a `userId`.
   The card is found by the question's id in its thread, so nothing had to be stored to find it.
 - **A schedule posts in the channel it names or nowhere.** The run is `refused`, no model is asked, and the
-  owner's inbox has the reason once, until it changes. Without a name it is the first channel the bot was put
+  owner's inbox has the reason once, until it has worked again or the reason changes. Without a name it is the first channel the bot was put
   in and is still in; the owner's own chat (ADR-0198) is last.
 - **What a code bot says is cut inside its sandbox**, with built-ins taken before its file runs: 40,000
   characters for an answer, as much as the Bot API takes, and 32,000 for a log.
 - **Facts are embedded** where there is a brain for it (`embedModel` by name, else the workspace's), as the channel's
-  policy allows, and compared with vectors of the same model only. The words are always asked too.
+  policy allows, and compared with vectors of the same model only. The words are always asked too, taken apart as
+  their script does it and without the short ones, which are in most of what is kept.
 - **A handle at the end of a sentence is read with and without its full stop**, because a handle may end in one.
+  `@scope/package` is code and names nobody.
 
 **Rejected.** Keeping the message's id on `bot_tool_calls`: a column to say what the block's own id says.
 Asking the owner as well as the asker: two people would each think the other had it. Moving a

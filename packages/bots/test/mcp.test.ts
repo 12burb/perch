@@ -58,7 +58,8 @@ describe("what an attached tool takes", () => {
     const properties = { id: { type: "string" }, name: { type: "string" } };
     const either = [{ required: ["id"] }, { required: ["name"] }];
     for (const word of ["anyOf", "oneOf", "allOf"]) {
-      const told = await asSchema(server({ type: "object", properties, [word]: either })).jsonSchema;
+      const told = await asSchema(server({ type: "object", properties, [word]: either }))
+        .jsonSchema;
       expect(told, word).toEqual({ type: "object", properties } as never);
     }
   });
