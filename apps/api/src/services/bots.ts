@@ -1035,7 +1035,9 @@ export class BotsService {
     });
     if (!claimed) throw PerchError.conflict("somebody has already answered that");
     // Everywhere it is asked, before the call is made: that can take minutes.
-    await this.settleToolCard(claimed);
+    await this.settleToolCard(claimed).catch((error: unknown) => {
+      this.deps.log.warn({ err: error, callId: call.id }, "a permission's card was not settled");
+    });
     await this.deps.bus.publish(
       "bot.permission_answered",
       {
@@ -2751,6 +2753,7 @@ export class BotsService {
     const all = seen || !input.message ? rows : [...rows, { ...input.message, authorName: null }];
     const messages: ModelMessage[] = [];
     for (const row of all) {
+      if (row.blocks.length === 0) continue;
       // Nobody in the room said what a card says, so it is not one of their turns (ADR-0198).
       if (row.authorType === "system") {
         messages.push({ role: "user", content: cardWords(row.blocks) });
@@ -2772,7 +2775,10 @@ export class BotsService {
     }
     const { event } = input;
     if (event?.kind === "reaction" && asked) {
-      const said = untrusted("message", clipped(textOf(asked.blocks), QUOTED));
+      const said =
+        asked.authorType === "system"
+          ? cardWords(asked.blocks)
+          : untrusted("message", clipped(textOf(asked.blocks), QUOTED));
       messages.push({
         role: "user",
         content: `${await this.nameOf(event)} reacted with ${event.emoji} to this message:\n${said}`,
