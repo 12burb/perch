@@ -55,7 +55,8 @@ read is an error; only an empty box means no cap.
 the card opens the same form over the bot, for its owner and for admins. What a bot has that the form
 does not show (schedules, MCP servers, further keywords) stays as it is, and the handle does not change.
 A bot whose files are in a repository is changed there. **Delete** asks first: the bot leaves its
-channels and its tokens, schedules and open sessions end, while what it said stays.
+channels and its tokens, schedules and open sessions end, while what it said stays. What it was still
+asking a person for is denied with it.
 
 Each bot on the page carries the rest: the channels it is in (tick one to put it there), what it
 has spent and may spend in a day, a pause switch, and a **test chat** — ask it something and read the answer without

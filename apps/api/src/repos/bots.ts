@@ -107,8 +107,15 @@ export async function updateBot(db: Db, id: string, values: Partial<NewBot>): Pr
  *
  * What it spent stays on its owner's budget (ADR-0206). The ledger says whose bot it was; a row from
  * before it did is told here, while there is still a bot to ask.
+ *
+ * Its places in the channels go with it: nothing in the database ties a member to a bot, and one left
+ * behind has no name and nobody can take it out. `channels` are the ones it was in.
  */
-export async function deleteBot(db: Db, id: string, why: string): Promise<CodingSession[]> {
+export async function deleteBot(
+  db: Db,
+  id: string,
+  why: string,
+): Promise<{ sessions: CodingSession[]; channels: string[] }> {
   return db.transaction(async (tx) => {
     const [bot] = await tx
       .select({ ownerId: bots.ownerId, workspaceId: bots.workspaceId })
@@ -127,13 +134,17 @@ export async function deleteBot(db: Db, id: string, why: string): Promise<Coding
           ),
         );
     }
-    const ended = await tx
+    const sessions = await tx
       .update(codingSessions)
       .set(moved("ended", why))
       .where(and(eq(codingSessions.botId, id), mayMove("ended")))
       .returning();
+    const seats = await tx
+      .delete(channelMembers)
+      .where(and(eq(channelMembers.memberType, "bot"), eq(channelMembers.memberId, id)))
+      .returning({ channelId: channelMembers.channelId });
     await tx.delete(bots).where(eq(bots.id, id));
-    return ended;
+    return { sessions, channels: seats.map((seat) => seat.channelId) };
   });
 }
 
@@ -669,6 +680,14 @@ export async function markBotToolCall(
     .where(eq(botToolCalls.id, id))
     .returning();
   return row ?? null;
+}
+
+/** The calls of one bot that nobody has answered. */
+export async function unansweredCallsOf(db: Db, botId: string): Promise<BotToolCall[]> {
+  return await db
+    .select()
+    .from(botToolCalls)
+    .where(and(eq(botToolCalls.botId, botId), eq(botToolCalls.status, "pending")));
 }
 
 /** What is still waiting on somebody, newest first: the workspace's open permission prompts. */

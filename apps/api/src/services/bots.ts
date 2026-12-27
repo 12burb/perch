@@ -109,6 +109,7 @@ import {
   spending,
   startHop,
   startRun,
+  unansweredCallsOf,
   uninstallBot,
   updateBot,
   usualCost,
@@ -2030,7 +2031,17 @@ export class BotsService {
   async remove(bot: Bot, by: ActorContext): Promise<void> {
     await this.reschedule({ ...bot, status: "disabled" });
     const why = `@${bot.handle}, the bot this session was for, was deleted. Fork it to go on yourself.`;
-    const sessions = await deleteBot(this.deps.db, bot.id, why);
+    // Nobody is left to do what it was still asking for, so that is a no, on its cards and in the inbox.
+    const { type, id: userId } = by.actor;
+    if (type === "user" && userId) {
+      for (const { id: callId } of await unansweredCallsOf(this.deps.db, bot.id)) {
+        await this.decideToolCall({ callId, decision: "denied", userId, by }).catch(() => {
+          // Somebody answered it at this moment.
+        });
+      }
+    }
+    const { sessions, channels } = await deleteBot(this.deps.db, bot.id, why);
+    for (const channelId of channels) await this.saidLeft(bot, channelId, by);
     await this.deps.agents?.ended(sessions, why, by);
   }
 
@@ -2137,19 +2148,19 @@ export class BotsService {
 
   async uninstall(bot: Bot, channel: Channel, by: ActorContext): Promise<boolean> {
     const gone = await uninstallBot(this.deps.db, bot.id, channel.id);
-    if (gone) {
-      await this.deps.bus.publish(
-        "bot.uninstalled",
-        { workspaceId: channel.workspaceId, botId: bot.id, channelId: channel.id },
-        by,
-      );
-      await this.deps.bus.publish(
-        "channel.updated",
-        { workspaceId: channel.workspaceId, channelId: channel.id, changes: ["members"] },
-        by,
-      );
-    }
+    if (gone) await this.saidLeft(bot, channel.id, by);
     return gone;
+  }
+
+  /** The bot is not in that channel any more, which every open list of its members shows. */
+  private async saidLeft(bot: Bot, channelId: string, by: ActorContext): Promise<void> {
+    const { workspaceId } = bot;
+    await this.deps.bus.publish("bot.uninstalled", { workspaceId, botId: bot.id, channelId }, by);
+    await this.deps.bus.publish(
+      "channel.updated",
+      { workspaceId, channelId, changes: ["members"] },
+      by,
+    );
   }
 
   /**

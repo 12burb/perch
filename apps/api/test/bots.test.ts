@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Booted } from "../src/boot.ts";
-import { getBot } from "../src/repos/bots.ts";
+import { getBot, insertBotToolCall } from "../src/repos/bots.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { fetchable, fetchForBot, mentionsIn, readable } from "../src/services/bots.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -480,6 +480,68 @@ describe("a native bot (task 2.6)", () => {
     expect(main.length).toBe(before + 1);
     expect(main.at(-1)?.blocks[0]?.text).toBe("Two things happened today.");
     expect((await runs(botId)).some((row) => row.trigger === "schedule")).toBe(true);
+  }, 60_000);
+
+  test("a bot that is deleted leaves every channel it was in, and what it asked is closed", async () => {
+    const members = async () =>
+      (
+        (await call(`/api/workspaces/${ws}/channels/${channel}/members`, robin.cookie)) as {
+          body: { members: { member_id: string; name: string | null }[] };
+        }
+      ).body.members;
+    const before = await members();
+    const made = (await call(`/api/workspaces/${ws}/bots`, robin.cookie, {
+      method: "POST",
+      json: { handle: "brief", name: "Brief", visibility: "workspace", spec: {} },
+    })) as { body: BotBody };
+    await call(`/api/workspaces/${ws}/bots/${made.body.id}/install`, robin.cookie, {
+      method: "POST",
+      json: { channel_id: channel },
+    });
+    expect(await members()).toHaveLength(before.length + 1);
+    const parked = await insertBotToolCall(booted.db.db, {
+      workspaceId: ws,
+      botId: made.body.id,
+      channelId: channel,
+      connectionId: crypto.randomUUID(),
+      requestedBy: robin.id,
+      tool: "create_issue",
+      args: {},
+    });
+    await booted.bus.publish(
+      "bot.permission_requested",
+      {
+        workspaceId: ws,
+        botId: made.body.id,
+        callId: parked.id,
+        channelId: channel,
+        tool: "github/create_issue",
+        requestedBy: robin.id,
+      },
+      { actor: { type: "system" }, meta: {} },
+    );
+    const waiting = async () => (await call("/api/inbox?status=open", robin.cookie)).text;
+    for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(20)) {
+      if ((await waiting()).includes(parked.id)) break;
+    }
+    expect(await waiting()).toContain(parked.id);
+
+    const told: string[] = [];
+    const stops = [
+      booted.bus.subscribe("bot.uninstalled", (event) => void told.push(event.payload.channelId)),
+      booted.bus.subscribe("channel.updated", (event) => void told.push(event.payload.channelId)),
+    ];
+    const gone = await call(`/api/workspaces/${ws}/bots/${made.body.id}`, robin.cookie, {
+      method: "DELETE",
+    });
+    for (const stop of stops) stop();
+    expect(gone.status).toBe(204);
+    expect(await members()).toEqual(before);
+    expect(told).toEqual([channel, channel]);
+    for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(20)) {
+      if (!(await waiting()).includes(parked.id)) break;
+    }
+    expect(await waiting()).not.toContain(parked.id);
   }, 60_000);
 
   test("a private bot is its owner's alone", async () => {
