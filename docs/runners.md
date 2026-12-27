@@ -334,7 +334,7 @@ minutes are closed, and so are OpenCode servers with no session left. Runners re
 | Variable | Does |
 |---|---|
 | `PERCH_ACP_AGENT` | the agent for sessions that name none (default `gemini`) |
-| `PERCH_ACP_AGENTS` | JSON `{ "<id>": { "name", "command"?, "args"?, "npx"?: { "package", "args"? }, "env"?, "modelEnv"? } }` adding or overriding agents; `modelEnv` names the variable the agent reads its model from, for one that does not offer a choice of models over ACP |
+| `PERCH_ACP_AGENTS` | JSON `{ "<id>": { "name", "command"?, "args"?, "npx"?: { "package", "args"? }, "env"?, "modelEnv"?, "providers"? } }` adding or overriding agents; `modelEnv` names the variable the agent reads its model from, for one that does not offer a choice of models over ACP; `providers` lists the providers whose brains it runs on, for one that would answer on its own login on another's |
 | `PERCH_OPENCODE_URL` | an `opencode serve` already running, for every project directory; nothing is spawned then. It runs on its own configuration: a brain whose model it does not have is refused, and sessions there have no connections and no browser, since other sessions are on it too |
 | `PERCH_AGENT_MANIFEST` | where to read the agent manifest (default `/opt/perch/agents.json`) |
 

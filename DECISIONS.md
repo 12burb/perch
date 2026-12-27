@@ -8080,7 +8080,9 @@ address and its connections were dropped by the engines that had no code for the
   since the agent knows which of its names an id belongs to. An agent's list is its maker's short one,
   so Claude's and Codex' are also started on the model where the provider is one they speak to. An agent
   that offers no such option is told by a variable (`modelEnv` in the agent table, `GEMINI_MODEL` for
-  Gemini) or refuses. The refusal comes before the first turn and says what the agent has. *The engine's
+  Gemini) or refuses. Claude's, Codex' and Gemini's agents and CLIs are held to their maker's brains
+  (`providers` in the agent table): Claude's takes `anthropic/claude-opus-5` for its own Opus, and on an
+  OpenRouter brain of that name it answered on the person's own login. The refusal comes before the first turn and says what the agent has. *The engine's
   own choice* in the new-session form is the way to ask for nothing.
 - **What an engine cannot do is said**, in the new-session form where it is known there, and otherwise as
   a line of the transcript. The spec's events have no kind for such a line, so it is a tool card whose

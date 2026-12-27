@@ -49,6 +49,12 @@ const agents = {
     args: [fixture],
     startEnv: ({ modelId }: { modelId: string }) => ({ FAKE_MODEL: modelId }),
   },
+  held: {
+    name: "Held Agent",
+    command: process.execPath,
+    args: [fixture],
+    providers: ["openai"],
+  },
   named: {
     name: "Named Agent",
     command: process.execPath,
@@ -163,6 +169,23 @@ describe("what a session is told to run on, over ACP (ADR-0204)", () => {
     expect((await turn(own, "model?")).said).toBe("model: default, at its own");
   }, 30_000);
 
+  test("an agent held to its maker's brains is not put on another's that has a model of its name", async () => {
+    const at = (id: string, model: { provider: string; modelId: string }, env = {}) =>
+      newSession(`0190f2d0-0000-7000-8000-0000000001${id}`, { agent: "held", model, env });
+    await expect(at("b1", { provider: "openrouter", modelId: "gpt-5" })).rejects.toThrow(
+      "Held Agent does not run on openrouter brains, so this session cannot be put on gpt-5. Open the session on a brain with a model it has, or on the engine's own choice.",
+    );
+    const custom = { provider: "custom", modelId: "gpt-5" };
+    const env = { OPENAI_BASE_URL: "http://127.0.0.1:9/v1", OPENAI_API_KEY: "sk-brain" };
+    await expect(at("b2", custom, env)).rejects.toThrow(/does not run on custom brains/);
+    // Its maker's, and a model name for whatever it is signed in to.
+    await at("b3", { provider: "openai", modelId: "gpt-5" });
+    await at("b4", custom);
+    expect(ACP_AGENTS.claude?.providers).toEqual(["anthropic"]);
+    expect(ACP_AGENTS.codex?.providers).toEqual(["openai", "custom"]);
+    expect(ACP_AGENTS.gemini?.providers).toEqual(["google"]);
+  }, 30_000);
+
   test("a brain's endpoint and key go to an agent that takes them over ACP, a project's key does not", async () => {
     const id = "0190f2d0-0000-7000-8000-0000000001a6";
     const model = { provider: "custom", modelId: "gpt-test" };
@@ -229,6 +252,21 @@ describe("what a session is told to run on, over ACP (ADR-0204)", () => {
       "This session goes on without playwright: Plain Agent takes its tools when a session is opened. A new session has them.",
     ]);
     expect((await turn(id, "servers?")).notes).toEqual([]);
+    // Another connection to a provider it has one of is as much a new one.
+    const other = "0190f2d0-0000-7000-8000-0000000001ac";
+    const github = (at: string) => ({ name: "github", url: `http://127.0.0.1:9/mcp/${at}` });
+    const model = { provider: "engine", modelId: "default" };
+    const first = [{ ...github("one"), token: "a" }];
+    await newSession(other, { agent: "plain", model, mcp_servers: first });
+    const swapped = await turn(other, "servers?", {
+      mcp_servers: [{ ...github("two"), token: "b" }],
+    });
+    expect(swapped.notes.join()).toContain("goes on without github");
+    // A new bearer for the one it has is nothing to tell a person about.
+    const signed = await turn(other, "servers?", {
+      mcp_servers: [{ ...github("one"), token: "c" }],
+    });
+    expect(signed.notes).toEqual([]);
   }, 30_000);
 });
 
@@ -448,7 +486,14 @@ describe("the ACP adapter (task 1.9)", () => {
         project: "0190f2d0-0000-7000-8000-0000000000ff",
       }),
     ).rejects.toThrow(/not on this runner/);
-    expect(manager.availableAgents()).toEqual(["fake", "broken", "plain", "started", "named"]);
+    expect(manager.availableAgents()).toEqual([
+      "fake",
+      "broken",
+      "plain",
+      "started",
+      "held",
+      "named",
+    ]);
     // No agent named means the runner's default, whatever brain the model names (ADR-0081).
     const id = "0190f2d0-0000-7000-8000-0000000000e8";
     const created = await newSession(id, { model: { provider: "openai", modelId: "gpt-5" } });

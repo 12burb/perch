@@ -120,6 +120,11 @@ A session runs on the model it names or not at all (ADR-0204). How an engine is 
 | `hermes` | `HERMES_INFERENCE_MODEL`. |
 | `cli-harness` | `--model`, and for Codex a provider with the brain's address. |
 
+Claude's agent and CLI run on Anthropic brains, Codex' on OpenAI's and on an endpoint of your own, and
+Gemini on Google's, or on any brain on *the engine's own login*. On another provider's they would leave its
+key unused and answer as whoever they are signed in as, so the session is refused; `opencode` runs on
+every provider.
+
 An ACP agent that does not have the model, or cannot be told one, refuses the session and lists what
 it has: pick another brain, or *The engine's own choice*. The CLIs and Gemini take any name, and their
 provider says no on the first turn.

@@ -25,7 +25,7 @@ import {
   describeError,
   resolveAgentLaunch,
 } from "./acp.ts";
-import { endpointOf, modelOf, openCodeModel } from "./brain.ts";
+import { endpointOf, modelOf, openCodeModel, refusal } from "./brain.ts";
 import { CLI_HARNESS, CliHarnessSession, type CliHarnessSpec } from "./cli-harness.ts";
 import { worktreeAt } from "./git.ts";
 import { HERMES_AGENT, hermesEnv, hermesInstalled, resolveHermes } from "./hermes.ts";
@@ -190,6 +190,8 @@ export class SessionManager {
     }
     const model = modelOf(params);
     const endpoint = endpointOf(params);
+    const refused = refusal(spec, model, endpoint);
+    if (refused) throw new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, refused);
     return await this.openAcp(
       params,
       { id: agentId, name: spec.name },
@@ -363,6 +365,8 @@ export class SessionManager {
     const sessionId = params.session_id;
     const model = modelOf(params);
     const endpoint = endpointOf(params);
+    const refused = refusal(spec, model, endpoint);
+    if (refused) throw new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, refused);
     const session = new CliHarnessSession({
       sessionId,
       cwd,

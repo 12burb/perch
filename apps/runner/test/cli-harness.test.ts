@@ -313,19 +313,22 @@ describe("the cli-harness adapter (task 1.11)", () => {
   test("the session's model and its brain's endpoint are arguments, the key is not", async () => {
     const model = { provider: "custom", modelId: "small-cheap-model" };
     const env = { OPENAI_BASE_URL: "https://models.example/v1", OPENAI_API_KEY: "sk-brain" };
-    const argvOf = async (id: string, agent: string) => {
-      await open(id, agent, "build", { model, env });
+    const argvOf = async (id: string, agent: string, extra: Parameters<typeof open>[3]) => {
+      await open(id, agent, "build", extra);
       await manager.send({ ...ctx, session_id: id, turn: { text: "hello" } });
       await until(() => ended(id));
       return argvLines().at(-1) ?? [];
     };
-    const codex = await argvOf("0190f2d0-0000-7000-8000-0000000000a9", "codex");
+    const codex = await argvOf("0190f2d0-0000-7000-8000-0000000000a9", "codex", { model, env });
     expect(codex[codex.indexOf("--model") + 1]).toBe("small-cheap-model");
     expect(codex).toContain('model_provider="perch"');
     expect(codex).toContain(
       'model_providers.perch={name="Perch",base_url="https://models.example/v1",wire_api="responses",env_key="OPENAI_API_KEY"}',
     );
-    const claude = await argvOf("0190f2d0-0000-7000-8000-0000000000aa", "claude");
+    const claude = await argvOf("0190f2d0-0000-7000-8000-0000000000aa", "claude", {
+      model: { provider: "anthropic", modelId: "small-cheap-model" },
+      env: { ANTHROPIC_API_KEY: "sk-brain" },
+    });
     expect(claude[claude.indexOf("--model") + 1]).toBe("small-cheap-model");
     for (const argv of [codex, claude]) expect(argv.join(" ")).not.toContain("sk-brain");
     // On the engine's own choice there is nothing to say.
@@ -335,6 +338,13 @@ describe("the cli-harness adapter (task 1.11)", () => {
     await until(() => ended(own));
     expect(argvLines().at(-1)).not.toContain("--model");
   }, 30_000);
+
+  test("a CLI is not put on another maker's brain, where it would run on its own login", async () => {
+    const model = { provider: "openrouter", modelId: "anthropic/claude-opus-5" };
+    await expect(
+      open("0190f2d0-0000-7000-8000-0000000000ad", "claude", "build", { model }),
+    ).rejects.toThrow("Claude Code does not run on openrouter brains");
+  });
 
   test("the tools it goes without are named, once", async () => {
     const id = "0190f2d0-0000-7000-8000-0000000000ac";

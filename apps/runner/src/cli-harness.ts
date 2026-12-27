@@ -17,6 +17,8 @@ import { projectRelative } from "./paths.ts";
 export type CliHarnessSpec = {
   name: string;
   command: string;
+  /** The providers whose brains it runs on; any when absent. */
+  providers?: readonly string[];
   /**
    * Arguments for a turn; `resume` is the CLI's own session id from an earlier turn. The prompt goes
    * after `--`: one that begins with a dash (a pasted list, a flag's name) is text, not an option.
@@ -314,6 +316,7 @@ export const CLI_HARNESS: Record<string, CliHarnessSpec> = {
   codex: {
     name: "Codex CLI",
     command: "codex",
+    providers: ["openai", "custom"],
     args: ({ prompt, cwd, mode, resume, model, endpoint }) => [
       "exec",
       "--json",
@@ -333,6 +336,7 @@ export const CLI_HARNESS: Record<string, CliHarnessSpec> = {
   claude: {
     name: "Claude Code",
     command: "claude",
+    providers: ["anthropic"],
     args: ({ prompt, mode, resume, model }) => [
       "-p",
       "--output-format",

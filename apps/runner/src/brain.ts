@@ -23,6 +23,28 @@ export function onOwnLogin(model: SessionModel, endpoint: Endpoint | undefined):
   return model.provider === "custom" && endpoint === undefined;
 }
 
+/** What to do about a brain an agent will not run on. */
+export const INSTEAD =
+  "Open the session on a brain with a model it has, or on the engine's own choice.";
+
+/**
+ * Whether an agent runs on brains of this provider. One that names its maker's here has no way to
+ * another's: it would leave that brain's key where it is and answer on its own sign-in, and a name
+ * like `anthropic/claude-opus-5` is close enough to its own for it to say yes. One that names none
+ * is asked for the model, and says no itself.
+ */
+export function refusal(
+  agent: { name: string; providers?: readonly string[] },
+  model: SessionModel | undefined,
+  endpoint: Endpoint | undefined,
+): string | null {
+  if (!model || !agent.providers || agent.providers.includes(model.provider)) {
+    return null;
+  }
+  if (onOwnLogin(model, endpoint)) return null;
+  return `${agent.name} does not run on ${model.provider} brains, so this session cannot be put on ${model.modelId}. ${INSTEAD}`;
+}
+
 /**
  * The session's model as OpenCode names one. On its own login the name has the provider in it,
  * `anthropic/claude-sonnet-5`, which is how OpenCode writes one itself.

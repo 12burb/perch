@@ -18,7 +18,7 @@ import type {
   ReasoningLevel,
   SessionMode,
 } from "@perch/events";
-import { type Endpoint, onOwnLogin, type SessionModel } from "./brain.ts";
+import { type Endpoint, INSTEAD, onOwnLogin, type SessionModel } from "./brain.ts";
 import { unifiedDiff } from "./diff.ts";
 import { readRegularFile, writeRegularFile } from "./files.ts";
 import { asUser, asUserFs, type RunAs } from "./identity.ts";
@@ -36,6 +36,8 @@ export type AcpAgentSpec = {
   args?: string[];
   npx?: { package: string; args?: string[] };
   env?: Record<string, string>;
+  /** The providers whose brains it runs on, for one that is held to its maker's; any when absent. */
+  providers?: readonly string[];
   /**
    * The variable the agent reads its model from, for one that does not offer a session config
    * option for it. An agent with neither cannot be told, and a session that names a model is
@@ -62,12 +64,14 @@ export const ACP_AGENTS: Record<string, AcpAgentSpec> = {
     command: "gemini",
     args: ["--acp"],
     npx: { package: "@google/gemini-cli@0.60.0", args: ["--acp"] },
+    providers: ["google"],
     modelEnv: "GEMINI_MODEL",
   },
   codex: {
     name: "Codex",
     command: "codex-acp",
     npx: { package: "@agentclientprotocol/codex-acp@1.12.0" },
+    providers: ["openai", "custom"],
     startEnv: ({ modelId }, endpoint): Record<string, string> =>
       endpoint ? { CODEX_CONFIG: JSON.stringify({ model: modelId }) } : {},
   },
@@ -75,6 +79,7 @@ export const ACP_AGENTS: Record<string, AcpAgentSpec> = {
     name: "Claude Agent",
     command: "claude-agent-acp",
     npx: { package: "@agentclientprotocol/claude-agent-acp@0.90.0" },
+    providers: ["anthropic"],
     startEnv: (model, endpoint): Record<string, string> =>
       model.provider === "anthropic" || onOwnLogin(model, endpoint)
         ? { ANTHROPIC_MODEL: model.modelId }
@@ -602,12 +607,10 @@ export class AcpSession {
   private async ensureModel(): Promise<void> {
     const { model, agent } = this.options;
     if (!model) return;
-    const instead =
-      "Open the session on a brain with a model it has, or on the engine's own choice.";
     const picked = pickModel(model, this.configOptions);
     if (!picked) {
       throw new ModelRefused(
-        `${agent} does not let its model be chosen, so this session cannot be put on ${model.modelId}. ${instead}`,
+        `${agent} does not let its model be chosen, so this session cannot be put on ${model.modelId}. ${INSTEAD}`,
       );
     }
     const { option, value } = picked;
@@ -623,7 +626,7 @@ export class AcpSession {
       const has = choicesOf(option).map((one) => one.value);
       const more = has.length > LISTED_MODELS ? `, and ${has.length - LISTED_MODELS} more` : "";
       throw new ModelRefused(
-        `${agent} does not offer ${model.modelId}. It has ${has.slice(0, LISTED_MODELS).join(", ")}${more}. ${instead}`,
+        `${agent} does not offer ${model.modelId}. It has ${has.slice(0, LISTED_MODELS).join(", ")}${more}. ${INSTEAD}`,
       );
     }
   }
@@ -642,8 +645,11 @@ export class AcpSession {
     const servers = this.nextServers;
     if (!servers) return;
     this.nextServers = null;
-    const had = new Set(this.servers.map((server) => server.name));
-    const added = servers.map((server) => server.name).filter((name) => !had.has(name));
+    // Two connections to one provider have its name: the address says which it is.
+    const which = (server: acp.McpServer) =>
+      "url" in server ? `${server.name} ${server.url}` : server.name;
+    const had = new Set(this.servers.map(which));
+    const added = servers.filter((server) => !had.has(which(server))).map((server) => server.name);
     const { agent, cwd } = this.options;
     try {
       if (!this.resumes) throw new Error(`${agent} takes its tools when a session is opened`);
