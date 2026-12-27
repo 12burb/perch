@@ -73,7 +73,7 @@ import type { ModelMessage } from "@perch/gateway";
 import { abortableSleep, type Queue } from "@perch/jobs";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
-import { PerchError } from "../errors.ts";
+import { isHandleTaken, PerchError } from "../errors.ts";
 import {
   type FetchLike,
   type OutboundOptions,
@@ -1941,6 +1941,8 @@ export class BotsService {
       ...(input.visibility ? { visibility: input.visibility } : {}),
       ...(input.budget ? { budget: input.budget } : {}),
       ...(input.orchestrator === undefined ? {} : { orchestrator: input.orchestrator }),
+    }).catch((error: unknown) => {
+      throw isHandleTaken(error) ? PerchError.conflict("that handle is taken") : error;
     });
     await this.reschedule(bot);
     return bot;

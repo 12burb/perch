@@ -10,8 +10,6 @@ export const workspaceSettingsSchema = z
     theme: z.enum(["dark", "light", "system"]).optional(),
     density: z.enum(["compact", "comfortable"]).optional(),
     defaultLocale: z.string().min(2).max(16).optional(),
-    /** Model profile names or provider/model ids members may use (spec §3.4 per-workspace allow-list). */
-    allowedModels: z.array(z.string().min(1)).optional(),
   })
   .strict();
 export type WorkspaceSettings = z.infer<typeof workspaceSettingsSchema>;

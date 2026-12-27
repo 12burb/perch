@@ -5,8 +5,9 @@
 import type { MiddlewareHandler } from "hono";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
-import { findUserByAuthUserId, findUserById } from "../repos/users.ts";
+import { findUserById } from "../repos/users.ts";
 import { resolveApiToken } from "../services/tokens.ts";
+import { profileOf } from "../services/users.ts";
 
 export function authenticate(
   deps: Pick<Deps, "db" | "auth">,
@@ -42,7 +43,8 @@ export function authenticate(
     }
     const session = await deps.auth.api.getSession({ headers: c.req.raw.headers });
     if (session) {
-      const user = await findUserByAuthUserId(deps.db.db, session.user.id);
+      const { id: authUserId, email, name } = session.user;
+      const user = await profileOf(deps.db.db, { authUserId, email, name });
       if (user) {
         c.set("user", user);
         c.set("userId", user.id);

@@ -2,10 +2,11 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { Writable } from "node:stream";
 import { schema } from "@perch/db";
 import { errorResponseSchema } from "@perch/events";
-import { desc, like } from "drizzle-orm";
+import { desc, eq, like } from "drizzle-orm";
 import { Events, type MutableToken, OAuth2Server } from "oauth2-mock-server";
 import type { Booted } from "../src/boot.ts";
 import { createLogger } from "../src/logging.ts";
+import { ensureProfile, updateProfile } from "../src/services/users.ts";
 import { bootTestApp, TEST_ADMIN } from "../src/testing.ts";
 
 /**
@@ -179,6 +180,40 @@ describe("auth (task 0.8)", () => {
       json: { handle: "Not Valid!" },
     });
     expect(invalid.status).toBe(422);
+  });
+
+  test("people whose addresses begin alike sign up at the same moment, and each has a handle", async () => {
+    const { db } = booted.db;
+    const accounts = ["one", "two", "three"].map((host) => ({
+      id: `race-${host}`,
+      name: "Sam",
+      email: `sam@${host}.test`,
+    }));
+    await db.insert(schema.authUser).values(accounts);
+    const made = await Promise.all(
+      accounts.map(({ id, email, name }) => ensureProfile(db, { authUserId: id, email, name })),
+    );
+    expect(made.map((one) => one.handle).sort()).toEqual(["sam", "sam-2", "sam-3"]);
+
+    // And the same handle asked for by two of them goes to one.
+    const both = await Promise.allSettled(
+      made.slice(0, 2).map((user) => updateProfile(db, user, { handle: "samwise" })),
+    );
+    expect(both.map((one) => one.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const refused = both.find((one) => one.status === "rejected");
+    expect(refused?.reason).toMatchObject({ code: "conflict", message: "handle is taken" });
+  });
+
+  test("an account whose sign-up stopped before its profile gets one at its next request", async () => {
+    const cookie = await signUp("Halfway", "halfway@example.test");
+    const { db } = booted.db;
+    await db.delete(schema.users).where(eq(schema.users.email, "halfway@example.test"));
+    const me = await call("/api/me", { cookie });
+    expect(me.status).toBe(200);
+    expect(await me.json()).toMatchObject({ email: "halfway@example.test", handle: "halfway" });
+    // One that is gone altogether is nobody, whatever a cookie still says of it.
+    await db.delete(schema.authUser).where(eq(schema.authUser.email, "halfway@example.test"));
+    expect((await call("/api/me", { cookie })).status).toBe(403);
   });
 
   test("api tokens: created once in plaintext, usable as Bearer, listed without the secret, revocable", async () => {

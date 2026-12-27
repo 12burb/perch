@@ -7,7 +7,7 @@ import {
   type Workspace,
   type WorkspaceSettings,
 } from "@perch/db";
-import { and, count, eq, inArray } from "drizzle-orm";
+import { and, count, eq, inArray, sql } from "drizzle-orm";
 
 const { workspaces, memberships, users } = schema;
 
@@ -30,12 +30,29 @@ export async function findWorkspaceBySlug(db: Db, slug: string): Promise<Workspa
   return row ?? null;
 }
 
+/**
+ * Changes what is given and leaves the rest. Settings are one column and many settings: each stays as
+ * it was unless the patch names it. `allowedModels` could be set once and limited nothing; policy.yaml
+ * is what does (ADR-0220).
+ */
 export async function updateWorkspace(
   db: Db,
   id: string,
   patch: Partial<{ name: string; slug: string; settings: WorkspaceSettings }>,
 ): Promise<Workspace | null> {
-  const [row] = await db.update(workspaces).set(patch).where(eq(workspaces.id, id)).returning();
+  const { settings, ...rest } = patch;
+  const [row] = await db
+    .update(workspaces)
+    .set({
+      ...rest,
+      ...(settings
+        ? {
+            settings: sql`(${workspaces.settings} - 'allowedModels') || ${sql.param(settings, workspaces.settings)}::jsonb`,
+          }
+        : {}),
+    })
+    .where(eq(workspaces.id, id))
+    .returning();
   return row ?? null;
 }
 

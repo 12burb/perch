@@ -1,7 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import type { PerchError } from "../src/errors.ts";
 import { countOwners, insertMembership } from "../src/repos/workspaces.ts";
-import { changeMemberRole, createWorkspace, removeMember } from "../src/services/workspaces.ts";
+import {
+  changeMemberRole,
+  createWorkspace,
+  removeMember,
+  updateWorkspace,
+} from "../src/services/workspaces.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /**
@@ -408,6 +415,62 @@ describe("workspaces, RBAC, audit (task 0.9)", () => {
       )
     ).token;
     expect((await call(`/api/workspaces/${nest}/audit`, { token: adminToken })).status).toBe(200);
+  });
+});
+
+describe("two who want one name at once", () => {
+  const settled = async (both: Promise<{ slug: string }>[]) =>
+    (await Promise.allSettled(both))
+      .map((one) => (one.status === "fulfilled" ? one.value.slug : (one.reason as PerchError).code))
+      .sort();
+
+  test("get two workspaces when Perch picks the address, and a conflict when they did", async () => {
+    const wren = await signUp("Wren", "wren-twice@example.test");
+    const db = booted.db.db;
+    const by = { actor: { type: "user" as const, id: wren.id }, meta: {} };
+    const make = (input: { name: string; slug?: string }) =>
+      createWorkspace(db, booted.bus, { ...input, by });
+    const acme = { name: "Acme" };
+    expect(await settled([make(acme), make(acme), make(acme)])).toEqual([
+      "acme",
+      "acme-2",
+      "acme-3",
+    ]);
+    const picked = { name: "Acme", slug: "picked" };
+    expect(await settled([make(picked), make(picked)])).toEqual(["conflict", "picked"]);
+
+    const [one, two] = [await make({ name: "One" }), await make({ name: "Two" })];
+    const move = (workspaceId: string) =>
+      updateWorkspace(db, booted.bus, { workspaceId, patch: { slug: "moved" }, by });
+    expect(await settled([move(one.id), move(two.id)])).toEqual(["conflict", "moved"]);
+  });
+});
+
+describe("a workspace's settings", () => {
+  test("are changed one at a time, and hold none that does nothing", async () => {
+    const ada = await signUp("Ada", "ada-settings@example.test");
+    const made = await json<{ id: string }>(
+      await call("/api/workspaces", { method: "POST", cookie: ada.cookie, json: { name: "Set" } }),
+    );
+    const patch = (settings: unknown) =>
+      call(`/api/workspaces/${made.id}`, {
+        method: "PATCH",
+        cookie: ada.cookie,
+        json: { settings },
+      });
+    // From before it was taken away: nothing ever read it.
+    await booted.db.db.execute(
+      sql`update workspaces set settings = '{"allowedModels":["a/b"]}'::jsonb where id = ${made.id}`,
+    );
+    const shown = await json<{ settings: unknown }>(
+      await call(`/api/workspaces/${made.id}`, { cookie: ada.cookie }),
+    );
+    expect(shown.settings).toEqual({});
+    expect((await patch({ theme: "dark" })).status).toBe(200);
+    const both = await json<{ settings: unknown }>(await patch({ density: "compact" }));
+    expect(both.settings).toEqual({ theme: "dark", density: "compact" });
+    // A limit on models is the policy's (docs/policy.md), and asking for one here is told so.
+    expect((await patch({ allowedModels: ["a/b"] })).status).toBe(422);
   });
 });
 
