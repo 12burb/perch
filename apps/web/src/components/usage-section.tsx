@@ -1,9 +1,11 @@
 import "@perch/ui/i18n/settings";
-import { Button, Field, Input, type MessageKey, t } from "@perch/ui";
+import { Badge, Button, Field, Input, type MessageKey, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
+import { readAmount } from "../lib/amount.ts";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { budgetsQuery, usageQuery } from "../lib/queries.ts";
+import { useWho } from "../lib/who.ts";
 
 /**
  * What the workspace's models have cost, and the ceilings on them (spec §10's Phase 4 line "usage
@@ -32,6 +34,7 @@ function message(err: unknown): string {
 export function UsageSection(props: { workspaceId: string; canAdmin: boolean }) {
   const [group, setGroup] = useState<Group>("model");
   const usage = useQuery(usageQuery(props.workspaceId, group));
+  const { nameOf } = useWho(props.workspaceId);
   const slices = usage.data?.slices ?? [];
   const most = Math.max(0.000001, ...slices.map((one) => one.cost_usd));
 
@@ -101,7 +104,13 @@ export function UsageSection(props: { workspaceId: string; canAdmin: boolean }) 
                   <tr key={slice.key} data-testid="usage-row" className="border-border border-b">
                     <td className="p-2">
                       <span className="flex items-center gap-2">
-                        <span className="truncate">{slice.key}</span>
+                        <span className="truncate">
+                          {group !== "actor"
+                            ? slice.key
+                            : slice.key === "system"
+                              ? t("audit.actor.system")
+                              : nameOf(slice.key)}
+                        </span>
                         <span
                           aria-hidden="true"
                           className="h-2 rounded bg-accent"
@@ -137,6 +146,7 @@ function Budgets(props: { workspaceId: string; canAdmin: boolean }) {
   const budgets = useQuery(budgetsQuery(props.workspaceId));
   const [error, setError] = useState<string | null>(null);
   const [subject, setSubject] = useState<(typeof SUBJECTS)[number]>("workspace");
+  const { people, bots, nameOf } = useWho(props.workspaceId);
 
   const refresh = () =>
     void queryClient.invalidateQueries({ queryKey: ["workspace", props.workspaceId, "budgets"] });
@@ -180,10 +190,14 @@ function Budgets(props: { workspaceId: string; canAdmin: boolean }) {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
-    const limit = Number(data.get("limit") ?? 0);
+    const limit = readAmount(String(data.get("limit") ?? ""));
     const id = String(data.get("who") ?? "").trim();
     const period = String(data.get("period") ?? "month") as (typeof PERIODS)[number];
-    if (!Number.isFinite(limit) || limit < 0) return;
+    if (typeof limit !== "number") {
+      setError(t("budgets.unread"));
+      return;
+    }
+    if (subject !== "workspace" && !id) return;
     save.mutate(
       {
         subject_type: subject,
@@ -196,6 +210,12 @@ function Budgets(props: { workspaceId: string; canAdmin: boolean }) {
   }
 
   const rows = budgets.data?.budgets ?? [];
+  const whose = (row: (typeof rows)[number]) =>
+    row.subject_type === "workspace"
+      ? t("budgets.subject.workspace")
+      : row.subject_id
+        ? nameOf(row.subject_id)
+        : t(`budgets.subject.${row.subject_type}` as MessageKey);
   return (
     <section aria-labelledby="budgets-heading" className="flex flex-col gap-2">
       <h3 id="budgets-heading" className="text-sm font-medium">
@@ -208,9 +228,8 @@ function Budgets(props: { workspaceId: string; canAdmin: boolean }) {
         <ul className="flex flex-col gap-1" data-testid="budget-list">
           {rows.map((row) => (
             <li key={row.id} className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="font-medium">
-                {t(`budgets.subject.${row.subject_type}` as MessageKey)}
-              </span>
+              <span className="break-all font-medium">{whose(row)}</span>
+              <Badge>{t(`budgets.period.${row.period}` as MessageKey)}</Badge>
               <span className="text-fg-muted">
                 {t("budgets.spent", {
                   spent: money(row.spent_usd),
@@ -228,7 +247,8 @@ function Budgets(props: { workspaceId: string; canAdmin: boolean }) {
                   variant="ghost"
                   disabled={remove.isPending}
                   aria-label={t("budgets.remove", {
-                    subject: t(`budgets.subject.${row.subject_type}` as MessageKey),
+                    subject: whose(row),
+                    period: t(`budgets.period.${row.period}` as MessageKey),
                   })}
                   onClick={() => remove.mutate(row.id)}
                 >
@@ -260,12 +280,25 @@ function Budgets(props: { workspaceId: string; canAdmin: boolean }) {
           </label>
           {subject === "workspace" ? null : (
             <Field id="budget-who" label={t("budgets.who")}>
-              {(control) => <Input {...control} name="who" autoComplete="off" />}
+              {(control) => (
+                <select
+                  {...control}
+                  name="who"
+                  required
+                  className="min-h-touch max-w-full rounded border border-border bg-surface px-2 py-1"
+                >
+                  {(subject === "user" ? people : bots).map((one) => (
+                    <option key={one.id} value={one.id}>
+                      {one.name}
+                    </option>
+                  ))}
+                </select>
+              )}
             </Field>
           )}
           <Field id="budget-limit" label={t("budgets.limit")} error={error}>
             {(control) => (
-              <Input {...control} name="limit" type="number" min="0" step="1" required />
+              <Input {...control} name="limit" inputMode="decimal" autoComplete="off" required />
             )}
           </Field>
           <label className="flex items-center gap-2 text-sm">

@@ -83,9 +83,10 @@ export function auditParams(filters: AuditFilters): Record<string, string | numb
   const params: Record<string, string | number> = { limit: filters.limit ?? 100 };
   if (filters.action) params.action = filters.action;
   if (filters.actor_type) params.actor_type = filters.actor_type;
-  // A date input gives a day; the log is in instants, so a day means all of it.
-  if (filters.from) params.from = new Date(`${filters.from}T00:00:00Z`).toISOString();
-  if (filters.to) params.to = new Date(`${filters.to}T23:59:59Z`).toISOString();
+  // A date input gives a day; the log is in instants, so a day means all of it, and where this
+  // person is: the table shows their own time. A date with a time and no zone is a local one.
+  if (filters.from) params.from = new Date(`${filters.from}T00:00:00`).toISOString();
+  if (filters.to) params.to = new Date(`${filters.to}T23:59:59.999`).toISOString();
   return params;
 }
 

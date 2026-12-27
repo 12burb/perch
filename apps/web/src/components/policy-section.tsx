@@ -75,6 +75,8 @@ export function PolicySection(props: { workspaceId: string; canAdmin: boolean })
     onError: (err: unknown) => setError(message(err)),
   });
 
+  // An empty policy is one that refuses nothing. What did not load is not that, and is not written.
+  const loaded = policy.data !== undefined;
   const yaml = draft ?? policy.data?.yaml ?? "";
 
   return (
@@ -91,9 +93,17 @@ export function PolicySection(props: { workspaceId: string; canAdmin: boolean })
         className="flex flex-col gap-2"
         onSubmit={(event: FormEvent) => {
           event.preventDefault();
-          save.mutate(yaml);
+          if (loaded) save.mutate(yaml);
         }}
       >
+        {policy.isError && !loaded ? (
+          <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger">
+            <span>{t("policy.notLoaded")}</span>
+            <Button size="sm" disabled={policy.isFetching} onClick={() => void policy.refetch()}>
+              {t("common.retry")}
+            </Button>
+          </div>
+        ) : null}
         <Field id={`${id}-yaml`} label={t("policy.document")} hint={t("policy.documentHint")}>
           {(control) => (
             <Textarea
@@ -102,14 +112,14 @@ export function PolicySection(props: { workspaceId: string; canAdmin: boolean })
               spellCheck={false}
               className="font-mono text-sm"
               value={yaml}
-              disabled={!props.canAdmin}
+              disabled={!props.canAdmin || !loaded}
               onChange={(event) => setDraft(event.target.value)}
             />
           )}
         </Field>
         {props.canAdmin ? (
           <div className="flex items-center gap-2">
-            <Button type="submit" variant="primary" size="sm" disabled={save.isPending}>
+            <Button type="submit" variant="primary" size="sm" disabled={save.isPending || !loaded}>
               {save.isPending ? t("policy.saving") : t("policy.save")}
             </Button>
             {save.isSuccess && draft === null ? (

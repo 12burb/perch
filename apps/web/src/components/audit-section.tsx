@@ -9,6 +9,7 @@ import {
   auditQuery,
   instanceSettingsQuery,
 } from "../lib/queries.ts";
+import { useWho } from "../lib/who.ts";
 
 /**
  * Who did what and when (spec §6, §7.1; task 4.5).
@@ -30,6 +31,7 @@ function message(err: unknown): string {
 export function AuditSection(props: { workspaceId: string }) {
   const [filters, setFilters] = useState<AuditFilters>({});
   const audit = useQuery(auditQuery(props.workspaceId, { ...filters, limit: LIMIT }));
+  const { nameOf } = useWho(props.workspaceId);
   const rows = audit.data?.rows ?? [];
   const actions = audit.data?.actions ?? [];
 
@@ -170,16 +172,16 @@ export function AuditSection(props: { workspaceId: string }) {
                         {new Date(row.ts).toLocaleString()}
                       </time>
                     </td>
-                    <td className="p-2 align-top text-fg-muted">
+                    <td className="break-words p-2 align-top text-fg-muted">
                       {t(`audit.actor.${row.actor_type}` as MessageKey)}
-                      {row.actor_id ? ` ${row.actor_id.slice(0, 8)}` : ""}
+                      {row.actor_id ? ` ${nameOf(row.actor_id)}` : ""}
                     </td>
                     <td className="p-2 align-top">
                       <code className="rounded bg-raised px-1">{row.action}</code>
                     </td>
-                    <td className="p-2 align-top text-fg-muted">
+                    <td className="break-words p-2 align-top text-fg-muted">
                       {row.target_type}
-                      {row.target_id ? ` ${row.target_id.slice(0, 8)}` : ""}
+                      {row.target_id ? ` ${nameOf(row.target_id)}` : ""}
                     </td>
                   </tr>
                 ))}
@@ -220,8 +222,10 @@ function Retention() {
       className="flex flex-wrap items-end gap-2 border-border border-t pt-3"
       onSubmit={(event) => {
         event.preventDefault();
-        const value = Number(new FormData(event.currentTarget).get("days") ?? 0);
-        if (Number.isFinite(value) && value >= 0) save.mutate(Math.floor(value));
+        // 0 keeps the log for ever, so a box that was cleared or cannot be read is not 0.
+        const typed = String(new FormData(event.currentTarget).get("days") ?? "").trim();
+        if (/^\d+$/.test(typed)) save.mutate(Number(typed));
+        else setError(t("audit.retentionUnread"));
       }}
     >
       <Field id="audit-retention" label={t("audit.retention")} error={error}>
@@ -232,6 +236,7 @@ function Retention() {
             type="number"
             min="0"
             max="3650"
+            required
             defaultValue={String(days)}
             data-testid="audit-retention"
           />
