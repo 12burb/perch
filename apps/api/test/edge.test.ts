@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { schema } from "@perch/db";
 import { errorResponseSchema } from "@perch/events";
+import { eq } from "drizzle-orm";
 import { hostAllowed, ProxyTrust, resolveClientAddress, trustedOrigins } from "../src/auth/edge.ts";
 import type { Booted } from "../src/boot.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -284,6 +286,40 @@ describe("the client address believes X-Forwarded-For only from a trusted proxy"
     ).json()) as { rows: { ip: string | null }[] };
     // Newest first: the two renames above.
     expect(audit.rows.slice(0, 2).map((row) => row.ip)).toEqual(["203.0.113.77", "198.51.100.7"]);
+  });
+
+  test("a sign-in sent without its length is from the same address as any other", async () => {
+    const signIn = async (forwardedFor: string, chunked: boolean) => {
+      const text = JSON.stringify({
+        email: "edge@example.test",
+        password: "correct horse battery staple",
+      });
+      const request = new Request(`${BASE}/api/auth/sign-in/email`, {
+        method: "POST",
+        headers: {
+          origin: BASE,
+          "content-type": "application/json",
+          "x-forwarded-for": forwardedFor,
+          ...(chunked ? {} : { "content-length": String(text.length) }),
+        },
+        body: chunked ? new Blob([text]).stream() : text,
+      });
+      // Bun knows the peer of the request it handed over, and of no other object.
+      const server = {
+        requestIP: (asked: Request) =>
+          asked === request ? { address: "10.0.0.2", family: "IPv4", port: 1 } : null,
+      };
+      const res = await booted.app.fetch(request, server);
+      expect(res.status).toBe(200);
+      const { token } = (await res.json()) as { token: string };
+      const [row] = await booted.db.db
+        .select({ ip: schema.authSession.ipAddress })
+        .from(schema.authSession)
+        .where(eq(schema.authSession.token, token));
+      return row?.ip;
+    };
+    expect(await signIn("203.0.113.8", false)).toBe("203.0.113.8");
+    expect(await signIn("203.0.113.9", true)).toBe("203.0.113.9");
   });
 });
 
