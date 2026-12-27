@@ -119,6 +119,11 @@ workspace's policy, and the project's [preflight](inspector.md#preflight-before-
 button and in the session's transcript it says that it went, or why it did not. When it did not, the work
 is still in the session's directory, and one more turn in the session tries again.
 
+Once it is pushed the directory is given back, so that you can check the branch out yourself. While you
+have it checked out in the project the agent cannot have it, and asking is a `409` that says so; so is
+asking while an agent is at work on the branch. An agent you stop has not answered: nothing is committed or
+pushed, and what it wrote stays in the directory for whoever asks next.
+
 The session is **unattended** (ADR-0133): nobody is sitting in front of it, so it settles when the answer
 is pushed rather than holding a runner open. When the api restarts while the agent is at work the session
 is an error like any other, and nothing is pushed; press the button again.

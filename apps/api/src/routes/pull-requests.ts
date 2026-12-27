@@ -273,7 +273,7 @@ function wire(one: {
     state: one.state,
     draft: one.draft,
     head: { branch: one.head.branch, sha: one.head.sha },
-    base: one.base,
+    base: { branch: one.base.branch },
     author: one.author,
     updated_at: one.updatedAt,
   };

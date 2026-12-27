@@ -404,9 +404,9 @@ export class SessionService {
     return rows.map((row) => ({ seq: row.seq, ts: row.ts, event: row.event as SessionEvent }));
   }
 
-  /** Whether a round is running (or waiting on a permission) for the session right now. */
+  /** Whether a round is being set up, running, or waiting on a permission for the session right now. */
   running(sessionId: string): boolean {
-    return this.rounds.has(sessionId);
+    return this.starting.has(sessionId) || this.rounds.has(sessionId);
   }
 
   /** The permission waiting for an answer, when one is. */
@@ -1638,6 +1638,11 @@ export class SessionService {
             await this.record(session, { type: "done" });
             await this.setStatus(session, "idle");
           }
+          // The engine has had its say. What follows is Perch's own work, and is not its silence.
+          if (round.timer) clearTimeout(round.timer);
+          round.timer = null;
+          if (round.giveUp) clearTimeout(round.giveUp);
+          round.giveUp = null;
           // Auto-settle: a background run that finished with nothing waiting on a person lets its
           // session go, so a runner is not held open by a conversation nobody is having.
           //
@@ -1648,10 +1653,11 @@ export class SessionService {
           // The project's own tests on what this round wrote, with a failure fed back as the next
           // turn (task 3.18). It answers before auto-settle, because a session that has ended cannot
           // be told anything — and only for a round that finished cleanly: an agent that errored, or
-          // one parked on a permission, has a different problem from a failing test.
+          // one parked on a permission, has a different problem from a failing test, and one that was
+          // stopped is not to be sent back to work.
           let held = false;
           const after = await getSession(this.deps.db, session.id);
-          if (after?.status === "idle") {
+          if (after?.status === "idle" && !round.cancelled) {
             try {
               held = (await this.roundEnd?.(after)) ?? false;
             } catch (error) {
@@ -1662,9 +1668,11 @@ export class SessionService {
             }
           }
           const settles = background.autoSettle || session.unattended;
-          if (settles && !held && !this.pending.has(session.id)) {
+          // Stopped while its tests ran: whatever they came to, nobody is waiting for it.
+          const stopped = held && round.cancelled;
+          if (settles && (!held || stopped) && !this.pending.has(session.id)) {
             const fresh = await getSession(this.deps.db, session.id);
-            if (fresh?.status === "idle") await this.setStatus(fresh, "ended");
+            if (fresh && (stopped || fresh.status === "idle")) await this.setStatus(fresh, "ended");
           }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);

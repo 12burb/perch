@@ -8108,7 +8108,10 @@ four doors.
 - **The push is the answer to a review, and Perch makes it**, when the round ends and after the testing loop:
   committed as whoever pressed the button, to the pull request's own branch, with no new pull request. When it
   does not go, the session is in `error` with the reason, because that is a state its owner can send a turn in.
-  A pull request from a fork is a 422.
+  A round somebody stopped, or that went silent, is not an answer and pushes nothing; neither does the testing
+  loop send it back to work. The directory goes once the push has gone, because git checks a branch out in one
+  place and this one is somebody's. A pull request from a fork is a 422: the provider names the repository on
+  both ends, and those names are compared, not the project's URL, which outlives a rename.
 - **One gate before every push.** Preflight runs for the Push button, Open PR, an agent bot and a review's
   answer, on the files of the branch that is pushed: in its worktree, or not at all when it is checked out
   nowhere, which fails. The preview serves the shared directory, so for a branch in a worktree the routes are a

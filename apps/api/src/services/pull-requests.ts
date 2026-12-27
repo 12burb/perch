@@ -335,6 +335,7 @@ export async function createPullRequest(
   },
 ): Promise<PullRequest> {
   const { head, project } = input;
+  const onto = input.base ?? project.defaultBranch;
   const { repoUrl, slug, connection } = await repositoryOf(deps.connections, input);
   const manifest = deps.connections.manifest(connection.provider);
   const base = apiBaseOf(manifest, connection.metadata.apiBase);
@@ -351,18 +352,18 @@ export async function createPullRequest(
       body: {
         title: input.title,
         head,
-        base: input.base ?? project.defaultBranch,
+        base: onto,
         ...(input.body ? { body: input.body } : {}),
       },
     });
   } catch (error) {
     if (!(error instanceof PerchError) || error.details?.reason !== ALREADY_OPEN) throw error;
-    const query = new URLSearchParams({ state: "open", head: `${slug.owner}:${head}` });
+    const query = new URLSearchParams({ state: "open", head: `${slug.owner}:${head}`, base: onto });
     const rows = await askProvider<unknown>(at, `/pulls?${query}`);
-    // Not every provider reads `head`, so the rows are asked as well.
+    // Not every provider reads `head` and `base`, so the rows are asked as well.
     const row = (Array.isArray(rows) ? rows : [])
       .map(summaryOf)
-      .find((one) => one?.head.branch === head);
+      .find((one) => one?.head.branch === head && one.base.branch === onto && !forkOf(one, slug));
     if (!row) throw error;
     return { number: row.number, url: row.url, branch: head };
   }
@@ -393,7 +394,8 @@ export type PullRequestSummary = {
   draft: boolean;
   /** `repo` is the `owner/name` the branch is in, a fork's own; null for a fork that is gone. */
   head: { branch: string; sha: string; repo: string | null };
-  base: { branch: string };
+  /** The same of where it goes; null when the provider does not say. */
+  base: { branch: string; repo: string | null };
   author: string;
   updatedAt: string;
 };
@@ -425,7 +427,10 @@ export type ReviewVerdict = "approve" | "request_changes" | "comment";
 export type PullRequestsDeps = {
   connections: ConnectionsService;
   log: Logger;
-  sessions: Pick<SessionService, "create" | "sendTurn" | "settle" | "did" | "fellShort">;
+  sessions: Pick<
+    SessionService,
+    "create" | "sendTurn" | "settle" | "did" | "fellShort" | "running" | "dropWorktree"
+  >;
   runners: { db: Db; registry: RunnerRegistry };
   /** Commits what a session left in its worktree and pushes it, through every gate a push has. */
   ship: (input: ShipInput) => Promise<Shipped>;
@@ -444,6 +449,8 @@ export class PullRequestsService {
    * round does not outlive this process either (ADR-0177), and its answer is sent as it ends.
    */
   private readonly answering = new Map<string, PullRequestWhere & { number: number }>();
+  /** Branches a session is being opened on, claimed before anybody is asked who else is there. */
+  private readonly opening = new Set<string>();
 
   constructor(private readonly deps: PullRequestsDeps) {}
 
@@ -572,15 +579,13 @@ export class PullRequestsService {
     if (pr.comments.length === 0) {
       throw PerchError.validation("there is nothing to address: this review left no comments");
     }
-    const slug = repoSlug(where.project.repoUrl ?? "");
-    const here = `${slug?.owner}/${slug?.repo}`;
-    if (pr.head.repo?.toLowerCase() !== here.toLowerCase()) {
-      const from = pr.head.repo;
+    const fork = forkOf(pr, repoSlug(where.project.repoUrl ?? ""));
+    if (fork) {
       throw PerchError.validation(
-        from
-          ? `#${pr.number} comes from ${from}, and this project is ${here}: its ${pr.head.branch} is not a branch the agent can work on here`
+        fork.from
+          ? `#${pr.number} comes from ${fork.from}, and this project is ${fork.into}: its ${pr.head.branch} is not a branch the agent can work on here`
           : `the repository #${pr.number} comes from is gone, so there is no branch to work on`,
-        { head: from },
+        { head: fork.from },
       );
     }
     const branches = gitBranchResultSchema.parse(
@@ -596,16 +601,39 @@ export class PullRequestsService {
         { branch: pr.head.branch },
       );
     }
-
-    // One agent at a time in a branch's directory: what the other one has half done would go out
-    // with this answer.
-    const { db } = this.deps.runners;
-    const there = await sessionsInWorktree(db, where.project.id, pr.head.branch);
-    if (there.some((one) => one.status === "running" || one.status === "needs_you")) {
+    // git checks a branch out in one place, and there it is people's work and not the agent's.
+    if (branches.current === pr.head.branch) {
       throw PerchError.conflict(
-        `an agent is working on ${pr.head.branch} already; wait until it is done, or stop it`,
+        `${pr.head.branch} is checked out in the project's own directory; switch the project to another branch, and the agent can have this one`,
+        { branch: pr.head.branch },
       );
     }
+
+    const claim = `${where.project.id} ${pr.head.branch}`;
+    if (this.opening.has(claim)) throw taken(pr.head.branch);
+    this.opening.add(claim);
+    try {
+      return await this.open(where, pr, input);
+    } finally {
+      this.opening.delete(claim);
+    }
+  }
+
+  /**
+   * One agent at a time in a branch's directory: what the other one has half done would go out with
+   * this answer. One whose round is over is at it for as long as its own answer is on its way.
+   */
+  private async open(
+    where: PullRequestWhere,
+    pr: PullRequestDetail,
+    input: { by: ActorContext; engine?: string | undefined },
+  ): Promise<{ sessionId: string; comments: number; branch: string }> {
+    const { db } = this.deps.runners;
+    const { sessions } = this.deps;
+    const there = await sessionsInWorktree(db, where.project.id, pr.head.branch);
+    const busy = (one: CodingSession) =>
+      sessions.running(one.id) || one.status === "running" || one.status === "needs_you";
+    if (there.some(busy)) throw taken(pr.head.branch);
 
     const session = await this.deps.sessions.create({
       project: where.project,
@@ -678,9 +706,36 @@ export class PullRequestsService {
     }
     this.answering.delete(session.id);
     await this.deps.sessions.did(session, "git push", said);
+    // The branch is somebody's, and git checks it out in one place: the directory goes before the
+    // session says it is over, unless another session goes on in it.
+    if (
+      (await sessionsInWorktree(db, session.projectId, session.worktree, session.id)).length === 0
+    ) {
+      await this.deps.sessions.dropWorktree(session, userId);
+    }
     await this.deps.sessions.settle(session, said);
     return true;
   }
+}
+
+function taken(branch: string): PerchError {
+  return PerchError.conflict(
+    `an agent is working on ${branch} already; wait until it is done, or stop it`,
+  );
+}
+
+/**
+ * Whose fork a pull request comes from, or null when it is from the repository it is for: `from` is
+ * null for one that is gone. The two are compared as the provider names them, because the name in
+ * the project's own URL (`slug`) goes on working after the repository was renamed.
+ */
+function forkOf(
+  pr: PullRequestSummary,
+  slug: ReturnType<typeof repoSlug>,
+): { from: string | null; into: string } | null {
+  const from = pr.head.repo;
+  const into = pr.base.repo ?? `${slug?.owner}/${slug?.repo}`;
+  return from?.toLowerCase() === into.toLowerCase() ? null : { from, into };
 }
 
 /** The review, as one turn: what was asked, where, and by whom. */
@@ -711,7 +766,8 @@ function summaryOf(raw: unknown): PullRequestSummary | null {
     | { ref?: unknown; sha?: unknown; repo?: { full_name?: unknown } | null }
     | undefined;
   const repo = head?.repo?.full_name;
-  const base = row.base as { ref?: unknown } | undefined;
+  const base = row.base as { ref?: unknown; repo?: { full_name?: unknown } | null } | undefined;
+  const into = base?.repo?.full_name;
   const user = row.user as { login?: unknown } | undefined;
   if (typeof row.number !== "number" || typeof head?.ref !== "string") return null;
   return {
@@ -725,7 +781,10 @@ function summaryOf(raw: unknown): PullRequestSummary | null {
       sha: typeof head.sha === "string" ? head.sha : "",
       repo: typeof repo === "string" ? repo : null,
     },
-    base: { branch: typeof base?.ref === "string" ? base.ref : "" },
+    base: {
+      branch: typeof base?.ref === "string" ? base.ref : "",
+      repo: typeof into === "string" ? into : null,
+    },
     author: typeof user?.login === "string" ? user.login : "",
     updatedAt: typeof row.updated_at === "string" ? row.updated_at : "",
   };

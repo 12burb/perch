@@ -41,6 +41,8 @@ export type StandInPull = {
   sha: string;
   /** Where the branch is, when that is a fork; null for a fork that is gone. */
   from?: string | null;
+  /** The repository it is for, when that is known by another name than the one it was asked by. */
+  into?: string;
   base?: string;
   author?: string;
   body?: string;
@@ -251,10 +253,12 @@ export async function startStandInGitHub(
         // GitHub's own default: descending, except that naming a sort makes it ascending.
         const query = url.searchParams;
         const down = (query.get("direction") ?? (query.has("sort") ? "asc" : "desc")) === "desc";
-        // `head=owner:branch` is the pull requests of that one branch.
+        // `head=owner:branch` is the pull requests of that one branch, and `base` those onto one.
         const head = query.get("head")?.split(":").at(-1);
+        const onto = query.get("base");
         const rows = [...pulls.values()]
           .filter((one) => head === undefined || one.branch === head)
+          .filter((one) => onto === null || (one.base ?? "main") === onto)
           .sort((a, b) => a.number - b.number);
         return Response.json((down ? rows.reverse() : rows).map(wirePull));
       }
@@ -274,7 +278,10 @@ export async function startStandInGitHub(
         const wrong =
           body.head === (body.base ?? "main")
             ? `No commits between ${body.head} and ${body.head}`
-            : [...pulls.values()].some((one) => one.branch === body.head)
+            : [...pulls.values()].some(
+                  (one) =>
+                    one.branch === body.head && (one.base ?? "main") === (body.base ?? "main"),
+                )
               ? `A pull request already exists for o:${body.head}.`
               : null;
         if (wrong) {
@@ -344,7 +351,7 @@ function wirePull(row: StandInPull) {
       sha: row.sha,
       repo: row.from === null ? null : { full_name: row.from ?? "o/r" },
     },
-    base: { ref: row.base ?? "main" },
+    base: { ref: row.base ?? "main", repo: { full_name: row.into ?? "o/r" } },
     user: { login: row.author ?? "robin" },
     updated_at: new Date().toISOString(),
   };
