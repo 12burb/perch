@@ -206,7 +206,8 @@ known to whoever has seen it, so after somebody leaves on bad terms, do these by
 
 A new password signs a person out. A reset ends every session they have, and a change ends all but the
 one it was made in, sockets included. API tokens are not sessions and go on working until they are
-deleted under **Settings → Security**, so somebody whose laptop is gone looks there too.
+deleted under **Settings → Security**, and a passkey still signs in until it is deleted there, so somebody
+whose laptop is gone looks at both.
 
 A socket lasts no longer than what opened it. Signing out, signing out everywhere, and revoking an api
 token close the sockets they had opened at once; a session or token that ends some other way is found

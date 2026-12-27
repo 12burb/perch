@@ -8393,7 +8393,7 @@ cannot read that" as an empty value, where empty means no limit.
   `mail`, additive to §7.1, so that a Perch without a mail server says so and promises nothing.
 - **A reset ends every session, a change every other one**, and the api sees to it whatever the caller
   asked. Sockets close by ADR-0199's hook. Api tokens stay: they are made on purpose, listed, and used by
-  programs that nobody is there to sign in again.
+  programs that nobody is there to sign in again. So do passkeys, which are listed beside them.
 - **The cookie does not outlive the session.** better-auth's cookie answers for its session for five
   minutes without asking anybody, which is long enough to make an api token. It now carries a version
   that moves when any session of that person ends, so an older one is checked against the row. The
@@ -8409,6 +8409,8 @@ cannot read that" as an empty value, where empty means no limit.
 - **Bots are edited on their card in the settings**, with the Forge's form, which ADR-0098 had left out.
   Bots mode lists them and leads there, so there is one place a bot is changed. The api takes a spec
   whole, so the form sends back what it does not show. A bot from a repository is changed there.
+- **Notifications are on for whoever is signed in**, which their own list of devices says. The browser's
+  subscription alone may be one that never arrived, was given up, or was made for somebody else.
 - **A provider's callback says which workspace it was for**, and only to the person who started it.
 
 **Rejected.** Turning the cookie cache off: a query for every request, for something that happens rarely.

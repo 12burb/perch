@@ -111,9 +111,12 @@ describe("turning notifications on", () => {
     for (const spy of spies) spy.mockRestore();
   });
 
+  /** How often the browser made a subscription. */
+  let times = 0;
   /** A browser that subscribes when it is asked, and forgets when it is told. */
   function willing(): void {
     let subscription: unknown = null;
+    times = 0;
     const made = {
       endpoint: "https://push.example.test/device-1",
       getKey: () => new Uint8Array([1, 2]).buffer,
@@ -125,6 +128,7 @@ describe("turning notifications on", () => {
     const pushManager = {
       getSubscription: async () => subscription,
       subscribe: async () => {
+        times += 1;
         subscription = made;
         return made;
       },
@@ -158,10 +162,13 @@ describe("turning notifications on", () => {
     }) as never);
     expect(await turnOn()).toBe("on");
     expect(await state()).toBe("on");
-    // Perch lost it, or has it as somebody else's: nothing comes here, and turning it on mends that.
+    // Perch lost it, or has it as somebody else's: nothing comes here, and turning it on mends that
+    // with a new one, since the old may be one its push service has given up.
     kept.length = 0;
     expect(await state()).toBe("off");
+    const before = times;
     expect(await turnOn()).toBe("on");
+    expect(times).toBe(before + 1);
     expect(await state()).toBe("on");
     // Perch does not answer: what the browser says is all there is.
     get.mockRejectedValue(new TypeError("Failed to fetch"));

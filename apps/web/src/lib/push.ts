@@ -36,7 +36,7 @@ export function supported(): boolean {
 
 /**
  * Where this device stands: told off, never asked, or already subscribed. A subscription Perch does
- * not have for whoever is signed in brings them nothing, so it is not "on"; `turnOn` hands it over.
+ * not have for whoever is signed in brings them nothing, so it is not "on"; `turnOn` makes another.
  */
 export async function state(): Promise<PushState> {
   if (!supported()) return "unsupported";
@@ -78,12 +78,12 @@ export async function turnOn(): Promise<PushState> {
   const worker = await ensureWorker();
   if (!worker) return "unsupported";
   const { public_key } = unwrap(await api.GET("/api/me/push-key", {}));
-  const subscription =
-    (await worker.pushManager.getSubscription()) ??
-    (await worker.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: keyBuffer(public_key),
-    }));
+  // One that is there while this device is "off" is not ours, or its push service has given it up.
+  await (await worker.pushManager.getSubscription())?.unsubscribe();
+  const subscription = await worker.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: keyBuffer(public_key),
+  });
   try {
     unwrap(
       await api.POST("/api/me/push-subscriptions", {
