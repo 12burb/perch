@@ -90,6 +90,18 @@ describe("a bot's daily budget", () => {
 });
 
 describe("changing a bot", () => {
+  test("a budget nobody touched stays what it is, also one the box would not take", async () => {
+    for (const dailyUsd of [0, 0.0000001, 2.125]) {
+      const bot = { ...DESK, budget: { dailyUsd } };
+      expect(await sent(draftOf(bot).dailyUsd, bot)).toEqual({
+        budget: { dailyUsd },
+        asked: true,
+        alerts: 0,
+      });
+      patch.mockClear();
+    }
+  });
+
   test("a form that was opened and saved changes nothing", () => {
     expect(bodyOf(draftOf(DESK), DESK)).toEqual({
       name: DESK.name,

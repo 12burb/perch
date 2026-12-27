@@ -12,7 +12,7 @@ import { BOT_TEMPLATES, type BotTemplate } from "@perch/bots/templates";
 import { Badge, BotBadge, Button, Dialog, EmptyState, Field, Input, Textarea, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type FormEvent, useCallback, useId, useState } from "react";
+import { type FormEvent, useCallback, useId, useRef, useState } from "react";
 import { readAmount } from "../lib/amount.ts";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import {
@@ -94,6 +94,10 @@ function fromTemplate(template: BotTemplate): Draft {
   };
 }
 
+/** A bot's daily budget as the form's box begins with it. */
+const dailyText = ({ budget }: BotRow) =>
+  budget.dailyUsd === undefined ? "" : String(budget.dailyUsd);
+
 /** A bot that exists, in the form that changes it. */
 export function draftOf(bot: BotRow): Draft {
   const { spec } = bot;
@@ -107,14 +111,18 @@ export function draftOf(bot: BotRow): Draft {
     mention: triggers.some((one) => one.on === "mention"),
     dm: triggers.some((one) => one.on === "dm"),
     keyword: triggers.find((one) => one.on === "keyword")?.match ?? "",
-    dailyUsd: bot.budget.dailyUsd === undefined ? "" : String(bot.budget.dailyUsd),
+    dailyUsd: dailyText(bot),
     visibility: bot.visibility,
     skills: spec.skills,
   };
 }
 
-/** The daily budget: null for none, undefined for one that is not an amount above zero. */
-function dailyOf(draft: Draft): number | null | undefined {
+/**
+ * The daily budget: null for none, undefined for one that is not an amount above zero. A box nobody
+ * touched is what the bot has: it is not read again, in a notation it was not typed in.
+ */
+function dailyOf(draft: Draft, was?: BotRow): number | null | undefined {
+  if (was && draft.dailyUsd === dailyText(was)) return was.budget.dailyUsd ?? null;
   const daily = readAmount(draft.dailyUsd);
   return daily === 0 ? undefined : daily;
 }
@@ -134,7 +142,7 @@ export function bodyOf(draft: Draft, was?: BotRow) {
     ...(typed ? [{ ...keyword, on: "keyword" as const, match: typed }] : []),
     ...before.filter((one) => one !== keyword && one.on !== "mention" && one.on !== "dm"),
   ];
-  const daily = dailyOf(draft);
+  const daily = dailyOf(draft, was);
   const { persona: _persona, brain, tools, skills: _skills, ...rest } = was?.spec ?? {};
   const { dailyUsd: _daily, ...limits } = was?.budget ?? {};
   const { profile: _profile, ...asks } = brain ?? {};
@@ -143,7 +151,7 @@ export function bodyOf(draft: Draft, was?: BotRow) {
   return {
     name: draft.name.trim(),
     ...(was?.visibility === draft.visibility ? {} : { visibility: draft.visibility }),
-    budget: { ...limits, ...(daily ? { dailyUsd: daily } : {}) },
+    budget: { ...limits, ...(typeof daily === "number" ? { dailyUsd: daily } : {}) },
     spec: {
       ...rest,
       ...(draft.persona.trim() ? { persona: draft.persona.trim() } : {}),
@@ -374,7 +382,7 @@ export function BotForm(props: {
       onSubmit={(event: FormEvent) => {
         event.preventDefault();
         // A ceiling nobody could read is not "no ceiling", which is what an empty box means.
-        const daily = dailyOf(draft);
+        const daily = dailyOf(draft, bot);
         setUnread(daily === undefined ? t("forge.dailyUnread") : null);
         if (daily !== undefined) save.mutate();
       }}
@@ -795,6 +803,7 @@ function BotCard(props: {
   const [asked, setAsked] = useState("");
   const [reply, setReply] = useState<string | null>(null);
   const [open, setOpen] = useState<"edit" | "delete" | null>(null);
+  const edit = useRef<HTMLButtonElement>(null);
   // The Bots tab links to one bot's card, which is there only once the list has loaded.
   const anchor = `bot-${props.bot.id}`;
   const arrived = useCallback(
@@ -892,6 +901,7 @@ function BotCard(props: {
         </Button>
         {props.canChange && !inRepository(props.bot) ? (
           <Button
+            ref={edit}
             size="sm"
             variant="ghost"
             aria-expanded={open === "edit"}
@@ -920,7 +930,11 @@ function BotCard(props: {
           workspaceId={props.workspaceId}
           canAdmin={props.canAdmin}
           bot={props.bot}
-          onDone={() => setOpen(null)}
+          onDone={() => {
+            setOpen(null);
+            // The form had the focus and is gone; a keyboard goes on from the button that opened it.
+            edit.current?.focus();
+          }}
         />
       ) : null}
       {open === "delete" ? (

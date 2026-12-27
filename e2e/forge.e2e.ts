@@ -168,6 +168,7 @@ test("a bot is found in Bots mode, and changed and deleted on its card", async (
   const again = card.getByRole("form", { name: "Edit News Desk" });
   await expect(again.getByLabel("What it is")).toHaveValue("You answer.");
   await card.getByRole("button", { name: "Cancel" }).click();
+  await expect(card.getByRole("button", { name: "Edit News Desk" })).toBeFocused();
 
   // Deleting asks first.
   await card.getByRole("button", { name: "Delete News Desk" }).click();
