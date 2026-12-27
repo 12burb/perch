@@ -27,6 +27,7 @@ import { type FormEvent, lazy, Suspense, useId, useState } from "react";
 import { NotLoaded } from "../components/not-loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import {
+  type BotRow,
   botsQuery,
   type ChannelRow,
   channelsQuery,
@@ -125,9 +126,9 @@ export function DirectMessagesSection(props: { workspace: MyWorkspace; onNew: ()
   const params = useParams({ strict: false }) as { channel?: string };
   const channels = useQuery(channelsQuery(props.workspace.id));
   const bots = useQuery(botsQuery(props.workspace.id)).data ?? [];
-  // A chat with a bot is in the Bots section instead, where it is named by the bot.
+  // A chat with a bot is in the Bots section instead, as long as the bot is.
   const withBots = new Set(
-    [...botChats(bots, channels.data ?? []).values()].map((room) => room.id),
+    [...botChats(bots.filter(talkable), channels.data ?? []).values()].map((room) => room.id),
   );
   const mine = inUse(channels.data ?? [])
     .filter((c) => isDirect(c) && !withBots.has(c.id))
@@ -156,6 +157,9 @@ export function DirectMessagesSection(props: { workspace: MyWorkspace; onNew: ()
   );
 }
 
+/** One that was turned off answers nobody, and is not offered. */
+const talkable = (bot: BotRow) => bot.status !== "disabled";
+
 /**
  * Home's Bots section (spec §4 "sidebar Channels/DMs/Bots/Later"): the bots this workspace can talk
  * to, each one a chat of your own. Opening it makes the room the first time and finds it after
@@ -166,8 +170,8 @@ export function BotsSection(props: { workspace: MyWorkspace; empty: MessageKey }
   const params = useParams({ strict: false }) as { channel?: string };
   const bots = useQuery(botsQuery(props.workspace.id));
   const channels = useQuery(channelsQuery(props.workspace.id)).data ?? [];
-  const talkable = (bots.data ?? []).filter((bot) => bot.status !== "disabled");
-  const chats = botChats(talkable, channels);
+  const here = (bots.data ?? []).filter(talkable);
+  const chats = botChats(here, channels);
   const open = useMutation({
     mutationFn: async (botId: string) =>
       unwrap(
@@ -184,8 +188,8 @@ export function BotsSection(props: { workspace: MyWorkspace; empty: MessageKey }
   });
   return (
     <SidebarSection title={t("shell.home.bots")}>
-      <SectionNote query={bots} count={talkable.length} empty={t(props.empty)} />
-      {sidebarWindow(talkable).shown.map((bot) => {
+      <SectionNote query={bots} count={here.length} empty={t(props.empty)} />
+      {sidebarWindow(here).shown.map((bot) => {
         // Once the chat exists it is a room like any other, with what is waiting for you in it.
         const chat = chats.get(bot.id);
         return chat ? (
@@ -205,7 +209,7 @@ export function BotsSection(props: { workspace: MyWorkspace; empty: MessageKey }
           {message(open.error)}
         </li>
       ) : null}
-      <MoreRow more={sidebarWindow(talkable).more} />
+      <MoreRow more={sidebarWindow(here).more} />
     </SidebarSection>
   );
 }

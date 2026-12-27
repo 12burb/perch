@@ -45,9 +45,8 @@ mock.module("@tanstack/react-router", () => ({
   useLocation: () => ({ pathname }),
   useNavigate: () => async (to: unknown) => void went.push(to),
 }));
-const { ChannelsMain, ChannelsSection, ChannelView, DirectMessagesSection } = await import(
-  "../src/chat/channels.tsx"
-);
+const { BotsSection, ChannelsMain, ChannelsSection, ChannelView, DirectMessagesSection } =
+  await import("../src/chat/channels.tsx");
 const { ShareToSession, WorkItemFrom } = await import("../src/chat/from-message.tsx");
 const { HomePeople } = await import("../src/chat/home-people.tsx");
 const { LaterSection } = await import("../src/chat/later.tsx");
@@ -229,6 +228,31 @@ describe("a room", () => {
 });
 
 describe("what waits", () => {
+  test("in a chat with a bot that was turned off is still somewhere to be read", async () => {
+    const ada = {
+      ...withRobin,
+      id: "with-ada",
+      unread: 1,
+      people: [{ member_type: "bot", member_id: "ada", name: "Ada" }],
+    } as ChannelRow;
+    const sections = async (status: string) => {
+      const { page } = await open(
+        <>
+          <DirectMessagesSection workspace={nest} onNew={() => {}} />
+          <BotsSection workspace={nest} empty="shell.home.botsEmpty" />
+        </>,
+        [channelsQuery(W).queryKey, [ada]],
+        [botsQuery(W).queryKey, [{ id: "ada", handle: "ada", status, channels: ["with-ada"] }]],
+      );
+      const items = page.all("li").map((one) => one.textContent);
+      await leave(page);
+      return items;
+    };
+    expect(await sections("active")).toEqual(["No direct messages yet.", "@ada1"]);
+    // It takes no more questions, and what it had answered is there under its name.
+    expect((await sections("disabled"))[0]).toBe("Ada1");
+  });
+
   test("is counted again when something is said, and when it was read on another device", async () => {
     const client = new QueryClient();
     const rooms = channelsQuery(W).queryKey;
