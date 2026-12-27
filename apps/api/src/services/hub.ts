@@ -25,7 +25,7 @@ import { createProject, type ProjectDeps } from "./projects.ts";
 
 export type HubDeps = ProjectDeps & {
   bots: BotsService;
-  brains: Pick<BrainsService, "profiles" | "usable">;
+  brains: Pick<BrainsService, "profiles" | "credentialFor" | "namedBy">;
 };
 
 export function hubDepsFrom(
@@ -104,7 +104,7 @@ async function installBot(
   const channel = await channelToPutIn(deps, input);
   const existing = await botByHandle(deps.db, input.workspaceId, template.handle);
   if (existing) {
-    const joined = channel ? await join(deps, input, existing, channel) : false;
+    const joined = channel ? await join(deps, input, existing, channel, template) : false;
     const here = `@${template.handle} is already in this workspace`;
     return {
       item,
@@ -156,23 +156,28 @@ async function installBot(
 
 /**
  * The brain a template's bot starts on: one of this workspace's on the provider the template is
- * written for, which its installer may use. Without one it is on the workspace's default, and the
- * card says so, except where the template's own words would then be untrue (ADR-0212).
+ * written for, which its installer may use. The bot is everybody's, so one on somebody's own key is
+ * not chosen for them. Without one it is on the workspace's default, and the card says so, except
+ * where the template's own words would then be untrue (ADR-0212).
  */
 async function brainFor(
   deps: HubDeps,
   input: HubInstallInput,
   template: BotTemplate,
 ): Promise<{ named?: ModelProfile; detail: string }> {
-  const profiles = (await deps.brains.profiles(input.workspaceId)).filter(
-    (one) => one.defaultFor !== "embedding",
-  );
-  const fallback = profiles.find((one) => one.defaultFor === "chat") ?? profiles[0];
+  const { profiles, fallback } = await chatBrains(deps, input.workspaceId);
   const { provider } = template;
   const fitting = profiles.filter((one) => one.provider === provider);
   // The workspace's own choice first, when it is on that provider already.
   for (const one of fitting.sort((a, b) => Number(b === fallback) - Number(a === fallback))) {
-    if (!(await deps.brains.usable(one, input.userId))) continue;
+    if (one.credentialId) {
+      const key = await deps.brains.credentialFor(
+        input.workspaceId,
+        input.userId,
+        one.credentialId,
+      );
+      if (!key || (key.scope === "user" && !template.onlyOnProvider)) continue;
+    }
     return { named: one, detail: `It runs on ${one.name} (${one.provider}).` };
   }
   if (provider && template.onlyOnProvider) {
@@ -186,6 +191,17 @@ async function brainFor(
       ? `It runs on ${fallback.name} (${fallback.provider}), the brain bots here run on when they name none.`
       : "This workspace has no brain yet: it answers once an admin adds one in Settings, under Brains.",
   };
+}
+
+/** The brains a bot can talk on, and the one it is on when its spec names none. */
+async function chatBrains(
+  deps: HubDeps,
+  workspaceId: string,
+): Promise<{ profiles: ModelProfile[]; fallback: ModelProfile | undefined }> {
+  const profiles = (await deps.brains.profiles(workspaceId)).filter(
+    (one) => one.defaultFor !== "embedding",
+  );
+  return { profiles, fallback: profiles.find((one) => one.defaultFor === "chat") ?? profiles[0] };
 }
 
 function called(channel: Channel): string {
@@ -215,9 +231,21 @@ async function join(
   input: HubInstallInput,
   bot: Bot,
   channel: Channel,
+  template: BotTemplate,
 ): Promise<boolean> {
   mayChange(input, bot);
   if (await findInstall(deps.db, bot.id, channel.id)) return false;
+  // It may have been made elsewhere, or been given another brain since: the Hub promises it as new.
+  if (template.onlyOnProvider) {
+    const brain =
+      (await deps.brains.namedBy(bot)) ?? (await chatBrains(deps, input.workspaceId)).fallback;
+    if (brain && brain.provider !== template.provider) {
+      throw PerchError.conflict(
+        `@${bot.handle} is already in this workspace, on ${brain.name} (${brain.provider}), and ${template.name} runs on ${template.provider} and nothing else: give it a brain there, or delete it in Settings, under Bots, and install it again`,
+        { reason: "other_brain", provider: template.provider },
+      );
+    }
+  }
   await deps.bots.install(bot, channel, input.by);
   return true;
 }

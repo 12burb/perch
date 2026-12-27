@@ -301,6 +301,31 @@ describe("the Hub (task 4.12)", () => {
     expect(helpdesk.body.detail).toContain("Stub brain (custom)");
     expect((await botCalled("helpdesk"))?.spec.brain).toBeUndefined();
 
+    // Nor does an installer's own key pay for a bot that everybody talks to, unless they say so.
+    const own = (await call(`/api/workspaces/${ws}/credentials`, robin.cookie, {
+      method: "POST",
+      json: {
+        provider: "anthropic",
+        kind: "api_key",
+        scope: "user",
+        label: "Mine",
+        secret: "sk-x",
+      },
+    })) as { status: number; body: { id: string } };
+    expect(own.status).toBe(201);
+    const mine = await call(`/api/workspaces/${ws}/model-profiles`, robin.cookie, {
+      method: "POST",
+      json: {
+        name: "My Claude",
+        provider: "anthropic",
+        model_id: "claude-test",
+        credential_id: own.body.id,
+      },
+    });
+    expect(mine.status).toBe(201);
+    const reviewer = await install({ kind: "bot", id: "claude-reviewer" });
+    expect(reviewer.body.detail).toContain("Stub brain (custom)");
+
     // What Local Llama says of itself is only true on a local model.
     const refused = await install({ kind: "bot", id: "local-llama" });
     expect(refused.status).toBe(409);
@@ -318,7 +343,23 @@ describe("the Hub (task 4.12)", () => {
     const made = await install({ kind: "bot", id: "local-llama" });
     expect(made.status).toBe(200);
     expect(made.body.detail).toContain("Own machine (ollama)");
-    expect((await botCalled("llama"))?.spec.brain).toEqual({ profile: "Own machine" });
+    const llama = await botCalled("llama");
+    expect(llama?.spec.brain).toEqual({ profile: "Own machine" });
+
+    // Nor does the Hub put one in a channel that has come to run on another brain.
+    const { brain: _own, ...rest } = llama?.spec ?? {};
+    const patched = (spec: object) =>
+      call(`/api/workspaces/${ws}/bots/${llama?.id}`, robin.cookie, {
+        method: "PATCH",
+        json: { spec },
+      });
+    expect((await patched(rest)).status).toBe(200);
+    const elsewhere = await install({ kind: "bot", id: "local-llama", channel });
+    expect(elsewhere.status).toBe(409);
+    expect(JSON.stringify(elsewhere.body)).toContain("Stub brain (custom)");
+    expect((await botCalled("llama"))?.channels).toEqual([]);
+    expect((await patched(llama?.spec ?? {})).status).toBe(200);
+    expect((await install({ kind: "bot", id: "local-llama", channel })).body.installed).toBe(true);
   });
 
   test("a skill goes onto a bot that already exists, and it keeps what it had", async () => {
