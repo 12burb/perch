@@ -36,7 +36,12 @@ Taking somebody else out needs you to be in the channel with them.
 Nobody joins an archived channel.
 
 Leaving the workspace takes you out of every channel in it, private ones included, and an invite back
-does not put you there again (ADR-0199). A private channel is kept when its last person leaves.
+does not put you there again (ADR-0199).
+
+A private channel is kept when its last person leaves. While somebody is in it, it is theirs: an owner of
+the workspace is not even told that it exists. Once nobody is, owners and admins find it under **All
+channels**, and can read it, archive it, or join it and let people back in (ADR-0220). A DM and a group
+are never opened that way.
 
 ## Archiving
 
@@ -53,7 +58,7 @@ a channel with unread messages shows the count. What counts is every message tha
 one you last read, minus your own and anything deleted. The read mark is a message id, and ids are
 UUIDv7 (ADR-0025), so "newer than the mark" is an id comparison rather than a timestamp one — two
 messages written in the same instant cannot confuse it. It only goes forward: a tab left open somewhere
-unreads nothing.
+unreads nothing, and nobody is told of a read that changed nothing.
 
 A reply counts for those it answers: whoever started its thread or has said something in it. In a DM
 every reply counts, and a bot answers in a thread, so its answer shows on its row. Reading a thread
@@ -77,11 +82,19 @@ carries the sum, and Inbox the number of things that need you.
 | `POST /api/workspaces/{ws}/channels/{channel}/members` | join, or `{user_id}` to add somebody |
 | `DELETE /api/workspaces/{ws}/channels/{channel}/members/{user}` | leave, or take somebody out |
 
-A channel you may not see answers 404 rather than 403: a private channel's name is private too.
+A channel you may not see answers 404 rather than 403: a private channel's name is private too. Of two
+who give a channel the same name at the same moment one is told that it is taken (409), and joining twice
+is the membership you already had.
 
 Every change publishes a bus event — `channel.created`, `channel.updated` (with `changes`, which is
 `["members"]` for a join or a leave), `channel.archived` — which is what fans out over the
 WebSocket, writes the audit line, and makes the sidebar update itself in every open tab.
+
+**Who may read a channel is who hears of it** (ADR-0220). A public channel's events are everybody's in the
+workspace. What happens in a private channel, a DM, a group or an item's thread (that it was made, who
+wrote when, a reaction, who came and went) is told to the people in it and nobody else, on every device
+they have open; whoever is taken out hears that much. What somebody has read is told to them alone. A
+client subscribes to `ws:<id>` for all of it and need not know which is which.
 
 ## Messages
 
@@ -249,9 +262,15 @@ A mention is `<@handle>` for a person and `<#name>` for a channel — the shape 
 bots ("a bot posting `<@dawn>` triggers exactly the same mention path as a human"). The composer
 writes the token when somebody picks from its list of people, of the bots that are in this channel, or of
 channels; a name may be typed in any script. The client renders the token back as a name; the
-api resolves the handles, and every mentioned member of that channel gets one more on their mention
-count. Editing a message counts only the mentions the edit adds: fixing a typo in a line that names
-somebody does not name them again. Typing `@` or `#` at a word boundary opens the list, the arrows move through it, Enter or Tab
+api resolves the handles and writes down which members of that channel the message names
+(`message_mentions`), whoever wrote it: a person, a bot over the Bot API, or a bot whose answer is finished
+now. Everything a mention does comes from that: the count beside the channel, the line in the
+[inbox](inbox.md) and the notification.
+
+The count is how many unread messages name you. One that is deleted, or edited to name you no more, is not
+counted; reading what came before a mention does not clear it. An edit tells only the people it adds:
+fixing a typo in a line that names somebody does not name them again. A handle is one person's or one
+bot's in a workspace, so a mention means one thing ([bots](bots.md)). Typing `@` or `#` at a word boundary opens the list, the arrows move through it, Enter or Tab
 takes the highlighted one, and Esc closes it — the caret never leaves the composer.
 
 
@@ -261,7 +280,7 @@ An emoji on a message is the channel's, like a pin: everybody in the room sees i
 the room may add one. Your own is a toggle — the pill under the message says how many put it there
 and whether one of them is you, and clicking it adds or takes away yours alone. Reacting twice with
 the same emoji is the reaction you already had: no second row, and nobody is told again. The
-`reaction.added` and `reaction.removed` events travel on the workspace topic, so a pill appears
+`reaction.added` and `reaction.removed` events go to everybody who may read the channel, so a pill appears
 under everybody's copy of the message at once. Emoji only: a handful of code points, no whitespace
 and nothing invisible.
 
@@ -368,18 +387,19 @@ Work items (`NEST-123`) and pull requests (`pr:42`) unfurl when they exist: Phas
 ## Web push
 
 What is said to you reaches your phone (task 2.3): being named, a direct message, and an answer from
-somebody in a thread you are in (ADR-0215). A bot's answer is not pushed: it is still being written when it
-is posted. The browser registers Perch's service worker, Settings →
+somebody in a thread you are in (ADR-0215). A bot's answer is pushed only to
+somebody it names, once it is finished: it is still being written when it is posted. The browser registers Perch's service worker, Settings →
 Profile → Notifications asks for permission once, and the subscription — an endpoint at whatever
 push service that browser uses, plus the two keys — is stored against the person, one row per
 device.
 
 When something is said to somebody in a channel they are in, in a workspace they are in, the push subscriber hears `message.created` on the
-bus and sends each of their devices one notification: who said it, the first line of what they said,
+bus (or `message.updated`, when an edit or a finished answer names somebody who was not named before) and sends each of their devices one notification: who said it, the first line of what they said,
 and where to land. It is encrypted to that device's keys (RFC 8291, `aes128gcm`) and identified with
 a VAPID assertion (RFC 8292), so the push service carries ciphertext and learns nothing — not who it
 is for, not what it says. A push service that answers 404 or 410 has retired that device, and Perch
-stops using it.
+stops using it. So it does with a device whose keys cannot be used; such keys are a 422 when a device
+subscribes. What goes wrong for one person or device is not the others' to miss a notification for.
 
 A push endpoint is somewhere the api posts to from its own network, so it has to look like what a
 browser's push service is (ADR-0173): an `https` URL on a public address. Anything else — plain

@@ -17,8 +17,11 @@ POST /api/workspaces/{ws}/bots  {handle, name, spec, visibility?, budget?}
 Any member may make a bot of their own. A **private** bot is its owner's alone — nobody else sees it
 in the list, and asking for it by id answers 404. A bot **everybody in the workspace can talk to**
 spends the workspace's money, so making one, or making an existing one shared, belongs to the people
-who answer for the workspace (`bots.admin`). A handle is somebody's name: two bots cannot share one,
-and a bot cannot take a person's.
+who answer for the workspace (`bots.admin`). A handle is somebody's name: two bots cannot share one, a
+bot cannot take a person's, and a person cannot take the handle of a bot in a workspace they are in. The
+database refuses it, so it holds when two ask at once (ADR-0220). Somebody who joins a workspace where a
+bot has their handle gets the next free one if it is their first workspace (`@sam` becomes `@sam-2`);
+anybody else is asked to change theirs in Settings and accept the invite again.
 
 | Route | Does |
 |---|---|
