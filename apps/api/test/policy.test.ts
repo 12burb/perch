@@ -95,7 +95,7 @@ async function signUp(name: string, email: string) {
   expect(res.status).toBe(200);
   const cookie = cookiesFrom(res);
   const me = (await call("/api/me", cookie)) as { body: { id: string } };
-  return { cookie, id: me.body.id };
+  return { cookie, id: me.body.id, email };
 }
 
 type Decision = { allow: boolean; rule: string | null; reason: string | null };
@@ -116,8 +116,8 @@ budgets:
 `;
 
 describe("the policy engine (task 2.11)", () => {
-  let ada = { cookie: "", id: "" };
-  let bo = { cookie: "", id: "" };
+  let ada = { cookie: "", id: "", email: "" };
+  let bo = { cookie: "", id: "", email: "" };
   let ws = "";
   let pinned = "";
   let open = "";
@@ -348,5 +348,179 @@ describe("the policy engine (task 2.11)", () => {
       "Here you go.",
     );
     off();
+  }, 60_000);
+
+  /** A workspace of its own for what would be in the way of the tests above. */
+  const nest = async (name: string) => {
+    const { body } = (await call("/api/workspaces", ada.cookie, {
+      method: "POST",
+      json: { name },
+    })) as { body: { id: string } };
+    const invited = (await call(`/api/workspaces/${body.id}/invites`, ada.cookie, {
+      method: "POST",
+      json: { email: bo.email, role: "member" },
+    })) as { body: { accept_url: string } };
+    const token = invited.body.accept_url.split("/invite/")[1] ?? "";
+    await call(`/api/invites/${token}/accept`, bo.cookie, { method: "POST" });
+    return body.id;
+  };
+  const room = async (nestId: string, cookie: string, name: string, type = "public") => {
+    const made = (await call(`/api/workspaces/${nestId}/channels`, cookie, {
+      method: "POST",
+      json: { type, name },
+    })) as { status: number; body: { id: string } };
+    expect(made.status).toBe(201);
+    return made.body.id;
+  };
+  type Doc = {
+    status: number;
+    text: string;
+    body: { yaml: string; rules: Record<string, unknown>; notes: string[] };
+  };
+  const write = async (path: string, cookie: string, yaml: string) =>
+    (await call(path, cookie, { method: "PUT", json: { yaml } })) as Doc;
+
+  test("a project's policy is an admin's to write, and lets nothing past its workspace's", async () => {
+    const id = await nest("Narrow Nest");
+    const project = (await call(`/api/workspaces/${id}/projects`, ada.cookie, {
+      method: "POST",
+      json: { key: "nest", name: "Nest", source: "empty" },
+    })) as { body: { id: string } };
+    const at = `/api/workspaces/${id}/projects/${project.body.id}/policy`;
+    await write(
+      `/api/workspaces/${id}/policy`,
+      ada.cookie,
+      'models: { allow: ["ollama/*"] }\npaths: { allow: ["src/**"] }\n',
+    );
+    const wide = 'models: { allow: ["**"] }\npaths: { allow: ["**"] }\n';
+    expect((await write(at, bo.cookie, wide)).status).toBe(403);
+    expect((await write(at, ada.cookie, wide)).status).toBe(200);
+    for (const request of [
+      { kind: "model", ref: "openai/gpt-5" },
+      { kind: "fs.write", path: "deploy/key.pem" },
+    ]) {
+      const asked = (await call(`/api/workspaces/${id}/policy/evaluate`, bo.cookie, {
+        method: "POST",
+        json: { request, project_id: project.body.id },
+      })) as { body: Decision };
+      expect(asked.body.allow, request.kind).toBe(false);
+    }
+    const everything = await write(at, ada.cookie, 'secrets: { ignorePaths: ["**"] }');
+    expect(everything.status).toBe(422);
+    expect(everything.text).toContain("secrets.ignorePaths");
+  }, 60_000);
+
+  test("a rule that cannot be read is refused when it is saved, and named", async () => {
+    const id = await nest("Broken Nest");
+    const at = `/api/workspaces/${id}/policy`;
+    const refused = await write(at, ada.cookie, 'commands: { deny: ["/(npm|yarn publish/"] }');
+    expect(refused.status).toBe(422);
+    expect(refused.text).toContain("/(npm|yarn publish/");
+    expect(((await call(at, ada.cookie)) as Doc).body.yaml).toBe("");
+  }, 60_000);
+
+  test("a channel keeps its rules under another name, and the next one of its name has none", async () => {
+    const id = await nest("Rename Nest");
+    const at = `/api/workspaces/${id}/policy`;
+    const legal = await room(id, bo.cookie, "legal");
+    const written = `# contracts stay here
+models:
+  channels:
+    legal: { allow: ["ollama/*"] } # local only
+    later: { allow: ["ollama/*"] }
+`;
+    const saved = await write(at, ada.cookie, written);
+    expect(saved.status).toBe(200);
+    // A name nobody has is worth a word, and is somebody's as soon as they take it.
+    expect(saved.body.notes).toEqual([expect.stringContaining("later")]);
+    const later = await room(id, bo.cookie, "later");
+    const ask = async (channel: string) => {
+      const asked = (await call(`${at}/evaluate`, bo.cookie, {
+        method: "POST",
+        json: { request: { kind: "model", ref: "openai/gpt-5", channel } },
+      })) as { body: Decision };
+      return asked.body.allow;
+    };
+    const rename = async (channel: string, name: string) =>
+      expect(
+        (
+          await call(`/api/workspaces/${id}/channels/${channel}`, bo.cookie, {
+            method: "PATCH",
+            json: { name },
+          })
+        ).status,
+      ).toBe(200);
+    await rename(legal, "legal-team");
+    await rename(later, "sooner");
+    expect(await ask("legal-team")).toBe(false);
+    expect(await ask("sooner")).toBe(false);
+    // The document says what they are called now, and is otherwise as it was typed.
+    const now = written.replace("legal:", "legal-team:").replace("later:", "sooner:");
+    const read = (await call(at, ada.cookie)) as Doc;
+    expect(read.body.yaml).toBe(now);
+    expect(read.body.notes).toEqual([]);
+
+    // The name is free, and whoever takes it takes no rule with it.
+    await room(id, bo.cookie, "legal");
+    expect(await ask("legal")).toBe(true);
+    // Saved from a page that was opened after the rename, or before it: the same two channels.
+    expect((await write(at, ada.cookie, now)).status).toBe(200);
+    expect(await ask("legal-team")).toBe(false);
+    expect(await ask("legal")).toBe(true);
+  }, 60_000);
+
+  test("a channel renamed to a name with a rule of its own keeps the one it had", async () => {
+    const id = await nest("Two Rules Nest");
+    const at = `/api/workspaces/${id}/policy`;
+    const legal = await room(id, bo.cookie, "legal");
+    const written = `models:
+  channels:
+    legal: { allow: ["ollama/*"] }
+    law: { allow: ["openai/*"] }
+`;
+    expect((await write(at, ada.cookie, written)).status).toBe(200);
+    const rename = async (name: string) => {
+      const json = { name };
+      const path = `/api/workspaces/${id}/channels/${legal}`;
+      expect((await call(path, bo.cookie, { method: "PATCH", json })).status).toBe(200);
+    };
+    const ask = async (channel: string, ref: string) => {
+      const json = { request: { kind: "model", ref, channel } };
+      const asked = await call(`${at}/evaluate`, bo.cookie, { method: "POST", json });
+      return (asked.body as Decision).allow;
+    };
+    await rename("law");
+    // One name for both would be a document that does not parse, so it says so instead.
+    const read = (await call(at, ada.cookie)) as Doc;
+    expect(read.body.yaml).toBe(written);
+    expect(read.body.notes).toEqual([expect.stringContaining("legal is called law now")]);
+    expect((await write(at, ada.cookie, `${written}# looked at\n`)).status).toBe(200);
+    expect(await ask("law", "openai/gpt-5")).toBe(false);
+
+    await rename("counsel");
+    expect(((await call(at, ada.cookie)) as Doc).body.yaml).toContain("counsel:");
+    expect(await ask("counsel", "openai/gpt-5")).toBe(false);
+    // The other rule is still for whoever is called that.
+    await room(id, bo.cookie, "law");
+    expect(await ask("law", "openai/gpt-5")).toBe(true);
+    expect(await ask("law", "ollama/llama3.2")).toBe(false);
+  }, 60_000);
+
+  test("a private channel's new name is shown to those who are in it", async () => {
+    const id = await nest("Private Nest");
+    const at = `/api/workspaces/${id}/policy`;
+    const secret = await room(id, bo.cookie, "plans", "private");
+    const written = 'models: { channels: { plans: { allow: ["ollama/*"] } } }';
+    await write(at, ada.cookie, written);
+    await call(`/api/workspaces/${id}/channels/${secret}`, bo.cookie, {
+      method: "PATCH",
+      json: { name: "merger" },
+    });
+    expect(((await call(at, ada.cookie)) as Doc).body.yaml).toBe(written);
+    expect(((await call(at, bo.cookie)) as Doc).body.yaml).toContain("merger");
+    // Saving it again by the name it has for her does not lose the channel.
+    await room(id, bo.cookie, "plans");
+    expect((await write(at, ada.cookie, `${written}\n`)).status).toBe(200);
+    expect(((await call(at, bo.cookie)) as Doc).body.yaml).toContain("merger");
   }, 60_000);
 });

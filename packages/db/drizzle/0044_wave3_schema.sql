@@ -29,6 +29,7 @@ ALTER TABLE "bot_runs" ADD COLUMN "message_id" uuid;--> statement-breakpoint
 ALTER TABLE "usage_events" ADD COLUMN "owner_id" uuid;--> statement-breakpoint
 ALTER TABLE "usage_events" ADD COLUMN "estimated" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "messages" ADD COLUMN "in_channel" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "policies" ADD COLUMN "channels" jsonb DEFAULT '{}'::jsonb NOT NULL;--> statement-breakpoint
 ALTER TABLE "coding_sessions" ADD COLUMN "review_pr_number" integer;--> statement-breakpoint
 ALTER TABLE "coding_sessions" ADD COLUMN "review_connection_id" uuid;--> statement-breakpoint
 ALTER TABLE "coding_sessions" ADD COLUMN "stopped_at" timestamp with time zone;--> statement-breakpoint

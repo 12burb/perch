@@ -8,12 +8,7 @@
  * take.
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
-import {
-  gitBranchResultSchema,
-  gitCommitResultSchema,
-  gitDiffResultSchema,
-  gitStatusResultSchema,
-} from "@perch/events";
+import { gitBranchResultSchema, gitDiffResultSchema, gitStatusResultSchema } from "@perch/events";
 import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
@@ -22,17 +17,18 @@ import { bareRow } from "../services/preflight.ts";
 import { getProject, projectRunnerLink } from "../services/projects.ts";
 import { pushableBranch, pushCredentials, pushOn } from "../services/pull-requests.ts";
 import { runnerCall } from "../services/runners.ts";
-import { wholeChange } from "../services/ship.ts";
+import { commitInProject } from "../services/ship.ts";
 import { projectDeps } from "./projects.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 import { specBotSyncSchema } from "./spec-bots.ts";
-
-export { wholeChange };
 
 const projectParam = z.object({ ws: z.uuid(), project: z.uuid() });
 
 /** git's empty tree: what a repository with no commits is compared against. */
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/** Letting one thing past a rule (spec §5.7): an admin's to do, and the reason is in the audit log. */
+const overrideSchema = z.object({ reason: z.string().trim().min(3).max(500) });
 
 const statusSchema = z
   .object({
@@ -164,6 +160,11 @@ const commitRoute = createRoute({
               message: z.string().min(1).max(20_000),
               /** What to commit; everything that changed when it is not said (spec §5.1 "stage"). */
               paths: z.array(z.string().min(1).max(1024)).max(1000).optional(),
+              /**
+               * An admin's word that what the scan stopped is no secret: the `change` its refusal
+               * named, and why. Another change is read, and refused, like any other.
+               */
+              override: overrideSchema.extend({ change: z.string().max(200) }).optional(),
             })
             .openapi("GitCommitRequest"),
         },
@@ -192,6 +193,8 @@ const pushRoute = createRoute({
             .object({
               branch: z.string().min(1).max(200).optional(),
               connection_id: z.uuid().optional(),
+              /** An admin's word that this push goes past the policy all the same, and why. */
+              override: overrideSchema.optional(),
             })
             .openapi("GitPushRequest"),
         },
@@ -337,44 +340,20 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const project = await target(c);
     const user = currentUser(c);
     const link = await projectRunnerLink(services, project, user.id);
+    if (body.override) await authorize(c, deps, "workspace.update", { type: "workspace", id: ws });
     // Nothing is committed before it has been read for secrets (spec §5.7; task 2.12). History is
     // the one place a key cannot be taken out of, so this is the last gate before it gets there.
-    const change = await wholeChange(link, {
-      ws,
+    const made = await commitInProject(deps, {
+      project,
+      link,
       userId: user.id,
-      projectId: project.id,
-      ...(body.paths ? { paths: body.paths } : {}),
-    });
-    const found = await deps.policy.secretsIn(
-      { workspaceId: project.workspaceId, project },
-      change,
-      body.paths,
-    );
-    if (found.length > 0) {
-      await deps.policy.violated(
-        { workspaceId: project.workspaceId, project, subject: { type: "user", id: user.id } },
-        { kind: "fs.write", path: found[0]?.path ?? "" },
-        { allow: false, rule: "secrets.scan", reason: `${found.length} found` },
-        actorOf(c),
-      );
-      throw new PerchError(
-        "policy_violation",
-        found.length === 1
-          ? `${found[0]?.name} is in ${found[0]?.path}`
-          : `${found.length} things that look like credentials are in this change`,
-        { rule: "secrets.scan", findings: found },
-      );
-    }
-    const raw = await runnerCall(link, "git.commit", {
-      workspace_id: ws,
-      user_id: user.id,
-      project: project.id,
-      message: body.message,
-      ...(body.paths?.length ? { paths: body.paths } : {}),
-      // Who committed is the member, not the runner's git config (ADR-0070).
       author: { name: user.name, email: user.email },
+      message: body.message,
+      paths: body.paths,
+      override: body.override,
+      by: actorOf(c),
     });
-    return c.json(gitCommitResultSchema.parse(raw), 201);
+    return c.json(made, 201);
   });
 
   app.openapi(pushRoute, async (c) => {
@@ -384,6 +363,7 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const project = await target(c);
     const user = currentUser(c);
     const link = await projectRunnerLink(services, project, user.id);
+    if (body.override) await authorize(c, deps, "workspace.update", { type: "workspace", id: ws });
     // What this workspace protects, before the runner's own floor (spec §5.7; task 2.11).
     const branch = await pushableBranch(deps, {
       project,
@@ -391,6 +371,7 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       userId: user.id,
       by: actorOf(c),
       branch: body.branch,
+      override: body.override,
     });
     // Preflight, when the project asks for one (spec §5.6; task 3.21). A `block` project does not
     // push on a red checklist; a `warn` one pushes and says what it found.

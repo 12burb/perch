@@ -347,6 +347,111 @@ describe("the git panel's routes (task 1.20)", () => {
     }
   }, 60_000);
 
+  test("a commit is read whole, however its files are named, staged or marked (ADR-0227)", async () => {
+    const planted = `AKIA${"IOSFODNN7QQWERTY"}`;
+    const dir = join(projectsDir, ws, project);
+    const git = (...args: string[]) => {
+      const out = Bun.spawnSync(["git", ...args], { cwd: dir });
+      expect(out.exitCode, out.stderr.toString()).toBe(0);
+      return out.stdout.toString().trim();
+    };
+    const commit = (json: unknown) =>
+      call(`/api/workspaces/${ws}/projects/${project}/git/commit`, { method: "POST", json });
+    writeFileSync(join(dir, "café.ts"), "export const key = 1;\n");
+    writeFileSync(join(dir, "deps.lock"), "one\n");
+    writeFileSync(join(dir, ".gitattributes"), "*.lock -diff\n");
+    writeFileSync(join(dir, ".gitignore"), "*.env\n");
+    expect((await commit({ message: "chore: ready" })).status).toBe(201);
+    const head = git("rev-parse", "HEAD");
+
+    const cases: [string, string, () => void][] = [
+      ["café.ts", `export const key = "${planted}";\n`, () => {}],
+      ["deps.lock", `${planted}\n`, () => {}],
+      ["note.txt", `++ ${planted}\n`, () => {}],
+      ["local.env", `KEY=${planted}\n`, () => git("add", "-f", "local.env")],
+    ];
+    for (const [path, content, then] of cases) {
+      writeFileSync(join(dir, path), content);
+      then();
+      for (const json of [{ message: "x" }, { message: "x", paths: [path] }]) {
+        const refused = await commit(json);
+        expect(refused.status, `${path} ${JSON.stringify(json)}`).toBe(451);
+        expect(JSON.stringify(refused.body)).toContain(path);
+      }
+      git("reset", "-q", "--hard");
+      git("clean", "-fdxq");
+    }
+    expect(git("rev-parse", "HEAD")).toBe(head);
+  }, 60_000);
+
+  test("an admin lets one refused thing past, and the audit log says why (ADR-0227)", async () => {
+    const planted = `AKIA${"IOSFODNN7QQWERTY"}`;
+    const at = `/api/workspaces/${ws}/projects/${project}`;
+    const dir = join(projectsDir, ws, project);
+    const email = `mel-git-${Date.now()}@perch.test`;
+    const owner = cookie;
+    const invite = (await call(`/api/workspaces/${ws}/invites`, {
+      method: "POST",
+      json: { email, role: "member" },
+    })) as { body: { accept_url: string } };
+    const signedUp = await fetch(`${base}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({ name: "Mel", email, password: "correct horse battery staple" }),
+    });
+    const member = cookiesFrom(signedUp);
+    const as = async (who: string, path: string, json: unknown, method = "POST") => {
+      cookie = who;
+      try {
+        return (await call(path, { method, json })) as {
+          status: number;
+          body: { error?: { details?: { change?: string; branch?: string } } };
+        };
+      } finally {
+        cookie = owner;
+      }
+    };
+    await as(member, `/api/invites/${invite.body.accept_url.split("/invite/")[1]}/accept`, {});
+
+    writeFileSync(join(dir, "docs.md"), `The provider's own sample is ${planted}.\n`);
+    const refused = await as(member, `${at}/git/commit`, { message: "docs: sample" });
+    expect(refused.status).toBe(451);
+    const change = refused.body.error?.details?.change;
+    const override = { reason: "the provider's own published sample", change };
+    const past = { message: "docs: sample", override };
+    expect((await as(member, `${at}/git/commit`, past)).status).toBe(403);
+    // Only what was refused, and seen: with something else in it, it is another change.
+    writeFileSync(join(dir, "more.md"), `And ${planted} again.\n`);
+    expect((await as(owner, `${at}/git/commit`, past)).status).toBe(451);
+    rmSync(join(dir, "more.md"));
+    expect((await as(owner, `${at}/git/commit`, past)).status).toBe(201);
+
+    await as(
+      owner,
+      `/api/workspaces/${ws}/policy`,
+      { yaml: "git: { protectedBranches: ['**'] }" },
+      "PUT",
+    );
+    const reason = "the release cannot wait";
+    const held = await as(owner, `${at}/git/push`, {});
+    expect(held.status).toBe(451);
+    expect(held.body.error?.details?.branch).toBe(
+      Bun.spawnSync(["git", "branch", "--show-current"], { cwd: dir }).stdout.toString().trim(),
+    );
+    expect((await as(member, `${at}/git/push`, { override: { reason } })).status).toBe(403);
+    // Past the policy, and as far as git, which has nowhere to push to.
+    expect((await as(owner, `${at}/git/push`, { override: { reason } })).status).not.toBe(451);
+    await as(owner, `/api/workspaces/${ws}/policy`, { yaml: "" }, "PUT");
+
+    const log = JSON.stringify(
+      (await call(`/api/workspaces/${ws}/audit?action=policy.overridden`)).body,
+    );
+    for (const said of [override.reason, reason, "secrets.scan", "git.protectedBranches"]) {
+      expect(log).toContain(said);
+    }
+    expect(log).not.toContain(planted);
+  }, 60_000);
+
   test("only the chosen files are described", () => {
     const diff = [
       "diff --git a/a.ts b/a.ts",

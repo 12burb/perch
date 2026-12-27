@@ -11,7 +11,8 @@ about; in a panel where nothing was ever ticked the commit takes everything. Tha
 "staging" here — Perch does not keep an index of its own, it passes the paths to `git commit`, so what
 you see is what lands. What somebody else staged in the meantime, an agent or a person at the
 terminal, stays staged and out of your commit. Everything the commit takes is read for secrets first,
-and nothing is committed when something is found ([policy](./policy.md)). While a merge is under way
+and nothing is committed when something is found; an admin can let that one change past, with a reason
+([policy](./policy.md#letting-one-thing-past)). While a merge is under way
 git commits only the whole of it, and the panel says so.
 
 Once you have chosen, only you make it everything again. **Select none**, unticking the last file, or
@@ -146,15 +147,16 @@ Everything the panel does is a route, so a script can do it too:
 |---|---|
 | `GET .../git/status` | branch, tracking, ahead/behind, and the changed files |
 | `GET .../git/diff?ref=&to=` | the working tree, or one ref against another |
-| `POST .../git/commit` | `{message, paths?}` — the commit, as you |
+| `POST .../git/commit` | `{message, paths?, override?}` — the commit, as you |
 | `POST .../git/message` | `{paths?}` — a drafted message |
 | `GET/POST .../git/branches` | list, switch, create |
-| `POST .../git/push` | `{branch?, connection_id?}`; for the default branch the answer has [`bots`](bots.md#a-bot-that-lives-in-a-repository) |
+| `POST .../git/push` | `{branch?, connection_id?, override?}`; for the default branch the answer has [`bots`](bots.md#a-bot-that-lives-in-a-repository) |
 | `POST .../pull-request` | `{connection_id, title, body?, head?, base?}` |
 
 Both of the last two answer `422` for a repository on another host than the connection's, `409` when
 the runner is too old to be told which host that is (`details.reason` is `runner_outdated`) or cannot be
-reached, and `451` for a branch the policy protects.
+reached, and `451` for a branch the policy protects. A commit answers `409` for a runner from before it
+could say what a commit would bring: update it, and commit again.
 
 ## Not here yet
 

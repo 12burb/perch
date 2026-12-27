@@ -77,7 +77,7 @@ describe("the policy", () => {
     await fire(page.all("form")[0], "onSubmit");
     expect(put).not.toHaveBeenCalled();
 
-    get.mockResolvedValue(answers(200, { yaml: "protect: [main]\n", rules: {} }));
+    get.mockResolvedValue(answers(200, { yaml: "protect: [main]\n", rules: {}, notes: [] }));
     await fire(button(page, "Try again"), "onClick");
     await settled(queries);
     expect(page.all("textarea")[0]?.value).toBe("protect: [main]\n");
@@ -91,7 +91,7 @@ describe("the policy", () => {
 
   test("a policy that is there stays editable when a later look at it fails", async () => {
     const queries = client();
-    queries.setQueryData(policyQuery("w").queryKey, { yaml: "a: 1", rules: {} } as never);
+    queries.setQueryData(policyQuery("w").queryKey, { yaml: "a: 1", rules: {}, notes: [] } as never);
     get.mockResolvedValue(answers(502));
     const page = await show(queries, <PolicySection workspaceId="w" canAdmin />);
     await queries.refetchQueries({ queryKey: policyQuery("w").queryKey });

@@ -162,6 +162,8 @@ export const policies = pgTable(
     rules: jsonb("rules").$type<PolicyRules>().notNull().default({}),
     /** The document as it was written (task 2.11): `rules` is what it parsed to. */
     yaml: text("yaml"),
+    /** The channels the document names, by the name it has for each: a rule outlives a rename. */
+    channels: jsonb("channels").$type<Record<string, string>>().notNull().default({}),
     version: integer("version").notNull().default(1),
     updatedBy: uuid("updated_by")
       .notNull()

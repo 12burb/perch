@@ -419,6 +419,14 @@ export const busEventPayloads = {
     subjectId: uuid.optional(),
     details: z.record(z.string(), z.unknown()).optional(),
   }),
+  /** An admin let one thing past a rule, and said why (spec §5.7 "admin override path"; ADR-0227). */
+  "policy.overridden": z.object({
+    ...ws,
+    rule: z.string(),
+    subjectType: actorType,
+    subjectId: uuid.optional(),
+    details: z.record(z.string(), z.unknown()),
+  }),
   "usage.recorded": z.object({
     ...ws,
     usageEventId: uuid,

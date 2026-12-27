@@ -642,6 +642,22 @@ export function policyQuery(workspaceId: string) {
   });
 }
 
+/** Whether the person here may deploy this project, and where to (ADR-0227). */
+export function mayDeployQuery(workspaceId: string, projectId: string) {
+  const ask = async (target: "preview" | "production") =>
+    unwrap(
+      await api.POST("/api/workspaces/{ws}/policy/evaluate", {
+        params: { path: { ws: workspaceId } },
+        body: { request: { kind: "deploy", target }, project_id: projectId },
+      }),
+    ).allow;
+  return queryOptions({
+    queryKey: ["workspace", workspaceId, "policy", "deploy", projectId],
+    queryFn: async () => ({ preview: await ask("preview"), production: await ask("production") }),
+    enabled: workspaceId !== "" && projectId !== "",
+  });
+}
+
 /** What a project's environment carries — keys only, never values (task 2.13). */
 export function projectEnvQuery(workspaceId: string, projectId: string) {
   return queryOptions({

@@ -241,12 +241,13 @@ each one resolves paths inside the project directory and goes through the policy
 | `git.apply` | `{project, patch, reverse?}` | `{files}`; a unified patch applied to the working tree, `--reverse` to take it back out. Every path goes through the policy's `fs.write` rules; emits `fs.changed` |
 | `session.checkpoint` | `{session_id, turn, project}` | `{git_ref}`; snapshots the working tree as a parentless commit under `refs/perch/checkpoints/<session>/<turn>` (ADR-0079). Line-ending conversion is off in this lane, so a snapshot and a restore do not rewrite a file's endings |
 | `session.restore` | `{session_id, turn, project, git_ref?}` | `{git_ref, files}`; rewrites what differs from that checkpoint and deletes what did not exist then. `git_ref` names the commit (a fork's checkpoints live under the session it copied); without it the session's own ref is resolved |
-| `git.commit` | `{project, message, paths?, author?}` | `{commit, branch, summary}`; all changes when `paths` is omitted, and with them those files alone, whatever else is staged |
+| `git.change` | `{project, paths?, change?, from?}` | `{change, diff, next}`: what a commit of these paths, or of everything, would add, read from the tree it would have. `change` names it; a long diff comes in parts, and the next is asked for with that `change` and `from: next`. Refused over 32 MB (ADR-0227) |
+| `git.commit` | `{project, message, paths?, change?, author?}` | `{commit, branch, summary}`; all changes when `paths` is omitted, and with them those files alone, whatever else is staged. With `change`, only if it would still be that one |
 | `git.push` | `{project, branch?, auth?}` | `{pushed, remote, branch, output}`; `auth` as for a clone (token or ssh key), or `{kind: "connection", token, username?, origins}`: a connection's token and the origins (`https://github.com`) it may be shown to |
 | `git.branch` | `{project, name?, create?}` | `{current, branches, created?}`; switches or creates when `name` is given |
 | `worktree.create` | `{project, branch, base?}` | `{path, branch}` at `<project>.worktrees/<branch>`; one that is there already is answered when git lists it as this project's, and refused otherwise |
 | `git.merge` | `{project, branch, into?, rebase?}` | `{merged, head?, conflict?, reason?}`; rebases in a worktree of its own and fast-forwards `into`, without switching the project's directory. `conflict` only when the two sides disagree |
-| `worktree.status` | `{project, branch, diff?, since?}` | `{path, own, branch, files, changed, tree?, diff?}`: where the branch is checked out, what is checked out there now and what is not committed; `own` is the directory `worktree.create` gives it. With `diff`, and only for that directory, the tree a commit of all of it would have and its diff against `HEAD`; refused over 4 MB, with merge conflicts, or with a repository inside it that is the only copy of something. `since` names branches, and the diff is then from where this one left the first of them that is here, its own commits included |
+| `worktree.status` | `{project, branch, diff?, since?}` | `{path, own, branch, files, changed, tree?, diff?}`: where the branch is checked out, what is checked out there now and what is not committed; `own` is the directory `worktree.create` gives it. With `diff`, and only for that directory, the tree a commit of all of it would have and what that adds to `HEAD`, read as `git.change` reads it; refused over 4 MB, with merge conflicts, or with a repository inside it that is the only copy of something. `since` names branches, and the diff is then from where this one left the first of them that is here, its own commits included |
 | `worktree.commit` | `{project, branch, tree, message, author?}` | `{commit, branch}`; commits everything in the branch's own worktree, if it still is that `tree`: what was not read is not committed. The only method that commits a worktree (ADR-0213) |
 | `worktree.remove` | `{project, branch, discard?}` | `{removed}`; refused while something in it is uncommitted, committed on no branch, or in a repository inside it and nowhere else, unless `discard` |
 | `ports.list` | `{owners?}` | `{ports: [{port, pid?}]}` (Linux: /proc/net/tcp; macOS: lsof; Windows: netstat); with `owners`, also each port's `address` and `owner`, below |
@@ -457,9 +458,12 @@ it acts; a refusal is JSON-RPC `-32451` on the wire and a 451 `policy_violation`
 built-in rules are the floor a runner enforces on its own (spec §5.7's examples):
 
 - `exec`: denied command patterns (`rm -rf` on `/`, `~`, `..`, `.`, or `*`; `git push --force`/`-f`/
-  `--delete`/`+ref`; `npm|pnpm|yarn|bun|cargo publish`, `gem push`, `twine upload`, `docker push`;
-  `mkfs`, `dd if=`, `shutdown|reboot|halt|poweroff`, the fork bomb, `chmod 777 /`), and `cwd`
-  inside the projects root (`perch runner connect` sets `execAnywhere` on your own machine).
+  `--delete`/`--mirror`/`+ref`/`:ref`; `npm|pnpm|yarn|bun|cargo publish`, `gem push`, `twine upload`,
+  `docker push`; `mkfs`, `dd if=`, `shutdown|reboot|halt|poweroff`, the fork bomb, `chmod 777 /`), and
+  `cwd` inside the projects root (`perch runner connect` sets `execAnywhere` on your own machine). Each
+  line of a script is looked at, with the options a program is given before its subcommand and short
+  flags in a bundle. It is a net for what is usually an accident, not a sandbox: a script can do
+  anything the runner's account can.
 - `fs.write`: `.git/**` is read-only through the file methods; git.* manages it.
 - `git.push`: `protectedBranches` refuse a push before it starts (none by default).
 

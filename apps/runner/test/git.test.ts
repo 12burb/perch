@@ -12,9 +12,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { splitPatches } from "@perch/events";
+import { JSON_RPC_ERRORS, splitPatches } from "@perch/events";
 import {
   gitBranch,
+  gitChange,
   gitCommit,
   gitDiff,
   gitMerge,
@@ -269,6 +270,108 @@ describe("a change larger than one answer (ADR-0216)", () => {
   }, 30_000);
 });
 
+describe("what a commit would bring (ADR-0227)", () => {
+  const added = (diff: string) =>
+    diff
+      .split("\n")
+      .filter((line) => /^\+(?!\+\+ (?:b\/|\/dev\/null))/.test(line))
+      .map((line) => line.slice(1));
+
+  /** Reads a change to its end, and holds the commit to it. */
+  async function readAndCommit(root: string, paths?: string[]) {
+    const opts = { root, policy: runnerPolicy() };
+    const asked = { ...ctx, ...(paths ? { paths } : {}) };
+    let { change, diff, next } = await gitChange(opts, asked);
+    while (next !== null) {
+      const more = await gitChange(opts, { ...asked, change, from: next });
+      diff += more.diff;
+      next = more.next;
+    }
+    return {
+      diff,
+      commit: () => gitCommit(opts, { ...asked, change, message: "read", author }),
+    };
+  }
+
+  test("is all of it, however the files are named, staged or marked", async () => {
+    const { root, dir } = await project();
+    // Before there is a first commit, staged already.
+    writeFileSync(join(dir, "first.txt"), "staged first\n");
+    git(dir, "add", "first.txt");
+    for (const paths of [undefined, ["first.txt"], ["."]]) {
+      expect(added((await readAndCommit(root, paths)).diff), String(paths)).toEqual([
+        "staged first",
+      ]);
+    }
+    await (await readAndCommit(root)).commit();
+
+    writeFileSync(join(dir, ".gitignore"), "*.env\n");
+    writeFileSync(join(dir, ".gitattributes"), "*.lock -diff\n*.odd diff=odd\n*.crlf eol=crlf\n");
+    git(dir, "config", "diff.odd.binary", "true");
+    await (await readAndCommit(root)).commit();
+
+    mkdirSync(join(dir, "src"));
+    writeFileSync(join(dir, "src", "café.ts"), "named\n++ as a header is\n");
+    writeFileSync(join(dir, "deps.lock"), "marked\n");
+    writeFileSync(join(dir, "a.odd"), "driven\n");
+    writeFileSync(join(dir, "a.crlf"), "line ending\r\n");
+    writeFileSync(join(dir, "local.env"), "ignored and staged\n");
+    git(dir, "add", "-f", "local.env");
+    writeFileSync(join(dir, "other.env"), "ignored\n");
+    writeFileSync(join(dir, "logo.png"), Buffer.from([0x89, 0x50, 0, 1, 2, 3]));
+    const whole = ["named", "++ as a header is", "marked", "driven", "line ending"];
+    const all = await readAndCommit(root);
+    expect(added(all.diff).sort()).toEqual([...whole, "ignored and staged"].sort());
+    expect(all.diff).toContain("+++ b/src/café.ts");
+    expect(all.diff).toContain("logo.png differ");
+    for (const paths of [["src"], ["src/café.ts"], ["./src/"]]) {
+      expect(added((await readAndCommit(root, paths)).diff)).toEqual(whole.slice(0, 2));
+    }
+    expect(added((await readAndCommit(root, ["local.env"])).diff)).toEqual(["ignored and staged"]);
+    await all.commit();
+    expect(git(dir, "status", "--porcelain")).toBe("");
+
+    // A removal that is staged, of a file that is still there: naming it commits what is there.
+    writeFileSync(join(dir, "local.env"), "still there\n");
+    git(dir, "rm", "-q", "--cached", "local.env");
+    for (const paths of [["local.env"], ["."]]) {
+      expect(added((await readAndCommit(root, paths)).diff)).toEqual(["still there"]);
+    }
+    expect(added((await readAndCommit(root)).diff)).toEqual([]);
+    // Nothing of this is left where a commit of nobody's would find it.
+    expect(git(dir, "status", "--porcelain")).toBe("D  local.env");
+  }, 60_000);
+
+  test("is what is committed, or nothing is", async () => {
+    const { root, dir } = await project();
+    writeFileSync(join(dir, "a.txt"), "read\n");
+    writeFileSync(join(dir, "b.txt"), "read\n");
+    for (const paths of [undefined, ["a.txt"]]) {
+      const { commit } = await readAndCommit(root, paths);
+      writeFileSync(join(dir, "a.txt"), `not read ${paths}\n`);
+      await expect(commit()).rejects.toMatchObject({ code: JSON_RPC_ERRORS.conflict });
+    }
+    // Somebody else's file is somebody else's.
+    const { commit } = await readAndCommit(root, ["a.txt"]);
+    writeFileSync(join(dir, "b.txt"), "not read\n");
+    expect((await commit()).summary.changes).toBe(1);
+  }, 60_000);
+
+  test("comes in parts, and is refused when it is more than anybody wrote", async () => {
+    const { root, dir } = await project();
+    // Lines, and one that is longer than a part and has no letter where a part could end.
+    const line = `x${"é".repeat(1_500_000)}`;
+    writeFileSync(join(dir, "long.txt"), `${"a line of it\n".repeat(400_000)}${line}\nthe end\n`);
+    const { diff } = await readAndCommit(root);
+    expect(added(diff)).toHaveLength(400_002);
+    expect(added(diff).at(-2) === line).toBe(true);
+    expect(added(diff).at(-1)).toBe("the end");
+    writeFileSync(join(dir, "longer.txt"), "a line of what was built\n".repeat(1_500_000));
+    await expect(readAndCommit(root)).rejects.toThrow(/more than 32 MB.*fewer files/);
+    expect(added((await readAndCommit(root, ["long.txt"])).diff)).toHaveLength(400_002);
+  }, 60_000);
+});
+
 describe("what a session left in its worktree (ADR-0203)", () => {
   /** A project with a commit, a file of somebody's own beside it, and a branch in a worktree. */
   async function working() {
@@ -334,6 +437,33 @@ describe("what a session left in its worktree (ADR-0203)", () => {
     expect((await shipped(opts, branch)).commit).not.toBeNull();
     expect(mergeOf(path, "elsewhere").exitCode).not.toBe(0);
     await expect(shipped(opts, branch)).rejects.toThrow(/conflicts in a\.txt/);
+  }, 30_000);
+
+  test("is read as it would be committed, and is that or is not committed (ADR-0227)", async () => {
+    const { opts, branch, path } = await working();
+    writeFileSync(join(path, ".gitignore"), "*.env\n");
+    writeFileSync(join(path, ".gitattributes"), "*.lock -diff\n");
+    writeFileSync(join(path, "deps.lock"), "marked\n");
+    writeFileSync(join(path, "local.env"), "ignored and staged\n");
+    git(path, "add", "-f", "local.env");
+    const read = () =>
+      worktreeStatus(opts, { ...ctx, branch, diff: true, since: ["origin/x", "main"] });
+    const { diff, tree } = await read();
+    expect(splitPatches(diff ?? "").map((one) => one.path)).toContain("local.env");
+    expect(diff).toContain("+marked");
+    expect(diff).toContain("+ignored and staged");
+    const at = { ...ctx, branch, message: "read", author };
+    writeFileSync(join(path, "a.txt"), "not read\n");
+    await expect(worktreeCommit(opts, { ...at, tree: tree ?? "" })).rejects.toMatchObject({
+      code: JSON_RPC_ERRORS.conflict,
+    });
+    const made = await worktreeCommit(opts, { ...at, tree: (await read()).tree ?? "" });
+    expect(made.commit).toBe(git(path, "rev-parse", "HEAD"));
+    // Nor do the marks hide anything from a look at what is not committed alone.
+    writeFileSync(join(path, "deps.lock"), "marked again\n");
+    expect((await worktreeStatus(opts, { ...ctx, branch, diff: true })).diff).toContain(
+      "+marked again",
+    );
   }, 30_000);
 
   test("is not all changed where git writes files with other line endings than it keeps", async () => {

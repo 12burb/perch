@@ -5,8 +5,8 @@
  * goes through the policy hook.
  */
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, rmSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { existsSync, lstatSync, rmSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
 import {
   BRANCH_NAME,
   type FileDiff,
@@ -40,6 +40,16 @@ import type { Notify } from "./notify.ts";
 import { realish } from "./paths.ts";
 import { enforce, type RunnerPolicy } from "./policy.ts";
 import { cloneEnv, gitAuth, projectDir, runGit, worktreesDir } from "./projects.ts";
+import {
+  literal,
+  namedFiles,
+  plain,
+  refusal,
+  some,
+  treeOfHead,
+  treeToCommit,
+  whatIsAdded,
+} from "./to-commit.ts";
 
 export type GitOptions = {
   root: string;
@@ -181,6 +191,64 @@ export function assertBranchName(name: string): void {
   if (!BRANCH_NAME.test(name)) throw new Error(`not a branch name: ${name}`);
 }
 
+/** The most text one commit is read through for; more is what was installed or built. */
+const CHANGE_LIMIT = 32 * 1024 * 1024;
+/** How much of it goes in one answer: that is one message on a socket that closes on 16 MB. */
+const CHANGE_PART = 2_000_000;
+
+/** A merge that is being settled is committed whole or not at all, and git says so late. */
+async function underWay(dir: string, user: RunAs): Promise<string | null> {
+  for (const [ref, what] of [
+    ["MERGE_HEAD", "merge"],
+    ["CHERRY_PICK_HEAD", "cherry-pick"],
+  ] as const) {
+    if (await plain(dir, user, ["rev-parse", "-q", "--verify", ref]).catch(() => "")) return what;
+  }
+  return null;
+}
+
+function onlyWhole(going: string): RunnerRpcError {
+  return refusal(
+    `a ${going} is under way, and git commits one only as a whole: commit everything, or finish it in the terminal`,
+  );
+}
+
+/** A commit of these paths, or of everything, as the two trees it is between. */
+async function changeOf(dir: string, user: RunAs, paths?: readonly string[]): Promise<string> {
+  return `${await treeOfHead(dir, user)}:${await treeToCommit(dir, user, paths)}`;
+}
+
+/**
+ * What a commit would bring, before anybody makes it (ADR-0227): the text it adds, in parts, and a
+ * name for exactly this change, which `git.commit` takes back.
+ */
+export async function gitChange(
+  options: GitOptions,
+  params: RunnerRequestParams<"git.change">,
+): Promise<{ change: string; diff: string; next: number | null }> {
+  const dir = dirOf(options, params);
+  const user = params.user_id;
+  const paths = params.paths?.length ? params.paths : undefined;
+  if (paths) {
+    const going = await underWay(dir, user);
+    if (going) throw onlyWhole(going);
+  }
+  const change = params.change ?? (await changeOf(dir, user, paths));
+  const [from = "", to = ""] = change.split(":");
+  const { size, diff, next } = await whatIsAdded(dir, user, from, to, {
+    ...(paths ? { paths: (await namedFiles(dir, user, paths)).only } : {}),
+    max: CHANGE_LIMIT,
+    at: params.from ?? 0,
+    part: CHANGE_PART,
+  });
+  if (size > CHANGE_LIMIT) {
+    throw refusal(
+      `there is more than ${CHANGE_LIMIT / 1024 / 1024} MB of text in this change, too much to look through for credentials; have .gitignore name what was installed or built, or commit fewer files at a time`,
+    );
+  }
+  return { change, diff, next };
+}
+
 export async function gitCommit(options: GitOptions, params: RunnerRequestParams<"git.commit">) {
   const dir = dirOf(options, params);
   enforce(options.policy, {
@@ -189,11 +257,23 @@ export async function gitCommit(options: GitOptions, params: RunnerRequestParams
     paths: params.paths ?? [],
   });
   const git = gitAt(dir, params.user_id, identity(params.author ?? undefined));
-  const result = params.paths?.length
-    ? await commitOnly(git, params.message, params.paths)
+  const paths = params.paths?.length ? params.paths : undefined;
+  if (params.change && (await changeOf(dir, params.user_id, paths)) !== params.change) {
+    throw changedSince();
+  }
+  const result = paths
+    ? await commitOnly(git, params.message, await namedFiles(dir, params.user_id, paths))
     : await commitAll(git, params.message);
   if (!result.commit) throw new Error("nothing to commit");
   return committed(result);
+}
+
+/** Only what was read is committed: something written since has been read by nobody. */
+function changedSince(): RunnerRpcError {
+  return new RunnerRpcError(
+    JSON_RPC_ERRORS.conflict,
+    "the files have changed since they were read, so nothing was committed",
+  );
 }
 
 function committed(result: CommitResult) {
@@ -222,25 +302,15 @@ async function commitAll(git: SimpleGit, message: string): Promise<CommitResult>
 async function commitOnly(
   git: SimpleGit,
   message: string,
-  paths: readonly string[],
+  { add, only }: { add: string[]; only: string[] },
 ): Promise<CommitResult> {
-  const literal = (path: string) => `:(literal)${path}`;
-  const status = await git.status();
-  // `git status` tells a staged rename as one row under the new name; the old one goes with it.
-  const from = status.renamed.filter((one) => paths.includes(one.to));
-  // A file whose removal is staged is in neither place `git add` looks; the commit finds it in HEAD.
-  const removed = new Set(status.files.filter((one) => one.index === "D").map((one) => one.path));
-  const add = paths.filter((path) => !removed.has(path));
   if (add.length > 0) await git.add(["--", ...add.map(literal)]);
-  const only = [...paths, ...from.map((one) => one.from)].map(literal);
   try {
-    return await git.commit(message, ["--only", "--", ...only]);
+    return await git.commit(message, ["--only", "--", ...only.map(literal)]);
   } catch (error) {
     const going = /partial commit during a ([\w-]+)/.exec(String(error))?.[1];
     if (!going) throw error;
-    throw new Error(
-      `a ${going} is under way, and git commits one only as a whole: commit everything, or finish it in the terminal`,
-    );
+    throw onlyWhole(going);
   }
 }
 
@@ -464,29 +534,6 @@ function samePath(a: string, b: string): boolean {
   return relative(realish(a), realish(b)) === "";
 }
 
-/** What git prints, as it prints it: file names unquoted, and nothing trimmed or added. */
-function plain(
-  dir: string,
-  user: RunAs,
-  args: string[],
-  env: Record<string, string> = {},
-  max?: number,
-): Promise<string> {
-  return runGit(["-c", "core.quotePath=false", ...args], {
-    cwd: dir,
-    env: cloneEnv(process.env, env),
-    timeoutMs: 120_000,
-    user,
-    raw: true,
-    ...(max === undefined ? {} : { max }),
-  });
-}
-
-/** An answer, and not a failure: the runner has looked, and this is why it will not. */
-function refusal(why: string): RunnerRpcError {
-  return new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, why);
-}
-
 /** What git calls changed in a checkout: edited, staged, or new and not ignored. */
 async function uncommitted(dir: string, user: RunAs): Promise<string[]> {
   const raw = await plain(dir, user, [
@@ -510,12 +557,6 @@ async function uncommitted(dir: string, user: RunAs): Promise<string[]> {
 async function branchIn(dir: string, user: RunAs): Promise<string | null> {
   const name = (await plain(dir, user, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
   return name === "HEAD" ? null : name;
-}
-
-/** The first few of a list of names, for a message somebody reads. */
-function some(files: string[]): string {
-  const shown = files.slice(0, 5).join(", ");
-  return files.length > 5 ? `${shown} and ${files.length - 5} more` : shown;
 }
 
 /**
@@ -552,27 +593,11 @@ async function isOnlyCopy(repo: string, user: RunAs): Promise<boolean> {
 
 const REPOS_OF_THEIR_OWN = "a git repository inside the worktree has work that is only there";
 
-/**
- * The tree a commit of everything in a checkout would have: a copy of its own index with
- * `git add -A` run on it. Not a snapshot from nothing (`snapshotTree`): what was staged past
- * `.gitignore`, or is tracked in spite of it, is committed too, so it is read too.
- */
-async function treeToCommit(dir: string, user: RunAs): Promise<string> {
+/** What git has not settled yet goes nowhere: `git add` would take the marks in the files for text. */
+async function assertNoConflicts(dir: string, user: RunAs): Promise<void> {
   const unmerged = await plain(dir, user, ["diff", "--name-only", "--diff-filter=U"]);
   if (unmerged.trim()) {
     throw refusal(`there are merge conflicts in ${some(unmerged.trim().split("\n"))}`);
-  }
-  const index = (await plain(dir, user, ["rev-parse", "--git-path", "index"])).trim();
-  const scratch = userTempDir(user, "perch-index-");
-  const env = { GIT_INDEX_FILE: join(scratch, "index") };
-  try {
-    asUserFs(user, () => copyFileSync(resolve(dir, index), env.GIT_INDEX_FILE));
-    await plain(dir, user, ["add", "-A", "--", "."], env).catch((error: unknown) => {
-      throw refusal(error instanceof Error ? error.message : String(error));
-    });
-    return (await plain(dir, user, ["write-tree"], env)).trim();
-  } finally {
-    asUserFs(user, () => rmSync(scratch, { recursive: true, force: true }));
   }
 }
 
@@ -625,19 +650,14 @@ export async function worktreeStatus(
   };
   // What is in the project's own directory is not `worktree.commit`'s to commit.
   if (!params.diff || !own || (files.length === 0 && !params.since)) return out;
-  const tree = await treeToCommit(path, params.user_id);
-  const repos = await reposOfTheirOwn(path, params.user_id, tree);
+  const { user_id: user } = params;
+  await assertNoConflicts(path, user);
+  const tree = await treeToCommit(path, user);
+  const repos = await reposOfTheirOwn(path, user, tree);
   if (repos.length > 0) throw refusal(`${REPOS_OF_THEIR_OWN}: ${some(repos)}`);
-  const from = params.since ? await leftAt(path, params.user_id, params.since) : "HEAD";
-  const args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"];
-  const diff = await plain(
-    path,
-    params.user_id,
-    [...args, "--src-prefix=a/", "--dst-prefix=b/", from, tree],
-    {},
-    DIFF_LIMIT,
-  );
-  if (diff.length > DIFF_LIMIT) {
+  const from = params.since ? await leftAt(path, user, params.since) : await treeOfHead(path, user);
+  const { size, diff } = await whatIsAdded(path, user, from, tree, { max: DIFF_LIMIT });
+  if (size > DIFF_LIMIT) {
     throw refusal(
       `there is more than ${DIFF_LIMIT / 1024 / 1024} MB of it, too much to look through for credentials${files.length > 0 ? ` (${some(files)})` : ""}; have .gitignore name what was installed or built`,
     );
@@ -667,7 +687,7 @@ export async function worktreeCommit(
   const git = gitAt(path, user, identity(params.author));
   await git.raw(["add", "-A", "--", "."]);
   const tree = (await git.raw(["write-tree"])).trim();
-  if (tree !== params.tree) throw new Error("the worktree has changed since it was read");
+  if (tree !== params.tree) throw changedSince();
   await git.raw(["commit", "--quiet", "-m", params.message]);
   return { commit: (await git.revparse(["HEAD"])).trim(), branch };
 }

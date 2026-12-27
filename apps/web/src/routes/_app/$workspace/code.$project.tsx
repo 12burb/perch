@@ -102,6 +102,7 @@ function ProjectCode() {
   const projectName = project?.name ?? "";
   const workspaceId = workspace?.id ?? null;
   const workspaceSlug = workspace?.slug ?? "";
+  const canAdmin = workspace !== null && workspace.role !== "member";
 
   // Its actions and what is wrong with its file, when that has been read again.
   useLiveProjects(workspaceId);
@@ -298,7 +299,12 @@ function ProjectCode() {
               <Suspense
                 fallback={<p className="p-2 text-sm text-fg-muted">{t("common.loading")}</p>}
               >
-                <GitPanel key={projectId} workspaceId={workspaceId} projectId={projectId} />
+                <GitPanel
+                  key={projectId}
+                  workspaceId={workspaceId}
+                  projectId={projectId}
+                  canAdmin={canAdmin}
+                />
               </Suspense>
             ),
           },
@@ -362,7 +368,16 @@ function ProjectCode() {
       />,
     );
     return () => setDrawer(null);
-  }, [openInEditor, openSession, projectId, projectName, setDrawer, workspaceId, drawerTab]);
+  }, [
+    openInEditor,
+    openSession,
+    projectId,
+    projectName,
+    setDrawer,
+    workspaceId,
+    drawerTab,
+    canAdmin,
+  ]);
 
   if (!workspace) return null;
   if (projects.isSuccess && !project) {

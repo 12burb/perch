@@ -3481,7 +3481,7 @@ thing. Migration 0018 adds the table.
 
 ## ADR-0101: The policy is evaluated where the context is, and the runner keeps its floor
 
-- Status: accepted; amended by ADR-0196 (models)
+- Status: accepted; amended by ADR-0196 (models) and ADR-0227 (layers, who writes, channels)
 - Date: 2026-09-15
 - Task: 2.11
 
@@ -3531,7 +3531,7 @@ quietly missing.
 
 ## ADR-0102: Secrets are looked for in what a commit is about to take, not in the working tree
 
-- Status: accepted
+- Status: accepted; amended by ADR-0227 (what is read)
 - Date: 2026-09-15
 - Task: 2.12
 
@@ -3697,7 +3697,7 @@ and carries the outcome to that workspace's Connections card.
 
 ## ADR-0106: A deploy's card is the deploy; the database panel is the MCP gateway
 
-- Status: accepted; amended by ADR-0200 (a read calls only functions known to read; the server's own read-only mode is a second layer)
+- Status: accepted; amended by ADR-0200 (a read calls only functions known to read; the server's own read-only mode is a second layer) and ADR-0227 (who deploys, and what changes a card)
 - Date: 2026-09-15
 - Task: 2.15
 
@@ -7104,7 +7104,7 @@ batch reuses the guard for `http_fetch`, and those call sites should adopt it to
 
 ## ADR-0174: Perch's cards are Perch's to post, a message is changed against the row, and a bookmark is read through today's access
 
-**Status:** accepted · **Task:** code review, batch chat-messages · **Spec:** §5.2, §5.3, §5.7, §6, §7.1, §7.3, §9.1
+**Status:** accepted; amended by ADR-0227 (what a deploy's card is refreshed through) · **Task:** code review, batch chat-messages · **Spec:** §5.2, §5.3, §5.7, §6, §7.1, §7.3, §9.1
 
 Eleven issues from the code review (fourteen finding ids) about messages. Four decisions cover them.
 
@@ -7544,7 +7544,7 @@ it that way.
 
 ## ADR-0196: A session is its owner's, and what it may say, carry and run on is checked where it happens
 
-**Status:** accepted; amends ADR-0074, ADR-0101, ADR-0103, ADR-0122 · **Task:** v0.4.0 review, sessions · **Spec:** §1.6, §3.2, §3.3, §5.3, §5.7, §7.6, ADR-0083, ADR-0171
+**Status:** accepted; amends ADR-0074, ADR-0101, ADR-0103, ADR-0122; amended by ADR-0227 (every question is asked in layers) · **Task:** v0.4.0 review, sessions · **Spec:** §1.6, §3.2, §3.3, §5.3, §5.7, §7.6, ADR-0083, ADR-0171
 
 **Context.** Four rules were written down and held only in the ordinary case. A session's engine runs with
 its owner's uid, home, CLI logins, brain and connections, but every member could send it turns and
@@ -8067,7 +8067,7 @@ place of about 20, and 6 to 14 ms between turns in place of 50 to 100.
 
 ## ADR-0202: What an agent wrote is on its branch before anything is taken away, and only what is there lands
 
-**Status:** accepted; amends ADR-0130, ADR-0131, ADR-0177 and ADR-0196 · **Task:** code review, work queue · **Spec:** §1.6, §4, §5.7, §6 (`work_items`, `merge_queue_entries`), §7.1, §7.6, §7.7
+**Status:** accepted; amends ADR-0130, ADR-0131, ADR-0177 and ADR-0196; amended by ADR-0227 (what is read) · **Task:** code review, work queue · **Spec:** §1.6, §4, §5.7, §6 (`work_items`, `merge_queue_entries`), §7.1, §7.6, §7.7
 
 **Context.** ADR-0130 gives an item's worktree back when the item closes, because "a checkout is a place
 to work, not the work". That holds for what is committed, and an agent edits files and stops: nothing asks
@@ -8169,7 +8169,7 @@ places in 18 of 20 tries without the index, and in none of 20 with it.
 
 ## ADR-0203: What an agent did is on its own branch before anybody else touches it
 
-**Status:** accepted; amends ADR-0087, ADR-0122, ADR-0130, ADR-0132, ADR-0137, ADR-0140 · **Task:** code review, shipping and races · **Spec:** §1.6, §5.1, §5.3, §5.5, §5.6, §5.7, §7.6, §7.7
+**Status:** accepted; amends ADR-0087, ADR-0122, ADR-0130, ADR-0132, ADR-0137, ADR-0140; amended by ADR-0227 (what is read) · **Task:** code review, shipping and races · **Spec:** §1.6, §5.1, §5.3, §5.5, §5.6, §5.7, §7.6, §7.7
 
 **Context.** §5.7 says that every session runs in its own git worktree. Three things that end in a commit or a
 push did not go by it. An agent bot worked in the project's shared directory and shipped whatever was in it. A
@@ -9732,6 +9732,78 @@ one machine, `install.ps1` under PowerShell 7 on Linux up to the registry, `inst
 releases. Not seen yet, because only a release shows it: the workflow on GitHub's machines, the Intel Mac
 among them, GHCR taking an index by its digest, cosign's part, and a draft with every file. The first run of
 it should be a pre-release, which moves nothing people use.
+
+## ADR-0227: A policy is held by what it is about, and what is committed is what was read
+
+**Status:** accepted; amends ADR-0101, ADR-0102, ADR-0106, ADR-0174, ADR-0196, ADR-0202 and ADR-0203 · **Task:** code review, policy and deploys · **Spec:** §1.6, §5.5, §5.7, §6 (`policies`), §7.1, §7.6, §7.7
+
+**Context.** A project's policy could be written by any member, and what it said took the place of the
+workspace's wherever two lists were compared as text. A rule for a channel was found by its name, which any
+member may change. The secret scan read `git diff` and `git status`, which is not what git commits, and knew
+a secret's name only when nothing stood in front of it. Members could deploy to production, which the
+documentation said they could not, and a deploy's card was changed by whatever connection somebody brought.
+The spec's admin override for a refusal did not exist, and nothing said so.
+
+**Decision.**
+
+- **Every question is asked of the workspace's document and then of the project's** (`evaluateLayers`), as
+  ADR-0196 has it for models. The merge is only there to be read, and shows what both lists allow. What a
+  project does not speak of is the workspace's to say. Both documents take `workspace.update`.
+- **A project says where its fixtures are, and no more than that.** Its `ignorePaths` still add to the
+  workspace's (ADR-0102), but a pattern that matches every file is refused, and does not count where one is
+  stored. Its `allowRules` can only be ones the workspace leaves out too.
+- **What nobody could be held to is refused when it is saved**, with the line named. A document from before
+  this is not dropped for one such line: that would lift all its other rules. `notes` says what is wrong
+  with it, and a regular expression that is not one is looked for as text.
+- **A rule for a channel is held by the channel.** `policies.channels` (migration, additive) has the id for
+  each name in the document. The text stays as it was typed, and is shown with the names of today: rewriting
+  what an admin wrote because a member renamed a channel would be a change nobody made. A private channel's
+  new name is shown to those in it. A rule that has only a name is given its channel before a rename. A
+  channel has one rule: renamed to a name that has another, it keeps its own, and that one stays by its name.
+- **The runner says what a commit would bring** (`git.change`, additive to §7.6): the tree git would commit,
+  from a copy of the real index, against the one before. The comparison runs in an empty repository that
+  borrows the objects, because `.gitattributes`, a diff driver and the repository's own config can each make
+  git leave a file out, and none of them is there. `git.commit` takes the change back and makes only that
+  one; when the files have moved on, the api reads again, three times at the most. `worktree.status` reads the
+  same way for what an agent wrote, of a session, a race or an item, and `worktree.commit` makes only that (ADR-0202,
+  ADR-0213).
+- **A method of its own, not a field on `git.diff`**, for the reason ADR-0203 gives: an older runner would
+  drop the field and answer without what it is there to show. So the Git panel does not commit on one, and says to
+  update it.
+- **The scan reads all of a change, or the commit is refused**: up to 32 MB of text in the Git panel, in parts,
+  where ADR-0102 skipped large files and all but two hundred new ones. A file that is binary in itself is
+  still not read.
+- **A deploy is an admin's, for previews too, unless `deploys.preview` or `deploys.production` says
+  `members`.** That is what docs/shipping.md has always said. It is in the policy and not in the role
+  matrix because who ships is each workspace's to say. A refusal is a 451 with its rule, like the others.
+- **A deploy's card holds its project and its connection**, and is refreshed through those, by somebody who
+  can open its channel and use that connection. A card from before that goes by a connection of the whole
+  workspace's. A card goes where its author could write a message.
+- **An override is for one thing, once, with a reason**: a commit the scan stopped, for exactly the change
+  that was refused, and a push to a protected branch. It needs `workspace.update` and is the event
+  `policy.overridden` (additive to §7.7), which the audit log keeps. It is part of the request that does the
+  thing, so there is no approval lying around that somebody else could use, or that has to run out.
+
+**Rejected.** Rules by channel id in the document itself: nobody can read or write those. An approval that an
+admin grants and a member then uses, from the inbox: it needs a table, an expiry and a hash of what was
+refused, for what an admin can do in the same panel in one press. `git diff --text` for the scan: it prints
+every image. Reading attributes from an empty tree with `--attr-source`: git has had it since 2.41, and
+runners have older ones. Making `deploys.create` an action of the role matrix: a workspace could not change it.
+
+**What is left.**
+
+- The override is in the project's own directory. A change on a member's own machine is one an admin cannot
+  open, and an agent's or a bot's commit has no override: a person commits what it left.
+- A project's own git hooks run after the look, and one that rewrites files commits what it wrote.
+- A key in a binary file, text in UTF-16 included, is not seen.
+- `commands.deny` and `paths.*` are asked by the dry run only, as ADR-0101 says.
+- A rule for a project is by its key, which cannot be changed.
+
+**Spec deviations.** `git.change` and the `change` of `git.commit` are additive to §7.6; `policy.overridden` to §7.7; `policies.channels` to §6; `notes` and `override` to §7.1.
+
+**Evidence.** `packages/policy/test/document.test.ts` and `secrets.test.ts`; `apps/runner/test/git.test.ts` and
+`policy.test.ts`; `apps/api/test/policy.test.ts`, `git-panel.test.ts` and `deploys.test.ts`;
+`apps/web/test/git-refresh.test.ts` and `repo-address.test.tsx`.
 
 ## ADR-0229: The app may be larger, its first paint may not
 

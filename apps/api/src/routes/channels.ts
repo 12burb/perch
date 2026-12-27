@@ -289,6 +289,7 @@ export function registerChannels(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const action = body.archived === undefined ? "channels.update" : "channels.archive";
     await authorize(c, deps, action, { type: "workspace", id: ws });
     const channel = await channelFor(deps, ws, channelId, user.id);
+    if (body.name !== undefined) await deps.policy.keepRulesOf(channel);
     await editChannel(
       deps,
       channel,

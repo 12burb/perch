@@ -1,5 +1,5 @@
 {
-  "id": "f577e3ce-2e57-4ef3-bc7c-96fefebb3c1b",
+  "id": "21d57ab8-4b49-4446-9d11-45ff0e83555c",
   "prevId": "333ee9b6-93aa-4c04-b941-de1abf9d2e00",
   "version": "7",
   "dialect": "postgresql",
@@ -6191,6 +6191,13 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "channels": {
+          "name": "channels",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
         },
         "version": {
           "name": "version",

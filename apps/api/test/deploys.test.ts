@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
-import { projects } from "@perch/db";
+import { type MessageBlock, messages, projects } from "@perch/db";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
@@ -251,6 +251,184 @@ describe("deploys and the database panel (task 2.15)", () => {
     expect(
       inside.body.messages.flatMap((row) => row.blocks).some((b) => b.type === "deploy_card"),
     ).toBe(false);
+  }, 60_000);
+
+  /** Somebody who works here and answers for nothing. */
+  const member = async (name: string) => {
+    const email = `${name.toLowerCase()}-deploy-${Date.now()}@perch.test`;
+    const theirs = await signUp(name, email);
+    const invite = (await call(`/api/workspaces/${ws}/invites`, cookie, {
+      method: "POST",
+      json: { email, role: "member" },
+    })) as { body: { accept_url: string } };
+    const accept = invite.body.accept_url.split("/invite/")[1] ?? "";
+    await call(`/api/invites/${accept}/accept`, theirs, { method: "POST" });
+    return theirs;
+  };
+  const deploy = async (who: string, json: Record<string, unknown> = {}) =>
+    (await call(`/api/workspaces/${ws}/projects/${projectId}/deploys`, who, {
+      method: "POST",
+      json: { connection_id: vercelId, channel_id: channelId, target: "production", ...json },
+    })) as { status: number; text: string; body: Deployment };
+
+  test("a member deploys where the policy says members do, and nowhere before that", async () => {
+    const cleo = await member("Cleo");
+    await call(`/api/workspaces/${ws}/channels/${channelId}/members`, cleo, {
+      method: "POST",
+      json: {},
+    });
+    const may = async (target: string) => {
+      const asked = (await call(`/api/workspaces/${ws}/policy/evaluate`, cleo, {
+        method: "POST",
+        json: { request: { kind: "deploy", target }, project_id: projectId },
+      })) as { body: { allow: boolean } };
+      return asked.body.allow;
+    };
+    const before = vercel.created.length;
+    for (const target of ["production", "preview"]) {
+      const refused = await deploy(cleo, { target });
+      expect(refused.status, target).toBe(451);
+      expect(refused.text).toContain(`deploys.${target}`);
+      expect(await may(target)).toBe(false);
+    }
+    expect(vercel.created.length).toBe(before);
+    expect((await deploy(cookie)).status).toBe(201);
+
+    const policy = (path: string, yaml: string) =>
+      call(`/api/workspaces/${ws}${path}/policy`, cookie, { method: "PUT", json: { yaml } });
+    await policy("", "deploys: { preview: members }");
+    expect(await may("preview")).toBe(true);
+    expect((await deploy(cleo, { target: "preview" })).status).toBe(201);
+    expect((await deploy(cleo)).status).toBe(451);
+    // A project keeps it from members where the workspace does not, and never the other way round.
+    await policy(`/projects/${projectId}`, "deploys: { preview: admins, production: members }");
+    expect((await deploy(cleo, { target: "preview" })).status).toBe(451);
+    expect((await deploy(cleo)).status).toBe(451);
+    await policy(`/projects/${projectId}`, "");
+    await policy("", "");
+  }, 60_000);
+
+  test("a card is changed by its own deploy, asked for by somebody who can see it", async () => {
+    const room = (await call(`/api/workspaces/${ws}/channels`, cookie, {
+      method: "POST",
+      json: { type: "private", name: "release" },
+    })) as { body: { id: string } };
+    const started = await deploy(cookie, { channel_id: room.body.id });
+    const open = await deploy(cookie);
+    const refresh = (who: string, message: string, json = {}, project = projectId) =>
+      call(`/api/workspaces/${ws}/projects/${project}/deploys/refresh`, who, {
+        method: "POST",
+        json: { message_id: message, ...json },
+      });
+    const stateOf = async (channel: string, message: string) => {
+      const { body } = (await call(
+        `/api/workspaces/${ws}/channels/${channel}/messages`,
+        cookie,
+      )) as { body: { messages: MessageRow[] } };
+      return body.messages.find((one) => one.id === message)?.blocks[0];
+    };
+
+    // Dov has a provider of his own, which says of any deploy that it is done.
+    const dov = await member("Dov");
+    const his = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        Response.json({ id: "dpl_1", readyState: "READY", url: "elsewhere.test", user: {} }),
+    });
+    const connection = (await call(`/api/workspaces/${ws}/connections`, dov, {
+      method: "POST",
+      json: {
+        kind: "token",
+        provider: "vercel",
+        token: "his-own",
+        owner_type: "user",
+        api_base: `http://127.0.0.1:${his.port}`,
+      },
+    })) as { status: number; body: { id: string } };
+    expect(connection.status).toBe(201);
+    const through = { connection_id: connection.body.id };
+    expect((await refresh(dov, started.body.message_id, through)).status).toBe(404);
+    expect((await refresh(dov, started.body.message_id)).status).toBe(404);
+    expect((await refresh(dov, open.body.message_id, through)).status).toBe(409);
+    expect(await stateOf(channelId, open.body.message_id)).toMatchObject({ state: "building" });
+
+    // Not under another project's address either, and by whoever can see it, through its own.
+    const other = (await call(`/api/workspaces/${ws}/projects`, cookie, {
+      method: "POST",
+      json: { key: "other", name: "Other", source: "empty" },
+    })) as { body: { id: string } };
+    expect((await refresh(cookie, open.body.message_id, {}, other.body.id)).status).toBe(404);
+    vercel.finish(open.body.id, "nest-open.vercel.app");
+    expect((await refresh(dov, open.body.message_id)).status).toBe(200);
+    expect(await stateOf(channelId, open.body.message_id)).toMatchObject({
+      state: "ready",
+      url: "https://nest-open.vercel.app",
+    });
+
+    // A card from before it knew its connection asks through one the whole workspace runs on.
+    const {
+      connectionId,
+      projectId: of,
+      ...older
+    } = (await stateOf(room.body.id, started.body.message_id)) as {
+      type: "deploy_card";
+      connectionId: string;
+      projectId: string;
+    };
+    expect([connectionId, of]).toEqual([vercelId, projectId]);
+    await booted.db.db
+      .update(messages)
+      .set({ blocks: [older] as MessageBlock[] })
+      .where(eq(messages.id, open.body.message_id));
+    expect((await refresh(dov, open.body.message_id, through)).status).toBe(409);
+    expect((await refresh(dov, open.body.message_id)).status).toBe(422);
+    expect((await refresh(dov, open.body.message_id, { connection_id: vercelId })).status).toBe(
+      200,
+    );
+    his.stop(true);
+  }, 60_000);
+
+  test("a card goes where its author could write, or nothing is built", async () => {
+    const make = async (name: string) => {
+      const made = (await call(`/api/workspaces/${ws}/channels`, cookie, {
+        method: "POST",
+        json: { type: "public", name },
+      })) as { body: { id: string } };
+      return made.body.id;
+    };
+    const old = await make("old-news");
+    await call(`/api/workspaces/${ws}/channels/${old}`, cookie, {
+      method: "PATCH",
+      json: { archived: true },
+    });
+    const left = await make("left-behind");
+    const me = (await call("/api/me", cookie)) as { body: { id: string } };
+    const gone = await call(
+      `/api/workspaces/${ws}/channels/${left}/members/${me.body.id}`,
+      cookie,
+      {
+        method: "DELETE",
+      },
+    );
+    expect(gone.status, gone.text).toBeLessThan(300);
+    const before = vercel.created.length;
+    for (const channel of [old, left]) {
+      expect((await deploy(cookie, { channel_id: channel })).status).toBe(409);
+      for (const [path, json] of [
+        ["preflight", {}],
+        ["screenshot", { port: 5173, path: "/" }],
+        ["sessions/background", { prompt: "tidy up" }],
+      ] as const) {
+        const posted = await call(`/api/workspaces/${ws}/projects/${projectId}/${path}`, cookie, {
+          method: "POST",
+          json: { ...json, channel_id: channel },
+        });
+        expect(posted.status, `${path}: ${posted.text}`).toBe(409);
+        expect(posted.text).toMatch(/archived|join this channel/);
+      }
+    }
+    expect(vercel.created.length).toBe(before);
   }, 60_000);
 
   test("a card threads only under a message in its own channel", async () => {

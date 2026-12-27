@@ -6822,6 +6822,15 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description Validation failed */
                 422: {
                     headers: {
@@ -14672,8 +14681,26 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description Validation failed */
                 422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Policy violation */
+                451: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -14744,6 +14771,15 @@ export type paths = {
                 };
                 /** @description Not found */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -16399,6 +16435,10 @@ export type components = {
         GitCommitRequest: {
             message: string;
             paths?: string[];
+            override?: {
+                reason: string;
+                change: string;
+            };
         };
         GitPush: {
             pushed: boolean;
@@ -16429,6 +16469,9 @@ export type components = {
             branch?: string;
             /** Format: uuid */
             connection_id?: string;
+            override?: {
+                reason: string;
+            };
         };
         GitBranches: {
             current: string | null;
@@ -18208,6 +18251,7 @@ export type components = {
             effective: {
                 [key: string]: unknown;
             };
+            notes: string[];
         };
         WritePolicy: {
             yaml: string;
@@ -18253,6 +18297,11 @@ export type components = {
             kind: "bot.mention";
             channel?: string;
             hop?: number;
+        } | {
+            /** @enum {string} */
+            kind: "deploy";
+            /** @enum {string} */
+            target: "preview" | "production";
         };
         ProjectEnv: {
             vars: components["schemas"]["ProjectEnvEntry"][];
@@ -18299,7 +18348,7 @@ export type components = {
         };
         RefreshDeploy: {
             /** Format: uuid */
-            connection_id: string;
+            connection_id?: string;
             /** Format: uuid */
             message_id: string;
         };

@@ -16,7 +16,7 @@ import { sessionsInWorktree, updateSession } from "../repos/sessions.ts";
 import { findUserById } from "../repos/users.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import type { ConnectionsService, GitCredential } from "./connections.ts";
-import type { PolicyService } from "./policy.ts";
+import type { PolicyOverride, PolicyService } from "./policy.ts";
 import type { PreflightResult, PreflightService } from "./preflight.ts";
 import { getProject, projectRunnerLink } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
@@ -180,6 +180,8 @@ export async function pushableBranch(
     userId: string;
     by: ActorContext;
     branch?: string | undefined;
+    /** An admin's word that it goes all the same; whoever passes it has asked who they are. */
+    override?: PolicyOverride | undefined;
   },
 ): Promise<string> {
   let branch = input.branch;
@@ -196,6 +198,7 @@ export async function pushableBranch(
     { workspaceId: input.project.workspaceId, project: input.project },
     { kind: "git.push", branch },
     input.by,
+    input.override,
   );
   return branch;
 }
@@ -571,8 +574,9 @@ export class PullRequestsService {
     input: { link: RunnerLink; by: ActorContext; engine?: string | undefined },
   ): Promise<{ sessionId: string; comments: number; branch: string }> {
     const pr = await this.get(where, number);
-    if (pr.comments.length === 0) {
-      throw PerchError.validation("there is nothing to address: this review left no comments");
+    // Request changes writes its words as the review's own, with no comment on any line.
+    if (pr.comments.length === 0 && wordsOf(pr).length === 0) {
+      throw PerchError.validation("there is nothing to address: no review here asks for anything");
     }
     const fork = forkOf(pr, repoSlug(where.project.repoUrl ?? ""));
     if (fork) {
@@ -740,22 +744,27 @@ function forkOf(
   return from?.toLowerCase() === into.toLowerCase() ? null : { from, into };
 }
 
-/** The review, as one turn: what was asked, where, and by whom. */
-export function reviewTurn(pr: PullRequestDetail): string {
-  const said = pr.reviews
+/** What the reviews say themselves, beside their comments. An approval asks for nothing. */
+function wordsOf(pr: PullRequestDetail): string[] {
+  return pr.reviews
     .filter((one) => one.body.trim() && one.state.toUpperCase() !== "APPROVED")
     .map((one) => `${one.author}: ${one.body.trim()}`);
+}
+
+/** The review, as one turn: what was asked, where, and by whom. */
+export function reviewTurn(pr: PullRequestDetail): string {
+  const said = wordsOf(pr);
+  const comments = pr.comments.map(
+    (one) =>
+      `- ${one.path}${one.line === null ? "" : `:${one.line}`} — ${one.author}: ${one.body.trim()}`,
+  );
   const lines = [
     `Address the review on pull request #${pr.number} (${pr.title}).`,
     "",
     ...(said.length > 0 ? [...said, ""] : []),
-    "The comments, each on the line it was left against:",
-    "",
-    ...pr.comments.map(
-      (one) =>
-        `- ${one.path}${one.line === null ? "" : `:${one.line}`} — ${one.author}: ${one.body.trim()}`,
-    ),
-    "",
+    ...(comments.length > 0
+      ? ["The comments, each on the line it was left against:", "", ...comments, ""]
+      : []),
     "Change the code to answer them. Do not reply in the pull request; the push is the answer, and Perch makes it when you are done.",
   ];
   return lines.join("\n");

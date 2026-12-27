@@ -2,15 +2,18 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { RepoAddress } from "../src/code/repo-address.tsx";
+import { DeployPanel } from "../src/code/ship-panel.tsx";
 import { api } from "../src/lib/api.ts";
-import { projectsQuery } from "../src/lib/queries.ts";
+import { channelsQuery, connectionsQuery, projectsQuery } from "../src/lib/queries.ts";
 import { fire, type Mounted, mount, typeInto } from "./mini-dom.ts";
 
 /** Where a project says its repository is, and changing it in the Git panel (ADR-0200). */
 
 const get = spyOn(api, "GET");
 const patch = spyOn(api, "PATCH");
+const post = spyOn(api, "POST");
 afterEach(() => {
+  post.mockReset();
   get.mockReset();
   patch.mockReset();
 });
@@ -105,5 +108,39 @@ test("a project that never said where it is can, and a change can be let go", as
   await fire(button(page, "Cancel"), "onClick");
   expect(page.all("input")).toEqual([]);
   expect(button(page, "Add address")).toBeDefined();
+  await page.unmount();
+});
+
+test("the deploy panel offers what the policy lets this person do, and only channels they write in", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: 60_000, retry: false } },
+  });
+  client.setQueryData(projectsQuery("w").queryKey, [project(HTTPS)] as never);
+  client.setQueryData(connectionsQuery("w").queryKey, [
+    { id: "c", provider: "vercel", provider_name: "Vercel", account: "nest" },
+  ] as never);
+  client.setQueryData(channelsQuery("w").queryKey, [
+    { id: "1", name: "old-news", member: true, archived: true },
+    { id: "2", name: "not-mine", member: false, archived: false },
+    { id: "3", name: "ship", member: true, archived: false },
+  ] as never);
+  post.mockImplementation((async (_: string, asked: { body: { request: { target: string } } }) => ({
+    data: { allow: asked.body.request.target === "preview", rule: null, reason: null },
+    response: new Response(null, { status: 200 }),
+  })) as never);
+  const page = await mount(
+    <QueryClientProvider client={client}>
+      <DeployPanel workspaceId="w" projectId="p" />
+    </QueryClientProvider>,
+  );
+  await act(async () => Bun.sleep(20));
+  expect(page.text()).toContain("#ship");
+  expect(page.text()).not.toContain("old-news");
+  expect(page.text()).not.toContain("not-mine");
+  const press = () => button(page, "Deploy");
+  expect(press()?.hasAttribute("disabled")).toBe(false);
+  await fire(page.all("select")[2], "onChange", { target: { value: "production" } });
+  expect(press()?.hasAttribute("disabled")).toBe(true);
+  expect(page.text()).toContain("Deploying to production is an admin's here");
   await page.unmount();
 });

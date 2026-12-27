@@ -77,6 +77,10 @@ test("what is written about one pull request stays with it, and so does what wen
     base: { branch: "main" },
     checks: [],
     comments: [],
+    // What Request changes writes: words, and no comment on any line. An approval asks for nothing.
+    reviews: [
+      { id: 1, author: "wren", state: number === 12 ? "CHANGES_REQUESTED" : "APPROVED", body: "x" },
+    ],
   });
   const list = { pull_requests: [row(12), row(15)] };
   const page = await opened({ data: list }, 200);
@@ -116,13 +120,16 @@ test("what is written about one pull request stays with it, and so does what wen
   };
   const box = () => page.all("textarea")[0];
 
+  const idle = () => button(page, "Ask the agent to address it")?.hasAttribute("disabled");
   await show(12);
+  expect(idle()).toBe(false);
   await typeInto(box(), "This breaks sign-in, please revert");
   await press("Request changes");
   expect(page.text()).toContain("you cannot review your own pull request");
   await press("Back to the list");
 
   await show(15);
+  expect(idle()).toBe(true);
   expect(box()?.value).toBe("");
   expect(page.text()).not.toContain("you cannot review your own pull request");
   refuse = false;

@@ -9,6 +9,8 @@
  * masked sample, never the secret itself.
  */
 
+import { globToRegExp } from "./document.ts";
+
 export type SecretRule = {
   /** What it is, in the words a card uses. */
   id: string;
@@ -16,11 +18,33 @@ export type SecretRule = {
   pattern: RegExp;
   /** A match this rule never counts: a placeholder, an example, a redacted value. */
   ignore?: RegExp;
+  /** Whether a value the shape fits could be a secret at all. */
+  accept?: (value: string) => boolean;
 };
 
 /** A value nobody needs to worry about: a placeholder, an example, or something already masked. */
 const PLACEHOLDER =
   /(x{6,}|\.{3,}|\*{4,}|<[^>]+>|\$\{[^}]+\}|\byour[-_]?|\bexample\b|\bplaceholder\b|\bredacted\b|\bchangeme\b|\bdummy\b|\bfake\b|\bsample\b|\btest[-_]?key\b)/i;
+
+/** The one rule that goes by a name and not by the value's own shape. */
+const GENERIC = "generic.assignment";
+
+/** Words with something between them: a slug, a path, a member of an object, a version, a date. */
+const WORDS = /^(?:[a-z]+\d{0,3}|\d+[a-z]?)(?:[-._/:=+]+(?:[a-z]+\d{0,3}|\d+[a-z]?))+$/i;
+
+/**
+ * Whether a value beside a name that says secret is one, and not a name somebody chose
+ * (`generateAccessTokenV2`, `claude-3-5-sonnet-20241022`): letters and digits mixed as nobody would
+ * write them, or letters that are no words, be it for want of an end to one.
+ */
+function looksSecret(value: string): boolean {
+  const said = value.replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, "");
+  const words = said.match(/[A-Z]?[a-z]+|[A-Z]+/g) ?? [];
+  if (words.length === 0 || WORDS.test(said)) return false;
+  if (said.replace(/\D/g, "").length > 2) return true;
+  const letters = words.join("").length / words.length;
+  return letters < 4 || letters > 20;
+}
 
 /**
  * What a credential looks like. Prefixed tokens first, because a provider's own prefix is the
@@ -38,7 +62,11 @@ export const SECRET_RULES: readonly SecretRule[] = [
     name: "a GitHub token",
     pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{60,}\b/,
   },
-  { id: "openai.key", name: "an OpenAI key", pattern: /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}\b/ },
+  {
+    id: "openai.key",
+    name: "an OpenAI key",
+    pattern: /\bsk-(?!ant-)(?:proj-)?[A-Za-z0-9_-]{32,}\b/,
+  },
   { id: "anthropic.key", name: "an Anthropic key", pattern: /\bsk-ant-[A-Za-z0-9_-]{24,}\b/ },
   { id: "google.key", name: "a Google API key", pattern: /\bAIza[0-9A-Za-z_-]{35}\b/ },
   { id: "slack.token", name: "a Slack token", pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
@@ -53,19 +81,28 @@ export const SECRET_RULES: readonly SecretRule[] = [
   {
     id: "private_key",
     name: "a private key",
-    pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/,
+    pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/,
   },
   {
     id: "connection_string",
     name: "a password in a connection string",
-    pattern: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:([^\s:/@]{8,})@[^\s/]+/i,
+    pattern: /\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]+:([^\s:/@]{8,})@[^\s/]+/i,
   },
   {
-    id: "generic.assignment",
+    id: GENERIC,
     name: "something that reads like a secret",
-    // `API_KEY = "…"`: a name that says secret, then a long value that is not a word.
-    pattern:
-      /\b(?:api[_-]?key|secret|token|password|passwd|credential|private[_-]?key)\w*\s*[=:]\s*["'`]([A-Za-z0-9/+_=-]{20,})["'`]/i,
+    // `SESSION_SECRET=…`, `"clientSecret": "…"`: a word for secret anywhere in a name, then a long
+    // value, in quotes or not. What is left of the name has an end to it, or one long line of a
+    // bundle would take minutes.
+    pattern: new RegExp(
+      [
+        "(?:api[_-]?key|secret|token|passw(?:or)?d|credential|private[_-]?key|service[_-]?role[_-]?key)",
+        String.raw`[\w.-]{0,64}\\?["'\`]?\s*(?::\s*[\w.]{1,40}\s*=|:=|=>|[=:])\s*\\?["'\`]?`,
+        String.raw`([A-Za-z0-9/+_=.-]{20,})(?![\w/+=.([-])`,
+      ].join(""),
+      "i",
+    ),
+    accept: looksSecret,
   },
 ];
 
@@ -105,73 +142,97 @@ export function mask(value: string): string {
   return `${trimmed.slice(0, 4)}…${trimmed.slice(-4)}`;
 }
 
-function globToRegExpLocal(glob: string): RegExp {
-  let source = "";
-  for (let i = 0; i < glob.length; i += 1) {
-    const char = glob[i] ?? "";
-    if (char === "*") {
-      if (glob[i + 1] === "*") {
-        source += ".*";
-        i += 1;
-        if (glob[i + 1] === "/") i += 1;
-        continue;
-      }
-      source += "[^/]*";
-      continue;
-    }
-    if (char === "?") {
-      source += "[^/]";
-      continue;
-    }
-    source += char.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+/** A file's name as a diff has it: git puts one with a quote, a tab or a line break in it in quotes. */
+function nameIn(raw: string): string {
+  const name = raw.replace(/\t$/, "").trim();
+  if (!name.startsWith('"') || !name.endsWith('"')) return name;
+  const bytes: number[] = [];
+  const encoder = new TextEncoder();
+  const escapes: Record<string, string> = {
+    a: "\x07",
+    b: "\b",
+    f: "\f",
+    n: "\n",
+    r: "\r",
+    t: "\t",
+    v: "\v",
+  };
+  for (const [part] of name.slice(1, -1).matchAll(/\\[0-7]{3}|\\.|[^\\]+/gs)) {
+    if (/^\\[0-7]{3}$/.test(part)) bytes.push(Number.parseInt(part.slice(1), 8));
+    else if (part.startsWith("\\"))
+      bytes.push(...encoder.encode(escapes[part[1] ?? ""] ?? part[1]));
+    else bytes.push(...encoder.encode(part));
   }
-  return new RegExp(`^${source}$`, "i");
+  return new TextDecoder().decode(new Uint8Array(bytes));
 }
 
-function ignored(path: string, globs: readonly string[]): boolean {
-  return globs.some((glob) => globToRegExpLocal(glob).test(path));
-}
-
-/** What one line of a diff says about the file it belongs to. */
+/** What one line above a file's changes says about which file it is. */
 function pathOf(line: string, current: string): string {
-  const header = /^\+\+\+ (?:b\/)?(.+)$/.exec(line);
-  if (header) return (header[1] ?? "").trim();
-  const git = /^diff --git a\/.+ b\/(.+)$/.exec(line);
-  if (git) return (git[1] ?? "").trim();
+  const header = /^\+\+\+ (.+)$/s.exec(line);
+  if (header) return nameIn(header[1] ?? "").replace(/^b\//, "");
+  const git = /^diff --git (?:a\/.+|"a\/.+") (b\/.+|"b\/.+")$/s.exec(line);
+  if (git) return nameIn(git[1] ?? "").replace(/^b\//, "");
   return current;
+}
+
+/** Every match on a line, not the first alone: a bundle, or a JSON file, is one line. */
+const EVERY = new WeakMap<RegExp, RegExp>();
+function every(pattern: RegExp): RegExp {
+  let all = EVERY.get(pattern);
+  if (!all) {
+    all = new RegExp(pattern.source, `${pattern.flags.replace("g", "")}g`);
+    EVERY.set(pattern, all);
+  }
+  return all;
+}
+
+function valueOn(text: string, rule: SecretRule): string | null {
+  if (!rule.pattern.test(text) || rule.ignore?.test(text)) return null;
+  for (const match of text.matchAll(every(rule.pattern))) {
+    const value = match[1] ?? match[0];
+    if (!PLACEHOLDER.test(value) && (rule.accept?.(value) ?? true)) return value;
+  }
+  return null;
 }
 
 /**
  * Reads a unified diff and answers with what it found in the lines being *added* — a secret being
  * taken out is not a secret being committed. One finding per rule per line, in the order they were
- * found, so a card reads top to bottom.
+ * found, so a card reads top to bottom; what only looks like a secret beside its name is not said
+ * again of a line that has a provider's own token on it.
  */
 export function scanDiff(diff: string, options: ScanOptions = {}): SecretFinding[] {
   const rules = options.rules ?? SECRET_RULES;
-  const skip = options.ignorePaths ?? DEFAULT_IGNORED_PATHS;
+  const skip = (options.ignorePaths ?? DEFAULT_IGNORED_PATHS).map(globToRegExp);
   const findings: SecretFinding[] = [];
   let path = "";
+  let skipped = false;
   let added = 0;
-  for (const raw of diff.split(/\r?\n/)) {
-    if (raw.startsWith("diff --git") || raw.startsWith("+++")) {
+  // Below an `@@` a line is what its first character says it is, so `+++ x` there is `++ x`, added.
+  let inHunk = false;
+  for (const raw of diff.split("\n")) {
+    if (raw.startsWith("diff --git ") || (!inHunk && raw.startsWith("+++ "))) {
       const next = pathOf(raw, path);
-      if (next !== path) {
-        path = next;
-        added = 0;
-      }
+      if (next !== path) added = 0;
+      path = next;
+      skipped = path === "/dev/null" || skip.some((glob) => glob.test(path));
+      inHunk = false;
       continue;
     }
-    if (raw.startsWith("@@") || raw.startsWith("---")) continue;
+    if (raw.startsWith("@@")) {
+      inHunk = true;
+      continue;
+    }
     if (!raw.startsWith("+")) continue;
-    const text = raw.slice(1);
     added += 1;
-    if (path === "/dev/null" || (path && ignored(path, skip))) continue;
+    if (skipped) continue;
+    const text = raw.slice(1).replace(/\r$/, "");
+    let found = false;
     for (const rule of rules) {
-      const match = rule.pattern.exec(text);
-      if (!match) continue;
-      const value = match[1] ?? match[0];
-      if (PLACEHOLDER.test(value)) continue;
-      if (rule.ignore?.test(text)) continue;
+      if (found && rule.id === GENERIC) continue;
+      const value = valueOn(text, rule);
+      if (value === null) continue;
+      found = true;
       findings.push({
         rule: rule.id,
         name: rule.name,
@@ -187,10 +248,10 @@ export function scanDiff(diff: string, options: ScanOptions = {}): SecretFinding
 /** The same, for a file's whole content rather than a diff of it. */
 export function scanText(path: string, text: string, options: ScanOptions = {}): SecretFinding[] {
   const body = text
-    .split(/\r?\n/)
+    .split("\n")
     .map((line) => `+${line}`)
     .join("\n");
-  return scanDiff(`+++ b/${path}\n${body}`, options);
+  return scanDiff(`+++ b/${path}\n@@\n${body}`, options);
 }
 
 /** One thing that must not be repeated, and the name to put in its place. */

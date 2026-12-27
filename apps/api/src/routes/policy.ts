@@ -7,12 +7,12 @@
  * answers the question every rule raises — "would this be allowed?" — without doing the thing.
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
-import { parsePolicy } from "@perch/policy";
+import { mergePolicies, type Policy, type PolicyRequest, parsePolicy } from "@perch/policy";
 import { authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
-import { savePolicy } from "../repos/policy.ts";
+import { findChannelByName } from "../repos/channels.ts";
 import { getProject } from "../services/projects.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 
@@ -27,6 +27,8 @@ const policySchema = z
     rules: z.record(z.string(), z.unknown()),
     /** For a project, its workspace's rules and its own, already merged. */
     effective: z.record(z.string(), z.unknown()),
+    /** What in it holds nobody to anything: a channel there is none of, a rule that cannot be read. */
+    notes: z.array(z.string()),
   })
   .openapi("Policy");
 
@@ -58,6 +60,8 @@ const requestSchema = z
       channel: z.string().min(1).max(200).optional(),
       hop: z.number().int().min(1).optional(),
     }),
+    /** Whether the one who asks may deploy there. */
+    z.object({ kind: z.literal("deploy"), target: z.enum(["preview", "production"]) }),
   ])
   .openapi("PolicyRequest");
 
@@ -160,71 +164,77 @@ export function registerPolicy(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     return project;
   };
 
-  const parsed = (yaml: string) => {
-    if (!yaml.trim()) return {};
+  /** What a document says, by the names it has. One that will not parse says nothing. */
+  const rulesOf = (yaml: string): Policy => {
     try {
-      return parsePolicy(yaml) as Record<string, unknown>;
-    } catch (error) {
-      throw PerchError.validation(
-        `this policy will not parse: ${error instanceof Error ? error.message : "invalid"}`,
-      );
+      return parsePolicy(yaml);
+    } catch {
+      return {};
     }
+  };
+
+  const workspaceView = async (ws: string, userId: string) => {
+    const { yaml, notes } = await deps.policy.documentFor({ workspaceId: ws }, userId);
+    const rules: Record<string, unknown> = rulesOf(yaml);
+    return { yaml, rules, effective: rules, notes };
+  };
+
+  const projectView = async (ws: string, projectId: string, userId: string) => {
+    const { yaml, notes } = await deps.policy.documentFor({ workspaceId: ws, projectId }, userId);
+    const above = await deps.policy.documentFor({ workspaceId: ws }, userId);
+    const effective = mergePolicies(rulesOf(above.yaml), rulesOf(yaml));
+    return { yaml, rules: rulesOf(yaml), effective, notes };
   };
 
   app.openapi(getRoute, async (c) => {
     const { ws } = c.req.valid("param");
     await authorize(c, deps, "workspace.read", { type: "workspace", id: ws });
-    const yaml = await deps.policy.yamlOf(ws);
-    const rules = await deps.policy.workspacePolicy(ws);
-    return c.json({ yaml, rules: rules as Record<string, unknown>, effective: rules }, 200);
+    return c.json(await workspaceView(ws, currentUser(c).id), 200);
   });
 
   app.openapi(putRoute, async (c) => {
     const { ws } = c.req.valid("param");
     const { yaml } = c.req.valid("json");
     await authorize(c, deps, "workspace.update", { type: "workspace", id: ws });
-    const rules = parsed(yaml);
-    await savePolicy(deps.db.db, { workspaceId: ws }, { yaml, rules, userId: currentUser(c).id });
-    deps.policy.forget(`ws:${ws}`);
-    return c.json({ yaml, rules, effective: rules }, 200);
+    const { id } = currentUser(c);
+    await deps.policy.write({ workspaceId: ws }, yaml, id);
+    return c.json(await workspaceView(ws, id), 200);
   });
 
   app.openapi(getProjectRoute, async (c) => {
     const { ws, project: key } = c.req.valid("param");
     await authorize(c, deps, "projects.read", { type: "workspace", id: ws });
     const project = await projectOf(ws, key);
-    const own = await deps.policy.yamlOf(ws, project.id);
-    const effective = await deps.policy.projectPolicy(project);
-    return c.json(
-      { yaml: own, rules: parsed(own), effective: effective as Record<string, unknown> },
-      200,
-    );
+    return c.json(await projectView(ws, project.id, currentUser(c).id), 200);
   });
 
   app.openapi(putProjectRoute, async (c) => {
     const { ws, project: key } = c.req.valid("param");
     const { yaml } = c.req.valid("json");
-    await authorize(c, deps, "projects.update", { type: "workspace", id: ws });
+    // What holds everybody in a project is set by who may set what holds the workspace (ADR-0227).
+    await authorize(c, deps, "workspace.update", { type: "workspace", id: ws });
     const project = await projectOf(ws, key);
-    const rules = parsed(yaml);
-    await savePolicy(
-      deps.db.db,
-      { workspaceId: ws, projectId: project.id },
-      { yaml, rules, userId: currentUser(c).id },
-    );
-    deps.policy.forget(`project:${project.id}`);
-    const effective = await deps.policy.projectPolicy(project);
-    return c.json({ yaml, rules, effective: effective as Record<string, unknown> }, 200);
+    const { id } = currentUser(c);
+    await deps.policy.write({ workspaceId: ws, projectId: project.id }, yaml, id);
+    return c.json(await projectView(ws, project.id, id), 200);
   });
 
   app.openapi(evaluateRoute, async (c) => {
     const { ws } = c.req.valid("param");
     const { request, project_id } = c.req.valid("json");
-    await authorize(c, deps, "workspace.read", { type: "workspace", id: ws });
+    const { role } = await authorize(c, deps, "workspace.read", { type: "workspace", id: ws });
     const project = project_id ? await projectOf(ws, project_id) : undefined;
+    const channel =
+      "channel" in request && request.channel
+        ? await findChannelByName(deps.db.db, ws, request.channel)
+        : null;
+    const asked: PolicyRequest =
+      request.kind === "deploy"
+        ? { ...request, admin: role !== "member" }
+        : { ...request, ...(channel ? { channelId: channel.id } : {}) };
     const decision = await deps.policy.evaluate(
       { workspaceId: ws, ...(project ? { project } : {}) },
-      request,
+      asked,
     );
     return c.json(
       decision.allow

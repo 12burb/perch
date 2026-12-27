@@ -1355,7 +1355,10 @@ export class BotsService {
     // Whether bots talk to each other here at all is the workspace's to say (spec §5.7).
     const rails = await this.deps.policy.evaluate(
       { workspaceId: channel.workspaceId },
-      { kind: "bot.mention", ...(channel.name ? { channel: channel.name } : {}) },
+      {
+        kind: "bot.mention",
+        ...(channel.name ? { channel: channel.name, channelId: channel.id } : {}),
+      },
     );
     if (!rails.allow) return none(rails.reason ?? "not here");
     const reached = await this.reached(
@@ -2526,7 +2529,7 @@ export class BotsService {
           kind: "model",
           ref: `${profile.provider}/${profile.modelId}`,
           profile: profile.name,
-          ...(channel.name ? { channel: channel.name } : {}),
+          ...(channel.name ? { channel: channel.name, channelId: channel.id } : {}),
         },
         input.by,
       );

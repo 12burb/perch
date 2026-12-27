@@ -37,6 +37,7 @@ import {
   usersByHandle,
 } from "../repos/messages.ts";
 import { canReadFile, visibleChannelIds } from "../repos/search.ts";
+import { channelFor } from "./channels.ts";
 import { tellResolved } from "./inbox.ts";
 
 export type MessageDeps = { db: { db: Db }; bus: Bus };
@@ -138,6 +139,18 @@ export async function requireWriteable(
   if (channel.archivedAt) throw PerchError.conflict("this channel is archived");
   const inside = await findMember(deps.db.db, channel.id, "user", userId);
   if (!inside) throw PerchError.conflict("join this channel before writing in it");
+}
+
+/** The channel a card goes into: one the caller may open, and write in as they would a message. */
+export async function channelToWriteIn(
+  deps: MessageDeps,
+  workspaceId: string,
+  channelId: string,
+  userId: string,
+): Promise<Channel> {
+  const channel = await channelFor(deps, workspaceId, channelId, userId);
+  await requireWriteable(deps, channel, userId);
+  return channel;
 }
 
 /**
