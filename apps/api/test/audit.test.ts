@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { schema } from "@perch/db";
-import { BUS_EVENT_NAMES, type BusEvent, type BusEventName } from "@perch/events";
+import { BUS_EVENT_NAMES, type BusEvent, type BusEventName, type BusPayload } from "@perch/events";
 import { eq, sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { auditPage } from "../src/repos/audit.ts";
@@ -638,6 +638,12 @@ describe("nothing changes without being recorded", () => {
     expect(types).toContain("virtual_key.created");
     expect(types).not.toContain("bot.created");
     expect(types).not.toContain("api_token.created");
+    const lines = events.flatMap(({ event }) =>
+      event.type === "audit.logged" ? [(event.payload as BusPayload<"audit.logged">).action] : [],
+    );
+    expect(lines).toContain("virtual_key.created");
+    expect(lines).not.toContain("bot.created");
+    expect(lines).not.toContain("api_token.created");
   }, 60_000);
 
   test("what belongs to the instance is in the instance's log, and in no workspace's", async () => {

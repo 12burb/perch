@@ -1,7 +1,7 @@
 /**
  * The audit log subscriber (spec §7.7): every bus event becomes an audit_log row, in its workspace's log
- * or, for what belongs to none, in the instance's alone, and `audit.logged` is published for a
- * workspace's. Features never write the audit log directly. High-frequency
+ * or, for what belongs to none, in the instance's alone, and `audit.logged` is published for what its
+ * workspace was told of. Features never write the audit log directly. High-frequency
  * ephemeral events (typing, presence, read state, session deltas, usage ticks) are not audited.
  */
 import type { Bus, Unsubscribe } from "@perch/bus";
@@ -60,7 +60,9 @@ export function startAuditSubscriber(deps: { bus: Bus; db: DbHandle; log: Logger
       ip: event.meta?.ip ?? null,
       ts: new Date(event.ts),
     });
-    if (!workspaceId) return;
+    // What only its owner was told of, a private bot or a connection of theirs, is in the log for those
+    // who may read it, and not on the workspace's topic for everybody.
+    if (!workspaceId || event.topics.every((topic) => topic.startsWith("inbox:"))) return;
     await deps.bus.publish("audit.logged", {
       workspaceId,
       auditId: row.id,

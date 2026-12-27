@@ -9846,7 +9846,8 @@ at one door and not at the others: how large one may be, and that an answer is P
   `audit.logged` for them, which is a workspace's event.
 - **An event says as much as whoever hears it may know.** A workspace's topic gets ids, amounts and names of
   settings; not the name of a key, a hint of it, or the command of an MCP server, whose arguments can be
-  a token. A private bot, an api token and a profile go to their owner's topic.
+  a token. A private bot, an api token and a profile go to their owner's topic, and there is no
+  `audit.logged` on the workspace's for what only its owner was told of.
 - **A policy's event has the settings that changed**, with the value where it is one (`secrets.scan=false`).
   The document is there for every member to read, but only as it is now.
 - **Whoever changed the retention is not pruned.** It is the reason the rest is gone.
