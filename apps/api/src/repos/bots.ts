@@ -18,6 +18,7 @@ import type {
 } from "@perch/db";
 import { schema } from "@perch/db";
 import { and, asc, desc, eq, gte, inArray, ne, notExists, or, type SQL, sql } from "drizzle-orm";
+import { mayMove, moved } from "./sessions.ts";
 
 const {
   bots,
@@ -109,8 +110,8 @@ export async function deleteBot(db: Db, id: string, why: string): Promise<Coding
     }
     const ended = await tx
       .update(codingSessions)
-      .set({ status: "ended", statusMessage: why, endedAt: new Date() })
-      .where(and(eq(codingSessions.botId, id), ne(codingSessions.status, "ended")))
+      .set(moved("ended", why))
+      .where(and(eq(codingSessions.botId, id), mayMove("ended")))
       .returning();
     await tx.delete(bots).where(eq(bots.id, id));
     return ended;

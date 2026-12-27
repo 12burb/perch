@@ -57,7 +57,7 @@ export type TranscriptItem =
     }
   | { kind: "error"; id: string; message: string };
 
-export type SessionStatusKind = "idle" | "running" | "needs_you" | "error" | "ended";
+export type SessionStatusKind = "idle" | "running" | "needs_you" | "stopped" | "error" | "ended";
 
 function short(value: unknown, max = 96): string {
   let text: string;

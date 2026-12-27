@@ -184,6 +184,8 @@ export type ShipInput = WorkInput & {
    * for its owner, who asked, as Open PR does. Never for a bot, which anybody may have asked.
    */
   signIn?: boolean;
+  /** Somebody who wants no more of it: what is not on its way by then is not pushed. */
+  stop?: AbortSignal;
 };
 
 export type Shipped = {
@@ -257,6 +259,7 @@ export async function ship(deps: ShipDeps, input: ShipInput): Promise<Shipped> {
     if (!["conflict", "validation", "forbidden"].includes(error.code)) throw error;
     return { ...out, note: `committed on its branch, not pushed: ${error.message}` };
   }
+  if (input.stop?.aborted) return { ...out, note: "committed on its branch, not pushed: stopped" };
   const pushed = await pushOn(credentials, {
     project: input.project,
     link: input.link,

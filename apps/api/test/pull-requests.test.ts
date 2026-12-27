@@ -6,9 +6,8 @@ import { join } from "node:path";
 import { FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
-import { updateSession } from "../src/repos/sessions.ts";
 import { type RunningServer, serve } from "../src/server.ts";
-import { bootTestApp } from "../src/testing.ts";
+import { bootTestApp, sessionIs } from "../src/testing.ts";
 import { generateAppKey, type StandInGitHub, startStandInGitHub } from "./fixtures/github.ts";
 
 /**
@@ -356,11 +355,11 @@ describe("the Pull Requests page (task 3.20)", () => {
     git(checkout(), "checkout", "-q", "main");
 
     // One agent at a time on a branch: what another has half done there is not this answer's.
-    await updateSession(booted.db.db, asked.body.session_id, { status: "running" });
+    await sessionIs(booted.db.db, asked.body.session_id, "running");
     const busy = await address();
     expect(busy.status, busy.text).toBe(409);
     expect(busy.text).toContain(`working on ${BRANCH} already`);
-    await updateSession(booted.db.db, asked.body.session_id, { status: "ended" });
+    await sessionIs(booted.db.db, asked.body.session_id, "ended");
 
     // Asked again with nothing left to change, it pushes nothing and says so.
     const again = await address();
@@ -461,7 +460,7 @@ describe("the Pull Requests page (task 3.20)", () => {
     await until(async () => (await sessionOf(id)).status === "needs_you");
     expect((await call(`/api/sessions/${id}/cancel`, { method: "POST" })).status).toBe(200);
     expect(await untilOver(id)).toEqual(
-      expect.objectContaining({ status: "ended", status_message: null }),
+      expect.objectContaining({ status: "ended", status_message: "stopped before it was done" }),
     );
     // What it had written is where it wrote it, for whoever asks next.
     expect(git(worktree(BRANCH), "status", "--porcelain").trim()).toBe("M answer.txt");

@@ -39,6 +39,7 @@ import { branchName, ship } from "./ship.ts";
 export const SESSION_PERMISSION_ACTION = "session.permission";
 
 const NOTHING_CHANGED = "Done. Nothing changed on disk.";
+const STOPPED = "Stopped before it was done.";
 const NOT_SHIPPED = "Done, but not shipped.";
 const LEFT_BEHIND =
   "this session worked in the project's own directory, where others work too, so committing is left to you: the Git panel does it. A new ask gets a branch and a directory of its own, once the project has a first commit";
@@ -299,21 +300,24 @@ export class AgentBotsService {
    * to push with, and opened as a pull request — through the same gates a person's commit goes
    * through, secret scan included (task 2.12). A later turn goes to the same branch and the same
    * pull request.
+   *
+   * A round that somebody stopped is not done: what it had written by then is committed on its
+   * branch, so that it is not lost, and nothing is pushed (ADR-0213).
    */
-  private async finished(sessionId: string): Promise<void> {
+  private async finished(sessionId: string, stopped: boolean): Promise<void> {
     const where = await this.inThread(sessionId);
     if (!where) return;
     const project = (await listProjects(this.deps.db, where.channel.workspaceId)).find(
       (row) => row.id === where.session.projectId,
     );
     if (!project) return;
-    const ships = where.bot.spec.pullRequest !== false;
+    const ships = where.bot.spec.pullRequest !== false && !stopped;
     if (!ships && !where.session.worktree) {
       await this.post(where, [
         {
           type: "diff_card",
           sessionId,
-          summary: "Done. The work is in the session.",
+          summary: stopped ? STOPPED : "Done. The work is in the session.",
           url: await this.sessionUrl(project, sessionId),
         },
       ]);
@@ -343,13 +347,29 @@ export class AgentBotsService {
           userId: as,
           author: { name: where.bot.name, email: `${where.bot.handle}@bots.perch.local` },
           branch: worktree,
-          message: `${said}\n\nOpened from a chat by @${where.bot.handle}.`,
+          message: `${said}\n\n${stopped ? "Stopped before it was done. " : ""}Opened from a chat by @${where.bot.handle}.`,
           ...(await this.pushConnection(where.bot, project, as, link)),
           push: ships,
           pullRequest: { title: said, body: `Asked for in Perch, done by @${where.bot.handle}.` },
           by: { actor: { type: "bot", id: where.bot.id }, meta: {} },
         },
       );
+      if (stopped) {
+        const left =
+          shipped.changed === 0
+            ? "It had changed nothing."
+            : `What it had written is on ${shipped.branch}, and nothing was pushed.`;
+        await this.post(where, [
+          {
+            type: "diff_card",
+            sessionId,
+            summary: STOPPED,
+            text: shipped.refused ? (shipped.note ?? left) : left,
+            url: await this.sessionUrl(project, sessionId),
+          },
+        ]);
+        return;
+      }
       const summary = shipped.refused
         ? NOT_SHIPPED
         : shipped.changed === 0
@@ -475,8 +495,8 @@ export class AgentBotsService {
         this.guard("a permission", () => this.askedPermission(event.payload));
       }),
       this.deps.bus.subscribe("session.done", (event) => {
-        const { sessionId } = event.payload;
-        this.next(sessionId, "finishing", () => this.finished(sessionId));
+        const { sessionId, stopped } = event.payload;
+        this.next(sessionId, "finishing", () => this.finished(sessionId, stopped === true));
       }),
       this.deps.bus.subscribe("session.status", (event) => {
         const { sessionId, status } = event.payload;

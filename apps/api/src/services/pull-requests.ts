@@ -12,7 +12,7 @@ import { gitBranchResultSchema, gitPushResultSchema, type RunnerLink } from "@pe
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
-import { sessionsInWorktree } from "../repos/sessions.ts";
+import { sessionsInWorktree, updateSession } from "../repos/sessions.ts";
 import { findUserById } from "../repos/users.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import type { ConnectionsService, GitCredential } from "./connections.ts";
@@ -444,11 +444,6 @@ export type PullRequestWhere = {
 };
 
 export class PullRequestsService {
-  /**
-   * The sessions answering a review, and where each answer goes. Kept here and not on the row: a
-   * round does not outlive this process either (ADR-0177), and its answer is sent as it ends.
-   */
-  private readonly answering = new Map<string, PullRequestWhere & { number: number }>();
   /** Branches a session is being opened on, claimed before anybody is asked who else is there. */
   private readonly opening = new Set<string>();
 
@@ -645,13 +640,17 @@ export class PullRequestsService {
       title: `Address review on #${pr.number}`,
       ...(input.engine ? { engine: input.engine } : {}),
     });
-    // Before the turn, not after: a round can be over before `sendTurn` returns.
-    this.answering.set(session.id, { ...where, number: pr.number });
+    // Before the turn, not after: a round can be over before `sendTurn` returns. On the row, so that
+    // whatever process sees the answer through knows where it goes (ADR-0213).
+    await updateSession(db, session.id, {
+      reviewPrNumber: pr.number,
+      reviewConnectionId: where.connectionId,
+    });
     try {
       const turn = { text: reviewTurn(pr) };
       await this.deps.sessions.sendTurn(session, where.userId, turn, { by: input.by });
     } catch (error) {
-      this.answering.delete(session.id);
+      await updateSession(db, session.id, { reviewPrNumber: null, reviewConnectionId: null });
       throw error;
     }
     return { sessionId: session.id, comments: pr.comments.length, branch: pr.head.branch };
@@ -663,10 +662,10 @@ export class PullRequestsService {
    * any push, and the session is over. What stops it is said there, and it stays open: one more
    * turn, and the next round's end tries again. True when the session is not to be settled here.
    */
-  async afterRound(session: CodingSession): Promise<boolean> {
-    const answer = this.answering.get(session.id);
-    if (!answer || !session.worktree) return false;
-    const { userId, connectionId, number } = answer;
+  async afterRound(session: CodingSession, stop: AbortSignal): Promise<boolean> {
+    const { userId, reviewPrNumber: number } = session;
+    if (number === null || !session.worktree || stop.aborted) return false;
+    const connectionId = session.reviewConnectionId;
     const { db } = this.deps.runners;
     let said: string;
     try {
@@ -676,6 +675,7 @@ export class PullRequestsService {
       const link = await projectRunnerLink(this.deps.runners, project, userId);
       const person = await findUserById(db, userId);
       if (!person) throw PerchError.notFound("user");
+      if (!connectionId) throw PerchError.conflict("the connection it was read with is gone");
       const shipped = await this.deps.ship({
         project,
         link,
@@ -686,8 +686,11 @@ export class PullRequestsService {
         connectionId,
         pullRequest: null,
         signIn: true,
+        stop,
         by: { actor: { type: "user", id: userId }, meta: {} },
       });
+      // Stopped before it had gone: it is on the branch here, and nowhere else.
+      if (stop.aborted && !shipped.pushed) return false;
       if (shipped.pushed) {
         said = [`Pushed to ${shipped.branch}.`, shipped.note].filter(Boolean).join(" ");
       } else if (shipped.changed === 0 && !shipped.refused) {
@@ -704,7 +707,6 @@ export class PullRequestsService {
       );
       return true;
     }
-    this.answering.delete(session.id);
     await this.deps.sessions.did(session, "git push", said);
     // The branch is somebody's, and git checks it out in one place: the directory goes before the
     // session says it is over, unless another session goes on in it.

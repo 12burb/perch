@@ -138,7 +138,10 @@ describe("sessions on the acp engine (task 1.9)", () => {
     const id = opened.body.id;
     const waiting = await untilStatus(owner.cookie, id, "needs_you");
     expect(waiting.engine_session_id).toMatch(/^fake-/);
-    const answered = await call(`/api/sessions/${id}/permissions/p1`, owner.cookie, {
+    const asked = (await call(`/api/sessions/${id}/events`, owner.cookie)) as { body: EventsBody };
+    const last = asked.body.events.at(-1)?.event;
+    const permission = last?.type === "permission" ? last.id : "";
+    const answered = await call(`/api/sessions/${id}/permissions/${permission}`, owner.cookie, {
       method: "POST",
       json: { answer: "allow" },
     });

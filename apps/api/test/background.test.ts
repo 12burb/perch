@@ -9,9 +9,8 @@ import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { insertChannel } from "../src/repos/channels.ts";
 import { getMessage, insertMessage } from "../src/repos/messages.ts";
-import { updateSession } from "../src/repos/sessions.ts";
 import { type RunningServer, serve } from "../src/server.ts";
-import { bootTestApp } from "../src/testing.ts";
+import { bootTestApp, sessionIs } from "../src/testing.ts";
 import { decryptPush, subscribeAsBrowser, type UserAgent } from "./fixtures/push.ts";
 
 /**
@@ -288,10 +287,7 @@ describe("background sessions (task 3.17)", () => {
       (await call(`/api/workspaces/${ws}/members/${wren.body.id}`, { method: "DELETE" })).status,
     ).toBe(204);
     // The run goes on without them, and ends badly: news for the card, not for their phone.
-    await updateSession(booted.db.db, started.body.id, {
-      status: "error",
-      statusMessage: "it broke after they left",
-    });
+    await sessionIs(booted.db.db, started.body.id, "error", "it broke after they left");
     await booted.bus.publish("session.status", {
       workspaceId: ws,
       sessionId: started.body.id,

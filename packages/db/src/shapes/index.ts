@@ -453,7 +453,7 @@ export const messageBlockSchema = z.discriminatedUnion("type", [
       ...blockBase,
       type: z.literal("background_card"),
       sessionId: z.uuid(),
-      state: z.enum(["running", "needs_you", "done", "failed"]),
+      state: z.enum(["running", "needs_you", "done", "stopped", "failed"]),
       /** What it was asked to do, which is the first thing anybody wants to know. */
       prompt: z.string().max(2000),
       /** Where to open it: `/<slug>/code/<project>?session=<id>`. */

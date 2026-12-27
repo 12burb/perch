@@ -17,6 +17,7 @@ import {
 } from "@perch/db";
 import type { ModelRef, SessionEvent } from "@perch/events";
 import { and, asc, count, desc, eq, gt, inArray, max, ne, or, sql } from "drizzle-orm";
+import { SESSION_MOVES, type SessionMove } from "../session-state.ts";
 import { storable } from "./storable.ts";
 
 const { codingSessions, sessionCheckpoints, sessionEvents } = schema;
@@ -111,14 +112,14 @@ export function listSessions(
 }
 
 export type SessionPatch = Partial<{
-  status: CodingSessionStatus;
-  statusMessage: string | null;
   engineSessionId: string | null;
   runnerId: string | null;
   title: string | null;
   reasoning: SessionReasoning;
   turns: number;
-  endedAt: Date | null;
+  /** The review this session answers, and what its answer is pushed with. */
+  reviewPrNumber: number | null;
+  reviewConnectionId: string | null;
   /** The card a background session keeps rewritten in its thread (task 3.17). */
   cardMessageId: string | null;
   /** Turns the testing loop has sent since a person last said anything (task 3.18). */
@@ -138,19 +139,38 @@ export async function updateSession(
   return row ?? null;
 }
 
+/** What a move writes, whichever row it is made on. */
+export function moved(move: SessionMove, message: string | null) {
+  const status: CodingSessionStatus = SESSION_MOVES[move].to;
+  return {
+    status,
+    statusMessage: message,
+    ...(move === "turn" ? { stoppedAt: null } : {}),
+    ...(move === "stopped" ? { stoppedAt: new Date() } : {}),
+    ...(move === "ended" ? { endedAt: new Date() } : {}),
+  };
+}
+
+/** The rows a move may be made on. */
+export function mayMove(move: SessionMove) {
+  return inArray(codingSessions.status, [...SESSION_MOVES[move].from]);
+}
+
 /**
- * The same, for a session that has not ended: ending is the last thing that happens to one, and a
- * round that was already on its way must not bring it back (ADR-0196). Null when it has.
+ * The one way a session's status changes (`session-state.ts`). Null when the move is not one from
+ * where the session is by now: ending is the last thing that happens to one, and a round that was
+ * already on its way must not bring it back (ADR-0196).
  */
-export async function updateLiveSession(
+export async function moveSession(
   db: Db,
   id: string,
-  patch: SessionPatch,
+  move: SessionMove,
+  message: string | null,
 ): Promise<CodingSession | null> {
   const [row] = await db
     .update(codingSessions)
-    .set(patch)
-    .where(and(eq(codingSessions.id, id), ne(codingSessions.status, "ended")))
+    .set(moved(move, message))
+    .where(and(eq(codingSessions.id, id), mayMove(move)))
     .returning();
   return row ?? null;
 }
@@ -308,11 +328,14 @@ export async function findInlineSession(
 export function interruptSessions(db: Db, reason: string): Promise<CodingSession[]> {
   return db
     .update(codingSessions)
-    .set({ status: "error", statusMessage: reason })
+    .set(moved("interrupted", reason))
     .where(
       or(
-        inArray(codingSessions.status, ["running", "needs_you"]),
-        and(eq(codingSessions.status, "idle"), eq(codingSessions.unattended, true)),
+        mayMove("interrupted"),
+        and(
+          inArray(codingSessions.status, ["idle", "stopped"]),
+          eq(codingSessions.unattended, true),
+        ),
       ),
     )
     .returning();

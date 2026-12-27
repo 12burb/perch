@@ -154,6 +154,7 @@
   "session.status.running": "Running",
   "session.status.needs_you": "Needs you",
   "session.status.waiting": "Waiting",
+  "session.status.stopped": "Stopped",
   "session.status.error": "Error",
   "session.status.ended": "Ended",
   "session.usage": "{input} in · {output} out · ${cost}",
