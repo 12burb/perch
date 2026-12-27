@@ -43,6 +43,20 @@ describe("the Dockerfiles", () => {
     expect(runner).not.toContain("astral-sh/uv/releases/download");
   });
 
+  test("every module Perch's Caddy is built with has a version, and its Alpine is brought up to date", () => {
+    const caddy = dockerfiles.find((file) => file.name === "Dockerfile.caddy")?.text ?? "";
+    const pinned = /^\S+@v\d+\.\d+\.\d+$/;
+    expect(/^ARG CADDY_DNS_MODULE=(.*)$/m.exec(caddy)?.[1]).toMatch(pinned);
+    const build = /^RUN xcaddy build (.*)$/m.exec(caddy.replace(/\\\n/g, " "))?.[1] ?? "";
+    const given = [...build.matchAll(/--(?:with|replace) (\S+)/g)].map((one) => one[1] ?? "");
+    expect(given.length).toBeGreaterThan(0);
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a build argument, not JavaScript
+    for (const one of given.filter((one) => one !== "${CADDY_DNS_MODULE}")) {
+      expect(one).toMatch(pinned);
+    }
+    expect(caddy.split(/^FROM /m).at(-1)).toContain("RUN apk upgrade --no-cache\n");
+  });
+
   test("Node is root's, not the uid that packed its tarball, which is the image's own user", () => {
     const runner = dockerfiles.find((file) => file.name === "Dockerfile.runner")?.text ?? "";
     expect(runner).toMatch(/tar --no-same-owner -xJf "node-v/);

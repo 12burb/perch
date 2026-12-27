@@ -102,6 +102,41 @@ describe("repository invariants", () => {
     expect(rootPkg.packageManager).toMatch(/^bun@\d+\.\d+\.\d+$/);
   });
 
+  test("Renovate finds every version it is told to look for, and moves the ones that must be equal together", () => {
+    const { customManagers } = JSON.parse(readFileSync(join(root, "renovate.json"), "utf8")) as {
+      customManagers: { managerFilePatterns: string[]; matchStrings: string[] }[];
+    };
+    const inFile = new Map<string, Map<string, string>>();
+    for (const { managerFilePatterns, matchStrings } of customManagers) {
+      for (const matcher of matchStrings) {
+        let found = 0;
+        for (const pattern of managerFilePatterns) {
+          // `/^deploy/agents\.json$/` is one file.
+          const file = pattern.replace(/^\/\^|\$\/$/g, "").replaceAll("\\", "");
+          const text = readFileSync(join(root, file), "utf8");
+          for (const { groups } of text.matchAll(new RegExp(matcher, "g"))) {
+            found += 1;
+            const versions = inFile.get(file) ?? new Map<string, string>();
+            if (groups?.depName) versions.set(groups.depName, groups.currentValue ?? "");
+            inFile.set(file, versions);
+          }
+        }
+        expect(found, matcher).toBeGreaterThan(0);
+      }
+    }
+    // What the runner image ships, and what a machine without the image fetches instead
+    // (apps/runner/test/agents.test.ts holds the two in step).
+    const image = inFile.get("deploy/agents.json") ?? new Map<string, string>();
+    const table = inFile.get("apps/runner/src/acp.ts") ?? new Map<string, string>();
+    const shared = [...table].filter(([name]) => image.has(name));
+    expect(shared.map(([name]) => name).sort()).toEqual([
+      "@agentclientprotocol/claude-agent-acp",
+      "@agentclientprotocol/codex-acp",
+      "@google/gemini-cli",
+    ]);
+    for (const [name, version] of shared) expect(image.get(name), name).toBe(version);
+  });
+
   test("every test file is inside a workspace, so `bun run test` runs it (ADR-0168)", () => {
     // The runner keeps the root package.json's order; the invariants sort. Same set either way.
     const walked = runnerWorkspaceDirs(root);

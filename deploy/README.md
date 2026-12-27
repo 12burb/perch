@@ -9,7 +9,7 @@ The team-mode deployment (spec §3.1, §8): four containers by default.
 | `Caddyfile.preview` | the same plus `*.{$PERCH_PREVIEW_DOMAIN}` with the DNS-challenge wildcard certificate |
 | `Dockerfile.api` | `oven/bun` build (Node for Vite) → slim runtime, non-root, entrypoints `api` \| `worker` \| `supervisor` |
 | `Dockerfile.runner` | the runner image: Ubuntu 24.04, Bun, Node LTS, Python + uv, git, ripgrep, tmux, the four agent CLIs, Hermes, Playwright Chromium; with `--target one`, [Perch in one container](../docs/docker.md) on the same toolchain |
-| `Dockerfile.caddy` | Caddy built with a `caddy-dns` module (`CADDY_DNS_MODULE`, default cloudflare) |
+| `Dockerfile.caddy` | Caddy built with a `caddy-dns` module (`CADDY_DNS_MODULE`, default cloudflare at a pinned version; name yours as `github.com/caddy-dns/<provider>@v<version>`) |
 
 ```sh
 perch init --dir ./perch --public-url https://perch.example.com   # writes .env, docker-compose.yml, Caddyfile
