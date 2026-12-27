@@ -11,19 +11,26 @@
  * nothing: a hosted runner's container is stopped once there has been nothing for long enough
  * (ADR-0205). A connect token is for one machine, so a connection whose place another machine has
  * taken ends, and says so.
+ *
+ * Every message is measured before it is sent: one that is too large would close the connection, with
+ * what everybody else has under way on it, so it becomes an error for the call that asked. An answer
+ * goes back on the connection its request came on, or nowhere (ADR-0216).
  */
 import { cpus, freemem, hostname, loadavg, totalmem } from "node:os";
 import type { RunnerCapabilities } from "@perch/db";
 import {
   type ApiToRunnerMethod,
   apiToRunnerParams,
+  type EngineEvent,
   JSON_RPC_ERRORS,
   type JsonRpcMessage,
   type JsonRpcRequest,
   type JsonRpcResponse,
   jsonRpcMessageSchema,
+  RUNNER_MESSAGE_LIMIT,
   RUNNER_REPLACED_CLOSE,
   type RunnerInfo,
+  type RunnerNotification,
   type RunnerNotificationParams,
   type RunnerRegisterResult,
   type RunnerToApiMethod,
@@ -144,6 +151,31 @@ export function measureLoad(): RunnerNotificationParams<"runner.heartbeat">["loa
   };
 }
 
+function megabytes(bytes: number): string {
+  return `${Math.ceil(bytes / 104_857.6) / 10} MB`;
+}
+
+/**
+ * Something an engine said that is more than one message can hold, without the part that is: a round
+ * goes on, and a call in it is answered, or it would be waited for (ADR-0216).
+ */
+function shortened(event: EngineEvent, bytes: number): EngineEvent | null {
+  const note = `(${megabytes(bytes)}, too large to be shown here)`;
+  switch (event.type) {
+    case "text":
+      return { ...event, delta: note };
+    case "tool_call":
+    case "permission":
+      return { ...event, args: { note } };
+    case "tool_result":
+      return { type: event.type, id: event.id, output: note };
+    case "error":
+      return { ...event, message: note };
+    default:
+      return null;
+  }
+}
+
 export function connectRunner(options: RunnerClientOptions): RunnerClient {
   const log: RunnerLogger = options.log ?? (() => {});
   const kind = options.kind ?? "hosted";
@@ -251,14 +283,33 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     for (const handler of statusHandlers) handler(next);
   }
 
-  function send(message: JsonRpcMessage): void {
-    if (socket?.readyState === OPEN) socket.send(JSON.stringify(message));
+  /** Sends a message, unless it is too large: then nothing is sent, and its size is the answer. */
+  function send(message: JsonRpcMessage, on = socket): number | null {
+    const text = JSON.stringify(message);
+    // A character is three bytes at the most: only a long one has to be looked through.
+    const bytes = text.length * 3 > RUNNER_MESSAGE_LIMIT ? Buffer.byteLength(text) : 0;
+    if (bytes > RUNNER_MESSAGE_LIMIT) return bytes;
+    if (on?.readyState === OPEN) on.send(text);
+    return null;
+  }
+
+  function tell(notification: RunnerNotification): void {
+    const { method, params } = notification;
+    const bytes = send({ jsonrpc: "2.0", method, params });
+    if (bytes === null) return;
+    const event = method === "session.event" ? shortened(params.event, bytes) : null;
+    if (!event) {
+      log("error", "a message was too large to send", { method, bytes });
+      return;
+    }
+    const { session_id } = params as RunnerNotificationParams<"session.event">;
+    send({ jsonrpc: "2.0", method, params: { session_id, event } });
   }
 
   // Handler-originated notifications (fs.changed) and the ports watcher go out on the socket.
   notifier.subscribe((notification) => {
     if (notification.method === "ports.changed") ports = notification.params.ports.length;
-    send({ jsonrpc: "2.0", method: notification.method, params: notification.params });
+    tell(notification);
   });
   let stopPorts: (() => void) | null = null;
 
@@ -333,7 +384,10 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     heartbeatTimer = setInterval(heartbeat, result.heartbeat_ms);
     heartbeatTimer.unref?.();
     log("info", "registered", { runnerId, heartbeatMs: result.heartbeat_ms });
-    if (!stopPorts && options.portsIntervalMs !== 0) {
+    if (options.portsIntervalMs !== 0) {
+      // Begun again with every registration: the api knows nothing of the ports until it is told,
+      // and a watch says what there is once and then only what changes.
+      stopPorts?.();
       stopPorts = watchPorts(notifier.emit, {
         ...(services ? { list: () => services.ports.look() } : {}),
         ...(options.portsIntervalMs ? { intervalMs: options.portsIntervalMs } : {}),
@@ -343,11 +397,16 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     firstRegistration = null;
   }
 
-  function refuse(id: JsonRpcRequest["id"], code: number, message: string, data?: unknown): void {
-    send({ jsonrpc: "2.0", id, error: { code, message, ...(data === undefined ? {} : { data }) } });
-  }
-
-  async function dispatch(message: JsonRpcRequest): Promise<void> {
+  async function dispatch(message: JsonRpcRequest, from: WebSocket): Promise<void> {
+    const refuse = (
+      id: JsonRpcRequest["id"],
+      code: number,
+      message: string,
+      data?: unknown,
+    ): void => {
+      const error = { code, message, ...(data === undefined ? {} : { data }) };
+      send({ jsonrpc: "2.0", id, error }, from);
+    };
     const method = message.method;
     if (!Object.hasOwn(apiToRunnerParams, method)) {
       refuse(message.id, JSON_RPC_ERRORS.methodNotFound, `unknown method ${method}`);
@@ -401,7 +460,14 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     if (!saidBusy) heartbeat();
     try {
       const result = await handler(params);
-      send({ jsonrpc: "2.0", id: message.id, result: result ?? null });
+      const bytes = send({ jsonrpc: "2.0", id: message.id, result: result ?? null }, from);
+      if (bytes !== null) {
+        refuse(
+          message.id,
+          JSON_RPC_ERRORS.tooLarge,
+          `the answer to ${method} is ${megabytes(bytes)}, more than the ${megabytes(RUNNER_MESSAGE_LIMIT)} one can be`,
+        );
+      }
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       log("error", "handler failed", { method, error: err.message });
@@ -426,7 +492,7 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     } else entry.resolve(response.result);
   }
 
-  function onMessage(text: string): void {
+  function onMessage(text: string, from: WebSocket): void {
     let message: JsonRpcMessage;
     try {
       message = jsonRpcMessageSchema.parse(JSON.parse(text));
@@ -436,7 +502,7 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     }
     if ("method" in message) {
       if ("id" in message) {
-        dispatch(message).catch((error: unknown) =>
+        dispatch(message, from).catch((error: unknown) =>
           log("error", "dispatch failed", { error: String(error) }),
         );
       }
@@ -486,7 +552,7 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
       });
     };
     ws.onmessage = (event) => {
-      onMessage(typeof event.data === "string" ? event.data : "");
+      onMessage(typeof event.data === "string" ? event.data : "", ws);
     };
     ws.onerror = () => {
       // The close event that follows carries the outcome.

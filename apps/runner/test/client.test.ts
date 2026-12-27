@@ -312,6 +312,76 @@ describe("runner client (task 1.1)", () => {
     await client.close();
   });
 
+  test("an answer goes back on the connection its request came on, or nowhere", async () => {
+    const api = fakeApi({ heartbeatMs: 1_000 });
+    let answer: (said: string) => void = () => {};
+    const client = connectRunner({
+      apiUrl: api.url,
+      token: "prt_ok",
+      reconnect: { minMs: 10, maxMs: 20 },
+      portsIntervalMs: 0,
+      handlers: { exec: () => new Promise((resolve) => (answer = resolve)) },
+    });
+    try {
+      await client.registered();
+      const params = { workspace_id: WS, user_id: OWNER, command: "make", timeout: 5_000 };
+      void api.request("exec", params);
+      await Bun.sleep(50);
+      api.socket().close(1012, "api restarting");
+      await api.waitFor(() => api.registrations.length >= 2 && client.status === "online");
+      answer("too late");
+      // One after it, so that what was not sent has had its turn.
+      expect((await api.request("nope", params)).error?.code).toBe(-32601);
+      expect(api.responses.map((one) => one.result)).toEqual([undefined]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("what an engine says that no message can hold is left out, and the round goes on", async () => {
+    const api = fakeApi({ heartbeatMs: 3_600_000 });
+    const root = mkdtempSync(join(tmpdir(), "perch-large-"));
+    const fixture = join(import.meta.dir, "fixtures", "acp-agent.ts");
+    const client = connectRunner({
+      apiUrl: api.url,
+      token: "prt_ok",
+      portsIntervalMs: 0,
+      reconnect: false,
+      handlerOptions: {
+        projects: { root },
+        sessions: {
+          agents: { fake: { name: "Fake", command: process.execPath, args: [fixture] } },
+          defaultAgent: "fake",
+        },
+      },
+    });
+    type Said = { type: string; id?: string; delta?: string; output?: string; diff?: unknown };
+    const said = () =>
+      api.notifications
+        .filter((one) => one.method === "session.event")
+        .map((one) => (one.params as { event: Said }).event);
+    try {
+      await client.registered();
+      const project = "0190f2d0-0000-7000-8000-0000000000dd";
+      const session_id = "0190f2d0-0000-7000-8000-0000000000ee";
+      const asked = { workspace_id: WS, user_id: OWNER, session_id };
+      mkdirSync(join(root, WS, project), { recursive: true });
+      const model = { provider: "engine", modelId: "default" };
+      const created = { ...asked, project, engine: "acp", model, mode: "build" };
+      expect((await api.request("session.create", created)).error).toBeUndefined();
+      await api.request("session.send", { ...asked, turn: { text: "Write a very large file" } });
+      await api.waitFor(() => said().some((one) => one.type === "done"), 15_000);
+      const result = said().find((one) => one.type === "tool_result");
+      expect(result).toMatchObject({ id: "call_large" });
+      expect(result?.output).toMatch(/^\(16(\.\d)? MB, too large to be shown here\)$/);
+      expect(result?.diff).toBeUndefined();
+      expect(said()).toContainEqual({ type: "text", delta: "Written." });
+    } finally {
+      await client.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   test("an api that is down for longer than the refusal limit is waited for, not given up on", async () => {
     const api = fakeApi();
     const client = connectRunner({

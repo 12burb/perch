@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { schema } from "@perch/db";
-import type { BusEvent } from "@perch/events";
-import { connectRunner } from "@perch/runner";
+import { type BusEvent, JSON_RPC_ERRORS } from "@perch/events";
+import { connectRunner, type RunnerHandlers } from "@perch/runner";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { insertProject } from "../src/repos/projects.ts";
@@ -20,6 +20,7 @@ import {
   RUNNER_TOKEN_TTL_MS,
   revokeRunnerToken,
   runnerCall,
+  runnerError,
 } from "../src/services/runners.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -149,6 +150,115 @@ describe("runner control channel (task 1.1)", () => {
     await until(() => events.some((e) => e.type === "runner.offline"), 3_000);
     expect((await runnerRow(runner.id)).status).toBe("offline");
     expect(booted.runnerChannel.size).toBe(0);
+  });
+
+  /** A runner of this test's own, answering with `handlers`, and the link the api has to it. */
+  async function answering(name: string, handlers: RunnerHandlers) {
+    const runner = await createRunner(booted.db.db, { workspaceId, kind: "hosted", name });
+    const { token } = await mintRunnerToken(booted.db.db, runner.id);
+    const client = connectRunner({
+      apiUrl: running.url,
+      token,
+      name,
+      kind: "hosted",
+      reconnect: { minMs: 20, maxMs: 50 },
+      portsIntervalMs: 0,
+      handlers,
+    });
+    await client.registered();
+    const link = () => {
+      const live = booted.runners.get(runner.id)?.link;
+      if (!live) throw new Error("no link");
+      return live;
+    };
+    return { runner, client, link };
+  }
+
+  test("an answer that is too large fails its own call, and takes nobody else's with it", async () => {
+    const big = "x".repeat(1024 * 1024);
+    const { runner, client, link } = await answering("large", {
+      "fs.list": async () => ({ entries: Array.from({ length: 20 }, () => big) }),
+      "ports.list": async () => {
+        await Bun.sleep(500);
+        return { ports: [] };
+      },
+    });
+    try {
+      const first = link();
+      const asked = { workspace_id: workspaceId, user_id: workspaceId };
+      const others = first.call("ports.list", asked);
+      const refused = await first
+        .call("fs.list", { ...asked, project: workspaceId, path: "" })
+        .catch((e: unknown) => e);
+      expect((refused as { code: number }).code).toBe(JSON_RPC_ERRORS.tooLarge);
+      expect((refused as Error).message).toMatch(/fs\.list is 20\.1 MB, more than/);
+      expect(runnerError(refused)).toMatchObject({
+        code: "upstream_failed",
+        details: { reason: "too_large" },
+      });
+      expect(await others).toEqual({ ports: [] });
+      expect(booted.runners.get(runner.id)?.link).toBe(first);
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("an answer belongs to the call of the connection it was asked on", async () => {
+    const { runner, client, link } = await answering("late", {
+      exec: async ({ command, timeout }) => {
+        await Bun.sleep(timeout);
+        return command;
+      },
+    });
+    try {
+      const asked = { workspace_id: workspaceId, user_id: workspaceId };
+      const before = link();
+      const first = before
+        .call("exec", { ...asked, command: "one", timeout: 700 })
+        .catch((e: Error) => e.message);
+      await Bun.sleep(100);
+      await before.close();
+      expect(await first).toBe("the runner connection closed");
+      await until(() => (booted.runners.get(runner.id)?.link ?? before) !== before, 3_000);
+      // Under way when the answer to the first one comes, and the first of its own connection too.
+      expect(await link().call("exec", { ...asked, command: "two", timeout: 1_200 })).toBe("two");
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("what listens on a runner is known again after it reconnects, and is not news", async () => {
+    const runner = await createRunner(booted.db.db, { workspaceId, kind: "hosted", name: "ports" });
+    const { token } = await mintRunnerToken(booted.db.db, runner.id);
+    const news: number[] = [];
+    const off = booted.bus.subscribe("preview.port_detected", (event) => {
+      if (event.payload.runnerId === runner.id) news.push(event.payload.port);
+    });
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("up") });
+    const port = server.port ?? 0;
+    const client = connectRunner({
+      apiUrl: running.url,
+      token,
+      name: "ports",
+      kind: "hosted",
+      reconnect: { minMs: 20, maxMs: 50 },
+      portsIntervalMs: 100,
+    });
+    const listed = () =>
+      (booted.runners.get(runner.id)?.ports ?? []).some((one) => one.port === port);
+    try {
+      await client.registered();
+      await until(listed, 3_000);
+      const before = booted.runners.get(runner.id)?.link;
+      await before?.close();
+      await until(() => (booted.runners.get(runner.id)?.link ?? before) !== before, 3_000);
+      await until(listed, 3_000);
+      expect(news.filter((one) => one === port).length).toBeLessThanOrEqual(1);
+    } finally {
+      off();
+      await client.close();
+      server.stop(true);
+    }
   });
 
   test("a call on a link whose socket has closed fails at once, not at its timeout", async () => {

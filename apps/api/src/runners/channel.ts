@@ -71,6 +71,11 @@ type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => vo
 class WsRunnerLink implements RunnerLink {
   private readonly handlers = new Set<(notification: RunnerNotification) => void>();
   private readonly pending = new Map<string, Pending>();
+  /**
+   * Whose requests these are, and part of every id: a runner that was still at work when an earlier
+   * connection ended may answer on this one, and that answer is to none of these (ADR-0216).
+   */
+  private readonly name = crypto.randomUUID();
   private seq = 0;
   private closed = false;
 
@@ -93,7 +98,7 @@ class WsRunnerLink implements RunnerLink {
     params: RunnerCallParams<M>,
     options: RunnerCallOptions = {},
   ): Promise<unknown> {
-    const id = `${++this.seq}`;
+    const id = `${this.name}:${++this.seq}`;
     const timeoutMs = options.timeoutMs ?? this.requestTimeoutMs;
     const cap = await mintCap(this.capSecret, {
       ws: params.workspace_id,

@@ -552,6 +552,13 @@ export type RunnerRegisterResult = z.infer<typeof runnerRegisterResultSchema>;
  */
 export const RUNNER_REPLACED_CLOSE = 4409;
 
+/**
+ * The largest message a runner sends on its control socket. The api's end closes on one of 16 MB, and
+ * with it goes what everybody else has under way there, so an answer that is larger is an error for
+ * the call that asked and for no other (ADR-0216).
+ */
+export const RUNNER_MESSAGE_LIMIT = 15 * 1024 * 1024;
+
 /** Heartbeat period the api asks for; three missed heartbeats close the connection. */
 export const RUNNER_HEARTBEAT_MS = 15_000;
 /** A runner must register this soon after the socket opens. */
@@ -871,6 +878,8 @@ export const JSON_RPC_ERRORS = {
   forbidden: -32003,
   /** Perch: a write was based on a file that has changed since (ADR-0207). */
   conflict: -32409,
+  /** Perch: the answer is more than one message can hold (ADR-0216). */
+  tooLarge: -32413,
   /** Perch: policy engine denied the request (exec, git push, …). */
   policyViolation: -32451,
 } as const;
