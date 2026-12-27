@@ -9,7 +9,7 @@ import type { WsServerEnvelope } from "@perch/events";
 // The pure diff helpers, not the schema barrel: it would bring Zod into the bundle (ADR-0079).
 import { parseHunks } from "@perch/events/diff";
 import { Badge, Button, Dialog, Input, t } from "@perch/ui";
-import { Composer } from "@perch/ui/composer";
+import { Composer, draftKeyOf } from "@perch/ui/composer";
 import { type DiffDecisionKind, type DiffFileView, DiffView } from "@perch/ui/diff";
 import {
   type CodeBlock,
@@ -838,7 +838,7 @@ export function SessionPane(props: SessionPaneProps) {
               </ul>
             ) : null}
             <Composer
-              draftKey={`session:${sessionId}`}
+              draftKey={draftKeyOf(me.data?.id ?? "", `session:${sessionId}`)}
               placeholder={t("session.composerPlaceholder")}
               label={t("session.composerLabel")}
               onSend={send}

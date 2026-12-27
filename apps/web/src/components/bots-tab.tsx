@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { shownRows } from "../lib/paged.ts";
 import { botsQuery } from "../lib/queries.ts";
+import { AppLink } from "./app-link.tsx";
 
 const LINK = "text-sm text-accent underline-offset-2 hover:underline";
 
@@ -45,13 +46,13 @@ export default function BotsTab(props: { workspaceId: string; workspaceSlug: str
               <span className="text-sm text-fg-muted">@{bot.handle}</span>
               {bot.visibility === "workspace" ? <Badge>{t("forge.shared")}</Badge> : null}
               {bot.status === "active" ? null : <Badge tone="warning">{t("forge.paused")}</Badge>}
-              <a
+              <AppLink
                 className={`ml-auto ${LINK}`}
                 href={`/${props.workspaceSlug}/settings#bot-${bot.id}`}
                 aria-label={t("forge.openBot", { name: bot.name })}
               >
                 {t("forge.open")}
-              </a>
+              </AppLink>
             </li>
           ))}
         </ul>
@@ -61,9 +62,9 @@ export default function BotsTab(props: { workspaceId: string; workspaceSlug: str
           {t("ui.showMore", { count: shown.hidden })}
         </Button>
       ) : null}
-      <a className={`self-start ${LINK}`} href={forge}>
+      <AppLink className={`self-start ${LINK}`} href={forge}>
         {t("forge.make")}
-      </a>
+      </AppLink>
     </div>
   );
 }

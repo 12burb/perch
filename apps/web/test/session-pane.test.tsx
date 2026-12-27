@@ -26,7 +26,12 @@ afterAll(() => {
 /** What the transcript's code block holds. */
 const APPLIED = { code: "applied", path: "a.ts" };
 let block = APPLIED;
-mock.module("@perch/ui/composer", () => ({ Composer: () => <textarea aria-label="composer" /> }));
+mock.module("@perch/ui/composer", () => ({
+  ...composer,
+  Composer: (props: { draftKey: string }) => (
+    <textarea aria-label="composer" name={props.draftKey} />
+  ),
+}));
 mock.module("@perch/ui", () => ({ ...ui, Dialog: PlainDialog }));
 mock.module("@perch/ui/diff", () => ({
   DiffView: (props: {
@@ -144,6 +149,8 @@ async function leave(page: Awaited<ReturnType<typeof pane>>): Promise<void> {
 test("its owner has the composer, and the prompts are theirs to answer", async () => {
   const page = await pane({ me: "ann" });
   expect(page.all("textarea")).toHaveLength(1);
+  // What is half written in it is kept under its author.
+  expect(page.all("textarea")[0]?.getAttribute("name")).toBe("ann/session:s");
   expect(page.all("section")).toHaveLength(0);
   expect(page.all("pre")[0]?.textContent).toBe("you restore");
   await leave(page);
