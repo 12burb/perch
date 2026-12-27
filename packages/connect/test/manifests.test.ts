@@ -119,6 +119,11 @@ ${rest}`;
     const withHosts = await checkManifest(gitea("git_hosts: [git.example.com]"));
     expect(withHosts.notes).toEqual([]);
     expect(reportLines(withHosts).join("\n")).not.toContain("git_hosts");
+    // A key in a header of its own, and an MCP server beside it: that one is sent a bearer.
+    const keyed = await checkManifest(
+      gitea("git_hosts: [git.example.com]\ntoken_header: x-api-key\nmcp_url: https://x.test/mcp"),
+    );
+    expect(keyed.notes.map((one) => one.field)).toEqual(["mcp_token_header"]);
     // A file that is not a manifest has one thing wrong with it, and that is enough.
     expect((await checkManifest("id: x")).notes).toEqual([]);
   });

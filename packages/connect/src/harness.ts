@@ -249,6 +249,16 @@ export async function checkManifest(source: string, id?: string): Promise<Manife
         "none named, so a connection made with this cannot clone, push or open pull requests; a git host needs them",
     });
   }
+  if (
+    manifest.mcp_url &&
+    manifest.token_header.toLowerCase() !== "authorization" &&
+    manifest.mcp_token_header.toLowerCase() === "authorization"
+  ) {
+    notes.push({
+      field: "mcp_token_header",
+      message: `not named, so the MCP server is sent the token as Authorization: Bearer, not in ${manifest.token_header}; name it if that server wants it there too`,
+    });
+  }
 
   return {
     id: manifest.id,

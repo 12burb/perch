@@ -15,9 +15,9 @@ import {
   type OauthClient,
   schema,
 } from "@perch/db";
-import { and, asc, eq, isNull, or } from "drizzle-orm";
+import { and, asc, eq, isNull, ne, notExists, or, sql } from "drizzle-orm";
 
-const { connectionGrants, connections, oauthClients } = schema;
+const { codingSessions, connectionGrants, connections, oauthClients } = schema;
 
 export async function insertConnection(
   db: Db,
@@ -57,6 +57,27 @@ export function listConnections(
       ),
     )
     .orderBy(asc(connections.provider), asc(connections.createdAt));
+}
+
+/**
+ * Every connection in a workspace, whoever's it is, oldest first: for giving out names that no two
+ * a caller can have together share. Nobody is shown this list.
+ */
+export function allConnections(db: Db, workspaceId: string): Promise<Connection[]> {
+  return db
+    .select()
+    .from(connections)
+    .where(eq(connections.workspaceId, workspaceId))
+    .orderBy(asc(connections.createdAt), asc(connections.id));
+}
+
+/** Gives a connection its MCP server's name, unless it already has one. */
+export async function nameConnectionServer(db: Db, id: string, name: string): Promise<void> {
+  const named: ConnectionMetadata = { serverName: name };
+  await db
+    .update(connections)
+    .set({ metadata: sql`${connections.metadata} || ${sql.param(named, connections.metadata)}` })
+    .where(and(eq(connections.id, id), sql`${connections.metadata} ->> 'serverName' is null`));
 }
 
 export async function getConnection(db: Db, id: string): Promise<Connection | null> {
@@ -109,6 +130,51 @@ export function listGrants(db: Db, connectionId: string): Promise<ConnectionGran
     .from(connectionGrants)
     .where(eq(connectionGrants.connectionId, connectionId))
     .orderBy(asc(connectionGrants.createdAt));
+}
+
+/** The one grant a subject has on a connection, when it has one. */
+export async function findGrant(
+  db: Db,
+  connectionId: string,
+  subjectType: GrantSubject,
+  subjectId: string,
+): Promise<ConnectionGrant | null> {
+  const [row] = await db
+    .select()
+    .from(connectionGrants)
+    .where(
+      and(
+        eq(connectionGrants.connectionId, connectionId),
+        eq(connectionGrants.subjectType, subjectType),
+        eq(connectionGrants.subjectId, subjectId),
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
+/** What a session was granted, which is over when it is. */
+export async function deleteSessionGrants(db: Db, sessionId: string): Promise<void> {
+  await db
+    .delete(connectionGrants)
+    .where(
+      and(eq(connectionGrants.subjectType, "session"), eq(connectionGrants.subjectId, sessionId)),
+    );
+}
+
+/** The grants of sessions that have ended, or are no longer there at all. */
+export async function deleteEndedSessionGrants(db: Db): Promise<number> {
+  const open = db
+    .select({ id: codingSessions.id })
+    .from(codingSessions)
+    .where(
+      and(eq(codingSessions.id, connectionGrants.subjectId), ne(codingSessions.status, "ended")),
+    );
+  const rows = await db
+    .delete(connectionGrants)
+    .where(and(eq(connectionGrants.subjectType, "session"), notExists(open)))
+    .returning({ id: connectionGrants.id });
+  return rows.length;
 }
 
 export async function upsertGrant(
@@ -215,7 +281,7 @@ export function workspaceConnections(db: Db, workspaceId: string): Promise<Conne
     .select()
     .from(connections)
     .where(and(eq(connections.workspaceId, workspaceId), eq(connections.ownerType, "workspace")))
-    .orderBy(asc(connections.provider));
+    .orderBy(asc(connections.provider), asc(connections.createdAt));
 }
 
 /** When this connection's token was last swapped for a new one (task 3.11). */

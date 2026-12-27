@@ -150,7 +150,7 @@ export type BotsDeps = {
   /** The search endpoint a bot's web_search uses, when this Perch has one. */
   search?: { url: string; key: string | undefined } | undefined;
   /** Whether an attached connection is this bot's to use (spec §3.5; task 3.6). */
-  connections?: Pick<ConnectionsService, "mayUse"> | undefined;
+  connections?: Pick<ConnectionsService, "mayUse" | "serverNames"> | undefined;
   /** The gateway an attached MCP server is reached through; the credential stays in the vault. */
   mcp?: Pick<McpGateway, "tools" | "call"> | undefined;
   /** The MCP servers a runner hosts itself, which a bot attaches like any other (task 3.24). */
@@ -671,6 +671,7 @@ export class BotsService {
     const wanted = bot.spec.mcp ?? [];
     if (wanted.length === 0 || !this.deps.connections || !this.deps.mcp) return {};
     const rows = await workspaceConnections(this.deps.db, bot.workspaceId);
+    const names = await this.deps.connections.serverNames(bot.workspaceId);
     const servers: AttachedServer[] = [];
     // The runner-local ones, which a spec names by id like anything else (task 3.24).
     const local = this.deps.localMcp ? await listMcpServers(this.deps.db, bot.workspaceId) : [];
@@ -723,6 +724,7 @@ export class BotsService {
       }
       const connection =
         rows.find((row) => row.id === entry.connection) ??
+        rows.find((row) => names.get(row.id) === entry.connection) ??
         rows.find((row) => row.provider === entry.connection);
       if (!connection) continue;
       const may = await this.deps.connections.mayUse({
@@ -750,7 +752,8 @@ export class BotsService {
         return [];
       });
       servers.push({
-        provider: connection.provider,
+        // Its server's name, so that two connections to one provider are two sets of tools.
+        provider: names.get(connection.id) ?? connection.provider,
         tools: upstream.map((one) => ({ name: one.name, description: one.description })),
         needsPerson: (name: string) => needs.has(name),
         // A span per tool the bot actually calls (task 3.22): the name and the provider, never

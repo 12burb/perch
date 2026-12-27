@@ -8,7 +8,11 @@
  * connection's delegated token, and a server downstream, carrying nothing at all.
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {
+  StreamableHTTPClientTransport,
+  StreamableHTTPError,
+} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { McpError as ProtocolError } from "@modelcontextprotocol/sdk/types.js";
 
 export type UpstreamTool = {
   name: string;
@@ -16,9 +20,18 @@ export type UpstreamTool = {
   inputSchema?: unknown;
 };
 
+/**
+ * Why there is no result. `refused` is the provider's answer: an error of the protocol's, or an HTTP
+ * status that says no. `unreachable` is no answer of any use. `timed_out` is Perch that stopped
+ * waiting, and says nothing about whether the provider did the thing.
+ */
+export type McpFailure = "refused" | "unreachable" | "timed_out";
+
 export class McpError extends Error {
   constructor(
     message: string,
+    readonly failure: McpFailure = "unreachable",
+    /** The HTTP status the provider said no with, when that is how it said it. */
     readonly status?: number,
   ) {
     super(message);
@@ -26,41 +39,114 @@ export class McpError extends Error {
   }
 }
 
+/** What went wrong on a client's server, sorted into the three that matter to whoever asked. */
+export function mcpFailure(error: unknown, client?: Client): McpError {
+  if (error instanceof McpError) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof StreamableHTTPError) {
+    const status = error.code ?? -1;
+    return status >= 400 && status < 500
+      ? new McpError(message, "refused", status)
+      : new McpError(message);
+  }
+  // The SDK raises the same error for an answer with an error in it, for a request it gave up on and
+  // for a connection that closed. Only the first is the provider's: the second carries its own
+  // limit, and by the third the client has let go of its transport.
+  if (error instanceof ProtocolError && (!client || client.transport)) {
+    const gaveUp = (error.data as { timeout?: unknown } | undefined)?.timeout !== undefined;
+    return new McpError(message, gaveUp ? "unreachable" : "refused");
+  }
+  return new McpError(message);
+}
+
 export type UpstreamOptions = {
   url: string;
-  /** The connection's token. It goes in this header and is never seen downstream. */
-  token?: string | null;
-  /** Extra headers a provider's MCP server asks for. */
+  /** The connection's token (`mcpTokenHeaders`), never seen downstream, and what else is asked for. */
   headers?: Record<string, string>;
-  timeoutMs?: number;
   /** What makes the requests, when the server's URL is one the platform's fetch may not follow. */
   fetch?: (input: string, init?: RequestInit) => Promise<Response>;
 };
 
+/** How long saying goodbye to a provider may take before the connection is dropped all the same. */
+const GOODBYE_MS = 5_000;
+
 /**
  * A client on the upstream server, already initialised. The caller closes it: one connection per
  * request keeps a slow provider from holding a pool hostage, which a skeleton can afford.
+ *
+ * Closing it first lets a cancellation out that is still on its way, then ends the session the
+ * provider keeps for it (`DELETE` with its id), which the SDK leaves to whoever opened it: a client
+ * per request would otherwise leave a session there per request.
  */
 export async function openUpstream(options: UpstreamOptions): Promise<Client> {
-  const headers: Record<string, string> = { ...options.headers };
-  if (options.token) headers.authorization = `Bearer ${options.token}`;
   const client = new Client({ name: "perch", version: "1" }, { capabilities: {} });
-  const call = options.fetch;
+  const call = options.fetch ?? ((input: string, init?: RequestInit) => fetch(input, init));
   const transport = new StreamableHTTPClientTransport(new URL(options.url), {
-    requestInit: { headers },
-    ...(call
-      ? { fetch: (input: string | URL, init?: RequestInit) => call(String(input), init) }
-      : {}),
+    requestInit: { headers: { ...options.headers } },
+    // Bun ends a request that has been quiet for five minutes; a tool may take longer than that, and
+    // whoever asked has a limit of their own.
+    fetch: (input: string | URL, init?: RequestInit) =>
+      call(String(input), { ...init, timeout: false } as RequestInit),
   });
+  const said = new Set<Promise<unknown>>();
+  const send = transport.send.bind(transport);
+  transport.send = (message, sendOptions) => {
+    const sent = send(message, sendOptions);
+    if ("method" in message && !("id" in message)) {
+      const done = sent.catch(() => undefined).finally(() => said.delete(done));
+      said.add(done);
+    }
+    return sent;
+  };
+  const drop = client.close.bind(client);
+  client.close = async () => {
+    const goodbye = Promise.all(said)
+      .then(() => transport.terminateSession())
+      .catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const enough = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, GOODBYE_MS);
+    });
+    await Promise.race([goodbye, enough]);
+    clearTimeout(timer);
+    await drop();
+  };
   try {
     await client.connect(transport);
   } catch (error) {
     // Never repeat the request: its headers carry the token.
-    throw new McpError(
-      `could not reach ${options.url}: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    throw mcpFailure(error);
   }
   return client;
+}
+
+/**
+ * One tool call that has `timeoutMs` to answer. When it does not, the provider is told to stop and
+ * the error says so; the call may have been carried out all the same.
+ */
+export async function callUpstreamTool(
+  client: Client,
+  input: { tool: string; args: Record<string, unknown>; timeoutMs: number },
+): Promise<Awaited<ReturnType<Client["callTool"]>>> {
+  const limit = new AbortController();
+  const timer = setTimeout(
+    () => limit.abort("Perch stopped waiting for the answer"),
+    input.timeoutMs,
+  );
+  try {
+    return await client.callTool({ name: input.tool, arguments: input.args }, undefined, {
+      signal: limit.signal,
+      // The SDK's own limit of a minute stays out of the way of this one.
+      timeout: input.timeoutMs + 60_000,
+    });
+  } catch (error) {
+    if (limit.signal.aborted) {
+      throw new McpError(`no answer in ${Math.round(input.timeoutMs / 1000)} s`, "timed_out");
+    }
+    throw mcpFailure(error, client);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -166,14 +252,32 @@ export async function openLocal(stream: LineStream): Promise<Client> {
   return client;
 }
 
-/** What the upstream says it can do, as plain data. */
+/** Far more pages than any provider has: past it, its list is going round in circles. */
+const MAX_PAGES = 200;
+
+/** What the upstream says it can do, every page of it, as plain data. */
 export async function listUpstreamTools(client: Client): Promise<UpstreamTool[]> {
-  const answer = await client.listTools();
-  return answer.tools.map((tool) => ({
-    name: tool.name,
-    ...(tool.description ? { description: tool.description } : {}),
-    ...(tool.inputSchema ? { inputSchema: tool.inputSchema } : {}),
-  }));
+  const tools: UpstreamTool[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await client.listTools(cursor ? { cursor } : undefined).catch((error) => {
+      throw mcpFailure(error, client);
+    });
+    for (const tool of page.tools) {
+      tools.push({
+        name: tool.name,
+        ...(tool.description ? { description: tool.description } : {}),
+        ...(tool.inputSchema ? { inputSchema: tool.inputSchema } : {}),
+      });
+    }
+    cursor = page.nextCursor;
+    if (cursor && (seen.has(cursor) || seen.size >= MAX_PAGES)) {
+      throw new McpError("its list of tools does not end");
+    }
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  return tools;
 }
 
 /**

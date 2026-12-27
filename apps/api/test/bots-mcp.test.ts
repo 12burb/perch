@@ -683,4 +683,54 @@ describe("MCP attach for bots (task 3.6)", () => {
     expect(called).toEqual([]);
     expect((await getBotToolCall(booted.db.db, parked.id))?.status).toBe("pending");
   }, 60_000);
+
+  test("two connections to one provider are two sets of tools, each on its own", async () => {
+    const second = (await call(`/api/workspaces/${ws}/connections`, robin.cookie, {
+      method: "POST",
+      json: {
+        kind: "token",
+        provider: "github",
+        owner_type: "workspace",
+        token: PAT,
+        api_base: upstreamUrl,
+        mcp_url: `${upstreamUrl}/mcp`,
+      },
+    })) as { status: number; body: { id: string } };
+    expect(second.status).toBe(201);
+    const granted = await call(
+      `/api/workspaces/${ws}/connections/${second.body.id}/grants`,
+      robin.cookie,
+      {
+        method: "POST",
+        json: { subject_type: "bot", subject_id: botId, allowed_tools: ["create_issue"] },
+      },
+    );
+    expect(granted.status).toBe(201);
+    const bot = (await call(`/api/workspaces/${ws}/bots/${botId}`, robin.cookie)) as {
+      body: { spec: Record<string, unknown> };
+    };
+    const patched = await call(`/api/workspaces/${ws}/bots/${botId}`, robin.cookie, {
+      method: "PATCH",
+      json: {
+        // The second one goes by its server's name, as well as by its id.
+        spec: {
+          ...bot.body.spec,
+          mcp: [{ connection: connectionId }, { connection: "github-octocat" }],
+        },
+      },
+    });
+    expect(patched.status, patched.text).toBe(200);
+    asked.length = 0;
+    called.length = 0;
+    script = [
+      { tool: "mcp__github-octocat__create_issue", args: { title: "on the other one" } },
+      { text: "Opened." },
+    ];
+    await say("<@scout> open it on the other account");
+    await booted.bots.settled();
+    expect(asked[0]).toContain('"mcp__github__list_issues"');
+    expect(asked[0]).toContain('"mcp__github-octocat__create_issue"');
+    // The first one's grant wants a person for this tool; the second one's does not.
+    expect(called).toEqual([{ name: "create_issue", args: { title: "on the other one" } }]);
+  }, 60_000);
 });
