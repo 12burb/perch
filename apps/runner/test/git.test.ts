@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -54,6 +55,12 @@ function git(cwd: string, ...args: string[]): string {
   const result = Bun.spawnSync(["git", ...args], { cwd });
   if (result.exitCode !== 0) throw new Error(result.stderr.toString());
   return result.stdout.toString().trim();
+}
+
+/** A merge by hand. It says who does it: without a name git stops before it has compared a line. */
+function mergeOf(cwd: string, branch: string) {
+  const who = ["-c", "user.name=x", "-c", "user.email=x@x"];
+  return Bun.spawnSync(["git", ...who, "merge", branch], { cwd });
 }
 
 describe("git methods (task 1.5)", () => {
@@ -160,7 +167,7 @@ describe("git methods (task 1.5)", () => {
     await gitBranch(opts, { ...ctx, name: "main" });
     writeFileSync(join(dir, "a.txt"), "ours\n");
     await gitCommit(opts, { ...ctx, message: "ours", author });
-    expect(Bun.spawnSync(["git", "merge", "other"], { cwd: dir }).exitCode).not.toBe(0);
+    expect(mergeOf(dir, "other").exitCode).not.toBe(0);
     writeFileSync(join(dir, "a.txt"), "both\n");
     await expect(
       gitCommit(opts, { ...ctx, message: "settled", author, paths: ["a.txt"] }),
@@ -269,8 +276,25 @@ describe("what a session left in its worktree (ADR-0203)", () => {
     git(path, "checkout", "-q", branch);
     writeFileSync(join(path, "a.txt"), "ours\n");
     expect((await commit(branch)).commit).not.toBeNull();
-    expect(Bun.spawnSync(["git", "merge", "elsewhere"], { cwd: path }).exitCode).not.toBe(0);
+    expect(mergeOf(path, "elsewhere").exitCode).not.toBe(0);
     await expect(commit(branch)).rejects.toThrow(/a\.txt.*conflict/);
+  }, 30_000);
+
+  test("is not all changed where git writes files with other line endings than it keeps", async () => {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy() };
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    await gitCommit(opts, { ...ctx, message: "first", author });
+    // What Git for Windows is set to when nobody says otherwise.
+    git(dir, "config", "core.autocrlf", "true");
+    const branch = "dawn/fix";
+    const { path } = await worktreeCreate(opts, { ...ctx, branch, base: "main" });
+    expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("one\r\n");
+    writeFileSync(join(path, "new.txt"), "new\r\n");
+    for (const merge_base of [true, false]) {
+      const { files } = await gitDiff(opts, { ...ctx, ref: "main", worktree: branch, merge_base });
+      expect(files).toEqual([{ path: "new.txt", additions: 1, deletions: 0, binary: false }]);
+    }
   }, 30_000);
 
   test("is compared with where its branch left the other, up to a size", async () => {
@@ -483,7 +507,7 @@ describe("landing a branch (task 3.15)", () => {
       });
     }
     // The directory is on the base, so it has what landed, and the edit is as it was.
-    expect(readFileSync(join(dir, "two.txt"), "utf8")).toBe("two\n");
+    expect(readFileSync(join(dir, "two.txt"), "utf8").trimEnd()).toBe("two");
     expect(git(dir, "status", "--porcelain")).toBe("M README.md");
     expect(readFileSync(join(dir, "README.md"), "utf8")).toContain("as I would have it");
     // Where it was replayed is gone again.
@@ -661,8 +685,14 @@ describe("what is in a worktree and nowhere else (ADR-0202)", () => {
     });
     // That one is other people's too, so there is nothing to commit for anybody in it.
     writeFileSync(join(dir, "a.txt"), "mine\n");
-    expect(await worktreeStatus(opts, { ...ctx, branch: "main", diff: true })).toEqual({
-      path: dir,
+    const { path: where, ...there } = await worktreeStatus(opts, {
+      ...ctx,
+      branch: "main",
+      diff: true,
+    });
+    // The same directory, however git spells it: on Windows a path has more than one name.
+    expect(realpathSync.native(where ?? "")).toBe(realpathSync.native(dir));
+    expect(there).toEqual({
       own: false,
       branch: "main",
       files: ["a.txt"],

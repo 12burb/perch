@@ -80,6 +80,9 @@ const PLUMBING = [
   "core.safecrlf=false",
 ];
 
+/** The same with the line endings git itself would store, for a comparison with what it did store. */
+const AS_COMMITTED = ["-c", "core.quotePath=false", "-c", "core.safecrlf=false"];
+
 /** A scratch directory of `user`'s, removed with their credentials, never root's (ADR-0171). */
 function removeScratch(user: RunAs, dir: string): void {
   asUserFs(user, () => rmSync(dir, { recursive: true, force: true }));
@@ -91,8 +94,9 @@ function git(
   user: RunAs,
   args: string[],
   env: Record<string, string> = {},
+  settings: readonly string[] = PLUMBING,
 ): Promise<string> {
-  return runGit([...PLUMBING, ...args], {
+  return runGit([...settings, ...args], {
     cwd: dir,
     env: cloneEnv(process.env, env),
     timeoutMs: 120_000,
@@ -105,12 +109,16 @@ function git(
  * The working tree as a tree object: everything `git add -A` would stage, into a scratch index the
  * member's git can write.
  */
-export async function snapshotTree(dir: string, user: RunAs = null): Promise<string> {
+export async function snapshotTree(
+  dir: string,
+  user: RunAs = null,
+  settings: readonly string[] = PLUMBING,
+): Promise<string> {
   const scratch = userTempDir(user, "perch-index-");
   const env = { GIT_INDEX_FILE: join(scratch, "index") };
   try {
-    await git(dir, user, ["add", "-A", "--", "."], env);
-    return (await git(dir, user, ["write-tree"], env)).trim();
+    await git(dir, user, ["add", "-A", "--", "."], env, settings);
+    return (await git(dir, user, ["write-tree"], env, settings)).trim();
   } finally {
     removeScratch(user, scratch);
   }
@@ -130,6 +138,19 @@ export async function checkpoint(
   ).trim();
   await git(dir, user, ["update-ref", checkpointRef(params.session_id, params.turn), commit]);
   return { git_ref: commit };
+}
+
+/**
+ * How a snapshot to compare with `from` is taken. A checkpoint is bytes, and is compared with bytes.
+ * A branch is what git stored, which on Windows is not what it wrote into the directory: byte for
+ * byte, every line of every file would be a change.
+ */
+async function comparable(dir: string, user: RunAs, from: string): Promise<readonly string[]> {
+  const commit = ["rev-parse", "--verify", "--quiet", "--end-of-options", `${from}^{commit}`];
+  const at = (await git(dir, user, commit).catch(() => "")).trim();
+  if (!at) return PLUMBING;
+  const found = ["for-each-ref", "--count=1", "--points-at", at, REF_BASE];
+  return (await git(dir, user, found)).trim() ? PLUMBING : AS_COMMITTED;
 }
 
 /**
@@ -257,7 +278,9 @@ export async function diffRange(
     !worktreeAt(options.root, params.workspace_id, params.project, params.worktree);
   const dir = repoDir(options.root, gone ? { ...params, worktree: undefined } : params);
   const branch = params.to ?? (gone ? `refs/heads/${params.worktree}` : undefined);
-  const to = branch ?? (await snapshotTree(dir, params.user_id));
+  const to =
+    branch ??
+    (await snapshotTree(dir, params.user_id, await comparable(dir, params.user_id, params.from)));
   const parted = ["merge-base", "--end-of-options", params.from, branch ?? "HEAD"];
   const from = params.mergeBase ? (await git(dir, params.user_id, parted)).trim() : params.from;
   const diff = await git(dir, params.user_id, [
