@@ -129,6 +129,8 @@ thread; when one was not sent, the message it answers says so in the channel as 
 - **In one chat.** In a new chat with a bot, the first message to arrive is the one the others hang
   off, so what is said before it has arrived waits for it, and an attachment whose upload ends later
   still joins it.
+- **After what it counts on.** Whoever picks a brain in a chat with a bot and then says something says it
+  to that brain: the message waits until the api has answered the choice.
 
 An attachment is uploaded first and is a message from then on; the upload itself is not kept.
 

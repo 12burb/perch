@@ -221,6 +221,25 @@ test("what is ready only once its chat has begun joins it", async () => {
   expect(api.stored[1]).toEqual({ text: "the file", root: outbox.rootOf(chat) });
 });
 
+test("what is said goes after the choice it counts on, whatever became of that", async () => {
+  const api = new FakeApi();
+  const outbox = new Outbox({ post: api.post, storage: null });
+  outbox.open("dana");
+  for (const settle of ["resolve", "reject"] as const) {
+    api.asked = [];
+    const choice = Promise.withResolvers<void>();
+    outbox.after("c", choice.promise);
+    outbox.say(said("on the new one"));
+    outbox.say(said("elsewhere", { channelId: "other" }));
+    await until(() => api.asked.length === 1);
+    await Bun.sleep(5);
+    expect(api.asked.map((one) => one.text)).toEqual(["elsewhere"]);
+    choice[settle]();
+    await until(() => api.asked.length === 2);
+    expect(api.asked[1]?.text).toBe("on the new one");
+  }
+});
+
 test("a chat that began in another tab is the one its other messages join here", async () => {
   const storage = new MemoryStorage();
   const there = new FakeApi();

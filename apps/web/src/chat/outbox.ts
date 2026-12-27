@@ -133,6 +133,8 @@ export class Outbox {
   private readonly running = new Set<string>();
   private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly failures = new Map<string, number>();
+  /** What a channel's next message waits for (`after`). */
+  private readonly first = new Map<string, Promise<unknown>>();
   /** The new chats that have started, and the message each began with. */
   private readonly roots = new Map<string, string>();
 
@@ -178,6 +180,19 @@ export class Outbox {
     // What waits for a connection is ahead of this one, so this is a try for all of them.
     this.release(input.channelId);
     return clientId;
+  }
+
+  /**
+   * What is said in a channel from here on counts on something that is being changed: it goes when
+   * that is settled, either way. Two requests sent at once arrive in no order anybody can rely on.
+   */
+  after(channelId: string, change: Promise<unknown>): void {
+    const settled = change
+      .catch(() => {})
+      .then(() => {
+        if (this.first.get(channelId) === settled) this.first.delete(channelId);
+      });
+    this.first.set(channelId, settled);
   }
 
   /** Sends one again, and whatever waits in its channel for the same reason. */
@@ -268,7 +283,10 @@ export class Outbox {
     this.running.add(channelId);
     clearTimeout(this.retries.get(channelId));
     try {
-      for (let next = this.next(channelId); next; next = this.next(channelId)) {
+      for (;;) {
+        while (this.first.has(channelId)) await this.first.get(channelId);
+        const next = this.next(channelId);
+        if (!next) return;
         const { clientId } = next;
         this.set(clientId, { state: "sending", reason: null });
         try {

@@ -15,7 +15,7 @@ import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { type BotRow, modelProfilesQuery } from "../lib/queries.ts";
 import { type OpenChat, openAtFirst, titleOf } from "./chats.ts";
 import { messagesQuery, widenChannel } from "./messages-query.ts";
-import { getOutbox } from "./sending.ts";
+import { getOutbox, NO_ANSWER_MS } from "./sending.ts";
 import { ChannelTranscript, type LinkedTo } from "./transcript.tsx";
 
 /** What the picker's row for older chats is called; no chat has an id like it. */
@@ -62,15 +62,20 @@ export function BotChat(props: {
   const picked = rootId ?? open.key ?? "";
 
   const pick = useMutation({
-    mutationFn: async (brain: string | null) =>
-      unwrap(
-        await api.PATCH("/api/workspaces/{ws}/bots/{bot}/install/{channel}", {
+    mutationFn: (brain: string | null) => {
+      const change = api
+        .PATCH("/api/workspaces/{ws}/bots/{bot}/install/{channel}", {
           params: {
             path: { ws: props.workspaceId, bot: props.bot.id, channel: props.channelId },
           },
           body: { brain },
-        }),
-      ),
+          signal: AbortSignal.timeout(NO_ANSWER_MS),
+        })
+        .then(unwrap);
+      // Whoever picks a brain and then says something says it to that one.
+      outbox.after(props.channelId, change);
+      return change;
+    },
     onSuccess: async () => {
       setError(null);
       await queryClient.invalidateQueries({

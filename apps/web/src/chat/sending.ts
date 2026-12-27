@@ -5,7 +5,7 @@ import { inChat } from "./chats.ts";
 import { Outbox, type Unsent } from "./outbox.ts";
 
 /** An answer that has not come by now is not coming: phones leave requests hanging for minutes. */
-const NO_ANSWER_MS = 30_000;
+export const NO_ANSWER_MS = 30_000;
 
 async function post(message: Unsent) {
   return unwrap(
