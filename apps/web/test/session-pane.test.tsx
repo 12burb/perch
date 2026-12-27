@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act } from "react";
 import { useActionQueue } from "../src/code/action-store.ts";
 import { editorFor, useEditorStore } from "../src/code/editor-store.ts";
 import { api } from "../src/lib/api.ts";
@@ -26,7 +27,14 @@ afterAll(() => {
 /** What the transcript's code block holds. */
 const APPLIED = { code: "applied", path: "a.ts" };
 let block = APPLIED;
-mock.module("@perch/ui/composer", () => ({ Composer: () => <textarea aria-label="composer" /> }));
+/** The composer's way to send. */
+let say: (text: string) => void | Promise<void> = () => {};
+mock.module("@perch/ui/composer", () => ({
+  Composer: (props: { onSend: typeof say }) => {
+    say = props.onSend;
+    return <textarea aria-label="composer" />;
+  },
+}));
 mock.module("@perch/ui", () => ({ ...ui, Dialog: PlainDialog }));
 mock.module("@perch/ui/diff", () => ({
   DiffView: (props: {
@@ -95,6 +103,16 @@ afterEach(() => {
 });
 
 let client = new QueryClient();
+const SESSION = {
+  id: "s",
+  user_id: "ann",
+  bot_id: null,
+  status: "idle",
+  mode: "build",
+  reasoning: "auto",
+  title: "Notes",
+  worktree: null,
+};
 
 async function pane(options: {
   me: string;
@@ -103,21 +121,21 @@ async function pane(options: {
   worktree?: string;
   onNeedOwnSession?: () => void;
   onOpenPath?: (path: string) => void;
+  /** Without it the session is asked for and has not come yet. */
+  loaded?: boolean;
 }) {
   client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
   client.setQueryData(meQuery.queryKey, { id: options.me } as never);
   client.setQueryData(membersQuery("w").queryKey, [{ user_id: "ann", name: "Ann" }] as never);
   client.setQueryData(botsQuery("w").queryKey, [{ id: "dawn", name: "Dawn" }] as never);
-  client.setQueryData(sessionQuery("s").queryKey, {
-    id: "s",
-    user_id: "ann",
-    bot_id: options.botId ?? null,
-    status: options.status ?? "idle",
-    mode: "build",
-    reasoning: "auto",
-    title: "Notes",
-    worktree: options.worktree ?? null,
-  } as never);
+  if (options.loaded !== false) {
+    client.setQueryData(sessionQuery("s").queryKey, {
+      ...SESSION,
+      bot_id: options.botId ?? null,
+      status: options.status ?? "idle",
+      worktree: options.worktree ?? null,
+    } as never);
+  }
   return mount(
     <QueryClientProvider client={client}>
       <SessionPane
@@ -172,6 +190,60 @@ test("a bot's session is said to be the bot's, not one that runs as the person w
 test("Stop stays everybody's", async () => {
   const page = await pane({ me: "bob", status: "running" });
   expect(page.all("button").some((one) => one.textContent === "Cancel")).toBe(true);
+  await leave(page);
+});
+
+test("Stop is there while a turn is on its way: its agent may take minutes to start", async () => {
+  const real = api.POST;
+  let taken = () => {};
+  const asked: string[] = [];
+  Reflect.set(api, "POST", async (route: string) => {
+    asked.push(route.slice(route.lastIndexOf("/")));
+    if (route.endsWith("/turns")) {
+      await new Promise<void>((resolve) => {
+        taken = resolve;
+      });
+    }
+    return { data: {}, response: new Response(null, { status: 200 }) };
+  });
+  const page = await pane({ me: "ann" });
+  try {
+    const stop = () => page.all("button").find((one) => one.textContent === "Cancel");
+    expect(stop()).toBeUndefined();
+    let sending: void | Promise<void>;
+    await act(async () => {
+      sending = say("hello");
+    });
+    await fire(button(page, "Cancel"), "onClick");
+    expect(asked).toEqual(["/turns", "/cancel"]);
+    await act(async () => {
+      taken();
+      await sending;
+    });
+    await settled(client);
+    expect(stop()).toBeUndefined();
+  } finally {
+    Reflect.set(api, "POST", real);
+    await leave(page);
+  }
+});
+
+test("the mode somebody picked before the session had loaded stays", async () => {
+  const get = api.GET;
+  Reflect.set(api, "GET", (route: string, ...rest: unknown[]) =>
+    route === "/api/sessions/{s}"
+      ? new Promise(() => {})
+      : Reflect.apply(get, api, [route, ...rest]),
+  );
+  const page = await pane({ me: "ann", loaded: false });
+  const plan = () => page.all("input").find((one) => one.value === "plan");
+  await fire(plan(), "onChange");
+  await act(async () => {
+    client.setQueryData(sessionQuery("s").queryKey, SESSION as never);
+  });
+  await settled(client);
+  expect(page.text()).toContain("Notes");
+  expect(plan()?.checked).toBe(true);
   await leave(page);
 });
 

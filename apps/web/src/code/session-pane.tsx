@@ -185,7 +185,11 @@ export function SessionPane(props: SessionPaneProps) {
     () => reduceTranscript(records, answers, knownStatus),
     [records, answers, knownStatus],
   );
-  const [mode, setMode] = useState<Mode>("build");
+  // The session's own until somebody picks one, which can be before it has loaded.
+  const [picked, setMode] = useState<Mode | null>(null);
+  const mode = picked ?? session.data?.mode ?? "build";
+  /** Turns the api has not taken yet: it starts the agent first, which can take minutes. */
+  const [onTheirWay, setOnTheirWay] = useState(0);
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -221,10 +225,6 @@ export function SessionPane(props: SessionPaneProps) {
       })),
     [diff.data, accepted],
   );
-
-  useEffect(() => {
-    if (session.data?.mode) setMode(session.data.mode);
-  }, [session.data?.mode]);
 
   const reasoning = session.data?.reasoning ?? "auto";
 
@@ -265,6 +265,7 @@ export function SessionPane(props: SessionPaneProps) {
     async (text: string, options: { mode?: SessionMode; reasoning?: Reasoning } = {}) => {
       setError(null);
       const carried = chips;
+      setOnTheirWay((turns) => turns + 1);
       try {
         unwrap(
           await api.POST("/api/sessions/{s}/turns", {
@@ -279,6 +280,8 @@ export function SessionPane(props: SessionPaneProps) {
       } catch (failure) {
         setError(messageOf(failure));
         throw failure;
+      } finally {
+        setOnTheirWay((turns) => turns - 1);
       }
       // Only the chips that rode on this turn: one added while it was on its way waits for the next.
       for (const chip of carried) dropChip(projectId, chip.id);
@@ -573,7 +576,8 @@ export function SessionPane(props: SessionPaneProps) {
     </span>
   );
   // Anybody's to press, whoever's session it is.
-  const stop = running ? (
+  const stoppable = running || onTheirWay > 0;
+  const stop = stoppable ? (
     <Button size="sm" variant="ghost" onClick={() => void cancel()}>
       {t("session.cancel")}
     </Button>
@@ -843,7 +847,7 @@ export function SessionPane(props: SessionPaneProps) {
               label={t("session.composerLabel")}
               onSend={send}
               onCancel={() => void cancel()}
-              running={running}
+              running={stoppable}
               disabled={status === "ended"}
             />
           </>
