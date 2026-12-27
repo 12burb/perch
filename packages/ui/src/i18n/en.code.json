@@ -304,7 +304,7 @@
   "inspect.text": "Text",
   "inspect.classes": "Classes",
   "inspect.write": "Write to source",
-  "inspect.noText": "Holds more than one piece of text",
+  "inspect.noText": "Holds no single piece of text",
   "inspect.openSource": "Open {source}",
   "pr.title": "Pull requests",
   "pr.none": "No open pull requests.",
