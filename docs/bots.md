@@ -357,28 +357,39 @@ engine: acp              # or opencode, or any engine this Perch has
 projects: [Aviary]       # by name or id; the first is the default
 brain: { profile: Team } # what its sessions run on (optional: the workspace's default for code)
 connection: github       # what the push and the pull request run on (optional), by provider or by id
-pullRequest: true        # the default; false leaves the work in the session
+pullRequest: true        # the default; false leaves the work on its branch, not pushed
 triggers:
   - on: mention
 ```
 
 `@dawn edit the header to add a dark-mode toggle` opens a session on Aviary, which is the bot's
 owner's — a bot has no runner of its own — and posts a **session card** in the thread with a link
-straight into Code mode. Naming a project in the message picks it; otherwise the bot's first one.
+straight into Code mode. Naming one of its projects in the message picks that one; otherwise it is the
+first in its list. A bot that lists none says so instead of taking one.
 
 While it works, everything a person would have to answer comes to them where they asked:
 
 - **Permissions.** An engine that wants to do something it has to ask about gets an Approve / Deny
   card in the thread. Answering it answers the engine — there is no second place to go. Who may
   answer depends on [whom it runs as](#whom-it-runs-as).
-- **The end.** When the turn finishes, what the agent left behind is put on a branch of its own,
-  read for secrets (the same gate a person's commit goes through), committed, pushed, and opened as
-  a pull request. The thread gets a **diff card**: what changed, Open in IDE, and the pull request.
-  A turn that failed gets one too, with the reason and the way into the session.
+- **The end.** When the turn finishes, what the agent left behind is read for secrets (the same gate a
+  person's commit goes through), committed on the session's branch, pushed, and opened as a pull
+  request. The thread gets a **diff card**: what changed, Open in IDE, and the pull request. One more
+  turn in the session goes to the same branch and the same pull request. A turn that failed gets a card
+  too, with the reason and the way into the session.
+
+Each session works in a **directory and on a branch of its own**, a git worktree beside the project's
+directory like [a work item's](work.md#a-directory-of-its-own), made from the default branch. Two asks at
+once never see each other's files, and what somebody has half done in the project's own directory is
+never in a bot's pull request. The directory is given back when the session ends, or its bot is deleted,
+once everything in it is on the branch; the branch stays. A project without a first commit has nothing to
+start a branch from: there the bot writes in the project's own directory, commits nothing, and says so.
 
 Nothing is silently skipped. A project with no repository, a workspace with no connection to push
 with, or a change with something that looks like a credential in it all stop where they stop, and
-the card says which and why. `pullRequest: false` leaves the work in the session on purpose.
+the card says which and why. `pullRequest: false` leaves the work on its branch on purpose. A branch that was
+not pushed is in the project all the same: in its terminal, `git merge` brings it in and `git push origin`
+sends it, and once the session has ended and given its directory back, the Git panel can switch to it.
 
 ### Whom it runs as
 
@@ -390,7 +401,7 @@ Anybody in the thread can ask an agent bot for something, so what it can reach i
 | Runs as | the bot: a uid and a home of its own, where nobody is signed in | the owner, because that machine serves nobody else |
 | Brain | its own, else the workspace's default for code; the key has to be the workspace's, and one that is somebody's personal key is refused, and says so | its own, else the default for code; any its owner may use |
 | Connections | the workspace's, where they were granted to the bot | those, and its owner's own |
-| Pushes with | a workspace connection | a workspace connection, else its owner's own. A machine connected with `perch runner connect` is given [only the tokens of its owner's connections](connections.md#where-its-token-goes-with-git), so there it is one of theirs, and the card says so when there is none |
+| Pushes with | a workspace connection, or the workspace's [deploy key](git.md#push-and-open-pr) for a repository behind an ssh address | a workspace connection, else its owner's own. A machine connected with `perch runner connect` is given [only the tokens of its owner's connections](connections.md#where-its-token-goes-with-git), so there it is one of theirs, and the card says so when there is none |
 | Permission prompts | anybody who may write in the channel | the owner only; the card in the thread names them |
 
 A session an outside bot opens with `sessions.open` follows the same rules, except that it has no

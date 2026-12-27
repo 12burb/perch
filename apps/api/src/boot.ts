@@ -61,6 +61,7 @@ import { startRemovals } from "./services/removals.ts";
 import { RepoIndexService } from "./services/repo-index.ts";
 import { SessionService, type SessionServiceOptions } from "./services/sessions.ts";
 import { LeaversShells } from "./services/shells.ts";
+import { ship } from "./services/ship.ts";
 import { SpecBotsService } from "./services/spec-bots.ts";
 import { TestingLoopService } from "./services/testing-loop.ts";
 import { VirtualKeysService } from "./services/virtual-keys.ts";
@@ -118,6 +119,8 @@ export type BootOptions = {
   recover?: boolean;
   /** How often the merge queue looks for work nothing is moving (tests shorten it). */
   mergeQueueResumeMs?: number;
+  /** The same for a race. */
+  raceResumeMs?: number;
 };
 
 export type Booted = Deps & {
@@ -271,6 +274,9 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     },
     options.sessions ?? {},
   );
+  // The project's own lint, test and build, and a look at each of its routes, in front of every push
+  // Perch makes (task 3.21).
+  const preflight = new PreflightService({ log, registry: runners });
   // A mention that opens a coding session (spec §5.3 "Agent bots"; task 3.7). It is its own
   // service because it belongs to neither side: the bots service asks it for a session, the
   // session's own events come back on the bus, and the thread hears about both.
@@ -281,6 +287,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     sessions,
     connections,
     policy,
+    preflight,
     log,
     runners: { db: db.db, registry: runners },
   });
@@ -359,7 +366,16 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     ...(options.mergeQueueResumeMs ? { resumeEveryMs: options.mergeQueueResumeMs } : {}),
   });
   // The same task on several engines at once, compared and decided (task 3.16).
-  const races = new RaceService({ db, bus, log, sessions, mergeQueue, registry: runners });
+  const races = new RaceService({
+    db,
+    bus,
+    log,
+    sessions,
+    mergeQueue,
+    policy,
+    registry: runners,
+    ...(options.raceResumeMs ? { resumeEveryMs: options.raceResumeMs } : {}),
+  });
   // A run nobody is watching, reporting as one card and waking a phone only when it has to
   // (spec §5.7; task 3.17).
   const background = new BackgroundService({
@@ -373,13 +389,21 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   // The project's own tests after a round that wrote something, with a failure fed back as the
   // next turn and a bound on how many of those there are (task 3.18).
   const testingLoop = new TestingLoopService({ db, log, sessions, registry: runners });
-  sessions.onRoundEnd((session) => testingLoop.afterRound(session));
   // What is working right now, across sessions and bots, and one way to stop any of it (task 3.19).
   const agents = new AgentsService({ db, bus, log, sessions, bots });
   // The connection's pull requests, and the session that answers a review (task 3.20).
-  const pullRequests = new PullRequestsService({ connections, log, sessions });
-  // The project's own lint, test and build, and a look at each of its routes (task 3.21).
-  const preflight = new PreflightService({ log });
+  const pullRequests = new PullRequestsService({
+    connections,
+    log,
+    sessions,
+    runners: { db: db.db, registry: runners },
+    ship: (input) => ship({ policy, preflight, connections, log }, input),
+  });
+  // The tests first, and what comes back from them is fixed before a review is answered with it.
+  sessions.onRoundEnd(
+    async (session) =>
+      (await testingLoop.afterRound(session)) || (await pullRequests.afterRound(session)),
+  );
   // Perch's own MCP server (task 3.12): the same services the REST handlers use, behind an api
   // token's scopes.
   const perchMcp = new PerchMcpService({
@@ -463,11 +487,14 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   const stopBackground = background.watch();
   // Now that everything that follows a session is listening: what the last process left running is
   // ended and said so on the bus, so the board, races and cards move on (ADR-0177). Then the merge
-  // queue picks up what was waiting, and keeps an eye on it.
+  // queue picks up what was waiting, and keeps an eye on it; and races whose entrants had ended
+  // already, with nobody left to measure them, are seen through (ADR-0203).
   let stopMergeQueue = () => {};
+  let stopRecovering = () => {};
   if (recover) {
     await settleInterrupted({ db: db.db, bus, log });
     stopMergeQueue = mergeQueue.start();
+    stopRecovering = races.recover();
   }
   const ws = createWsServer({ bus, db: db.db, log, credentials });
   const runnerChannel = createRunnerChannel(
@@ -493,6 +520,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
      */
     close: async () => {
       stopMergeQueue();
+      stopRecovering();
       stopBots();
       stopBotApi();
       stopAudit();

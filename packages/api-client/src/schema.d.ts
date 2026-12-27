@@ -13294,6 +13294,71 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/races/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Call it off: whoever is still working is stopped, and every directory is given back */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The race, over without a winner */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Race"];
+                    };
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/agents": {
         parameters: {
             query?: never;
@@ -16080,6 +16145,16 @@ export type components = {
             number: number;
             url: string;
             branch: string;
+            preflight?: {
+                passed: boolean;
+                rows: {
+                    name: string;
+                    /** @enum {string} */
+                    kind: "command" | "route";
+                    ok: boolean;
+                    detail?: string;
+                }[];
+            };
         };
         OpenPullRequest: {
             /** Format: uuid */

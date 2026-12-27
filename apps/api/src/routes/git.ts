@@ -8,7 +8,6 @@
  * take.
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
-import type { Project } from "@perch/db";
 import {
   gitBranchResultSchema,
   gitCommitResultSchema,
@@ -19,13 +18,9 @@ import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
-import {
-  type PreflightResult,
-  type PreflightRow,
-  preflightVerdict,
-} from "../services/preflight.ts";
+import { bareRow } from "../services/preflight.ts";
 import { getProject, projectRunnerLink } from "../services/projects.ts";
-import { pushableBranch, pushBranch, pushCredential } from "../services/pull-requests.ts";
+import { pushableBranch, pushCredentials, pushOn } from "../services/pull-requests.ts";
 import { runnerCall } from "../services/runners.ts";
 import { wholeChange } from "../services/ship.ts";
 import { projectDeps } from "./projects.ts";
@@ -83,35 +78,21 @@ export const preflightRowSchema = z.object({
   detail: z.string().optional(),
 });
 
+/** What preflight found, when the project asks for one. */
+export const preflightSchema = z.object({
+  passed: z.boolean(),
+  rows: z.array(preflightRowSchema),
+});
+
 const pushSchema = z
   .object({
     pushed: z.boolean(),
     remote: z.string(),
     branch: z.string(),
     /** Present when the project asked for a preflight (task 3.21). */
-    preflight: z.object({ passed: z.boolean(), rows: z.array(preflightRowSchema) }).optional(),
+    preflight: preflightSchema.optional(),
   })
   .openapi("GitPush");
-
-/** A row as the wire carries it: the png stays on the server side of this. */
-function bare(row: PreflightRow) {
-  return {
-    name: row.name,
-    kind: row.kind,
-    ok: row.ok,
-    ...(row.detail === undefined ? {} : { detail: row.detail }),
-  };
-}
-
-/** The port this project's preview is on, when something is serving it. */
-function previewPort(deps: Deps, project: Project): number | undefined {
-  const configured = project.config.preview?.port;
-  if (!configured) return undefined;
-  for (const runner of deps.runners.forWorkspace(project.workspaceId)) {
-    if (runner.ports.some((one) => one.port === configured)) return configured;
-  }
-  return undefined;
-}
 
 const branchSchema = z
   .object({
@@ -403,32 +384,10 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     });
     // Preflight, when the project asks for one (spec §5.6; task 3.21). A `block` project does not
     // push on a red checklist; a `warn` one pushes and says what it found.
-    let preflight: PreflightResult | null = null;
-    if (preflightVerdict(project) !== "off") {
-      preflight = await deps.preflight.run({
-        project,
-        link,
-        userId: user.id,
-        ...(previewPort(deps, project) === undefined ? {} : { port: previewPort(deps, project) }),
-      });
-      if (!preflight.passed && preflight.verdict === "block") {
-        // Not a new error code: §7.8's set is the set, and a push the project's own state refuses
-        // is a conflict with that state.
-        throw new PerchError(
-          "conflict",
-          "preflight found something, and this project blocks a push on that",
-          { preflight: preflight.rows.map(bare) },
-          409,
-        );
-      }
-    }
-    const credential = await pushCredential(deps, {
-      project,
-      link,
-      userId: user.id,
-      connectionId: body.connection_id,
-    });
-    const pushed = await pushBranch({ project, link, userId: user.id, branch, credential });
+    const preflight = await deps.preflight.gate({ project, link, userId: user.id, branch });
+    const at = { project, link, userId: user.id };
+    const credentials = await pushCredentials(deps, { ...at, connectionId: body.connection_id });
+    const pushed = await pushOn(credentials, { ...at, branch });
     // Spec §5.3: a bot that lives in this repository hot-reloads on push. The sync reads files on
     // the runner, so it never fails the push — the panel's Reload bots says what went wrong.
     await deps.specBots.sync(link, project, user.id).catch((error: unknown) => {
@@ -440,7 +399,7 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         remote: pushed.remote,
         branch: pushed.branch,
         ...(preflight
-          ? { preflight: { passed: preflight.passed, rows: preflight.rows.map(bare) } }
+          ? { preflight: { passed: preflight.passed, rows: preflight.rows.map(bareRow) } }
           : {}),
       },
       200,

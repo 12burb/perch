@@ -74,7 +74,7 @@ the discriminated union in `packages/db/src/shapes`; anything else is refused be
 The cards Perch posts about its own work — `session_card`, `diff_card`, `race_card`,
 `deploy_card`, `queue_card`, `background_card`, `preflight_card`, `plan_card`, `webhook_card` —
 are in the same union but are **not** a client's to send: the transcript draws them as records
-Perch vouches for, and some carry an action (a race's Pick) or a link into the app. They are written
+Perch vouches for, and some carry an action (a race's Pick and Call off) or a link into the app. They are written
 only by the service that did the work, and `POST`/`PATCH` a message (and the Bot API's
 `chat.postMessage`/`chat.update`) answer 422 for any of them (ADR-0174). The transcript still takes
 nothing on a card's word: a race card reads its race back from `GET /api/races/{id}` and offers Pick

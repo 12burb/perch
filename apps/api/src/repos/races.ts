@@ -9,7 +9,7 @@ import type {
   RaceState,
 } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, inArray, notInArray, or } from "drizzle-orm";
 import { storable } from "./storable.ts";
 
 const { races, raceEntrants } = schema;
@@ -72,6 +72,33 @@ export async function claimDecision(
   return row ?? null;
 }
 
+/** The other way a race ends: nobody won. The same rule, so it is never both. */
+export async function claimCancel(db: Db, id: string): Promise<Race | null> {
+  const [row] = await db
+    .update(races)
+    .set({ state: "cancelled", updatedAt: new Date() })
+    .where(and(eq(races.id, id), eq(races.state, "running")))
+    .returning();
+  return row ?? null;
+}
+
+/** A decision taken back, because the winner could not be queued: the race is as it was before. */
+export async function reopenRace(db: Db, id: string): Promise<Race | null> {
+  const [row] = await db
+    .update(races)
+    .set({
+      state: "running",
+      winnerId: null,
+      decidedBy: null,
+      decidedByUserId: null,
+      decidedAt: null,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(races.id, id), eq(races.state, "decided")))
+    .returning();
+  return row ?? null;
+}
+
 export async function updateRace(
   db: Db,
   id: string,
@@ -96,6 +123,45 @@ export async function updateEntrant(
     .where(eq(raceEntrants.id, id))
     .returning();
   return row ?? null;
+}
+
+/**
+ * What an entrant came to, written only while it is still running: measuring takes as long as the
+ * project's checks do, and a race decided or called off meanwhile has said what became of it.
+ */
+export async function finishEntrant(
+  db: Db,
+  id: string,
+  patch: Partial<Omit<NewRaceEntrant, "id" | "raceId">>,
+): Promise<RaceEntrant | null> {
+  const [row] = await db
+    .update(raceEntrants)
+    .set({ ...storable(patch), updatedAt: new Date() })
+    .where(and(eq(raceEntrants.id, id), eq(raceEntrants.state, "running")))
+    .returning();
+  return row ?? null;
+}
+
+/** How long after it was made a decision that was cut short is still carried out. */
+const DECISION_STANDS_MS = 24 * 60 * 60_000;
+
+/**
+ * The races something is still to be done for: every one that is running, and every one decided
+ * lately whose entrants were not all told what became of them.
+ */
+export function unsettledRaces(db: Db): Promise<Race[]> {
+  const untold = db
+    .select({ id: raceEntrants.id })
+    .from(raceEntrants)
+    .where(
+      and(eq(raceEntrants.raceId, races.id), notInArray(raceEntrants.state, ["won", "discarded"])),
+    );
+  const lately = gt(races.decidedAt, new Date(Date.now() - DECISION_STANDS_MS));
+  return db
+    .select()
+    .from(races)
+    .where(or(eq(races.state, "running"), and(eq(races.state, "decided"), lately, exists(untold))))
+    .orderBy(asc(races.createdAt));
 }
 
 /** Races on a project, newest first. */

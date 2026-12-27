@@ -26,7 +26,7 @@ import {
   threadQuery,
 } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
-import { canPick, internalHref, raceView } from "./cards.ts";
+import { canPick, internalHref, isOpen, raceView } from "./cards.ts";
 import { inChat } from "./chats.ts";
 import { EditMessage, editable } from "./edit-message.tsx";
 
@@ -1306,6 +1306,17 @@ function RaceCard(props: {
     },
     onError: (error: unknown) => setFailed(message(error)),
   });
+  const cancel = useMutation({
+    mutationFn: async () => {
+      unwrap(await api.POST("/api/races/{id}/cancel", { params: { path: { id: raceId } } }));
+    },
+    onSuccess: () => {
+      setFailed("");
+      void client.invalidateQueries();
+    },
+    onError: (error: unknown) => setFailed(message(error)),
+  });
+  const busy = pick.isPending || cancel.isPending;
   const tone = (one: string) =>
     one === "won"
       ? "success"
@@ -1334,6 +1345,18 @@ function RaceCard(props: {
           <span className="text-sm text-fg-muted">
             {t(`chat.raceBy.${view.decidedBy}` as "chat.raceBy.checks")}
           </span>
+        ) : null}
+        {isOpen(view, props.authorType) ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="ml-auto"
+            aria-label={t("chat.raceCancelThis")}
+            disabled={busy}
+            onClick={() => cancel.mutate()}
+          >
+            {t("chat.raceCancel")}
+          </Button>
         ) : null}
       </span>
       <ul aria-label={t("chat.raceEntrants")} className="flex flex-col gap-1">
@@ -1373,11 +1396,14 @@ function RaceCard(props: {
                   size="sm"
                   variant="ghost"
                   aria-label={t("chat.racePickOne", { engine: one.engine })}
-                  disabled={pick.isPending}
+                  disabled={busy}
                   onClick={() => pick.mutate(one.id)}
                 >
                   {t("chat.racePick")}
                 </Button>
+              ) : null}
+              {one.detail ? (
+                <span className="w-full break-words text-fg-muted">{one.detail}</span>
               ) : null}
             </li>
           );

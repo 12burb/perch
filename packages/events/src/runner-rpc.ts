@@ -248,7 +248,7 @@ export const apiToRunnerParams = {
     regex: z.boolean().optional(),
     ignoreCase: z.boolean().optional(),
   }),
-  "git.status": z.object({ ...ctx, project: z.uuid() }),
+  "git.status": z.object({ ...ctx, project: z.uuid(), ...inWorktree }),
   /**
    * `ref` alone: the working tree (untracked files included, ignores honored) against the ref;
    * with `to`: one ref against another (ADR-0079). Neither: the working tree against HEAD, tracked
@@ -259,6 +259,10 @@ export const apiToRunnerParams = {
     project: z.uuid(),
     ref: z.string().optional(),
     to: z.string().optional(),
+    /** Additive (ADR-0203): from where the two parted, so what `ref` gained since is left out. */
+    merge_base: z.boolean().optional(),
+    /** Additive (ADR-0203): a longer diff is refused, rather than sent or cut short. */
+    max_bytes: z.number().int().positive().optional(),
     ...inWorktree,
   }),
   /** Additive (ADR-0079): a unified patch applied to the working tree, forward or in reverse. */
@@ -275,6 +279,18 @@ export const apiToRunnerParams = {
     message: z.string(),
     paths: z.array(z.string()).optional(),
     /** Additive (ADR-0070): the committer identity; the api passes the member's. */
+    author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
+  }),
+  /**
+   * Everything a branch's worktree holds, committed on that branch (ADR-0203). A method of its own
+   * rather than a `worktree` on `git.commit`: a runner from before it would drop the field and
+   * commit the project's own directory, and this one it refuses.
+   */
+  "git.commit_branch": z.object({
+    ...ctx,
+    project: z.uuid(),
+    branch: branchName,
+    message: z.string().min(1),
     author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
   }),
   "git.push": z.object({
@@ -645,6 +661,8 @@ export const gitCommitResultSchema = z
     }),
   })
   .strict();
+/** The commit it made, or null when there was nothing left to commit. */
+export const gitCommitBranchResultSchema = z.object({ commit: z.string().nullable() }).strict();
 export const gitPushResultSchema = z
   .object({ pushed: z.literal(true), remote: z.string(), branch: z.string(), output: z.string() })
   .strict();

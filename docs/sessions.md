@@ -357,7 +357,8 @@ session does not know it is being watched, and the thread hears about it by subs
 It is the bot's **owner's** session — a bot is not a person and has no runner — while the actor on
 every event says which bot asked, so the audit log records both. Whom it *runs* as depends on the
 runner: the owner on their own machine, the bot itself on a hosted one
-([agent bots](bots.md#whom-it-runs-as)).
+([agent bots](bots.md#whom-it-runs-as)). It works in a worktree and on a branch of its own, and what it
+wrote is committed there when each round ends ([agent bots](bots.md#agent-bots)).
 
 ## A session that runs overnight (task 3.17)
 

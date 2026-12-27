@@ -39,6 +39,10 @@ export type StandInPull = {
   title: string;
   branch: string;
   sha: string;
+  /** Where the branch is, when that is a fork; null for a fork that is gone. */
+  from?: string | null;
+  /** The repository it is for, when that is known by another name than the one it was asked by. */
+  into?: string;
   base?: string;
   author?: string;
   body?: string;
@@ -249,7 +253,13 @@ export async function startStandInGitHub(
         // GitHub's own default: descending, except that naming a sort makes it ascending.
         const query = url.searchParams;
         const down = (query.get("direction") ?? (query.has("sort") ? "asc" : "desc")) === "desc";
-        const rows = [...pulls.values()].sort((a, b) => a.number - b.number);
+        // `head=owner:branch` is the pull requests of that one branch, and `base` those onto one.
+        const head = query.get("head")?.split(":").at(-1);
+        const onto = query.get("base");
+        const rows = [...pulls.values()]
+          .filter((one) => head === undefined || one.branch === head)
+          .filter((one) => onto === null || (one.base ?? "main") === onto)
+          .sort((a, b) => a.number - b.number);
         return Response.json((down ? rows.reverse() : rows).map(wirePull));
       }
       if (url.pathname.endsWith("/pulls") && request.method === "POST") {
@@ -264,6 +274,25 @@ export async function startStandInGitHub(
           base?: string;
           body?: string;
         };
+        // GitHub says what is wrong with one in `errors`, not in `message`.
+        const wrong =
+          body.head === (body.base ?? "main")
+            ? `No commits between ${body.head} and ${body.head}`
+            : [...pulls.values()].some(
+                  (one) =>
+                    one.branch === body.head && (one.base ?? "main") === (body.base ?? "main"),
+                )
+              ? `A pull request already exists for o:${body.head}.`
+              : null;
+        if (wrong) {
+          return Response.json(
+            {
+              message: "Validation Failed",
+              errors: [{ resource: "PullRequest", code: "custom", message: wrong }],
+            },
+            { status: 422 },
+          );
+        }
         const number = pulls.size === 0 ? 7 : Math.max(...pulls.keys()) + 1;
         pulls.set(number, {
           number,
@@ -317,8 +346,12 @@ function wirePull(row: StandInPull) {
     state: "open",
     draft: false,
     body: row.body ?? "",
-    head: { ref: row.branch, sha: row.sha },
-    base: { ref: row.base ?? "main" },
+    head: {
+      ref: row.branch,
+      sha: row.sha,
+      repo: row.from === null ? null : { full_name: row.from ?? "o/r" },
+    },
+    base: { ref: row.base ?? "main", repo: { full_name: row.into ?? "o/r" } },
     user: { login: row.author ?? "robin" },
     updated_at: new Date().toISOString(),
   };

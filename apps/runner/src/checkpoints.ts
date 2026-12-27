@@ -241,6 +241,9 @@ export async function diffRange(
     from: string;
     to?: string;
     worktree?: string | undefined;
+    /** From where the two parted rather than from the tip of `from`. */
+    mergeBase?: boolean;
+    maxBytes?: number;
   },
 ): Promise<{
   diff: string;
@@ -253,8 +256,10 @@ export async function diffRange(
     params.worktree !== undefined &&
     !worktreeAt(options.root, params.workspace_id, params.project, params.worktree);
   const dir = repoDir(options.root, gone ? { ...params, worktree: undefined } : params);
-  const to =
-    params.to ?? (gone ? `refs/heads/${params.worktree}` : await snapshotTree(dir, params.user_id));
+  const branch = params.to ?? (gone ? `refs/heads/${params.worktree}` : undefined);
+  const to = branch ?? (await snapshotTree(dir, params.user_id));
+  const parted = ["merge-base", "--end-of-options", params.from, branch ?? "HEAD"];
+  const from = params.mergeBase ? (await git(dir, params.user_id, parted)).trim() : params.from;
   const diff = await git(dir, params.user_id, [
     "diff",
     "--no-color",
@@ -265,9 +270,16 @@ export async function diffRange(
     "--dst-prefix=b/",
     // What follows are revisions: a caller's `--output=…` is a bad revision, not a file written.
     "--end-of-options",
-    params.from,
+    from,
     to,
   ]);
+  if (params.maxBytes !== undefined && Buffer.byteLength(diff) > params.maxBytes) {
+    const mb = (bytes: number) => `${Math.ceil(bytes / 100_000) / 10} MB`;
+    throw new RunnerRpcError(
+      JSON_RPC_ERRORS.invalidParams,
+      `the change is ${mb(Buffer.byteLength(diff))} of text, more than the ${mb(params.maxBytes)} that is read at once`,
+    );
+  }
   const patches = splitPatches(diff);
   return {
     diff,
