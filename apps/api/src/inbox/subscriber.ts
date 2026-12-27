@@ -167,12 +167,16 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
       guard("a chain breaker", async () => {
         const { workspaceId, threadRootId, reason } = event.payload;
         const root = await getMessage(db, threadRootId);
-        if (root?.authorType !== "user") return;
+        if (!root) return;
+        // Whoever began the thread; for one a bot's schedule began, the bot's owner (ADR-0214).
+        const bot = root.authorType === "bot" ? await getBot(db, root.authorId) : null;
+        const userId = root.authorType === "user" ? root.authorId : bot?.ownerId;
+        if (!userId) return;
         const channel = await getChannel(db, root.channelId);
         const slug = await slugOf(workspaceId);
         await put({
           workspaceId,
-          userId: root.authorId,
+          userId,
           kind: "chain",
           refType: "thread",
           refId: threadRootId,

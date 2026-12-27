@@ -517,4 +517,20 @@ describe("orchestrators (task 3.10)", () => {
       "Julius",
     ]);
   }, 120_000);
+
+  test("a thread a schedule began, once paused, is its bot's owner's to look at", async () => {
+    const lone = await makeBot("lone", "Lone", { budget: { perThreadUsd: 0.000001 } });
+    const triggers = [{ on: "schedule", cron: "0 9 * * *", prompt: "Good morning." }];
+    await spec(lone, { spec: { brain: { profile: "Stub brain" }, triggers, tools: [] } });
+    MOVES.set("lone", [{ text: "<@julius> have a look" }]);
+    await booted.bots.runScheduled({ botId: lone, index: 0 });
+    await booted.bots.settled();
+    const [root] = await inTheRoom("Lone");
+    expect((await chain(root?.id ?? "")).stopped).toBe(true);
+    const items = await booted.db.db
+      .select()
+      .from(schema.inboxItems)
+      .where(eq(schema.inboxItems.refId, root?.id ?? ""));
+    expect(items.map((item) => [item.kind, item.userId])).toEqual([["chain", robin.id]]);
+  }, 60_000);
 });
