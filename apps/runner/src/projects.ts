@@ -430,9 +430,11 @@ export async function removeProject(
 ): Promise<{ removed: boolean }> {
   const dir = projectDir(options.root, params.workspace_id, params.project);
   if (!existsSync(dir)) return { removed: false };
+  // What ran in it has just ended, and Windows lets go of a directory a moment later.
+  const all = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 };
   // Its worktrees sit beside it and are its files too: nothing else ever removes them.
-  rmSync(worktreesDir(dir), { recursive: true, force: true });
-  rmSync(dir, { recursive: true, force: true });
+  rmSync(worktreesDir(dir), all);
+  rmSync(dir, all);
   return { removed: true };
 }
 

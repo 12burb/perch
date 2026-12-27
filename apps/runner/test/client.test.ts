@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { generateCapSecret, mintCap, RUNNER_REPLACED_CLOSE } from "@perch/events";
 import type { Server, ServerWebSocket } from "bun";
 import { connectRunner, measureLoad, runnerSocketUrl } from "../src/client.ts";
+import { removeTree } from "./helpers/tmp.ts";
 
 /**
  * Task 1.1: the runner side of the control channel against a small stand-in for the api: an
@@ -378,7 +379,7 @@ describe("runner client (task 1.1)", () => {
       expect(said()).toContainEqual({ type: "text", delta: "Written." });
     } finally {
       await client.close();
-      rmSync(root, { recursive: true, force: true });
+      removeTree(root);
     }
   }, 30_000);
 

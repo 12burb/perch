@@ -463,6 +463,19 @@ describe("projects on a runner", () => {
     60_000,
   );
 
+  test("a project is removed though something in it would not end", async () => {
+    const root = tmp("perch-stubborn-");
+    const services = createServices({ projects: { root } });
+    try {
+      const { path } = await setupProject({ root }, { ...ctx, source: { kind: "empty" } });
+      services.sessions.endProject = () => Promise.reject(new Error("it will not"));
+      expect(await services.handlers["project.remove"]?.(ctx)).toEqual({ removed: true });
+      expect(existsSync(path)).toBe(false);
+    } finally {
+      services.close();
+    }
+  }, 30_000);
+
   test("removing a project removes its worktrees too", async () => {
     const root = tmp("perch-projects-");
     await setupProject({ root }, { ...ctx, source: { kind: "empty" } });

@@ -443,6 +443,7 @@ export function watchPorts(
     if (stopped) return;
     try {
       const ports = await list();
+      if (stopped) return;
       const now = key(ports);
       if (now !== last) emit({ method: "ports.changed", params: { ports } });
       last = now;

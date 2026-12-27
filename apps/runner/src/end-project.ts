@@ -19,7 +19,8 @@ export async function endProject(
   params: RunnerRequestParams<"project.remove">,
 ): Promise<void> {
   const dir = projectDir(root, params.workspace_id, params.project);
-  await Promise.all([
+  // One that cannot be ended does not keep the project here.
+  await Promise.allSettled([
     services.previews.stop(params),
     services.ptys.endIn(dir, params.user_id),
     services.sessions.endProject(params.project, dir),
