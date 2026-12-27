@@ -120,5 +120,26 @@ test("a quick action runs from the session pane and from ⌘K", async ({ page },
     timeout: 60_000,
   });
 
+  // Folded away with ⌘I, the pane is not there to take an action: ⌘K brings it back and runs it.
+  await expect(reopened.getByTestId("session-status")).toHaveText("Idle", { timeout: 30_000 });
+  const turns = reopened.getByTestId("transcript-turn");
+  const before = await turns.count();
+  await page.keyboard.press("ControlOrMeta+i");
+  await expect(reopened).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+k");
+  await palette.getByRole("combobox").fill("Which mode");
+  await palette.getByRole("option", { name: "Which mode are we in" }).first().click();
+  await expect(reopened).toBeVisible();
+  await expect(turns).toHaveCount(before + 1, { timeout: 60_000 });
+  await expect(reopened.getByTestId("session-status")).toHaveText("Idle", { timeout: 60_000 });
+
+  // ⌘L is another session, and it is in the address.
+  const was = new URL(page.url()).searchParams.get("session");
+  await page.keyboard.press("ControlOrMeta+l");
+  await expect
+    .poll(() => new URL(page.url()).searchParams.get("session"), { timeout: 60_000 })
+    .not.toBe(was);
+  await expect(turns).toHaveCount(0);
+
   await info.attach("actions", { body: await page.screenshot(), contentType: "image/png" });
 });
