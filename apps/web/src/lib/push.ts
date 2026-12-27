@@ -34,13 +34,23 @@ export function supported(): boolean {
   );
 }
 
-/** Where this device stands: told off, never asked, or already subscribed. */
+/**
+ * Where this device stands: told off, never asked, or already subscribed. A subscription Perch does
+ * not have for whoever is signed in brings them nothing, so it is not "on"; `turnOn` hands it over.
+ */
 export async function state(): Promise<PushState> {
   if (!supported()) return "unsupported";
   if (Notification.permission === "denied") return "denied";
   const worker = await ensureWorker();
   const subscription = await worker?.pushManager.getSubscription();
-  return subscription ? "on" : "off";
+  if (!subscription) return "off";
+  try {
+    const { subscriptions } = unwrap(await api.GET("/api/me/push-subscriptions", {}));
+    return subscriptions.some((one) => one.endpoint === subscription.endpoint) ? "on" : "off";
+  } catch {
+    // Not told: what the browser says is all there is.
+    return "on";
+  }
 }
 
 /** The VAPID key as the buffer `pushManager.subscribe` wants. */

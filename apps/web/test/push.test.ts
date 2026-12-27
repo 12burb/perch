@@ -146,12 +146,25 @@ describe("turning notifications on", () => {
     willing();
     const ok = (data: unknown) =>
       ({ data, response: new Response(null, { status: 200 }) }) as never;
-    get.mockResolvedValue(ok({ public_key: "AAAA" }));
+    const kept: { endpoint: string }[] = [];
+    get.mockImplementation((async (path: string) =>
+      ok(path.endsWith("push-key") ? { public_key: "AAAA" } : { subscriptions: kept })) as never);
     post.mockResolvedValue({ error: "no", response: new Response(null, { status: 502 }) } as never);
     expect(await turnOn().catch((error: unknown) => error)).toBeInstanceOf(Error);
     expect(await state()).toBe("off");
-    post.mockResolvedValue(ok({}));
+    post.mockImplementation((async (_path: string, init: { body: { endpoint: string } }) => {
+      kept.push(init.body);
+      return ok({});
+    }) as never);
     expect(await turnOn()).toBe("on");
+    expect(await state()).toBe("on");
+    // Perch lost it, or has it as somebody else's: nothing comes here, and turning it on mends that.
+    kept.length = 0;
+    expect(await state()).toBe("off");
+    expect(await turnOn()).toBe("on");
+    expect(await state()).toBe("on");
+    // Perch does not answer: what the browser says is all there is.
+    get.mockRejectedValue(new TypeError("Failed to fetch"));
     expect(await state()).toBe("on");
   });
 });
