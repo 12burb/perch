@@ -4,9 +4,9 @@
  * The rule here is that nothing is trusted because it came from the internet: an asset is written
  * only after its SHA-256 matches the line for it in the release's own `SHA256SUMS`, and that
  * checksum file is itself signed by the release workflow with cosign (keyless, Sigstore) — so when
- * cosign is on this machine the signature is checked too, and `--require-signature` refuses an
- * upgrade that cannot be checked that far. The binary being replaced is kept until the new one is
- * in place. The same asset names, checksum file and signature are what `install.sh` and
+ * cosign is on this machine the signature has to be there and hold, and `--require-signature` refuses
+ * an upgrade on a machine without it. What passed is run once before it replaces anything. The same
+ * asset names, checksum file, signature and rules are what `install.sh` and
  * `install.ps1` use, so there is one way to get a Perch and one way to check it.
  *
  * Everything is a function over a `fetch` and a directory, so a test can stand up a release server
@@ -78,18 +78,69 @@ export function toRelease(body: unknown): Release {
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
+/** How many times something is asked for before the answer is no, as in the installers. */
+const ATTEMPTS = 4;
+
+/** How long a server may send nothing: `PERCH_STALL_SECONDS`, as in the installers. */
+const stallMs = () => (Number(process.env.PERCH_STALL_SECONDS) || 30) * 1_000;
+
+export type Downloaded = { ok: true; bytes: Uint8Array } | { ok: false; status: number };
+
+/**
+ * All of a URL, or the status it was refused with. A connection that is cut, a server that is busy and
+ * a download that has gone quiet are tried again; when that does not help, it throws.
+ */
+export async function download(
+  url: string,
+  options: { fetch?: FetchLike; headers?: Record<string, string> } = {},
+): Promise<Downloaded> {
+  const call = options.fetch ?? fetch;
+  let why = "";
+  for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+    if (attempt > 1) await Bun.sleep((attempt - 1) * 1_000);
+    const controller = new AbortController();
+    const stalled = () => controller.abort(new Error("it stalled"));
+    let quiet = setTimeout(stalled, stallMs());
+    try {
+      const response = await call(url, {
+        signal: controller.signal,
+        ...(options.headers ? { headers: options.headers } : {}),
+      });
+      if (response.ok) {
+        const chunks: Uint8Array[] = [];
+        for await (const chunk of response.body ?? []) {
+          clearTimeout(quiet);
+          quiet = setTimeout(stalled, stallMs());
+          chunks.push(chunk);
+        }
+        return { ok: true, bytes: Buffer.concat(chunks) };
+      }
+      const { status } = response;
+      if (status < 500 && status !== 408 && status !== 429) return { ok: false, status };
+      why = `HTTP ${status}`;
+    } catch (error) {
+      why = error instanceof Error ? error.message : String(error);
+    } finally {
+      clearTimeout(quiet);
+    }
+  }
+  throw new UpgradeError(`could not download ${url} (${why}); nothing was installed`);
+}
+
 /** The newest release that is not a draft. */
 export async function latestRelease(options: {
   fetch?: FetchLike;
   releases?: string;
 }): Promise<Release> {
-  const call = options.fetch ?? fetch;
   const url = `${options.releases ?? RELEASES}/latest`;
-  const response = await call(url, { headers: { accept: "application/vnd.github+json" } });
-  if (!response.ok) {
-    throw new UpgradeError(`could not ask ${url} what the latest release is (${response.status})`);
+  const answer = await download(url, {
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+    headers: { accept: "application/vnd.github+json" },
+  });
+  if (!answer.ok) {
+    throw new UpgradeError(`could not ask ${url} what the latest release is (${answer.status})`);
   }
-  return toRelease(await response.json());
+  return toRelease(JSON.parse(new TextDecoder().decode(answer.bytes)));
 }
 
 /** `…/repos/owner/repo/releases` → `owner/repo`, which is who the signature must name. */
@@ -195,6 +246,26 @@ export function verifySums(options: {
   return "verified";
 }
 
+/**
+ * What a downloaded binary says its version is. One that does not start here says nothing, and is
+ * not what the running one is replaced with.
+ */
+export function versionSaid(path: string): string {
+  try {
+    const proc = Bun.spawnSync([path, "--version"], {
+      cwd: dirname(path),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (proc.exitCode === 0) return proc.stdout.toString().trim();
+    throw new Error(proc.stderr.toString().trim() || `exit ${proc.exitCode ?? proc.signalCode}`);
+  } catch (error) {
+    throw new UpgradeError(
+      `the new binary does not run on this machine; nothing was installed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
 export type UpgradeResult = {
   /** What it was, and what it is now. */
   from: string;
@@ -209,11 +280,9 @@ export type UpgradeResult = {
 
 /**
  * Downloads the release's binary for this machine, checks it against the release's own checksums
- * (and their signature, where cosign can), and puts it where the running binary is.
- *
- * The old binary is moved aside rather than deleted, because on Windows a running executable
- * cannot be overwritten but *can* be renamed — which is what makes an in-place upgrade possible at
- * all. The moved-aside copy is removed on the platforms where that is allowed.
+ * (and their signature, where cosign can), asks it its version, and puts it where the running binary
+ * is: in one step, a rename. On Windows a running executable cannot be replaced but *can* be renamed,
+ * so there the old one is moved aside first, and put back if the second step fails.
  */
 export async function upgrade(options: {
   /** The binary to replace. Defaults to the one running this. */
@@ -226,13 +295,17 @@ export async function upgrade(options: {
   force?: boolean;
   /** Refuse an upgrade whose checksums carry no signature this machine can check. */
   requireSignature?: boolean;
+  /** With cosign here, still take a release that published no signature. */
+  allowUnsigned?: boolean;
+  /** Asks the new binary its version before it replaces anything. */
+  versionOf?: (path: string) => string;
   /** The cosign to check the signature with; PATH's, when this is not given. */
   cosign?: string;
   version?: string;
   log?: (line: string) => void;
 }): Promise<UpgradeResult> {
   const say = options.log ?? (() => {});
-  const call = options.fetch ?? fetch;
+  const via = options.fetch ? { fetch: options.fetch } : {};
   const image = process.env.PERCH_CONTAINER_IMAGE;
   if (options.target === undefined && image) {
     throw new UpgradeError(
@@ -252,10 +325,7 @@ export async function upgrade(options: {
   const from = options.version ?? currentVersion();
   const releases = options.releases ?? RELEASES;
 
-  const release = await latestRelease({
-    ...(options.fetch ? { fetch: options.fetch } : {}),
-    releases,
-  });
+  const release = await latestRelease({ ...via, releases });
   // Never back to an older one unasked: its data directory may already be at a newer schema.
   if (!options.force && (sameVersion(release.tag, from) || olderThan(release.tag, from))) {
     return { from, to: release.tag, path: target, already: true, signature: "unsigned" };
@@ -268,11 +338,11 @@ export async function upgrade(options: {
   if (!sumsUrl) throw new UpgradeError(`${release.tag} has no SHA256SUMS to check ${name} against`);
 
   say(`downloading ${name} from ${release.tag}`);
-  const [binary, sums] = await Promise.all([call(url), call(sumsUrl)]);
+  const [binary, sums] = await Promise.all([download(url, via), download(sumsUrl, via)]);
   if (!binary.ok) throw new UpgradeError(`could not download ${name} (${binary.status})`);
   if (!sums.ok) throw new UpgradeError(`could not download SHA256SUMS (${sums.status})`);
-  const bytes = new Uint8Array(await binary.arrayBuffer());
-  const sumsText = await sums.text();
+  const { bytes } = binary;
+  const sumsText = new TextDecoder().decode(sums.bytes);
   const expected = checksumsFrom(sumsText);
   if (!matches(bytes, expected, name)) {
     // The one thing this must never do is install what it cannot vouch for.
@@ -284,15 +354,23 @@ export async function upgrade(options: {
   const signature = await checkSignature({
     release,
     sumsText,
-    call,
+    via,
     repo: repoFrom(releases),
     ...(options.cosign === undefined ? {} : { cosign: options.cosign }),
   });
-  if (signature !== "verified" && options.requireSignature) {
+  if (signature === "no-cosign" && options.requireSignature) {
     throw new UpgradeError(
-      signature === "no-cosign"
-        ? "--require-signature needs cosign on this machine (https://docs.sigstore.dev); nothing was installed"
-        : `${release.tag} published no signature over its SHA256SUMS; nothing was installed`,
+      "--require-signature needs cosign on this machine (https://docs.sigstore.dev); nothing was installed",
+    );
+  }
+  // A signature that is not there is no better than one that does not hold: whoever can change a
+  // file can leave one out.
+  if (signature === "unsigned" && (options.requireSignature || !options.allowUnsigned)) {
+    throw new UpgradeError(
+      `${release.tag} published no signature over its SHA256SUMS; nothing was installed` +
+        (options.requireSignature
+          ? ""
+          : ". --allow-unsigned takes a release from before they were signed"),
     );
   }
   say(
@@ -303,52 +381,73 @@ export async function upgrade(options: {
         : "the checksum matched; this release published no signature",
   );
 
-  const directory = dirname(target);
-  const staged = join(directory, `.${name}.new`);
+  const staged = join(dirname(target), `.new.${process.pid}.${name}`);
   const previous = `${target}.old`;
-  writeFileSync(staged, bytes);
-  chmodSync(staged, 0o755);
-  // Move the running binary aside, then the new one into its place. If the second step fails the
-  // old one goes back, so a failed upgrade leaves a working Perch.
-  rmSync(previous, { force: true });
-  renameSync(target, previous);
   try {
-    renameSync(staged, target);
+    writeFileSync(staged, bytes);
+    chmodSync(staged, 0o755);
+    const said = (options.versionOf ?? versionSaid)(staged);
+    if (!sameVersion(release.tag, said)) {
+      throw new UpgradeError(
+        `what ${release.tag} published as ${name} says it is ${said}; nothing was installed`,
+      );
+    }
+    if (process.platform === "win32") {
+      rmSync(previous, { force: true });
+      renameSync(target, previous);
+    }
+    try {
+      renameSync(staged, target);
+    } catch (error) {
+      if (process.platform === "win32") renameSync(previous, target);
+      throw error;
+    }
+    if (process.platform === "win32") {
+      // Windows will not delete a running image; leaving it is tidier than failing over it.
+      try {
+        rmSync(previous, { force: true });
+      } catch {
+        say(`the old binary is at ${previous} and can be deleted once this process exits`);
+      }
+    }
   } catch (error) {
-    renameSync(previous, target);
     rmSync(staged, { force: true });
+    if (error instanceof UpgradeError) throw error;
     throw new UpgradeError(
       `could not put the new binary in place: ${error instanceof Error ? error.message : String(error)}`,
     );
-  }
-  // Windows will not delete a running image; leaving it is tidier than failing over it.
-  try {
-    rmSync(previous, { force: true });
-  } catch {
-    say(`the old binary is at ${previous} and can be deleted once this process exits`);
   }
   say(`perch is now ${release.tag}`);
   return { from, to: release.tag, path: target, already: false, signature };
 }
 
-/** Downloads the cosign bundle beside SHA256SUMS, if the release has one, and checks it. */
+/** Checks the release's signature over SHA256SUMS, on a machine that has a cosign to check it with. */
 async function checkSignature(options: {
   release: Release;
   sumsText: string;
-  call: FetchLike;
+  via: { fetch?: FetchLike };
   repo: string;
   cosign?: string;
 }): Promise<SignatureCheck> {
+  if (!(options.cosign ?? Bun.which("cosign"))) return "no-cosign";
   const sigUrl = options.release.assets["SHA256SUMS.sig"];
   const pemUrl = options.release.assets["SHA256SUMS.pem"];
   if (!sigUrl || !pemUrl) return "unsigned";
-  const [sig, pem] = await Promise.all([options.call(sigUrl), options.call(pemUrl)]);
-  if (!sig.ok || !pem.ok) return "unsigned";
+  const part = async (url: string): Promise<Uint8Array | null> => {
+    const one = await download(url, options.via);
+    if (one.ok) return one.bytes;
+    if (one.status === 404) return null;
+    throw new UpgradeError(
+      `could not download the signature over SHA256SUMS (HTTP ${one.status}); nothing was installed`,
+    );
+  };
+  const [sig, pem] = await Promise.all([part(sigUrl), part(pemUrl)]);
+  if (!sig || !pem) return "unsigned";
   const dir = mkdtempSync(join(tmpdir(), "perch-upgrade-"));
   try {
     writeFileSync(join(dir, "SHA256SUMS"), options.sumsText);
-    writeFileSync(join(dir, "SHA256SUMS.sig"), await sig.text());
-    writeFileSync(join(dir, "SHA256SUMS.pem"), await pem.text());
+    writeFileSync(join(dir, "SHA256SUMS.sig"), sig);
+    writeFileSync(join(dir, "SHA256SUMS.pem"), pem);
     return verifySums({
       sums: join(dir, "SHA256SUMS"),
       signature: join(dir, "SHA256SUMS.sig"),
