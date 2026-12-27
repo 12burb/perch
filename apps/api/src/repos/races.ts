@@ -1,15 +1,7 @@
 /** races and race_entrants (spec §5.7; task 3.16). */
-import type {
-  Db,
-  EntrantState,
-  NewRace,
-  NewRaceEntrant,
-  Race,
-  RaceEntrant,
-  RaceState,
-} from "@perch/db";
+import type { Db, EntrantState, NewRace, NewRaceEntrant, Race, RaceEntrant } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { storable } from "./storable.ts";
 
 const { races, raceEntrants } = schema;
@@ -98,10 +90,10 @@ export async function updateEntrant(
   return row ?? null;
 }
 
-/** Races on a project, newest first. */
-export function listRaces(db: Db, projectId: string, states?: readonly RaceState[]) {
+/** Races on a project, or on one of its items, newest first. */
+export function listRaces(db: Db, projectId: string, workItemId?: string) {
   const where = [eq(races.projectId, projectId)];
-  if (states?.length) where.push(inArray(races.state, [...states]));
+  if (workItemId) where.push(eq(races.workItemId, workItemId));
   return db
     .select()
     .from(races)

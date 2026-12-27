@@ -10,8 +10,7 @@ import { type FormEvent, useEffect, useId, useState } from "react";
 import { api, unwrap } from "../lib/api.ts";
 import { meQuery, modelProfilesQuery, sessionsQuery } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
-
-const ENGINES = ["acp", "opencode", "cli-harness"] as const;
+import { ENGINES } from "./engines.ts";
 
 /** The brain that is none: the engine's own model, on its own login. */
 const OWN_CHOICE = "own";

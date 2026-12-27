@@ -250,7 +250,7 @@ export class PerchBot {
       this.post<{ session_id: string; status: string }>("sessions.open", input),
   };
 
-  /** Spec §7.3's `work.create`: an item on a project's board, made by this bot. */
+  /** Spec §7.3's `work.create`: an item in a project's intake, on its board once somebody accepts it. */
   readonly work = {
     create: (input: {
       project: string;

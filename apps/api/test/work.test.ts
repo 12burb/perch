@@ -259,7 +259,7 @@ describe("work items and the board (task 3.13)", () => {
     const order = ["p1", "p2", "p3", "p4", "p0"];
     expect([...new Set(board.body.items.map((one) => one.title))]).toEqual(order);
     const intake = await listIntake(booted.db.db, made.body.id);
-    expect(intake.map((one) => one.title)).toEqual(order);
+    expect(intake.items.map((one) => one.title)).toEqual(order);
   }, 60_000);
 
   test("assigned to a bot: the bot hears it on the Bot API, as KEY-123", async () => {

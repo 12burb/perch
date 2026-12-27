@@ -10,6 +10,7 @@
 import type { Bus } from "@perch/bus";
 import type {
   Cycle,
+  CycleClosing,
   Db,
   DbHandle,
   Module,
@@ -26,6 +27,7 @@ import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import {
   childItems,
+  claimClose,
   deleteCycle,
   deleteModule,
   deleteRelation,
@@ -41,48 +43,41 @@ import {
   listModules,
   listRelations,
   listViews,
+  OPPOSITE,
   relatedItems,
   updateCycle,
   updateModule,
   updateView,
 } from "../repos/planning.ts";
-import { sessionsForWorkItem } from "../repos/sessions.ts";
-import { carryOver, getWorkItem, itemsInCycle, plannedIn } from "../repos/work.ts";
+import { itemsWithSessions } from "../repos/sessions.ts";
+import {
+  carryOver,
+  getWorkItem,
+  itemsInCycle,
+  plannedIn,
+  type WorkItemRow,
+} from "../repos/work.ts";
 
 export type PlanningDeps = { db: DbHandle; bus: Bus; log: Logger };
 
-/** One day of a cycle: what was left at the end of it, and what the straight line would have said. */
-export type BurndownDay = {
-  /** The day, as `YYYY-MM-DD` in UTC. */
-  date: string;
-  /** Items in the cycle that existed by then and were not finished. */
-  remaining: number;
-  /** The same in estimate points, for a team that estimates. */
-  remainingEstimate: number;
-  /** Finished on that day. */
-  done: number;
-  /** Where a cycle that burned down evenly would have been. */
-  ideal: number;
-};
-
-/** Who finished the work, per day (spec §4 "agent throughput"). */
-export type ThroughputDay = { date: string; byAgent: number; byPerson: number };
-
-export type Burndown = {
-  cycleId: string;
-  scope: number;
-  scopeEstimate: number;
-  done: number;
-  days: BurndownDay[];
-  throughput: ThroughputDay[];
-};
+/**
+ * A cycle, day by day (spec §4 "cycles with burndown and agent throughput"): what existed by the end of
+ * each day (`YYYY-MM-DD` in UTC) and was not finished, in items and in estimate points; what was
+ * finished on it, and by whom; and where a cycle that burned down evenly would have been.
+ */
+export type Burndown = CycleClosing & { cycleId: string };
 
 /** A relation with the item on its other end, which is what a panel draws. */
-export type RelationView = { relation: WorkItemRelation; item: WorkItem | null };
+export type RelationView = { relation: WorkItemRelation; item: WorkItemRow | null };
 
 const DAY_MS = 86_400_000;
-/** A burndown is a chart, and a chart nobody can read is not worth the query. */
+/** A burndown is a chart, and a chart nobody can read is not worth the query: the last ninety days. */
 const MAX_DAYS = 90;
+
+/** Which day a moment is in, in UTC. */
+function dayNumber(at: Date): number {
+  return Math.floor(at.getTime() / DAY_MS);
+}
 
 function dayOf(at: Date): string {
   return at.toISOString().slice(0, 10);
@@ -92,7 +87,7 @@ function endOfDay(date: string): Date {
   return new Date(`${date}T23:59:59.999Z`);
 }
 
-function points(item: WorkItem): number {
+function points(item: WorkItemRow): number {
   const value = Number(item.estimate ?? 0);
   return Number.isFinite(value) ? value : 0;
 }
@@ -159,7 +154,12 @@ export class PlanningService {
     if (patch.status === "closed" && cycle.status !== "closed") {
       throw PerchError.validation("close a cycle with POST /api/cycles/{id}/close");
     }
-    const row = await updateCycle(this.db, cycle.id, patch);
+    // Opened again, it is counted from its items again, and closes anew.
+    const reopened = patch.status !== undefined && patch.status !== "closed";
+    const row = await updateCycle(this.db, cycle.id, {
+      ...patch,
+      ...(reopened ? { closing: null } : {}),
+    });
     if (!row) throw PerchError.notFound("cycle");
     await this.deps.bus.publish(
       "cycle.updated",
@@ -171,7 +171,8 @@ export class PlanningService {
 
   /**
    * Closing a cycle. Whatever is not finished goes to the next one if there is one, and back to no
-   * cycle if there is not — never to `done`, because a fortnight ending is not work being done.
+   * cycle if there is not — never to `done`, because a fortnight ending is not work being done. The
+   * chart it closes on is kept, since what carries over is not in it any more.
    */
   async closeCycle(
     workspaceId: string,
@@ -182,12 +183,17 @@ export class PlanningService {
       const next = await getCycle(this.db, input.into);
       if (!next || next.projectId !== cycle.projectId) throw PerchError.notFound("cycle");
       if (next.id === cycle.id) throw PerchError.validation("a cycle cannot carry into itself");
+      if (next.status === "closed") throw PerchError.validation("that cycle is closed itself");
     }
-    const burndown = await this.burndown(cycle);
-    const carried = await carryOver(this.db, cycle.id, input.into ?? null);
+    if (cycle.status === "closed") throw PerchError.validation("that cycle is closed already");
+    const counted = await this.count(cycle);
+    // Both or neither: a closed cycle that still holds unfinished work would never let go of it.
+    const { row, carried } = await this.db.transaction(async (tx) => {
+      const closed = await claimClose(tx, cycle.id, counted);
+      if (!closed) throw PerchError.validation("that cycle is closed already");
+      return { row: closed, carried: await carryOver(tx, cycle.id, input.into ?? null) };
+    });
     await this.replanned(cycle.projectId, workspaceId, carried, "cycle", input.by);
-    const row = await updateCycle(this.db, cycle.id, { status: "closed" });
-    if (!row) throw PerchError.notFound("cycle");
     await this.deps.bus.publish(
       "cycle.closed",
       {
@@ -198,6 +204,7 @@ export class PlanningService {
       },
       { ...input.by, topics: [`ws:${workspaceId}`] },
     );
+    const burndown = { cycleId: cycle.id, ...counted };
     return { cycle: row, carriedOver: carried.length, burndown };
   }
 
@@ -232,33 +239,39 @@ export class PlanningService {
     );
   }
 
-  /**
-   * The burndown, counted from the items themselves rather than from a snapshot somebody took:
-   * for every day of the cycle, what existed by then and had not been finished.
-   */
+  /** The burndown: as it stood when the cycle closed, or else as its items have it now. */
   async burndown(cycle: Cycle): Promise<Burndown> {
+    const kept = cycle.status === "closed" ? cycle.closing : null;
+    return { cycleId: cycle.id, ...(kept ?? (await this.count(cycle))) };
+  }
+
+  /**
+   * Counted from the items themselves rather than from a snapshot somebody took: for every day of the
+   * cycle up to today, what existed by then and had not been finished. A cycle with no dates starts
+   * when it was made. The even pace is over the whole cycle, to its end when it has one.
+   */
+  private async count(cycle: Cycle): Promise<CycleClosing> {
     const items = await itemsInCycle(this.db, cycle.id);
-    const first = items.reduce<Date | null>(
-      (soonest, item) => (!soonest || item.createdAt < soonest ? item.createdAt : soonest),
-      null,
+    const now = new Date();
+    const start = dayNumber(cycle.startsAt ?? cycle.createdAt);
+    const until = Math.max(
+      start,
+      dayNumber(cycle.endsAt && cycle.endsAt < now ? cycle.endsAt : now),
     );
-    const from = cycle.startsAt ?? first ?? new Date();
-    const until = cycle.endsAt && cycle.endsAt < new Date() ? cycle.endsAt : new Date();
-    const span = Math.max(0, Math.floor((until.getTime() - from.getTime()) / DAY_MS));
-    const length = Math.min(span, MAX_DAYS);
+    const length = Math.max(start, cycle.endsAt ? dayNumber(cycle.endsAt) : until) - start;
     const scope = items.length;
     const scopeEstimate = items.reduce((sum, item) => sum + points(item), 0);
 
-    const finished = (item: WorkItem): Date | null =>
+    const finished = (item: WorkItemRow): Date | null =>
       item.state === "done" || item.state === "cancelled"
         ? (item.completedAt ?? item.updatedAt)
         : null;
 
-    const days: BurndownDay[] = [];
-    const throughput: ThroughputDay[] = [];
+    const days: CycleClosing["days"] = [];
+    const throughput: CycleClosing["throughput"] = [];
     const agents = await this.whoDidIt(items);
-    for (let at = 0; at <= length; at += 1) {
-      const date = dayOf(new Date(from.getTime() + at * DAY_MS));
+    for (let day = Math.max(start, until - MAX_DAYS); day <= until; day += 1) {
+      const date = dayOf(new Date(day * DAY_MS));
       const edge = endOfDay(date);
       let remaining = 0;
       let remainingEstimate = 0;
@@ -279,7 +292,7 @@ export class PlanningService {
           else byPerson += 1;
         }
       }
-      const ideal = length === 0 ? 0 : Math.max(0, scope - (scope * at) / length);
+      const ideal = length === 0 ? 0 : Math.max(0, scope - (scope * (day - start)) / length);
       days.push({
         date,
         remaining,
@@ -290,7 +303,6 @@ export class PlanningService {
       throughput.push({ date, byAgent, byPerson });
     }
     return {
-      cycleId: cycle.id,
       scope,
       scopeEstimate: Math.round(scopeEstimate * 100) / 100,
       done: items.filter((item) => finished(item) !== null).length,
@@ -303,16 +315,12 @@ export class PlanningService {
    * Which of these an agent did. A bot it was assigned to counts, and so does a session opened
    * from it — that is the whole difference this tracker is here to show.
    */
-  private async whoDidIt(items: readonly WorkItem[]): Promise<Set<string>> {
-    const agents = new Set<string>();
-    for (const item of items) {
-      if (item.assigneeType === "bot" || item.sessionId) {
-        agents.add(item.id);
-        continue;
-      }
-      const sessions = await sessionsForWorkItem(this.db, item.id);
-      if (sessions.length > 0) agents.add(item.id);
-    }
+  private async whoDidIt(items: readonly WorkItemRow[]): Promise<Set<string>> {
+    const agents = await itemsWithSessions(
+      this.db,
+      items.map((item) => item.id),
+    );
+    for (const item of items) if (item.assigneeType === "bot") agents.add(item.id);
     return agents;
   }
 
@@ -481,7 +489,7 @@ export class PlanningService {
     return rows.map((relation) => ({ relation, item: byId.get(relation.relatedId) ?? null }));
   }
 
-  children(parentId: string): Promise<WorkItem[]> {
+  children(parentId: string): Promise<WorkItemRow[]> {
     return childItems(this.db, parentId);
   }
 
@@ -498,6 +506,12 @@ export class PlanningService {
     const other = await getWorkItem(this.db, input.relatedId);
     // Across projects is a different workspace's business; across workspaces is nobody's.
     if (!other || other.workspaceId !== input.item.workspaceId) throw PerchError.notFound("item");
+    if (input.kind === "blocks" || input.kind === "blocked_by") {
+      const back = await listRelations(this.db, input.item.id);
+      if (back.some((one) => one.relatedId === other.id && one.kind === OPPOSITE[input.kind])) {
+        throw PerchError.validation("two items cannot block each other");
+      }
+    }
     const relation = await insertRelation(this.db, {
       workItemId: input.item.id,
       relatedId: other.id,

@@ -6523,8 +6523,17 @@
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/WorkItem"
+              "$ref": "#/components/schemas/WorkItemRow"
             }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "states": {
             "type": "array",
@@ -6547,10 +6556,12 @@
         },
         "required": [
           "items",
+          "total",
+          "next_cursor",
           "states"
         ]
       },
-      "WorkItem": {
+      "WorkItemRow": {
         "type": "object",
         "properties": {
           "id": {
@@ -6577,9 +6588,6 @@
             ]
           },
           "title": {
-            "type": "string"
-          },
-          "description": {
             "type": "string"
           },
           "state": {
@@ -6621,7 +6629,6 @@
               "type": "string"
             }
           },
-          "description_doc": {},
           "cycle_id": {
             "type": [
               "string",
@@ -6732,7 +6739,6 @@
           "project_id",
           "type",
           "title",
-          "description",
           "state",
           "priority",
           "assignee_type",
@@ -6913,6 +6919,47 @@
           "created_at"
         ]
       },
+      "WorkItem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WorkItemRow"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "description_doc": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "doc"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ],
+                "additionalProperties": {}
+              },
+              "description_version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "description",
+              "description_doc",
+              "description_version"
+            ]
+          }
+        ]
+      },
       "CreateWorkItem": {
         "type": "object",
         "properties": {
@@ -7089,7 +7136,28 @@
             "maxLength": 500,
             "format": "uri"
           },
-          "description_doc": {},
+          "description_doc": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "doc"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "additionalProperties": {}
+          },
+          "description_version": {
+            "type": "string",
+            "maxLength": 64
+          },
           "cycle_id": {
             "type": [
               "string",
@@ -7140,7 +7208,7 @@
           "children": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/WorkItem"
+              "$ref": "#/components/schemas/WorkItemRow"
             }
           }
         },
@@ -7168,7 +7236,7 @@
           "item": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/WorkItem"
+                "$ref": "#/components/schemas/WorkItemRow"
               },
               {
                 "type": [
@@ -7871,8 +7939,17 @@
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/WorkItem"
+              "$ref": "#/components/schemas/WorkItemRow"
             }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "states": {
             "type": "array",
@@ -7892,6 +7969,8 @@
         },
         "required": [
           "items",
+          "total",
+          "next_cursor",
           "states"
         ]
       },
@@ -23291,7 +23370,7 @@
         "tags": [
           "bot-api"
         ],
-        "summary": "Put a work item on a project's board",
+        "summary": "Raise a work item: it waits in the project's intake until somebody accepts it",
         "security": [
           {
             "bearer": []
@@ -24023,7 +24102,7 @@
         "tags": [
           "work"
         ],
-        "summary": "The project's board",
+        "summary": "The project's board, a page at a time: what is open first, then what was finished last",
         "security": [
           {
             "session": []
@@ -24090,6 +24169,15 @@
           {
             "schema": {
               "type": "string",
+              "maxLength": 4000
+            },
+            "required": false,
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
               "format": "uuid"
             },
             "required": false,
@@ -24145,6 +24233,51 @@
             "required": false,
             "name": "q",
             "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false,
+            "name": "due_from",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false,
+            "name": "due_to",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "priority",
+                "created",
+                "updated",
+                "due",
+                "title"
+              ]
+            },
+            "required": false,
+            "name": "order",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            },
+            "required": false,
+            "name": "direction",
+            "in": "query"
           }
         ],
         "responses": {
@@ -24170,6 +24303,16 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -24380,6 +24523,16 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -25805,7 +25958,7 @@
         "tags": [
           "work"
         ],
-        "summary": "What is waiting to be triaged",
+        "summary": "What is waiting to be triaged, a page at a time",
         "security": [
           {
             "session": []
@@ -25832,6 +25985,25 @@
             "required": true,
             "name": "project",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 4000
+            },
+            "required": false,
+            "name": "cursor",
+            "in": "query"
           }
         ],
         "responses": {
@@ -25857,6 +26029,16 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -26862,7 +27044,7 @@
         "tags": [
           "work"
         ],
-        "summary": "This project's races, newest first",
+        "summary": "This project's races, newest first; or the ones run on one work item",
         "security": [
           {
             "session": []
@@ -26889,6 +27071,15 @@
             "required": true,
             "name": "project",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "work_item_id",
+            "in": "query"
           }
         ],
         "responses": {

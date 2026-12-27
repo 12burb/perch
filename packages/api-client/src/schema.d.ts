@@ -10343,7 +10343,7 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        /** Put a work item on a project's board */
+        /** Raise a work item: it waits in the project's intake until somebody accepts it */
         post: {
             parameters: {
                 query?: never;
@@ -10968,19 +10968,24 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** The project's board */
+        /** The project's board, a page at a time: what is open first, then what was finished last */
         get: {
             parameters: {
                 query?: {
                     state?: "backlog" | "queued" | "running" | "needs_you" | "in_review" | "done" | "cancelled";
                     assignee?: string;
                     limit?: number;
+                    cursor?: string;
                     view?: string;
                     cycle?: string;
                     module?: string;
                     type?: "task" | "bug" | "feature" | "epic";
                     label?: string;
                     q?: string;
+                    due_from?: string;
+                    due_to?: string;
+                    order?: "priority" | "created" | "updated" | "due" | "title";
+                    direction?: "asc" | "desc";
                 };
                 header?: never;
                 path: {
@@ -11011,6 +11016,15 @@ export type paths = {
                 };
                 /** @description Not found */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Validation failed */
+                422: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -11171,6 +11185,15 @@ export type paths = {
                 };
                 /** @description Not found */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -12298,10 +12321,13 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** What is waiting to be triaged */
+        /** What is waiting to be triaged, a page at a time */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    limit?: number;
+                    cursor?: string;
+                };
                 header?: never;
                 path: {
                     ws: string;
@@ -12331,6 +12357,15 @@ export type paths = {
                 };
                 /** @description Not found */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Validation failed */
+                422: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -13068,10 +13103,12 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** This project's races, newest first */
+        /** This project's races, newest first; or the ones run on one work item */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    work_item_id?: string;
+                };
                 header?: never;
                 path: {
                     ws: string;
@@ -16842,11 +16879,13 @@ export type components = {
             until?: string;
         };
         WorkBoard: {
-            items: components["schemas"]["WorkItem"][];
+            items: components["schemas"]["WorkItemRow"][];
+            total: number;
+            next_cursor: string | null;
             states: ("backlog" | "queued" | "running" | "needs_you" | "in_review" | "done" | "cancelled")[];
             view?: components["schemas"]["SavedView"];
         };
-        WorkItem: {
+        WorkItemRow: {
             /** Format: uuid */
             id: string;
             identifier: string;
@@ -16856,7 +16895,6 @@ export type components = {
             /** @enum {string} */
             type: "task" | "bug" | "feature" | "epic";
             title: string;
-            description: string;
             /** @enum {string} */
             state: "backlog" | "queued" | "running" | "needs_you" | "in_review" | "done" | "cancelled";
             priority: number;
@@ -16865,7 +16903,6 @@ export type components = {
             /** Format: uuid */
             assignee_id: string | null;
             labels: string[];
-            description_doc?: unknown;
             /** Format: uuid */
             cycle_id: string | null;
             /** Format: uuid */
@@ -16926,6 +16963,16 @@ export type components = {
             shared: boolean;
             created_at: string;
         };
+        WorkItem: components["schemas"]["WorkItemRow"] & {
+            description: string;
+            description_doc: ({
+                /** @enum {string} */
+                type: "doc";
+            } & {
+                [key: string]: unknown;
+            }) | null;
+            description_version: string;
+        };
         CreateWorkItem: {
             title: string;
             /** @enum {string} */
@@ -16966,7 +17013,13 @@ export type components = {
             labels?: string[];
             /** Format: uri */
             pr_url?: string | null;
-            description_doc?: unknown;
+            description_doc?: ({
+                /** @enum {string} */
+                type: "doc";
+            } & {
+                [key: string]: unknown;
+            }) | null;
+            description_version?: string;
             /** Format: uuid */
             cycle_id?: string | null;
             /** Format: uuid */
@@ -16979,14 +17032,14 @@ export type components = {
         };
         WorkItemRelations: {
             relations: components["schemas"]["WorkItemRelation"][];
-            children: components["schemas"]["WorkItem"][];
+            children: components["schemas"]["WorkItemRow"][];
         };
         WorkItemRelation: {
             /** @enum {string} */
             kind: "blocks" | "blocked_by" | "relates" | "duplicates";
             /** Format: uuid */
             related_id: string;
-            item: components["schemas"]["WorkItem"] & (Record<string, never> | null);
+            item: components["schemas"]["WorkItemRow"] & (Record<string, never> | null);
         };
         RelateWorkItem: {
             /** Format: uuid */
@@ -17158,7 +17211,9 @@ export type components = {
             shared?: boolean;
         };
         IntakeQueue: {
-            items: components["schemas"]["WorkItem"][];
+            items: components["schemas"]["WorkItemRow"][];
+            total: number;
+            next_cursor: string | null;
             states: ("backlog" | "queued" | "running" | "needs_you" | "in_review" | "done" | "cancelled")[];
         };
         TriageWorkItem: {

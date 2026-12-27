@@ -106,8 +106,8 @@ so no token can mint a wider one, and the instance-admin pages take a session or
 `admin` token.
 
 A tool that will not run says so in its result rather than failing the call, because an agent can
-read a reason and try something else. `work.create` and `work.update` are the two §7.5 names not
-here yet; they arrive with work items themselves (task 3.13).
+read a reason and try something else. `work.create` and `work.update` put an item on the board and
+change one, for the person whose token it is ([work](./work.md)).
 
 ## A server your project ships (task 3.24)
 

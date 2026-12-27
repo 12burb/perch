@@ -867,7 +867,7 @@ describe("the Bot API stays inside its workspace", () => {
     expect(stranger.status).toBe(404);
   }, 60_000);
 
-  test("work.create puts an item on a board in the bot's own workspace", async () => {
+  test("work.create puts an item in the intake of a project in the bot's own workspace", async () => {
     const project = (await call(`/api/workspaces/${ws}/projects`, {
       method: "POST",
       json: { name: "the-board" },
@@ -891,10 +891,21 @@ describe("the Bot API stays inside its workspace", () => {
     expect(item.type).toBe("bug");
     expect(item.state).toBe("backlog");
     expect(item.identifier).toMatch(/^[A-Z0-9-]+-1$/);
-    const board = (await call(`/api/workspaces/${ws}/projects/${project.body.id}/work-items`)) as {
-      body: { items: { id: string; source?: string }[] };
-    };
-    expect(board.body.items.map((one) => one.id)).toContain(item.id);
+    // It waits to be accepted: what a bot raises is not the team's work until somebody says so.
+    const items = async (list: string) =>
+      (
+        (await call(`/api/workspaces/${ws}/projects/${project.body.id}/${list}`)) as {
+          body: { items: { id: string; intake_status: string | null }[] };
+        }
+      ).body.items.map((one) => [one.id, one.intake_status]);
+    expect(await items("intake")).toEqual([[item.id, "pending"]]);
+    expect(await items("work-items")).toEqual([]);
+    const accepted = (await call(`/api/work-items/${item.id}/intake/accept`, {
+      method: "POST",
+      json: {},
+    })) as { status: number };
+    expect(accepted.status).toBe(200);
+    expect(await items("work-items")).toEqual([[item.id, "accepted"]]);
 
     // A token without the scope is refused, and a project in another workspace is not there.
     expect((await post(outsider.token, { project: project.body.id, title: "x" })).status).toBe(403);

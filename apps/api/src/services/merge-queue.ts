@@ -68,7 +68,7 @@ import { getWorkItem } from "../repos/work.ts";
 import { projectRunnerLink } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
 import type { SessionService } from "./sessions.ts";
-import { atWork, identifierOf, type WorkService } from "./work.ts";
+import { atWork, identifierOf, mustBeAccepted, type WorkService } from "./work.ts";
 
 export type MergeQueueDeps = {
   db: DbHandle;
@@ -134,6 +134,7 @@ export class MergeQueueService {
    * index is what says so to two presses at the same moment (ADR-0202).
    */
   async add(input: QueueRequest): Promise<MergeQueueEntry> {
+    if (input.workItem) mustBeAccepted(input.workItem);
     const already = await waitingFor(this.db, input.project.id, input.branch);
     if (already) return already;
     let entry: MergeQueueEntry;

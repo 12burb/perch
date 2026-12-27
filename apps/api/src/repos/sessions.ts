@@ -360,6 +360,16 @@ export function sessionsIn(
     );
 }
 
+/** Which of these items a session has worked on. */
+export async function itemsWithSessions(db: Db, workItemIds: string[]): Promise<Set<string>> {
+  if (workItemIds.length === 0) return new Set();
+  const rows = await db
+    .selectDistinct({ id: codingSessions.workItemId })
+    .from(codingSessions)
+    .where(inArray(codingSessions.workItemId, workItemIds));
+  return new Set(rows.flatMap((row) => row.id ?? []));
+}
+
 /** Every session that has worked on this item, newest first (task 3.14). */
 export async function sessionsForWorkItem(db: Db, workItemId: string): Promise<CodingSession[]> {
   return db

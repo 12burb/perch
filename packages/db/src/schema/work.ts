@@ -76,6 +76,24 @@ export type WorkItemUncommitted = {
 export const CYCLE_STATUSES = ["planned", "active", "closed"] as const;
 export type CycleStatus = (typeof CYCLE_STATUSES)[number];
 
+/**
+ * How a cycle stood on the day it closed: what was in it, what of that was finished, and the chart. The
+ * rest of its items go on to the next one, so afterwards it cannot be counted any more.
+ */
+export type CycleClosing = {
+  scope: number;
+  scopeEstimate: number;
+  done: number;
+  days: {
+    date: string;
+    remaining: number;
+    remainingEstimate: number;
+    done: number;
+    ideal: number;
+  }[];
+  throughput: { date: string; byAgent: number; byPerson: number }[];
+};
+
 export const cycles = pgTable(
   "cycles",
   {
@@ -87,6 +105,8 @@ export const cycles = pgTable(
     startsAt: timestamptz("starts_at"),
     endsAt: timestamptz("ends_at"),
     status: text("status").$type<CycleStatus>().notNull().default("planned"),
+    /** Null until it closes, and for a cycle that was closed before this was kept. */
+    closing: jsonb("closing").$type<CycleClosing>(),
     ...timestamps(),
   },
   (t) => [

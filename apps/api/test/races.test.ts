@@ -459,5 +459,10 @@ describe("race mode (task 3.16)", () => {
         .where(eq(schema.messages.channelId, channel.id))
     ).filter((one) => one.blocks[0]?.type === "race_card");
     expect(cards).toHaveLength(2);
+    // Its races are asked for by the item, whatever else was raced on the project since.
+    const its = (await call(
+      `/api/workspaces/${ws}/projects/${project}/races?work_item_id=${item.body.id}`,
+    )) as { body: { races: Race[] } };
+    expect(its.body.races.map((one) => one.id)).toEqual([again.body.id, started.body.id]);
   }, 120_000);
 });

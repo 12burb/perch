@@ -304,7 +304,7 @@ const workCreateRoute = createRoute({
   method: "post",
   path: "/api/bot/work.create",
   tags: ["bot-api"],
-  summary: "Put a work item on a project's board",
+  summary: "Raise a work item: it waits in the project's intake until somebody accepts it",
   security: BOT_BEARER,
   request: {
     body: {
@@ -551,10 +551,11 @@ export function registerBotApi(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     });
     const item = await deps.work.create({
       project,
-      // The bot made it; `source: bot` is what the board shows, and the actor on every event.
+      // The bot is who made it, and the actor on every event. It waits in intake like anything else
+      // that arrives from outside: a bot asks for work, and a person decides whether it is any.
       userId: caller.bot.id,
       title: body.title,
-      source: "bot",
+      source: "intake",
       by: { actor: { type: "bot", id: caller.bot.id }, meta: {} },
       ...(body.description ? { description: body.description } : {}),
       ...(body.type ? { type: body.type } : {}),

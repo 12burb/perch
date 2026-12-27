@@ -16,19 +16,29 @@ import { schema } from "@perch/db";
 import {
   and,
   asc,
-  desc,
+  count,
   eq,
+  getTableColumns,
+  gte,
   ilike,
   inArray,
   isNull,
+  lt,
+  ne,
   notInArray,
   or,
   type SQL,
   sql,
 } from "drizzle-orm";
-import { isUniqueViolation } from "../errors.ts";
+import { z } from "zod";
+import { isUniqueViolation, PerchError } from "../errors.ts";
 
 const { workItems } = schema;
+
+/** An item without its description, which can be long: what a list holds. */
+export type WorkItemRow = Omit<WorkItem, "description">;
+const { description: _long, ...rest } = getTableColumns(workItems);
+export const rowColumns = rest;
 
 /**
  * The next number in this project, allocated in the insert itself so two people adding at once
@@ -87,6 +97,15 @@ export type BoardOptions = {
   states?: readonly WorkItemState[] | undefined;
   assigneeId?: string | undefined;
   limit?: number | undefined;
+  /** Where the page before this one ended: its `nextCursor`. */
+  cursor?: string | undefined;
+  /** Narrowed by these as well: the saved view this is asked of. */
+  within?: BoardOptions | undefined;
+  /** The one item with this number, which is what typing `KEY-123` asks for. */
+  number?: number | undefined;
+  /** Due from this moment, and before that one. */
+  dueFrom?: Date | undefined;
+  dueTo?: Date | undefined;
   /** Everything a saved view can narrow by (spec §4; task 3.26). */
   types?: readonly WorkItemType[] | undefined;
   priorities?: readonly number[] | undefined;
@@ -129,28 +148,139 @@ function narrow(options: BoardOptions): SQL[] {
   if (options.search?.trim())
     where.push(ilike(workItems.title, `%${literal(options.search.trim())}%`));
   if (options.hideSubItems) where.push(isNull(workItems.parentId));
+  if (options.number !== undefined) where.push(eq(workItems.number, options.number));
+  if (options.dueFrom) where.push(gte(workItems.dueAt, options.dueFrom));
+  if (options.dueTo) where.push(lt(workItems.dueAt, options.dueTo));
+  if (options.within) where.push(...narrow(options.within));
   return where;
 }
 
-/** Urgent (1) down to low (4), and then what nobody has given a priority (0). */
-const byPriority = sql`nullif(${workItems.priority}, 0) asc nulls last`;
+type KeyValue = string | number | null;
+/** One thing a list is ordered by: the column's side of it, and what an item has there. */
+type Key = { by: SQL; down?: boolean; cast: SQL; of: (item: WorkItemRow) => KeyValue };
 
-/** How a view is sorted. The default is the board's: urgent first, then oldest first. */
-function ordering(options: BoardOptions): SQL[] {
+const INT = sql`::int`;
+const TIME = sql`::timestamptz`;
+/** To the millisecond, which is all of a time that a cursor carries. */
+const time = (column: SQL | typeof workItems.dueAt | typeof workItems.updatedAt): SQL =>
+  sql`date_trunc('milliseconds', ${column})`;
+const over = (item: WorkItemRow) => item.state === "done" || item.state === "cancelled";
+const isOver = sql`${workItems.state} in ('done', 'cancelled')`;
+
+/** Every order ends in the item's number, so no two items share a place in it. */
+const byNumber = (down = false): Key => ({
+  by: sql`${workItems.number}`,
+  down,
+  cast: INT,
+  of: (item) => item.number,
+});
+
+/**
+ * How a list is ordered. A board's own order is what is open, urgent (1) down to low (4) and then what
+ * nobody has given a priority, the oldest first; and after it what is finished, the latest first, so
+ * that a year of finished work is never in front of what there is to do.
+ */
+function ordering(options: BoardOptions): Key[] {
   const down = options.direction !== "asc";
   switch (options.orderBy) {
     case "created":
-      return [down ? desc(workItems.createdAt) : asc(workItems.createdAt)];
+      return [byNumber(down)];
     case "updated":
-      return [down ? desc(workItems.updatedAt) : asc(workItems.updatedAt)];
+      return [
+        {
+          by: time(workItems.updatedAt),
+          down,
+          cast: TIME,
+          of: (item) => item.updatedAt.toISOString(),
+        },
+        byNumber(),
+      ];
     case "due":
-      // Nulls last either way: an item with no date is not the most urgent thing in the list.
-      return [sql`${workItems.dueAt} ${sql.raw(down ? "desc" : "asc")} nulls last`];
+      // An item with no date comes last either way: it is not the most urgent thing in the list.
+      return [
+        {
+          by: time(workItems.dueAt),
+          down,
+          cast: TIME,
+          of: (item) => item.dueAt?.toISOString() ?? null,
+        },
+        byNumber(),
+      ];
     case "title":
-      return [options.direction === "desc" ? desc(workItems.title) : asc(workItems.title)];
+      return [
+        {
+          by: sql`${workItems.title}`,
+          down: options.direction === "desc",
+          cast: sql`::text`,
+          of: (item) => item.title,
+        },
+        byNumber(),
+      ];
     default:
-      return [byPriority, asc(workItems.createdAt)];
+      return [
+        {
+          by: sql`(case when ${isOver} then 1 else 0 end)`,
+          cast: INT,
+          of: (item) => (over(item) ? 1 : 0),
+        },
+        {
+          by: sql`(case when ${isOver} then null else nullif(${workItems.priority}, 0) end)`,
+          cast: INT,
+          of: (item) => (over(item) ? null : item.priority || null),
+        },
+        {
+          by: sql`(case when ${isOver} then ${time(
+            sql`coalesce(${workItems.completedAt}, ${workItems.updatedAt})`,
+          )} end)`,
+          down: true,
+          cast: TIME,
+          of: (item) => (over(item) ? (item.completedAt ?? item.updatedAt).toISOString() : null),
+        },
+        byNumber(),
+      ];
   }
+}
+
+const cursorSchema = z.object({
+  order: z.string(),
+  after: z.array(z.union([z.string(), z.int32(), z.null()])),
+});
+
+/** Which order a cursor is a place in, so that it is not taken for a place in another. */
+function orderName(options: BoardOptions): string {
+  return `${options.orderBy ?? "priority"}:${options.direction ?? ""}`;
+}
+
+/** What comes after the place a cursor names: later in the first key they differ in. */
+function after(keys: Key[], options: BoardOptions): SQL | undefined {
+  if (!options.cursor) return undefined;
+  let read: unknown = null;
+  try {
+    read = JSON.parse(Buffer.from(options.cursor, "base64url").toString("utf8"));
+  } catch {}
+  const place = cursorSchema.safeParse(read);
+  const values = place.data?.after ?? [];
+  const isTime = z.iso.datetime().nullable();
+  if (
+    place.data?.order !== orderName(options) ||
+    values.length !== keys.length ||
+    keys.some((key, at) => key.cast === INT && typeof (values[at] ?? 0) !== "number") ||
+    keys.some((key, at) => key.cast === TIME && !isTime.safeParse(values[at]).success)
+  ) {
+    throw PerchError.validation("that cursor is not a place in this list", { field: "cursor" });
+  }
+  const same = (key: Key, value: KeyValue) =>
+    value === null ? sql`${key.by} is null` : sql`${key.by} = ${value}${key.cast}`;
+  const branches = keys.flatMap((key, at) => {
+    const value = values[at] ?? null;
+    // Nulls are last in every order, so nothing is later than one.
+    if (value === null) return [];
+    const later = key.down
+      ? sql`(${key.by} < ${value}${key.cast} or ${key.by} is null)`
+      : sql`(${key.by} > ${value}${key.cast} or ${key.by} is null)`;
+    return [and(...keys.slice(0, at).map((one, i) => same(one, values[i] ?? null)), later)];
+  });
+  return or(...branches);
 }
 
 /** The filters a saved view stores, as the options this repository takes. */
@@ -170,40 +300,69 @@ export function optionsFrom(filters: ViewFilters, display: ViewDisplay): BoardOp
   };
 }
 
+/** One page of a list, how many there are in all of it, and where the next page starts. */
+export type WorkItemPage = { items: WorkItemRow[]; total: number; nextCursor: string | null };
+
+async function listPage(db: Db, where: SQL[], options: BoardOptions): Promise<WorkItemPage> {
+  const keys = ordering(options);
+  const limit = Math.min(options.limit ?? 500, 500);
+  const from = after(keys, options);
+  const [rows, [counted]] = await Promise.all([
+    db
+      .select(rowColumns)
+      .from(workItems)
+      .where(and(...where, from))
+      .orderBy(
+        ...keys.map((key) => sql`${key.by} ${sql.raw(key.down ? "desc" : "asc")} nulls last`),
+      )
+      .limit(limit + 1),
+    db
+      .select({ total: count() })
+      .from(workItems)
+      .where(and(...where)),
+  ]);
+  const items = rows.slice(0, limit);
+  const last = items.at(-1);
+  const place = last && { order: orderName(options), after: keys.map((key) => key.of(last)) };
+  return {
+    items,
+    total: counted?.total ?? 0,
+    nextCursor:
+      rows.length > limit ? Buffer.from(JSON.stringify(place)).toString("base64url") : null,
+  };
+}
+
 /**
- * A project's board, ordered the way it is read: urgent first within a column, then oldest first,
- * so the thing that has waited longest is the thing at the top.
+ * A project's items, a page at a time. What is waiting in intake is not among them: it is not this
+ * team's work until somebody accepts it.
  */
-export async function listWorkItems(
+export function listWorkItems(
   db: Db,
   projectId: string,
   options: BoardOptions = {},
-): Promise<WorkItem[]> {
-  return db
-    .select()
-    .from(workItems)
-    .where(and(eq(workItems.projectId, projectId), ...narrow(options)))
-    .orderBy(...ordering(options))
-    .limit(Math.min(options.limit ?? 500, 1000));
+): Promise<WorkItemPage> {
+  const accepted = or(isNull(workItems.intakeStatus), ne(workItems.intakeStatus, "pending"));
+  const where = [eq(workItems.projectId, projectId), ...narrow(options)];
+  return listPage(db, accepted ? [...where, accepted] : where, options);
 }
 
 /**
  * The triage queue (spec §4 "Intake triage queue"): what arrived from somewhere other than a
  * person typing it, and has not been accepted or declined yet (task 3.26).
  */
-export async function listIntake(db: Db, projectId: string, limit = 200): Promise<WorkItem[]> {
-  return db
-    .select()
-    .from(workItems)
-    .where(and(eq(workItems.projectId, projectId), eq(workItems.intakeStatus, "pending")))
-    .orderBy(byPriority, asc(workItems.createdAt))
-    .limit(Math.min(limit, 500));
+export function listIntake(
+  db: Db,
+  projectId: string,
+  page: Pick<BoardOptions, "limit" | "cursor"> = {},
+): Promise<WorkItemPage> {
+  const where = [eq(workItems.projectId, projectId), eq(workItems.intakeStatus, "pending")];
+  return listPage(db, where, page);
 }
 
 /** Everything in one cycle, which is what a burndown is counted from. */
-export async function itemsInCycle(db: Db, cycleId: string): Promise<WorkItem[]> {
+export async function itemsInCycle(db: Db, cycleId: string): Promise<WorkItemRow[]> {
   return db
-    .select()
+    .select(rowColumns)
     .from(workItems)
     .where(eq(workItems.cycleId, cycleId))
     .orderBy(asc(workItems.number));
@@ -244,15 +403,20 @@ export async function plannedIn(
   return rows.map((row) => row.id);
 }
 
+/**
+ * Changes an item; with `was`, only while its description is still that one, so that a save and what
+ * somebody else wrote since cannot both be the last.
+ */
 export async function updateWorkItem(
   db: Db,
   id: string,
   patch: Partial<Omit<NewWorkItem, "id" | "number" | "projectId" | "workspaceId">>,
+  was?: WorkItem["description"],
 ): Promise<WorkItem | null> {
   const [row] = await db
     .update(workItems)
     .set({ ...patch, updatedAt: new Date() })
-    .where(eq(workItems.id, id))
+    .where(and(eq(workItems.id, id), was ? eq(workItems.description, was) : undefined))
     .returning();
   return row ?? null;
 }

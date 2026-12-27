@@ -82,10 +82,10 @@ const listRoute = createRoute({
   method: "get",
   path: "/api/workspaces/{ws}/projects/{project}/races",
   tags: ["work"],
-  summary: "This project's races, newest first",
+  summary: "This project's races, newest first; or the ones run on one work item",
   middleware: [requireUser] as const,
   security: SESSION_OR_BEARER,
-  request: { params: projectParam },
+  request: { params: projectParam, query: z.object({ work_item_id: z.uuid().optional() }) },
   responses: {
     200: {
       description: "Races",
@@ -190,7 +190,7 @@ export function registerRaces(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     await authorize(c, deps, "sessions.read", { type: "workspace", id: ws });
     const project = await findProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
-    const rows = await deps.races.races(project.id);
+    const rows = await deps.races.races(project.id, c.req.valid("query").work_item_id);
     return c.json({ races: await Promise.all(rows.map((one) => view(one.id))) }, 200);
   });
 
