@@ -159,6 +159,11 @@ describe("project files api (task 1.6)", () => {
     };
     expect(globbed.body.matches.map((m) => m.path)).toEqual(["README.md"]);
 
+    // A pattern nobody can search for is not one that is nowhere to be found.
+    const pattern = (q: string) => call(`${fs}/search?q=${encodeURIComponent(q)}&regex=true`, owner.cookie);
+    expect((await pattern("hel+o")).body).toMatchObject({ matches: found.body.matches });
+    expect((await pattern("hello(")).status).toBe(422);
+
     // Bad paths never reach the runner; the runner's policy answers 451.
     expect((await call(`${fs}/read?path=../secret`, owner.cookie)).status).toBe(422);
     expect((await call(`${fs}/read?path=/etc/passwd`, owner.cookie)).status).toBe(422);

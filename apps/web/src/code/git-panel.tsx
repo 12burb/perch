@@ -320,6 +320,11 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
             )}
           </VirtualList>
         )}
+        {status.data?.truncated ? (
+          <p role="status" className="text-sm text-fg-muted">
+            {t("git.cut", { count: files.length })}
+          </p>
+        ) : null}
         {files.length > 0 && chosen.length === 0 ? (
           <p role="status" className="text-sm text-warning">
             {t(ticked?.length ? "git.selectionGone" : "git.selectedNone")}

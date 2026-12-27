@@ -159,6 +159,12 @@ const branchName = z.string().min(1).max(200).regex(BRANCH_NAME, "not a branch n
  * about. Absent means the project's own directory.
  */
 const inWorktree = { worktree: branchName.optional() };
+/**
+ * Additive (ADR-0216): what is too much for one answer is cut, and the answer says `truncated`. Only
+ * for whoever asks: the answers' schemas are strict, and a part of something is no use to a caller
+ * who takes it for all of it. Everybody else gets all of it, or `tooLarge`.
+ */
+const mayCut = { cut: z.boolean().optional() };
 
 export const apiToRunnerParams = {
   "session.create": z.object({
@@ -252,7 +258,7 @@ export const apiToRunnerParams = {
    * this is for somebody who will not be coming back.
    */
   "pty.end": z.object({ ...ctx }),
-  "fs.list": z.object({ ...ctx, project: z.uuid(), path: z.string() }),
+  "fs.list": z.object({ ...ctx, project: z.uuid(), path: z.string(), ...mayCut }),
   "fs.read": z.object({
     ...ctx,
     project: z.uuid(),
@@ -288,7 +294,7 @@ export const apiToRunnerParams = {
     regex: z.boolean().optional(),
     ignoreCase: z.boolean().optional(),
   }),
-  "git.status": z.object({ ...ctx, project: z.uuid(), ...inWorktree }),
+  "git.status": z.object({ ...ctx, project: z.uuid(), ...inWorktree, ...mayCut }),
   /**
    * `ref` alone: the working tree (untracked files included, ignores honored) against the ref;
    * with `to`: one ref against another (ADR-0079). Neither: the working tree against HEAD, tracked
@@ -304,6 +310,7 @@ export const apiToRunnerParams = {
     /** Additive (ADR-0203): a longer diff is refused, rather than sent or cut short. */
     max_bytes: z.number().int().positive().optional(),
     ...inWorktree,
+    ...mayCut,
   }),
   /** Additive (ADR-0079): a unified patch applied to the working tree, forward or in reverse. */
   "git.apply": z.object({
@@ -641,7 +648,13 @@ export const fsEntrySchema = z.object({
   size: z.number().int().nonnegative(),
   mtime: z.string(),
 });
-export const fsListResultSchema = z.object({ entries: z.array(fsEntrySchema) }).strict();
+export const fsListResultSchema = z
+  .object({
+    entries: z.array(fsEntrySchema),
+    /** There is more in the directory than these (ADR-0216). */
+    truncated: z.boolean().optional(),
+  })
+  .strict();
 export const fsReadResultSchema = z
   .object({
     content: z.string(),
@@ -688,6 +701,8 @@ export const gitStatusResultSchema = z
     behind: z.number().int().nonnegative(),
     clean: z.boolean(),
     files: z.array(z.object({ path: z.string(), index: z.string(), workingTree: z.string() })),
+    /** More has changed than these (ADR-0216). */
+    truncated: z.boolean().optional(),
   })
   .strict();
 export const gitDiffResultSchema = z
@@ -703,6 +718,8 @@ export const gitDiffResultSchema = z
     ),
     /** Additive (ADR-0079): the same diff as one FileDiff per file, hunks intact. */
     patches: z.array(fileDiffSchema),
+    /** Some of `files` were too much to show, and are in neither the diff nor the patches (ADR-0216). */
+    truncated: z.boolean().optional(),
   })
   .strict();
 export const gitApplyResultSchema = z.object({ files: z.array(z.string()) }).strict();

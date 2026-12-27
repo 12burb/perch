@@ -22,7 +22,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
-import { JSON_RPC_ERRORS, type RunnerRequestParams } from "@perch/events";
+import { JSON_RPC_ERRORS, type RunnerRequestParams, RunnerRpcError } from "@perch/events";
 import { childEnv } from "./env.ts";
 import { readRegularFile, writeRegularFile } from "./files.ts";
 import { asUser, asUserFs } from "./identity.ts";
@@ -38,6 +38,8 @@ export type FsOptions = {
   maxReadBytes?: number;
   /** fs.search stops after this many matches unless the request says otherwise (default 500). */
   searchLimit?: number;
+  /** How many entries of a directory an answer that may be cut holds (default 10,000). */
+  listLimit?: number;
 };
 
 type Entry = {
@@ -67,7 +69,7 @@ function toPosix(path: string): string {
 export async function fsList(
   options: FsOptions,
   params: RunnerRequestParams<"fs.list">,
-): Promise<{ entries: Entry[] }> {
+): Promise<{ entries: Entry[]; truncated?: boolean }> {
   const dir = dirOf(options, params);
   enforce(options.policy, { kind: "fs.list", project: params.project, path: params.path });
   const entries: Entry[] = asUserFs(params.user_id, () => {
@@ -99,7 +101,9 @@ export async function fsList(
           ? 1
           : 0,
   );
-  return { entries };
+  if (!params.cut) return { entries };
+  const limit = options.listLimit ?? 10_000;
+  return { entries: entries.slice(0, limit), truncated: entries.length > limit };
 }
 
 /** What one fs.read hands over at most, and so the largest file that has a version. */
@@ -307,6 +311,23 @@ type RgMatch = {
   };
 };
 
+/** How much of a line is shown with a match: a bundle or a data file may be one line of megabytes. */
+const MATCH_TEXT = 500;
+
+/** The part of a line around a match, `at` characters into it. */
+function around(line: string, at: number): string {
+  if (line.length <= MATCH_TEXT) return line;
+  const start = Math.max(0, Math.min(at - MATCH_TEXT / 5, line.length - MATCH_TEXT));
+  const end = start + MATCH_TEXT;
+  return `${start > 0 ? "…" : ""}${line.slice(start, end)}${end < line.length ? "…" : ""}`;
+}
+
+/** Why ripgrep did not search, in its own words: the reason it gives, or the first thing it says. */
+function whyNot(stderr: string): string {
+  const said = /^error: (.+)$/m.exec(stderr)?.[1] ?? stderr.trim().split("\n")[0] ?? "";
+  return said.replace(/^rg: /, "").slice(0, 300);
+}
+
 async function searchWithRipgrep(
   rg: string,
   dir: string,
@@ -319,9 +340,6 @@ async function searchWithRipgrep(
   const args = [
     "--json",
     "--no-messages",
-    "--max-columns",
-    "500",
-    "--max-columns-preview",
     ...(params.regex ? [] : ["--fixed-strings"]),
     `--regexp=${params.query}`,
   ];
@@ -334,13 +352,17 @@ async function searchWithRipgrep(
   const proc = Bun.spawn(run.argv, {
     cwd: dir,
     stdout: "pipe",
-    stderr: "ignore",
+    stderr: "pipe",
     env: run.env,
   });
+  const stderr = new Response(proc.stderr).text();
   const matches: SearchMatch[] = [];
   let truncated = false;
+  /** Whether it got to the end: its last line says so, and one that could not search has none. */
+  let finished = false;
   const decoder = new TextDecoder();
-  let buffered = "";
+  /** The line that is still arriving, in pieces: put together as they come, a long one costs its square. */
+  let arriving: string[] = [];
   const consume = (line: string) => {
     if (!line) return;
     let message: RgMatch;
@@ -349,37 +371,61 @@ async function searchWithRipgrep(
     } catch {
       return;
     }
+    if (message.type === "summary") finished = true;
     if (message.type !== "match") return;
     const path = message.data.path.text ?? "";
     const text = (message.data.lines.text ?? "").replace(/\r?\n$/, "");
-    const first = message.data.submatches[0];
+    // Counted in bytes there, and in characters by whoever opens the line.
+    const bytes = message.data.submatches[0]?.start ?? 0;
+    const at = Buffer.from(text).subarray(0, bytes).toString("utf8").length;
     matches.push({
       path: toPosix(path.replace(/^\.[\\/]/, "")),
       line: message.data.line_number ?? 0,
-      column: (first?.start ?? 0) + 1,
-      text,
+      column: at + 1,
+      text: around(text, at),
     });
   };
   const reader = proc.stdout.getReader();
   outer: for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
-    buffered += decoder.decode(value, { stream: true });
-    let newline = buffered.indexOf("\n");
-    while (newline >= 0) {
-      consume(buffered.slice(0, newline));
-      buffered = buffered.slice(newline + 1);
+    const pieces = decoder.decode(value, { stream: true }).split("\n");
+    const rest = pieces.pop() ?? "";
+    for (const piece of pieces) {
+      consume([...arriving, piece].join(""));
+      arriving = [];
       if (matches.length >= limit) {
         truncated = true;
         proc.kill();
         break outer;
       }
-      newline = buffered.indexOf("\n");
     }
+    arriving.push(rest);
   }
-  if (!truncated) consume(buffered);
-  await proc.exited;
+  if (!truncated) consume(arriving.join(""));
+  const exitCode = await proc.exited;
+  if (!truncated && !finished) {
+    const why = whyNot(await stderr) || `exit ${exitCode}`;
+    // 2 is how it answers to a pattern or a glob it cannot read; anything else is not the caller's.
+    if (exitCode === 2) throw notSearchable(why);
+    throw new Error(`the search failed: ${why}`);
+  }
   return { matches: sortMatches(matches.slice(0, limit)), truncated };
+}
+
+function notSearchable(why: string): RunnerRpcError {
+  return new RunnerRpcError(
+    JSON_RPC_ERRORS.invalidParams,
+    `this pattern or glob cannot be searched for: ${why}`,
+  );
+}
+
+function patternOf(source: string, flags: string): RegExp {
+  try {
+    return new RegExp(source, flags);
+  } catch (error) {
+    throw notSearchable(error instanceof Error ? error.message : String(error));
+  }
 }
 
 /** ripgrep walks in parallel and the builtin walks in directory order: both answer sorted. */
@@ -418,7 +464,7 @@ export function searchBuiltin(
   const flags =
     params.ignoreCase || (!params.regex && params.query === params.query.toLowerCase()) ? "i" : "";
   const pattern = params.regex
-    ? new RegExp(params.query, flags)
+    ? patternOf(params.query, flags)
     : new RegExp(params.query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
   const glob = params.glob ? new Bun.Glob(params.glob) : null;
   const files: string[] = [];
@@ -443,7 +489,7 @@ export function searchBuiltin(
         path: rel,
         line: i + 1,
         column: found.index + 1,
-        text: text.replace(/\r$/, ""),
+        text: around(text.replace(/\r$/, ""), found.index),
       });
       if (matches.length >= limit) return { matches: sortMatches(matches), truncated: true };
     }

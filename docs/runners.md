@@ -225,13 +225,13 @@ each one resolves paths inside the project directory and goes through the policy
 
 | Method | Params (beyond `workspace_id`, `user_id`, `cap`) | Result |
 |---|---|---|
-| `fs.list` | `{project, path}` | `{entries: [{name, type: file\|dir\|symlink\|other, size, mtime}]}`, directories first |
+| `fs.list` | `{project, path, cut?}` | `{entries: [{name, type: file\|dir\|symlink\|other, size, mtime}], truncated?}`, directories first. With `cut`, the first 10,000 and `truncated` |
 | `fs.read` | `{project, path, version?}` | `{content, encoding: utf8\|base64, size, truncated, version?}` (binary → base64; 2 MiB cap, and a cap that falls inside a character leaves that character out). `version` is a hash of the bytes, given when it is asked for and the whole file was read |
 | `fs.write` | `{project, path, content, encoding?, if_match?}` | `{bytes, version?}`; emits `fs.changed {project, paths, kind}`. With `if_match` (a version, or `null` for no file yet) the write is refused with `conflict` (-32409) when the file is anything else by now (ADR-0207) |
 | `fs.stat` | `{project, path}` | `{exists, type?, size?, mtime?}` |
-| `fs.search` | `{project, query, glob?, limit?, regex?, ignoreCase?}` | `{matches: [{path, line, column, text}], truncated, tookMs, engine}` |
-| `git.status` | `{project, worktree?}` | `{branch, tracking, ahead, behind, clean, files: [{path, index, workingTree}]}` |
-| `git.diff` | `{project, ref?, to?, merge_base?, max_bytes?, worktree?}` | `{diff, files: [{path, additions, deletions, binary}], patches: FileDiff[]}`. No `ref`: the working tree against HEAD, tracked files only (the index on an unborn branch). With `ref`: that ref against the tree as it is now, untracked files included and ignores honored. With `to`: one ref against another. `merge_base` compares with where the two parted, and a diff longer than `max_bytes` is refused |
+| `fs.search` | `{project, query, glob?, limit?, regex?, ignoreCase?}` | `{matches: [{path, line, column, text}], truncated, tookMs, engine}`. Of a line over 500 characters, `text` is the part around the match; a pattern or a glob that cannot be read is `invalidParams` |
+| `git.status` | `{project, worktree?, cut?}` | `{branch, tracking, ahead, behind, clean, files: [{path, index, workingTree}], truncated?}`. With `cut`, the first 10,000 files and `truncated` |
+| `git.diff` | `{project, ref?, to?, merge_base?, max_bytes?, worktree?, cut?}` | `{diff, files: [{path, additions, deletions, binary}], patches: FileDiff[], truncated?}`. No `ref`: the working tree against HEAD, tracked files only (the index on an unborn branch). With `ref`: that ref against the tree as it is now, untracked files included and ignores honored. With `to`: one ref against another. `merge_base` compares with where the two parted, and a diff longer than `max_bytes` is refused. With `cut`, files that do not fit in 4 MB are in `files` only, and `truncated` says so |
 | `git.apply` | `{project, patch, reverse?}` | `{files}`; a unified patch applied to the working tree, `--reverse` to take it back out. Every path goes through the policy's `fs.write` rules; emits `fs.changed` |
 | `session.checkpoint` | `{session_id, turn, project}` | `{git_ref}`; snapshots the working tree as a parentless commit under `refs/perch/checkpoints/<session>/<turn>` (ADR-0079). Line-ending conversion is off in this lane, so a snapshot and a restore do not rewrite a file's endings |
 | `session.restore` | `{session_id, turn, project, git_ref?}` | `{git_ref, files}`; rewrites what differs from that checkpoint and deletes what did not exist then. `git_ref` names the commit (a fork's checkpoints live under the session it copied); without it the session's own ref is resolved |
@@ -247,6 +247,15 @@ each one resolves paths inside the project directory and goes through the policy
 | `ports.list` | `{owners?}` | `{ports: [{port, pid?}]}` (Linux: /proc/net/tcp; macOS: lsof; Windows: netstat); with `owners`, also each port's `address` and `owner`, below |
 | `exec` | `{command, cwd, timeout}` | `{exitCode, stdout, stderr, timedOut, durationMs}` (1 MiB caps; the process tree is killed at the budget) |
 
+A runner measures every message before it sends it (ADR-0216): the api's end of the control socket
+closes on one of 16 MB, and everybody's calls would go with it. An answer over 15 MB is an error for
+the call that asked (`-32413`, a 502 with `reason: too_large` at the REST API). What is large as a
+matter of course is cut instead for a caller that says `cut`, which the REST routes and so the screens
+do; whoever does not say so gets all of it or the error, never a part that looks like the whole.
+
+An answer goes back on the connection its request came on. When that has closed the call has failed at
+the api already, and what the runner comes up with afterwards goes nowhere.
+
 A UTF-8 byte-order mark is left out of what `fs.read` answers and put back by an `fs.write` of text to
 a file that has one, so that a file read and saved keeps it.
 
@@ -257,8 +266,8 @@ ripgrep on Linux (the budget is asserted there; macOS CI VMs take ~650 ms on the
 test reports the timing on other platforms). The runner reports its `git` and `ripgrep` versions in
 `capabilities.versions`.
 
-The watcher behind `ports.changed` polls every 2 s and reports the whole list on the first look and
-on every change; the api keeps it per runner (the Environments list shows it), answers
+The watcher behind `ports.changed` polls every 2 s and reports the whole list on the first look after
+each registration and on every change; the api keeps it per runner (the Environments list shows it), answers
 `GET /api/workspaces/{ws}/runners/{runner}/ports` live, and announces new ports on a workspace's
 runner as `preview.port_detected` (spec §5.6).
 

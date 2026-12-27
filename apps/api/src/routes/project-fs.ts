@@ -35,6 +35,8 @@ const listRoute = createRoute({
   path: "/api/workspaces/{ws}/projects/{project}/fs/list",
   tags: ["projects"],
   summary: "List a directory of the project (the root when path is empty)",
+  description:
+    "Directories first, then files. A directory with more than 10,000 entries is answered with the first of them and `truncated`.",
   middleware: [requireUser] as const,
   security: SESSION_OR_BEARER,
   request: { params: projectParam, query: pathQuery },
@@ -117,6 +119,8 @@ const searchRoute = createRoute({
   path: "/api/workspaces/{ws}/projects/{project}/fs/search",
   tags: ["projects"],
   summary: "Search the project's files (literal and smart-case unless told otherwise)",
+  description:
+    "Of a line longer than 500 characters, `text` is the part around the match, with `…` where it was cut; `line` and `column` are the match's place in the file. A regular expression or a glob that cannot be read is a 422.",
   middleware: [requireUser] as const,
   security: SESSION_OR_BEARER,
   request: {
@@ -164,6 +168,7 @@ export function registerProjectFs(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       user_id: userId,
       project: project.id,
       path: path ? validateProjectPath(path) : "",
+      cut: true,
     });
     return c.json(fsListResultSchema.parse(result), 200);
   });
