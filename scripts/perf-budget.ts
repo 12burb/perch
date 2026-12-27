@@ -270,7 +270,8 @@ export const LIST_SURFACES = [
   {
     file: "packages/ui/src/components/inbox-list.tsx",
     list: "what needs you",
-    how: { capped: 100, in: "apps/web/src/lib/queries.ts", proof: "limit: 100" },
+    // A page, and another each time somebody asks for it.
+    how: { capped: 100, in: "apps/web/src/lib/queries.ts", proof: "INBOX_PAGE = 100" },
   },
   {
     file: "apps/web/src/work/board.tsx",
@@ -319,7 +320,8 @@ export const LIST_SURFACES = [
   {
     file: "apps/web/src/inbox/inbox.tsx",
     list: "the inbox's own scroller around that list",
-    how: { capped: 100, in: "apps/web/src/lib/queries.ts", proof: "limit: 100" },
+    // A page, and another each time somebody asks for it.
+    how: { capped: 100, in: "apps/web/src/lib/queries.ts", proof: "INBOX_PAGE = 100" },
   },
   {
     file: "apps/web/src/code/sessions-list.tsx",

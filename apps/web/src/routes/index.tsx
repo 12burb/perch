@@ -1,7 +1,7 @@
 import { MOBILE_QUERY } from "@perch/ui";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { signedIn } from "../lib/enter.ts";
-import { inboxQuery, instanceQuery, workspacesQuery } from "../lib/queries.ts";
+import { inboxCounts, inboxQuery, instanceQuery, workspacesQuery } from "../lib/queries.ts";
 import { rememberedWorkspace } from "../lib/workspace.ts";
 
 /**
@@ -9,12 +9,14 @@ import { rememberedWorkspace } from "../lib/workspace.ts";
  * launch tab when something needs you"; task 2.10). On anything wider, Home is where you left off.
  */
 async function landingMode(queryClient: {
-  ensureQueryData: (options: ReturnType<typeof inboxQuery>) => Promise<{ open: number }>;
+  ensureInfiniteQueryData: (
+    options: ReturnType<typeof inboxQuery>,
+  ) => Promise<Parameters<typeof inboxCounts>[0]>;
 }): Promise<"home" | "inbox"> {
   if (typeof window === "undefined" || !window.matchMedia(MOBILE_QUERY).matches) return "home";
   try {
-    const queue = await queryClient.ensureQueryData(inboxQuery());
-    return queue.open > 0 ? "inbox" : "home";
+    const queue = await queryClient.ensureInfiniteQueryData(inboxQuery());
+    return inboxCounts(queue).open > 0 ? "inbox" : "home";
   } catch {
     // A queue that cannot be read is not a reason to land nowhere.
     return "home";

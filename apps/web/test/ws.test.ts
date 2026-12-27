@@ -16,6 +16,8 @@ type Published = { seq: number; type: string };
 /** The api's side: one topic's events, and whatever sockets are open. */
 class FakeApi {
   published: Published[] = [];
+  /** What its count began at: an api that restarted begins past whatever it had given out. */
+  base = 0;
   /** How far back a replay reaches; an older `after_seq` is a gap. */
   oldest = 1;
   ops: WsClientOp[] = [];
@@ -24,15 +26,21 @@ class FakeApi {
   sockets: FakeWebSocket[] = [];
 
   get seq(): number {
-    return this.published.at(-1)?.seq ?? 0;
+    return this.published.at(-1)?.seq ?? this.base;
   }
   publish(type: string): void {
     const event = { seq: this.seq + 1, type };
     this.published.push(event);
     for (const socket of this.sockets) if (socket.subscribed) socket.deliver(type, event.seq);
   }
-  restart(): void {
+  restart(base = 0): void {
     this.published = [];
+    this.base = base;
+    this.oldest = base + 1;
+  }
+  /** One that nobody is sent, as when a socket could not take it. */
+  lose(type: string): void {
+    this.published.push({ seq: this.seq + 1, type });
   }
 }
 
@@ -64,7 +72,8 @@ class FakeWebSocket extends EventTarget {
       // The membership check: a round trip to the database.
       setTimeout(() => {
         this.subscribed = true;
-        this.deliver("subscribed", api.seq, { topic: TOPIC });
+        const quiet = api.published.length === 0;
+        this.deliver("subscribed", api.seq, { topic: TOPIC, ...(quiet ? { quiet } : {}) });
       }, 5);
     } else if (op.op === "presence") {
       if (this.subscribed) api.present = op.status;
@@ -237,6 +246,58 @@ describe("the /api/ws client", () => {
     await Bun.sleep(20);
     expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
     off();
+  });
+
+  test("what never arrived is asked for as soon as the next event shows it", async () => {
+    api.publish("message.created");
+    api.lose("message.updated");
+    api.lose("message.deleted");
+    api.ops = [];
+    api.publish("reaction.added");
+    api.publish("reaction.removed");
+    expect(api.ops).toEqual([{ op: "resume", topic: TOPIC, after_seq: 1 }]);
+    expect(new Set(types())).toEqual(
+      new Set([
+        "message.created",
+        "message.updated",
+        "message.deleted",
+        "reaction.added",
+        "reaction.removed",
+      ]),
+    );
+    // And from there on it counts one by one again.
+    api.ops = [];
+    api.publish("message.created");
+    expect(api.ops).toEqual([]);
+  });
+
+  test("an api that restarted and has said more since than this tab had heard is a gap too", async () => {
+    for (let i = 0; i < 3; i++) api.publish("message.created");
+    await drop(() => {
+      api.restart(1_000);
+      for (let i = 0; i < 6; i++) api.publish("channel.created");
+    });
+    expect(heard.some((envelope) => envelope.type === "resync")).toBe(true);
+  });
+
+  test("a topic whose count begins somewhere, with nothing on it, had nothing to miss", async () => {
+    socket.stop();
+    api.restart(5_000);
+    socket = new PerchSocket("ws://perch.test/api/ws");
+    const first: string[] = [];
+    socket.onFirstHeard((topic) => first.push(topic));
+    socket.subscribe(TOPIC);
+    socket.start();
+    await Bun.sleep(20);
+    expect(first).toEqual([]);
+    socket.stop();
+    api.publish("message.created");
+    socket = new PerchSocket("ws://perch.test/api/ws");
+    socket.onFirstHeard((topic) => first.push(topic));
+    socket.subscribe(TOPIC);
+    socket.start();
+    await Bun.sleep(20);
+    expect(first).toEqual([TOPIC]);
   });
 
   test("an api that restarted counts from the start again, which is a gap as well", async () => {

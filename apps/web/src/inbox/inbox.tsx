@@ -7,9 +7,9 @@
  * what needs you is a link somebody can send.
  */
 import "@perch/ui/i18n/inbox";
-import { type MessageKey, t } from "@perch/ui";
+import { Button, type MessageKey, t } from "@perch/ui";
 import { InboxList, type InboxRow } from "@perch/ui/inbox";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { NotLoaded } from "../components/not-loaded.tsx";
@@ -19,6 +19,7 @@ import {
   type InboxItemRow,
   type InboxKindFilter,
   type InboxStatusFilter,
+  inboxCounts,
   inboxQuery,
 } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
@@ -90,8 +91,9 @@ export function InboxMain(props: { filter: InboxFilter }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const ask = askFor(props.filter);
-  const queue = useQuery(inboxQuery(ask));
-  const items = queue.data?.items ?? [];
+  const queue = useInfiniteQuery(inboxQuery(ask));
+  const items = queue.data?.pages.flatMap((page) => page.items) ?? [];
+  const { total } = inboxCounts(queue.data);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["inbox"] });
 
@@ -138,7 +140,7 @@ export function InboxMain(props: { filter: InboxFilter }) {
         <h2 className="text-md font-semibold">{t(headingOf(props.filter))}</h2>
         {queue.data ? (
           <span className="text-sm text-fg-muted" data-testid="inbox-count">
-            {t("inbox.waiting", { count: queue.data.open })}
+            {t("inbox.waiting", { count: total })}
           </span>
         ) : null}
       </header>
@@ -167,6 +169,15 @@ export function InboxMain(props: { filter: InboxFilter }) {
         ) : queue.isError ? null : (
           <p className="px-4 text-sm text-fg-subtle">{t("common.loading")}</p>
         )}
+        {queue.hasNextPage ? (
+          <Button
+            className="mx-2 mt-2 max-md:min-h-touch"
+            disabled={queue.isFetchingNextPage}
+            onClick={() => void queue.fetchNextPage()}
+          >
+            {t("ui.showMore", { count: Math.max(total - items.length, 1) })}
+          </Button>
+        ) : null}
       </div>
     </div>
   );

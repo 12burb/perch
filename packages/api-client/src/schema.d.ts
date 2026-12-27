@@ -11152,6 +11152,8 @@ export type paths = {
                     status?: "open" | "snoozed" | "resolved" | "all";
                     /** @description One kind, or several with commas between them */
                     kind?: string;
+                    /** @description The page after this item */
+                    before?: string;
                     limit?: number;
                 };
                 header?: never;
@@ -16197,7 +16199,6 @@ export type components = {
                 /** @enum {string} */
                 density?: "compact" | "comfortable";
                 defaultLocale?: string;
-                allowedModels?: string[];
             };
         };
         WorkspacePatch: {
@@ -16209,7 +16210,6 @@ export type components = {
                 /** @enum {string} */
                 density?: "compact" | "comfortable";
                 defaultLocale?: string;
-                allowedModels?: string[];
             };
         };
         Member: {
@@ -17650,7 +17650,10 @@ export type components = {
         };
         InboxItems: {
             items: components["schemas"]["InboxItem"][];
+            /** @description How many wait, whatever this asked for */
             open: number;
+            /** @description How many this asked for, on every page */
+            total: number;
         };
         InboxItem: {
             /** Format: uuid */

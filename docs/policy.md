@@ -181,6 +181,8 @@ which rule decides.
 The workspace's document is the base; the project's narrows it.
 
 - Lists join: both layers' protected branches are protected, both layers' denied commands are denied.
+- This is the one place that limits models. The workspace's own settings (`PATCH /api/workspaces/{ws}`,
+  each changed for itself) hold none.
 - Allow-lists shrink: a project can allow fewer models and paths, never more. Every question is asked of
   the workspace's document first and of the project's own after it, so nothing a project writes lets in
   what the workspace keeps out, and two lists with nothing in common allow nothing (ADR-0227).

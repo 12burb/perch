@@ -392,6 +392,9 @@ export async function restoreDatabase(
   let rows = 0;
   const seen = new Set<string>();
   await target.db.transaction(async (tx) => {
+    // Rows come back as they were: a name that a bot and a person had come to share is put back too,
+    // and is refused only when somebody takes it anew (ADR-0220, migration 0045).
+    await tx.execute(sql`select set_config('perch.restoring', 'on', true)`);
     const keysBack = await withoutForeignKeys(tx);
     // The rows arrive table by table, so they are inserted a batch at a time rather than one by
     // one; the name and the table are kept beside the batch rather than in it, because a closure

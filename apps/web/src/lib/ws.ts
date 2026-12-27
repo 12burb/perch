@@ -134,11 +134,12 @@ export class PerchSocket {
 
   /**
    * The api confirmed a subscription: say who is here, and after a reconnect ask for what was
-   * missed. A seq lower than the one this tab had means the api restarted and counts again, so
-   * nothing it can replay covers the gap: that is a resync like any other.
+   * missed. A seq lower than the one this tab had means that the count began again, so nothing the
+   * api can replay covers the gap: that is a resync like any other.
    */
   private confirmed(envelope: WsServerEnvelope): void {
     const { topic, seq } = envelope;
+    const { quiet } = envelope.payload as { quiet?: boolean };
     if (!this.topics.has(topic)) return;
     if (topic.startsWith("ws:")) this.send({ op: "presence", status: this.status });
     const since = this.resumeFrom.get(topic);
@@ -149,7 +150,7 @@ export class PerchSocket {
     this.resumeFrom.delete(topic);
     const first = this.topics.get(topic) === null;
     this.topics.set(topic, seq);
-    if (first && seq > 0) for (const listener of this.firstListeners) listener(topic);
+    if (first && seq > 0 && !quiet) for (const listener of this.firstListeners) listener(topic);
     if (since !== undefined && seq < since) {
       this.handle({ ...envelope, type: "resync", payload: { oldest: seq + 1, latest: seq } });
     }
@@ -161,7 +162,15 @@ export class PerchSocket {
       if (resumed) this.resumeFrom.delete(envelope.topic);
       else this.confirmed(envelope);
     } else if (envelope.seq > 0 && this.topics.has(envelope.topic)) {
-      const seen = this.topics.get(envelope.topic) ?? 0;
+      const known = this.topics.get(envelope.topic) ?? null;
+      const seen = known ?? 0;
+      // Every event has the seq after the last. One that does not says that some went missing on
+      // the way, and they are asked for; while a replay is on its way, it has them already.
+      const skipped = known !== null && envelope.seq > seen + 1 && envelope.type !== "resync";
+      if (skipped && !this.resumeFrom.has(envelope.topic)) {
+        this.resumeFrom.set(envelope.topic, seen);
+        this.send({ op: "resume", topic: envelope.topic, after_seq: seen });
+      }
       if (envelope.seq > seen) this.topics.set(envelope.topic, envelope.seq);
     }
     if (envelope.type === "presence_snapshot") {

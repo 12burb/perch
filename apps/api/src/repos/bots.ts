@@ -11,6 +11,7 @@ import type {
   BotToolCall,
   CodingSession,
   Db,
+  InboxItem,
   NewBot,
   NewBotChain,
   NewBotRun,
@@ -31,6 +32,7 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
+import { resolveBot } from "./inbox.ts";
 import { mayMove, moved } from "./sessions.ts";
 
 const {
@@ -106,7 +108,8 @@ export async function updateBot(db: Db, id: string, values: Partial<NewBot>): Pr
  * either on the list or refused.
  *
  * What it spent stays on its owner's budget (ADR-0206). The ledger says whose bot it was; a row from
- * before it did is told here, while there is still a bot to ask.
+ * before it did is told here, while there is still a bot to ask. What it had put in people's inboxes is
+ * resolved with it.
  *
  * Its places in the channels go with it: nothing in the database ties a member to a bot, and one left
  * behind has no name and nobody can take it out. `channels` are the ones it was in.
@@ -115,7 +118,7 @@ export async function deleteBot(
   db: Db,
   id: string,
   why: string,
-): Promise<{ sessions: CodingSession[]; channels: string[] }> {
+): Promise<{ sessions: CodingSession[]; items: InboxItem[]; channels: string[] }> {
   return db.transaction(async (tx) => {
     const [bot] = await tx
       .select({ ownerId: bots.ownerId, workspaceId: bots.workspaceId })
@@ -139,12 +142,13 @@ export async function deleteBot(
       .set(moved("ended", why))
       .where(and(eq(codingSessions.botId, id), mayMove("ended")))
       .returning();
+    const items = await resolveBot(tx, id);
     const seats = await tx
       .delete(channelMembers)
       .where(and(eq(channelMembers.memberType, "bot"), eq(channelMembers.memberId, id)))
       .returning({ channelId: channelMembers.channelId });
     await tx.delete(bots).where(eq(bots.id, id));
-    return { sessions, channels: seats.map((seat) => seat.channelId) };
+    return { sessions, items, channels: seats.map((seat) => seat.channelId) };
   });
 }
 

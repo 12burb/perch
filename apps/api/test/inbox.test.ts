@@ -2,9 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { schema } from "@perch/db";
 import { echoScript, FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
+import { insertBot, insertBotToolCall, startRun } from "../src/repos/bots.ts";
 import { markThreadRead } from "../src/repos/messages.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -118,7 +120,7 @@ describe("the inbox (task 2.10)", () => {
 
   const inbox = async (cookie: string, query = "") => {
     const res = (await call(`/api/inbox${query}`, cookie)) as {
-      body: { items: Item[]; open: number };
+      body: { items: Item[]; open: number; total: number };
     };
     return res.body;
   };
@@ -326,6 +328,86 @@ describe("the inbox (task 2.10)", () => {
     expect((await inbox(ada.cookie)).items.filter((row) => row.ref_id === root)).toEqual([]);
   }, 60_000);
 
+  const post = async (cookie: string, text: string, root?: string) =>
+    (
+      (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, cookie, {
+        method: "POST",
+        json: { text, ...(root ? { thread_root_id: root } : {}) },
+      })) as { body: { id: string } }
+    ).body.id;
+  /** What one person's queue is told while something happens. */
+  const told = async (userId: string, during: () => Promise<void>) => {
+    const heard: { type: string; id: string }[] = [];
+    const off = booted.bus.subscribeTopic(`inbox:${userId}`, (event) => {
+      heard.push({
+        type: event.type,
+        id: (event.payload as { inboxItemId: string }).inboxItemId,
+      });
+    });
+    await during();
+    off();
+    return heard;
+  };
+
+  test("a deleted message takes its words out of every inbox, dealt with or not", async () => {
+    const mine = async () =>
+      (await inbox(bo.cookie, "?status=all&limit=200")).items.filter(
+        (row) => row.ref_id === named || row.ref_id === seen || row.ref_id === root,
+      );
+    const root = await post(bo.cookie, "how do I get in?");
+    const named = await post(ada.cookie, `<@${bo.handle}> the password is hunter2`);
+    const seen = await post(ada.cookie, `<@${bo.handle}> or hunter3`);
+    const answer = await post(ada.cookie, "try hunter4", root);
+    const lines = await mine();
+    expect(lines.map((row) => row.body).join()).toContain("hunter2");
+    expect(lines).toHaveLength(3);
+    const done = lines.find((row) => row.ref_id === seen);
+    await call(`/api/inbox/${done?.id}/resolve`, bo.cookie, { method: "POST" });
+
+    const heard = await told(bo.id, async () => {
+      for (const id of [named, seen, answer]) {
+        const path = `/api/workspaces/${ws}/messages/${id}`;
+        expect((await call(path, ada.cookie, { method: "DELETE" })).status).toBe(204);
+      }
+    });
+    const after = await mine();
+    expect(after.map((row) => [row.status, row.body])).toEqual([
+      ["resolved", ""],
+      ["resolved", ""],
+      ["resolved", ""],
+    ]);
+    expect(heard.map((one) => one.type)).toEqual(Array(3).fill("inbox.resolved"));
+    expect(new Set(heard.map((one) => one.id))).toEqual(new Set(lines.map((row) => row.id)));
+  }, 60_000);
+
+  test("a deleted reply leaves a line that is about a later one alone", async () => {
+    const root = await post(ada.cookie, "any news?");
+    const first = await post(bo.cookie, "not yet", root);
+    await post(bo.cookie, "now there is", root);
+    await call(`/api/workspaces/${ws}/messages/${first}`, bo.cookie, { method: "DELETE" });
+    const line = (await inbox(ada.cookie)).items.find((row) => row.ref_id === root);
+    expect(line?.body).toBe("now there is");
+  }, 60_000);
+
+  test("somebody named by an edit has the same line as somebody named at once", async () => {
+    const id = await post(ada.cookie, "who can look at this?");
+    const mine = async () =>
+      (await inbox(bo.cookie)).items.filter((row) => row.ref_id === id && row.kind === "mention");
+    expect(await mine()).toEqual([]);
+    const edit = (text: string) =>
+      call(`/api/workspaces/${ws}/messages/${id}`, ada.cookie, { method: "PATCH", json: { text } });
+    await edit(`<@${bo.handle}> can you look at this?`);
+    const [line] = await mine();
+    expect(line).toMatchObject({
+      title: "Ada named you in #general",
+      body: `@${bo.handle} can you look at this?`,
+    });
+    // Dealt with, and then a typing mistake put right: it is not a second mention.
+    await call(`/api/inbox/${line?.id}/resolve`, bo.cookie, { method: "POST" });
+    await edit(`<@${bo.handle}> can you look at that?`);
+    expect(await mine()).toEqual([]);
+  }, 60_000);
+
   test("every way out of the queue is told to the queue's own topic", async () => {
     const heard: { type: string; id: string }[] = [];
     const off = booted.bus.subscribeTopic(`inbox:${ada.id}`, (event) => {
@@ -363,6 +445,140 @@ describe("the inbox (task 2.10)", () => {
     await call(`/api/sessions/${second.session}/cancel`, ada.cookie, { method: "POST" });
     await until("inbox.resolved", second.item);
     off();
+  }, 60_000);
+
+  test("what was put off comes back by itself, at the top, and says so", async () => {
+    const id = await post(ada.cookie, `<@${bo.handle}> tomorrow is fine`);
+    const line = (await inbox(bo.cookie)).items.find((row) => row.ref_id === id);
+    await call(`/api/inbox/${line?.id}/snooze`, bo.cookie, {
+      method: "POST",
+      json: { until: new Date(Date.now() + 1_000).toISOString() },
+    });
+    const newer = await post(ada.cookie, `<@${bo.handle}> and this came meanwhile`);
+    const heard = await told(bo.id, async () => {
+      await Bun.sleep(1_500);
+    });
+    expect(heard).toEqual([{ type: "inbox.returned", id: line?.id ?? "" }]);
+    const now = (await inbox(bo.cookie)).items;
+    expect(now[0]).toMatchObject({ id: line?.id, status: "open", snoozed_until: null });
+    expect(now[1]?.ref_id).toBe(newer);
+    await call(`/api/inbox/${line?.id}/resolve`, bo.cookie, { method: "POST" });
+  }, 60_000);
+
+  test("a bot that is deleted asks nobody anything any more", async () => {
+    const { db } = booted.db;
+    const bot = await insertBot(db, {
+      workspaceId: ws,
+      ownerId: ada.id,
+      handle: "releaser",
+      name: "Releaser",
+    });
+    const [connection] = await db
+      .insert(schema.connections)
+      .values({
+        workspaceId: ws,
+        ownerType: "user",
+        ownerId: ada.id,
+        provider: "vercel",
+        ciphertext: new Uint8Array([1]),
+      })
+      .returning();
+    const asks = await insertBotToolCall(db, {
+      workspaceId: ws,
+      botId: bot.id,
+      channelId: channel,
+      connectionId: connection?.id ?? "",
+      requestedBy: bo.id,
+      tool: "deploy",
+      args: {},
+    });
+    const run = await startRun(db, {
+      workspaceId: ws,
+      botId: bot.id,
+      trigger: "schedule",
+      status: "error",
+    });
+    const about = { workspaceId: ws, botId: bot.id };
+    await booted.bus.publish("bot.permission_requested", {
+      ...about,
+      callId: asks.id,
+      channelId: channel,
+      tool: "vercel/deploy",
+      requestedBy: bo.id,
+    });
+    await booted.bus.publish("bot.run_failed", { ...about, runId: run.id, error: "no brain" });
+    await booted.bus.publish("budget.exceeded", {
+      workspaceId: ws,
+      subjectType: "bot",
+      subjectId: bot.id,
+      spentUsd: 5,
+      limitUsd: 5,
+    });
+    const of = async (cookie: string) =>
+      (await inbox(cookie)).items.filter((row) => /releaser/i.test(row.title)).map((row) => row.id);
+    const [bos, adas] = [await of(bo.cookie), await of(ada.cookie)];
+    expect([bos.length, adas.length]).toEqual([1, 2]);
+
+    let adasHeard: { type: string; id: string }[] = [];
+    const bosHeard = await told(bo.id, async () => {
+      adasHeard = await told(ada.id, async () => {
+        const gone = await call(`/api/workspaces/${ws}/bots/${bot.id}`, ada.cookie, {
+          method: "DELETE",
+        });
+        expect(gone.status).toBe(204);
+      });
+    });
+    expect([await of(bo.cookie), await of(ada.cookie)]).toEqual([[], []]);
+    expect(bosHeard).toEqual([{ type: "inbox.resolved", id: bos[0] ?? "" }]);
+    expect(adasHeard.map((one) => one.id).sort()).toEqual(adas.sort());
+  }, 60_000);
+
+  test("how many wait is counted, whichever page or part of them is asked for", async () => {
+    const cy = await signUp("Cy", `cy-inbox-${Date.now()}@perch.test`);
+    const { db } = booted.db;
+    await db.insert(schema.memberships).values({ workspaceId: ws, userId: cy.id, role: "member" });
+    const from = Date.now() - 1_000_000;
+    await db.insert(schema.inboxItems).values(
+      Array.from({ length: 210 }, (_, i) => ({
+        workspaceId: ws,
+        userId: cy.id,
+        kind: i % 2 ? ("mention" as const) : ("chain" as const),
+        refType: "message",
+        refId: `n${i}`,
+        status: i < 10 ? ("snoozed" as const) : ("open" as const),
+        payload: { title: `n${i}` },
+        // Five to a moment, so the time alone does not say where a page ended.
+        createdAt: new Date(from + Math.floor(i / 5) * 1_000),
+      })),
+    );
+    for (const [query, total] of [
+      ["", 200],
+      ["?limit=1", 200],
+      ["?kind=mention&limit=20", 100],
+      ["?status=snoozed", 10],
+      ["?status=all&limit=200", 210],
+    ] as const) {
+      expect(await inbox(cy.cookie, query)).toMatchObject({ open: 200, total });
+    }
+    // And every one of them can be come to.
+    const seen: string[] = [];
+    let before = "";
+    for (;;) {
+      const page = await inbox(cy.cookie, `?limit=60${before ? `&before=${before}` : ""}`);
+      expect(page.total).toBe(200);
+      seen.push(...page.items.map((row) => row.title));
+      if (page.items.length < 60) break;
+      before = page.items.at(-1)?.id ?? "";
+    }
+    expect(seen).toHaveLength(200);
+    expect(new Set(seen).size).toBe(200);
+    // Somebody else's item is no place in this queue.
+    const theirs = (await inbox(bo.cookie, "?status=all&limit=1")).items[0]?.id;
+    expect((await inbox(cy.cookie, `?before=${theirs}`)).items).toEqual([]);
+
+    // One that comes up again is at the top, however old it was.
+    await call(`/api/inbox/${before}/resolve`, cy.cookie, { method: "POST" });
+    expect(await inbox(cy.cookie)).toMatchObject({ open: 199 });
   }, 60_000);
 
   test("put it away, or come back to it later", async () => {

@@ -7,22 +7,22 @@
  * and the phone — read in a single query (ADR-0100).
  */
 import type { Bus, Unsubscribe } from "@perch/bus";
-import type { Channel, Db, InboxKind, InboxPayload } from "@perch/db";
+import type { Channel, Db, InboxKind, InboxPayload, Message } from "@perch/db";
 import { schema } from "@perch/db";
 import { eq } from "drizzle-orm";
 import type { Logger } from "../logging.ts";
 import { getBot, getBotToolCall } from "../repos/bots.ts";
 import { findMember, getChannel } from "../repos/channels.ts";
-import { addItem, resolveRef, resolveSessionPermissions } from "../repos/inbox.ts";
-import { getMessage, hasReadThread, peopleInThread, usersByHandle } from "../repos/messages.ts";
+import { addItem, forgetMessage, resolveRef, resolveSessionPermissions } from "../repos/inbox.ts";
+import { authorNameOf, getMessage, hasReadThread, peopleInThread } from "../repos/messages.ts";
 import { getSession } from "../repos/sessions.ts";
 import { findMembership } from "../repos/workspaces.ts";
 import { visibleTo } from "../services/channels.ts";
 import { tellResolved } from "../services/inbox.ts";
-import { mentionedHandles, messagePath, spokenBlocks, threadPath } from "../services/messages.ts";
+import { messagePath, namedIn, threadPath } from "../services/messages.ts";
 import { askedDetail, exactly } from "../services/permission-cards.ts";
 
-const { users, workspaces } = schema;
+const { workspaces } = schema;
 
 export type InboxSubscriberDeps = {
   bus: Bus;
@@ -87,6 +87,45 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
   /** Dealt with, wherever that was: every device that shows the item hears that it is not waiting. */
   const resolved = async (ref: Parameters<typeof resolveRef>[1]) =>
     tellResolved(deps.bus, await resolveRef(db, ref));
+
+  /** A line about a message for each of these people: that it names them, or answers their thread. */
+  const about = async (
+    message: Message,
+    kind: "mention" | "reply",
+    people: string[],
+  ): Promise<void> => {
+    if (people.length === 0 || message.deletedAt) return;
+    const channel = await getChannel(db, message.channelId);
+    if (!channel) return;
+    const said = await authorNameOf(db, message);
+    const url = messagePath(await slugOf(message.workspaceId), message);
+    const { threadRootId } = message;
+    const ref =
+      kind === "reply"
+        ? ({ kind, refType: "thread", refId: threadRootId ?? message.id } as const)
+        : ({ kind, refType: "message", refId: message.id } as const);
+    const did = kind === "reply" ? "replied in a thread" : "named you";
+    const payload = {
+      title: `${said} ${did} in ${placeOf(channel)}`,
+      body: preview(message.blocks),
+      url,
+    };
+    for (const userId of people) {
+      if (!(await findMember(db, channel.id, "user", userId))) continue;
+      await put({ workspaceId: message.workspaceId, userId, ...ref, payload });
+      // Whoever has the thread open may have read it by now, before there was a line to take away.
+      if (
+        kind === "reply" &&
+        threadRootId &&
+        (await hasReadThread(db, { userId, threadRootId, messageId: message.id }))
+      ) {
+        await resolved({ ...ref, userId });
+      }
+    }
+    // And it may have been taken down by now, with its words, before there was a line to clear.
+    const now = await getMessage(db, message.id);
+    if (now?.deletedAt) await tellResolved(deps.bus, await forgetMessage(db, now));
+  };
 
   const guard = async (what: string, run: () => Promise<void>): Promise<void> => {
     try {
@@ -251,12 +290,9 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
     // Being named, and being answered, are what a person puts there themselves, by talking (spec §5.2).
     deps.bus.subscribe("message.created", (event) =>
       guard("a message", async () => {
-        const { workspaceId, messageId } = event.payload;
-        const message = await getMessage(db, messageId);
-        // A card Perch posted is nobody talking: a commit message is not a way into an inbox
-        // (ADR-0198).
-        if (!message || message.authorType === "system") return;
-        const handles = mentionedHandles(spokenBlocks(message));
+        const message = await getMessage(db, event.payload.messageId);
+        if (!message) return;
+        const named = await namedIn(db, message);
         // A bot's answer is in the unread count of whoever asked, and is written after it is posted;
         // the inbox has what people say (ADR-0215).
         const { threadRootId } = message;
@@ -264,61 +300,25 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
           threadRootId && message.authorType === "user"
             ? await peopleInThread(db, threadRootId)
             : [];
-        if (handles.length === 0 && answered.length === 0) return;
-        const channel = await getChannel(db, message.channelId);
-        if (!channel) return;
-        const [author] =
-          message.authorType === "user"
-            ? await db
-                .select({ name: users.name })
-                .from(users)
-                .where(eq(users.id, message.authorId))
-                .limit(1)
-            : [];
-        const said =
-          message.authorType === "bot"
-            ? ((await getBot(db, message.authorId))?.name ?? "A bot")
-            : (author?.name ?? "Someone");
-        const slug = await slugOf(workspaceId);
-        const named = await usersByHandle(db, handles);
-        for (const person of named) {
-          if (person.id === message.authorId) continue;
-          if (!(await findMember(db, channel.id, "user", person.id))) continue;
-          await put({
-            workspaceId,
-            userId: person.id,
-            kind: "mention",
-            refType: "message",
-            refId: message.id,
-            payload: {
-              title: `${said} named you in ${placeOf(channel)}`,
-              body: preview(message.blocks),
-              url: messagePath(slug, message),
-            },
-          });
-        }
-        if (!threadRootId) return;
+        await about(message, "mention", named);
         // One line for a thread, about the last thing said in it. Whoever it named has theirs.
-        for (const userId of answered) {
-          if (userId === message.authorId || named.some((person) => person.id === userId)) continue;
-          if (!(await findMember(db, channel.id, "user", userId))) continue;
-          await put({
-            workspaceId,
-            userId,
-            kind: "reply",
-            refType: "thread",
-            refId: threadRootId,
-            payload: {
-              title: `${said} replied in a thread in ${placeOf(channel)}`,
-              body: preview(message.blocks),
-              url: messagePath(slug, message),
-            },
-          });
-          // Whoever has the thread open may have read it by now, before there was a line to take away.
-          if (await hasReadThread(db, { userId, threadRootId, messageId: message.id })) {
-            await resolved({ kind: "reply", refType: "thread", refId: threadRootId, userId });
-          }
-        }
+        const others = answered.filter((id) => id !== message.authorId && !named.includes(id));
+        await about(message, "reply", others);
+      }),
+    ),
+    // Named later: in an edit, or by a bot whose answer is finished now (ADR-0220).
+    deps.bus.subscribe("message.updated", (event) =>
+      guard("a changed message", async () => {
+        const { messageId, named } = event.payload;
+        const message = named ? await getMessage(db, messageId) : null;
+        if (message && named) await about(message, "mention", named);
+      }),
+    ),
+    // What a message said goes with it, from here as well.
+    deps.bus.subscribe("message.deleted", (event) =>
+      guard("a deleted message", async () => {
+        const message = await getMessage(db, event.payload.messageId);
+        if (message) await tellResolved(deps.bus, await forgetMessage(db, message));
       }),
     ),
   ];

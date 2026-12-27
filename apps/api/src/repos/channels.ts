@@ -4,10 +4,34 @@
  * workspace, everything else only to the people in it.
  */
 import { type Channel, type ChannelMember, type ChannelType, type Db, schema } from "@perch/db";
-import { and, asc, count, eq, exists, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { ROLE_MATRIX } from "@perch/policy";
+import {
+  and,
+  asc,
+  count,
+  eq,
+  exists,
+  gt,
+  inArray,
+  isNull,
+  ne,
+  notExists,
+  or,
+  sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-const { bots, channels, channelMembers, messages, readState, threadReads, users } = schema;
+const {
+  bots,
+  channels,
+  channelMembers,
+  memberships,
+  messageMentions,
+  messages,
+  readState,
+  threadReads,
+  users,
+} = schema;
 
 /** Somebody in a room, by name. */
 export type RoomPerson = { memberType: "user" | "bot"; memberId: string; name: string };
@@ -26,6 +50,58 @@ export type ChannelWithState = Channel & {
   people: RoomPerson[];
 };
 
+/**
+ * A private channel that nobody is left in, seen by somebody who may archive channels (ADR-0220): what
+ * was said there is kept, so somebody has to be able to come to it. While one person is in it, it is
+ * theirs alone to open.
+ */
+function leftToNobody(db: Db, userId: string) {
+  const [inside, theirs] = [alias(channelMembers, "inside"), alias(memberships, "theirs")];
+  return and(
+    eq(channels.type, "private"),
+    notExists(
+      db
+        .select({ id: inside.id })
+        .from(inside)
+        .where(and(eq(inside.channelId, channels.id), eq(inside.memberType, "user"))),
+    ),
+    exists(
+      db
+        .select({ id: theirs.id })
+        .from(theirs)
+        .where(
+          and(
+            eq(theirs.workspaceId, channels.workspaceId),
+            eq(theirs.userId, userId),
+            inArray(theirs.role, [...ROLE_MATRIX["channels.archive"]]),
+          ),
+        ),
+    ),
+  );
+}
+
+/** Whether a channel is there for somebody who is not in it, and it is not a public one. */
+export async function isLeftTo(db: Db, channelId: string, userId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: channels.id })
+    .from(channels)
+    .where(and(eq(channels.id, channelId), leftToNobody(db, userId)));
+  return row !== undefined;
+}
+
+/** The private channels of a workspace that are there for somebody because nobody is left in them. */
+export async function channelsLeftTo(
+  db: Db,
+  workspaceId: string,
+  userId: string,
+): Promise<string[]> {
+  const rows = await db
+    .select({ id: channels.id })
+    .from(channels)
+    .where(and(eq(channels.workspaceId, workspaceId), leftToNobody(db, userId)));
+  return rows.map((row) => row.id);
+}
+
 /** The channel ids a member belongs to, in one query. */
 export async function memberChannelIds(db: Db, userId: string): Promise<string[]> {
   const rows = await db
@@ -37,7 +113,8 @@ export async function memberChannelIds(db: Db, userId: string): Promise<string[]
 
 /**
  * What one member sees in a workspace: every public channel, plus the private ones, DMs, groups
- * and item threads they are in. Archived channels are included; the caller decides what to show.
+ * and item threads they are in; an owner or an admin also the private ones that nobody is in any more.
+ * Archived channels are included; the caller decides what to show.
  */
 export async function listChannelsFor(
   db: Db,
@@ -45,9 +122,11 @@ export async function listChannelsFor(
   userId: string,
 ): Promise<ChannelWithState[]> {
   const mine = await memberChannelIds(db, userId);
-  const visible = mine.length
-    ? or(eq(channels.type, "public"), inArray(channels.id, mine))
-    : eq(channels.type, "public");
+  const visible = or(
+    eq(channels.type, "public"),
+    mine.length ? inArray(channels.id, mine) : undefined,
+    leftToNobody(db, userId),
+  );
   const rows = await db
     .select()
     .from(channels)
@@ -190,7 +269,10 @@ export async function unreadCounts(
   );
 }
 
-/** How many unread messages named the caller (task 2.2): the weight a mention carries. */
+/**
+ * How many unread messages name the caller (task 2.2): the weight a mention carries. Counted from the
+ * messages that are there, and read as anything else is: up to the channel's mark, or its thread's.
+ */
 export async function mentionCounts(
   db: Db,
   userId: string,
@@ -198,10 +280,31 @@ export async function mentionCounts(
 ): Promise<Map<string, number>> {
   if (channelIds.length === 0) return new Map();
   const rows = await db
-    .select({ channelId: readState.channelId, mentions: readState.mentionCount })
-    .from(readState)
-    .where(and(eq(readState.userId, userId), inArray(readState.channelId, channelIds)));
-  return new Map(rows.map((row) => [row.channelId, row.mentions]));
+    .select({ channelId: messageMentions.channelId, mentions: count() })
+    .from(messageMentions)
+    .innerJoin(messages, eq(messages.id, messageMentions.messageId))
+    .leftJoin(
+      readState,
+      and(eq(readState.channelId, messageMentions.channelId), eq(readState.userId, userId)),
+    )
+    .leftJoin(
+      threadReads,
+      and(
+        eq(threadReads.userId, userId),
+        sql`${threadReads.threadRootId} = coalesce(${messages.threadRootId}, ${messages.id})`,
+      ),
+    )
+    .where(
+      and(
+        eq(messageMentions.userId, userId),
+        inArray(messageMentions.channelId, channelIds),
+        isNull(messages.deletedAt),
+        or(isNull(readState.lastReadMessageId), gt(messages.id, readState.lastReadMessageId)),
+        or(isNull(threadReads.id), gt(messages.id, threadReads.lastReadMessageId)),
+      ),
+    )
+    .groupBy(messageMentions.channelId);
+  return new Map(rows.map((row) => [row.channelId, Number(row.mentions)]));
 }
 
 export async function getChannel(db: Db, id: string): Promise<Channel | null> {
@@ -276,6 +379,15 @@ export async function listMembers(db: Db, channelId: string): Promise<MemberRow[
   }));
 }
 
+/** The people in a channel, by id: who may read one that is not the whole workspace's. */
+export async function peopleOf(db: Db, channelId: string): Promise<string[]> {
+  const rows = await db
+    .select({ userId: channelMembers.memberId })
+    .from(channelMembers)
+    .where(and(eq(channelMembers.channelId, channelId), eq(channelMembers.memberType, "user")));
+  return rows.map((row) => row.userId);
+}
+
 /** Whether a bot is one of the two in a DM: every message in such a room is a chat of its own. */
 export async function isBotChat(db: Db, channel: Channel): Promise<boolean> {
   if (channel.type !== "dm") return false;
@@ -312,12 +424,12 @@ export async function addMember(
   db: Db,
   values: { channelId: string; memberType: "user" | "bot"; memberId: string; role?: string },
 ): Promise<ChannelMember> {
-  const existing = await findMember(db, values.channelId, values.memberType, values.memberId);
-  if (existing) return existing;
-  const [row] = await db
+  const [added] = await db
     .insert(channelMembers)
     .values({ ...values, role: values.role ?? "member" })
+    .onConflictDoNothing()
     .returning();
+  const row = added ?? (await findMember(db, values.channelId, values.memberType, values.memberId));
   if (!row) throw new Error("channel member insert returned no row");
   return row;
 }

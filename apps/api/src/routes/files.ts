@@ -12,6 +12,7 @@ import { authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { channelsLeftTo } from "../repos/channels.ts";
 import { getFile } from "../repos/files.ts";
 import { canReadFile, visibleChannelIds } from "../repos/search.ts";
 import { bodyOf, isInline, MAX_UPLOAD_BYTES, storeUpload } from "../services/files.ts";
@@ -111,8 +112,13 @@ export function registerFiles(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     if (!row) throw PerchError.notFound("file");
     await authorize(c, deps, "files.read", { type: "workspace", id: row.workspaceId });
     const { id: userId } = currentUser(c);
-    const scope = await visibleChannelIds(deps.db.db, row.workspaceId, userId);
-    if (!(await canReadFile(deps.db.db, row, { type: "user", id: userId }, scope))) {
+    const { db } = deps.db;
+    const scope = [
+      ...(await visibleChannelIds(db, row.workspaceId, userId)),
+      // Whoever may read what was said in a channel that nobody is left in may see what was sent there.
+      ...(await channelsLeftTo(db, row.workspaceId, userId)),
+    ];
+    if (!(await canReadFile(db, row, { type: "user", id: userId }, scope))) {
       throw PerchError.notFound("file");
     }
     return row;

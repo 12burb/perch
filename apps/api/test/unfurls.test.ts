@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { schema } from "@perch/db";
 import { identifiersIn } from "@perch/events/identifiers";
 import type { Booted } from "../src/boot.ts";
+import { insertBot } from "../src/repos/bots.ts";
+import { insertMessage } from "../src/repos/messages.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -171,6 +173,30 @@ describe("unfurls (task 2.3)", () => {
     const open = await ask(robin.cookie, ["channel:general"]);
     expect(open.body.cards).toHaveLength(1);
   }, 30_000);
+
+  test("a message a bot wrote unfurls with the bot's name, and Perch's own card with Perch's", async () => {
+    const { db } = booted.db;
+    const bot = await insertBot(db, {
+      workspaceId: ws,
+      ownerId: wren.id,
+      handle: "scribe",
+      name: "Scribe",
+    });
+    const say = (authorType: "bot" | "system", authorId: string) =>
+      insertMessage(db, {
+        workspaceId: ws,
+        channelId: publicChannel,
+        authorType,
+        authorId,
+        blocks: [{ type: "text", text: "the build is red" }],
+      });
+    const [theirs, own] = [await say("bot", bot.id), await say("system", wren.id)];
+    const { body } = await ask(robin.cookie, [`message:${theirs.id}`, `message:${own.id}`]);
+    expect(body.cards.map(({ title, subtitle }) => [title, subtitle])).toEqual([
+      ["Scribe", "the build is red"],
+      ["Perch", "the build is red"],
+    ]);
+  });
 
   test("an identifier from another workspace is not a card", async () => {
     const theirs = (await call("/api/workspaces", robin.cookie, {

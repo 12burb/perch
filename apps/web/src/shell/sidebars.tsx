@@ -3,7 +3,7 @@
  * the shape of the product is visible; the lists fill in as the phases land.
  */
 import { type MessageKey, type RailMode, Sidebar, SidebarSection, t } from "@perch/ui";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { BotsSection, ChannelsSection, DirectMessagesSection } from "../chat/channels.tsx";
 import { LaterSection } from "../chat/later.tsx";
@@ -15,6 +15,7 @@ import { SessionsSection } from "../code/sessions-list.tsx";
 import { askFor, type InboxFilter, isFilter } from "../inbox/inbox.tsx";
 import {
   botsQuery,
+  inboxCounts,
   inboxQuery,
   type MyWorkspace,
   previewsQuery,
@@ -116,10 +117,10 @@ const INBOX_SECTIONS: Partial<Record<MessageKey, InboxFilter>> = {
 function InboxSection(props: { workspace: MyWorkspace; title: MessageKey; filter: InboxFilter }) {
   const search = useSearch({ strict: false }) as { filter?: string };
   const params = useParams({ strict: false }) as { mode?: string };
-  const queue = useQuery(inboxQuery(askFor(props.filter)));
+  const queue = useInfiniteQuery(inboxQuery(askFor(props.filter)));
   const here = params.mode === "inbox";
   const active = here && (isFilter(search.filter) ? search.filter : "needs-you") === props.filter;
-  const waiting = queue.data?.items.length ?? 0;
+  const waiting = inboxCounts(queue.data).total;
   return (
     <SidebarSection title={t(props.title)}>
       <NavItem

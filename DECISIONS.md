@@ -1127,7 +1127,7 @@ ip. WS fan-out (0.10) strips `meta` before sending events to clients.
 
 ## ADR-0054: /api/ws authorizes per topic, sends a presence snapshot on subscribe, and hides the actor
 
-- Status: accepted; amended by ADR-0199 (a subscription ends with the membership, the channel or the credential behind it)
+- Status: accepted; amended by ADR-0199 (a subscription ends with the membership, the channel or the credential behind it) and ADR-0220 (who hears what on `ws:<id>`, and what a seq says)
 - Date: 2026-09-13
 - Task: 0.10
 
@@ -3445,7 +3445,7 @@ which is the shape §5.2 asks for. Group DMs with a bot in them behave the same 
 
 ## ADR-0100: An inbox item says what it is, rather than being looked up
 
-- Status: accepted
+- Status: accepted; amended by ADR-0220 (a deleted message, and a snooze that runs out)
 - Date: 2026-09-15
 - Task: 2.10
 
@@ -9052,7 +9052,7 @@ for runs at once: the budget says how many may.
 
 ## ADR-0215: What waits is one number the server keeps, and a room is called by who is in it
 
-**Status:** accepted; amends ADR-0092 (point 4) and ADR-0090 · **Task:** code review, chat and the shell · **Spec:** §4, §5.2, §5.7, §7.1, §7.7
+**Status:** accepted; amends ADR-0092 (point 4) and ADR-0090; amended by ADR-0220 (a private channel nobody is left in, mentions, the inbox's counts) · **Task:** code review, chat and the shell · **Spec:** §4, §5.2, §5.7, §7.1, §7.7
 
 **Context.** Two people could not write to each other from the web app: nothing started a DM, nobody could
 be added to a private channel, and every room without a name was drawn as the same word. The counts beside
@@ -9384,6 +9384,84 @@ none of its own to remove.
 `local-mcp.test.ts`, `perch-mcp.test.ts`, `bots-mcp.test.ts`, `work.test.ts`; `packages/bots/test/mcp.test.ts`;
 `apps/web/test/connection-grants.test.tsx`. By hand, a tool that took 320
 seconds against a stand-in over HTTP, which came back with its result.
+
+## ADR-0220: Who may read a thing hears of it, a client can tell what it missed, and a name is one person's or one bot's
+
+**Status:** accepted; amends ADR-0054, ADR-0100, ADR-0199 and ADR-0215 · **Task:** code review, realtime and the inbox · **Spec:** §3.4, §5.2, §5.3, §5.7, §6, §7.1, §7.2, §7.3, §7.7
+
+**Context.** Every event that named no topic went to its workspace's, so each member's socket was told what
+REST would have refused them: that a private channel or a DM exists, who writes in it and when, who has read
+what, and each line of the audit log. A client believed it was up to date after a restart it had slept
+through, and when frames had been dropped because it read too slowly. The inbox and the mention count were
+kept by several hands, and disagreed. Four things that have to be unique were looked for and then written.
+
+**Decision.**
+
+1. **One function says who hears an event** (`apps/api/src/ws/audience.ts`), for whatever is published
+   without a topic. An event with a channel in it, or a thread, goes to those who may read that channel; what
+   somebody has read, to them; `audit.logged`, to whoever may read the log; the rest, to the workspace. It is
+   not up to each place that publishes, so a new event cannot forget. What cannot be looked up
+   is told to nobody. Subscribers in the process (inbox, push, bots, webhooks, audit) hear everything, as
+   before.
+2. **On the wire it is still `ws:<id>`.** On the bus each person has a topic of their own beside the
+   workspace's, and a client hears both as one stream. Its seqs are the sum of the two: one more for each
+   event this person hears, the same on all their devices, and a listener who may not hear a room cannot see
+   from the count that something was said in one. Every screen, a page that was open before the upgrade and
+   somebody's script go on as they were, a replay after a reconnect included.
+3. **A count that begins again begins past the one before.** A topic counts from the time in milliseconds.
+   After a restart, or when a topic was forgotten (ADR-0165), whatever a client comes back with is older than
+   anything kept, and it is told to read again. A seq that was never given out is the same gap. A `subscribed`
+   says `quiet` when nothing was published yet, which a seq of 0 used to say.
+4. **A client that reads too slowly is hung up on.** Past what a socket may have waiting, Bun drops the frame
+   and says so. The client is back in a moment and asks for the rest. The web client also asks as soon as an
+   event skips a seq.
+5. **A mention is a row** (`message_mentions`, migration 0045), written wherever a message is, by a person or
+   a bot, in an edit or in a bot's finished answer. The count beside a channel is the unread ones that are
+   still there. `message.updated` carries `named`, the people it names who were not named before, and the
+   inbox and push take them from there; and `unnamed`, those it names no more, whose count is one less.
+6. **The inbox says everything that happens to an item.** An item that was put off comes back when its time
+   does, by a timer in the api's process that sleeps until the next one, at the top and with
+   `inbox.returned`. Deleting a message takes its words out of every item that quotes it and resolves them:
+   ADR-0100 keeps what was true when an item arrived, and ADR-0174 says that what a message said goes with
+   it, which is the stronger promise. Deleting a bot resolves what it had put there. `open` and `total` are
+   counted, and `before` is the next page.
+7. **A private channel that nobody is left in belongs to whoever may archive channels.** They find it in the
+   list, read it, archive it or join it. While one person is in it nobody else is told that it exists, and a
+   DM or a group is never opened this way. Leaving stays everybody's to do (ADR-0090). It does let an owner
+   read an abandoned private room, and the question before leaving says so.
+8. **A handle is one person's or one bot's in a workspace.** They are in two tables, so triggers hold it, with
+   a lock for each name, and refuse as a unique index would. Somebody who joins where a bot has their handle
+   gets the next free one when it is their first workspace, since nobody knows them by it yet. Anybody else
+   is known by theirs, so they are asked to change it and accept again.
+9. **What was looked for first is still decided by the index.** The loser of two is told of the conflict, or
+   gets the next free name where Perch picks it. An account without a profile gets one at its next request.
+10. **`allowedModels` is gone from a workspace's settings.** It was stored and limited nothing; policy.yaml is
+    what limits models (ADR-0101). A PATCH changes the settings it names.
+
+**Rejected.** Publishing on `channel:<id>` for rooms that are not public, with clients subscribing to each:
+a page from before the upgrade would have gone deaf in every DM, a new room could only be heard of on another
+topic first, and every screen would have had to know which rooms are which. Leaving out what a listener may
+not hear as it is sent, with the workspace's own seqs: the holes in the count would say how much is said
+elsewhere, and a client could not tell a hole from a loss. Refusing to let the last person leave: a member
+cannot archive, so they would be kept in. A gap told by an id of the process in `hello`: it does not cover a
+topic that was forgotten, nor a client that does not know of it. Renaming one of a bot and a person who share
+a handle already: files, chains and people's habits name them.
+
+**Spec deviations.** §7.7's list gains `inbox.returned`, and `message.updated` an optional `named` and `unnamed`. §7.1's
+inbox gains `before` and `total`, and `open` no longer depends on what was asked for.
+
+**Consequences.** Mentions that an edit or a bot had made before the upgrade and that are still unread are not
+counted after it: the inbox, which the migration reads, never had them. A bot and a person who share a handle
+from before keep it until one of them is changed, and a mention means both. `read_state.mention_count` stays
+in the schema for the version before this one, and nothing uses it. A resolved line about a deleted message
+keeps its title, which says who named whom and where. A bot's runs and a session's steps name no channel, so
+that they happened is still the workspace's, as the Agents list needs. A notification that is on a phone already cannot be
+taken back.
+
+**Evidence.** `apps/api/test/ws.test.ts`, `messages.test.ts`, `inbox.test.ts`, `push.test.ts`,
+`channels.test.ts`, `workspaces.test.ts`, `invites.test.ts`, `auth.test.ts`, `bots.test.ts`, `bot-api.test.ts`
+and `unfurls.test.ts`; `packages/bus/test/bus.test.ts`; `packages/db/test/names-and-mentions.test.ts`, on
+Postgres too; `apps/web/test/ws.test.ts` and `home.test.tsx`.
 
 ## ADR-0221: A provider's secret goes in as it is, an event goes out signed, and a file is there while a message has it
 

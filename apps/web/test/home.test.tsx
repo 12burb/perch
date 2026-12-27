@@ -286,6 +286,13 @@ describe("what waits", () => {
     expect(await hear("message.created", { channelId: "c" })).toEqual([true, false]);
     expect(await hear("read_state.updated", { userId: "robin" })).toEqual([false, false]);
     expect(await hear("read_state.updated", { userId: DANA })).toEqual([true, false]);
+    // A bot's answer is written a piece at a time: only one that names this person is counted again.
+    expect(await hear("message.updated", {})).toEqual([false, false]);
+    expect(await hear("message.updated", { named: [DANA] })).toEqual([true, false]);
+    expect(await hear("message.updated", { named: ["robin"], unnamed: [DANA] })).toEqual([
+      true,
+      false,
+    ]);
     expect(await hear("message.created", {}, "ws:elsewhere")).toEqual([false, false]);
     expect(await hear("channel.member_joined", {})).toEqual([true, true]);
     await leave(page);
@@ -664,6 +671,35 @@ test("a palette that does not come leaves the page alone, and is asked for again
   expect(page.text()).toBe("Homethe palette");
   await page.render(at(false));
   expect([page.text(), asked]).toEqual(["Homeclosed", 2]);
+  await leave(page);
+});
+
+test("a queue longer than a page says how long it is, and is read on", async () => {
+  const item = (n: number) => ({
+    id: `i${n}`,
+    kind: "mention",
+    title: `Line ${n}.`,
+    body: "",
+    url: null,
+    status: "open",
+    snoozed_until: null,
+    created_at: "2026-08-01T14:32:00.000Z",
+  });
+  const all = Array.from({ length: 120 }, (_, n) => item(n));
+  answer = (one) => {
+    const { before } = (one.params as { query?: { before?: string } }).query ?? {};
+    const from = before ? all.findIndex(({ id }) => id === before) + 1 : 0;
+    return { items: all.slice(from, from + 100), open: 150, total: all.length };
+  };
+  const { page, quiet } = await open(<InboxMain filter="mentions" />);
+  await quiet();
+  // How many are in this section, not how many wait in all.
+  expect(page.text()).toContain("120 waiting");
+  expect(page.text()).not.toContain("Line 119.");
+  await fire(button(page, "Show 20 more"), "onClick");
+  await quiet();
+  expect(page.text()).toContain("Line 119.");
+  expect(button(page, "Show 20 more")).toBeUndefined();
   await leave(page);
 });
 

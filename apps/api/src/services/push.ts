@@ -13,6 +13,7 @@ import type { Db, PushSubscription } from "@perch/db";
 import { schema } from "@perch/db";
 import type { Vault } from "@perch/vault";
 import { and, desc, eq, isNull } from "drizzle-orm";
+import { PerchError } from "../errors.ts";
 import {
   type FetchLike,
   type OutboundOptions,
@@ -25,6 +26,7 @@ import {
   base64UrlEncode,
   encryptPush,
   generateVapidKeys,
+  usableKeys,
   type VapidKeys,
   vapidAuthorization,
 } from "./push-crypto.ts";
@@ -133,6 +135,9 @@ export async function subscribe(
   },
 ): Promise<PushSubscription> {
   await requireReachable(input.endpoint, "endpoint", endpointRules(deps));
+  if (!(await usableKeys(input))) {
+    throw PerchError.validation("those are not the keys of a push subscription");
+  }
   const values = {
     userId: input.userId,
     endpoint: input.endpoint,
@@ -178,7 +183,7 @@ export type Delivery = { ok: boolean; status: number; gone: boolean };
 /**
  * One message to one device. A 404 or 410 is the push service saying that browser is gone for good,
  * and the subscription is retired rather than retried; so is an endpoint the outbound rules no
- * longer allow (ADR-0173). A push service that does not answer within PUSH_TIMEOUT_MS is a failed
+ * longer allow (ADR-0173), and one whose keys nothing can be encrypted to. A push service that does not answer within PUSH_TIMEOUT_MS is a failed
  * delivery, not a message that waits on it.
  */
 export async function deliver(
@@ -188,6 +193,10 @@ export async function deliver(
   fetcher: FetchLike = fetch,
   options: { timeoutMs?: number; signal?: AbortSignal | undefined } = {},
 ): Promise<Delivery> {
+  if (!(await usableKeys(subscription))) {
+    await retire(deps, subscription);
+    return { ok: false, status: 0, gone: true };
+  }
   const keys = await vapidKeys(deps);
   const body = await encryptPush(new TextEncoder().encode(JSON.stringify(message)), subscription);
   const authorization = await vapidAuthorization(keys, {

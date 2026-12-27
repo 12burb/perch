@@ -64,7 +64,15 @@ export const busEventPayloads = {
     authorType: z.enum(["user", "bot", "system"]),
     authorId: uuid,
   }),
-  "message.updated": z.object({ ...ws, channelId: uuid, messageId: uuid }),
+  "message.updated": z.object({
+    ...ws,
+    channelId: uuid,
+    messageId: uuid,
+    /** The people it names now and did not before: an edit, or a bot's answer that is finished. */
+    named: z.array(uuid).optional(),
+    /** And those it did name and does not any more: their count of mentions is one less. */
+    unnamed: z.array(uuid).optional(),
+  }),
   "message.deleted": z.object({ ...ws, channelId: uuid, messageId: uuid }),
   "reaction.added": z.object({
     ...ws,
@@ -412,6 +420,8 @@ export const busEventPayloads = {
   "inbox.resolved": z.object({ ...ws, userId: uuid, inboxItemId: uuid }),
   /** Put off until later, so it is out of the queue for now (ADR-0215). */
   "inbox.snoozed": z.object({ ...ws, userId: uuid, inboxItemId: uuid }),
+  /** Its time has come, and it is in the queue again (ADR-0220). */
+  "inbox.returned": z.object({ ...ws, userId: uuid, inboxItemId: uuid }),
   "policy.violation": z.object({
     ...ws,
     rule: z.string(),
@@ -519,7 +529,7 @@ export type BusEvent<T extends BusEventName = BusEventName> = {
   payload: BusPayload<T>;
   actor?: Actor;
   meta?: EventMeta;
-  /** WS topics the event fans out to (ws:<id>, channel:<id>, session:<id>, inbox:<user>). */
+  /** WS topics the event fans out to (ws:<id>, channel:<id>, session:<id>, inbox:<user>), if any. */
   topics: string[];
 };
 

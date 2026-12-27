@@ -24,7 +24,11 @@ export function useLiveChannels(workspaceId: string, myId: string): void {
       const { type } = envelope;
       if (type.startsWith("channel.")) rooms.ask();
       else if (type === "message.created" || type === "message.deleted") counts.ask();
-      else if (type === "read_state.updated") {
+      else if (type === "message.updated") {
+        // An edit, or a bot's finished answer, that names this person now, or does not any more.
+        const { named = [], unnamed = [] } = envelope.payload as Partial<Record<string, string[]>>;
+        if (named.includes(myId) || unnamed.includes(myId)) counts.ask();
+      } else if (type === "read_state.updated") {
         if ((envelope.payload as { userId: string }).userId === myId) counts.ask();
       }
     });

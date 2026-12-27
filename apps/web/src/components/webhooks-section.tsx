@@ -11,7 +11,12 @@ import { dayOf, exactly } from "@perch/ui/when";
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
-import { channelsQuery, connectionProvidersQuery, type WebhookRow } from "../lib/queries.ts";
+import {
+  type ChannelRow,
+  channelsQuery,
+  connectionProvidersQuery,
+  type WebhookRow,
+} from "../lib/queries.ts";
 import { CopyRow } from "./connections-section.tsx";
 
 const SELECT = "h-9 max-w-full rounded border border-border bg-surface px-2";
@@ -140,7 +145,7 @@ export function WebhooksSection(props: { workspaceId: string }) {
 function MakeWebhook(props: {
   workspaceId: string;
   providers: { id: string; name: string; webhook: WebhookScheme }[];
-  channels: { id: string; name: string | null; archived: boolean }[];
+  channels: Pick<ChannelRow, "id" | "name" | "archived" | "type" | "member">[];
   copied: string | null;
   onCopy: (label: string, value: string) => void;
   onMade: () => void;
@@ -149,7 +154,10 @@ function MakeWebhook(props: {
   const [provider, setProvider] = useState("github");
   const [key, setKey] = useState("");
   const chosen = props.providers.find((one) => one.id === provider);
-  const rooms = props.channels.filter((row) => row.name && !row.archived);
+  // A private one that is only there to be looked into (ADR-0220) is wired up by somebody in it.
+  const rooms = props.channels.filter(
+    (row) => row.name && !row.archived && (row.member || row.type === "public"),
+  );
   const make = useMutation({
     mutationFn: async (body: {
       provider: string;

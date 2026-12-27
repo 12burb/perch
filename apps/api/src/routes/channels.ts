@@ -14,6 +14,7 @@ import { PerchError } from "../errors.ts";
 import type { ChannelWithState, MemberRow } from "../repos/channels.ts";
 import {
   channelFor,
+  channelToOpen,
   createChannel,
   editChannel,
   joinChannel,
@@ -277,7 +278,7 @@ export function registerChannels(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { ws, channel: channelId } = c.req.valid("param");
     await authorize(c, deps, "channels.read", { type: "workspace", id: ws });
     const user = currentUser(c);
-    await channelFor(deps, ws, channelId, user.id);
+    await channelToOpen(deps, ws, channelId, user.id);
     return c.json(await withState(ws, user.id, channelId), 200);
   });
 
@@ -288,7 +289,7 @@ export function registerChannels(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     // Archiving takes the channel away from everybody in it, so it asks for more than a rename.
     const action = body.archived === undefined ? "channels.update" : "channels.archive";
     await authorize(c, deps, action, { type: "workspace", id: ws });
-    const channel = await channelFor(deps, ws, channelId, user.id);
+    const channel = await channelToOpen(deps, ws, channelId, user.id);
     if (body.name !== undefined) await deps.policy.keepRulesOf(channel);
     await editChannel(
       deps,
@@ -306,7 +307,7 @@ export function registerChannels(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   app.openapi(membersRoute, async (c) => {
     const { ws, channel: channelId } = c.req.valid("param");
     await authorize(c, deps, "channels.read", { type: "workspace", id: ws });
-    const channel = await channelFor(deps, ws, channelId, currentUser(c).id);
+    const channel = await channelToOpen(deps, ws, channelId, currentUser(c).id);
     const rows = await listChannelMembers(deps, channel);
     return c.json({ members: rows.map(memberBody) }, 200);
   });
@@ -316,7 +317,7 @@ export function registerChannels(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const body = c.req.valid("json");
     await authorize(c, deps, "channels.update", { type: "workspace", id: ws });
     const user = currentUser(c);
-    const channel = await channelFor(deps, ws, channelId, user.id);
+    const channel = await channelToOpen(deps, ws, channelId, user.id);
     const rows = await joinChannel(deps, channel, {
       userId: user.id,
       ...(body.user_id ? { targetId: body.user_id } : {}),

@@ -44,6 +44,7 @@ import { BudgetsService } from "./services/budgets.ts";
 import { ConnectionsService } from "./services/connections.ts";
 import { DbBrowser } from "./services/db-browser.ts";
 import { DeployService } from "./services/deploys.ts";
+import { startWaking } from "./services/inbox.ts";
 import { LocalMcpService } from "./services/local-mcp.ts";
 import { McpGateway } from "./services/mcp.ts";
 import { McpListeners } from "./services/mcp-listeners.ts";
@@ -73,6 +74,7 @@ import { WebhooksService } from "./services/webhooks.ts";
 import { WorkService } from "./services/work.ts";
 import { requestVolumeBackup } from "./supervisor/queue.ts";
 import { startTracing } from "./telemetry/tracing.ts";
+import { audienceOf } from "./ws/audience.ts";
 import { createWsServer, type WsServer } from "./ws/server.ts";
 
 function packageVersion(): string {
@@ -160,8 +162,11 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     log.info({ applied: result.applied, total: result.total, driver: db.driver }, "migrations");
   }
   const bus = createBus({
+    firstSeq: Date.now,
     onError: (error, event) => log.error({ err: error, type: event.type }, "bus subscriber failed"),
   });
+  // Before anything is published: who may hear an event is asked of the database (ADR-0220).
+  bus.route(audienceOf(db.db));
   // Bot API events travel their own seam (spec §7.3): the socket and the signed webhook subscribe
   // here in tasks 2.6 and 2.7, and a subscriber that throws never fails whoever caused the event.
   const botEvents = createBotEvents({
@@ -548,11 +553,13 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   // already, with nobody left to measure them, are seen through (ADR-0203).
   let stopMergeQueue = () => {};
   let stopRecovering = () => {};
+  let stopWaking = () => {};
   if (recover) {
     await settleInterrupted({ db: db.db, bus, log });
     await mcp.forgetEndedSessions();
     await connections.forgetLeavers();
     stopMergeQueue = mergeQueue.start();
+    stopWaking = startWaking({ db: db.db, bus, log });
     stopRecovering = races.recover();
   }
   const ws = createWsServer({ bus, db: db.db, log, credentials });
@@ -580,6 +587,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     close: async () => {
       stopMergeQueue();
       stopRecovering();
+      stopWaking();
       stopBots();
       stopBotApi();
       stopAudit();

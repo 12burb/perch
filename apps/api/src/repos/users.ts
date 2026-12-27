@@ -1,7 +1,7 @@
 import { type Db, schema, type User } from "@perch/db";
 import { and, eq } from "drizzle-orm";
 
-const { users, authUser, memberships } = schema;
+const { users, authUser, bots, memberships } = schema;
 
 export async function findUserById(db: Db, id: string): Promise<User | null> {
   const [row] = await db.select().from(users).where(eq(users.id, id)).limit(1);
@@ -45,6 +45,17 @@ export async function handleTaken(db: Db, handle: string, workspaceId?: string):
   return row !== undefined;
 }
 
+/** Whether a bot has this handle in a workspace the person is in: there it would name them both. */
+export async function botNamedBeside(db: Db, userId: string, handle: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: bots.id })
+    .from(bots)
+    .innerJoin(memberships, eq(memberships.workspaceId, bots.workspaceId))
+    .where(and(eq(bots.handle, handle), eq(memberships.userId, userId)))
+    .limit(1);
+  return row !== undefined;
+}
+
 export async function insertUser(
   db: Db,
   values: { authUserId: string; email: string; name: string; handle: string },
@@ -60,6 +71,15 @@ export async function updateUser(
 ): Promise<User | null> {
   const [row] = await db.update(users).set(patch).where(eq(users.id, id)).returning();
   return row ?? null;
+}
+
+export async function hasAccount(db: Db, authUserId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: authUser.id })
+    .from(authUser)
+    .where(eq(authUser.id, authUserId))
+    .limit(1);
+  return row !== undefined;
 }
 
 export async function emailVerified(db: Db, authUserId: string): Promise<boolean> {

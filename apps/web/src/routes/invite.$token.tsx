@@ -27,6 +27,8 @@ function InvitePage() {
     onSuccess: async (joined) => {
       rememberWorkspace(joined.slug);
       await queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+      // Joining may have changed their handle, when a bot there had it already.
+      void queryClient.invalidateQueries({ queryKey: ["me"] });
       await navigate({ to: "/$workspace/$mode", params: { workspace: joined.slug, mode: "home" } });
     },
     onError: (err) => {

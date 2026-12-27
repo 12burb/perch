@@ -11,14 +11,14 @@ import { schema } from "@perch/db";
 import { type Identifier, type IdentifierKind, identifiersIn } from "@perch/events/identifiers";
 import { and, eq, or, sql } from "drizzle-orm";
 import { findChannelByName, memberChannelIds } from "../repos/channels.ts";
-import { getMessage } from "../repos/messages.ts";
+import { authorNameOf, getMessage } from "../repos/messages.ts";
 import { findProject, findProjectByKey } from "../repos/projects.ts";
 import { getSession } from "../repos/sessions.ts";
 import { getWorkItem, workItemByNumber } from "../repos/work.ts";
 import { messagePath } from "./messages.ts";
 import { identifierOf } from "./work.ts";
 
-const { codingSessions, workspaces, users } = schema;
+const { codingSessions, workspaces } = schema;
 
 export type UnfurlCard = {
   /** Exactly what was written, so the client can put the card beside it. */
@@ -180,14 +180,6 @@ async function messageCard(
     ref: message.channelId,
   });
   if (!card) return null;
-  const [author] =
-    message.authorType === "user"
-      ? await deps.db.db
-          .select({ name: users.name })
-          .from(users)
-          .where(eq(users.id, message.authorId))
-          .limit(1)
-      : [];
   const said = message.blocks
     .map((block) => ("text" in block && typeof block.text === "string" ? block.text : ""))
     .join(" ")
@@ -195,7 +187,7 @@ async function messageCard(
   return {
     identifier: found.identifier,
     kind: "message",
-    title: author?.name ?? "Someone",
+    title: await authorNameOf(deps.db.db, message),
     subtitle: said.length > 140 ? `${said.slice(0, 137)}…` : said || card.title,
     url: messagePath(await slugOf(deps, who.workspaceId), message),
   };

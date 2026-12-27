@@ -213,6 +213,54 @@ describe("the Bot API (task 2.19)", () => {
     bot.disconnect();
   }, 60_000);
 
+  test("a bot's mention weighs what a person's does: on the badge and in the inbox", async () => {
+    const signed = await fetch(`${base}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({
+        name: "Mo",
+        email: `mo-botapi-${Date.now()}@perch.test`,
+        password: "correct horse battery staple",
+      }),
+    });
+    const theirs = cookiesFrom(signed);
+    const me = await fetch(`${base}/api/me`, { headers: { cookie: theirs } });
+    const mo = (await me.json()) as { id: string; handle: string };
+    await booted.db.db
+      .insert(schema.memberships)
+      .values({ workspaceId: ws, userId: mo.id, role: "member" });
+    const as = async (path: string, init: RequestInit = {}) => {
+      const res = await fetch(`${base}${path}`, {
+        ...init,
+        headers: { cookie: theirs, "content-type": "application/json", origin: base },
+      });
+      return (await res.json()) as {
+        channels: { id: string; mentions: number }[];
+        items: { title: string; body: string }[];
+      };
+    };
+    await as(`/api/workspaces/${ws}/channels/${channelId}/members`, { method: "POST", body: "{}" });
+    const mentions = async () =>
+      (await as(`/api/workspaces/${ws}/channels`)).channels.find((one) => one.id === channelId)
+        ?.mentions;
+    const inbox = async () => (await as("/api/inbox?kind=mention")).items.map((one) => one.title);
+    expect(await mentions()).toBe(0);
+
+    const text = `<@${mo.handle}> the build is red`;
+    const bot = new PerchBot({ url: base, token });
+    await bot.chat.postMessage({ channel: channelId, text });
+    expect(await mentions()).toBe(1);
+    expect(await inbox()).toEqual(["Scribe named you in #general"]);
+
+    // A line it had written already, and rewrites to say whose it is.
+    const { ts } = await bot.chat.postMessage({ channel: channelId, text: "red again" });
+    for (let i = 0; i < 2; i++) {
+      await bot.chat.update({ ts, text });
+      expect(await mentions()).toBe(2);
+      expect(await inbox()).toHaveLength(2);
+    }
+  }, 60_000);
+
   test("a bot is told when somebody puts it in a channel", async () => {
     const bot = new PerchBot({ url: base, token });
     const joined: { channel_id: string; channel_name: string | null }[] = [];

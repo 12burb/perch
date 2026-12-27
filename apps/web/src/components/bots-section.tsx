@@ -950,7 +950,7 @@ export function BotCard(props: {
         <legend className="text-sm font-medium">{t("forge.inChannels")}</legend>
         <div className="flex flex-wrap gap-2">
           {(channels.data ?? [])
-            .filter((channel) => channel.name)
+            .filter((channel) => channel.name && (channel.member || channel.type === "public"))
             .map((channel) => (
               <label key={channel.id} className="flex items-center gap-1 text-sm">
                 <input

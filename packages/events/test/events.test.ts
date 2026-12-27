@@ -81,6 +81,7 @@ const ADDITIVE_API_TO_RUNNER = [
  */
 const ADDITIVE_BUS_EVENTS = [
   "inbox.snoozed",
+  "inbox.returned",
   "session.turn",
   "session.status",
   "deploy.started",

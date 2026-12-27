@@ -55,7 +55,7 @@ count to hold in one transaction.
 
 | | owner | admin | member | instance admin |
 |---|---|---|---|---|
-| A workspace's audit log | ✅ | ✅ | ❌ | (as a member) |
+| A workspace's audit log, and the `audit.logged` event over a socket | ✅ | ✅ | ❌ | (as a member) |
 | Its CSV export | ✅ | ✅ | ❌ | (as a member) |
 | Every workspace's log | ❌ | ❌ | ❌ | ✅ |
 | Setting the retention | ❌ | ❌ | ❌ | ✅ |

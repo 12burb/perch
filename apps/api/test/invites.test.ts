@@ -5,7 +5,8 @@ import { createPostgresTestDb } from "@perch/db/testing";
 import type { BusEvent } from "@perch/events";
 import { eq, sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
-import { findMembership } from "../src/repos/workspaces.ts";
+import { insertBot } from "../src/repos/bots.ts";
+import { findMembership, insertMembership } from "../src/repos/workspaces.ts";
 import { acceptInvite, cancelInvite, createInvite } from "../src/services/invites.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -164,6 +165,51 @@ describe("what an invite is good for (ADR-0199)", () => {
       expect(again.status).toBe(409);
       expect(again.body.error.details?.reason).toBe("already_member");
     }
+  });
+
+  test("an invite accepted by somebody who is a member by then changes nothing, and says so", async () => {
+    const ada = await signUp("Ada", "ada-role@example.test");
+    const bo = await signUp("Bo", "bo-role@example.test");
+    const ws = await workspace(ada, "Roles");
+    const { token } = await invite(ws, ada, bo.email, "admin");
+    await insertMembership(booted.db.db, { workspaceId: ws, userId: bo.id, role: "member" });
+    const accepted = await accept(token, bo);
+    expect(accepted.status).toBe(200);
+    expect(accepted.body).toMatchObject({ role: "member" });
+    const seen = await call<{ role: string }>(`/api/workspaces/${ws}`, bo.cookie);
+    expect(seen.body.role).toBe("member");
+  });
+
+  test("a bot has the name of somebody who is joining: a newcomer gets the next one, and anybody else is asked", async () => {
+    const ada = await signUp("Ada", "ada-names@example.test");
+    const ws = await workspace(ada, "Names");
+    const bot = (handle: string) =>
+      insertBot(booted.db.db, { workspaceId: ws, ownerId: ada.id, handle, name: handle });
+    const newcomer = await signUp("Robo", "robo@example.test");
+    const known = await signUp("Helper", "helper@example.test");
+    await workspace(known, "Elsewhere");
+    await bot("robo");
+    await bot("helper");
+    const handleOf = async (person: Person) =>
+      (await call<{ handle: string }>("/api/me", person.cookie)).body.handle;
+
+    expect((await accept((await invite(ws, ada, newcomer.email)).token, newcomer)).status).toBe(
+      200,
+    );
+    expect(await handleOf(newcomer)).toBe("robo-2");
+
+    const { token } = await invite(ws, ada, known.email);
+    const refused = await accept(token, known);
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ error: { details: { reason: "handle" } } });
+    // The invite is still good once they have another name.
+    const patch = (handle: string) =>
+      call<Failed>("/api/me", known.cookie, { method: "PATCH", json: { handle } });
+    expect((await patch("handy")).status).toBe(200);
+    expect((await accept(token, known)).status).toBe(200);
+    // And from the inside, a bot's name is not theirs to take.
+    expect((await patch("helper")).status).toBe(409);
+    expect((await patch("helper")).body.error.code).toBe("conflict");
   });
 
   test("a pending invite can be seen and cancelled by who may invite, and its link is never shown again", async () => {

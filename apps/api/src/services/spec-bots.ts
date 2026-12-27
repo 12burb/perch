@@ -36,7 +36,7 @@ import {
   type RunnerLink,
 } from "@perch/events";
 import { can } from "@perch/policy";
-import { isUniqueViolation, PerchError } from "../errors.ts";
+import { isHandleTaken, PerchError } from "../errors.ts";
 import type { Logger } from "../logging.ts";
 import { findBotByHandle, insertBot, listSpecBots, updateBot } from "../repos/bots.ts";
 import { handleTaken } from "../repos/users.ts";
@@ -403,7 +403,7 @@ export class SpecBotsService {
         ? await updateBot(this.deps.db, was.id, values)
         : await insertBot(this.deps.db, { ...values, workspaceId, ownerId });
     } catch (error) {
-      if (!isUniqueViolation(error, "bots_workspace_handle_idx")) throw error;
+      if (!isHandleTaken(error)) throw error;
       return null;
     }
   }
