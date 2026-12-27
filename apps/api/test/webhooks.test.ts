@@ -844,6 +844,51 @@ describe("where a webhook's cards go, and what is read to get them there", () =>
     expect(said.sent).toBeLessThanOrEqual(1);
   }, 60_000);
 
+  test("who made an endpoint or a bot's token, and what came of it, is in the audit log", async () => {
+    const made = (await call(`/api/workspaces/${ws}/webhooks`, {
+      method: "POST",
+      json: { provider: "github", name: "Audited", channel_id: channelId },
+    })) as { body: { webhook: Id; secret: string } };
+    [hookId, secret] = [made.body.webhook.id, made.body.secret];
+    for (let at = 0; at < 3; at += 1) await deliver(PUSH, { signature: "sha256=00" });
+    expect((await deliver(PUSH, { delivery: "au-1" })).status).toBe(200);
+    await call(`/api/workspaces/${ws}/webhooks/${hookId}`, { method: "DELETE" });
+    const bot = (await call(`/api/workspaces/${ws}/bots`, {
+      method: "POST",
+      json: { handle: "minted", name: "Minted", level: "external" },
+    })) as { body: Id };
+    const tokens = `/api/workspaces/${ws}/bots/${bot.body.id}/tokens`;
+    const minted = (await call(tokens, {
+      method: "POST",
+      json: { name: "CI", scopes: ["chat:read"] },
+    })) as { body: { token: string; row: Id } };
+    await call(`${tokens}/${minted.body.row.id}`, { method: "DELETE" });
+
+    const audit = await call(`/api/workspaces/${ws}/audit?limit=200`);
+    const { rows } = audit.body as {
+      rows: { action: string; actor_id: string | null; target_id: string | null }[];
+    };
+    const me = ((await call("/api/me")).body as Id).id;
+    const about = (target: string | undefined) =>
+      rows
+        .filter((one) => one.target_id === target && /^(webhook|bot\.token)/.test(one.action))
+        .map((one) => [one.action, one.actor_id])
+        .reverse();
+    // Three refusals in a row are one line: anybody who has the address can cause them.
+    expect(about(hookId)).toEqual([
+      ["webhook.created", me],
+      ["webhook.failed", null],
+      ["webhook.received", null],
+      ["webhook.deleted", me],
+    ]);
+    expect(about(bot.body.id)).toEqual([
+      ["bot.token_created", me],
+      ["bot.token_revoked", me],
+    ]);
+    expect(audit.text).not.toContain(secret);
+    expect(audit.text).not.toContain(minted.body.token);
+  }, 60_000);
+
   test("an archived channel takes no cards, and the provider is told", async () => {
     const room = (
       (await call(`/api/workspaces/${ws}/channels`, {

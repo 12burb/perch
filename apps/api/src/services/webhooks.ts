@@ -75,7 +75,16 @@ export type Delivered =
   /** The provider asked whether this endpoint is ours, and this is what it wants to hear. */
   | { status: "challenge"; challenge: string };
 
+/**
+ * How often one endpoint's refusals go in the audit log. Anybody who has its address can cause them,
+ * and a log that a stranger can fill is no use to whoever reads it.
+ */
+const REFUSED_EVERY_MS = 10 * 60_000;
+
 export class WebhooksService {
+  /** When a refusal was last recorded, by endpoint. */
+  private readonly refusedAt = new Map<string, number>();
+
   constructor(private readonly deps: WebhooksDeps) {}
 
   /** Makes an endpoint and hands back its secret exactly once. */
@@ -131,6 +140,16 @@ export class WebhooksService {
       ciphertext: await this.deps.vault.encrypt(secret),
       createdBy: input.createdBy,
     });
+    await this.deps.bus.publish(
+      "webhook.created",
+      {
+        workspaceId: webhook.workspaceId,
+        webhookId: webhook.id,
+        direction: "inbound",
+        provider: webhook.provider,
+      },
+      input.by,
+    );
     // Nothing to show once for a key that was theirs to begin with.
     return { webhook, secret: theirs ? null : secret };
   }
@@ -139,8 +158,16 @@ export class WebhooksService {
     return listWebhooks(this.deps.db, workspaceId);
   }
 
-  async remove(workspaceId: string, id: string): Promise<boolean> {
-    return await deleteWebhook(this.deps.db, workspaceId, id);
+  async remove(workspaceId: string, id: string, by: ActorContext): Promise<boolean> {
+    const gone = await deleteWebhook(this.deps.db, workspaceId, id);
+    if (!gone) return false;
+    this.refusedAt.delete(id);
+    await this.deps.bus.publish(
+      "webhook.deleted",
+      { workspaceId, webhookId: id, direction: "inbound", provider: gone.provider },
+      by,
+    );
+    return true;
   }
 
   /**
@@ -164,11 +191,11 @@ export class WebhooksService {
 
     const { header } = manifest.webhook;
     if (manifest.webhook_signature !== "none" && !input.headers.has(header)) {
-      throw this.refused(webhook, `no ${header} on this delivery`);
+      throw await this.refused(webhook, `no ${header} on this delivery`, input.by);
     }
     const body = await input.read();
     const verdict = await verifyDelivery({ manifest, headers: input.headers, body, secret });
-    if (!verdict.ok) throw this.refused(webhook, verdict.reason);
+    if (!verdict.ok) throw await this.refused(webhook, verdict.reason, input.by);
 
     const { delivery, payload, challenge } = openDelivery({
       manifest,
@@ -201,6 +228,11 @@ export class WebhooksService {
     if (!message) return { messageId: null, status: "duplicate" };
     await touchWebhook(this.deps.db, webhook.id);
     await this.deps.bus.publish(
+      "webhook.received",
+      { workspaceId: webhook.workspaceId, webhookId: webhook.id, provider: webhook.provider },
+      input.by,
+    );
+    await this.deps.bus.publish(
       "message.created",
       {
         workspaceId: webhook.workspaceId,
@@ -224,12 +256,25 @@ export class WebhooksService {
     return { messageId: message.id, status: "posted" };
   }
 
-  /** What a delivery that is not the provider's is told, and what the operator reads about it. */
-  private refused(webhook: Webhook, reason: string): PerchError {
+  /**
+   * What a delivery that is not the provider's is told, and what the operator, and now and then the
+   * audit log, reads about it.
+   */
+  private async refused(webhook: Webhook, reason: string, by: ActorContext): Promise<PerchError> {
     this.deps.log.warn(
       { webhookId: webhook.id, provider: webhook.provider, reason },
       "a webhook delivery was refused",
     );
+    const now = Date.now();
+    if (now - (this.refusedAt.get(webhook.id) ?? 0) >= REFUSED_EVERY_MS) {
+      this.refusedAt.set(webhook.id, now);
+      const { workspaceId, provider } = webhook;
+      await this.deps.bus.publish(
+        "webhook.failed",
+        { workspaceId, webhookId: webhook.id, provider, error: reason },
+        by,
+      );
+    }
     return PerchError.forbidden(reason, { rule: "webhook.signature" });
   }
 }

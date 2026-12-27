@@ -111,6 +111,14 @@ export const busEventPayloads = {
   }),
   "bot.installed": z.object({ ...ws, botId: uuid, channelId: uuid }),
   "bot.uninstalled": z.object({ ...ws, botId: uuid, channelId: uuid }),
+  /** A bearer that speaks as the bot, minted or revoked (ADR-0221): its id and scopes, never its name. */
+  "bot.token_created": z.object({
+    ...ws,
+    botId: uuid,
+    tokenId: uuid,
+    scopes: z.array(z.string()),
+  }),
+  "bot.token_revoked": z.object({ ...ws, botId: uuid, tokenId: uuid }),
   "bot.run_started": z.object({ ...ws, botId: uuid, runId: uuid, trigger: z.string() }),
   "bot.run_finished": z.object({ ...ws, botId: uuid, runId: uuid, costUsd: z.number().optional() }),
   "bot.run_failed": z.object({ ...ws, botId: uuid, runId: uuid, error: z.string() }),
@@ -421,9 +429,34 @@ export const busEventPayloads = {
     spentUsd: z.number(),
     limitUsd: z.number(),
   }),
+  /**
+   * An endpoint made or taken away (ADR-0221): one a provider posts to, or one of somebody else's that
+   * Perch posts to. Ids and the provider only, since the whole workspace hears this topic and its
+   * channel may be one that not everybody sees.
+   */
+  "webhook.created": z.object({
+    ...ws,
+    webhookId: uuid,
+    direction: z.enum(["inbound", "outbound"]),
+    provider: z.string().optional(),
+  }),
+  "webhook.deleted": z.object({
+    ...ws,
+    webhookId: uuid,
+    direction: z.enum(["inbound", "outbound"]),
+    provider: z.string().optional(),
+  }),
   "webhook.received": z.object({ ...ws, webhookId: uuid, provider: z.string() }),
+  /** `url` is no more than the origin: the rest of an endpoint's address can be its secret. */
   "webhook.delivered": z.object({ ...ws, webhookId: uuid, url: z.string() }),
-  "webhook.failed": z.object({ ...ws, webhookId: uuid, url: z.string(), error: z.string() }),
+  /** Not delivered after every retry, with the `url`; or refused on its way in, with the `provider`. */
+  "webhook.failed": z.object({
+    ...ws,
+    webhookId: uuid,
+    url: z.string().optional(),
+    provider: z.string().optional(),
+    error: z.string(),
+  }),
   "audit.logged": z.object({
     ...ws,
     auditId: uuid,

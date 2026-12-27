@@ -141,7 +141,7 @@ export function registerWebhooks(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   app.openapi(deleteRouteDef, async (c) => {
     const { ws, id } = c.req.valid("param");
     await authorize(c, deps, "connections.admin", { type: "workspace", id: ws });
-    if (!(await deps.webhooks.remove(ws, id))) throw PerchError.notFound("webhook");
+    if (!(await deps.webhooks.remove(ws, id, actorOf(c)))) throw PerchError.notFound("webhook");
     return c.body(null, 204);
   });
 
