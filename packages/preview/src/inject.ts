@@ -16,6 +16,8 @@ export type InjectOptions = {
   nonce: string;
   /** Where the client script lives, as this page should ask for it. */
   scriptUrl: string;
+  /** The page's own origin, as the browser has it: a policy names a script by its whole address. */
+  origin: string;
 };
 
 /** Whether this response is a page rather than an asset, an API answer, or a stream. */
@@ -27,7 +29,7 @@ export function isHtml(response: Response): boolean {
 function scriptTag(options: InjectOptions): string {
   return (
     `<script data-perch-inspector="${options.nonce}" ` +
-    `src="${options.scriptUrl}?nonce=${encodeURIComponent(options.nonce)}" defer></script>`
+    `src="${options.scriptUrl}?nonce=${encodeURIComponent(options.nonce)}" defer nonce="${options.nonce}"></script>`
   );
 }
 
@@ -129,10 +131,15 @@ export async function withInspector(response: Response, options: InjectOptions):
   if (!isHtml(response) || !response.body) return response;
   const headers = new Headers(response.headers);
   headers.delete("content-length");
-  // The dev server's CSP, if it has one, has never heard of this script; the nonce is what makes it
-  // allowed rather than the rule being dropped (§5.6 "CSP relaxed only for the injected script").
+  // The nonce is this answer's. A copy the browser kept, or was told is still good, would have an old
+  // one, and the client in it would be one the pane has already let go of.
+  headers.delete("etag");
+  headers.delete("last-modified");
+  headers.set("cache-control", "no-store");
+  // The dev server's CSP, if it has one, has never heard of this script; it is named there rather than
+  // the rule being dropped (§5.6 "CSP relaxed only for the injected script").
   const csp = headers.get("content-security-policy");
-  if (csp) headers.set("content-security-policy", allowNonce(csp, options.nonce));
+  if (csp) headers.set("content-security-policy", allowScript(csp, options));
   const reader = response.body.getReader();
   const inserter = new Inserter(scriptTag(options));
   const page = new ReadableStream<Uint8Array>(
@@ -157,26 +164,38 @@ export async function withInspector(response: Response, options: InjectOptions):
   });
 }
 
-/** One nonce added to script-src (or default-src when that is all there is). */
-export function allowNonce(policy: string, nonce: string): string {
+/** A source that has a browser take no notice of 'unsafe-inline'. */
+const STRICT = /^'(nonce-|sha(256|384|512)-|strict-dynamic')/i;
+
+/**
+ * A policy that lets this one script in and everything it let in before. A header can carry several,
+ * and a browser wants every one of them kept.
+ */
+export function allowScript(policies: string, options: InjectOptions): string {
+  return policies
+    .split(",")
+    .map((policy) => allowIn(policy, options))
+    .join(", ");
+}
+
+function allowIn(policy: string, { nonce, origin, scriptUrl }: InjectOptions): string {
   const directives = policy
     .split(";")
-    .map((one) => one.trim())
-    .filter(Boolean);
-  const at = directives.findIndex((one) => /^script-src(-elem)?\b/i.test(one));
-  if (at >= 0) {
-    const directive = directives[at] ?? "";
-    directives[at] = `${directive} 'nonce-${nonce}'`;
-    return directives.join("; ");
-  }
-  const fallback = directives.findIndex((one) => /^default-src\b/i.test(one));
-  if (fallback >= 0) {
-    return [
-      ...directives,
-      `script-src ${directives[fallback]?.slice("default-src".length).trim() ?? ""} 'nonce-${nonce}'`,
-    ]
-      .join("; ")
-      .trim();
-  }
-  return policy;
+    .map((one) => one.trim().split(/\s+/))
+    .filter(([name]) => name);
+  // What a `<script>` goes by: the first of these the policy has, and the first of that name.
+  const rule = ["script-src-elem", "script-src", "default-src"]
+    .map((name) => directives.find((one) => one[0]?.toLowerCase() === name))
+    .find((one) => one);
+  if (!rule) return policy.trim();
+  const sources = rule.slice(1);
+  // A nonce would switch 'unsafe-inline' off, and with it every inline script of the page's own.
+  const inline =
+    sources.some((one) => one.toLowerCase() === "'unsafe-inline'") &&
+    !sources.some((one) => STRICT.test(one));
+  const ours = inline ? `${origin}${scriptUrl}` : `'nonce-${nonce}'`;
+  // What everything else goes by stays as it was; scripts get a rule of their own.
+  if (rule[0]?.toLowerCase() === "default-src") directives.push(["script-src", ...sources, ours]);
+  else rule.push(ours);
+  return directives.map((one) => one.join(" ")).join("; ");
 }

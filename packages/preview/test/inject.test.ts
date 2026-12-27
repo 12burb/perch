@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  allowNonce,
+  allowScript,
   INSPECTOR_PATH,
   injectInspector,
   isHtml,
@@ -13,7 +13,7 @@ import {
  * and the one that keeps a dev server's own CSP intact while letting this one script through.
  */
 
-const options = { nonce: "abc", scriptUrl: INSPECTOR_PATH };
+const options = { nonce: "abc", scriptUrl: INSPECTOR_PATH, origin: "http://p.test:73" };
 
 describe("injecting the inspector", () => {
   test("the script goes in before </head>, once", () => {
@@ -27,7 +27,7 @@ describe("injecting the inspector", () => {
   test("a document with no head gets it at the top of the body", () => {
     const html = "<body><p>hi</p></body>";
     expect(injectInspector(html, options)).toBe(
-      `<body><script data-perch-inspector="abc" src="${INSPECTOR_PATH}?nonce=abc" defer></script><p>hi</p></body>`,
+      `<body><script data-perch-inspector="abc" src="${INSPECTOR_PATH}?nonce=abc" defer nonce="abc"></script><p>hi</p></body>`,
     );
   });
 
@@ -79,7 +79,7 @@ describe("injecting the inspector", () => {
     expect(await next()).toBe("<!doctype html><html><head><title>x</head></title>");
     send(pieces[2] ?? "");
     expect(await next()).toBe(
-      `<!doctype html><html><head><title>x</head></title><script data-perch-inspector="abc" src="${INSPECTOR_PATH}?nonce=abc" defer></script></head><body>wait`,
+      `<!doctype html><html><head><title>x</head></title><script data-perch-inspector="abc" src="${INSPECTOR_PATH}?nonce=abc" defer nonce="abc"></script></head><body>wait`,
     );
     send(" no longer</body></html>");
     expect(await next()).toEndWith("<body>wait no longer</body></html>");
@@ -100,7 +100,7 @@ describe("injecting the inspector", () => {
   });
 
   test("it goes where the head really ends, however the page is cut up", async () => {
-    const tag = `<script data-perch-inspector="abc" src="${INSPECTOR_PATH}?nonce=abc" defer></script>`;
+    const tag = `<script data-perch-inspector="abc" src="${INSPECTOR_PATH}?nonce=abc" defer nonce="abc"></script>`;
     for (const page of [
       `<head><!-- </head> --><script>"</head><body>"</script><style>a{}</style>*</HEAD ><body>`,
       `<html><header>no head</header><body data-x="a>b" class='c'>*<p>1 < 2</p></head>`,
@@ -130,15 +130,62 @@ describe("injecting the inspector", () => {
   });
 
   test("a dev server's CSP keeps its rules and gains one nonce", () => {
-    expect(allowNonce("default-src 'self'; script-src 'self'", "abc")).toBe(
+    const allowed = (policy: string) => allowScript(policy, options);
+    expect(allowed("default-src 'self'; script-src 'self'")).toBe(
       "default-src 'self'; script-src 'self' 'nonce-abc'",
     );
     // No script-src: the nonce goes on one derived from default-src rather than the rule being cut.
-    expect(allowNonce("default-src 'self' https:", "abc")).toBe(
+    expect(allowed("default-src 'self' https:")).toBe(
       "default-src 'self' https:; script-src 'self' https: 'nonce-abc'",
     );
     // Nothing to attach to: the policy is the dev server's and is left alone.
-    expect(allowNonce("img-src *", "abc")).toBe("img-src *");
+    expect(allowed("img-src *")).toBe("img-src *");
+  });
+
+  test("a page whose policy allows its inline scripts goes on running them", () => {
+    const allowed = (policy: string) => allowScript(policy, options);
+    const script = `http://p.test:73${INSPECTOR_PATH}`;
+    // A nonce beside 'unsafe-inline' switches it off, so the script is let in by its address.
+    expect(allowed("script-src 'self' 'unsafe-inline'")).toBe(
+      `script-src 'self' 'unsafe-inline' ${script}`,
+    );
+    expect(allowed("default-src 'self' 'Unsafe-Inline'")).toBe(
+      `default-src 'self' 'Unsafe-Inline'; script-src 'self' 'Unsafe-Inline' ${script}`,
+    );
+    // Where it was off already, an address may not count, and one nonce more changes nothing.
+    for (const strict of ["'nonce-x'", "'sha256-abc='", "'strict-dynamic'"]) {
+      expect(allowed(`script-src 'unsafe-inline' ${strict}`)).toBe(
+        `script-src 'unsafe-inline' ${strict} 'nonce-abc'`,
+      );
+    }
+  });
+
+  test("the rule that is changed is the one a script element goes by, in every policy", () => {
+    const allowed = (policy: string) => allowScript(policy, options);
+    expect(allowed("script-src-attr 'none'; script-src 'self'")).toBe(
+      "script-src-attr 'none'; script-src 'self' 'nonce-abc'",
+    );
+    expect(allowed("script-src 'self' 'unsafe-inline'; script-src-elem 'self'")).toBe(
+      "script-src 'self' 'unsafe-inline'; script-src-elem 'self' 'nonce-abc'",
+    );
+    // Two headers arrive as one, and a browser holds a page to both.
+    expect(allowed("script-src 'self', img-src *, script-src https:")).toBe(
+      "script-src 'self' 'nonce-abc', img-src *, script-src https: 'nonce-abc'",
+    );
+  });
+
+  test("a page with the inspector in it is never one the browser kept", async () => {
+    const page = new Response("<html><head></head></html>", {
+      headers: {
+        "content-type": "text/html",
+        etag: 'W/"1"',
+        "last-modified": "Sat, 26 Dec 2026 10:00:00 GMT",
+        "cache-control": "no-cache",
+      },
+    });
+    const { headers } = await withInspector(page, options);
+    expect([headers.get("etag"), headers.get("last-modified")]).toEqual([null, null]);
+    expect(headers.get("cache-control")).toBe("no-store");
   });
 
   test("a response with a CSP comes back with the nonce allowed", async () => {
