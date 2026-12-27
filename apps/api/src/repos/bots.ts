@@ -193,8 +193,13 @@ export async function findInstall(
   return row ?? null;
 }
 
+/** Where a bot has been put, the first place first. */
 export async function installsOf(db: Db, botId: string): Promise<BotInstall[]> {
-  return db.select().from(botInstalls).where(eq(botInstalls.botId, botId));
+  return db
+    .select()
+    .from(botInstalls)
+    .where(eq(botInstalls.botId, botId))
+    .orderBy(asc(botInstalls.createdAt), asc(botInstalls.id));
 }
 
 /** Every bot installed in this channel, with the install beside it. */

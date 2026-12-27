@@ -104,6 +104,7 @@ import {
   installBot,
   installsOf,
   keepMemory,
+  lastScheduledRuns,
   markBotToolCall,
   recallMemories,
   runWritesTo,
@@ -576,20 +577,9 @@ export class BotsService {
       );
       return null;
     }
-    // The channel the trigger names, or — when it names none — the first one the bot is in.
-    const named = trigger.channel
-      ? await channelForBot(this.deps.db, bot.id, trigger.channel)
-      : null;
-    const rooms = named
-      ? [named.id]
-      : (await installsOf(this.deps.db, bot.id)).map((install) => install.channelId);
-    let channel: Channel | null = null;
-    for (const id of rooms) {
-      channel = await this.scheduledRoom(bot, id);
-      if (channel) break;
-    }
-    if (!channel) {
-      this.deps.log.warn({ botId: bot.id }, "a scheduled trigger has nowhere to post");
+    const channel = await this.scheduledRoom(bot, trigger.channel);
+    if (typeof channel === "string") {
+      await this.firedNowhere(bot, trigger.cron ?? "", channel);
       return null;
     }
     return {
@@ -604,14 +594,62 @@ export class BotsService {
   }
 
   /**
-   * A room a schedule may run in. People open a chat with a bot themselves, and what a schedule says
-   * there is its owner's words, so somebody else's chat is not one (ADR-0198). A channel is: whoever
+   * The channel a schedule posts in, or why there is none (ADR-0218): the one it names and no other,
+   * or, when it names none, the first the bot was put in and is still in. An archive is not written in.
+   *
+   * People open a chat with a bot themselves, and what a schedule says there is its owner's words, so
+   * only the owner's own chat is a room for one (ADR-0198), and it is last. A channel is one: whoever
    * put the bot in it could open it.
    */
-  private async scheduledRoom(bot: Bot, channelId: string): Promise<Channel | null> {
-    const channel = await getChannel(this.deps.db, channelId);
-    if (!channel || !isChat(channel)) return channel;
-    return (await findMember(this.deps.db, channel.id, "user", bot.ownerId)) ? channel : null;
+  private async scheduledRoom(bot: Bot, named: string | undefined): Promise<Channel | string> {
+    const { db } = this.deps;
+    const ownersToo = async (channel: Channel) =>
+      !isChat(channel) || (await findMember(db, channel.id, "user", bot.ownerId)) !== null;
+    if (named) {
+      const found = await channelForBot(db, bot.id, named);
+      const channel = found && (await getChannel(db, found.id));
+      const name = found?.name ?? named.replace(/^#/, "");
+      if (!channel) return `it is not in #${name}, where this schedule posts`;
+      if (channel.archivedAt) return `#${name} is archived`;
+      return (await ownersToo(channel))
+        ? channel
+        : "a schedule does not run in somebody else's chat";
+    }
+    let chat: Channel | null = null;
+    for (const install of await installsOf(db, bot.id)) {
+      const channel = await getChannel(db, install.channelId);
+      if (!channel || channel.archivedAt) continue;
+      if (!isChat(channel)) return channel;
+      if (!chat && (await ownersToo(channel))) chat = channel;
+    }
+    return chat ?? "it is in no channel this schedule could post in";
+  }
+
+  /**
+   * A firing that had nowhere to go is on the record like any other, and its owner hears of it once: a
+   * schedule can fire every few minutes, and the same line each time is a line nobody reads.
+   */
+  private async firedNowhere(bot: Bot, cron: string, reason: string): Promise<void> {
+    const { db, bus, log } = this.deps;
+    const { workspaceId } = bot;
+    const last = (await lastScheduledRuns(db, bot.id)).get(cron);
+    const run = await startRun(db, {
+      workspaceId,
+      botId: bot.id,
+      trigger: "schedule",
+      triggerRef: cron,
+      engine: "native",
+      status: "refused",
+      error: reason,
+      endedAt: new Date(),
+    });
+    log.warn({ botId: bot.id, cron, reason }, "a scheduled trigger has nowhere to post");
+    if (last?.status === "refused" && last.error === reason) return;
+    await bus.publish(
+      "bot.run_failed",
+      { workspaceId, botId: bot.id, runId: run.id, error: reason },
+      botActor(bot.id),
+    );
   }
 
   /** The chain of a thread, with the names a header needs (task 2.7). */

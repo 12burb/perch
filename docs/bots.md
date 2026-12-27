@@ -283,12 +283,17 @@ triggers:
   - on: schedule
     cron: "0 9 * * 1-5"        # nine in the morning, weekdays, in that zone
     prompt: Post today's headlines
-    channel: newsroom          # or the first channel it is in
+    channel: newsroom          # without one, the first channel it was put in
     catch_up: true             # the default
     catch_up_grace_minutes: 60
 ```
 
-A schedule can run in its owner's own chat with the bot. It never runs in somebody else's.
+**It posts where it was set, or not at all.** A schedule that names a channel posts in no other one: when
+the bot was taken out of it, or it is archived, no model is asked and nothing is posted. The run is on the
+record as `refused`, and the owner's inbox says why, once and not at every firing. One that names no channel
+posts in the first channel the bot was put in and is still in, passing over archives. A schedule can run
+in its owner's own chat with the bot, when it names it or the bot is in no channel. It never runs in
+somebody else's.
 
 **The zone matters.** `0 9 * * 1-5` is nine o'clock where the person who wrote it lives, which is a
 different instant in January than in July. Perch reads the expression in the bot's `timezone` and
