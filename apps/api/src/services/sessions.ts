@@ -2285,6 +2285,13 @@ export class SessionService {
             await round.engine
               .respondPermission(session.id, event.id, "allow", round.userId)
               .catch(() => {});
+            // So is everybody who was just told that it was being asked. Nobody's id: nobody was.
+            const { workspaceId, id: sessionId } = session;
+            await this.deps.bus.publish(
+              "session.permission_answered",
+              { workspaceId, sessionId, permissionId: event.id, answer: "allow" },
+              { actor: { type: "system" }, meta: {}, topics: this.wide(session) },
+            );
           } else {
             this.pending.set(session.id, { id: event.id, tool: event.tool, seq });
             this.armPermission(session, round);

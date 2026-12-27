@@ -2,8 +2,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { schema } from "@perch/db";
 import { JSON_RPC_ERRORS, RunnerRpcError } from "@perch/events";
 import { createInProcessRunner } from "@perch/runner";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { insertMessage } from "../src/repos/messages.ts";
 import { findProject } from "../src/repos/projects.ts";
@@ -96,7 +98,7 @@ type Block = {
   sessionId?: string;
   detail?: string;
   decision?: string;
-  state?: { byType: string; byId: string };
+  state?: { byType: string; byId: string; byName?: string };
 };
 type MessageBody = { id: string; author_type: string; blocks: Block[] };
 
@@ -385,28 +387,31 @@ describe("agent bots (task 3.7)", () => {
     expect(pulls()).toBe(before);
   }, 120_000);
 
+  /** Asks Dawn for something it needs a yes for, and waits for its question. */
+  const asked = async () => {
+    const { body } = (await call(
+      `/api/workspaces/${ws}/channels/${channel}/messages`,
+      owner.cookie,
+      {
+        method: "POST",
+        json: { text: "<@dawn> edit the notes, please" },
+      },
+    )) as { body: MessageBody };
+    const [, session, permission] = ((await waitForBlock(body.id, "approve_deny")).id ?? "").split(
+      ":",
+    );
+    return { rootId: body.id, session, permission };
+  };
+  /** The question once it is answered, whoever by. */
+  const closed = async (rootId: string) => {
+    for (const end = Date.now() + 15_000; Date.now() < end; await Bun.sleep(50)) {
+      const block = await waitForBlock(rootId, "approve_deny");
+      if (block.state) return block;
+    }
+    throw new Error("the card is still open");
+  };
+
   test("a question that was answered elsewhere, or that nobody can answer now, says so", async () => {
-    const asked = async () => {
-      const { body } = (await call(
-        `/api/workspaces/${ws}/channels/${channel}/messages`,
-        owner.cookie,
-        {
-          method: "POST",
-          json: { text: "<@dawn> edit the notes, please" },
-        },
-      )) as { body: MessageBody };
-      const [, session, permission] = (
-        (await waitForBlock(body.id, "approve_deny")).id ?? ""
-      ).split(":");
-      return { rootId: body.id, session, permission };
-    };
-    const closed = async (rootId: string) => {
-      for (const end = Date.now() + 15_000; Date.now() < end; await Bun.sleep(50)) {
-        const block = await waitForBlock(rootId, "approve_deny");
-        if (block.state) return block;
-      }
-      throw new Error("the card is still open");
-    };
     // In the session's own pane, which is where the inbox answers it too.
     const first = await asked();
     const answered = await call(
@@ -1020,4 +1025,22 @@ describe("agent bots (task 3.7)", () => {
       supabase.stop();
     }
   }, 180_000);
+
+  test("what a project lets run unattended was not asked, and its card says so", async () => {
+    const { projects } = schema;
+    const [project] = await booted.db.db
+      .select({ config: projects.config })
+      .from(projects)
+      .where(eq(projects.id, projectId));
+    const set = (config: typeof projects.$inferInsert.config) =>
+      booted.db.db.update(projects).set({ config }).where(eq(projects.id, projectId));
+    await set({ ...project?.config, background: { unattended: ["Edit *"] } });
+    const { rootId } = await asked();
+    expect(await closed(rootId)).toMatchObject({
+      decision: "approved",
+      state: { byType: "bot", byName: "Project settings" },
+    });
+    await waitForBlock(rootId, "diff_card");
+    await set(project?.config ?? {});
+  }, 90_000);
 });

@@ -72,7 +72,7 @@ export type AgentBotsDeps = {
 type InThread = { session: CodingSession; bot: Bot; channel: Channel };
 
 export class AgentBotsService {
-  /** What is being done with a session's directory, so that two things never are at once. */
+  /** What is being done with a session's directory, or its cards, so that two things never are at once. */
   private readonly busy = new Map<string, Promise<void>>();
 
   constructor(private readonly deps: AgentBotsDeps) {}
@@ -303,8 +303,8 @@ export class AgentBotsService {
     userId?: string | undefined;
   }): Promise<void> {
     const where = await this.inThread(payload.sessionId);
+    if (!where) return;
     const person = payload.userId ? await findUserById(this.deps.db, payload.userId) : null;
-    if (!where || !person) return;
     await settleCard(
       this.deps,
       this.cardAt(
@@ -313,7 +313,10 @@ export class AgentBotsService {
       ),
       {
         decision: payload.answer === "deny" ? "denied" : "approved",
-        by: { type: "user", id: person.id, name: person.name },
+        // Without a person it was the project, which lets that run unattended (ADR-0111).
+        by: person
+          ? { type: "user", id: person.id, name: person.name }
+          : { type: "bot", id: where.bot.id, name: "Project settings" },
       },
     );
   }
@@ -541,14 +544,22 @@ export class AgentBotsService {
   }
 
   /** What is to be done with a session's directory, after what is being done with it now. */
-  private next(sessionId: string, what: string, run: () => Promise<void>): void {
-    const turn = (this.busy.get(sessionId) ?? Promise.resolve()).then(run).catch((error) => {
+  private next(sessionId: string, what: string, run: () => Promise<void>, of = sessionId): void {
+    const turn = (this.busy.get(of) ?? Promise.resolve()).then(run).catch((error) => {
       this.deps.log.warn({ err: error, sessionId }, `agent bots: ${what} failed`);
     });
-    this.busy.set(sessionId, turn);
+    this.busy.set(of, turn);
     void turn.then(() => {
-      if (this.busy.get(sessionId) === turn) this.busy.delete(sessionId);
+      if (this.busy.get(of) === turn) this.busy.delete(of);
     });
+  }
+
+  /**
+   * The same for the questions it has in a thread: a card is there before its answer is written into
+   * it. Shipping what a round did takes long, and the next round's question does not wait for that.
+   */
+  private nextCard({ sessionId }: { sessionId: string }, run: () => Promise<void>): void {
+    this.next(sessionId, "a permission", run, `cards of ${sessionId}`);
   }
 
   private guard(what: string, run: () => Promise<void>): void {
@@ -561,15 +572,15 @@ export class AgentBotsService {
   start(): Unsubscribe {
     const offs: Unsubscribe[] = [
       this.deps.bus.subscribe("session.permission_requested", (event) => {
-        this.guard("a permission", () => this.askedPermission(event.payload));
+        this.nextCard(event.payload, () => this.askedPermission(event.payload));
       }),
       this.deps.bus.subscribe("session.permission_answered", (event) => {
-        this.guard("a permission's answer", () => this.wasAnswered(event.payload));
+        this.nextCard(event.payload, () => this.wasAnswered(event.payload));
       }),
       this.deps.bus.subscribe("session.status", (event) => {
         const { sessionId, status } = event.payload;
         if (!["idle", "stopped", "ended", "error"].includes(status)) return;
-        this.guard("a question nobody answered", () => this.withdrawn(sessionId));
+        this.nextCard({ sessionId }, () => this.withdrawn(sessionId));
       }),
       this.deps.bus.subscribe("session.done", (event) => {
         const { sessionId, stopped } = event.payload;

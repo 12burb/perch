@@ -450,7 +450,8 @@ While it works, everything a person would have to answer comes to them where the
 - **Permissions.** An engine that wants to do something it has to ask about gets an Approve / Deny
   card in the thread, with what it would do as far as the engine says. Answering it answers the engine.
   Answered in the session or in the inbox, the card says so, and one whose turn ended before anybody
-  answered is closed. Who may answer depends on [whom it runs as](#whom-it-runs-as).
+  answered is closed. Nobody is waited for where the [project's settings](projects.md) let a tool run
+  unattended, and the card says that too. Who may answer depends on [whom it runs as](#whom-it-runs-as).
 - **The end.** When the turn finishes, what the agent left behind is read for secrets (the same gate a
   person's commit goes through), committed on the session's branch, pushed, and opened as a pull
   request. The thread gets a **diff card**: what changed, Open in IDE, and the pull request. One more

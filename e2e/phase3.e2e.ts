@@ -285,7 +285,12 @@ test("the loop: a mention ships a pull request, three agents share a repo, and n
   await expect(permission).toBeVisible({ timeout: 120_000 });
   await expect(permission).toContainText("Dawn wants to");
   await sweep(page, "a thread with a session card");
-  await permission.getByRole("button", { name: "Approve" }).click();
+  // This repository's own settings let edits run unattended, so nobody is waited for, and the card
+  // says that it was answered and how. One that waits for a person is pressed in
+  // interactive-blocks.e2e.ts, and in agent-bots.test.ts of the api.
+  await expect(permission).toContainText("Approved", { timeout: 60_000 });
+  await expect(permission).toContainText("Project settings");
+  await expect(permission.getByRole("button")).toHaveCount(0);
 
   // And the end of it: what changed, and the pull request it became.
   const diff = thread.getByTestId("diff-card");

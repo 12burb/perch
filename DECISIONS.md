@@ -9605,7 +9605,9 @@ wrapped output, and says neither how much they show nor where a schedule goes th
   to the rest unseen. A session cannot be told that, so its card is cut there and says how much is in the
   session. Whoever cannot read the channel it was asked in is not shown the arguments.
 - **An answer is written into the card wherever it was given**, by the api, and the first one counts. A round
-  that ends takes its open question with it, and a bot that is deleted denies what it was still asking.
+  that ends takes its open question with it, and a bot that is deleted denies what it was still asking. What
+  a project lets run unattended (ADR-0111) is said to have been allowed by its settings:
+  `session.permission_answered` goes out for it without a `userId`.
   The card is found by the question's id in its thread, so nothing had to be stored to find it.
 - **A schedule posts in the channel it names or nowhere.** The run is `refused`, no model is asked, and the
   owner's inbox has the reason once, until it changes. Without a name it is the first channel the bot was put
