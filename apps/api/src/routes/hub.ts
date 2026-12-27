@@ -162,7 +162,7 @@ export function registerHub(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     if (!workspace) throw PerchError.notFound("workspace");
     const user = currentUser(c);
     const result = await installFromHub(
-      hubDepsFrom(projectDeps(deps), deps.bots),
+      hubDepsFrom(projectDeps(deps), deps),
       {
         workspaceId: ws,
         userId: user.id,
