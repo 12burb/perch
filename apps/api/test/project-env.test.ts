@@ -138,6 +138,23 @@ describe("a project's environment (task 2.13)", () => {
     });
     expect(bad.status).toBe(422);
 
+    // So is a value no process could be started with, and nothing beside it is kept.
+    const zero = await call(`/api/workspaces/${ws}/projects/${project}/env`, {
+      method: "PUT",
+      json: {
+        vars: [
+          { key: "FINE", value: "x" },
+          { key: "BINARY_KEY", value: "a\0b" },
+        ],
+        remove: ["FEATURE_FLAG"],
+      },
+    });
+    expect(zero.status).toBe(422);
+    expect(zero.text).toContain("BINARY_KEY");
+    expect(
+      (await call(`/api/workspaces/${ws}/projects/${project}/env`)) as { body: EnvBody },
+    ).toMatchObject({ body: { vars: [{ key: "DATABASE_URL" }, { key: "FEATURE_FLAG" }] } });
+
     // And taking one out leaves the other.
     const fewer = (await call(`/api/workspaces/${ws}/projects/${project}/env`, {
       method: "PUT",

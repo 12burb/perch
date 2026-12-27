@@ -12,7 +12,7 @@ import { requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import {
-  checkEnvNames,
+  checkEnv,
   ENV_KEY,
   type EnvEntry,
   listEnv,
@@ -103,7 +103,7 @@ export function registerProjectEnv(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     await authorize(c, deps, "projects.update", { type: "workspace", id: ws });
     const project = await target(ws, id);
     // Before anything is removed: a write that is refused has changed nothing.
-    checkEnvNames(input.vars);
+    checkEnv(input.vars);
     if (input.remove?.length) await removeEnv(services, project, input.remove);
     const vars =
       input.vars.length > 0

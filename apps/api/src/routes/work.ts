@@ -26,7 +26,13 @@ import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import { findProject } from "../repos/projects.ts";
 import { type BoardOptions, optionsFrom, type WorkItemPage } from "../repos/work.ts";
-import { pullRequestUrl, workDescription, workPriority, workTitle } from "../services/limits.ts";
+import {
+  lookedFor,
+  pullRequestUrl,
+  workDescription,
+  workPriority,
+  workTitle,
+} from "../services/limits.ts";
 import { type Planned, viewWorkItem, viewWorkItemRow } from "../services/work.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 
@@ -437,7 +443,8 @@ export function viewPage(page: WorkItemPage, projectKey: string) {
 }
 
 /** What somebody typed to find an item by: words, or the item's own name (spec §7.8). */
-function searched(q: string, projectKey: string): BoardOptions {
+function searched(typed: string, projectKey: string): BoardOptions {
+  const q = lookedFor(typed);
   const number = q.trim().match(/^(.+)-(\d{1,9})$/);
   return number?.[1]?.toUpperCase() === projectKey.toUpperCase()
     ? { number: Number(number[2]) }

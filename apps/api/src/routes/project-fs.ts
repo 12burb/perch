@@ -16,6 +16,7 @@ import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { lookedFor } from "../services/limits.ts";
 import { getProject, projectRunnerLink, validateProjectPath } from "../services/projects.ts";
 import { runnerCall } from "../services/runners.ts";
 import { projectDeps } from "./projects.ts";
@@ -224,7 +225,7 @@ export function registerProjectFs(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       workspace_id: ws,
       user_id: userId,
       project: project.id,
-      query: query.q,
+      query: lookedFor(query.q),
       ...(query.glob ? { glob: query.glob } : {}),
       ...(query.limit ? { limit: query.limit } : {}),
       regex: query.regex,
