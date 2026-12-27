@@ -1,10 +1,11 @@
 import { Badge, Button, EmptyState, Field, Input, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useState } from "react";
+import { RunnerStatus, TokenHint, TokenNotice } from "../../../components/runner-status.tsx";
 import { api, RequestFailed, unwrap } from "../../../lib/api.ts";
+import { useLiveRunners } from "../../../lib/live-runners.ts";
 import { type RunnerRow, runnersQuery } from "../../../lib/queries.ts";
-import { getSocket } from "../../../lib/ws.ts";
 import { useAppShell } from "../../../shell/app-shell.tsx";
 import { ModePage } from "../../../shell/mode-page.tsx";
 
@@ -33,24 +34,6 @@ function Environments() {
       </div>
     </ModePage>
   );
-}
-
-/**
- * Refetches the list whenever a runner.* event arrives on the workspace topic, and when somebody
- * leaves: the machines they had connected go with them, online or not (ADR-0199).
- */
-function useLiveRunners(workspaceId: string) {
-  const queryClient = useQueryClient();
-  useEffect(() => {
-    const socket = getSocket();
-    socket.subscribe(`ws:${workspaceId}`);
-    return socket.onEvent((envelope) => {
-      if (envelope.topic !== `ws:${workspaceId}`) return;
-      if (envelope.type.startsWith("runner.") || envelope.type === "member.removed") {
-        void queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId, "runners"] });
-      }
-    });
-  }, [queryClient, workspaceId]);
 }
 
 function kindLabel(runner: RunnerRow): string {
@@ -123,11 +106,10 @@ function RunnerList(props: { workspaceId: string; myId: string; canAdmin: boolea
                   <td className="py-2 pr-3">
                     <span className="font-medium">{runner.name}</span>
                     {mine ? <Badge className="ml-2">{t("environments.you")}</Badge> : null}
+                    {mine || props.canAdmin ? <TokenNotice runner={runner} /> : null}
                   </td>
                   <td className="py-2 pr-3">
-                    <Badge tone={online ? "success" : "neutral"} data-testid="runner-status">
-                      {online ? t("environments.status.online") : t("environments.status.offline")}
-                    </Badge>
+                    <RunnerStatus runner={runner} />
                     {online && runner.sessions > 0 ? (
                       <span className="ml-2 text-fg-muted">
                         {t("environments.sessions", { count: runner.sessions })}
@@ -233,7 +215,9 @@ function ConnectSection(props: { workspaceId: string }) {
           <pre className="whitespace-pre-wrap break-all rounded border border-border bg-raised p-3 text-sm">
             <code data-testid="connect-command">{command}</code>
           </pre>
-          <p className="text-sm text-fg-muted">{t("environments.commandHint")}</p>
+          <p className="text-sm text-fg-muted">
+            {t("environments.commandHint")} <TokenHint />
+          </p>
           <div className="flex items-center gap-2">
             <Button onClick={() => void copy()}>{t("environments.copy")}</Button>
             {copied ? (

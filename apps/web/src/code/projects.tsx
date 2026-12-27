@@ -4,13 +4,16 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ChangeEvent, type FormEvent, useEffect, useId, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
+import { useLiveRunners } from "../lib/live-runners.ts";
 import { shownRows } from "../lib/paged.ts";
 import {
   connectionsQuery,
   deployKeyQuery,
+  meQuery,
   type ProjectRow,
   projectEnvQuery,
   projectsQuery,
+  runnersQuery,
   templatesQuery,
 } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
@@ -72,6 +75,11 @@ export function ProjectList(props: {
     onError: (err) => setError(message(err)),
   });
   const rows = projects.data ?? [];
+  // Which of them are on somebody's own machine, where only that person can open them (ADR-0205).
+  const elsewhere = rows.some((row) => row.runner_id !== null);
+  const runners = useQuery({ ...runnersQuery(props.workspaceId), enabled: elsewhere }).data ?? [];
+  const machineOf = (project: ProjectRow) =>
+    runners.find((one) => one.id === project.runner_id && one.kind !== "hosted");
   const [pages, setPages] = useState(1);
   const shown = shownRows(rows, pages);
   if (projects.isSuccess && rows.length === 0) {
@@ -124,6 +132,11 @@ export function ProjectList(props: {
                     <span className="font-medium">{project.name}</span>
                   )}
                   <span className="ml-2 text-fg-muted">{project.key}</span>
+                  {machineOf(project) ? (
+                    <span className="ml-2 text-fg-muted" data-testid="project-machine">
+                      {t("projects.on", { name: machineOf(project)?.name ?? "" })}
+                    </span>
+                  ) : null}
                 </td>
                 <td className="py-2 pr-3">
                   <Badge tone={STATUS_TONE[project.status]} data-testid="project-status">
@@ -238,17 +251,37 @@ function DeployKeyCard(props: { workspaceId: string; canRotate: boolean }) {
   );
 }
 
-async function waitUntilReady(workspaceId: string, projectId: string): Promise<ProjectRow> {
-  const deadline = Date.now() + 60_000;
+/** How many answers in a row may be lost, half a second apart, before the wait is given up. */
+const LOST_ANSWERS = 60;
+
+/**
+ * Until the project's setup has ended, one way or the other. How long that may take is the api's to
+ * say, and it does end it: a first project waits for the runner image (ADR-0205). `onWait` hears
+ * what it is waiting for. A wait that long outlives a network that goes for a moment: only the api's own
+ * word that there is no such project, or a silence, ends it.
+ */
+async function waitUntilReady(
+  workspaceId: string,
+  projectId: string,
+  onWait: (message: string | null) => void,
+): Promise<ProjectRow> {
+  let lost = 0;
   for (;;) {
-    const project = unwrap(
-      await api.GET("/api/workspaces/{ws}/projects/{project}", {
-        params: { path: { ws: workspaceId, project: projectId } },
-      }),
-    );
-    if (project.status === "ready") return project;
-    if (project.status === "error") throw new Error(project.status_message ?? t("common.error"));
-    if (Date.now() > deadline) throw new Error(t("projects.notReady"));
+    let project: ProjectRow | null = null;
+    try {
+      project = unwrap(
+        await api.GET("/api/workspaces/{ws}/projects/{project}", {
+          params: { path: { ws: workspaceId, project: projectId } },
+        }),
+      );
+      lost = 0;
+    } catch (error) {
+      const refused = error instanceof RequestFailed && error.status < 500;
+      if (refused || ++lost > LOST_ANSWERS) throw error;
+    }
+    if (project?.status === "ready") return project;
+    if (project?.status === "error") throw new Error(project.status_message ?? t("common.error"));
+    if (project) onWait(project.status_message);
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
 }
@@ -264,11 +297,13 @@ function uploadForm(files: File[]): FormData {
 }
 
 export function NewProjectSection(props: { workspaceId: string; canRotateKey: boolean }) {
+  useLiveRunners(props.workspaceId);
   const queryClient = useQueryClient();
   const [source, setSource] = useState<Source>("empty");
   const [auth, setAuth] = useState<Auth>("none");
   const [connectionId, setConnectionId] = useState("");
   const [templateId, setTemplateId] = useState("");
+  const [machineId, setMachineId] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -277,6 +312,12 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
   // The services this workspace is connected to (task 1.16): cloning through one is how a private
   // repository arrives without anybody pasting a token into Perch a second time.
   const connections = useQuery(connectionsQuery(props.workspaceId));
+  // The machines this person has connected themselves: a project goes on one when they say so, and to
+  // the workspace's runner otherwise (ADR-0205).
+  const me = useQuery(meQuery).data;
+  const machines = (useQuery(runnersQuery(props.workspaceId)).data ?? []).filter(
+    (one) => one.kind !== "hosted" && me !== undefined && one.owner_user_id === me.id,
+  );
   // The starter stacks (task 4.8): the same list for every workspace, so it is fetched once.
   const templates = useQuery(templatesQuery());
 
@@ -284,6 +325,7 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
     mutationFn: async (form: FormData) => {
       const name = String(form.get("name") ?? "").trim();
       const branch = String(form.get("branch") ?? "").trim();
+      const where = machineId ? { runner_id: machineId } : {};
       if (source === "clone") {
         const token = String(form.get("token") ?? "");
         const authBody =
@@ -302,6 +344,7 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
               repo_url: String(form.get("repo_url") ?? "").trim(),
               ...(branch ? { branch } : {}),
               ...(authBody ? { auth: authBody } : {}),
+              ...where,
             },
           }),
         );
@@ -314,6 +357,7 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
               name,
               template: templateId || (templates.data?.[0]?.id ?? ""),
               ...(branch ? { default_branch: branch } : {}),
+              ...where,
             },
           }),
         );
@@ -325,13 +369,16 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
             name,
             source,
             ...(source === "empty" && branch ? { default_branch: branch } : {}),
+            ...where,
           },
         }),
       );
       if (source === "upload" && files.length > 0) {
         await invalidate();
-        setNotice(t("projects.uploading", { count: files.length }));
-        await waitUntilReady(props.workspaceId, created.id);
+        const uploading = t("projects.uploading", { count: files.length });
+        setNotice(uploading);
+        await waitUntilReady(props.workspaceId, created.id, (why) => setNotice(why ?? uploading));
+        setNotice(uploading);
         unwrap(
           await api.POST("/api/workspaces/{ws}/projects/{project}/files", {
             params: { path: { ws: props.workspaceId, project: created.id } },
@@ -513,6 +560,26 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
                 onChange={onFiles}
                 className="text-sm"
               />
+            )}
+          </Field>
+        ) : null}
+        {machines.length > 0 ? (
+          <Field id="project-runner" label={t("projects.runsOn")} hint={t("projects.runsOnHint")}>
+            {(control) => (
+              <select
+                {...control}
+                name="runner_id"
+                value={machineId}
+                onChange={(event) => setMachineId(event.currentTarget.value)}
+                className="min-h-row rounded border border-border bg-surface px-2 text-md"
+              >
+                <option value="">{t("projects.runsOnWorkspace")}</option>
+                {machines.map((one) => (
+                  <option key={one.id} value={one.id} disabled={!one.connected}>
+                    {one.connected ? one.name : t("projects.runsOnOffline", { name: one.name })}
+                  </option>
+                ))}
+              </select>
             )}
           </Field>
         ) : null}

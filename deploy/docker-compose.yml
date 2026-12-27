@@ -95,6 +95,14 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # The image's own check asks the api, which this container does not run. The supervisor touches this
+    # file once a minute, after a look at the runner containers that went well (ADR-0205).
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$$(find /tmp/perch-supervisor-alive -mmin -5)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
 
   postgres:
     image: pgvector/pgvector:0.8.6-pg16

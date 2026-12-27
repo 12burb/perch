@@ -13,23 +13,29 @@ import {
   type RunnerLink,
 } from "@perch/events";
 import { PerchError } from "../errors.ts";
+import { forgetRemovals } from "../repos/removals.ts";
 import {
   deleteRunner,
+  extendRunnerToken,
   findRunnerById,
   findRunnerTokenByHash,
   insertRunner,
   insertRunnerToken,
   listRunnersVisibleTo,
   revokeRunnerToken as revokeRow,
+  tokenEndsOf,
 } from "../repos/runners.ts";
 import { forgetShells } from "../repos/shells.ts";
 import { findMembership } from "../repos/workspaces.ts";
+import { startStateOf } from "../runners/hosted.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import { hashToken } from "./tokens.ts";
 
 export const RUNNER_TOKEN_PREFIX = "prt_";
-/** Connect tokens last a month unless a shorter life is asked for. */
+/** Connect tokens last a month from the last time their machine was connected (ADR-0205). */
 export const RUNNER_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** How often the token of a machine that stays connected is renewed. */
+export const RUNNER_TOKEN_RENEW_MS = 24 * 60 * 60 * 1000;
 
 export function createRunner(
   db: Db,
@@ -81,6 +87,33 @@ export async function mayServe(db: Db, runner: Runner | null): Promise<boolean> 
 }
 
 /**
+ * When a connect token ends: on its own date, or a month after its machine was last connected where that
+ * is later, as it is for one that was connected for weeks before any api renewed it (ADR-0205).
+ */
+function tokenEnd(expiresAt: Date, lastSeenAt: Date | null): Date {
+  const month = (lastSeenAt?.getTime() ?? 0) + RUNNER_TOKEN_TTL_MS;
+  return new Date(Math.max(expiresAt.getTime(), month));
+}
+
+/**
+ * What a connect token opens: the runner it belongs to and the token itself, or why nothing. Only a
+ * token that has run out is told apart from one that was never any good: whoever has it had the
+ * machine, and has to know what to do about it.
+ */
+export async function runnerCredential(
+  db: Db,
+  token: string,
+  now: Date = new Date(),
+): Promise<{ runner: Runner; token: RunnerToken } | "invalid" | "expired"> {
+  if (!token.startsWith(RUNNER_TOKEN_PREFIX)) return "invalid";
+  const found = await findRunnerTokenByHash(db, hashToken(token));
+  if (!found || found.token.revokedAt) return "invalid";
+  if (!(await mayServe(db, found.runner))) return "invalid";
+  const ends = tokenEnd(found.token.expiresAt, found.runner.lastSeenAt);
+  return ends.getTime() <= now.getTime() ? "expired" : found;
+}
+
+/**
  * The runner a connect token belongs to; null for an unknown, revoked, or expired token, and for a
  * machine whose owner has left the workspace.
  */
@@ -89,12 +122,13 @@ export async function authenticateRunnerToken(
   token: string,
   now: Date = new Date(),
 ): Promise<Runner | null> {
-  if (!token.startsWith(RUNNER_TOKEN_PREFIX)) return null;
-  const found = await findRunnerTokenByHash(db, hashToken(token));
-  if (!found) return null;
-  if (found.token.revokedAt) return null;
-  if (found.token.expiresAt.getTime() <= now.getTime()) return null;
-  return (await mayServe(db, found.runner)) ? found.runner : null;
+  const found = await runnerCredential(db, token, now);
+  return typeof found === "string" ? null : found.runner;
+}
+
+/** A machine that is in use keeps its token: a month more, from now. */
+export function renewRunnerToken(db: Db, tokenId: string): Promise<void> {
+  return extendRunnerToken(db, tokenId, new Date(Date.now() + RUNNER_TOKEN_TTL_MS));
 }
 
 export { requestRunner } from "../supervisor/queue.ts";
@@ -109,6 +143,8 @@ export type RunnerView = {
   ownerUserId: string | null;
   capabilities: RunnerCapabilities;
   lastSeenAt: Date | null;
+  /** When a machine of somebody's own can no longer connect, unless it does before (ADR-0205). */
+  tokenExpiresAt: Date | null;
   createdAt: Date;
   connected: boolean;
   load: { cpu?: number; memoryMb?: number };
@@ -192,17 +228,29 @@ export async function listRunnersForWorkspace(
   workspaceId: string,
 ): Promise<RunnerView[]> {
   const rows = await listRunnersVisibleTo(db, workspaceId);
+  const tokens = await tokenEndsOf(
+    db,
+    rows.filter((row) => row.kind !== "hosted").map((row) => row.id),
+  );
+  const { hosted } = registry;
+  /** A hosted runner nobody is connected to may be on its way; anybody else's machine is just away. */
+  const away = (row: Runner): string => {
+    if (!hosted?.isCurrent(row)) return "offline";
+    return startStateOf(row) ?? (hosted.isAwaited(workspaceId) ? "starting" : "offline");
+  };
   return rows.map((row) => {
     const live = registry.get(row.id);
+    const ends = tokens.get(row.id);
     return {
       id: row.id,
       workspaceId: row.workspaceId,
       kind: row.kind,
       name: row.name,
-      status: live ? "online" : row.status === "online" ? "offline" : row.status,
+      status: live ? "online" : away(row),
       ownerUserId: row.ownerUserId,
       capabilities: row.capabilities,
       lastSeenAt: row.lastSeenAt,
+      tokenExpiresAt: ends ? tokenEnd(ends, row.lastSeenAt) : null,
       createdAt: row.createdAt,
       connected: live !== undefined,
       load: live?.load ?? {},
@@ -240,5 +288,6 @@ export async function removeRunner(
 ): Promise<boolean> {
   await registry.detach(runnerId);
   await forgetShells(db, runnerId);
+  await forgetRemovals(db, runnerId);
   return deleteRunner(db, runnerId);
 }

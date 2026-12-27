@@ -146,6 +146,11 @@ export class McpHost {
     return Promise.all(gone).then(() => undefined);
   }
 
+  /** How many servers are being talked to. */
+  get size(): number {
+    return this.live.size;
+  }
+
   private stop(live: Live): void {
     this.live.delete(live);
     try {

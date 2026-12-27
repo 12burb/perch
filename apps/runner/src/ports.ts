@@ -40,6 +40,8 @@ function socketOwners(): Map<string, number> {
 }
 
 const LISTEN = "0A";
+/** 127.0.0.11 as the kernel prints it: Docker's own resolver, in every container on a network. */
+const DOCKER_DNS = "0B00007F";
 
 export function parseProcNetTcp(text: string, owners: Map<string, number>): ListeningPort[] {
   const out: ListeningPort[] = [];
@@ -48,7 +50,7 @@ export function parseProcNetTcp(text: string, owners: Map<string, number>): List
     const local = cols[1];
     const state = cols[3];
     const inode = cols[9];
-    if (!local || state !== LISTEN) continue;
+    if (!local || state !== LISTEN || local.startsWith(`${DOCKER_DNS}:`)) continue;
     const port = Number.parseInt(local.slice(local.lastIndexOf(":") + 1), 16);
     if (!port) continue;
     const pid = inode ? owners.get(inode) : undefined;

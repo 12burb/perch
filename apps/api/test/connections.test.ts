@@ -866,9 +866,22 @@ describe("a connection's token goes only to the host the connection is for", () 
             body: { status: string };
           }
         ).body.status;
-      // Their own projects are made there, and a clone on the workspace's connection is not.
-      const own = await projectWith({ name: "On the laptop" }, "");
-      expect(await runnerOf(own)).toBe(connected.body.runner.id);
+      // Their own projects are made there when they choose it (ADR-0205), and a clone on the
+      // workspace's connection is not: not on its own, and not when it is asked for.
+      const laptop = connected.body.runner.id;
+      const own = await projectWith({ name: "On the laptop", runner_id: laptop }, "");
+      expect(await runnerOf(own)).toBe(laptop);
+      for (const auth of [
+        { kind: "connection", connection_id: connection },
+        { kind: "deploy_key" },
+      ]) {
+        const asked = await call(`/api/workspaces/${ws}/projects/clone`, member.cookie, {
+          method: "POST",
+          json: { name: `Not there ${auth.kind}`, repo_url: originUrl, auth, runner_id: laptop },
+        });
+        expect(asked.status, asked.text).toBe(422);
+        expect(asked.text).toContain("not given to a member's own machine");
+      }
       const shared = await projectWith({
         name: "On the workspace's",
         repo_url: originUrl,

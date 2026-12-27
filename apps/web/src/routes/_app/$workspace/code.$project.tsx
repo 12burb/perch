@@ -7,6 +7,7 @@ import { useFilesOnDisk } from "../../../code/disk-refresh.ts";
 import { EditorPane } from "../../../code/editor-pane.tsx";
 import { useEditorStore } from "../../../code/editor-store.ts";
 import { projectNamed } from "../../../code/links.ts";
+import { RunnerNotice } from "../../../code/runner-notice.tsx";
 import { SessionPane } from "../../../code/session-pane.tsx";
 import { useTerminalQueue } from "../../../code/terminal-store.ts";
 import { api, unwrap } from "../../../lib/api.ts";
@@ -371,27 +372,36 @@ function ProjectCode() {
       shell={shell}
     >
       {project.status === "ready" ? (
-        view === "preview" ? (
-          <div className="flex h-full min-h-0 flex-col">
-            <div className="flex items-center justify-between gap-2 px-2 pt-2">
-              <h2 className="text-sm font-semibold">{t("preview.title")}</h2>
-              <Button variant="ghost" size="sm" onClick={() => showPreview(false)}>
-                {t("preview.close")}
-              </Button>
-            </div>
-            <Suspense fallback={<p className="p-4 text-sm text-fg-muted">{t("common.loading")}</p>}>
-              <PreviewPane
-                workspaceId={workspace.id}
-                projectId={project.id}
-                projectName={project.name}
-                port={port ?? null}
-                onPort={(next) => showPreview(true, next)}
-              />
-            </Suspense>
+        <div className="flex h-full min-h-0 flex-col">
+          {project.runner_id ? (
+            <RunnerNotice workspaceId={workspace.id} runnerId={project.runner_id} />
+          ) : null}
+          <div className="min-h-0 flex-1">
+            {view === "preview" ? (
+              <div className="flex h-full min-h-0 flex-col">
+                <div className="flex items-center justify-between gap-2 px-2 pt-2">
+                  <h2 className="text-sm font-semibold">{t("preview.title")}</h2>
+                  <Button variant="ghost" size="sm" onClick={() => showPreview(false)}>
+                    {t("preview.close")}
+                  </Button>
+                </div>
+                <Suspense
+                  fallback={<p className="p-4 text-sm text-fg-muted">{t("common.loading")}</p>}
+                >
+                  <PreviewPane
+                    workspaceId={workspace.id}
+                    projectId={project.id}
+                    projectName={project.name}
+                    port={port ?? null}
+                    onPort={(next) => showPreview(true, next)}
+                  />
+                </Suspense>
+              </div>
+            ) : (
+              <EditorPane workspaceId={workspace.id} projectId={project.id} />
+            )}
           </div>
-        ) : (
-          <EditorPane workspaceId={workspace.id} projectId={project.id} />
-        )
+        </div>
       ) : (
         <EmptyState
           title={t(`projects.status.${project.status}`)}

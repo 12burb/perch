@@ -29,6 +29,7 @@ export const runnerSchema = z
     workspace_id: z.uuid().nullable(),
     kind: z.enum(["hosted", "local", "remote"]),
     name: z.string(),
+    /** online, offline, or a hosted one on its way: starting, pulling (its image), failed. */
     status: z.string(),
     owner_user_id: z.uuid().nullable(),
     connected: z.boolean(),
@@ -38,6 +39,11 @@ export const runnerSchema = z
     platform: z.string().nullable(),
     arch: z.string().nullable(),
     last_seen_at: z.string().nullable(),
+    /**
+     * When the connect token of somebody's own machine ends, unless the machine connects before: that
+     * renews it for a month. Null for a hosted runner, whose container gets a new one.
+     */
+    token_expires_at: z.string().nullable(),
     created_at: z.string(),
   })
   .openapi("Runner");
@@ -57,6 +63,7 @@ function runnerBody(view: RunnerView): z.infer<typeof runnerSchema> {
     platform: view.capabilities.platform ?? null,
     arch: view.capabilities.arch ?? null,
     last_seen_at: view.lastSeenAt?.toISOString() ?? null,
+    token_expires_at: view.tokenExpiresAt?.toISOString() ?? null,
     created_at: view.createdAt.toISOString(),
   };
 }

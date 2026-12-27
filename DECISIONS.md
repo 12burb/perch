@@ -1569,7 +1569,8 @@ repository setting that lets Actions open pull requests, which the direct flow d
 
 ## ADR-0066: The runner control channel: register as a request, per-connection capability secrets
 
-- Status: accepted; amended by ADR-0199 (a connect token ends when the machine's owner leaves the workspace)
+- Status: accepted; amended by ADR-0199 (a connect token ends when the machine's owner leaves the workspace) and
+  ADR-0205 (a token is renewed while it is used, and is for one machine; the api's clock)
 - Date: 2026-09-14
 - Task: 1.1
 
@@ -1608,7 +1609,7 @@ agent build shows up there, not in CI.
 
 ## ADR-0067: The supervisor: jobs as the api → supervisor channel, one container per scope, idle by heartbeat
 
-- Status: accepted
+- Status: accepted; amended by ADR-0205 (what idle means, whose a container is, the image)
 - Date: 2026-09-14
 - Task: 1.2
 
@@ -1677,7 +1678,7 @@ gains a long-running `runner connect` command whose exit code 1 means the api re
 
 ## ADR-0069: Projects: a directory per project on a runner, set up through two additive runner methods
 
-- Status: accepted
+- Status: accepted; amended by ADR-0205 (which runner a project goes to and stays on, and the wait for one)
 - Date: 2026-09-14
 - Task: 1.4
 
@@ -8164,3 +8165,76 @@ Running the checks in the landing's own directory: it has none of the dependenci
 `apps/api/test/restart.test.ts`, `packages/db/test/merge-queue-unique.test.ts`,
 `apps/web/test/item-panel.test.tsx`. On Postgres 16, one branch queued by two presses at once had two
 places in 18 of 20 tries without the index, and in none of 20 with it.
+## ADR-0205: A runner is there when it is needed and left alone while it is used, and a project stays on the one it is on
+
+**Status:** accepted; amends ADR-0066, ADR-0067, ADR-0069 · **Task:** v0.4.0 review, hosted runners · **Spec:** §3.1, §3.2, §5.1, §7.1, §7.6, §7.7
+
+**Context.** The hosted runner's life was decided in pieces that did not meet. The idle stop trusted a
+heartbeat that always said there were no sessions, so a container went half an hour after it had started,
+whatever it was doing; and only a new project asked for another, so the projects that were there were
+offline from then on. A project whose runner was away had its calls sent to whichever runner the caller
+could reach, where the files were not. A supervisor took every runner container on the Docker host for
+its own. The runner image was fetched when somebody was already waiting, and never again. A machine's
+token ended after a month however much it was used.
+
+**Decision.**
+
+- **Idle is when nothing is going on.** A heartbeat names the sessions open on the runner and counts
+  terminals, listening servers and calls (`activity`, additive to §7.6). A tmux session counts while
+  something runs in it, whoever has a tab open, and so does whatever listens on a port, whoever
+  started it: work left running on purpose is why somebody has a hosted runner. A session counts until the
+  runner closes it, half an hour after its last round, so a container goes about an hour after somebody
+  stops. A call counts too, and one that comes after nothing is said at once: the 15 s between two
+  heartbeats would be long enough to stop a container in the middle of it. A round that an earlier api
+  left is work for nobody (ADR-0177), and one waiting for an answer would hold its container for good, so a
+  runner that registers is told to stop the rounds this api does not have. A runner that was busy when
+  last heard of and is silent keeps its container for a day; it may be the api that is away.
+- **Whoever needs a runner starts it, and waits.** `projectRunnerLink`, the one place every caller gets a
+  runner from, asks the supervisor and waits, 90 s at the most. That is a start (seconds), and 45 s
+  for one that runs and is only reconnecting before it is replaced, and short of the 255 s that the
+  server can hold a request. The alternative was a 409 that every caller, the SDKs' users
+  included, would have had to try again. How far a start is stands in `runners.status`
+  (`starting`, `pulling`, `failed`), which the supervisor writes and the api reads: the two share the
+  database and nothing else. A download longer than the wait answers 409 with the reason, except for a
+  new project, which nobody holds a request open for and which waits it out, for an hour at the most.
+  `runner.starting` is additive to §7.7. Looking at what is there (whose answer a session waits for)
+  starts nothing.
+- **A project is bound to its runner.** Nothing is asked of another one. Where the row cannot say which it
+  is (its runner was removed and made again, or the mode was changed from `docker` to `shared`), a hosted
+  runner is asked whether it has the directory, and the project is bound to it when it does. A deletion
+  with the runner away is written down with the row's own, as ADR-0199 does for a leaver's shells, and is
+  carried out when that runner registers. What is on a hosted runner is on its volume, which outlives the
+  runner's row, so it is the workspace's next hosted runner that is asked. A project deleted while it is
+  being set up is removed once more when the setup ends.
+- **A new project goes to the workspace's runner**, and to a member's own machine only when they name it
+  (`runner_id`, additive to §7.1). A machine that happens to be connected is no choice: nobody else can
+  open what is on it.
+- **A container belongs to an instance.** The label is the instance's id and the name of its projects
+  volume. The id alone would not do: a staging instance restored from production's backup has the same
+  id and the same rows, and the volume is what the two cannot share.
+- **The image is the supervisor's to fetch**, at its start, and again at every start for a name that
+  moves. Containers are compared by image id and replaced when idle, never under somebody's work. A new
+  one is not started in its place: whoever needs it does that.
+- **A connect token is renewed by use** and is for one machine. The month stays, as the time after which a
+  machine nobody uses can no longer connect; the Environments page names the day while the machine is away.
+  It is counted from when the machine was last connected also where the token's own date is earlier, so a
+  machine that was connected for longer than that before this is not turned away by the upgrade.
+  Runners say which process they are (`instance`), and the older of two machines is closed with code 4409,
+  which a runner does not come back from. ADR-0163's rule that the newer registration wins is unchanged.
+- **Capability tokens are held to the api's clock**, sent in the answer to `runner.register` and carried on
+  with a clock that does not jump. The alternative, some minutes of grace, would have made every token
+  worth that much longer.
+- **The supervisor is well when its last look at the containers was**, five minutes ago at the most. It
+  serves nothing to ask, and a port only for that would be one more in the container with the Docker
+  socket.
+
+**What is left.** There are a few milliseconds between the supervisor's last look at a runner and its
+stopping it in which a call can still arrive; that call fails, and the next one starts a runner. A machine
+that was away for a month gets a new token by being removed and connected again, as a new machine, and
+the projects on it do not follow. A runner from before this says that nothing is going on in it, whatever
+is. Images that `latest` has moved on from stay on the Docker host until somebody prunes them.
+
+**Evidence.** `apps/api/test/supervisor.test.ts` and, against a real Engine, `supervisor.docker.test.ts`;
+`projects-api.test.ts` with an instance whose runners are containers; `runner-channel.test.ts`; and
+`client.test.ts`, `pty.test.ts` and `ports.test.ts` in `apps/runner`. With the runner image itself: a
+stopped container was back, and the call that needed it answered, in 0.7 s.

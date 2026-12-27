@@ -39,6 +39,12 @@ export const busEventPayloads = {
     runnerId: uuid,
     kind: z.enum(["hosted", "local", "remote"]),
   }),
+  // Asked of the supervisor because somebody needs it (ADR-0205). No runnerId before the first start.
+  "runner.starting": z.object({
+    ...ws,
+    runnerId: uuid.optional(),
+    state: z.enum(["starting", "pulling"]),
+  }),
   "runner.online": z.object({ workspaceId: uuid.nullable(), runnerId: uuid }),
   "runner.offline": z.object({
     workspaceId: uuid.nullable(),

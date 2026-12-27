@@ -57,13 +57,19 @@ export async function isInstanceAdmin(db: Db, userId: string): Promise<boolean> 
   return admin !== undefined && admin === userId;
 }
 
-/** The random instance id (telemetry.md): created on first read, never derived from anything. */
+/**
+ * The random instance id (telemetry.md): created on first read, never derived from anything. The api
+ * and the supervisor may both be first, and then both go on with whichever was written.
+ */
 export async function instanceId(db: Db): Promise<string> {
   const existing = await getSetting<string>(db, SETTING_KEYS.instanceId);
   if (existing) return existing;
   const id = Bun.randomUUIDv7();
-  await setSetting(db, SETTING_KEYS.instanceId, id);
-  return id;
+  await db
+    .insert(instanceSettings)
+    .values({ key: SETTING_KEYS.instanceId, value: id })
+    .onConflictDoNothing({ target: instanceSettings.key });
+  return (await getSetting<string>(db, SETTING_KEYS.instanceId)) ?? id;
 }
 
 export type SetupInput = {

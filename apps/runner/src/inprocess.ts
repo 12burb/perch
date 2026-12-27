@@ -93,7 +93,10 @@ export function createInProcessRunner(options: InProcessRunnerOptions = {}): InP
     const usage = process.memoryUsage();
     emit({
       method: "runner.heartbeat",
-      params: { load: { memoryMb: Math.round(usage.rss / 1_048_576) }, sessions: [] },
+      params: {
+        load: { memoryMb: Math.round(usage.rss / 1_048_576) },
+        sessions: services.sessions.ids(),
+      },
     });
   };
   const period = options.heartbeatMs ?? 15_000;

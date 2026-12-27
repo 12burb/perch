@@ -460,6 +460,11 @@ export class SessionManager {
     return this.sessions.has(sessionId);
   }
 
+  /** The sessions open here: what the heartbeat says is going on. */
+  ids(): string[] {
+    return [...this.sessions.keys()];
+  }
+
   async close(sessionId: string): Promise<boolean> {
     const live = this.sessions.get(sessionId);
     if (!live) return false;

@@ -67,7 +67,7 @@ async function removeVolumes(names: Record<string, string>): Promise<void> {
 describe.skipIf(!dockerAvailable)("supervisor on a real Docker Engine", () => {
   beforeAll(async () => {
     booted = await bootTestApp();
-  });
+  }, 60_000);
   afterAll(async () => {
     await booted.close();
   });
@@ -164,6 +164,157 @@ describe.skipIf(!dockerAvailable)("supervisor on a real Docker Engine", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 180_000);
+
+  /** Two directories, bound as the two volumes, that a supervisor on this machine can write in. */
+  async function volumesOf() {
+    const dir = mkdtempSync(join(tmpdir(), "perch-docker-volumes-"));
+    const roots = { homes: join(dir, "homes"), projects: join(dir, "projects") };
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const names = {
+      homes: `perch-test-homes-${suffix}`,
+      projects: `perch-test-projects-${suffix}`,
+    };
+    for (const kind of ["homes", "projects"] as const) {
+      mkdirSync(roots[kind]);
+      await engine().createVolume({
+        Name: names[kind],
+        Driver: "local",
+        DriverOpts: { type: "none", o: "bind", device: roots[kind] },
+      });
+    }
+    return {
+      config: { homesVolume: names.homes, projectsVolume: names.projects, volumeRoots: roots },
+      roots,
+      async gone() {
+        await removeVolumes(names);
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+  }
+
+  const client = () => dockerodeClient(process.env.DOCKER_HOST ? {} : { socketPath: socket });
+
+  async function firstWorkspace(): Promise<string> {
+    const [workspace] = await booted.db.db.select().from(schema.workspaces).limit(1);
+    if (!workspace) throw new Error("no workspace");
+    return workspace.id;
+  }
+
+  test("what a member's processes leave behind is reaped, so it does not use up the limit (ADR-0205)", async () => {
+    const docker = client();
+    const place = await volumesOf();
+    // As the runner's agent does all day: start something whose own child outlives it. Forty of them,
+    // and then a count of what is still in the process table when all of them have ended. What the
+    // container was started for is a `sleep` by then: like the agent, it waits for no child it did
+    // not start.
+    const supervisor = supervise(docker, {
+      ...place.config,
+      cmd: [
+        "sh",
+        "-c",
+        "(sleep 1; for i in $(seq 40); do sh -c 'sleep 0.2 &'; done; sleep 2; " +
+          "grep -l '^State:.Z' /proc/[0-9]*/status | wc -l > /data/homes/zombies) & exec sleep 120",
+      ],
+    });
+    const { containerId } = await supervisor.ensure(await firstWorkspace());
+    try {
+      const file = join(place.roots.homes, await firstWorkspace(), "zombies");
+      expect((await waitForFile(file)).trim()).toBe("0");
+    } finally {
+      await docker.remove(containerId);
+      await place.gone();
+    }
+  }, 60_000);
+
+  test("two Perches on one Engine: neither's start, nor its sweep, touches the other's container (ADR-0205)", async () => {
+    const docker = client();
+    const other = await bootTestApp();
+    const [here, there] = [await volumesOf(), await volumesOf()];
+    const theirs = createSupervisor({
+      db: other.db.db,
+      queue: other.queue,
+      docker,
+      config: {
+        mode: "docker",
+        image,
+        limits: parseLimits("cpus=1,memory=256m,pids=64"),
+        idleMinutes: 1,
+        apiUrl: "http://127.0.0.1:1",
+        network: undefined,
+        cmd: ["sleep", "120"],
+        ...there.config,
+      },
+      log: silentLogger(),
+    });
+    const [workspace] = await other.db.db.select().from(schema.workspaces).limit(1);
+    const made = await theirs.ensure(workspace?.id ?? "");
+    const mine = supervise(docker, here.config);
+    const own = await mine.ensure(await firstWorkspace());
+    try {
+      const restarted = supervise(
+        docker,
+        here.config,
+        () => new Date(Date.now() + 26 * 60 * 60_000),
+      );
+      expect((await restarted.reconcile()).removed).toEqual([]);
+      await restarted.stopIdle();
+      expect(await docker.inspect(own.containerId)).toBeNull();
+      expect((await docker.inspect(made.containerId))?.running).toBe(true);
+      // Its own, when no row names it any more, does go.
+      const leftover = await mine.ensure(await firstWorkspace());
+      await booted.db.db.update(schema.runners).set({ containerId: null });
+      expect((await restarted.reconcile()).removed).toEqual([leftover.containerId]);
+      expect((await docker.inspect(made.containerId))?.running).toBe(true);
+    } finally {
+      await docker.remove(own.containerId);
+      await docker.remove(made.containerId);
+      await other.close();
+      await here.gone();
+      await there.gone();
+    }
+  }, 120_000);
+
+  test("a container from another image is replaced once it is idle, and one removed by hand is only forgotten (ADR-0205)", async () => {
+    const docker = client();
+    const place = await volumesOf();
+    const tag = `perch-test-runner-${crypto.randomUUID().slice(0, 8)}`;
+    // Two builds under one name, the way `latest` moves: the stock image, and the same with a label.
+    const base = await engine().createContainer({ Image: image, Cmd: ["true"] });
+    await engine().getImage(image).tag({ repo: tag, tag: "latest" });
+    const supervisor = supervise(docker, { ...place.config, image: `${tag}:latest` });
+    const workspace = await firstWorkspace();
+    try {
+      const old = await supervisor.ensure(workspace);
+      const before = await docker.imageId(`${tag}:latest`);
+      expect((await docker.inspect(old.containerId))?.imageId).toBe(before ?? "");
+      expect((await supervisor.ensure(workspace)).created).toBe(false);
+
+      await base.commit({ repo: tag, tag: "latest", changes: "LABEL build=two" });
+      const now = await docker.imageId(`${tag}:latest`);
+      expect(now).not.toBe(before);
+      const replaced = await supervisor.ensure(workspace);
+      expect(replaced.created).toBe(true);
+      expect((await docker.inspect(replaced.containerId))?.imageId).toBe(now ?? "");
+      expect(await docker.inspect(old.containerId)).toBeNull();
+      expect(await docker.imageId("perch-test-runner:nowhere")).toBeNull();
+
+      // `docker rm -f` on it: stopping what is not there is no error, for this one or the next.
+      await engine().getContainer(replaced.containerId).remove({ force: true });
+      await docker.stop(replaced.containerId, 1);
+      const later = supervise(docker, place.config, () => new Date(Date.now() + 10 * 60_000));
+      expect(await later.stopIdle()).toEqual([replaced.runner.id]);
+    } finally {
+      for (const one of await docker.listRunners()) {
+        if (one.labels[RUNNER_LABELS.workspace] === workspace) await docker.remove(one.id);
+      }
+      await base.remove({ force: true });
+      await engine()
+        .getImage(`${tag}:latest`)
+        .remove({ force: true })
+        .catch(() => undefined);
+      await place.gone();
+    }
+  }, 120_000);
 
   // The fallback binds a directory under the volume's own mountpoint, which is where a plain local
   // volume keeps its files and which only root can write on the host: this runs where the test is

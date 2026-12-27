@@ -29,7 +29,7 @@ import {
   removeProject,
   setupProject,
 } from "./projects.ts";
-import { PtyManager, type PtyOptions } from "./pty.ts";
+import { PtyManager, type PtyOptions, tmuxServersAtWork } from "./pty.ts";
 import { visit } from "./screenshot.ts";
 import { SessionManager, type SessionsOptions } from "./sessions.ts";
 import type { StreamOpener } from "./streams.ts";
@@ -55,6 +55,14 @@ export type HandlerOptions = {
   previews?: Omit<PreviewOptions, "root" | "policy">;
 };
 
+/** What is going on in a runner, as its heartbeat says it (ADR-0205); calls are its client's to add. */
+export type RunnerActivity = {
+  sessions: string[];
+  terminals: number;
+  servers: number;
+  calls: number;
+};
+
 /** Handlers plus what the runner must shut down with them (shells, agent sessions, tunnels). */
 export type RunnerServices = {
   handlers: RunnerHandlers;
@@ -66,6 +74,8 @@ export type RunnerServices = {
   mcp: McpHost;
   /** The dev servers this runner started (task 4.8). */
   previews: PreviewManager;
+  /** `ports`: how many something in this runner is listening on, whoever started it. */
+  activity(ports: number): RunnerActivity;
   close(): void;
 };
 
@@ -177,6 +187,14 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     tunnel,
     mcp,
     previews,
+    activity: (ports) => ({
+      sessions: sessions.ids(),
+      // The ones a tab is open on, or was a moment ago, and what still runs in the others.
+      terminals: ptys.size + tmuxServersAtWork(),
+      // One that has not opened its port yet is a server too.
+      servers: Math.max(ports, previews.size),
+      calls: mcp.size,
+    }),
     close: () => {
       ptys.closeAll();
       tunnel.close();

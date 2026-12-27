@@ -130,6 +130,8 @@ function deployKeyBody(view: DeployKeyView): z.infer<typeof deployKeySchema> {
 }
 
 const nameSchema = z.string().trim().min(1).max(80);
+/** A machine of the caller's own to put the project on; left out, it goes to the workspace's runner. */
+const runnerIdSchema = z.uuid().optional();
 const keySchema = z
   .string()
   .trim()
@@ -182,6 +184,7 @@ const createProjectRoute = createRoute({
             key: keySchema,
             source: z.enum(["empty", "upload"]).optional(),
             default_branch: branchSchema,
+            runner_id: runnerIdSchema,
           }),
         },
       },
@@ -214,6 +217,7 @@ const templateProjectRoute = createRoute({
             /** A template id from `GET /api/templates`. */
             template: z.string().trim().min(1).max(64),
             default_branch: branchSchema,
+            runner_id: runnerIdSchema,
           }),
         },
       },
@@ -246,6 +250,7 @@ const cloneProjectRoute = createRoute({
             repo_url: z.string().trim().min(1).max(2048),
             branch: branchSchema,
             auth: cloneAuthSchema.optional(),
+            runner_id: runnerIdSchema,
           }),
         },
       },
@@ -326,7 +331,7 @@ const deleteProjectRoute = createRoute({
   method: "delete",
   path: "/api/workspaces/{ws}/projects/{project}",
   tags: ["projects"],
-  summary: "Delete a project and its directory on the runner",
+  summary: "Delete a project and its directory, now or when the runner it is on is next there",
   middleware: [requireUser] as const,
   security: SESSION_OR_BEARER,
   request: { params: projectParam },
@@ -457,6 +462,7 @@ export function registerProjects(app: OpenAPIHono<AppEnv>, deps: Deps): void {
               kind: "empty",
               ...(body.default_branch ? { defaultBranch: body.default_branch } : {}),
             },
+      ...(body.runner_id ? { runnerId: body.runner_id } : {}),
       userId: user.id,
       by: actorOf(c),
     });
@@ -477,6 +483,7 @@ export function registerProjects(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         templateId: body.template,
         ...(body.default_branch ? { defaultBranch: body.default_branch } : {}),
       },
+      ...(body.runner_id ? { runnerId: body.runner_id } : {}),
       userId: user.id,
       by: actorOf(c),
     });
@@ -498,6 +505,7 @@ export function registerProjects(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         ...(body.branch ? { branch: body.branch } : {}),
         ...(body.auth ? { auth: cloneAuthOf(body.auth) } : {}),
       },
+      ...(body.runner_id ? { runnerId: body.runner_id } : {}),
       userId: user.id,
       by: actorOf(c),
     });

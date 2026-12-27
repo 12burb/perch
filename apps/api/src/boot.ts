@@ -22,12 +22,14 @@ import { createLogger, type Logger } from "./logging.ts";
 import { createPreviewApp } from "./preview-app.ts";
 import { startPushSubscriber } from "./push/subscriber.ts";
 import { interruptHops, interruptRuns } from "./repos/bots.ts";
+import { markRunnersOffline } from "./repos/runners.ts";
 import { appendEvent, interruptSessions } from "./repos/sessions.ts";
 import {
   createRunnerChannel,
   type RunnerChannel,
   type RunnerChannelOptions,
 } from "./runners/channel.ts";
+import { HostedRunners } from "./runners/hosted.ts";
 import { RunnerRegistry } from "./runners/registry.ts";
 import type { RunningServer } from "./server.ts";
 import { AgentBotsService } from "./services/agent-bots.ts";
@@ -55,6 +57,7 @@ import { PreviewService } from "./services/previews.ts";
 import { resetInterruptedSetups } from "./services/projects.ts";
 import { PullRequestsService } from "./services/pull-requests.ts";
 import { RaceService } from "./services/races.ts";
+import { startRemovals } from "./services/removals.ts";
 import { RepoIndexService } from "./services/repo-index.ts";
 import { SessionService, type SessionServiceOptions } from "./services/sessions.ts";
 import { LeaversShells } from "./services/shells.ts";
@@ -162,7 +165,13 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       credentials.lookSoon();
     },
   });
-  const runners = new RunnerRegistry(bus);
+  const recover = options.recover !== false;
+  // Where runners connect to, and nowhere else: another entrypoint would wait for one in vain.
+  const hosted =
+    recover && env.runner.mode !== "inprocess"
+      ? new HostedRunners({ db: db.db, bus, queue, log, mode: env.runner.mode })
+      : undefined;
+  const runners = new RunnerRegistry(bus, hosted);
   const shells = new LeaversShells({ db: db.db, bus, registry: runners, log });
   const engines = new EngineRegistry();
   // The ACP adapter lives on the project's runner (task 1.9): one bridge per runner link. So do
@@ -177,10 +186,12 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   }
   for (const engine of options.engines ?? []) engines.register(engine.id, engine);
   const flags = createFlags({ db: db.db, env });
-  const recover = options.recover !== false;
   // What a restart interrupted is settled before anything can ask for it (ADR-0165) — by the
   // process that owns it, and no other (ADR-0177).
-  if (recover) await resetInterruptedSetups(db.db);
+  if (recover) {
+    await resetInterruptedSetups(db.db);
+    await markRunnersOffline(db.db);
+  }
   const brains = new BrainsService({
     db: db.db,
     bus,
@@ -430,6 +441,10 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   const stopPush = startPushSubscriber({ bus, db, vault, env, log });
   // And what needs a person lands in their inbox off the same bus (task 2.10).
   const stopInbox = startInboxSubscriber({ bus, db, log });
+  // What a runner that was away has to remove of projects deleted meanwhile (ADR-0205).
+  const stopRemovals = startRemovals({ db: db.db, bus, registry: runners, log });
+  // And the rounds it still has from before this process, which nobody follows any more.
+  const stopWatching = sessions.watchRunners();
   // A session an agent bot opened reports back into the thread it came from (task 3.7).
   const stopAgentBots = agentBots.start();
   // And the board follows the sessions doing its items, so nobody drags a card (task 3.13).
@@ -480,6 +495,8 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       stopRaces();
       stopBackground();
       shells.stop();
+      stopRemovals();
+      stopWatching();
       testingLoop.close();
       sessions.close();
       await credentials.stop();
