@@ -340,10 +340,6 @@ export const apiToRunnerParams = {
     project: z.uuid(),
     ref: z.string().optional(),
     to: z.string().optional(),
-    /** Additive (ADR-0203): from where the two parted, so what `ref` gained since is left out. */
-    merge_base: z.boolean().optional(),
-    /** Additive (ADR-0203): a longer diff is refused, rather than sent or cut short. */
-    max_bytes: z.number().int().positive().optional(),
     ...inWorktree,
   }),
   /** Additive (ADR-0079): a unified patch applied to the working tree, forward or in reverse. */
@@ -360,18 +356,6 @@ export const apiToRunnerParams = {
     message: z.string(),
     paths: z.array(z.string()).optional(),
     /** Additive (ADR-0070): the committer identity; the api passes the member's. */
-    author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
-  }),
-  /**
-   * Everything a branch's worktree holds, committed on that branch (ADR-0203). A method of its own
-   * rather than a `worktree` on `git.commit`: a runner from before it would drop the field and
-   * commit the project's own directory, and this one it refuses.
-   */
-  "git.commit_branch": z.object({
-    ...ctx,
-    project: z.uuid(),
-    branch: branchName,
-    message: z.string().min(1),
     author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
   }),
   "git.push": z.object({
@@ -475,17 +459,23 @@ export const apiToRunnerParams = {
   }),
   /**
    * Additive (ADR-0202): where a branch is checked out and what is there that is not committed, and
-   * with `diff` also the tree a commit of it would have. A method of its own rather than a
-   * `worktree` on `git.status`: a runner from before it says it has no such method, where a field it
-   * does not know would be dropped and the answer be about the project's own directory.
+   * with `diff` also the tree a commit of it would have, and all it would change. A method of its own
+   * rather than a `worktree` on `git.status`: a runner from before it says it has no such method,
+   * where a field it does not know would be dropped and the answer be about the project's own
+   * directory. `since` asks for what the whole branch would bring (ADR-0213): from where it left the
+   * first of these branches that is here, its own commits included.
    */
   "worktree.status": z.object({
     ...ctx,
     project: z.uuid(),
     branch: branchName,
     diff: z.boolean().optional(),
+    since: z.array(branchName).max(4).optional(),
   }),
-  /** Additive (ADR-0202): commits everything in a branch's worktree, if it is still that `tree`. */
+  /**
+   * Additive (ADR-0202): commits everything in a branch's worktree, if it is still that `tree`. The one
+   * method that commits a worktree, so that nothing is committed there that was not read first.
+   */
   "worktree.commit": z.object({
     ...ctx,
     project: z.uuid(),
@@ -759,8 +749,6 @@ export const gitCommitResultSchema = z
     }),
   })
   .strict();
-/** The commit it made, or null when there was nothing left to commit. */
-export const gitCommitBranchResultSchema = z.object({ commit: z.string().nullable() }).strict();
 export const gitPushResultSchema = z
   .object({ pushed: z.literal(true), remote: z.string(), branch: z.string(), output: z.string() })
   .strict();
@@ -786,7 +774,7 @@ export const worktreeStatusResultSchema = z
     /** What git calls changed there, up to a hundred names, and how many there are. */
     files: z.array(z.string()),
     changed: z.number().int().nonnegative(),
-    /** With `diff`, when something is changed: what a commit of all of it would hold. */
+    /** With `diff`, when something is changed or `since` is given: what a commit of it would hold. */
     tree: z.string().optional(),
     diff: z.string().optional(),
   })

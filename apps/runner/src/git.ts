@@ -111,8 +111,6 @@ export async function gitDiff(options: GitOptions, params: RunnerRequestParams<"
       from: params.ref,
       ...(params.to ? { to: params.to } : {}),
       ...(params.worktree ? { worktree: params.worktree } : {}),
-      ...(params.merge_base ? { mergeBase: true } : {}),
-      ...(params.max_bytes ? { maxBytes: params.max_bytes } : {}),
     });
   }
   const git = gitAt(dirOf(options, params), params.user_id);
@@ -206,36 +204,6 @@ async function commitOnly(
       `a ${going} is under way, and git commits one only as a whole: commit everything, or finish it in the terminal`,
     );
   }
-}
-
-/**
- * Everything a branch's worktree holds, committed on that branch (ADR-0203): what a session left
- * behind, wherever nobody is there to press Commit. Never the project's own directory, and never a
- * branch the agent moved the worktree to, which could be anybody's.
- */
-export async function gitCommitBranch(
-  options: GitOptions,
-  params: RunnerRequestParams<"git.commit_branch">,
-): Promise<{ commit: string | null }> {
-  const dir = repoDir(options.root, { ...params, worktree: params.branch });
-  enforce(options.policy, { kind: "git.commit", project: params.project, paths: [] });
-  const git = gitAt(dir, params.user_id, identity(params.author));
-  const status = await git.status();
-  if (status.detached || status.current !== params.branch) {
-    throw new RunnerRpcError(
-      JSON_RPC_ERRORS.invalidParams,
-      `the worktree of ${params.branch} is on ${status.detached ? "no branch" : status.current} now; switch it back to ${params.branch} first`,
-    );
-  }
-  if (status.conflicted.length > 0) {
-    throw new RunnerRpcError(
-      JSON_RPC_ERRORS.invalidParams,
-      `${status.conflicted.join(", ")} still ${status.conflicted.length === 1 ? "has a conflict" : "have conflicts"} to settle`,
-    );
-  }
-  if (status.isClean()) return { commit: null };
-  const { commit } = await commitAll(git, params.message);
-  return { commit: commit || null };
 }
 
 /**
@@ -570,6 +538,17 @@ async function treeToCommit(dir: string, user: RunAs): Promise<string> {
   }
 }
 
+/** Where what is checked out left the first of these branches that this repository has. */
+async function leftAt(dir: string, user: RunAs, branches: readonly string[]): Promise<string> {
+  for (const branch of branches) {
+    const at = await plain(dir, user, ["merge-base", "--end-of-options", branch, "HEAD"]).catch(
+      () => "",
+    );
+    if (at.trim()) return at.trim();
+  }
+  throw refusal(`it has no history in common with ${branches.join(" or ")}`);
+}
+
 /** How many changed files a status names: enough to say what it is about. */
 const STATUS_FILES = 100;
 
@@ -607,21 +586,22 @@ export async function worktreeStatus(
     changed: files.length,
   };
   // What is in the project's own directory is not `worktree.commit`'s to commit.
-  if (!params.diff || !own || files.length === 0) return out;
+  if (!params.diff || !own || (files.length === 0 && !params.since)) return out;
   const tree = await treeToCommit(path, params.user_id);
   const repos = await reposOfTheirOwn(path, params.user_id, tree);
   if (repos.length > 0) throw refusal(`${REPOS_OF_THEIR_OWN}: ${some(repos)}`);
+  const from = params.since ? await leftAt(path, params.user_id, params.since) : "HEAD";
   const args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"];
   const diff = await plain(
     path,
     params.user_id,
-    [...args, "--src-prefix=a/", "--dst-prefix=b/", "HEAD", tree],
+    [...args, "--src-prefix=a/", "--dst-prefix=b/", from, tree],
     {},
     DIFF_LIMIT,
   );
   if (diff.length > DIFF_LIMIT) {
     throw refusal(
-      `there is more than ${DIFF_LIMIT / 1024 / 1024} MB of it, too much to look through for credentials (${some(files)}); have .gitignore name what was installed or built`,
+      `there is more than ${DIFF_LIMIT / 1024 / 1024} MB of it, too much to look through for credentials${files.length > 0 ? ` (${some(files)})` : ""}; have .gitignore name what was installed or built`,
     );
   }
   return { ...out, tree, diff };

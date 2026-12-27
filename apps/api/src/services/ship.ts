@@ -17,15 +17,16 @@
 import type { Project } from "@perch/db";
 import {
   fsReadResultSchema,
-  gitCommitBranchResultSchema,
   gitDiffResultSchema,
   gitStatusResultSchema,
   type RunnerLink,
+  splitPatches,
 } from "@perch/events";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import type { ConnectionsService } from "./connections.ts";
+import { commitRead, readWork } from "./keep-work.ts";
 import { type PolicyService, takes } from "./policy.ts";
 import { type PreflightResult, type PreflightService, whatFailed } from "./preflight.ts";
 import {
@@ -61,9 +62,6 @@ export type Work = {
   refused: string | null;
 };
 
-/** The longest diff that is read for secrets; one that is not read is not committed either. */
-const MAX_DIFF_BYTES = 4_000_000;
-
 /**
  * Puts what a session left in its worktree on its branch: everything the branch would bring is read
  * for secrets, what the agent committed itself included, and then what is not committed yet is.
@@ -72,97 +70,67 @@ export async function commitWork(
   deps: { policy: Pick<PolicyService, "secretsIn" | "violated"> },
   input: WorkInput,
 ): Promise<Work> {
-  const { project, link, branch } = input;
-  const base = {
-    workspace_id: project.workspaceId,
-    user_id: input.userId,
-    project: project.id,
-  };
-  const { tracking } = gitStatusResultSchema.parse(
-    await runnerCall(link, "git.status", { ...base, worktree: branch }),
-  );
-  const against = async (ref: string) =>
-    gitDiffResultSchema.parse(
-      await runnerCall(link, "git.diff", {
-        ...base,
-        ref,
-        merge_base: true,
-        max_bytes: MAX_DIFF_BYTES,
-        worktree: branch,
-      }),
-    );
+  const { project, branch } = input;
   const none = { files: 0, additions: 0, deletions: 0, commit: null };
-  let change: Awaited<ReturnType<typeof against>>;
+  const { actor } = input.by;
+  let read: Awaited<ReturnType<typeof readWork>>;
   try {
-    // What the remote has of this branch went through here already. A remote that has forgotten it
-    // (merged, and deleted there) leaves the default branch to compare with.
-    const pushed = `origin/${branch}`;
-    change =
-      tracking === pushed
-        ? await against(pushed).catch(() => against(project.defaultBranch))
-        : await against(project.defaultBranch);
+    read = await readWork(deps, input, {
+      // What the remote has of this branch went through here already. A remote that has forgotten it
+      // (merged, and deleted there) leaves the default branch to compare with.
+      since: [`origin/${branch}`, project.defaultBranch],
+      subject:
+        actor.type === "bot" && actor.id
+          ? { type: "bot", id: actor.id }
+          : { type: "user", id: input.userId },
+      by: input.by,
+    });
   } catch (error) {
-    if (!(error instanceof PerchError) || error.code !== "validation") throw error;
+    if (!(error instanceof PerchError)) throw error;
+    if (error.details?.reason === "method_not_found") {
+      throw PerchError.conflict(
+        "this project's runner is older than Perch and cannot commit a session's own directory; update the runner and ask again",
+        { reason: "runner_outdated" },
+      );
+    }
+    if (error.code !== "validation") throw error;
     return {
       ...none,
       refused: `${error.message}, so it could not be checked and is not committed`,
     };
   }
-
-  // Task 2.12: the last gate before a key reaches history.
-  const scope = { workspaceId: project.workspaceId, project };
-  const found = await deps.policy.secretsIn(scope, change.diff);
-  if (found.length > 0) {
-    const { actor } = input.by;
-    await deps.policy.violated(
-      {
-        ...scope,
-        subject: {
-          type: actor.type === "bot" ? "bot" : "user",
-          id: actor.type === "bot" ? actor.id : input.userId,
-        },
-      },
-      { kind: "fs.write", path: found[0]?.path ?? "" },
-      { allow: false, rule: "secrets.scan", reason: `${found.length} found` },
-      input.by,
+  const { status, secrets } = read;
+  if (!status.own) {
+    throw PerchError.validation(`${branch} has no directory of its own on the runner any more`);
+  }
+  // Which could be anybody's.
+  if (status.branch !== branch) {
+    throw PerchError.validation(
+      `the worktree of ${branch} is on ${status.branch ?? "no branch"} now; switch it back to ${branch} first`,
     );
+  }
+  // Task 2.12: the last gate before a key reaches history.
+  if (secrets.length > 0) {
     const what =
-      found.length === 1
-        ? `${found[0]?.name} is in ${found[0]?.path}`
-        : `${found.length} things that look like credentials are in this change`;
+      secrets.length === 1
+        ? `${secrets[0]?.name} is in ${secrets[0]?.path}`
+        : `${secrets.length} things that look like credentials are in this change`;
     return { ...none, refused: `${what}, so nothing was committed` };
   }
 
-  const total = (of: "additions" | "deletions") =>
-    change.files.reduce((sum, file) => sum + file[of], 0);
+  const files = splitPatches(status.diff ?? "");
+  const total = (of: "additions" | "deletions") => files.reduce((sum, file) => sum + file[of], 0);
+  const made =
+    status.changed > 0
+      ? await commitRead(input, status.tree ?? "", input.message, input.author)
+      : null;
   return {
-    files: change.files.length,
+    files: files.length,
     additions: total("additions"),
     deletions: total("deletions"),
-    commit: await commitBranch(input, base),
+    commit: made?.commit ?? null,
     refused: null,
   };
-}
-
-async function commitBranch(
-  input: WorkInput,
-  base: { workspace_id: string; user_id: string; project: string },
-): Promise<string | null> {
-  try {
-    const raw = await runnerCall(input.link, "git.commit_branch", {
-      ...base,
-      branch: input.branch,
-      message: input.message,
-      author: input.author,
-    });
-    return gitCommitBranchResultSchema.parse(raw).commit;
-  } catch (error) {
-    if (!(error instanceof PerchError) || error.details?.reason !== "method_not_found") throw error;
-    throw PerchError.conflict(
-      "this project's runner is older than Perch and cannot commit a session's own directory; update the runner and ask again",
-      { reason: "runner_outdated" },
-    );
-  }
 }
 
 export type ShipDeps = {
