@@ -4,7 +4,6 @@ import "@perch/ui/i18n/code";
 import { t } from "@perch/ui";
 import { Fragment, type ReactNode, useMemo } from "react";
 import { withPlainBreaks } from "./file-text.ts";
-import "./markdown.css";
 
 /**
  * Markdown (spec §5.1, §5.2) rendered from the @lezer/markdown tree straight into React elements: no

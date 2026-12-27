@@ -9,6 +9,9 @@
 import "@perch/ui/i18n/chat";
 import { parseFenceInfo } from "@perch/events/code-blocks";
 import { t } from "@perch/ui";
+// With the page and not with the parser: a stylesheet that is asked for as Perch goes away is an error
+// that nobody can catch.
+import "../code/markdown.css";
 import { type ReactNode, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { Destination } from "../code/markdown.tsx";
 import { AppLink } from "../components/app-link.tsx";

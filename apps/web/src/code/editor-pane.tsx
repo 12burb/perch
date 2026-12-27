@@ -10,6 +10,7 @@ import { ConflictDialog } from "./conflict-dialog.tsx";
 import { onDisk } from "./disk-refresh.ts";
 import { editorFor, isMarkdown, type OpenFile, useEditorStore } from "./editor-store.ts";
 import { Markdown } from "./markdown.tsx";
+import "./markdown.css";
 
 /**
  * The editor for one project (task 1.6): tabs from the store, each file loaded through the api on
