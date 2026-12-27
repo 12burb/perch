@@ -7,6 +7,7 @@ import { passkey } from "@better-auth/passkey";
 import { authSchema, type DbHandle } from "@perch/db";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { createAuthMiddleware } from "better-auth/api";
 import { genericOAuth } from "better-auth/plugins";
 import type { Logger } from "pino";
 import type { Env } from "../env.ts";
@@ -25,8 +26,32 @@ export type CreateAuthOptions = {
   onSessionEnded?: (id: string) => void;
 };
 
+/** How long a browser's cookie answers for its session before the session's row is asked again. */
+const COOKIE_CACHE_S = 5 * 60;
+
+/**
+ * Which cached cookies still count (ADR-0210). The cookie is written with a version that stands for
+ * the last time a session of that person ended, so from then on every older one of theirs is not
+ * believed and the row is asked. The start of this process stands for "none yet": what ended
+ * before it is not remembered.
+ */
+export function cookieVersions(now: () => number = Date.now) {
+  const started = String(now());
+  const ended = new Map<string, number>();
+  return {
+    of: (authUserId: string) => String(ended.get(authUserId) ?? started),
+    sessionEnded(authUserId: string): void {
+      // A cookie from before an end this old has run out by itself.
+      for (const [id, at] of ended) if (at < now() - COOKIE_CACHE_S * 1000) ended.delete(id);
+      // Always another one than before, also for two ends within a millisecond.
+      ended.set(authUserId, Math.max(now(), (ended.get(authUserId) ?? Number(started)) + 1));
+    },
+  };
+}
+
 export function createAuth(options: CreateAuthOptions) {
   const { env, db, log } = options;
+  const versions = cookieVersions();
   const origin = new URL(env.publicUrl);
   const mailer = mailerFor(env, log);
 
@@ -49,6 +74,8 @@ export function createAuth(options: CreateAuthOptions) {
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 10,
+      // A new password is what somebody does about a lost laptop, so nothing stays signed in.
+      revokeSessionsOnPasswordReset: true,
       sendResetPassword: async ({ user, url }) => {
         // The link goes by mail (PERCH_SMTP_URL) and nowhere else: it carries a reset token, so
         // it never reaches a log line (spec §1.6, ADR-0172), whether or not mail is configured.
@@ -57,7 +84,18 @@ export function createAuth(options: CreateAuthOptions) {
       },
     },
     session: {
-      cookieCache: { enabled: true, maxAge: 5 * 60 },
+      cookieCache: {
+        enabled: true,
+        maxAge: COOKIE_CACHE_S,
+        version: (_session, user) => versions.of(user.id),
+      },
+    },
+    hooks: {
+      // Changing it signs the other sessions out whether or not the caller thought to ask.
+      before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path !== "/change-password") return;
+        return { context: { body: { ...ctx.body, revokeOtherSessions: true } } };
+      }),
     },
     ...(env.authRateLimit ? { rateLimit: { enabled: true } } : {}),
     databaseHooks: {
@@ -73,7 +111,10 @@ export function createAuth(options: CreateAuthOptions) {
       // sessions stay in the table until then, so the ones somebody is using may not be among them.
       session: {
         delete: {
-          after: async (session) => options.onSessionEnded?.(session.id),
+          after: async (session) => {
+            versions.sessionEnded(session.userId);
+            options.onSessionEnded?.(session.id);
+          },
         },
       },
     },

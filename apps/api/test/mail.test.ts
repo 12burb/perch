@@ -117,6 +117,43 @@ afterAll(async () => {
 });
 
 describe("mail over PERCH_SMTP_URL", () => {
+  test("the mailed link leads to the page that sets a new password, once", async () => {
+    const instance = (await (await booted.app.request(`${BASE}/api/instance`)).json()) as {
+      mail: boolean;
+    };
+    expect(instance.mail).toBe(true);
+    const post = (path: string, body: unknown) =>
+      booted.app.request(`${BASE}/api/auth/${path}`, {
+        method: "POST",
+        headers: { origin: BASE, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const before = smtp.messages.length;
+    // As apps/web asks for it (lib/password.ts).
+    await post("request-password-reset", {
+      email: TEST_ADMIN.email,
+      redirectTo: "/reset-password",
+    });
+    const mail = decoded(await until(() => smtp.messages[before]));
+    const link = /http:\S+/.exec(mail)?.[0] ?? "";
+    const opened = await booted.app.request(link);
+    expect(opened.status).toBe(302);
+    const page = new URL(opened.headers.get("location") ?? "");
+    expect(page.origin + page.pathname).toBe(`${BASE}/reset-password`);
+    const token = page.searchParams.get("token") ?? "";
+    expect(token).not.toBe("");
+    expect(logs.text()).not.toContain(token);
+    // The same password again: the test below signs in with it.
+    const set = { token, newPassword: TEST_ADMIN.password };
+    expect((await post("reset-password", set)).status).toBe(200);
+    const again = await post("reset-password", set);
+    expect(again.status).toBe(400);
+    expect(((await again.json()) as { code: string }).code).toBe("INVALID_TOKEN");
+    // The link is spent too, and says so to the same page.
+    const spent = await booted.app.request(link);
+    expect(spent.headers.get("location")).toBe(`${BASE}/reset-password?error=INVALID_TOKEN`);
+  });
+
   test("a password reset is mailed, and the link is in no log line", async () => {
     const res = await booted.app.request(`${BASE}/api/auth/request-password-reset`, {
       method: "POST",

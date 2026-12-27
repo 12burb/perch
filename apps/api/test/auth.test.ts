@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { schema } from "@perch/db";
 import { errorResponseSchema } from "@perch/events";
+import { desc, like } from "drizzle-orm";
 import { Events, type MutableToken, OAuth2Server } from "oauth2-mock-server";
 import type { Booted } from "../src/boot.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -154,6 +156,99 @@ describe("auth (task 0.8)", () => {
     const revoked = await call(`/api/me/tokens/${id}`, { method: "DELETE", cookie: dawnCookie });
     expect(revoked.status).toBe(204);
     expect((await call("/api/me", { token })).status).toBe(403);
+  });
+
+  /** Everything a signed-in browser keeps, or only the session's own cookie. */
+  const only = (jar: string, name: string) =>
+    jar
+      .split("; ")
+      .filter((one) => one.startsWith(`${name}=`))
+      .join("; ");
+
+  async function signIn(email: string, password: string): Promise<Response> {
+    return call("/api/auth/sign-in/email", { method: "POST", json: { email, password } });
+  }
+
+  /** The token out of the reset mail, from where better-auth looks it up. */
+  async function resetToken(email: string): Promise<string> {
+    const asked = await call("/api/auth/request-password-reset", {
+      method: "POST",
+      json: { email, redirectTo: "/reset-password" },
+    });
+    expect(asked.status).toBe(200);
+    const [row] = await booted.db.db
+      .select()
+      .from(schema.authVerification)
+      .where(like(schema.authVerification.identifier, "reset-password:%"))
+      .orderBy(desc(schema.authVerification.createdAt))
+      .limit(1);
+    return row?.identifier.replace("reset-password:", "") ?? "";
+  }
+
+  test("a password reset signs every session out at once, also one a cookie still vouches for", async () => {
+    const jar = await signUp("Robin", "robin@example.test");
+    const other = cookiesFrom(await signIn("robin@example.test", "correct horse battery staple"));
+    // The cookie better-auth keeps the session in for five minutes, so that it asks nobody.
+    expect(only(jar, "better-auth.session_data")).not.toBe("");
+    expect((await call("/api/me", { cookie: jar })).status).toBe(200);
+
+    const reset = await call("/api/auth/reset-password", {
+      method: "POST",
+      json: { token: await resetToken("robin@example.test"), newPassword: "a wholly new password" },
+    });
+    expect(reset.status).toBe(200);
+    expect((await call("/api/me", { cookie: only(jar, "better-auth.session_token") })).status).toBe(
+      403,
+    );
+    for (const cookie of [jar, other]) {
+      expect((await call("/api/me", { cookie })).status).toBe(403);
+      const minted = await call("/api/me/tokens", {
+        method: "POST",
+        cookie,
+        json: { name: "stays", scopes: ["admin"] },
+      });
+      expect(minted.status).toBe(403);
+      expect(await (await call("/api/auth/get-session", { cookie })).json()).toBeNull();
+    }
+    expect((await signIn("robin@example.test", "correct horse battery staple")).status).toBe(401);
+    expect((await signIn("robin@example.test", "a wholly new password")).status).toBe(200);
+    // Somebody else's sessions are nobody's business but theirs.
+    expect((await call("/api/me", { cookie: dawnCookie })).status).toBe(200);
+  });
+
+  test("changing the password keeps the browser it was changed in and signs the others out", async () => {
+    const other = await signUp("Wren", "wren@example.test");
+    const here = cookiesFrom(await signIn("wren@example.test", "correct horse battery staple"));
+    const change = (currentPassword: string) =>
+      call("/api/auth/change-password", {
+        method: "POST",
+        cookie: here,
+        json: {
+          currentPassword,
+          newPassword: "another good password",
+        },
+      });
+    const wrong = await change("not the one at all");
+    expect(wrong.status).toBe(400);
+    expect(((await wrong.json()) as { code: string }).code).toBe("INVALID_PASSWORD");
+    expect((await call("/api/me", { cookie: other })).status).toBe(200);
+
+    const changed = await change("correct horse battery staple");
+    expect(changed.status).toBe(200);
+    expect((await call("/api/me", { cookie: cookiesFrom(changed) })).status).toBe(200);
+    expect((await call("/api/me", { cookie: other })).status).toBe(403);
+    expect((await call("/api/me", { cookie: here })).status).toBe(403);
+  });
+
+  test("a time zone or a language that does not exist is refused", async () => {
+    const patch = (json: unknown) => call("/api/me", { method: "PATCH", cookie: dawnCookie, json });
+    for (const tz of ["Nowhere/None", "GMT+25", "x"]) {
+      expect((await patch({ tz })).status).toBe(422);
+    }
+    expect((await patch({ locale: "not a language" })).status).toBe(422);
+    const ok = await patch({ tz: "Asia/Kolkata", locale: "pt-BR" });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ tz: "Asia/Kolkata", locale: "pt-BR" });
   });
 
   test("workspaces: create makes the creator owner; slugs are unique and validated", async () => {

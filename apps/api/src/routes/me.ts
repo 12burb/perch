@@ -24,12 +24,35 @@ export const meSchema = z
   })
   .openapi("Me");
 
+/** Whether Intl knows it: anything that shows a time or a word by it later would throw otherwise. */
+function known(check: () => unknown): boolean {
+  try {
+    check();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const patchMeSchema = z
   .object({
     name: z.string().trim().min(1).max(80).optional(),
     handle: z.string().trim().min(2).max(32).optional(),
-    locale: z.string().min(2).max(16).optional(),
-    tz: z.string().min(1).max(64).optional(),
+    locale: z
+      .string()
+      .min(2)
+      .max(16)
+      .refine((value) => known(() => new Intl.Locale(value)), "not a language tag")
+      .optional(),
+    tz: z
+      .string()
+      .min(1)
+      .max(64)
+      .refine(
+        (value) => known(() => new Intl.DateTimeFormat("en", { timeZone: value })),
+        "not a time zone",
+      )
+      .optional(),
   })
   .openapi("MePatch");
 
