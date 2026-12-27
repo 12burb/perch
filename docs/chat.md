@@ -290,6 +290,10 @@ An `approve_deny` may name the one person it is for, `only: {id, name}`: everybo
 waits for instead of the buttons, and an answer from them is a `403` that leaves the question open.
 An agent asking to act on somebody's own machine posts one of those (ADR-0196).
 
+It may also carry `detail`, what a yes would do, which is shown under the question as it is written and
+never as Markdown. The cards a bot asks a [permission](bots.md#when-a-tool-needs-a-person) with have one,
+and they are answered in place wherever the answer was given: in the inbox, in a session, or by a script.
+
 Two things then happen, and both matter.
 
 **The block is answered in place.** The answer is written into the block itself (`state`: who, when,

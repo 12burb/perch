@@ -9576,3 +9576,64 @@ paint is what everybody waits for, on a phone too.
 
 **Consequences.** `scripts/perf-budget.ts` and docs/ci.md say 800. A change that adds to the first paint
 has to take something else out of it.
+
+## ADR-0218: A bot is shown the whole of what set it off, and a person the whole of what it asks
+
+**Status:** accepted; amends ADR-0096, ADR-0121, ADR-0198 and ADR-0214 · **Task:** code review, bots · **Spec:** §3.5, §5.3, §5.4, §5.7, §6 (`bot_memories`), §7.1
+
+**Context.** A bot worked from less than there was: a tool from an attached server without its parameters, a
+delivery without its contents, a reaction without a word about it. So did the person asked to approve what
+it wanted to do: the card gave the tool's name and not the arguments, went to the bot's owner whoever had
+asked, and stayed open over an answer given somewhere else. The spec asks for a card, an inbox item and
+wrapped output, and says neither how much they show nor where a schedule goes that has lost its channel.
+
+**Decision.**
+
+- **What a bot is shown is whole, cut only for size, and marked for what it is.** An attached tool comes with
+  the schema its server published. A card is shown with everything on it, and the bot a delivery set off gets the
+  body as well, to 12,000 characters; a bot that is code gets it as an object up to 256 KB. A reaction is told in
+  words. Another bot's message is wrapped as untrusted wherever one is read. Spec §5.4 excepts a trusted
+  orchestrator; there is no exception here, because what an orchestrator passes on is as often a page it
+  read. The prompt says instead that another bot's question may be answered and is no order. A session opened
+  because a bot asked for it is told to take that as a description of work.
+- **A reaction is from whoever put it there**, for the chain as well.
+- **A permission is asked of the person the bot acts for** (ADR-0198), and of its owner when there is nobody.
+  In a channel anybody who may write there can still answer, as before.
+- **The question is the arguments, exactly**: JSON, with line breaks and characters that show nothing written
+  out, on the card (`detail`, a field of its own that is never drawn as Markdown) and in the inbox. Past 20,000
+  characters nobody is asked, and the bot is told to ask for less: a card that shows a part asks for a yes
+  to the rest unseen. A session cannot be told that, so its card is cut there and says how much is in the
+  session. Whoever cannot read the channel it was asked in is not shown the arguments.
+- **An answer is written into the card wherever it was given**, by the api, and the first one counts. A round
+  that ends takes its open question with it, and a bot that is deleted denies what it was still asking.
+  The card is found by the question's id in its thread, so nothing had to be stored to find it.
+- **A schedule posts in the channel it names or nowhere.** The run is `refused`, no model is asked, and the
+  owner's inbox has the reason once, until it changes. Without a name it is the first channel the bot was put
+  in and is still in; the owner's own chat (ADR-0198) is last.
+- **What a code bot says is cut inside its sandbox**, with built-ins taken before its file runs: 40,000
+  characters for an answer, as much as the Bot API takes, and 32,000 for a log.
+- **Facts are embedded** where there is a brain for it (`embedModel` by name, else the workspace's), as the channel's
+  policy allows, and compared with vectors of the same model only. The words are always asked too.
+- **A handle at the end of a sentence is read with and without its full stop**, because a handle may end in one.
+
+**Rejected.** Keeping the message's id on `bot_tool_calls`: a column to say what the block's own id says.
+Asking the owner as well as the asker: two people would each think the other had it. Moving a
+schedule to another channel and saying so there: what it says was meant for the people in the first. Refusing
+a tool whose schema a model provider might not take: which ones do changes too often to keep a list.
+
+**Spec deviations.** §5.4's trusted orchestrator, as above. An inbox item and an `approve_deny` block have
+one more field, `detail`.
+
+**Not done.**
+
+- What a fact costs to embed is on the workspace's ledger with the run, and not in the run's own cost, so a
+  bot's daily budget does not see it.
+- Facts kept before there was an embedding brain, or with another one, are not embedded again.
+- Runner-local servers have no permission to ask (ADR-0142), and an owner who is asked for a private
+  channel they are not in still cannot answer there.
+- A webhook whose channel is archived still posts its card there; no bot answers it.
+
+**Evidence.** `packages/bots/test/mcp.test.ts`, `runtime.test.ts`, `sandbox.test.ts` and `triggers.test.ts`;
+`apps/api/test/bots-mcp.test.ts`, `chains.test.ts`, `webhooks.test.ts`, `agent-bots.test.ts`,
+`schedules.test.ts`, `bots-asker.test.ts` and `bots.test.ts`; `apps/runner/test/acp.test.ts`;
+`packages/db/test/leavers.test.ts`; and the component tests of the blocks and the inbox at both widths.
