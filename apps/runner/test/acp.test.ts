@@ -347,6 +347,20 @@ describe("what a session is told to run on, over ACP (ADR-0204)", () => {
       await until(() => !isThere(stopped));
       // The agent goes on, and so does what an earlier round was asked to leave running.
       expect([isThere(itself), isThere(started)]).toEqual([true, true]);
+      // A busy machine hears of a tool when what it started is there already. The agent's own helper is
+      // there by then as well, and is not the tool's.
+      events = events.filter((one) => one.session !== id);
+      await manager.send({ ...ctx, session_id: id, turn: { text: "background late and stay" } });
+      await until(() => eventsOf(id).at(-1)?.type === "text");
+      const said = eventsOf(id).at(-1);
+      const [tool = 0, helper = 0] = (said?.type === "text" ? said.delta : "")
+        .split(" ")
+        .slice(1)
+        .map(Number);
+      expect([isThere(tool), isThere(helper)]).toEqual([true, true]);
+      await manager.cancel({ ...ctx, session_id: id });
+      await until(() => !isThere(tool), 3_000);
+      expect([isThere(helper), isThere(itself), isThere(started)]).toEqual([true, true, true]);
       await manager.close(id);
       expect([isThere(itself), isThere(started)]).toEqual([false, false]);
       // And with one that dies.

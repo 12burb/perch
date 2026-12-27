@@ -460,7 +460,9 @@ export class AcpSession {
   private pending: PendingPermission | null = null;
   /** Permissions are numbered per agent, and a session can have had several: this tells them apart. */
   private readonly permissionsOf = randomUUID().slice(0, 8);
-  /** What was running before the round's first tool, once there has been one. */
+  /** What was running as the round began. */
+  private beforeRound: ReadonlySet<number> = new Set();
+  /** What was running as its first tool was heard of, once there has been one. */
   private beforeTools: ReadonlySet<number> | null = null;
   /** The permission being asked and those behind it: a person sees one at a time. */
   private asking: Promise<unknown> = Promise.resolve();
@@ -802,6 +804,7 @@ export class AcpSession {
         { type: "text", text },
         ...images.map((one) => ({ type: "image" as const, data: one.data, mimeType: one.mime })),
       ];
+      this.beforeRound = running(this.mark);
       const prompt = this.active.prompt(blocks).catch((error: unknown) => {
         failure = describeError(error);
         return null;
@@ -834,7 +837,9 @@ export class AcpSession {
         this.pending = null;
       }
       // Stopped: what its tools left running in the background was for a round nobody wants.
-      if (this.cancelling && this.beforeTools) endToolPrograms(this.mark, this.beforeTools);
+      if (this.cancelling && this.beforeTools) {
+        endToolPrograms(this.mark, { round: this.beforeRound, tools: this.beforeTools });
+      }
     }
   }
 

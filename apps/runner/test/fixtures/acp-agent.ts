@@ -439,23 +439,29 @@ async function runTurn(
       await say("Working");
       await new Promise(() => {});
       return;
-    // A tool that puts a program in the background: under nobody, in a group of its own.
+    // A tool that puts a program in the background: under nobody, in a group of its own. "late" is one
+    // that runs before the runner hears of it, and an agent that started a helper of its own meanwhile.
     case "background": {
-      await notify({
-        sessionUpdate: "tool_call",
-        toolCallId: "call_background",
-        title: "sleep",
-        kind: "execute",
-        status: "in_progress",
-        rawInput: {},
-      });
+      const announce = () =>
+        notify({
+          sessionUpdate: "tool_call",
+          toolCallId: "call_background",
+          title: "sleep",
+          kind: "execute",
+          status: "in_progress",
+          rawInput: {},
+        });
+      const late = text.includes("late");
+      const helper = late ? spawn("sh", ["-c", "sleep 4712; true"], { stdio: "ignore" }) : null;
+      if (!late) await announce();
       const shell = spawn("sh", ["-c", "sleep 4711 >/dev/null 2>&1 & echo $!"], {
         stdio: ["ignore", "pipe", "ignore"],
         detached: true,
       });
       let pid = "";
       for await (const chunk of shell.stdout) pid += String(chunk);
-      await say(`pid ${pid.trim()}`);
+      if (late) await announce();
+      await say(`pid ${pid.trim()}${helper ? ` ${helper.pid}` : ""}`);
       while (text.includes("and stay") && !signal.aborted) await sleep(20);
       return;
     }

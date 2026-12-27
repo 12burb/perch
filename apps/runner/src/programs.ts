@@ -83,17 +83,22 @@ export function running(mark: string): ReadonlySet<number> {
 
 const SHELL = /^(?:ba|da|z|fi|k|a)?sh$/;
 
+/** What was running when a round began, and when its first tool was heard of. */
+export type RunningBefore = { round: ReadonlySet<number>; tools: ReadonlySet<number> };
+
 /**
- * Ends what an agent's tools have started since `before` and left running, and not the agent, which
- * goes on. An agent starts helpers of its own too, its MCP servers for one: a tool's program is
- * under a shell, or its shell has gone and it is under nobody.
+ * Ends what a round's tools have started and left running, and not the agent, which goes on. An agent
+ * starts helpers of its own too, its MCP servers for one: a tool's program is under a shell, or its
+ * shell has gone and it is under nobody. A tool can be heard of after it has begun, so of what was
+ * there by then and not when the round began, what is under nobody is a tool's as well.
  */
-export function endToolPrograms(mark: string, before: ReadonlySet<number>): void {
+export function endToolPrograms(mark: string, before: RunningBefore): void {
   const all = new Map(programsOf(mark).map((one) => [one.pid, one]));
   const isTools = (one: Program): boolean => {
-    if (before.has(one.pid)) return false;
+    if (before.round.has(one.pid)) return false;
     const parent = all.get(one.parent);
-    return SHELL.test(one.name) || parent === undefined || isTools(parent);
+    if (parent === undefined || isTools(parent)) return true;
+    return SHELL.test(one.name) && !before.tools.has(one.pid);
   };
   kill([...all.values()].filter(isTools).map((one) => one.pid));
 }
