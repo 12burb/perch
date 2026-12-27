@@ -22,9 +22,10 @@ export const BUDGETS = {
    * since the terminal (task 1.7, ADR-0073) xterm.js, loaded with the drawer. Raised to 600 in
    * task 2.14 (ADR-0104): this number grows with the number of screens, which is the wrong thing
    * for a budget to fight; `initialGzipKb` is the one that guards the first paint. Raised to 700 in
-   * task 3.26 (ADR-0145) for Tiptap, which arrives with a work item's panel and with nothing else.
+   * task 3.26 (ADR-0145) for Tiptap, which arrives with a work item's panel and with nothing else,
+   * and to 800 for the screens and the states of screens that were missing (ADR-0229).
    */
-  appJsGzipKb: 700,
+  appJsGzipKb: 800,
   /**
    * On-demand library packs (gzip): chunks a library loads lazily on its own, one per file type
    * (CodeMirror's ~40 language grammars behind @codemirror/language-data); a user downloads only
