@@ -704,7 +704,13 @@ export class WorkService {
     await this.moved(updated, item.state, "running", input.by);
     // The first turn is what the agent was asked to do; the item's own words when nothing else.
     const prompt = input.prompt?.trim() || `${item.title}\n\n${item.description.text}`.trim();
-    await this.deps.sessions.sendTurn(session, input.userId, { text: prompt }, { by: input.by });
+    const turn = { text: prompt };
+    const sent = await this.deps.sessions.sendTurn(session, input.userId, turn, { by: input.by });
+    // Closed while its agent was being started: the turn was stopped before it began.
+    if (sent.session.status === "ended") {
+      const now = await getWorkItem(this.db, item.id);
+      if (now && over(now.state)) throw PerchError.conflict("this item has been closed");
+    }
     return { item: updated, sessionId: session.id };
   }
 

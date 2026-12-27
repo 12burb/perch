@@ -379,7 +379,7 @@ describe("a session on its owner's own machine (ADR-0196)", () => {
     expect(early.body.error.message).toContain("anybody here may stop it");
     // Which is so.
     await call(`/api/sessions/${mine.id}/cancel`, bob.cookie, { method: "POST" });
-    await untilStatus(ann, mine.id, "idle");
+    await untilStatus(ann, mine.id, "stopped");
     expect((await fork()).status).toBe(201);
   }, 60_000);
 
@@ -448,7 +448,7 @@ describe("a session on its owner's own machine (ADR-0196)", () => {
       { method: "POST" },
     );
     expect(stopped.body).toEqual({ cancelled: true });
-    await untilStatus(ann, sessionId, "idle");
+    await untilStatus(ann, sessionId, "stopped");
   }, 60_000);
 
   test("a fork is the forker's own, and the machine still serves only its owner", async () => {
@@ -738,7 +738,7 @@ describe("a session on a hosted runner (ADR-0196)", () => {
     const worked = calls.slice(from).filter((one) => /^(exec$|git\.|worktree\.)/.test(one.method));
     expect(worked.map((one) => one.method)).toContain("exec");
     expect(worked.map((one) => one.method)).toContain("worktree.create");
-    expect(worked.map((one) => one.method)).toContain("git.commit_branch");
+    expect(worked.map((one) => one.method)).toContain("worktree.commit");
     expect(worked.map((one) => one.method)).not.toContain("git.commit");
     expect([...new Set(worked.map((one) => one.params.user_id))]).toEqual([bot]);
   }, 90_000);
