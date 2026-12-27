@@ -40,8 +40,14 @@ installer owns, or any shared bot for an admin, and somebody else's private bot 
 read the workspace's connections, because it does not connect anything — it takes you to where you
 can.
 
+A bot starts on one of the workspace's brains on the provider its template is written for, when its
+installer may use one, and the answer says which. Without one it is on the workspace's default. Local
+Llama is the exception: it says that nothing leaves the building, so without a brain on Ollama it is a
+`409` that says what is missing (ADR-0212).
+
 Installing something twice is not an error and not a duplicate. The Hub says the thing is already
-here and leaves it alone.
+here and leaves it alone, except that a bot is put in the channel you name if it is not in it yet. An
+install that is refused, because its channel is archived for example, leaves nothing behind.
 
 ## From the API
 

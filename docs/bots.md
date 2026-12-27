@@ -147,8 +147,8 @@ Who syncs decides how far a synced bot reaches, as in the Forge (ADR-0176). A sy
 bot the whole workspace can talk to. A sync by anybody else makes their bots private and never an
 orchestrator: a file that asks for `visibility: workspace` or `orchestrator: true` still syncs, as a
 private bot, and the report's `failed` says why. A bot somebody else synced is theirs or an admin's —
-another member's sync leaves it as it was, changed or deleted in the repository or not, and says so
-in `failed`. A push through the Git panel syncs as whoever pushed.
+another member's sync leaves it as it was, whatever became of it in the repository, and says so in
+`failed`. A push through the Git panel syncs as whoever pushed.
 
 `bot.yaml` is written the way spec §5.3 writes it:
 
@@ -177,6 +177,12 @@ Keys are written in the file the way the spec writes them (`daily_usd`, `long_te
 and stored the way §6 stores them. `model:` names a **model profile**, not a vendor's model id: a
 self-hosted Perch reaches every model through a profile, which is where the credential and the
 policy live (ADR-0116).
+
+`timezone`, `max_steps` and `orchestrator` are read as well, and what makes an [agent bot](#agent-bots)
+(`engine`, `projects`, `connection`, `pull_request`) or gives a bot [an MCP server](#tools-from-an-mcp-server)
+(`mcp`). **Anything else is refused**, by name and with its line
+(``bots/grok/bot.yaml:7: `daily_usd` is not something a bot has``), and so is a value of the wrong kind:
+a bot that has only half of what its file says would be harder to notice than one that is paused.
 
 `SYSTEM.md` is the persona — what the bot was told about itself. Each `skills/**/SKILL.md` is one
 skill in the Agent Skills format: YAML frontmatter with `name` and `description`, then the
@@ -224,15 +230,27 @@ POST /api/workspaces/{ws}/projects/{project}/bots/reload
 → {added: [...], updated: [...], removed: [...], failed: [{handle, error}]}
 ```
 
-A **push from the Git panel does this on its own** (spec §5.3's "hot-reload on push"), and the
-panel's **Reload bots** button does it after a pull or an edit. The repository is the source of
-truth: a new directory becomes a bot, a changed one is rewritten, and a directory that is gone
-takes its bot with it. A bot made in the Forge is never touched — the sync only ever looks at rows
-that name this project.
+A **push from the Git panel does this on its own** (spec §5.3's "hot-reload on push"), and its answer
+and the panel say what came of it. The panel's **Reload bots** button does it after a pull or an edit.
+Only the project's **default branch** has a say: a push of another branch leaves the bots alone, and
+Reload bots on one is a `409` that names both. A bot made in the Forge is never touched.
 
-A directory Perch cannot read does not stop the rest. Its bot is **paused**, the reason is kept on
-the row and shown in the panel, and every other bot in the repository still syncs. A handle another
-bot already has is refused the same way, because a handle is a name people type.
+The repository says what a bot is, and people keep what they gave it (ADR-0212):
+
+| In the repository | In the workspace |
+|---|---|
+| A new directory | A new bot. Not under a handle that a bot or a person here has: that is in `failed` |
+| A changed one | The bot is rewritten. It stays in its channels, off when somebody switched it off, and on the brain somebody gave it here |
+| A renamed one | The same bot, when its handle is the same. Say `handle:` in the file, because without it the folder's name is the handle |
+| One that is gone | The bot is **switched off** (`removed`), and its card says why. Its channels, tokens, memories and runs are kept: it goes on when the directory is back, and it is deleted when somebody deletes it |
+| One that makes no bot | The bot is **paused**, with the reason and the line on its card, until the file is mended |
+
+A brain is given here with `PATCH …/bots/{bot}`, where its `spec.brain` is another than the file's; take
+it out of the spec and the next sync brings the file's back. The rest of the spec is the file's.
+
+Every other directory still syncs when one cannot. A file the runner could not hand over is not a file
+that is gone: its bot stays as it is and `failed` says so, and when not even the list of directories can
+be read, nothing changes and the call fails. A sync reads 50 directories, and 20 skills to a bot.
 
 ## Schedules
 
@@ -357,7 +375,7 @@ engine: acp              # or opencode, or any engine this Perch has
 projects: [Aviary]       # by name or id; the first is the default
 brain: { profile: Team } # what its sessions run on (optional: the workspace's default for code)
 connection: github       # what the push and the pull request run on (optional), by provider or by id
-pullRequest: true        # the default; false leaves the work in the session
+pull_request: true       # the default; false leaves the work in the session
 triggers:
   - on: mention
 ```
@@ -378,7 +396,7 @@ While it works, everything a person would have to answer comes to them where the
 
 Nothing is silently skipped. A project with no repository, a workspace with no connection to push
 with, or a change with something that looks like a credential in it all stop where they stop, and
-the card says which and why. `pullRequest: false` leaves the work in the session on purpose.
+the card says which and why. `pull_request: false` leaves the work in the session on purpose.
 
 ### Whom it runs as
 
@@ -396,8 +414,9 @@ Anybody in the thread can ask an agent bot for something, so what it can reach i
 A session an outside bot opens with `sessions.open` follows the same rules, except that it has no
 thread, so its prompts are always the owner's to answer.
 
-**Deleting a bot ends its sessions**, on either kind of runner, whether it is deleted by hand or because
-its directory is gone from the repository. A round that was running is stopped. What was said stays
+**Deleting a bot ends its sessions**, on either kind of runner. Only a person deletes one (its card in
+Settings → Bots, or `DELETE …/bots/{bot}`): a repository it is gone from switches it off, which leaves
+its sessions alone. A round that was running is stopped. What was said stays
 readable, and forking one goes on with it as yourself. Without this a session would be left with nobody
 on it but the bot's owner, and go on as them.
 
