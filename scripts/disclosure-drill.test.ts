@@ -145,6 +145,20 @@ describe("the disclosure drill (task 4.9)", () => {
     }
   });
 
+  test("losing it for one of the installers does too", async () => {
+    const dir = scratch();
+    try {
+      const install = await Bun.file(join(REPO, "apps/cli/test/install.test.ts")).text();
+      writeFileSync(
+        join(dir, "apps/cli/test/install.test.ts"),
+        install.replace('("install.ps1 (', '("another script ('),
+      );
+      expect(theOneFailure(dir)).toBe("A tampered download installs nothing, and a test says so");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("scanning only the api image fails the image step", async () => {
     const dir = scratch();
     try {

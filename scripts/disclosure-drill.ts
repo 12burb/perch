@@ -188,8 +188,15 @@ export const STEPS: DrillStep[] = [
       const upgrade = read(repo, "apps/cli/test/upgrade.test.ts");
       const install = read(repo, "apps/cli/test/install.test.ts");
       must(/tampered/i.test(upgrade), "no test that `perch upgrade` refuses a tampered asset", "");
-      must(/tampered/i.test(install), "no test that the installer refuses a tampered binary", "");
-      return "both `perch upgrade` and install.sh have a tamper test";
+      const suites = install.split(/^(?=describe)/m);
+      for (const script of ["install.sh", "install.ps1"]) {
+        must(
+          suites.some((one) => one.includes(`("${script} `) && /test\("[^"]*tampered/i.test(one)),
+          `no test that ${script} refuses a tampered binary`,
+          "",
+        );
+      }
+      return "`perch upgrade`, install.sh and install.ps1 each have a tamper test";
     },
   },
   {

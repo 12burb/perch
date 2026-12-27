@@ -53,7 +53,7 @@ here is that both are **run**, on every push:
   workspace, takes a backup and restores it into an empty database.
 - **`curl | sh`** — `install.sh` runs against a stand-in release server: it resolves the newest
   release, downloads the asset, checks it against `SHA256SUMS`, refuses a tampered one, and puts a
-  runnable binary on the path. Then the laptop smoke boots `perch dev` on macOS, Linux and Windows.
+  runnable binary on the path. `install.ps1` does the same on Windows. Then the laptop smoke boots `perch dev` on macOS, Linux and Windows.
 
 ## When a leg goes over
 

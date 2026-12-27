@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -92,9 +93,10 @@ function withOldPerch() {
  * Spawned rather than spawnSync'd: the stand-in release server answers on this process's event
  * loop, and a synchronous wait would leave `curl` talking to something that cannot reply.
  */
-async function install(env: Record<string, string>) {
-  const proc = Bun.spawn(["sh", script], {
-    env: { ...process.env, ...env },
+async function install(env: Record<string, string>, command = ["sh", script]) {
+  const proc = Bun.spawn(command, {
+    // Whether the machine these run on has a cosign is not what most of them are about.
+    env: { ...process.env, PERCH_ALLOW_UNSIGNED: "1", ...env },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -195,7 +197,11 @@ describe.skipIf(process.platform === "win32")("install.sh (task 4.3)", () => {
     const old = withOldPerch();
     const calls = join(mkdtempSync(join(tmpdir(), "perch-cosign-")), "calls");
     const cosign = commands({ cosign: `echo "$1" >> ${calls}; exit 0` });
-    const env = { PERCH_INSTALL_DIR: old.dir, PATH: `${cosign}:${process.env.PATH}` };
+    const env = {
+      PERCH_INSTALL_DIR: old.dir,
+      PATH: `${cosign}:${process.env.PATH}`,
+      PERCH_ALLOW_UNSIGNED: "",
+    };
 
     const unsigned = await install({ ...env, ...release().env });
     expect(unsigned.code, unsigned.out).not.toBe(0);
@@ -331,4 +337,116 @@ describe.skipIf(process.platform === "win32")("install.sh (task 4.3)", () => {
     expect(run.out).toContain("nothing was installed");
     old.untouched();
   }, 60_000);
+});
+
+/**
+ * `install.ps1`, in the PowerShell that comes with Windows. Only Windows has the registry it writes the
+ * PATH to, so this is the Windows job's to run; the user's own PATH is put back afterwards.
+ */
+describe.skipIf(process.platform !== "win32")("install.ps1 (task 4.3)", () => {
+  const asset = "perch-windows-x64.exe";
+  const powershell = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass"];
+  const work = mkdtempSync(join(tmpdir(), "perch-install-ps1-"));
+  const environment = (does: string, env: Record<string, string> = {}): string => {
+    const open = "$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')";
+    const proc = Bun.spawnSync([...powershell, "-Command", `${open}; ${does}`], {
+      env: { ...process.env, ...env },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (proc.exitCode !== 0) throw new Error(proc.stderr.toString());
+    return proc.stdout.toString().trim();
+  };
+  /** The kind of the user's PATH and its text, with its variables as they are written. */
+  const userPath = () => {
+    const [kind = "", path = ""] = environment(
+      "if ($key.GetValueNames() -contains 'Path') { $key.GetValueKind('Path'); $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames') }",
+    ).split(/\r?\n/);
+    return { kind, path };
+  };
+  const setUserPath = ({ kind, path }: { kind: string; path: string }) =>
+    environment(
+      kind ? "$key.SetValue('Path', $env:TO, $env:KIND)" : "$key.DeleteValue('Path', $false)",
+      { TO: path, KIND: kind },
+    );
+
+  let before = { kind: "", path: "" };
+  let binary: ArrayBuffer;
+  const files = async () => ({
+    [asset]: () => new Response(binary),
+    SHA256SUMS: `${sha256(new Uint8Array(binary))} *${asset}\n`,
+  });
+  const run = async (served: Record<string, Answer>, env: Record<string, string>) => {
+    const where = serve("v0.3.9", served);
+    return await install(
+      { PERCH_RELEASES_API: where.releases, PERCH_DOWNLOAD_BASE: where.downloads, ...env },
+      [...powershell, "-File", join(root, "install.ps1")],
+    );
+  };
+
+  beforeAll(async () => {
+    before = userPath();
+    // Windows starts programs and not scripts, so the stand-in is one.
+    writeFileSync(join(work, "perch.ts"), 'console.log("0.3.9");\n');
+    const built = Bun.spawnSync(
+      ["bun", "build", "--compile", join(work, "perch.ts"), "--outfile", join(work, "perch.exe")],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    if (built.exitCode !== 0) throw new Error(built.stderr.toString());
+    binary = await Bun.file(join(work, "perch.exe")).arrayBuffer();
+  }, 120_000);
+
+  afterAll(() => {
+    setUserPath(before);
+    rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+
+  test("installs the newest release over an older one, and adds to the PATH what is not there", async () => {
+    const dir = join(work, "good");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "perch.exe"), "an older perch");
+    setUserPath({ kind: "ExpandString", path: "%USERPROFILE%\\their-own;" });
+    for (const time of ["first", "again"]) {
+      const done = await run(await files(), { PERCH_INSTALL_DIR: dir });
+      expect(done.code, `${time}: ${done.out}`).toBe(0);
+      expect(done.out).toContain("installed v0.3.9 to");
+      expect(readdirSync(dir)).toEqual(["perch.exe"]);
+      // As the user wrote it, with its variable, and once.
+      expect(userPath()).toEqual({
+        kind: "ExpandString",
+        path: `%USERPROFILE%\\their-own;${dir}`,
+      });
+    }
+    const ran = Bun.spawnSync([join(dir, "perch.exe"), "--version"], { stdout: "pipe" });
+    expect(ran.stdout.toString().trim()).toBe("0.3.9");
+  }, 180_000);
+
+  test("a tampered binary, one that does not run, and an unsigned one with cosign here install nothing", async () => {
+    const dir = join(work, "refused");
+    const env = { PERCH_INSTALL_DIR: dir };
+    const tampered = await run({ ...(await files()), [asset]: "not what was published" }, env);
+    expect(tampered.code, tampered.out).not.toBe(0);
+    expect(tampered.out).toContain("does not match the checksum v0.3.9 published");
+    expect(readdirSync(dir)).toEqual([]);
+
+    const text = "not a program";
+    const broken = await run({ [asset]: text, SHA256SUMS: sumOf(text, asset) }, env);
+    expect(broken.code, broken.out).not.toBe(0);
+    expect(broken.out).toContain("does not run on this machine");
+    expect(readdirSync(dir)).toEqual([]);
+
+    const bin = join(work, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "cosign.cmd"), "@exit /b 0\r\n");
+    // Windows writes it Path, and an environment with two of them has whichever comes first.
+    const named = Object.keys(process.env).find((one) => one.toUpperCase() === "PATH") ?? "Path";
+    const unsigned = await run(await files(), {
+      ...env,
+      [named]: `${bin};${process.env.PATH}`,
+      PERCH_ALLOW_UNSIGNED: "",
+    });
+    expect(unsigned.code, unsigned.out).not.toBe(0);
+    expect(unsigned.out).toContain("published no signature over its checksums");
+    expect(readdirSync(dir)).toEqual([]);
+  }, 180_000);
 });
