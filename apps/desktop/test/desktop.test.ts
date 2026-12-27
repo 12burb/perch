@@ -12,7 +12,7 @@ import {
   probePerch,
   runDesktop,
 } from "../src/desktop.ts";
-import { browsingDataDir, checkWebview } from "../src/window.ts";
+import { browsingDataDir, checkWebview, whyNoWebview } from "../src/window.ts";
 
 /**
  * The desktop app (ADR-0063). The flow is checked with fakes (no display needed); the native layer
@@ -104,10 +104,16 @@ describe("probePerch", () => {
   });
 });
 
-type Calls = { log: string[]; error: string[]; windows: Array<{ url: string; dataDir: string }> };
+type Calls = {
+  log: string[];
+  error: string[];
+  /** What the person was shown on the screen. */
+  shown: string[];
+  windows: Array<{ url: string; dataDir: string }>;
+};
 
 function fakeDeps(overrides: Partial<DesktopDeps> = {}): { deps: DesktopDeps; calls: Calls } {
-  const calls: Calls = { log: [], error: [], windows: [] };
+  const calls: Calls = { log: [], error: [], shown: [], windows: [] };
   const deps: DesktopDeps = {
     startLaptop: async (o) => ({
       url: o.publicUrl,
@@ -127,6 +133,8 @@ function fakeDeps(overrides: Partial<DesktopDeps> = {}): { deps: DesktopDeps; ca
     holdUntilReleased: async () => {
       calls.log.push("released");
     },
+    askedToStop: () => new Promise(() => {}),
+    showFailure: async (text) => void calls.shown.push(text),
     postWindowClose: async (hwnd, afterMs) => {
       calls.log.push(`close ${hwnd} after ${afterMs}`);
     },
@@ -186,6 +194,59 @@ describe("perch-desktop flow", () => {
     expect(calls.error).toEqual([
       "perch-desktop: /home/x/.perch is in use by another Perch (perch dev, pid 4242, at http://127.0.0.1:3000); stop it first, or pass --data-dir",
     ]);
+    // Opened with a click, there is only the screen.
+    expect(calls.shown.map((text) => `perch-desktop: ${text}`)).toEqual(calls.error);
+  });
+
+  test("a signal stops the server as closing the window does", async () => {
+    const { deps, calls } = fakeDeps({
+      openWindow: async (w) => {
+        calls.windows.push({ url: w.url, dataDir: w.dataDir });
+        return new Promise(() => {});
+      },
+      askedToStop: async () => {
+        while (calls.windows.length === 0) await Bun.sleep(1);
+      },
+    });
+    expect(await runDesktop([], deps)).toBe(0);
+    expect(calls.log.at(-1)).toBe("stopped");
+    expect(calls.shown).toEqual([]);
+  });
+
+  test("a window that cannot be opened is said, and the server is stopped", async () => {
+    const { deps, calls } = fakeDeps({
+      openWindow: async () => {
+        throw new Error("libwebkit2gtk-4.1.so.0: cannot open shared object file");
+      },
+    });
+    expect(await runDesktop([], deps)).toBe(1);
+    expect(calls.log.at(-1)).toBe("stopped");
+    expect(calls.shown[0]).toContain("libwebkit2gtk");
+    expect(await runDesktop(["--url", "https://perch.example.com"], deps)).toBe(1);
+    expect(calls.shown).toHaveLength(2);
+  });
+
+  test("a webview that is missing is named, with what to install, and not npm's advice", () => {
+    const system = new Error(
+      "libwebkit2gtk-4.1.so.0: cannot open shared object file: No such file or directory",
+      { cause: new Error("Cannot find module './webview.linux-x64-gnu.node'") },
+    );
+    const said = whyNoWebview(
+      new Error("Cannot find native binding. npm has a bug", { cause: system }),
+    );
+    expect(said).toStartWith("libwebkit2gtk-4.1.so.0: cannot open shared object file");
+    expect(said).toContain("libxdo3 on Debian and Ubuntu");
+    expect(whyNoWebview(new Error("something else"))).toBe("something else");
+  });
+
+  test("a start that failed for another reason than the port does not blame the port", async () => {
+    const { deps, calls } = fakeDeps({
+      startLaptop: async () => {
+        throw new Error("this database was made by a newer Perch than this one");
+      },
+    });
+    expect(await runDesktop([], deps)).toBe(1);
+    expect(calls.shown).toEqual(["this database was made by a newer Perch than this one"]);
   });
 
   test("--url opens a window on a team instance without a server", async () => {
@@ -238,6 +299,19 @@ describe("perch-desktop flow", () => {
       openWindow: async () => ({ loaded: null, pageEvents: false }),
     });
     expect(await runDesktop(["--smoke"], blind.deps)).toBe(0);
+  });
+
+  test("--serve that cannot start says why on one line, for the app that started it", async () => {
+    const { deps, calls } = fakeDeps({
+      startLaptop: async () => {
+        throw new Error("the reason");
+      },
+    });
+    expect(await runDesktop(["--serve"], deps)).toBe(1);
+    expect(calls.log.map((line) => JSON.parse(line))).toEqual([
+      { serve: "failed", reason: "the reason" },
+    ]);
+    expect(calls.shown).toEqual([]);
   });
 
   test("--serve reports the URL on one line, waits to be released, then stops", async () => {

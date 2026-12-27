@@ -26,15 +26,22 @@ Options:
   --smoke             open a window on a throwaway laptop mode, exit 0 once the app has loaded (CI)
   -h, --help          show this help
 
-Internal (the app runs itself with these on Windows): --serve [--public-url <url>] runs laptop mode
-until stdin closes; --close-window <hwnd> [--after <ms>] closes a window from another process.`;
+Internal (the app runs itself with these): --serve [--public-url <url>] [--log-to-file] runs laptop
+mode until stdin closes; --close-window <hwnd> [--after <ms>] closes a window from another process.`;
 
 export type DesktopArgs =
   | { kind: "help" }
   | { kind: "error"; message: string }
   | { kind: "check" }
   | { kind: "smoke"; dataDir?: string; logLevel: string }
-  | { kind: "serve"; port: number; dataDir?: string; logLevel: string; publicUrl?: string }
+  | {
+      kind: "serve";
+      port: number;
+      dataDir?: string;
+      logLevel: string;
+      publicUrl?: string;
+      logToFile?: true;
+    }
   | { kind: "close-window"; hwnd: string; afterMs: number }
   | { kind: "open"; url: string; dataDir?: string }
   | { kind: "laptop"; port: number; dataDir?: string; logLevel: string };
@@ -49,6 +56,7 @@ export function parseDesktopArgs(argv: string[]): DesktopArgs {
     smoke?: boolean;
     serve?: boolean;
     "public-url"?: string;
+    "log-to-file"?: boolean;
     "close-window"?: string;
     after?: string;
     help?: boolean;
@@ -65,6 +73,7 @@ export function parseDesktopArgs(argv: string[]): DesktopArgs {
         smoke: { type: "boolean" },
         serve: { type: "boolean" },
         "public-url": { type: "string" },
+        "log-to-file": { type: "boolean" },
         "close-window": { type: "string" },
         after: { type: "string" },
         help: { type: "boolean", short: "h" },
@@ -112,6 +121,7 @@ export function parseDesktopArgs(argv: string[]): DesktopArgs {
       dataDir: values["data-dir"],
       logLevel: values["log-level"] ?? DEFAULT_LOG_LEVEL,
       publicUrl: values["public-url"],
+      ...(values["log-to-file"] ? { logToFile: true } : {}),
     };
   }
   return {
@@ -154,8 +164,12 @@ export async function probePerch(
 
 export type WindowRequest = {
   url: string;
+  /** A page to show instead of the one at `url`. */
+  html?: string;
   title: string;
   dataDir: string;
+  width?: number;
+  height?: number;
   /** Called after every page load with the loaded URL. */
   onLoaded?: (url: string) => void;
   /** Close the window after the first page load (--smoke). */
@@ -195,6 +209,10 @@ export type DesktopDeps = {
   tempDir: () => string;
   /** --serve: resolves when the parent closes stdin or the process is asked to stop. */
   holdUntilReleased: () => Promise<void>;
+  /** Resolves when somebody asks the app to stop from outside its window: a signal. */
+  askedToStop: () => Promise<void>;
+  /** Shows why Perch did not start where there is no terminal to read it in; else does nothing. */
+  showFailure: (text: string) => Promise<void>;
   /** --close-window: after the delay, closes the window with that native handle (Windows). */
   postWindowClose: (hwnd: string, afterMs: number) => Promise<void>;
   log: (line: string) => void;
@@ -206,11 +224,28 @@ function message(error: unknown): string {
 }
 
 /**
- * How laptop mode refuses a data directory another Perch holds (`DataDirInUse` in
- * @perch/cli/laptop); matched on the sentence because on Windows it arrives from the child process
- * as text.
+ * What a start that failed for its port says, in @perch/api/server's words or the system's; matched on
+ * the sentence because it arrives from the child process as text. What else can stop one (a data
+ * directory another Perch holds, a database from a newer one) has a sentence that is the whole story.
  */
-const IN_USE = /is in use by another Perch/;
+const ABOUT_PORT = /EADDRINUSE|\bport \d+/;
+
+/** Says what went wrong, where there is a terminal and where there is not. */
+async function failed(deps: DesktopDeps, why: string): Promise<void> {
+  deps.error(`perch-desktop: ${why}`);
+  await deps.showFailure(why);
+}
+
+/** The app's window, until it is closed; one that cannot be opened (no webview here) is said. */
+async function show(deps: DesktopDeps, at: { url: string; dataDir: string }): Promise<number> {
+  try {
+    await deps.openWindow({ ...at, title: WINDOW_TITLE });
+    return 0;
+  } catch (error) {
+    await failed(deps, `the window could not be opened: ${message(error)}`);
+    return 1;
+  }
+}
 
 export async function runDesktop(argv: string[], deps: DesktopDeps): Promise<number> {
   const args = parseDesktopArgs(argv);
@@ -258,6 +293,9 @@ export async function runDesktop(argv: string[], deps: DesktopDeps): Promise<num
           closeAfterLoad: true,
           trace,
         });
+      } catch (error) {
+        deps.error(`perch-desktop: smoke could not open a window: ${message(error)}`);
+        return 1;
       } finally {
         await laptop.stop();
       }
@@ -288,7 +326,8 @@ export async function runDesktop(argv: string[], deps: DesktopDeps): Promise<num
           defaultPreviewPort: previewPortFor(args.port),
         });
       } catch (error) {
-        deps.error(`perch-desktop: laptop mode could not start: ${message(error)}`);
+        // For the parent, which says it to the person (laptop-child.ts).
+        deps.log(JSON.stringify({ serve: "failed", reason: message(error) }));
         return 1;
       }
       deps.log(JSON.stringify({ serve: "ready", url: laptop.url, dataDir: laptop.dataDir }));
@@ -300,21 +339,20 @@ export async function runDesktop(argv: string[], deps: DesktopDeps): Promise<num
       await deps.postWindowClose(args.hwnd, args.afterMs);
       return 0;
     case "open":
-      await deps.openWindow({
-        url: args.url,
-        title: WINDOW_TITLE,
-        dataDir: deps.dataDirFrom(args.dataDir),
-      });
-      return 0;
+      return show(deps, { url: args.url, dataDir: deps.dataDirFrom(args.dataDir) });
     case "laptop": {
       const url = laptopUrl(args.port);
       const dataDir = deps.dataDirFrom(args.dataDir);
       if (await deps.isPerchAt(url)) {
         // A second launch, or `perch dev --port` on the same port: one server, one more window.
         deps.log(`perch-desktop: attaching to the Perch already at ${url}`);
-        await deps.openWindow({ url, title: WINDOW_TITLE, dataDir });
-        return 0;
+        return show(deps, { url, dataDir });
       }
+      let asked = false;
+      const stopped = deps.askedToStop().then(() => {
+        asked = true;
+        return 0;
+      });
       let laptop: LaptopHandle;
       try {
         laptop = await deps.startLaptop({
@@ -326,23 +364,28 @@ export async function runDesktop(argv: string[], deps: DesktopDeps): Promise<num
           defaultPreviewPort: previewPortFor(args.port),
         });
       } catch (error) {
-        // The data directory's lock names who holds it (ADR-0175): `perch dev` on another port,
-        // say. That sentence is the whole story; anything else gets the port as its likely cause.
-        deps.error(
-          IN_USE.test(message(error))
-            ? `perch-desktop: ${message(error)}`
-            : `perch-desktop: laptop mode could not start at ${url}: ${message(error)}\n` +
-                `  Is something else listening on port ${args.port}? Close it, or pass --port.`,
+        const why = message(error);
+        await failed(
+          deps,
+          ABOUT_PORT.test(why)
+            ? `laptop mode could not start at ${url}: ${why}\n` +
+                `  Is something else listening on port ${args.port}? Close it, or pass --port.`
+            : why,
         );
         return 1;
       }
       deps.log(`perch-desktop: ${laptop.url}\n  data: ${laptop.dataDir}`);
       try {
-        await deps.openWindow({ url: laptop.url, title: WINDOW_TITLE, dataDir: laptop.dataDir });
+        // Whichever is first: the window closed, or a signal, for which a window that is open is no
+        // reason to leave the database and the dev servers as a crash would.
+        if (asked) return 0;
+        return await Promise.race([
+          show(deps, { url: laptop.url, dataDir: laptop.dataDir }),
+          stopped,
+        ]);
       } finally {
         await laptop.stop();
       }
-      return 0;
     }
   }
 }

@@ -6,11 +6,10 @@
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { ownDataDir } from "@perch/cli/laptop";
 import iconRgba from "../assets/icon-128.rgba" with { type: "file" };
 import type { WindowRequest } from "./desktop.ts";
 import { selfCommand } from "./self.ts";
-
-export type OpenWindowOptions = WindowRequest & { width?: number; height?: number };
 
 /** Without a menu, macOS gives the app neither Cmd+Q nor the Edit shortcuts inside the webview. */
 const MAC_MENU = {
@@ -59,11 +58,35 @@ const MAC_MENU = {
 };
 
 /**
+ * Why the addon did not load. Its own sentence is about npm, for whoever installed it as a package;
+ * what the system said, that a library is not there, is somewhere among the causes.
+ */
+export function whyNoWebview(error: unknown): string {
+  const causes: Error[] = [];
+  for (let one = error; one instanceof Error && causes.length < 20; one = one.cause)
+    causes.push(one);
+  const missing = causes.find((one) =>
+    /cannot open shared object|\.so\b.*not found/.test(one.message),
+  );
+  if (!missing) return causes[0]?.message ?? String(error);
+  return `${missing.message}. The app needs WebKitGTK and libxdo: libwebkit2gtk-4.1-0 and libxdo3 on Debian and Ubuntu, webkit2gtk4.1 and libxdo on Fedora, webkit2gtk-4.1 and xdotool on Arch`;
+}
+
+/** The addon, which is loaded when a window is wanted and not before. */
+async function addon(): Promise<typeof import("@webviewjs/webview")> {
+  try {
+    return await import("@webviewjs/webview");
+  } catch (error) {
+    throw new Error(whyNoWebview(error), { cause: error });
+  }
+}
+
+/**
  * Loads the addon and the system webview it links; the message names the platform and the engine
  * version for --check (on Windows an empty version means no WebView2 runtime).
  */
 export async function checkWebview(): Promise<string> {
-  const mod = (await import("@webviewjs/webview")) as { getWebviewVersion?: () => string };
+  const mod = (await addon()) as { getWebviewVersion?: () => string };
   let version = "";
   try {
     version = mod.getWebviewVersion?.() ?? "";
@@ -92,14 +115,15 @@ type Created = {
 };
 
 async function createWindow(
-  options: OpenWindowOptions,
+  options: WindowRequest,
   trace: (line: string) => void,
 ): Promise<Created> {
-  const { Application } = await import("@webviewjs/webview");
+  const { Application } = await addon();
   trace("addon loaded");
   // The WebContext owns cookies, storage, and cache for every engine (on Windows it is the WebView2
   // user data folder, which must be writable, so never beside the executable).
   const dataDirectory = browsingDataDir(options.dataDir);
+  ownDataDir(options.dataDir);
   mkdirSync(dataDirectory, { recursive: true });
   const app = new Application();
   trace("application created");
@@ -117,7 +141,10 @@ async function createWindow(
   }
   const context = app.createWebContext({ dataDirectory });
   trace(`web context at ${dataDirectory}`);
-  const webview = win.createWebview({ url: options.url, webContext: context });
+  const webview = win.createWebview({
+    ...(options.html === undefined ? { url: options.url } : { html: options.html }),
+    webContext: context,
+  });
   trace(`webview created for ${options.url}`);
   return { app, win, webview };
 }
@@ -131,7 +158,7 @@ async function createWindow(
  * closes the window from a helper thread after `closeAfterMs`.
  */
 async function openWindowNative(
-  options: OpenWindowOptions,
+  options: WindowRequest,
   trace: (line: string) => void,
 ): Promise<OpenedWindow> {
   const { app, win } = await createWindow(options, trace);
@@ -160,7 +187,7 @@ async function openWindowNative(
 
 /** macOS and Linux: the addon's timer-driven pump, so the in-process server keeps serving. */
 async function openWindowPumped(
-  options: OpenWindowOptions,
+  options: WindowRequest,
   trace: (line: string) => void,
 ): Promise<OpenedWindow> {
   const { app, win, webview } = await createWindow(options, trace);
@@ -193,7 +220,7 @@ async function openWindowPumped(
     }, 16);
     // A webview that dropped the navigation requested at creation gets one more loadUrl after 1.5 s.
     const retry = setTimeout(() => {
-      if (done || navigated || loadStarted) return;
+      if (done || navigated || loadStarted || options.html !== undefined) return;
       trace(`no navigation yet: loading ${options.url} again`);
       webview.loadUrl(options.url);
     }, 1_500);
@@ -222,7 +249,7 @@ async function openWindowPumped(
 }
 
 /** Opens the window and resolves when it has been closed. */
-export function openWindow(options: OpenWindowOptions): Promise<OpenedWindow> {
+export function openWindow(options: WindowRequest): Promise<OpenedWindow> {
   const trace = options.trace ?? (() => {});
   return process.platform === "win32"
     ? openWindowNative(options, trace)

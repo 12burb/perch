@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { type Booted, boot } from "@perch/api/boot";
 import { loadEnv, urlHost } from "@perch/api/env";
 import { repoIndexJobHandlers } from "@perch/api/jobs";
+import { createLogger } from "@perch/api/logging";
 import { serve } from "@perch/api/server";
 import { REPO_INDEX_QUEUE } from "@perch/api/services/repo-index";
 import { createInProcessRunner } from "@perch/runner";
@@ -18,6 +19,7 @@ import { dataDirFrom, laptopLayout, webDistDir } from "./paths.ts";
 import { pgliteRuntime } from "./pglite-runtime.ts";
 import { webAssets } from "./web-assets.gen.ts";
 
+export { ownDataDir } from "./data-lock.ts";
 export { dataDirFrom } from "./paths.ts";
 
 export type LaptopOptions = {
@@ -41,6 +43,8 @@ export type LaptopOptions = {
   /** PERCH_PREVIEW_URL when browsers do not find that port at the public URL's own host. */
   previewUrl?: string;
   logLevel?: string;
+  /** Where the log goes when it is not stdout: a line at a time, as JSON. */
+  logTo?: { write(line: string): void };
 };
 
 export type Laptop = {
@@ -118,6 +122,9 @@ async function bootLaptop(
   }
   const booted = await boot({
     env,
+    ...(options.logTo
+      ? { log: createLogger({ level: env.logLevel, destination: options.logTo }) }
+      : {}),
     app: { webDist, ...(embedded ? { webAssets } : {}) },
     pglite: await pgliteRuntime(),
     // The public URL can be a port or a proxy that means nothing on this machine. (A host that is
