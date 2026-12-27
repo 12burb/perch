@@ -78,7 +78,7 @@ DELETE /api/workspaces/{ws}/bots/{bot}/tokens/{token}   # revoke
 | `files:write` | `files.upload` | nothing |
 | `tools:call` | `tools.call` — a connection's tools through the MCP gateway | nothing |
 | `sessions:open` | `sessions.open` — an agent session on a project | sessions ending |
-| `work:write` | `work.create` — an item on a project's board in the bot's workspace | items changing |
+| `work:write` | `work.create` — an item in the intake of a project in the bot's workspace | items changing |
 
 A scope that was not minted is **refused**, not quietly narrowed: the call answers `403` and says
 which scope it wanted. On the socket there is no call to refuse, so an event the token has no scope
@@ -104,8 +104,9 @@ All under `/api/bot/`, all with `Authorization: Bearer pbot_…`.
 | POST | `work.create` `{project, title, description?, type?, state?, priority?, thread_ts?}` | `work:write` |
 
 `work.create` answers `{ok, item: {id, identifier, project_id, title, type, state, priority,
-thread_ts}}`. The project is one of the bot's workspace (anything else is a `404`), `thread_ts`
-must be a message in a channel the bot is in, and the item's source is `bot`; the SDK has it as
+thread_ts}}`. The item waits in the project's [intake](./work.md#intake) and is on the board once
+somebody accepts it. The project is one of the bot's workspace (anything else is a `404`), `thread_ts`
+must be a message in a channel the bot is in, and the item's source is `intake`; the SDK has it as
 `bot.work.create(…)`.
 
 Three rules hold everywhere:

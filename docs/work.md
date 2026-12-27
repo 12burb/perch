@@ -23,19 +23,35 @@ request that finished it.
 
 ## Where they come from
 
-- **Typed in**, on the board in Work mode.
+- **Typed in**, on the board in Work mode. One line is enough: `fix login redirect @dawn p1 cycle:12`
+  is a title, who it is for (somebody in the workspace, or a bot, by their handle), how urgent it is
+  (`p1` to `p4`) and which cycle it is in (`12` finds *Cycle 12*; closed cycles do not count). A word
+  that names nobody and no cycle here stays in the title, and the line under the box says so. Without
+  a `cycle:` the item goes into the cycle and the module that are on screen.
 - **From a message.** Pass `thread_root_id` and the item remembers the conversation that started
   it, so the work and the talking stay one thing.
 - **From an agent**, over `/mcp/perch` (`work.create`, `work.update`; see
-  [the MCP gateway](./mcp-gateway.md)) or the Bot API's `POST /api/bot/work.create` with a
-  `work:write` token (see [the Bot API](./bot-api.md)). Either way the item's source is `bot`.
+  [the MCP gateway](./mcp-gateway.md)). It acts for the person whose token it has, so the item goes on
+  the board, with the source `bot`.
+- **From a bot**, over the Bot API's `POST /api/bot/work.create` with a `work:write` token (see
+  [the Bot API](./bot-api.md)). It waits in [intake](#intake) until somebody accepts it.
 
 ```
-POST /api/workspaces/{ws}/projects/{p}/work-items  {title, type?, priority?, thread_root_id?}
-GET  /api/workspaces/{ws}/projects/{p}/work-items?state&assignee&limit
+POST /api/workspaces/{ws}/projects/{p}/work-items  {title, type?, priority?, assignee?, labels?, cycle_id?, parent_id?, thread_root_id?, …}
+GET  /api/workspaces/{ws}/projects/{p}/work-items?view&state&assignee&cycle&module&type&label&q&due_from&due_to&order&direction&limit&cursor
 GET|PATCH /api/work-items/{id}
 POST /api/work-items/{id}/start-session  {engine?, prompt?}
 ```
+
+A list answers a page at a time (at most 500): `{items, total, next_cursor}`. `total` counts all of it;
+ask again with `cursor=<next_cursor>` until that is `null`. What is open comes first, urgent first and
+then oldest first, and after it what is finished, the latest first; `order` (`priority`, `created`,
+`updated`, `due`, `title`) and `direction` ask for another. `q` looks for words in the title, and
+`q=KEY-123` is that item. Everything in the query narrows, a saved view as well. The items of a list
+come without their descriptions, which are read with the item.
+
+An item that is refused, for a cycle that is not there or an estimate that is out of range, has not been
+made.
 
 ## Handing one to an agent
 
@@ -125,6 +141,10 @@ GET    /api/workspaces/{ws}/projects/{p}/merge-queue
 DELETE /api/workspaces/{ws}/projects/{p}/merge-queue/{entry}
 ```
 
+In Work mode, **Queue its branch** is on the card of an item in review and in every item's panel. It says
+where the branch is (waiting to land, landing, landed, or did not land and why) and takes it out again
+while it waits.
+
 A work item has to be the project's own, and a branch has one place in the queue however often it is
 queued. `DELETE` takes a branch out while it waits; one that is landing answers `409`.
 
@@ -189,10 +209,14 @@ comparison rather than an answer.
 
 ```
 POST /api/workspaces/{ws}/projects/{p}/races  {prompt, runners:[{engine,agent?}], work_item_id?}
-GET  /api/workspaces/{ws}/projects/{p}/races
+GET  /api/workspaces/{ws}/projects/{p}/races?work_item_id
 GET  /api/races/{id}
 POST /api/races/{id}/pick/{entrant}
 ```
+
+**Race several engines** in an item's panel starts one: what they are all asked (the item's own words,
+unless you change them), and an engine and an agent for each. The comparison, with a Pick on each row,
+stays in the panel under it.
 
 Two engines at least — one is a session, not a race — and eight at most, because past that nobody
 is comparing. Each entrant is an ordinary coding session on a branch of its own, so a race costs
@@ -223,13 +247,24 @@ and its checks, and a Pick on each while the race is open.
 
 ## The board
 
-Work mode shows one column per state, urgent first and then oldest first, with a card per item.
-Moving a card by hand is a select on the card rather than a drag, because a drag is a mouse and
-the board has to work on a phone. Columns scroll on their own and the board asks for at most 200
-items: past that, the answer is a filter rather than more cards.
+Work mode shows one column per state, urgent first and then oldest first (what is done or cancelled,
+the latest first), with a card per item. Moving a card by hand is a select on the card rather than a
+drag, because a drag is a mouse and the board has to work on a phone. Columns scroll on their own.
 
-The board is live. It subscribes to the workspace topic and refetches on any `work_item.*` event,
-so a card moves under you while an agent works. Everything that moves an item says so with one: a person,
+Each column is a list of its own and holds 50 items at first, with **Show more** under it for the
+next 50 and the whole number above it, so a project with thousands of items has all of them here. The
+api does the narrowing, by the view, the cycle, the module, and the words (or the `KEY-123`) in
+**Find**, and never only among the cards that happen to be loaded (ADR-0211).
+
+An item opens in the **panel** beside the board, from any list, a relation, or a link with `?item=`. There
+you change its title, type, state, priority, assignee, labels, parent, cycle, module, estimate and due
+date. Each is saved on its own: a list as you choose, a field when you leave it, press Enter or fold
+the panel. A field follows what somebody else changes until you type in it, and Escape takes your typing
+back.
+
+The board is live. It subscribes to the workspace topic and reads again on any `work_item.*` event,
+and so do the item in the panel, the burndown and the count in intake, so a card moves under you while
+an agent works. A cycle, a module or a view that somebody else adds appears the same way. Everything that moves an item says so with one: a person,
 its session, the merge queue, a race, and a cycle or a module being closed or removed.
 
 ## What a bot hears
@@ -268,29 +303,34 @@ workspace gets a `404` rather than a `403`: they do not learn the item is there 
 ## The other four layouts
 
 The board is one of five ways to look at the same rows (spec §4), and which one you are in is in
-the URL, so a link carries it:
+the URL, so a link carries it. Each reads a page at a time, like the board:
 
 | Layout | What it is for |
 |---|---|
 | **Board** | one column per state; where the agents are |
 | **List** | one line per item, top to bottom, windowed so a long backlog stays fast |
-| **Calendar** | a month of due dates; items with no date are not in it |
+| **Calendar** | the due dates of one month, this one to begin with, and buttons to the others; items with no date are not in it |
 | **Timeline** | a bar per item from when it was made to when it is due |
 | **Spreadsheet** | the rows with their properties beside them, columns chosen by the view |
 
 ## Cycles
 
-A cycle is a stretch of time with work in it. Make one in the sidebar, put items in it from an
-item's panel, and the cycle's **burndown** shows what was left each day — in items and in estimate
-points — against the straight line, with **who finished it**: an agent or a person.
+A cycle is a stretch of time with work in it. Make one in the sidebar, with the days it starts and ends
+if it has them, put items in it from an item's panel, and the cycle's **burndown** shows what was left
+each day — in items and in estimate points — against the straight line, with **who finished it**: an
+agent or a person. The line runs to the last day of the cycle. A cycle without dates starts on the day it
+was made, and one longer than ninety days shows the last ninety.
 
-Nothing about that is a snapshot somebody remembered to take. Each item records when it reached
-`done` or `cancelled`, so the line is counted from the items themselves and stays right when one
-comes back out of Done.
+While a cycle is open nothing about that is a snapshot somebody remembered to take. Each item records
+when it reached `done` or `cancelled`, so the line is counted from the items themselves and stays right
+when one comes back out of Done.
 
 **Closing a cycle moves work, it does not finish it.** `POST /api/cycles/{id}/close` puts
 everything unfinished into the cycle you name (or back to no cycle) and hands back the burndown the
-cycle ended on. That is why `PATCH` refuses `status: closed`: a status you can type would quietly
+cycle ended on. That chart is kept with the cycle, since what was carried over is not in it any more,
+and it is what the cycle shows from then on. A cycle that was closed before Perch kept them shows what
+is still in it. A cycle closes once, nothing is carried into a closed one, and one that is set back to
+`active` is counted from its items again. That is why `PATCH` refuses `status: closed`: a status you can type would quietly
 leave the work behind.
 
 ```
@@ -316,29 +356,34 @@ POST /api/workspaces/{ws}/views
 ```
 
 `GET .../work-items?view={id}` answers with exactly what the view is about, in the order it says,
-and hands the view back with the rows so the client draws the right layout. A view belongs to the
-person who made it; `shared: true` makes it the team's. A view with no `project_id` is the
+and hands the view back with the rows so the client draws the right layout. Anything else in the query
+narrows it further: a view of what is done with `state=backlog` is empty. A view belongs to the
+person who made it, who can delete it beside its name; `shared: true` makes it the team's. A view with no `project_id` is the
 workspace's and shows up whichever project is open.
 
 ## Intake
 
-Anything that arrives rather than being typed — a bot raising it, a form, a webhook — is created
-with `source: intake` and waits in the triage queue:
+What a bot raises over the Bot API is a request, not yet this team's work. It waits in the triage queue
+and is not on the board; until somebody accepts it nobody can move it, and no agent can be given it.
 
 ```
-GET  /api/workspaces/{ws}/projects/{p}/intake
+GET  /api/workspaces/{ws}/projects/{p}/intake?limit&cursor
 POST /api/work-items/{id}/intake/accept    {type?, cycle_id?}
 POST /api/work-items/{id}/intake/decline
 ```
 
 Accepting can change the type and land it in a cycle on the way in, which is §4's "convert".
 Declining cancels the item and keeps the row: what was asked for and turned down is worth being
-able to find.
+able to find. Each of the three is an event: `intake.received`, `intake.accepted`, `intake.declined`.
+
+The Bot API is the only way in so far. Webhooks, issues and schedules make no items, and what waits in
+intake is counted in Work's sidebar but is not in anybody's inbox (ADR-0211).
 
 ## Sub-items and relations
 
 An item can have a parent, one level deep — an epic and the things in it, rather than a tree nobody
-can read on a phone. Beside that, two items can be related:
+can read on a phone. An item that has sub-items cannot become one. Beside that, two items can be
+related:
 
 ```
 POST   /api/work-items/{id}/relations           {related_id, kind}
@@ -346,12 +391,24 @@ DELETE /api/work-items/{id}/relations/{kind}/{related}
 ```
 
 `kind` is `blocks`, `blocked_by`, `relates` or `duplicates`, and Perch writes both ends: an item
-that is blocked says so without anybody having entered it from that side.
+that is blocked says so without anybody having entered it from that side. Two items cannot block each
+other.
 
 ## The description
 
 An item's description is a document — headings, lists, bold — written in the panel and stored
 beside the plain text, so a bot reading `description` over the Bot API and a person reading it in
-Work mode see the same words. The editor is loaded when a panel is opened and never with the first
-paint (ADR-0145).
+Work mode see the same words. The two are one thing: a client that sends only words takes the older
+document away, and one that sends only `description_doc` gets its words as `description`. The words stop at
+100,000 characters and the document at a million. The editor is loaded when a panel is opened and never
+with the first paint (ADR-0145).
 
+**It has one truth, and your typing is yours.** An open panel shows what an agent, a script or somebody
+else writes as soon as it is there, until you type. What you type is kept when the panel folds or you
+open another card, and the page asks before it goes while any of it is unsaved. If somebody changes the
+description meanwhile, the panel shows theirs under yours and asks which one stays; nothing is saved
+until you choose (ADR-0211).
+
+A script can ask for the same care. An item answers with a `description_version`; send it back with the
+new description, and if the description is another one by then nothing is changed and the answer is a
+`409` whose details say `reason: "description_changed"`. Without it, the last writer wins.

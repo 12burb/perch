@@ -40,7 +40,7 @@ there is nothing else to install.
 | `bot.users` | `info` |
 | `bot.tools` | `call` — a connection's tools, through the MCP gateway, never its credential |
 | `bot.sessions` | `open` — an agent session on a project |
-| `bot.work` | `create` — an item on a project's board |
+| `bot.work` | `create` — an item in a project's intake, on its board once somebody accepts it |
 | `bot.on(event, handler)` | `message.created`, `app_mention`, `reaction.added`, `channel.joined`, `interaction.received`, `session.completed`, `work_item.updated` |
 | `bot.connect()` / `bot.disconnect()` | socket mode; `connect()` resolves once Perch has said hello |
 

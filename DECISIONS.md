@@ -8376,3 +8376,66 @@ an agent's own writes compare nothing. A file over 2 MiB has no version; it is r
 **Evidence.** `apps/runner/test/fs.test.ts`, `apps/api/test/project-fs.test.ts`,
 `apps/api/test/element-edit.test.ts`, `apps/api/test/repo-index.test.ts`, `apps/web/test/` (editor-store,
 disk-refresh, session-pane, unsaved, git-refresh, markdown) and `e2e/editor.e2e.ts` on both viewports.
+
+## ADR-0211: A list is asked for a page at a time, a description is one thing, and what arrives waits to be accepted
+
+**Status:** accepted; amends ADR-0129, ADR-0144 and ADR-0145 · **Task:** code review, work · **Spec:** §4 (Work), §5.5, §5.7, §6 (`cycles`), §7.1, §7.3, §7.5, §7.7
+
+**Context.** ADR-0129 capped the board at 200 rows and said that past it the answer is a filter. But what is
+finished counted, new items came last, and the browser did the filtering, on the 200 it had: after a few
+months what somebody had just added was in no layout and in no filter. ADR-0144 counts a burndown from the
+items, which holds until a cycle closes and hands the unfinished ones on; then every past cycle looked
+perfect. A description was two fields: an agent changed the words, people saw the document, and the
+next Save put the old one back. Intake, quick-add, the merge queue and race mode were described as part
+of Work mode, and nothing in Work mode led to them.
+
+**Decision.**
+
+- **Every list of items is a page**, with `total` and `next_cursor`, and only the api narrows and orders it.
+  The cursor holds the last row's sort key and is a place in one order: with another order it is a 422.
+  Each order ends in the item's number, so no two rows share a place. A board is one list per column. A
+  finished item sorts after every open one, by the day it was finished. No list has descriptions.
+- **A description is one thing with two forms.** Words written alone remove the document, and a document alone
+  brings its words. `description_version` is a hash of what is stored; a patch that sends one is refused
+  with 409 `description_changed` when it is another by then, compared in the update itself. Without one the
+  last writer wins, as ADR-0145 had it: agents and scripts write as they did. In the panel ADR-0207's rule
+  holds: what is typed is kept per item in the tab's memory, counts for the page's leave question, and
+  somebody else's change is asked about.
+- **A cycle keeps the chart it closed on**, in `cycles.closing` (migration 0043). A snapshot is right exactly there:
+  the day is over, and the items go elsewhere. An open cycle is still counted from its items. Closing is
+  one transaction, happens once, and nothing is carried into a closed cycle. Setting a closed one back to
+  `active` drops the chart. The ideal line runs from the cycle's first day to its last; a cycle without
+  dates starts when it was made, and a long one shows its last ninety days.
+- **What a bot raises waits in intake.** `/api/bot/work.create` is how something outside asks for work, and a
+  person decides whether it is any. Until then the item is on no list but intake's, nobody moves it, and
+  no agent or race takes it. `/mcp/perch` stays on the board: it acts for the person whose token it has.
+- **Where an item is planned is checked before it is written**, for a new one too: a refusal makes nothing.
+- **Quick-add takes what it knows and says what it does not.** `@name`, `p1` to `p4` and `cycle:` count
+  once each; a word that names nothing here stays in the title and is named under the box. Refusing the line
+  would refuse titles like "bump @types/node".
+- **The queue and races are reached from the item**, over the routes that exist: queueing its branch, where that
+  branch is, and a race with its comparison, which until now was only in the thread of an item that had one.
+
+**Rejected.** Reading a project's items whole and filtering in the browser: it is quick until it is not. Offsets
+in place of a cursor: a board moves while it is read, and rows would be skipped. Refusing every description
+patch that says no version: it would break each agent and script that writes one. A live document that
+two people type in at once: a merge engine, for a field most items never fill.
+
+**What is left.**
+
+- Spec §5.7's other ways in, `/task`, a reaction, webhooks, issues and schedules, make no items, and intake
+  puts nothing in the approval inbox. Its count is in Work's sidebar.
+- Of spec §4's detail page, the activity tabs and comments on an item are not built, nor is an engine and a
+  model as an assignee; and a list has no choice of columns or grouping in the app, only what a saved view
+  was given over the API.
+- A cycle that closed before this has no kept chart and shows what is still in it.
+- A search matches titles, not descriptions.
+- What is typed and not saved is in one tab's memory. Closing the tab asks first, and then it is gone.
+
+**Spec deviations.** `cycles.closing` is additive to §6; `cursor`, `q`, `due_from`, `due_to`, `order`,
+`direction`, `total`, `next_cursor` and `description_version` to §7.1, where a list's items have no
+description any more; `work_item_id` on the list of races.
+
+**Evidence.** `apps/api/test/planning.test.ts`, `apps/api/test/bot-api.test.ts`, `apps/api/test/races.test.ts`,
+`apps/web/test/item-panel.test.tsx`, `apps/web/test/work-project.test.ts`, `apps/web/test/unsaved.test.ts`, and
+`e2e/work.e2e.ts` at both widths. The paging and the guarded updates were also run on Postgres 16.
