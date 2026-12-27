@@ -122,6 +122,13 @@ export function Sheet(
         <RadixDialog.Content
           {...(props.description ? {} : { "aria-describedby": undefined })}
           onCloseAutoFocus={onCloseAutoFocus}
+          data-sheet=""
+          // Inside is what is inside on the page: what the shell shows in a sheet is drawn elsewhere
+          // in its tree (`useRegion`), which is what Radix goes by.
+          onInteractOutside={(event) => {
+            const { target } = event.detail.originalEvent;
+            if (target instanceof Element && target.closest("[data-sheet]")) event.preventDefault();
+          }}
           className={cn(
             "fixed z-50 flex flex-col bg-surface text-fg shadow-lg focus:outline-none",
             side === "left" && "inset-y-0 left-0 w-[min(320px,85vw)] border-r border-border",

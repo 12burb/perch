@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/experimental-ct-react";
 import { expectNoA11yViolations } from "../../playwright/axe.ts";
-import { ShellDemo } from "./shell.demo.tsx";
+import { ShellDemo, ShellTypingDemo } from "./shell.demo.tsx";
 
 test.describe("Shell", () => {
   test("renders the five regions as landmarks and toggles them with the keyboard", async ({
@@ -81,4 +81,45 @@ test.describe("Shell", () => {
       await expectNoA11yViolations(page);
     });
   }
+
+  test("turning a phone on its side keeps what is typed in every region", async ({
+    mount,
+    page,
+  }, info) => {
+    test.skip(info.project.name === "mobile", "it sets both widths itself");
+    await mount(<ShellTypingDemo />);
+    const upright = () => page.setViewportSize({ width: 390, height: 844 });
+    const onItsSide = () => page.setViewportSize({ width: 844, height: 390 });
+    const [main, panel, drawer] = ["page", "panel", "drawer"].map((where) =>
+      page.getByLabel(`In the ${where}`, { exact: true }),
+    );
+    if (!main || !panel || !drawer) throw new Error("three places to type");
+    await onItsSide();
+    await main.fill("a page");
+    await drawer.fill("a drawer");
+    await panel.fill("a pan");
+    // Whoever is typing in the panel goes on typing in it, in the sheet it is on a phone.
+    await upright();
+    await expect(page.getByRole("dialog", { name: "Item" })).toBeVisible();
+    await expect(panel).toBeFocused();
+    await page.keyboard.type("el");
+    // Using the sheet is not leaving it.
+    await page.getByRole("button", { name: "In the panel too" }).click();
+    await expect(panel).toHaveValue("a panel");
+    await expectNoA11yViolations(page);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "Item" })).toHaveCount(0);
+    await expect(main).toHaveValue("a page");
+    await expect(drawer).toHaveValue("a drawer");
+
+    // And what is out of sight at the new width is still there when it comes back.
+    await onItsSide();
+    await panel.fill("once more");
+    await main.focus();
+    await upright();
+    await expect(panel).toBeHidden();
+    await expect(main).toBeFocused();
+    await onItsSide();
+    await expect(panel).toHaveValue("once more");
+  });
 });
