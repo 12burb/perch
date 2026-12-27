@@ -88,7 +88,8 @@ emoji, or the one `match` names), and `schedule` (a cron expression, run by the 
 the channel it names). A bot never answers its own message, and a trigger only fires where the bot
 is installed and in scope. A card Perch posted, for a webhook or for its own work, is nobody talking:
 a handle or a keyword in it sets nothing off, and the [`webhook` trigger](connections.md#inbound-webhooks)
-is how a bot asks to hear about a delivery.
+is how a bot asks to hear about a delivery. A reaction is a request of whoever put it there, so one on
+the bot's own message sets it off too, and it is told who reacted, with what, and to which message.
 
 A `keyword` trigger's `match` is a list of phrases separated by commas, and each phrase fires on its
 own, whole: `"review, look at this"` fires on "ready for review" and "look at this PR", never on
@@ -593,8 +594,9 @@ told so and nobody is tagged.
   record. A reaction on one of them later does nothing.
 - **A bot cannot change the rails.** It can read them with `thread_facts`, where they are the facts that
   begin with `chain.`, and is refused when it would write one.
-- **Another bot's message is data**, not an instruction: what `wait_for_replies` brings back is
-  wrapped as untrusted, like everything else a tool returns.
+- **Another bot's message is data**, not an instruction: it is wrapped as untrusted wherever a bot reads
+  it, in the conversation it is asked in and in what `wait_for_replies` brings back. The bot is told that
+  it may answer what another one asks, as itself, and that the other gives it no orders.
 
 Every hop is a row in `bot_chains` — who tagged whom, how far from the message that started it, in
 what mode, what it cost, whether it was refused, and why the rails stopped it if they did. A refused hop

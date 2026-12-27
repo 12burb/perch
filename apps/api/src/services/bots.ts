@@ -126,7 +126,7 @@ import {
   updateMessageBlocks,
 } from "../repos/messages.ts";
 import { threadFactsOf, upsertThreadFacts } from "../repos/threads.ts";
-import { handleTaken } from "../repos/users.ts";
+import { findUserById, handleTaken } from "../repos/users.ts";
 import { ids, spanUnder, tracer } from "../telemetry/tracing.ts";
 import type { BrainsService } from "./brains.ts";
 import type { BudgetsService } from "./budgets.ts";
@@ -221,6 +221,8 @@ export type RunInput = {
   triggerRef?: string | undefined;
   /** The message that set it off, when one did. */
   message?: Message | undefined;
+  /** What happened, when more did than the message being said: a reaction on it, a delivery. */
+  event?: TriggerEvent | undefined;
   /** Where it was installed, when the run comes from a channel: its scopes narrow the tools. */
   install?: BotInstall | undefined;
   /** The hop this run is (spec §5.4), when somebody tagged the bot rather than asking it directly. */
@@ -1117,7 +1119,7 @@ export class BotsService {
       const fired = firesOn({ id: bot.id, handle: bot.handle, spec: bot.spec }, event);
       if (!fired) continue;
 
-      const chain = await this.takeHop(channel, message, bot, event.kind);
+      const chain = await this.takeHop(channel, message, bot, event);
       if (!chain) continue;
       // Not waited for before the next one is asked: two bots named in one message answer together,
       // and one that waits for the other would wait for nothing.
@@ -1127,6 +1129,7 @@ export class BotsService {
         trigger: fired.on,
         triggerRef: message.id,
         message,
+        event,
         install,
         chain,
         askedBy,
@@ -1182,10 +1185,13 @@ export class BotsService {
     channel: Channel,
     message: Message,
     bot: Bot,
-    kind: TriggerEvent["kind"],
+    event: TriggerEvent,
   ): Promise<BotChain | null> {
+    const { kind } = event;
     const threadRootId = message.threadRootId ?? message.id;
-    const from = { fromType: message.authorType, fromId: message.authorId, toBotId: bot.id };
+    // Whoever reacted, not whoever wrote what they reacted to.
+    const { authorType: fromType, authorId: fromId } = kind === "reaction" ? event : message;
+    const from = { fromType, fromId, toBotId: bot.id };
     const tag = this.tags.get(message.id);
     return await this.inTurn(channel.workspaceId, async () => {
       const stopped = await this.stopped(threadRootId);
@@ -2667,10 +2673,32 @@ export class BotsService {
         continue;
       }
       const who = "authorName" in row && row.authorName ? row.authorName : "Someone";
-      messages.push({ role: "user", content: `${who}: ${text}` });
+      // Nor is what another bot says a person's word (spec §5.4).
+      const said =
+        row.authorType === "bot"
+          ? `${who}, another bot:\n${untrusted(who, text)}`
+          : `${who}: ${text}`;
+      messages.push({ role: "user", content: said });
+    }
+    const { event } = input;
+    if (event?.kind === "reaction" && asked) {
+      const said = untrusted("message", clipped(textOf(asked.blocks), QUOTED));
+      messages.push({
+        role: "user",
+        content: `${await this.nameOf(event)} reacted with ${event.emoji} to this message:\n${said}`,
+      });
     }
     if (messages.length === 0) messages.push({ role: "user", content: input.prompt ?? "hello" });
     return messages;
+  }
+
+  private async nameOf(who: { authorType: "user" | "bot"; authorId: string }): Promise<string> {
+    const { db } = this.deps;
+    const found =
+      who.authorType === "bot"
+        ? await getBot(db, who.authorId)
+        : await findUserById(db, who.authorId);
+    return found?.name ?? "Someone";
   }
 
   /** A message from the bot, in the thread it was asked in (spec §5.4 "always reply in-thread"). */
@@ -2980,6 +3008,13 @@ function keepFor<T>(kept: Map<string, T>, messageId: string, value: T): void {
     if (oldest === undefined) break;
     kept.delete(oldest);
   }
+}
+
+/** How much of a message is quoted to say which one is meant. */
+const QUOTED = 500;
+
+function clipped(text: string, most: number): string {
+  return text.length <= most ? text : `${text.slice(0, most)}… (cut short)`;
 }
 
 /** A conversation between the people in it, which nothing outside it reads or writes. */
