@@ -90,6 +90,45 @@ describe("cutting a repository into chunks", () => {
     expect(chunkFile("empty.ts", "   \n  ")).toEqual([]);
   });
 
+  test("what is longer than the limit goes on in the next chunk, and nothing is left out", () => {
+    const method = (i: number) => `  method${i}() {\n    return ${i}; // ${"x".repeat(20)}\n  }\n`;
+    const body = (each: (i: number) => string) => Array.from({ length: 200 }, (_, i) => each(i));
+    const big = `export class Big {\n${body(method).join("")}}\n`;
+    const section = `# Notes\n\n${body((i) => `Paragraph number${i} of a long section.\n`).join("\n")}`;
+    // No declaration in it, and lines so long that sixty of them are more than a chunk holds.
+    const table = body((i) => `row${i}: ${"y".repeat(100)}`).join("\n");
+    for (const [path, source, kind, last] of [
+      ["src/big.ts", big, "symbol", "method199"],
+      ["NOTES.md", section, "doc", "number199"],
+      ["data.yaml", table, "chunk", "row199"],
+    ] as const) {
+      const lines = source.split("\n");
+      const chunks = chunkFile(path, source);
+      expect(chunks.length).toBeGreaterThan(1);
+      expect(chunks.every((one) => one.kind === kind)).toBe(true);
+      expect(new Set(chunks.map((one) => one.symbol)).size).toBe(1);
+      const seen = new Set<number>();
+      for (const { startLine, endLine, content } of chunks) {
+        expect(content.length).toBeLessThanOrEqual(4_004);
+        // The lines it names are the lines it holds.
+        expect(content.replace(/\n\.\.\.$/, "")).toBe(
+          lines
+            .slice(startLine - 1, endLine)
+            .join("\n")
+            .trim(),
+        );
+        for (let at = startLine; at <= endLine; at++) seen.add(at);
+      }
+      expect(lines.every((line, at) => !line.trim() || seen.has(at + 1))).toBe(true);
+      expect(chunks.at(-1)?.content).toContain(last);
+    }
+    // One line can be longer than a chunk by itself: a minified file is a single one.
+    const minified = `const a=1;${"b();".repeat(2_000)}lastCall();`;
+    const pieces = chunkFile("app.js", minified);
+    expect(pieces.every((one) => one.startLine === 1 && one.endLine === 1)).toBe(true);
+    expect(pieces.map((one) => one.content.replace(/\n\.\.\.$/, "")).join("")).toBe(minified);
+  });
+
   test("a chunk longer than the limit is cut rather than dropped", () => {
     const long = `export function big() {\n${"  // padding\n".repeat(2000)}}`;
     const chunks = chunkFile("big.ts", long, { maxChars: 500 });
