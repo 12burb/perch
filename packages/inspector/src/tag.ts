@@ -60,7 +60,7 @@ function openingElements(code: string, file: string): TreeNode[] | null {
   try {
     tree = parse(code, {
       sourceType: "module",
-      plugins: ["jsx", types, "decorators-legacy"],
+      plugins: ["jsx", types, "decorators-legacy", "decoratorAutoAccessors"],
       allowUndeclaredExports: true,
     }).program;
   } catch {

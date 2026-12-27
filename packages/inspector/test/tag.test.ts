@@ -113,7 +113,8 @@ describe("tagging elements with where they came from", () => {
   });
 
   test("lines are counted as an editor counts them, and decorators are no obstacle", () => {
-    const code = "@observer\r\nclass A extends B {\r\n  render = () => <p>é</p>;\r\n}\r\n";
+    const code =
+      "@observer\r\nclass A extends B { @state accessor x = 1;\r\n  render = () => <p>é</p>;\r\n}\r\n";
     expect(tagSource(code, { file: "a.tsx" }).code).toContain(
       `=> <p ${SOURCE_ATTRIBUTE}="a.tsx:3:18">`,
     );
