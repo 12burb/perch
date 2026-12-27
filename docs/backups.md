@@ -168,5 +168,7 @@ A backup nobody has restored is a hope. CI restores one on every push, in both m
 
 ## What is not here yet
 
-Backups to S3 rather than a local directory, a copy of members' homes, encryption of the backup itself, and a restore that merges rather than replaces. The retention is a
+Backups to S3 rather than a local directory, a copy of members' homes, encryption of the backup itself,
+and a restore that merges rather than replaces. Uploaded files are not kept in a bucket either: they are
+in `PERCH_FILES_DIR`, on this host, so copy the backups off it. The retention is a
 count, not a policy: seven directories, not "a daily for a week and a monthly for a year".

@@ -207,6 +207,28 @@ describe("laptop mode (task 0.14)", () => {
     }
   }, 60_000);
 
+  test("the public URL is the environment's when no flag names one", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "perch-laptop-url-"));
+    const before = process.env.PERCH_PUBLIC_URL;
+    process.env.PERCH_PUBLIC_URL = "https://perch.example.com";
+    const urlOf = async (options: { publicUrl?: string }) => {
+      const laptop = await startLaptop({ ...options, dataDir: dir, port: 0, logLevel: "silent" });
+      try {
+        return laptop.booted.env.publicUrl;
+      } finally {
+        await laptop.stop();
+      }
+    };
+    try {
+      expect(await urlOf({})).toBe("https://perch.example.com");
+      expect(await urlOf({ publicUrl: "http://perch.lan" })).toBe("http://perch.lan");
+    } finally {
+      if (before === undefined) delete process.env.PERCH_PUBLIC_URL;
+      else process.env.PERCH_PUBLIC_URL = before;
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 60_000);
+
   test("previews have a port of their own, and a second Perch finds itself another", async () => {
     const own = mkdtempSync(join(tmpdir(), "perch-previews-"));
     // Something of this machine's on the port previews would have had.

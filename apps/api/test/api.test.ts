@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { Writable } from "node:stream";
 import { createPerchClient } from "@perch/api-client";
 import { errorResponseSchema } from "@perch/events";
 import type { Booted } from "../src/boot.ts";
 import { API_VERSION } from "../src/context.ts";
-import { loadEnv } from "../src/env.ts";
+import { loadEnv, UNUSED_SETTINGS } from "../src/env.ts";
+import { createLogger } from "../src/logging.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 let booted: Booted;
@@ -91,7 +93,6 @@ describe("apps/api skeleton (task 0.7)", () => {
     });
     expect(laptop.mode).toBe("laptop");
     expect(laptop.runner.mode).toBe("inprocess");
-    expect(laptop.allowLoopbackRedirects).toBe(true);
     expect(laptop.sessionSecret.length).toBeGreaterThan(20);
     expect(() => loadEnv({ DATABASE_URL: "postgres://x/y" })).toThrow(/PERCH_PUBLIC_URL/);
     expect(() =>
@@ -107,8 +108,42 @@ describe("apps/api skeleton (task 0.7)", () => {
     expect(team.publicUrl).toBe("https://perch.example.test");
     expect(team.runner.mode).toBe("docker");
     expect(team.telemetry).toBe(true);
-    expect(team.allowLoopbackRedirects).toBe(false);
   });
+
+  test("a setting that does nothing is said to at boot, and every one that is read does something", async () => {
+    const lines: string[] = [];
+    const destination = new Writable({
+      write(chunk, _encoding, done) {
+        lines.push(String(chunk));
+        done();
+      },
+    });
+    const app = await bootTestApp(
+      { PERCH_S3_BUCKET: "uploads", PERCH_DEFAULT_LOCALE: "de", PERCH_FLAGS: "cli_harness" },
+      { setup: false, log: createLogger({ level: "warn", destination }) },
+    );
+    await app.close();
+    const warned = lines.join("");
+    expect(warned).toContain("PERCH_S3_BUCKET");
+    expect(warned).toContain("PERCH_DEFAULT_LOCALE");
+    expect(warned).not.toContain("PERCH_FLAGS");
+
+    // Whatever the environment is turned into has somebody who asks for it.
+    const src = resolve(import.meta.dir, "..", "src");
+    const code = [...new Bun.Glob("**/*.ts").scanSync(src)]
+      .filter((path) => path !== "env.ts")
+      .map((path) => readFileSync(resolve(src, path), "utf8"))
+      .join("\n");
+    const unread = Object.keys(booted.env).filter(
+      (key) => !new RegExp(`[.?]${key}\\b|\\b${key}\\b[^:]*\\} = `).test(code),
+    );
+    // But for the data directory, which env.ts asks itself: the key and the files are under it.
+    expect(unread).toEqual(["dataDir"]);
+
+    // And the file operators copy offers none of them.
+    const example = readFileSync(resolve(src, "..", "..", "..", ".env.example"), "utf8");
+    for (const name of UNUSED_SETTINGS) expect(example).not.toContain(`${name}=`);
+  }, 30_000);
 });
 
 describe("the web app is served the same from a directory and from the binary (task 0.15)", () => {

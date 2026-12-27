@@ -26,7 +26,7 @@ export type LaptopOptions = {
   port?: number;
   /** Address to bind (default 127.0.0.1). */
   host?: string;
-  /** PERCH_PUBLIC_URL when it differs from http://<host>:<port>. */
+  /** PERCH_PUBLIC_URL when it differs from http://<host>:<port>; unset, the environment's own. */
   publicUrl?: string;
   /** PERCH_PREVIEW_DOMAIN: previews get a hostname each instead of a path (spec §5.6). */
   previewDomain?: string;
@@ -94,7 +94,9 @@ async function bootLaptop(
   // Port 0 asks the OS for a free port; the env needs a real number, so PERCH_PUBLIC_URL is set after.
   const envPort = requestedPort === 0 ? 3000 : requestedPort;
   const publicUrl =
-    options.publicUrl ?? `http://${host === "0.0.0.0" ? "localhost" : host}:${envPort}`;
+    options.publicUrl ??
+    (process.env.PERCH_PUBLIC_URL || undefined) ??
+    `http://${host === "0.0.0.0" ? "localhost" : host}:${envPort}`;
   const env = loadEnv({
     ...process.env,
     DATABASE_URL: layout.databaseUrl,

@@ -14,8 +14,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { databaseIsEmpty, schema } from "@perch/db";
+import { generateMasterKey } from "@perch/vault";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { loadEnv } from "../src/env.ts";
 import { silentLogger } from "../src/logging.ts";
 import { authenticateRunnerToken, removeRunner } from "../src/services/runners.ts";
 import { completeSetup, instanceId } from "../src/services/setup.ts";
@@ -175,6 +177,8 @@ function config(overrides: Partial<SupervisorConfig> = {}): SupervisorConfig {
     network: undefined,
     volumeRoots: roots,
     aliveFile: join(volumes, "alive"),
+    engines: loadEnv({ PERCH_MASTER_KEY: generateMasterKey(), PERCH_ACP_AGENT: "goose" }).runner
+      .engines,
     ...overrides,
   };
 }
@@ -246,6 +250,7 @@ describe("supervisor (task 1.2)", () => {
     ]);
     expect(containerA.spec.network).toBe("perch_default");
     expect(docker.volumes.has("perch_runner_homes")).toBe(true);
+    expect(containerA.spec.env.PERCH_ACP_AGENT).toBe("goose");
     const containerB = docker.containers.get(b.containerId);
     expect(containerB?.spec.env.PERCH_RUNNER_TOKEN).not.toBe(
       containerA.spec.env.PERCH_RUNNER_TOKEN,

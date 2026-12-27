@@ -185,8 +185,6 @@
   "settings.readOnly": "Only owners and admins can change these.",
   "settings.handle": "Handle",
   "settings.handleHint": "2–32 lowercase letters, digits, or dashes.",
-  "settings.locale": "Locale",
-  "settings.timezone": "Time zone",
   "settings.appearance": "Appearance",
   "settings.memberName": "Member",
   "settings.role": "Role",

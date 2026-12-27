@@ -107,7 +107,7 @@ the others for that address, and an invite never gives more than its sender coul
   and the merge queue picks up where it was within a minute (ADR-0165, ADR-0177, ADR-0205). Only the
   `api` entrypoint does this: the `supervisor`, a separate `worker`, and `backup`/`restore` boot beside
   a running api and leave its work alone.
-- Coming from v0.5.0 or earlier: the first start makes two indexes, one on `messages` and one on
+- Coming from v0.4.0 or earlier: the first start makes two indexes, one on `messages` and one on
   `audit_log`, before the api answers: about a second for every million rows on ordinary hardware. While
   one is made its table can be read and not written, which only matters to an api or a `worker` of the
   old version that is still running beside the new one: its posts wait that long, and are not lost.

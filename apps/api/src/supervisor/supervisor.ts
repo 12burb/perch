@@ -83,6 +83,8 @@ export type SupervisorConfig = {
   homesVolume: string | undefined;
   projectsVolume: string | undefined;
   network: string | undefined;
+  /** The engine settings a container's runner reads (PERCH_ACP_AGENT and its like). */
+  engines?: Record<string, string>;
   /** Overrides the image entrypoint (the Docker test runs a stock image). */
   cmd?: string[];
   /** How often idle containers are looked for. */
@@ -123,6 +125,7 @@ export function supervisorConfigFromEnv(env: {
     homesVolume: string | undefined;
     projectsVolume: string | undefined;
     network: string | undefined;
+    engines: Record<string, string>;
   };
   publicUrl: string;
 }): SupervisorConfig {
@@ -135,6 +138,7 @@ export function supervisorConfigFromEnv(env: {
     homesVolume: env.runner.homesVolume,
     projectsVolume: env.runner.projectsVolume,
     network: env.runner.network,
+    engines: env.runner.engines,
   };
 }
 
@@ -361,6 +365,7 @@ export function createSupervisor(deps: SupervisorDeps) {
         [RUNNER_LABELS.runner]: runner.id,
       },
       env: {
+        ...config.engines,
         PERCH_API_URL: config.apiUrl,
         PERCH_RUNNER_TOKEN: token,
         PERCH_RUNNER_NAME: runner.name,

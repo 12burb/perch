@@ -16,7 +16,7 @@ function ProfileSettings() {
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const update = useMutation({
-    mutationFn: async (body: { name: string; handle: string; locale: string; tz: string }) =>
+    mutationFn: async (body: { name: string; handle: string }) =>
       unwrap(await api.PATCH("/api/me", { body })),
     onSuccess: () => {
       setError(null);
@@ -33,8 +33,6 @@ function ProfileSettings() {
     update.mutate({
       name: String(data.get("name") ?? "").trim(),
       handle: String(data.get("handle") ?? "").trim(),
-      locale: String(data.get("locale") ?? "en").trim(),
-      tz: String(data.get("tz") ?? "UTC").trim(),
     });
   }
 
@@ -75,22 +73,6 @@ function ProfileSettings() {
                   pattern="[a-z0-9][a-z0-9-]*"
                   autoComplete="username"
                 />
-              )}
-            </Field>
-            <Field id="locale" label={t("settings.locale")}>
-              {(control) => (
-                <Input
-                  {...control}
-                  name="locale"
-                  defaultValue={me.locale}
-                  required
-                  maxLength={16}
-                />
-              )}
-            </Field>
-            <Field id="tz" label={t("settings.timezone")}>
-              {(control) => (
-                <Input {...control} name="tz" defaultValue={me.tz} required maxLength={64} />
               )}
             </Field>
             <div className="flex items-center gap-3">

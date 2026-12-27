@@ -132,6 +132,12 @@ export type Booted = Deps & {
 export async function boot(options: BootOptions = {}): Promise<Booted> {
   const env = options.env ?? loadEnv();
   const log = options.log ?? createLogger({ level: env.logLevel, pretty: env.logPretty });
+  if (env.unusedSettings.length > 0) {
+    log.warn(
+      { settings: env.unusedSettings },
+      "these settings do nothing in this version; files are kept in PERCH_FILES_DIR",
+    );
+  }
   // Traces, when there is somewhere to send them (spec §8; task 3.22). Off is the default.
   const tracing = await startTracing(env, log);
   const db = await createDb({
