@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { getEventListeners } from "node:events";
-import { type DbHandle, schema } from "@perch/db";
+import { type DbHandle, errorText, schema } from "@perch/db";
 import { createPostgresTestDb, createTestDb } from "@perch/db/testing";
+import { sql } from "drizzle-orm";
 import {
   abortableSleep,
   backoffMs,
@@ -409,6 +410,12 @@ function queueSuite(name: string, open: () => Promise<DbHandle | null>) {
           expect(text).toContain('insert into "jobs"');
           expect(text).not.toContain("salary");
         }
+        // The database quotes a value that is not what the column takes.
+        const quoted = errorText(
+          await db.execute(sql`select ${"the salary list"}::uuid`).catch((e) => e),
+        );
+        expect(quoted).toContain("invalid input syntax for type uuid");
+        expect(quoted).not.toContain("salary");
       } finally {
         printed.mockRestore();
       }

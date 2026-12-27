@@ -53,7 +53,9 @@ export function errorText(error: unknown): string {
   if (!isQueryError(error)) {
     return withoutParams(error instanceof Error ? error.message : String(error));
   }
-  const why = error.cause instanceof Error ? errorText(error.cause) : "the query failed";
+  let why = error.cause instanceof Error ? errorText(error.cause) : "the query failed";
+  // `invalid input syntax for type uuid: "…"`: the reason quotes the value that was refused.
+  for (const value of error.params) why = why.replaceAll(`"${value}"`, "a value");
   if (!error.message.startsWith(STATEMENT)) return withoutParams(error.message);
   const statement = error.query.replace(/\s+/g, " ").trim();
   const shown =
