@@ -16,6 +16,7 @@ import { ChannelTranscript } from "../src/chat/transcript.tsx";
 import { api, RequestFailed } from "../src/lib/api.ts";
 import {
   type BotRow,
+  botsQuery,
   channelMembersQuery,
   channelsQuery,
   type MessageRow,
@@ -73,6 +74,7 @@ class FakePerch {
       id: idOf(this.count),
       channel_id: C,
       thread_root_id: null,
+      in_channel: false,
       author_type: "user",
       author_id: ROBIN,
       author_name: "Robin",
@@ -123,13 +125,21 @@ class FakePerch {
       return undefined;
     }
     if (path.endsWith("/channels/{channel}/messages") && method === "POST") {
-      const body = init.body as { text: string; thread_root_id?: string; client_id?: string };
+      const body = init.body as {
+        text: string;
+        blocks?: MessageRow["blocks"];
+        thread_root_id?: string;
+        in_channel?: boolean;
+        client_id?: string;
+      };
       await this.post();
       const made = this.add({
         text: body.text,
+        ...(body.blocks ? { blocks: body.blocks } : {}),
         author_id: DANA,
         author_name: "Dana",
         thread_root_id: body.thread_root_id ?? null,
+        in_channel: body.in_channel ?? false,
       });
       const id = `${made.id.slice(0, 19)}${body.client_id?.slice(19) ?? made.id.slice(19)}`;
       return this.change(made.id, { id });
@@ -167,7 +177,9 @@ class FakePerch {
       limit?: number;
     };
     const all = this.rows
-      .filter((row) => row.thread_root_id === (thread ? at.message : null))
+      .filter((row) =>
+        thread ? row.thread_root_id === at.message : !row.thread_root_id || row.in_channel,
+      )
       .filter((row) => (!before || row.id < before) && (!after || row.id > after));
     const page = after ? all.slice(0, limit) : all.slice(-limit);
     return thread && !before && !after ? [this.find(at.message ?? ""), ...page] : page;
@@ -179,12 +191,16 @@ let perch: FakePerch;
 class QuietSocket extends EventTarget {
   static readonly OPEN = 1;
   static last: QuietSocket | null = null;
+  /** What the page has said on it, once a test has opened it. */
+  static said: { op: string; channelId?: string; threadRootId?: string }[] = [];
   readyState = 0;
   constructor() {
     super();
     QuietSocket.last = this;
   }
-  send(): void {}
+  send(data: string): void {
+    QuietSocket.said.push(JSON.parse(data));
+  }
   close(): void {}
 }
 let seq = 0;
@@ -199,8 +215,17 @@ const created = (row: MessageRow) =>
   hear("message.created", {
     channelId: C,
     messageId: row.id,
+    authorId: row.author_id,
     ...(row.thread_root_id ? { threadRootId: row.thread_root_id } : {}),
+    ...(row.in_channel ? { inChannel: true } : {}),
   });
+/** Somebody is writing: said on the channel's own topic, and on no other. */
+function writes(memberId: string, threadRootId?: string): void {
+  seq += 1;
+  const payload = { workspaceId: W, channelId: C, memberType: "user", memberId, threadRootId };
+  const envelope = { type: "typing", topic: `channel:${C}`, seq, ts: "", payload };
+  QuietSocket.last?.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(envelope) }));
+}
 
 const methods = ["GET", "POST", "PATCH", "DELETE"] as const;
 const real = {
@@ -274,7 +299,10 @@ async function settled(): Promise<void> {
 }
 
 /** Renders a tree with the queries that are not what these tests are about already answered. */
-async function open(tree: ReactNode): Promise<Mounted> {
+async function open(
+  tree: ReactNode,
+  ...known: (readonly [readonly unknown[], unknown])[]
+): Promise<Mounted> {
   const client = newQueryClient();
   client.setDefaultOptions({ queries: { retry: false, staleTime: 60_000 } });
   client.setQueryData(meQuery.queryKey, { id: DANA, name: "Dana" } as never);
@@ -282,6 +310,8 @@ async function open(tree: ReactNode): Promise<Mounted> {
   client.setQueryData(channelMembersQuery(W, C).queryKey, []);
   client.setQueryData(channelsQuery(W).queryKey, []);
   client.setQueryData(modelProfilesQuery(W).queryKey, []);
+  client.setQueryData(botsQuery(W).queryKey, []);
+  for (const [key, data] of known) client.setQueryData(key, data);
   const wrap = (node: ReactNode) => (
     <QueryClientProvider client={client}>{node}</QueryClientProvider>
   );
@@ -449,6 +479,89 @@ describe("reading a conversation", () => {
     await scroll(flow(page), 1e9);
     await until(() => perch.reads.length === 3);
     expect(perch.reads.at(-1)).toBe(idOf(62));
+    await leave(page);
+  });
+
+  test("a thread is read for itself, and the channel's end is not its", async () => {
+    const root = perch.add({ text: "the question" });
+    const reply = perch.add({ thread_root_id: root.id, text: "an answer" });
+    const last = perch.add({ text: "something else" });
+    const page = await open(room());
+    expect(perch.reads).toEqual([last.id]);
+    await fire(button(page, "Reply"), "onClick");
+    await until(() => perch.reads.length === 2);
+    expect(perch.reads).toEqual([last.id, reply.id]);
+    // One that comes while the thread is open is read as well.
+    const next = perch.add({ thread_root_id: root.id, text: "and more" });
+    await act(async () => created(next));
+    await until(() => perch.reads.length === 3);
+    expect(perch.reads.at(-1)).toBe(next.id);
+    await leave(page);
+  });
+
+  test("a reply that was also sent to the channel is in the channel, and leads to its thread", async () => {
+    const root = perch.add({ text: "lunch?" });
+    const page = await open(room());
+    const row = perch.add({ thread_root_id: root.id, in_channel: true, text: "one o'clock" });
+    await act(async () => created(row));
+    await until(() => messages(page).length === 2);
+    expect(messages(page)[1]?.textContent).toContain("one o'clock");
+    await fire(button(page, "Replied in a thread"), "onClick");
+    await until(() => (flow(page, 1)?.textContent ?? "").includes("lunch?"));
+    expect(flow(page, 1)?.textContent).toContain("lunch?");
+    await leave(page);
+  });
+
+  test("a form that is half filled in is still so when its message comes back into view", async () => {
+    const form = {
+      type: "form",
+      id: "release",
+      text: "Release",
+      fields: [{ name: "version", label: "Version", kind: "text" }],
+    };
+    perch.add({ author_type: "bot", author_id: GROK, blocks: [form] as MessageRow["blocks"] });
+    for (let i = 0; i < 60; i += 1) perch.add();
+    const page = await open(room());
+    const field = () => page.all("input").find((one) => one.name === "version");
+    await scroll(flow(page), 0);
+    await until(() => field() !== undefined);
+    await typeInto(field(), "1.4.0");
+    await scroll(flow(page), 1e9);
+    await until(() => field() === undefined);
+    expect(field()).toBeUndefined();
+    await scroll(flow(page), 0);
+    await until(() => field() !== undefined);
+    expect(field()?.value).toBe("1.4.0");
+    await leave(page);
+  });
+
+  test("who is writing is said, for as long as they are", async () => {
+    perch.add();
+    const page = await open(room(), [
+      membersQuery(W).queryKey,
+      [
+        { user_id: ROBIN, name: "Robin", handle: "robin" },
+        { user_id: DANA, name: "Dana", handle: "dana" },
+      ],
+    ]);
+    const line = () =>
+      page.all("p").find((one) => one.getAttribute("data-testid") === "typing")?.textContent;
+    // Another tab of one's own is no news.
+    await act(async () => writes(DANA));
+    expect(line()).toBe("");
+    await act(async () => writes(ROBIN));
+    expect(line()).toBe("Robin is writing…");
+    // What was being written has been said.
+    const row = perch.add();
+    await act(async () => created(row));
+    expect(line()).toBe("");
+    // And one's own writing is told, now and then and not with every letter.
+    const socket = QuietSocket.last;
+    if (socket) socket.readyState = 1;
+    QuietSocket.said = [];
+    await typeInto(composer(page), "h");
+    await typeInto(composer(page), "he");
+    expect(QuietSocket.said).toEqual([{ op: "typing", channelId: C }]);
     await leave(page);
   });
 
@@ -793,6 +906,148 @@ describe("saying something", () => {
     await act(async () => picked());
     await until(() => messages(page).length === 1);
     expect(asked.slice(0, 2)).toEqual(["pick", "say"]);
+    await leave(page);
+  });
+});
+
+describe("the composer", () => {
+  test("offers the bots that are in this channel", async () => {
+    const bot = (over: object) => ({ channels: [C], status: "active", ...over });
+    const page = await open(room(), [
+      botsQuery(W).queryKey,
+      [
+        bot({ id: GROK, name: "Grok", handle: "grok" }),
+        bot({ id: ROBIN, name: "Grace", handle: "grace", channels: [] }),
+      ],
+    ]);
+    await typeInto(composer(page), "hey @gr");
+    const offered = page.all("div").filter((one) => one.getAttribute("role") === "option");
+    expect(offered.map((one) => one.textContent)).toEqual(["Grok@grok · BOT"]);
+    await fire(composer(page), "onKeyDown", { key: "Enter", shiftKey: false });
+    expect(composer(page)?.value).toBe("hey <@grok> ");
+    await leave(page);
+  });
+
+  test("files go out with its words, in the thread they were attached in", async () => {
+    const root = perch.add({ text: "it looks wrong" });
+    const real = globalThis.fetch;
+    let uploads = 0;
+    globalThis.fetch = (async () => {
+      uploads += 1;
+      if (uploads === 2) {
+        return Response.json(
+          { error: { code: "validation", message: "too large" } },
+          { status: 422 },
+        );
+      }
+      return Response.json({ id: `f${uploads}`, name: `shot-${uploads}.png`, size: 10 });
+    }) as unknown as typeof fetch;
+    try {
+      const page = await open(room());
+      await fire(button(page, "Reply"), "onClick");
+      const field = () => box(page, "Reply in this thread");
+      const paste = (...names: string[]) =>
+        fire(field(), "onPaste", {
+          clipboardData: { files: names.map((name) => new File(["x"], name)), getData: () => "" },
+        });
+      await paste("one.png", "two.png", "three.png");
+      await settled();
+      const attached = () =>
+        page
+          .all("li")
+          .filter((one) => one.getAttribute("data-testid") === "attached")
+          .map((one) => one.textContent);
+      expect(attached()).toEqual([
+        expect.stringContaining("one.png1 B"),
+        expect.stringContaining("two.pngNot uploadedtoo large"),
+        expect.stringContaining("three.png"),
+      ]);
+      await send(field(), "like this");
+      await until(() => perch.rows.length === 2);
+      expect(perch.rows[1]).toMatchObject({
+        thread_root_id: root.id,
+        blocks: [
+          { type: "text", text: "like this" },
+          { type: "file", fileId: "f1" },
+          { type: "file", fileId: "f3" },
+        ],
+      });
+      // The one that was refused is still there to be tried again.
+      expect(attached()).toEqual([expect.stringContaining("two.png")]);
+      expect(perch.times("POST", "/messages")).toHaveLength(1);
+      await leave(page);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+
+  test("a reply goes to the channel as well when that is asked for, once", async () => {
+    perch.add({ text: "lunch?" });
+    const page = await open(room());
+    await fire(button(page, "Reply"), "onClick");
+    const also = () => page.all("input").find((one) => one.type === "checkbox");
+    await fire(also(), "onChange", { target: { checked: true } });
+    await send(box(page, "Reply in this thread"), "one o'clock");
+    await until(() => perch.rows.length === 2);
+    await send(box(page, "Reply in this thread"), "by the door");
+    await until(() => perch.rows.length === 3);
+    expect(perch.rows.slice(1).map((row) => row.in_channel)).toEqual([true, false]);
+    await until(() => (flow(page)?.textContent ?? "").includes("one o'clock"));
+    expect(flow(page)?.textContent).toContain("one o'clock");
+    expect(flow(page)?.textContent).not.toContain("by the door");
+    await leave(page);
+  });
+
+  test("the up arrow in an empty box edits the last thing one said", async () => {
+    perch.add({ author_id: DANA, text: "teh key" });
+    perch.add({ text: "thanks" });
+    const page = await open(room());
+    composer(page)?.focus();
+    await fire(composer(page), "onKeyDown", { key: "ArrowUp" });
+    await wait();
+    expect(focused()?.getAttribute("name")).toBe("text");
+    expect(focused()?.value).toBe("teh key");
+    await fire(focused() ?? undefined, "onKeyDown", { key: "Escape" });
+    expect(focused()?.getAttribute("aria-label")).toBe("Say something in #general");
+    await leave(page);
+  });
+
+  test("the brain picker shows the brain the room is on", async () => {
+    const chat = (brain: string | null) => (
+      <BotChat
+        workspaceId={W}
+        workspaceSlug="nest"
+        channelId={C}
+        bot={{ id: GROK, name: "Grok", handle: "grok" } as BotRow}
+        canPickBrain
+        brain={brain}
+        archived={false}
+      />
+    );
+    const page = await open(chat("fast"));
+    const { answer } = perch;
+    let refuse = true;
+    perch.answer = async (method, path, init) => {
+      if (!path.endsWith("/install/{channel}")) return answer(method, path, init);
+      if (refuse) throw new RequestFailed(422, { error: { code: "validation", message: "no" } });
+      return {};
+    };
+    const brain = () =>
+      page.all("select").find((one) => one.getAttribute("id")?.endsWith("-brain"));
+    const shown = () =>
+      brain()
+        ?.options.filter((one) => one.selected)
+        .map((one) => one.textContent);
+    await fire(brain(), "onChange", { target: { value: "big" } });
+    await settled();
+    expect(page.text()).toContain("no");
+    // Refused: it is on the one it was on, whatever that is called by now.
+    await page.render(chat(null));
+    expect(shown()).toEqual(["Its own brain"]);
+    refuse = false;
+    await fire(brain(), "onChange", { target: { value: "" } });
+    await settled();
+    expect(shown()).toEqual(["Its own brain"]);
     await leave(page);
   });
 });
