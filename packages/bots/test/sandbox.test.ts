@@ -246,6 +246,29 @@ describe("what a code bot may put into the api", () => {
     expect(String(run.returned).length).toBeLessThan(CODE_BOT_LIMITS.returned + 50);
   });
 
+  test("and so is one that hands over something else that turns into a long string", async () => {
+    const run = await runCodeBot({
+      code: `const long = { toString: () => "x".repeat(4_000_000) };
+        export default bot({
+          async onMessage() {
+            __log(long);
+            __log(["y".repeat(4_000_000)]);
+            const why = [];
+            for (const call of [() => __call(long, "{}"), () => __call("chat_post", long)]) {
+              why.push(await call().catch((error) => error.message));
+            }
+            throw { message: why.map((one) => one.length) };
+          },
+        });`,
+      event: MENTION,
+      tools: { chat_post: async () => "posted" },
+    });
+    expect(run.logs).toHaveLength(2);
+    expect(kept(run)).toBeLessThanOrEqual(2 * CODE_BOT_LIMITS.line);
+    expect(run.calls.map((one) => one.name.length < 100)).toEqual([true, true]);
+    expect(run.error).toBe("86,28");
+  });
+
   test("something that is not words comes back whole or not at all", async () => {
     const back = async (value: string) =>
       (

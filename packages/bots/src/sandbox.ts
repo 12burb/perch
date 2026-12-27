@@ -125,8 +125,9 @@ type Sandbox = {
 const CUTTERS = `(() => {
   const cut = Function.prototype.call.bind(String.prototype.slice);
   const json = JSON.stringify;
+  const string = String;
   return {
-    cut: (value, most) => cut(value, 0, most),
+    cut: (value, most) => cut(string(value), 0, most),
     returned: (value, most) => {
       if (typeof value === "string") return "=" + cut(value, 0, most + 1);
       const text = json(value);
@@ -184,14 +185,10 @@ async function open(input: {
     result.error.dispose();
     return null;
   };
-  const lengthOf = (handle: QuickJSHandle) =>
-    ctx.typeof(handle) === "string"
-      ? ctx.getProp(handle, "length").consume((length) => ctx.getNumber(length))
-      : 0;
-  /** A string out of the sandbox. How long it is is asked first, and no more than `most` is copied. */
+  /** A value out of the sandbox as a string, turned into one in there: no more than `most` is copied. */
   const words = (handle: QuickJSHandle, most: number): string => {
-    if (lengthOf(handle) <= most) return ctx.getString(handle);
-    return `${ask("cut", handle, most) ?? ""}${CUT}`;
+    const text = ask("cut", handle, most + 1) ?? "";
+    return text.length > most ? `${text.slice(0, most)}${CUT}` : text;
   };
 
   let logged = 0;
@@ -220,7 +217,8 @@ async function open(input: {
 
   const call = ctx.newFunction("__call", (nameHandle, argsHandle) => {
     const name = words(nameHandle, 64);
-    const heavy = lengthOf(argsHandle) > input.limits.args;
+    const args = words(argsHandle, input.limits.args);
+    const heavy = args.length > input.limits.args;
     const deferred = ctx.newPromise();
     pending.add(deferred);
     const impl = input.tools[name];
@@ -236,7 +234,7 @@ async function open(input: {
       answer = Promise.reject(new Error(why));
     } else {
       try {
-        answer = impl(JSON.parse(ctx.getString(argsHandle)) as unknown, { signal: ended.signal });
+        answer = impl(JSON.parse(args) as unknown, { signal: ended.signal });
       } catch (error) {
         answer = Promise.reject(error);
       }
@@ -297,7 +295,7 @@ async function open(input: {
   const failure = (error: QuickJSHandle): Error => {
     const message = ctx.typeof(error) === "object" ? ctx.getProp(error, "message") : error.dup();
     const said = message.consume((one) =>
-      ctx.typeof(one) === "string" ? words(one, input.limits.line) : reason(ctx.dump(one)),
+      ctx.typeof(one) === "undefined" ? "" : words(one, input.limits.line),
     );
     return new Error(said || "it failed without saying why");
   };
