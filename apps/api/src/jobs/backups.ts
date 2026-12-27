@@ -5,7 +5,7 @@
  * morning takes its backup when it comes back rather than skipping the night — and the same worker
  * that runs everything else runs this, with no second scheduler to keep alive.
  */
-import type { Queue } from "@perch/jobs";
+import { nextCronRun, type Queue } from "@perch/jobs";
 import type { Deps } from "../context.ts";
 import { AUDIT_QUEUE, RETENTION_CRON, RETENTION_KEY } from "../services/audit.ts";
 import { BACKUPS_QUEUE, NIGHTLY_KEY } from "../services/backups.ts";
@@ -36,6 +36,14 @@ export async function scheduleBackups(deps: Pick<Deps, "env" | "queue" | "log">)
   if (!deps.env.backup.dir) {
     await deps.queue.unschedule(NIGHTLY_KEY);
     return;
+  }
+  try {
+    nextCronRun(deps.env.backup.cron, new Date());
+  } catch (error) {
+    // Read by every mode, so whoever is told that Perch does not start is told which line it is.
+    throw new Error(
+      `PERCH_BACKUP_CRON is no schedule: ${error instanceof Error ? error.message : error}`,
+    );
   }
   await deps.queue.schedule({
     key: NIGHTLY_KEY,

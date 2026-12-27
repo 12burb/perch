@@ -129,7 +129,8 @@ async function bootLaptop(
       : {}),
   });
   const runner = createInProcessRunner({ projectsDir: layout.projects });
-  let running: ReturnType<typeof serve>;
+  let running: ReturnType<typeof serve> | undefined;
+  let worker: Awaited<ReturnType<typeof startWorker>>;
   try {
     booted.runners.attach(runner);
     runner.heartbeat();
@@ -139,9 +140,10 @@ async function bootLaptop(
       hostname: host,
       ...(previewPort === undefined ? {} : { previewPort }),
     });
+    worker = await startWorker(booted);
   } catch (error) {
     // The port was taken, say: the database is open and has to be closed before the lock goes.
-    await booted.close();
+    await shutdown(booted, { server: running });
     throw error;
   }
   const url = requestedPort === 0 ? running.url : publicUrl;
@@ -154,7 +156,6 @@ async function bootLaptop(
       "random port: PERCH_PUBLIC_URL does not match; use --port for real work",
     );
   }
-  const worker = await startWorker(booted);
   let stopping: Promise<void> | null = null;
   return {
     url,

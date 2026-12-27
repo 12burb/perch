@@ -208,6 +208,27 @@ describe("laptop mode (task 0.14)", () => {
     }
   }, 60_000);
 
+  test("a schedule that is none is refused by name, and nothing is left running", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "perch-laptop-cron-"));
+    const names = ["PERCH_BACKUP_DIR", "PERCH_BACKUP_CRON"] as const;
+    const before = names.map((name) => process.env[name]);
+    process.env.PERCH_BACKUP_DIR = join(dir, "backups");
+    process.env.PERCH_BACKUP_CRON = "at three";
+    const start = () => startLaptop({ dataDir: join(dir, "data"), port: 0, logLevel: "silent" });
+    try {
+      await expect(start()).rejects.toThrow(/PERCH_BACKUP_CRON/);
+      process.env.PERCH_BACKUP_CRON = "0 3 * * *";
+      // The database was closed, so the next one can open it.
+      await (await start()).stop();
+    } finally {
+      names.forEach((name, index) => {
+        if (before[index] === undefined) delete process.env[name];
+        else process.env[name] = before[index];
+      });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 60_000);
+
   test("the public URL is the environment's when no flag names one", async () => {
     const dir = mkdtempSync(join(tmpdir(), "perch-laptop-url-"));
     const before = process.env.PERCH_PUBLIC_URL;
