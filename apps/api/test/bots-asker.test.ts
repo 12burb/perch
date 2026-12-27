@@ -610,6 +610,11 @@ describe("a bot acts for the person who asked it (ADR-0198)", () => {
     expect(await recalled("когда релиз?")).toBe("Релиз выходит в пятницу");
     expect(await recalled("リリース")).toBe("リリースは金曜日です");
     expect(await recalled("обед")).toBe("nothing kept about that");
+    // A question in any of them is more than its small words, which are in most of what is kept.
+    await remember("Запасной ключ лежит в столе");
+    await remember("これは鍵です");
+    expect(await recalled("что в пятницу и когда?")).toBe("Релиз выходит в пятницу");
+    expect(await recalled("リリースはいつですか？")).toBe("リリースは金曜日です");
   }, 60_000);
 
   test("with a brain for embedding it is found by what it means, and that is on the ledger", async () => {

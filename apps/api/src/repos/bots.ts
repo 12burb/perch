@@ -510,14 +510,26 @@ export async function nearestMemories(
   );
 }
 
+const WORDS = new Intl.Segmenter("en", { granularity: "word" });
+
+/**
+ * The words of a question that say what it is about. Japanese, Chinese and Thai put no space between
+ * theirs. A short word is in most of what was ever kept, except in a script where two signs are a noun.
+ */
+function wordsOf(query: string): string[] {
+  const words = query
+    .split(/[^\p{L}\p{M}\p{N}_]+/u)
+    .flatMap((part) => [...WORDS.segment(part)].map((one) => one.segment));
+  const telling = words.filter(
+    (word) => word.length > 2 || /^(?=.*[\p{sc=Han}\p{sc=Hangul}\p{sc=Katakana}])../u.test(word),
+  );
+  return telling.length > 0 ? telling : words.filter((word) => word !== "");
+}
+
 /** The same by the words themselves, newest first, in whatever script they are written. */
 export async function recallMemories(db: Db, input: MemoryQuery): Promise<BotMemory[]> {
   const where = recallable(db, input);
-  const words = input.query
-    .split(/[^\p{L}\p{M}\p{N}_]+/u)
-    // A short word says little in a script that puts spaces between its words, and a lot in others.
-    .filter((word) => word.length > 2 || /[^\p{ASCII}]/u.test(word))
-    .slice(0, 8);
+  const words = wordsOf(input.query).slice(0, 8);
   // A database may not know which letters outside ASCII are the same one in upper and lower case.
   const written = new Set(words.flatMap((word) => [word, word.toLowerCase()]));
   const matches = [...written].map(
