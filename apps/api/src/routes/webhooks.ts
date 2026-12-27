@@ -13,6 +13,7 @@ import type { Webhook } from "@perch/db";
 import type { Context } from "hono";
 import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
+import { boundedBody } from "../body-limit.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import { MAX_DELIVERY_BYTES } from "../services/webhooks.ts";
@@ -169,14 +170,7 @@ export function registerWebhooks(app: OpenAPIHono<AppEnv>, deps: Deps): void {
 
 /** The body as it arrived, given up on as soon as it is more than a delivery may be. */
 async function readDelivery(request: Request): Promise<string> {
-  const tooBig = () => PerchError.validation("that delivery is too big");
-  if (Number(request.headers.get("content-length") ?? 0) > MAX_DELIVERY_BYTES) throw tooBig();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for await (const chunk of request.body ?? []) {
-    size += chunk.byteLength;
-    if (size > MAX_DELIVERY_BYTES) throw tooBig();
-    chunks.push(chunk);
-  }
-  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(Buffer.concat(chunks));
+  const body = await boundedBody(request, MAX_DELIVERY_BYTES);
+  if (!body) throw PerchError.validation("that delivery is too big");
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(body);
 }

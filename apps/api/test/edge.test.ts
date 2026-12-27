@@ -120,6 +120,49 @@ describe("a cookie-authenticated write or upgrade comes from Perch's own pages",
     expect(bearer.status).toBe(200);
   });
 
+  test("a caller nobody knows has only a small body read, and a bot without a token none", async () => {
+    // Forty megabytes, if anybody asks for them.
+    const large = async (path: string, headers: Record<string, string> = {}) => {
+      let sent = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent >= 40) return controller.close();
+          sent += 1;
+          controller.enqueue(new Uint8Array(1024 * 1024).fill(97));
+        },
+      });
+      const res = await booted.app.fetch(
+        new Request(`${BASE}${path}`, {
+          method: "POST",
+          headers: { origin: BASE, "content-type": "application/json", ...headers },
+          body,
+        }),
+      );
+      return { status: res.status, sent };
+    };
+    const signIn = await large("/api/auth/sign-in/email");
+    expect(signIn.status).toBe(422);
+    expect(signIn.sent).toBeLessThanOrEqual(4);
+    const setup = await large("/api/setup");
+    expect(setup.status).toBe(422);
+    expect(setup.sent).toBeLessThanOrEqual(4);
+    // The token is looked at first, so one that is not there, or not one, is all that is said.
+    const upload = await large("/api/bot/files.upload", {
+      "content-type": "multipart/form-data; boundary=x",
+    });
+    expect(upload.status).toBe(401);
+    expect(upload.sent).toBeLessThanOrEqual(1);
+    const wrong = await booted.app.request(`${BASE}/api/bot/chat.postMessage`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer pbot_nobody" },
+      body: JSON.stringify({ nothing: "right" }),
+    });
+    expect(wrong.status).toBe(401);
+    // Somebody who is signed in sends what the route itself allows.
+    const known = await large(`/api/workspaces/${ws}/channels`, { cookie });
+    expect(known.sent).toBe(40);
+  });
+
   test("the /api/ws and terminal upgrades refuse another origin", async () => {
     const upgrade = { upgrade: "websocket", connection: "Upgrade", "sec-websocket-version": "13" };
     const socket = await booted.app.request(`${BASE}/api/ws`, {

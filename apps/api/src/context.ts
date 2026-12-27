@@ -14,7 +14,7 @@ import type { AgentsService } from "./services/agents.ts";
 import type { AuditService } from "./services/audit.ts";
 import type { BackgroundService } from "./services/background.ts";
 import type { BackupsService } from "./services/backups.ts";
-import type { BotApiService } from "./services/bot-api.ts";
+import type { BotApiService, BotCaller } from "./services/bot-api.ts";
 import type { BotsService } from "./services/bots.ts";
 import type { BrainsService } from "./services/brains.ts";
 import type { BudgetsService } from "./services/budgets.ts";
@@ -60,6 +60,8 @@ export type AppVariables = {
   runner?: Runner;
   /** That token itself: a runner that uses it is one to renew it for (ADR-0205). */
   runnerToken?: RunnerToken;
+  /** The bot a `pbot_…` token resolved to (the Bot API only). */
+  botCaller?: BotCaller;
 };
 
 export type AppEnv = { Variables: AppVariables };
