@@ -4,10 +4,15 @@
  */
 import type { Db, McpCommand, McpServer } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
+import { lockWorkspace } from "./workspaces.ts";
 
 const { mcpServers } = schema;
 
+/**
+ * Null when the workspace has a server of that name: a bot's spec and its tools go by the name, so
+ * two would be one. There is no unique index on it, so writers take turns on the workspace's row.
+ */
 export async function insertMcpServer(
   db: Db,
   input: {
@@ -16,19 +21,33 @@ export async function insertMcpServer(
     name: string;
     command: McpCommand;
   },
-): Promise<McpServer> {
-  const [row] = await db
-    .insert(mcpServers)
-    .values({
-      workspaceId: input.workspaceId,
-      projectId: input.projectId,
-      name: input.name,
-      command: input.command,
-      transport: "stdio",
-    })
-    .returning();
-  if (!row) throw new Error("the mcp server was not written");
-  return row;
+): Promise<McpServer | null> {
+  return db.transaction(async (tx) => {
+    await lockWorkspace(tx, input.workspaceId);
+    const [taken] = await tx
+      .select({ id: mcpServers.id })
+      .from(mcpServers)
+      .where(
+        and(
+          eq(mcpServers.workspaceId, input.workspaceId),
+          eq(sql`lower(${mcpServers.name})`, input.name.toLowerCase()),
+        ),
+      )
+      .limit(1);
+    if (taken) return null;
+    const [row] = await tx
+      .insert(mcpServers)
+      .values({
+        workspaceId: input.workspaceId,
+        projectId: input.projectId,
+        name: input.name,
+        command: input.command,
+        transport: "stdio",
+      })
+      .returning();
+    if (!row) throw new Error("the mcp server was not written");
+    return row;
+  });
 }
 
 export async function getMcpServer(db: Db, id: string): Promise<McpServer | null> {

@@ -80,6 +80,8 @@ const rawEnvSchema = z.object({
    * mode, where the network is the person's own; off in team mode unless the operator says so.
    */
   PERCH_OUTBOUND_ALLOW_PRIVATE: onOff.optional(),
+  /** How long a tool of a connection, or of a project's MCP server, may take to answer (ADR-0219). */
+  PERCH_TOOL_CALL_MINUTES: z.coerce.number().positive().max(1440).default(10),
   PERCH_DEFAULT_LOCALE: z.string().min(2).default("en"),
   PERCH_DEMO_WORKSPACE: onOff.optional(),
   /** Feature flags to turn on, comma-separated (spec §9.1; the instance setting `flags` wins). */
@@ -192,6 +194,8 @@ export type Env = {
   allowLoopbackRedirects: boolean;
   /** Member-supplied URLs may reach private addresses (ADR-0173). */
   outboundAllowPrivate: boolean;
+  /** The longest a tool call may take before Perch cancels it. */
+  toolCallMs: number;
   defaultLocale: string;
   demoWorkspace: boolean;
   commit: string | undefined;
@@ -431,6 +435,7 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     oidc,
     allowLoopbackRedirects: raw.PERCH_ALLOW_LOOPBACK_REDIRECTS ?? mode === "laptop",
     outboundAllowPrivate: raw.PERCH_OUTBOUND_ALLOW_PRIVATE ?? mode === "laptop",
+    toolCallMs: Math.round(raw.PERCH_TOOL_CALL_MINUTES * 60_000),
     defaultLocale: raw.PERCH_DEFAULT_LOCALE,
     demoWorkspace: raw.PERCH_DEMO_WORKSPACE ?? true,
     commit: raw.PERCH_COMMIT,

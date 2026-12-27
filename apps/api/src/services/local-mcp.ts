@@ -15,7 +15,15 @@
  */
 
 import type { Bus } from "@perch/bus";
-import { allowed, argsHash, listUpstreamTools, openLocal, type UpstreamTool } from "@perch/connect";
+import {
+  allowed,
+  argsHash,
+  callUpstreamTool,
+  listUpstreamTools,
+  type McpFailure,
+  openLocal,
+  type UpstreamTool,
+} from "@perch/connect";
 import type { Db, McpServer, Project } from "@perch/db";
 import type { RunnerLink } from "@perch/events";
 import type { Logger } from "pino";
@@ -23,6 +31,7 @@ import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import { rememberTools } from "../repos/mcp-servers.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
+import { answerOutcome, TOOL_CALL_MS, toolFailure, toolOutcome } from "./mcp.ts";
 import { getProject, projectRunnerLink } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
 
@@ -31,6 +40,8 @@ export type LocalMcpDeps = {
   bus: Bus;
   log: Logger;
   registry: RunnerRegistry;
+  /** The longest a tool call may take; `TOOL_CALL_MS` when nobody says. */
+  callMs?: number;
 };
 
 /** A client on a spawned server, and the way to stop it. */
@@ -41,7 +52,11 @@ type Open = {
 };
 
 export class LocalMcpService {
-  constructor(private readonly deps: LocalMcpDeps) {}
+  private readonly callMs: number;
+
+  constructor(private readonly deps: LocalMcpDeps) {
+    this.callMs = deps.callMs ?? TOOL_CALL_MS;
+  }
 
   /** What this server can do, from the runner if it is up and from the row if it is not. */
   async tools(
@@ -81,7 +96,7 @@ export class LocalMcpService {
     userId: string;
   }): Promise<unknown> {
     const hash = await argsHash(input.args);
-    const audit = (outcome: "ok" | "error" | "denied") =>
+    const audit = (outcome: "ok" | "denied" | McpFailure) =>
       this.deps.bus.publish(
         "tools.called",
         {
@@ -99,28 +114,23 @@ export class LocalMcpService {
       await audit("denied");
       throw PerchError.forbidden(`${input.tool} is not one of this server's allowed tools`);
     }
-    let open: Open;
+    let open: Open | undefined;
+    let result: unknown;
     try {
       open = await this.open(input.server, input.userId);
+      result = await open.call(input.tool, input.args);
     } catch (error) {
-      await audit("error");
-      throw error;
-    }
-    try {
-      const answer = await open.call(input.tool, input.args);
-      await audit("ok");
-      return answer;
-    } catch (error) {
-      await audit("error");
-      throw new PerchError(
-        "upstream_failed",
-        error instanceof Error ? error.message : String(error),
-        undefined,
-        502,
-      );
+      await audit(toolOutcome(error));
+      throw toolFailure(error, {
+        server: input.server.name,
+        tool: input.tool,
+        limitMs: this.callMs,
+      });
     } finally {
-      await open.close();
+      await open?.close();
     }
+    await audit(answerOutcome(result));
+    return result;
   }
 
   /** The project this server belongs to, or the reason it cannot be reached. */
@@ -165,7 +175,8 @@ export class LocalMcpService {
     const client = await openLocal(stream);
     return {
       tools: () => listUpstreamTools(client),
-      call: async (tool, args) => await client.callTool({ name: tool, arguments: args }),
+      call: async (tool, args) =>
+        await callUpstreamTool(client, { tool, args, timeoutMs: this.callMs }),
       close: async () => {
         await client.close().catch(() => undefined);
         stream.close();

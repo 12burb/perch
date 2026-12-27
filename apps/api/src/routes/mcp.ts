@@ -18,7 +18,9 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Connection, McpServer } from "@perch/db";
+import type { Server as BunServer } from "bun";
 import type { Context } from "hono";
+import { getBunServer } from "hono/bun";
 import type { ActorContext } from "../auth/authorize.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
@@ -40,11 +42,44 @@ type Caller = {
   runsTools: boolean;
 };
 
+/** A session's caller: also the person whose membership its token stands on, and until when. */
+type SessionCaller = Caller & { personId: string; until: number };
+
 /** The challenge an MCP client needs in order to know it should go and get a token. */
 function unauthorized(c: Context<AppEnv>, message: string) {
   return c.json({ error: { code: "unauthorized", message } }, 401, {
     "www-authenticate": 'Bearer realm="perch"',
   });
+}
+
+/**
+ * A tool may take minutes and a client that listens may hear nothing for hours, and Bun closes a line
+ * that has been quiet for ten seconds. How long a call may take is the gateway's limit (ADR-0219).
+ */
+function noHurry(c: Context<AppEnv>): void {
+  getBunServer<BunServer<unknown> | undefined>(c)?.timeout?.(c.req.raw, 0);
+}
+
+/**
+ * What a server that keeps no session answers to anything but a request: there is no stream to
+ * listen on and none to end. A client takes it as that, and does not ask again.
+ */
+function postOnly(c: Context<AppEnv>) {
+  return c.json({ error: { code: "method_not_allowed", message: "POST only" } }, 405, {
+    allow: "POST",
+  });
+}
+
+/** One request, answered by a server made for it: nothing is kept between two. */
+async function answer(c: Context<AppEnv>, server: Server): Promise<Response> {
+  noHurry(c);
+  const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+  await server.connect(transport);
+  try {
+    return await transport.handleRequest(c.req.raw);
+  } finally {
+    await server.close().catch(() => undefined);
+  }
 }
 
 export function registerMcp(app: OpenAPIHono<AppEnv>, deps: Deps): void {
@@ -53,18 +88,13 @@ export function registerMcp(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   app.all("/mcp/perch", async (c) => {
     const caller = await apiTokenCaller(c.req.header("authorization"), deps);
     if (!caller) return unauthorized(c, "an api token is required");
+    // What it may do is on the token, so there is no change to listen for.
+    if (c.req.method !== "POST") return postOnly(c);
     const by: ActorContext = {
       actor: { type: "user", id: caller.userId },
       meta: { requestId: c.get("requestId") },
     };
-    const server = perchServerFor(deps, caller, by);
-    const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
-    await server.connect(transport);
-    try {
-      return await transport.handleRequest(c.req.raw);
-    } finally {
-      await server.close().catch(() => undefined);
-    }
+    return answer(c, perchServerFor(deps, caller, by));
   });
 
   app.all("/mcp/:connectionId", async (c) => {
@@ -73,39 +103,25 @@ export function registerMcp(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     // A gateway token is a session's; an api token is a person's. The first is how an agent Perch
     // started reaches a connection; the second is how anything else reaches a server that has no
     // credential to hand out (task 3.24).
-    const outside = await apiTokenCaller(header, deps);
-    const caller: Caller | null =
-      (await callerOf(header, deps)) ??
-      (outside?.workspaceId
-        ? {
-            workspaceId: outside.workspaceId,
-            type: "user",
-            userId: outside.userId,
-            sessionId: "",
-            runsTools: allowed(outside, "tools:call"),
-          }
-        : null);
+    const session = await sessionCaller(header, deps);
+    const outside = session ? null : await apiTokenCaller(header, deps);
     // MCP clients expect the challenge, so they know to go and get a token.
-    if (!caller) return unauthorized(c, "a gateway token is required");
+    if (!session && !outside) return unauthorized(c, "a gateway token is required");
     // Neither a connection nor a server has an id of any other shape, so anything else is not
     // found rather than a question for the database (which would refuse the value with a 500).
     if (!z.uuid().safeParse(connectionId).success) throw PerchError.notFound("connection");
     // A runner-local server is reached at the same shape and answers the same protocol; which of
     // the two an id names is Perch's business, not the caller's (spec §3.5; task 3.24).
     const local = await getMcpServer(deps.db.db, connectionId);
+    const caller = session ?? (outside && (await outsideCaller(outside, local, deps)));
+    if (!caller) throw PerchError.notFound("connection");
+    const by: ActorContext = {
+      actor: { type: caller.type, id: caller.userId },
+      meta: { requestId: c.get("requestId") },
+    };
     if (local && local.workspaceId === caller.workspaceId) {
-      const by: ActorContext = {
-        actor: { type: caller.type, id: caller.userId },
-        meta: { requestId: c.get("requestId") },
-      };
-      const server = localServerFor(deps, local, caller, by);
-      const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
-      await server.connect(transport);
-      try {
-        return await transport.handleRequest(c.req.raw);
-      } finally {
-        await server.close().catch(() => undefined);
-      }
+      if (c.req.method !== "POST") return postOnly(c);
+      return answer(c, localServerFor(deps, local, caller, by));
     }
     const connection = await deps.connections.connectionFor(
       caller.workspaceId,
@@ -114,21 +130,24 @@ export function registerMcp(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     );
     if (!connection) throw PerchError.notFound("connection");
     const grant = await deps.mcp.grantFor(connection, caller.sessionId);
-
-    const by: ActorContext = {
-      actor: { type: caller.type, id: caller.userId },
-      meta: { requestId: c.get("requestId") },
-    };
-    const server = mcpServerFor(deps, connection, grant, caller, by);
-    // Stateless: every request stands alone, which is what a proxy in front of someone else's
-    // server can honestly promise.
-    const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
-    await server.connect(transport);
-    try {
-      return await transport.handleRequest(c.req.raw);
-    } finally {
-      await server.close().catch(() => undefined);
+    if (session && c.req.method === "GET") {
+      noHurry(c);
+      const { workspaceId, sessionId, personId, until } = session;
+      const stream = deps.mcpListeners.stream({
+        workspaceId,
+        connectionId,
+        sessionId,
+        personId,
+        until,
+        signal: c.req.raw.signal,
+      });
+      // Asked again now that an end would be heard: it may have come between the two (ADR-0199).
+      if (await sessionCaller(header, deps)) return stream;
+      await stream.body?.cancel();
+      return unauthorized(c, "a gateway token is required");
     }
+    if (c.req.method !== "POST") return postOnly(c);
+    return answer(c, mcpServerFor(deps, connection, grant, caller, by));
   });
 }
 
@@ -183,7 +202,7 @@ function mcpServerFor(
 ): Server {
   const server = new Server(
     { name: `perch-${connection.provider}`, version: "1" },
-    { capabilities: { tools: {} } },
+    { capabilities: { tools: { listChanged: true } } },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     const tools = await deps.mcp.tools(connection, grant.allowList);
@@ -265,15 +284,45 @@ async function apiTokenCaller(header: string | undefined, deps: Deps): Promise<P
   return { userId: resolved.userId, workspaceId: resolved.workspaceId, scopes: resolved.scopes };
 }
 
-/** The bearer token a caller arrived with, if Perch minted it and it is still good. */
-async function callerOf(header: string | undefined, deps: Deps): Promise<Caller | null> {
+/**
+ * An api token at a server a runner hosts. One made for a workspace acts there; one made for none
+ * acts wherever its owner is a member, which is where the server is, or it is not there for them.
+ */
+async function outsideCaller(
+  outside: PerchCaller,
+  local: McpServer | null,
+  deps: Deps,
+): Promise<Caller | null> {
+  let { workspaceId } = outside;
+  if (!workspaceId) {
+    if (!local || !(await findMembership(deps.db.db, local.workspaceId, outside.userId))) {
+      return null;
+    }
+    workspaceId = local.workspaceId;
+  }
+  return {
+    workspaceId,
+    type: "user",
+    userId: outside.userId,
+    sessionId: "",
+    runsTools: allowed(outside, "tools:call"),
+  };
+}
+
+/** The bearer token a session arrived with, if Perch minted it and it is still good. */
+async function sessionCaller(
+  header: string | undefined,
+  deps: Deps,
+): Promise<SessionCaller | null> {
   const token = header?.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!token) return null;
   const claims = await verifyToolToken(deps.env.sessionSecret, token);
   if (!claims) return null;
-  // It lasts twelve hours and speaks for a person; somebody removed from the workspace is refused
-  // here for the same reason their api token is. A session that runs as a bot speaks for the bot,
-  // for as long as the bot is switched on and its owner is still here.
+  // It has twelve hours at the most, and is over before that when its session is.
+  if (!(await deps.mcp.sessionOf(claims))) return null;
+  // It speaks for a person; somebody removed from the workspace is refused here for the same reason
+  // their api token is. A session that runs as a bot speaks for the bot, for as long as the bot is
+  // switched on and its owner is still here.
   const bot = await getBot(deps.db.db, claims.user);
   const person = bot?.ownerId ?? claims.user;
   if (bot && (bot.workspaceId !== claims.ws || bot.status !== "active")) return null;
@@ -284,5 +333,7 @@ async function callerOf(header: string | undefined, deps: Deps): Promise<Caller 
     userId: claims.user,
     sessionId: claims.session,
     runsTools: true,
+    personId: person,
+    until: claims.exp,
   };
 }

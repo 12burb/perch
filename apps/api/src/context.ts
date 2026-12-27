@@ -23,6 +23,7 @@ import type { DbBrowser } from "./services/db-browser.ts";
 import type { DeployService } from "./services/deploys.ts";
 import type { LocalMcpService } from "./services/local-mcp.ts";
 import type { McpGateway } from "./services/mcp.ts";
+import type { McpListeners } from "./services/mcp-listeners.ts";
 import type { MergeQueueService } from "./services/merge-queue.ts";
 import type { ModelGatewayService } from "./services/model-gateway.ts";
 import type { NestService } from "./services/nest.ts";
@@ -120,6 +121,8 @@ export type Deps = {
   policy: PolicyService;
   connections: ConnectionsService;
   mcp: McpGateway;
+  /** The clients that hold a stream open at the MCP gateway, to be told of changes (ADR-0219). */
+  mcpListeners: McpListeners;
   /** The MCP servers a runner hosts itself (task 3.24). */
   localMcp: LocalMcpService;
   previews: PreviewService;

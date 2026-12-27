@@ -261,7 +261,12 @@ export const busEventPayloads = {
     callerType: actorType,
     callerId: uuid.optional(),
     argsHash: z.string(),
-    outcome: z.enum(["ok", "error", "pending", "denied"]),
+    /**
+     * What came of it. `denied` is Perch's no and `refused` the provider's; `unreachable` had no
+     * answer of any use, and `timed_out` none in the time a call has, so the provider was told to
+     * stop and may have done it all the same. `error` is in rows from before those three.
+     */
+    outcome: z.enum(["ok", "refused", "unreachable", "timed_out", "denied", "pending", "error"]),
   }),
   "preview.port_detected": z.object({
     ...ws,

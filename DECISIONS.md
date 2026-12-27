@@ -8883,24 +8883,81 @@ the brain the person picks, the default included.
 `apps/api/test/hub.test.ts`, `packages/bots/test/spec.test.ts`, `packages/repo/test/chunk.test.ts`,
 `apps/web/test/bot-tokens.test.tsx` and `apps/web/test/git-refresh.test.ts`.
 
-## ADR-0229: The app may be larger, its first paint may not
+## ADR-0219: The MCP gateway passes on all a provider offers, waits as long as it takes, and says what came of it
 
-**Status:** accepted; amends ADR-0072, ADR-0104 and ADR-0145 · **Task:** code review, budgets · **Spec:** §4, §8
+**Status:** accepted; amends ADR-0083, ADR-0142 and ADR-0204, extends ADR-0199 · **Task:** code review, MCP gateway · **Spec:** §1.6, §3.5, §7.1, §7.5, §7.7
 
-**Context.** `bun run perf` holds the first paint to 180 KB (gzip) and all of the app's own JavaScript,
-every screen added up, to 700 KB. Saving a file safely, keeping what somebody wrote in a chat until it has
-arrived, and saying what is wrong where it is wrong brought the sum to 705.7 KB. No one of them is large,
-and each is loaded with the screen it is on.
+**Context.** The gateway was built as a skeleton (ADR-0083), and it held up on stand-ins that answer at
+once, on one page and with a yes. Real providers page their lists, take minutes over a deploy, keep a
+session per client, and say no inside an answer that is otherwise fine. What came of a call was lost in each
+case: to the agent, to the audit log, or to both.
 
-**Decision.** The sum may be 800 KB. The first paint stays at 180 KB (it is 179.4), and so do the other
-limits. Whatever is not needed to draw the first screen goes in a chunk of its own.
+**Decision.**
 
-**Why.** The sum grows with the number of screens, which is not what a limit should fight, and nobody
-downloads all of it at once. It stays as a guard against a library that arrives by accident. The first
-paint is what everybody waits for, on a phone too.
+- **A call has the provider's time, and one limit**, which whoever runs the instance sets:
+  `PERCH_TOOL_CALL_MINUTES`, 10 by default and a day at most. The limits underneath stay out of its way
+  (the MCP SDK's minute, Bun's five minutes for a quiet request). When it is reached, the provider is sent
+  MCP's cancellation, and the connection is held until that is out. Perch cannot know whether the
+  thing was done, so the answer says that it may have been, and to look before asking again. A provider
+  that ends or breaks off its answer before the result is not waited for: that is `unreachable`, with
+  the same warning.
+- **`tools.called` says what happened** (§7.7, additive): `ok`, `refused` for the provider's no,
+  `unreachable`, `timed_out`, and `denied` for Perch's own no. An answer marked `isError` is a no and
+  reaches the caller as it came. `error` stays in the schema for rows that have it.
+- **The error names the provider**, and for a key that is no longer taken it says where to connect again.
+- **The gateway keeps no session and still lets a client listen.** The stream a client opens with GET
+  stays open and hears `tools/list_changed` when a grant on the connection changes. It ends with the
+  session, the membership, the connection or the token, and is asked about on both sides of the wait
+  (ADR-0199). `/mcp/perch` and a project's own server have nothing to announce and answer 405, which
+  a client takes for "no stream" and does not ask again.
+- **A session's token is worth what the session is.** The row is looked at with every request, as the
+  membership is, so an ended or deleted session's token is a 401. Its grants are removed on
+  `session.status: ended` and, for what nobody heard, at start. They came with the session and have no
+  `grant_added`, so they have no `grant_removed` either: the session's own event stands for both. A
+  session a person opened is there to go back to and may never end, so Settings lists what somebody
+  granted and gives the sessions as a number.
+- **A server's name is given once** and kept in the connection's `metadata.serverName`: the provider's id
+  for the first, the account's name with it for one after that. It is given when a list of servers is first
+  made, to the workspace's connections before people's own and the oldest first: bots have only the
+  workspace's, and go on finding their tools where they were. The first does not lose the plain name when a
+  second comes, and the second does not get it when the first goes, because a name in somebody's
+  `opencode.json` or a bot's spec would then mean another account. Bots' tools are named the same way, and
+  one whose name is over the 64 characters every model takes ends in a digest, so that no two become one.
+- **What a project's own server is called is one server's** in a workspace, checked under the
+  workspace's row lock.
+- **Perch's own tools have a schema each**, which the agent is shown and the arguments are held to. Their
+  limits are the REST routes' (`services/limits.ts`). An unknown argument is refused as an unknown value
+  is: both used to be dropped, and the answer read as if they had been followed.
+- **MCP servers take a bearer unless the manifest says not**: `mcp_token_header` and `mcp_token_scheme`,
+  beside the REST API's own two. MCP prescribes `Authorization: Bearer`, and a provider can want that
+  there and a bare key on its REST API, so taking the REST fields for both would break the ones we ship.
+  `perch connectors check` notes a manifest where this may have been overlooked.
+- **An api token bound to no workspace** works on a project's own server wherever its owner is a member,
+  as it does on `/mcp/perch` and over REST.
 
-**Consequences.** `scripts/perf-budget.ts` and docs/ci.md say 800. A change that adds to the first paint
-has to take something else out of it.
+**Rejected.** 405 for every GET: the agent would find out about a grant that was taken away by being
+refused. Restarting the limit with every progress message: a tool that reports for ever would never end.
+Working a name out from the connections there are at the moment: it changes with them. Removing a
+session's grants and leaving its token the twelve hours: a bot's session acts on the bot's grant and has
+none of its own to remove.
+
+**Not done.**
+
+- The limit is the instance's, in its environment. There is no setting for one workspace or connection.
+- Perch does not listen to providers: a tool one adds is there with the next list.
+- An agent that gives up on its own does not stop the call at the provider. Its cancellation is a request
+  of its own, and the gateway keeps nothing to match it with.
+- A provider whose stream can be picked up again (its events have ids) and that never comes back is waited
+  for until the limit.
+- Which names are given out has no unique index behind it, nor do names of a project's own servers:
+  `mcp_servers (workspace_id, lower(name))` would let the second go without the lock.
+- `requires_permission` has no card for a session yet, and there are no rate limits at `/mcp`.
+
+**Evidence.** `packages/connect/test/mcp.test.ts`, `manifests.test.ts`; `apps/api/test/mcp-gateway.test.ts`,
+`local-mcp.test.ts`, `perch-mcp.test.ts`, `bots-mcp.test.ts`, `work.test.ts`; `packages/bots/test/mcp.test.ts`;
+`apps/web/test/connection-grants.test.tsx`. By hand, a tool that took 320
+seconds against a stand-in over HTTP, which came back with its result.
+
 ## ADR-0225: A program that is installed says why it stopped, and ends with everything it started
 
 **Status:** accepted; amends ADR-0048, ADR-0058, ADR-0063 and ADR-0175 · **Task:** code review, programs · **Spec:** §2, §3.1, §4, §8
@@ -8968,3 +9025,22 @@ it would break callbacks people have registered. Merging a backup's files into t
 `scripts/dockerfiles.test.ts`. The window, its failure page and a signal were seen under Xvfb with
 WebKitGTK. `docker compose config` took every sample setting, and `caddy validate` both Caddyfiles. On a Mac
 and on Windows only CI has run it: the click, the message box and the Dock have not been seen there.
+
+## ADR-0229: The app may be larger, its first paint may not
+
+**Status:** accepted; amends ADR-0072, ADR-0104 and ADR-0145 · **Task:** code review, budgets · **Spec:** §4, §8
+
+**Context.** `bun run perf` holds the first paint to 180 KB (gzip) and all of the app's own JavaScript,
+every screen added up, to 700 KB. Saving a file safely, keeping what somebody wrote in a chat until it has
+arrived, and saying what is wrong where it is wrong brought the sum to 705.7 KB. No one of them is large,
+and each is loaded with the screen it is on.
+
+**Decision.** The sum may be 800 KB. The first paint stays at 180 KB (it is 179.4), and so do the other
+limits. Whatever is not needed to draw the first screen goes in a chunk of its own.
+
+**Why.** The sum grows with the number of screens, which is not what a limit should fight, and nobody
+downloads all of it at once. It stays as a guard against a library that arrives by accident. The first
+paint is what everybody waits for, on a phone too.
+
+**Consequences.** `scripts/perf-budget.ts` and docs/ci.md say 800. A change that adds to the first paint
+has to take something else out of it.

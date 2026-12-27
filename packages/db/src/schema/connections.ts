@@ -47,6 +47,12 @@ export type ConnectionMetadata = {
   apiBase?: string;
   /** The MCP server to proxy to, when the manifest's default is not it (task 1.17). */
   mcpUrl?: string;
+  /**
+   * What its MCP server is called wherever a caller is handed several: the provider's id for the
+   * first connection to it, and one of its own for each after that. Given once and never changed,
+   * so a name an agent knows cannot come to mean another account.
+   */
+  serverName?: string;
   /** The last few characters of a pasted token, so two are tellable apart. Never the whole thing. */
   hint?: string;
   /** Which lane the client id came by (task 2.14): pre_registered, cimd, or dcr. */

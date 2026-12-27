@@ -46,6 +46,7 @@ import { DbBrowser } from "./services/db-browser.ts";
 import { DeployService } from "./services/deploys.ts";
 import { LocalMcpService } from "./services/local-mcp.ts";
 import { McpGateway } from "./services/mcp.ts";
+import { McpListeners } from "./services/mcp-listeners.ts";
 import { MergeQueueService } from "./services/merge-queue.ts";
 import { ModelGatewayService } from "./services/model-gateway.ts";
 import { NestService } from "./services/nest.ts";
@@ -226,10 +227,18 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     secret: env.sessionSecret,
     publicUrl: env.publicUrl,
     ...(options.localUrl ? { localUrl: options.localUrl } : {}),
+    callMs: env.toolCallMs,
   });
+  const mcpListeners = new McpListeners(bus);
   // The MCP servers a runner hosts itself (task 3.24): no credential, so no vault and no grant —
   // the project's runner spawns the command and the api speaks MCP down the stream.
-  const localMcp = new LocalMcpService({ db: db.db, bus, log, registry: runners });
+  const localMcp = new LocalMcpService({
+    db: db.db,
+    bus,
+    log,
+    registry: runners,
+    callMs: env.toolCallMs,
+  });
   const previews = new PreviewService({
     db: db.db,
     bus,
@@ -414,6 +423,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     db,
     log,
     sessions,
+    repoIndex,
     connections,
     mcp,
     work,
@@ -439,6 +449,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     policy,
     connections,
     mcp,
+    mcpListeners,
     localMcp,
     perchMcp,
     work,
@@ -467,6 +478,9 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     version: versionInfo(env),
   };
   const stopAudit = startAuditSubscriber({ bus, db, log });
+  // What a session was granted goes with it, and whoever listens at the gateway hears of a change.
+  const stopMcp = mcp.start();
+  const stopMcpListeners = mcpListeners.start();
   // A bot hears what is said through the bus like everything else (task 2.6). Shutting down
   // unsubscribes so no new run starts; a run already in flight is abandoned rather than waited for,
   // because one extra tick inside `close` wakes a spin in the teardown that predates bots (ADR-0096).
@@ -497,6 +511,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   let stopRecovering = () => {};
   if (recover) {
     await settleInterrupted({ db: db.db, bus, log });
+    await mcp.forgetEndedSessions();
     stopMergeQueue = mergeQueue.start();
     stopRecovering = races.recover();
   }
@@ -528,6 +543,8 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       stopBots();
       stopBotApi();
       stopAudit();
+      stopMcp();
+      stopMcpListeners();
       stopPush();
       stopInbox();
       stopAgentBots();

@@ -186,6 +186,12 @@ const manifestSchema = z
     oauth: oauthSchema.optional(),
     /** The Streamable HTTP MCP server this provider exposes, when it has one (task 1.17). */
     mcp_url: z.url().optional(),
+    /**
+     * How the token goes to that server. Its own fields, because MCP has a rule of its own
+     * (`Authorization: Bearer`) that providers follow whose REST API wants the key some other way.
+     */
+    mcp_token_scheme: z.enum(["bearer", "raw"]).default("bearer"),
+    mcp_token_header: z.string().min(1).default("authorization"),
     /** How to browse this provider's database, when it has one (task 2.15). */
     db: dbSchema.optional(),
     /** How inbound webhooks are signed, when this provider sends them (task 3.4, task 3.25). */
@@ -291,9 +297,9 @@ export function mcpUrlOf(manifest: Manifest, override?: string | null): string |
 }
 
 /**
- * The headers a call to this provider carries the token in (task 3.25). One place, because the
- * test call, the REST helpers, and the gateway must all put it in the same header the same way —
- * and because a token that ends up in a second header is a token in a second log.
+ * The headers a REST call to this provider carries the token in (task 3.25). One place, because the
+ * test call and the REST helpers must put it in the same header the same way — and because a token
+ * that ends up in a second header is a token in a second log.
  */
 export function tokenHeaders(
   manifest: Pick<Manifest, "token_scheme" | "token_header" | "headers">,
@@ -301,6 +307,21 @@ export function tokenHeaders(
 ): Record<string, string> {
   const value = manifest.token_scheme === "raw" ? token : `Bearer ${token}`;
   return { [manifest.token_header.toLowerCase()]: value, ...manifest.headers };
+}
+
+/** The same for the provider's MCP server, which takes it as a bearer unless the manifest says not. */
+export function mcpTokenHeaders(
+  manifest: Pick<Manifest, "mcp_token_scheme" | "mcp_token_header" | "headers">,
+  token: string,
+): Record<string, string> {
+  return tokenHeaders(
+    {
+      token_scheme: manifest.mcp_token_scheme,
+      token_header: manifest.mcp_token_header,
+      headers: manifest.headers,
+    },
+    token,
+  );
 }
 
 /**

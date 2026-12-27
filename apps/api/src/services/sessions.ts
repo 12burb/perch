@@ -301,8 +301,8 @@ function inWorktree(session: CodingSession): { worktree?: string } {
 }
 
 /**
- * What tells one list of a session's MCP servers from another. Two connections to one provider have
- * its name, so a gateway one is its address; the bearers are new every time and do not count, but
+ * What tells one list of a session's MCP servers from another. A connection put in the place of one
+ * that was removed may have its name, so a gateway one is its address; the bearers are new every time and do not count, but
  * they run out, so a session that is still worked in is told again before that.
  */
 function whichServers(servers: readonly SessionMcpServer[]): string {

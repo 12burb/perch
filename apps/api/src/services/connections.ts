@@ -73,14 +73,17 @@ import {
   sameUrl,
 } from "../net/outbound.ts";
 import {
+  allConnections,
   deleteConnection,
   deleteGrant,
+  findGrant,
   findOauthClient,
   getConnection,
   insertConnection,
   listConnections,
   listGrants,
   markRefreshed,
+  nameConnectionServer,
   setConnectionStatus,
   updateConnectionSecret,
   upsertGrant,
@@ -1141,9 +1144,11 @@ export class ConnectionsService {
     | { ok: true; allowedTools: string[] | null; requiresPermission: string[] | null }
     | { ok: false; reason: string }
   > {
-    const grants = await listGrants(this.deps.db, input.connection.id);
-    const granted = grants.find(
-      (one) => one.subjectType === input.subjectType && one.subjectId === input.subjectId,
+    const granted = await findGrant(
+      this.deps.db,
+      input.connection.id,
+      input.subjectType,
+      input.subjectId,
     );
     if (!granted) return { ok: false, reason: "this connection has not been granted to it" };
     if (granted.obo && input.connection.ownerId !== input.invokedBy) {
@@ -1251,13 +1256,47 @@ export class ConnectionsService {
    * What the MCP gateway's calls on this connection are made with, when a member typed where its
    * server is: checked on every call, since a name can move after it was checked (ADR-0173).
    */
-  mcpFetch(row: Connection): FetchLike | undefined {
+  mcpFetch(row: Connection, timeoutMs: number): FetchLike | undefined {
     if (!this.mcpOverride(this.manifest(row.provider), row.metadata.mcpUrl)) return undefined;
     return outboundFetch({
       policy: this.policy(),
       transport: this.deps.fetch,
       ...OUTBOUND_WORK,
+      timeoutMs,
     });
+  }
+
+  /**
+   * What each connection's MCP server is called, by the connection's id. No two that one caller can
+   * have have the same name, and a name stays with its connection for as long as that is there: the
+   * first to a provider goes by the provider's id, and one after it by its account's name as well.
+   */
+  async serverNames(workspaceId: string): Promise<Map<string, string>> {
+    const rows = await allConnections(this.deps.db, workspaceId);
+    const names = new Map<string, string>();
+    for (const { id, metadata } of rows)
+      if (metadata.serverName) names.set(id, metadata.serverName);
+    for (const row of rows) {
+      if (names.has(row.id)) continue;
+      // A workspace's connection is everybody's; two people's own never meet.
+      const taken = new Set(
+        rows
+          .filter(
+            (other) =>
+              other.ownerType === "workspace" ||
+              row.ownerType === "workspace" ||
+              other.ownerId === row.ownerId,
+          )
+          .map((other) => names.get(other.id)),
+      );
+      const account = slug(row.metadata.account ?? "");
+      const named = account ? `${row.provider}-${account}` : row.provider;
+      let name = taken.has(row.provider) ? named : row.provider;
+      for (let n = 2; taken.has(name); n += 1) name = `${named}-${n}`;
+      names.set(row.id, name);
+      await nameConnectionServer(this.deps.db, row.id, name);
+    }
+    return names;
   }
 
   /** A member's `api_base`, when it is not simply the manifest's own; null otherwise. */
@@ -1432,6 +1471,15 @@ export type Pending = {
     override?: string | undefined;
   };
 };
+
+/** An account's name as part of a server's: letters, digits and dashes, and not much of it. */
+function slug(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .slice(0, 20)
+    .replace(/^-+|-+$/g, "");
+}
 
 /**
  * What RFC 7591 is sent: the same description the metadata document publishes, without the

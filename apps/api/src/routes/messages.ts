@@ -17,6 +17,7 @@ import { getMessage, getMessageRow, listPinned } from "../repos/messages.ts";
 import { channelFor } from "../services/channels.ts";
 import { fileIdsIn, filesByIds } from "../services/files.ts";
 import { act } from "../services/interactions.ts";
+import { messageText } from "../services/limits.ts";
 import {
   bookmark,
   bookmarks,
@@ -82,7 +83,7 @@ const editSchema = z
 const postBody = z
   .object({
     /** What the composer types. Either this or `blocks`. */
-    text: z.string().max(100_000).optional(),
+    text: messageText.optional(),
     blocks: z.array(blockSchema).max(50).optional(),
     /** Replying: the message this hangs off, or any message already in that thread. */
     thread_root_id: z.uuid().optional(),
@@ -95,7 +96,7 @@ const postBody = z
 
 const patchBody = z
   .object({
-    text: z.string().max(100_000).optional(),
+    text: messageText.optional(),
     blocks: z.array(blockSchema).max(50).optional(),
     pinned: z.boolean().optional(),
     bookmarked: z.boolean().optional(),

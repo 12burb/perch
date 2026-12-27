@@ -19,6 +19,8 @@ import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import { channelFor } from "../services/channels.ts";
+import { engineId, firstPrompt } from "../services/limits.ts";
+import { openSession } from "../services/open-session.ts";
 import { getProject } from "../services/projects.ts";
 import { codebaseContextFor } from "../services/repo-index.ts";
 import { requireSessionOwner } from "../services/session-owner.ts";
@@ -103,7 +105,7 @@ export function sessionBody(row: CodingSession): z.infer<typeof sessionSchema> {
 
 const createBody = z
   .object({
-    engine: z.string().min(1).max(64).optional(),
+    engine: engineId.optional(),
     /** Which ACP agent or CLI runs it; the runner's default otherwise (ADR-0081). */
     agent: z.string().min(1).max(64).optional(),
     model: modelBody.optional(),
@@ -114,7 +116,7 @@ const createBody = z
     reasoning: reasoningLevelSchema.optional(),
     title: z.string().min(1).max(200).optional(),
     /** Sends the first turn right away. */
-    prompt: z.string().min(1).max(100_000).optional(),
+    prompt: firstPrompt.optional(),
   })
   .openapi("CreateSession");
 
@@ -537,7 +539,7 @@ export function registerSessions(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     if (!project) throw PerchError.notFound("project");
     const user = currentUser(c);
     const by = actorOf(c);
-    let session = await sessions.create({
+    const input = {
       project,
       userId: user.id,
       ...(body.engine ? { engine: body.engine } : {}),
@@ -556,29 +558,12 @@ export function registerSessions(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       ...(body.reasoning ? { reasoning: body.reasoning } : {}),
       title: body.title ?? null,
       by,
-    });
-    if (body.prompt) {
-      try {
-        // A first turn is a turn: `@codebase` in it reaches the engine the same way (task 2.17).
-        const context = await codebaseContextFor(
-          { db: deps.db.db, repoIndex: deps.repoIndex, log: deps.log },
-          session,
-          user.id,
-          body.prompt,
-        );
-        const sent = await sessions.sendTurn(
-          session,
-          user.id,
-          { text: body.prompt },
-          { by, ...(context ? { context } : {}) },
-        );
-        session = sent.session;
-      } catch (error) {
-        // The session exists; a first turn that could not start is on it as an error.
-        if (!(error instanceof PerchError)) throw error;
-        session = (await sessions.get(session.id)) ?? session;
-      }
-    }
+    };
+    const session = await openSession(
+      { db: deps.db.db, sessions, repoIndex: deps.repoIndex, log: deps.log },
+      input,
+      body.prompt,
+    );
     return c.json(sessionBody(session), 201);
   });
 
