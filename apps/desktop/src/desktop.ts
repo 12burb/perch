@@ -230,6 +230,34 @@ function message(error: unknown): string {
  */
 const ABOUT_PORT = /EADDRINUSE|\bport \d+/;
 
+/** @perch/cli/data-lock.ts's refusal, which names the holder and, once it serves one, its address. */
+const HELD = /is in use by another Perch \((?:[^)]*, at (\S+)\))?/;
+
+/** How long a Perch that is closing is waited for. */
+const CLOSING_MS = 10_000;
+
+/**
+ * Starts laptop mode, after the one that is just closing: Quit ends the app before its server has
+ * closed the database, and people open an app again at once. One that still answers is not closing.
+ */
+async function startWhenFree(
+  deps: DesktopDeps,
+  options: Parameters<DesktopDeps["startLaptop"]>[0],
+  givenUp: () => boolean,
+): Promise<LaptopHandle> {
+  const until = Date.now() + CLOSING_MS;
+  for (;;) {
+    try {
+      return await deps.startLaptop(options);
+    } catch (error) {
+      const held = HELD.exec(message(error));
+      if (!held || givenUp() || Date.now() > until) throw error;
+      if (held[1] && (await deps.isPerchAt(held[1]))) throw error;
+      await Bun.sleep(200);
+    }
+  }
+}
+
 /** Says what went wrong, where there is a terminal and where there is not. */
 async function failed(deps: DesktopDeps, why: string): Promise<void> {
   deps.error(`perch-desktop: ${why}`);
@@ -343,41 +371,43 @@ export async function runDesktop(argv: string[], deps: DesktopDeps): Promise<num
     case "laptop": {
       const url = laptopUrl(args.port);
       const dataDir = deps.dataDirFrom(args.dataDir);
-      if (await deps.isPerchAt(url)) {
-        // A second launch, or `perch dev --port` on the same port: one server, one more window.
-        deps.log(`perch-desktop: attaching to the Perch already at ${url}`);
-        return show(deps, { url, dataDir });
-      }
+      // A signal goes before whatever window is open: that is no reason to leave the database and the
+      // dev servers as a crash would, nor to stay.
       let asked = false;
       const stopped = deps.askedToStop().then(() => {
         asked = true;
         return 0;
       });
+      if (await deps.isPerchAt(url)) {
+        // A second launch, or `perch dev --port` on the same port: one server, one more window.
+        deps.log(`perch-desktop: attaching to the Perch already at ${url}`);
+        return Promise.race([show(deps, { url, dataDir }), stopped]);
+      }
       let laptop: LaptopHandle;
       try {
-        laptop = await deps.startLaptop({
+        const options = {
           dataDir: args.dataDir,
           port: args.port,
           host: "127.0.0.1",
           publicUrl: url,
           logLevel: args.logLevel,
           defaultPreviewPort: previewPortFor(args.port),
-        });
+        };
+        laptop = await startWhenFree(deps, options, () => asked);
       } catch (error) {
         const why = message(error);
-        await failed(
+        const told = failed(
           deps,
           ABOUT_PORT.test(why)
             ? `laptop mode could not start at ${url}: ${why}\n` +
                 `  Is something else listening on port ${args.port}? Close it, or pass --port.`
             : why,
         );
+        await Promise.race([told, stopped]);
         return 1;
       }
       deps.log(`perch-desktop: ${laptop.url}\n  data: ${laptop.dataDir}`);
       try {
-        // Whichever is first: the window closed, or a signal, for which a window that is open is no
-        // reason to leave the database and the dev servers as a crash would.
         if (asked) return 0;
         return await Promise.race([
           show(deps, { url: laptop.url, dataDir: laptop.dataDir }),

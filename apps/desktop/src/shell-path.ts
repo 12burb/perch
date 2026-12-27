@@ -25,6 +25,9 @@ export async function loginShellPath(options: Asked = {}): Promise<string | null
       stdout: "pipe",
       stderr: "ignore",
       env: process.env,
+      // In a session of its own: an interactive shell takes the terminal it finds, and stops its whole
+      // process group, this app included, when that is somebody else's (`perch-desktop > log &`).
+      detached: true,
     });
     const read = async () => {
       let said = "";
@@ -40,11 +43,20 @@ export async function loginShellPath(options: Asked = {}): Promise<string | null
     // the shell nor the end of its output is waited for.
     const late = Bun.sleep(options.timeoutMs ?? TIMEOUT_MS).then(() => null);
     const path = await Promise.race([read().catch(() => null), late]);
-    proc.kill("SIGKILL");
+    end(proc.pid);
     return path;
   } catch {
     // No such shell.
     return null;
+  }
+}
+
+/** Ends the shell and what its profile started with it. */
+function end(session: number): void {
+  try {
+    process.kill(-session, "SIGKILL");
+  } catch {
+    // They have ended by themselves.
   }
 }
 

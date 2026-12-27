@@ -41,14 +41,14 @@ export function messageCommand(
 
 async function platformMessage(text: string): Promise<void> {
   if (process.platform === "win32") {
-    const { dlopen, FFIType, ptr } = await import("bun:ffi");
+    const { dlopen, FFIType } = await import("bun:ffi");
     const { symbols } = dlopen("user32.dll", {
       MessageBoxW: {
         args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u32],
         returns: FFIType.i32,
       },
     });
-    const wide = (value: string) => ptr(Buffer.from(`${value}\0`, "utf16le"));
+    const wide = (value: string) => Buffer.from(`${value}\0`, "utf16le");
     const MB_ICONERROR = 0x10;
     symbols.MessageBoxW(null, wide(text), wide(HEADING), MB_ICONERROR);
     return;

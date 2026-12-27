@@ -220,6 +220,14 @@ describe.skipIf(process.platform === "win32")("an app that was opened with a cli
 
   const at = () => ({ port: 1, publicUrl: "http://localhost:1", logLevel: "warn" });
 
+  test("asks a shell that has no terminal and no process group of ours to stop", async () => {
+    // An interactive shell in the background of a terminal stops its group, and the app with it.
+    const alone = shell("alone", 'PATH="/$$/$(ps -o pgid= -p $$ | tr -d " "):$PATH"');
+    const [, pid, group] = ((await loginShellPath({ shell: alone })) ?? "").split(/[/:]/);
+    expect(pid).toMatch(/^\d+$/);
+    expect(group).toBe(pid ?? "?");
+  });
+
   test("does not wait for a profile that never ends, nor need a shell at all", async () => {
     const started = performance.now();
     const stuck = shell("stuck", "sleep 60 & sleep 60");

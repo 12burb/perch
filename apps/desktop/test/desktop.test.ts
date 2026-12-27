@@ -188,6 +188,7 @@ describe("perch-desktop flow", () => {
         error.name = "DataDirInUse";
         throw error;
       },
+      isPerchAt: async (url) => url === "http://127.0.0.1:3000",
     });
     expect(await runDesktop([], deps)).toBe(1);
     expect(calls.windows).toEqual([]);
@@ -210,6 +211,41 @@ describe("perch-desktop flow", () => {
     });
     expect(await runDesktop([], deps)).toBe(0);
     expect(calls.log.at(-1)).toBe("stopped");
+    expect(calls.shown).toEqual([]);
+  });
+
+  test("a signal closes a window on somebody else's server, and one that says what went wrong", async () => {
+    const attached = fakeDeps({
+      isPerchAt: async () => true,
+      openWindow: () => new Promise(() => {}),
+      askedToStop: () => Bun.sleep(5),
+    });
+    expect(await runDesktop([], attached.deps)).toBe(0);
+    const refused = fakeDeps({
+      startLaptop: async () => {
+        throw new Error("the reason");
+      },
+      showFailure: () => new Promise(() => {}),
+      askedToStop: () => Bun.sleep(5),
+    });
+    expect(await runDesktop([], refused.deps)).toBe(1);
+  });
+
+  test("opened again at once, it waits for the one before to have closed the database", async () => {
+    let starts = 0;
+    const { deps, calls } = fakeDeps({
+      startLaptop: async (o) => {
+        starts += 1;
+        if (starts < 3) {
+          throw new Error(
+            `/home/x/.perch is in use by another Perch (perch dev, pid 4242, at ${o.publicUrl}); stop it first, or pass --data-dir`,
+          );
+        }
+        return { url: o.publicUrl, dataDir: "/data", stop: async () => {} };
+      },
+    });
+    expect(await runDesktop([], deps)).toBe(0);
+    expect(calls.windows).toHaveLength(1);
     expect(calls.shown).toEqual([]);
   });
 
