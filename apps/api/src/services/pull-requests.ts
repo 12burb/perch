@@ -802,21 +802,42 @@ function forkOf(
   return from?.toLowerCase() === into.toLowerCase() ? null : { from, into };
 }
 
+/** The most of a review one turn holds, in bytes: some agents are given it on their command line. */
+const TURN_BYTES = 100_000;
+
+/** The newest of these that fit, in their order, and the room they leave. */
+function newest(lines: string[], room: number): { kept: string[]; left: number } {
+  let from = lines.length;
+  let left = room;
+  for (const line of lines.toReversed()) {
+    left -= Buffer.byteLength(line) + 1;
+    if (left < 0) return { kept: lines.slice(from), left: 0 };
+    from -= 1;
+  }
+  return { kept: lines, left };
+}
+
 /** The review, as one turn: what was asked, where, and by whom. */
 export function reviewTurn(pr: PullRequestDetail): string {
-  const said = pr.reviews
+  const all = pr.comments.map(
+    (one) =>
+      `- ${one.path}${one.line === null ? "" : `:${one.line}`} — ${one.author}: ${one.body.trim()}`,
+  );
+  const comments = newest(all, TURN_BYTES);
+  const reviews = pr.reviews
     .filter((one) => one.body.trim() && one.state.toUpperCase() !== "APPROVED")
     .map((one) => `${one.author}: ${one.body.trim()}`);
+  const said = newest(reviews, comments.left);
+  const cut =
+    pr.truncated || comments.kept.length < all.length || said.kept.length < reviews.length;
   const lines = [
     `Address the review on pull request #${pr.number} (${pr.title}).`,
     "",
-    ...(said.length > 0 ? [...said, ""] : []),
+    ...(cut ? ["The review is longer than this: these are the newest of it.", ""] : []),
+    ...(said.kept.length > 0 ? [...said.kept, ""] : []),
     "The comments, each on the line it was left against:",
     "",
-    ...pr.comments.map(
-      (one) =>
-        `- ${one.path}${one.line === null ? "" : `:${one.line}`} — ${one.author}: ${one.body.trim()}`,
-    ),
+    ...comments.kept,
     "",
     "Change the code to answer them. Do not reply in the pull request; the push is the answer, and Perch makes it when you are done.",
   ];
