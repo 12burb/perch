@@ -183,6 +183,8 @@ export function ShellToggles(props: {
 export function useShellShortcuts(state: ShellState, onStateChange: (s: ShellState) => void): void {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // Somebody nearer has used the key already: ⌘B in a description makes a word bold.
+      if (event.defaultPrevented) return;
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
       if (event.key === "b") {
         event.preventDefault();
