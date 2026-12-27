@@ -759,7 +759,7 @@ export function BotCard(props: { workspaceId: string; bot: BotRow }) {
           {t("common.delete")}
         </Button>
       </div>
-      {props.bot.source_error ? (
+      {props.bot.source_error && props.bot.status !== "active" ? (
         <p data-testid="bot-switched-off" className="break-words text-sm text-fg-muted">
           {t("forge.switchedOff", { why: props.bot.source_error })}
         </p>

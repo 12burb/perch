@@ -8,8 +8,9 @@
  * off, a brain they chose. So does the bot itself, until somebody deletes it. A bot made in the Forge
  * is never touched — this service only ever looks at rows that name this project.
  *
- * Everything is read before anything is written, from the project's default branch only. A read that
- * failed says nothing about what is in the repository, so whatever it was about stays as it is.
+ * Everything is read before anything is written. A read that failed says nothing about what is in the
+ * repository, so whatever it was about stays as it is. Neither does another branch than the project's
+ * default one say that a bot is gone: somebody may try a bot on it, and switches none off with it.
  *
  * A directory that does not make a bot is not a reason to lose the rest: the error is kept on the
  * row, the bot is paused, and every other bot in the repository still syncs.
@@ -80,8 +81,6 @@ type Found =
   | { kind: "unread"; error: string }
   /** No `bot.yaml`, which means it is not a bot. */
   | { kind: "none" };
-
-const NOT_DEFAULT_BRANCH = "not_default_branch";
 
 export class SpecBotsService {
   constructor(private readonly deps: SpecBotsDeps) {}
@@ -204,37 +203,33 @@ export class SpecBotsService {
     return found;
   }
 
-  /** Bots are what the default branch says; any other one is somebody's work in progress. */
-  private async requireDefaultBranch(link: RunnerLink, ctx: Ctx, project: Project): Promise<void> {
-    const { branch } = gitStatusResultSchema.parse(
-      await runnerCall(link, "git.status", {
-        workspace_id: ctx.workspaceId,
-        user_id: ctx.userId,
-        project: ctx.projectId,
-      }),
-    );
-    if (branch === project.defaultBranch) return;
-    throw PerchError.conflict(
-      `this project's bots are the ones on ${project.defaultBranch}, and ${branch ?? "no branch"} is checked out: nothing was changed`,
-      { reason: NOT_DEFAULT_BRANCH, branch, default_branch: project.defaultBranch },
-    );
+  /** The branch that is checked out, or null on none. */
+  private async branchOf(link: RunnerLink, ctx: Ctx): Promise<string | null> {
+    const raw = await runnerCall(link, "git.status", {
+      workspace_id: ctx.workspaceId,
+      user_id: ctx.userId,
+      project: ctx.projectId,
+    });
+    return gitStatusResultSchema.parse(raw).branch;
   }
 
   /**
-   * The sync a push brings (spec §5.3 "hot-reload on push"), or null when the push was not of what
-   * the bots are read from. It never fails the push: what went wrong is in the report.
+   * The sync a push brings (spec §5.3 "hot-reload on push"), or null when it was not a push of the
+   * default branch, or another one is checked out: that is somebody's work in progress, which they
+   * did not ask to have synced. It never fails the push: what went wrong is in the report.
    */
   async afterPush(
     link: RunnerLink,
     project: Project,
     userId: string,
-    branch: string,
+    pushed: string,
   ): Promise<SpecBotSync | null> {
-    if (branch !== project.defaultBranch) return null;
+    if (pushed !== project.defaultBranch) return null;
+    const ctx: Ctx = { workspaceId: project.workspaceId, userId, projectId: project.id };
     try {
-      return await this.sync(link, project, userId);
+      const branch = await this.branchOf(link, ctx);
+      return branch === pushed ? await this.syncFrom(link, ctx, project, branch) : null;
     } catch (error) {
-      if (error instanceof PerchError && error.details?.reason === NOT_DEFAULT_BRANCH) return null;
       this.deps.log.warn({ err: error, projectId: project.id }, "spec bots did not sync");
       const failed = [{ handle: SPEC_BOTS_DIR, error: `was not read: ${reason(error)}` }];
       return { added: [], updated: [], removed: [], failed };
@@ -247,10 +242,22 @@ export class SpecBotsService {
    */
   async sync(link: RunnerLink, project: Project, userId: string): Promise<SpecBotSync> {
     const ctx: Ctx = { workspaceId: project.workspaceId, userId, projectId: project.id };
-    await this.requireDefaultBranch(link, ctx, project);
+    return await this.syncFrom(link, ctx, project, await this.branchOf(link, ctx));
+  }
+
+  private async syncFrom(
+    link: RunnerLink,
+    ctx: Ctx,
+    project: Project,
+    branch: string | null,
+  ): Promise<SpecBotSync> {
+    const { userId } = ctx;
     const found = await this.findAll(link, ctx);
-    // Somebody may have switched branches while the files were read.
-    await this.requireDefaultBranch(link, ctx, project);
+    if ((await this.branchOf(link, ctx)) !== branch) {
+      throw PerchError.conflict(
+        "another branch was checked out while the bots were read: nothing was changed, try again",
+      );
+    }
 
     // Who is syncing decides what the sync may do, as it does in the Forge (ADR-0096): a bot the
     // whole workspace can talk to, or one that directs others, is an admin's to make, and a bot
@@ -345,7 +352,12 @@ export class SpecBotsService {
     for (const bot of gone.values()) {
       const why = `${bot.sourcePath}/${SPEC_BOT_FILE} is not in the repository any more`;
       if (!onForSync(bot, why)) continue;
-      if (blind) {
+      if (branch !== project.defaultBranch) {
+        report.failed.push({
+          handle: bot.handle,
+          error: `${bot.sourcePath}/${SPEC_BOT_FILE} is not on ${branch ?? "what is checked out"}, so @${bot.handle} was left as it is: only ${project.defaultBranch} switches a bot off`,
+        });
+      } else if (blind) {
         report.failed.push({
           handle: bot.handle,
           error: `${why}, but not all of it could be read`,

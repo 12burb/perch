@@ -526,7 +526,7 @@ describe("what a sync leaves alone", () => {
     expect((await scribe()).spec.brain).toEqual({ profile: "Nest brain" });
   }, 120_000);
 
-  test("only the default branch has a say, by a push or by hand", async () => {
+  test("only the default branch switches a bot off, and only its push syncs by itself", async () => {
     const before = await scribe();
     const remote = mkdtempSync(join(tmpdir(), "perch-spec-bots-remote-"));
     Bun.spawnSync(["git", "init", "--bare", "-q", remote]);
@@ -549,13 +549,16 @@ describe("what a sync leaves alone", () => {
     expect(pushed).toMatchObject({ branch: "old" });
     expect(pushed.bots).toBeUndefined();
     expect(await scribe()).toEqual(before);
-    // By hand it is refused, with the branch it would have to be.
-    const byHand = await call(`/api/workspaces/${ws}/projects/${project}/bots/reload`, {
-      method: "POST",
-    });
-    expect(byHand.status).toBe(409);
-    expect(byHand.text).toContain("main");
+    // By hand a branch can be tried: what it has is synced, and what it has not is left alone.
+    await write("bots/trial/bot.yaml", "name: Trial\n");
+    const tried = await reload();
+    expect(tried).toMatchObject({ added: ["trial"], updated: [], removed: [] });
+    expect(tried.failed.map((one) => one.handle).sort()).toEqual(["scribe", "tally"]);
+    expect(tried.failed.map((one) => one.error).join()).toContain(
+      "bots/scribe/bot.yaml is not on old",
+    );
     expect(await scribe()).toEqual(before);
+    rmSync(at("bots", "trial"), { recursive: true });
 
     // The default branch does sync, and says what came of it.
     git("checkout", "-q", "main");
@@ -563,7 +566,7 @@ describe("what a sync leaves alone", () => {
     mkdirSync(at("bots", "broken"));
     writeFileSync(at("bots", "broken", "bot.yaml"), "nonsense: 1\n");
     const main = await push();
-    expect(main.bots).toMatchObject({ added: [], updated: ["scribe"], removed: [] });
+    expect(main.bots).toMatchObject({ added: [], updated: ["scribe"], removed: ["trial"] });
     expect(main.bots?.failed[0]?.error).toContain("bots/broken/bot.yaml:1: `nonsense`");
     try {
       // A push that went through is not failed by a runner that dropped after it.
