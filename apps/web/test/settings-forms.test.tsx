@@ -91,7 +91,11 @@ describe("the policy", () => {
 
   test("a policy that is there stays editable when a later look at it fails", async () => {
     const queries = client();
-    queries.setQueryData(policyQuery("w").queryKey, { yaml: "a: 1", rules: {}, notes: [] } as never);
+    queries.setQueryData(policyQuery("w").queryKey, {
+      yaml: "a: 1",
+      rules: {},
+      notes: [],
+    } as never);
     get.mockResolvedValue(answers(502));
     const page = await show(queries, <PolicySection workspaceId="w" canAdmin />);
     await queries.refetchQueries({ queryKey: policyQuery("w").queryKey });
