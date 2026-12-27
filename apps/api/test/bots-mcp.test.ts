@@ -6,6 +6,7 @@ import { sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { decideBotToolCall, getBotToolCall, insertBotToolCall } from "../src/repos/bots.ts";
 import { type RunningServer, serve } from "../src/server.ts";
+import { exactly } from "../src/services/permission-cards.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { usageIfAsked } from "./fixtures/usage.ts";
 
@@ -557,6 +558,14 @@ describe("MCP attach for bots (task 3.6)", () => {
     expect(called).toEqual([{ name: "create_issue", args: { title: "again" } }]);
     expect(await waitingFor(casey)).toEqual([]);
   }, 60_000);
+
+  test("a character that shows nothing is written out as JSON has it", () => {
+    const args = { a: "\u{e0041}\u3164\u200b", b: "\u{1f600} 日本" };
+    const shown = exactly(args);
+    expect(shown).toContain('"a": "\\udb40\\udc41\\u3164\\u200b"');
+    expect(shown).toContain("\u{1f600} 日本");
+    expect(JSON.parse(shown)).toEqual(args);
+  });
 
   test("a card left open over a call that was answered says what came of it", async () => {
     // One from before the card was told.

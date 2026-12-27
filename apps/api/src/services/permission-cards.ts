@@ -22,9 +22,12 @@ export const MOST_ASKED = 20_000;
  */
 export function exactly(args: unknown): string {
   const text = JSON.stringify(args ?? {}, null, 2) ?? "{}";
-  return text.replace(
-    /[\p{Cf}\p{Zl}\p{Zp}]|[\u007f-\u009f]/gu,
-    (one) => `\\u${(one.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`,
+  return text.replace(/[\p{Cf}\p{DI}\p{Zl}\p{Zp}]|[\u007f-\u009f]/gu, (one) =>
+    // By its halves where it has two, which is how JSON writes it.
+    one
+      .split("")
+      .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`)
+      .join(""),
   );
 }
 
