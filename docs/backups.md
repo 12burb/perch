@@ -105,10 +105,13 @@ Into an **empty** instance, which is what a restore is for. Perch refuses to res
 that are already there rather than merging two histories, and no flag changes that. A restore brings
 back all that is in the backup, or says why not before it has written anything.
 
-**Team mode**, on a new host or in place of what is there, with the same `PERCH_MASTER_KEY` in `.env`
-and the backup in the `backups` volume (`docker compose cp ./perch-2026-… api:/data/backups/`):
+**Team mode**, on a new host or in place of what is there, with the same `PERCH_MASTER_KEY` in `.env`:
 
 ```sh
+# The backup in the `backups` volume, when it is not there already, and readable by Perch's user: it is
+# private to its owner, and a copy belongs to whoever made it.
+docker compose cp ./perch-2026-09-16T03-00-00Z api:/data/backups/
+docker compose run --rm --user 0:0 --entrypoint chown api -R 1000:1000 /data/backups
 docker compose stop api supervisor
 # An empty database that no api has run on. If you opened the new instance and went through its setup
 # wizard first, this is what takes that away again.

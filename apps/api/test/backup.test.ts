@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -289,6 +290,22 @@ describe("backups (task 4.4)", () => {
       for (const one of [dir, files]) rmSync(one, { recursive: true, force: true });
     }
   }, 120_000);
+
+  // Root reads everything, and Windows has no such modes.
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "a backup somebody else copied here is said to be unreadable, not to be none",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "perch-unreadable-"));
+      try {
+        writeFileSync(join(dir, "manifest.json"), "{}");
+        chmodSync(dir, 0o000);
+        expect(() => readManifest(dir)).toThrow(/chown/);
+      } finally {
+        chmodSync(dir, 0o700);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("a laptop backup's manifest reads as an instance backup, and a manifest cannot point outside its directory", () => {
     const [backup] = one.backups.list();

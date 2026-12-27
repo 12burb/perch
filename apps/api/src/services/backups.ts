@@ -208,11 +208,21 @@ function fromLaptopManifest(dir: string, raw: unknown): BackupManifest | null {
 }
 
 export function readManifest(dir: string): BackupManifest {
-  const path = join(dir, "manifest.json");
-  if (!existsSync(path)) throw new Error(`${dir} is not a Perch backup (no manifest.json)`);
+  let text: string;
+  try {
+    text = readFileSync(join(dir, "manifest.json"), "utf8");
+  } catch (error) {
+    // Only its owner may read a backup, and one that was copied here is whoever's copied it.
+    if ((error as { code?: unknown }).code === "EACCES") {
+      throw new Error(
+        `${dir} is not uid ${process.getuid?.()}'s to read; chown it (docs/backups.md)`,
+      );
+    }
+    throw new Error(`${dir} is not a Perch backup (no manifest.json)`);
+  }
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(path, "utf8"));
+    raw = JSON.parse(text);
   } catch {
     throw new Error(`${dir} is not a Perch backup (manifest.json is not JSON)`);
   }
