@@ -9,6 +9,9 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 
 const { policies } = schema;
 
+/** The channels a document names, by the name it has for each. */
+export type PolicyChannels = Record<string, string>;
+
 export type PolicyKey = { workspaceId: string; projectId?: string | null | undefined };
 
 function where(key: PolicyKey) {
@@ -22,6 +25,20 @@ export async function findPolicy(db: Db, key: PolicyKey): Promise<PolicyRow | nu
   return row ?? null;
 }
 
+/** Every document a workspace has: its own, and its projects'. */
+export async function listPolicies(db: Db, workspaceId: string): Promise<PolicyRow[]> {
+  return db.select().from(policies).where(eq(policies.workspaceId, workspaceId));
+}
+
+/** Which channels a document's names are, when that is found out after it was written. */
+export async function savePolicyChannels(
+  db: Db,
+  id: string,
+  channels: PolicyChannels,
+): Promise<void> {
+  await db.update(policies).set({ channels }).where(eq(policies.id, id));
+}
+
 /**
  * Writes the document, keeping its history in the one place §6 gives it: `version` counts up and
  * `updated_by` says who. An empty document is the row going away, not a row saying nothing.
@@ -33,7 +50,7 @@ export async function findPolicy(db: Db, key: PolicyKey): Promise<PolicyRow | nu
 export async function savePolicy(
   db: Db,
   key: PolicyKey,
-  input: { yaml: string; rules: PolicyRules; userId: string },
+  input: { yaml: string; rules: PolicyRules; channels?: PolicyChannels; userId: string },
 ): Promise<PolicyRow | null> {
   if (!input.yaml.trim()) {
     await db.delete(policies).where(where(key));
@@ -46,6 +63,7 @@ export async function savePolicy(
       projectId: key.projectId ?? null,
       yaml: input.yaml,
       rules: input.rules,
+      channels: input.channels ?? {},
       updatedBy: input.userId,
     })
     .onConflictDoUpdate({
@@ -57,6 +75,7 @@ export async function savePolicy(
       set: {
         yaml: input.yaml,
         rules: input.rules,
+        channels: input.channels ?? {},
         version: sql`${policies.version} + 1`,
         updatedBy: input.userId,
         updatedAt: new Date(),

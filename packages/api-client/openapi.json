@@ -9056,12 +9056,19 @@
           "effective": {
             "type": "object",
             "additionalProperties": {}
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
           "yaml",
           "rules",
-          "effective"
+          "effective",
+          "notes"
         ]
       },
       "WritePolicy": {
@@ -9264,6 +9271,28 @@
             },
             "required": [
               "kind"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "deploy"
+                ]
+              },
+              "target": {
+                "type": "string",
+                "enum": [
+                  "preview",
+                  "production"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "target"
             ]
           }
         ]

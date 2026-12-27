@@ -1256,7 +1256,10 @@ export class BotsService {
     }
     const rails = await this.deps.policy.evaluate(
       { workspaceId: channel.workspaceId },
-      { kind: "bot.mention", ...(channel.name ? { channel: channel.name } : {}) },
+      {
+        kind: "bot.mention",
+        ...(channel.name ? { channel: channel.name, channelId: channel.id } : {}),
+      },
     );
     if (!rails.allow) {
       return { replies: [], refused: [{ handle: "", reason: rails.reason ?? "not here" }] };
@@ -2023,7 +2026,7 @@ export class BotsService {
           kind: "model",
           ref: `${profile.provider}/${profile.modelId}`,
           profile: profile.name,
-          ...(channel.name ? { channel: channel.name } : {}),
+          ...(channel.name ? { channel: channel.name, channelId: channel.id } : {}),
         },
         input.by,
       );
@@ -2466,7 +2469,10 @@ export class BotsService {
         // Whether bots talk to each other here at all is the workspace's to say (spec §5.7).
         const rails = await this.deps.policy.evaluate(
           { workspaceId: channel.workspaceId },
-          { kind: "bot.mention", ...(channel.name ? { channel: channel.name } : {}) },
+          {
+            kind: "bot.mention",
+            ...(channel.name ? { channel: channel.name, channelId: channel.id } : {}),
+          },
         );
         if (!rails.allow) return { ok: false, reason: rails.reason };
         const state = await this.chainState(threadRootId, bot, channel);

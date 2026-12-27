@@ -8,22 +8,35 @@
  */
 import { posix } from "node:path";
 import type { Bus } from "@perch/bus";
-import type { Db, Project } from "@perch/db";
+import type { Channel, Db, Project } from "@perch/db";
 import {
+  bindChannels,
+  channelNames,
   DEFAULT_IGNORED_PATHS,
   EMPTY_POLICY,
-  evaluate,
+  evaluateLayers,
   mergePolicies,
   type Policy,
   type PolicyDecision,
   type PolicyRequest,
   parsePolicy,
+  policyProblems,
+  renameChannels,
   type SecretFinding,
   scanDiff,
 } from "@perch/policy";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
-import { findPolicy } from "../repos/policy.ts";
+import { findChannelByName, getChannel } from "../repos/channels.ts";
+import {
+  findPolicy,
+  listPolicies,
+  type PolicyChannels,
+  type PolicyKey,
+  savePolicy,
+  savePolicyChannels,
+} from "../repos/policy.ts";
+import { visibleTo } from "./channels.ts";
 
 export type PolicyDeps = { db: Db; bus: Bus };
 
@@ -49,17 +62,109 @@ export class PolicyService {
     else this.cache.clear();
   }
 
-  /** The document a workspace is under, as it was written. */
-  async yamlOf(workspaceId: string, projectId?: string | undefined): Promise<string> {
-    const row = await findPolicy(this.deps.db, {
-      workspaceId,
-      ...(projectId ? { projectId } : {}),
+  /**
+   * The document as it was written, with the channels it names called what they are called now, and
+   * what in it holds nobody to anything. A private channel the reader is not in keeps the name the
+   * document had for it: that it has another is not theirs to know.
+   */
+  async documentFor(key: PolicyKey, readerId: string): Promise<{ yaml: string; notes: string[] }> {
+    const row = await findPolicy(this.deps.db, key);
+    if (!row?.yaml) return { yaml: "", notes: [] };
+    const shown = await this.shownNames(row.channels, readerId);
+    const policy = parse(row.yaml);
+    const notes = policyProblems(
+      policy,
+      key.projectId ? await this.workspacePolicy(key.workspaceId) : undefined,
+    );
+    for (const name of channelNames(policy)) {
+      if (row.channels[name] || (await findChannelByName(this.deps.db, key.workspaceId, name))) {
+        continue;
+      }
+      notes.push(`there is no channel called ${name}, so its rule holds for nobody yet`);
+    }
+    return { yaml: renameChannels(row.yaml, shown), notes };
+  }
+
+  /** What each name a document has for a channel is shown to somebody as. */
+  private async shownNames(channels: PolicyChannels, readerId: string): Promise<PolicyChannels> {
+    const out: PolicyChannels = {};
+    for (const [written, id] of Object.entries(channels)) {
+      const channel = await getChannel(this.deps.db, id);
+      const seen =
+        channel?.name &&
+        (await visibleTo({ db: { db: this.deps.db }, bus: this.deps.bus }, channel, readerId));
+      out[written] = seen && channel.name ? channel.name : written;
+    }
+    return out;
+  }
+
+  /**
+   * Saves a document, or says what in it cannot be held to. The channels it names are kept beside it
+   * by what they are: a name is only what one is called today (ADR-0227).
+   */
+  async write(key: PolicyKey, yaml: string, userId: string): Promise<void> {
+    let policy: Policy;
+    try {
+      policy = parsePolicy(yaml);
+    } catch (error) {
+      throw PerchError.validation(
+        `this policy will not parse: ${error instanceof Error ? error.message : "invalid"}`,
+      );
+    }
+    const problems = policyProblems(
+      policy,
+      key.projectId ? await this.workspacePolicy(key.workspaceId) : undefined,
+    );
+    if (problems.length > 0) {
+      throw PerchError.validation(`this policy was not saved. ${problems.join(". ")}`, {
+        problems,
+      });
+    }
+    const before = (await findPolicy(this.deps.db, key))?.channels ?? {};
+    const shown = Object.entries(await this.shownNames(before, userId));
+    const channels: PolicyChannels = {};
+    for (const name of channelNames(policy)) {
+      // What this person was shown under that name, then whatever has it, then what had it when
+      // the document was last written: a page that was open during the rename still says that.
+      const written = shown.find(([, now]) => now === name)?.[0];
+      const id =
+        (written ? before[written] : undefined) ??
+        (await findChannelByName(this.deps.db, key.workspaceId, name))?.id ??
+        before[name];
+      if (id) channels[name] = id;
+    }
+    await savePolicy(this.deps.db, key, {
+      yaml,
+      rules: policy as Record<string, unknown>,
+      channels,
+      userId,
     });
-    return row?.yaml ?? "";
+    this.forget(cacheKey(key));
+  }
+
+  /**
+   * Before a channel gets another name: every rule that has only the name so far, because it was
+   * written before there was a channel for it, is that channel's from here on.
+   */
+  async keepRulesOf(channel: Channel): Promise<void> {
+    const { name } = channel;
+    if (!name) return;
+    for (const row of await listPolicies(this.deps.db, channel.workspaceId)) {
+      if (row.channels[name] || !channelNames(parse(row.yaml ?? "")).includes(name)) continue;
+      await savePolicyChannels(this.deps.db, row.id, { ...row.channels, [name]: channel.id });
+      this.forget(cacheKey(row));
+    }
   }
 
   async workspacePolicy(workspaceId: string): Promise<Policy> {
-    return this.cached(`ws:${workspaceId}`, async () => parse(await this.yamlOf(workspaceId)));
+    return this.read({ workspaceId });
+  }
+
+  private read(key: PolicyKey): Promise<Policy> {
+    return this.cached(cacheKey(key), async () => {
+      const row = await findPolicy(this.deps.db, key);
+      return bindChannels(parse(row?.yaml ?? ""), row?.channels ?? {});
+    });
   }
 
   /** A project's policy is its workspace's, narrowed by its own. */
@@ -71,9 +176,7 @@ export class PolicyService {
 
   /** What a project's own document says, before its workspace's is layered under it. */
   private ownPolicy(project: Project): Promise<Policy> {
-    return this.cached(`project:${project.id}`, async () =>
-      parse(await this.yamlOf(project.workspaceId, project.id)),
-    );
+    return this.read({ workspaceId: project.workspaceId, projectId: project.id });
   }
 
   async policyFor(scope: PolicyScope): Promise<Policy> {
@@ -84,16 +187,13 @@ export class PolicyService {
 
   /** Allow or deny, with the rule that said so. Nothing is written and nothing is published. */
   async evaluate(scope: PolicyScope, request: PolicyRequest): Promise<PolicyDecision> {
-    if (request.kind === "model" && scope.project) {
-      // One document after the other rather than the two merged. Any member may write a project's,
-      // and two lists of patterns do not narrow each other by being compared as text, so a merged
-      // `**` would let back in what an admin keeps out (ADR-0196). The project in question is the
-      // scope's, whatever the request calls it.
-      const asked = { ...request, project: scope.project.key };
-      const workspace = evaluate(await this.workspacePolicy(scope.workspaceId), asked);
-      return workspace.allow ? evaluate(await this.ownPolicy(scope.project), asked) : workspace;
-    }
-    return evaluate(await this.policyFor(scope), request);
+    const { project } = scope;
+    return evaluateLayers(
+      await this.workspacePolicy(scope.workspaceId),
+      project ? await this.ownPolicy(project) : undefined,
+      // The project in question is the scope's, whatever the request calls it.
+      request.kind === "model" && project ? { ...request, project: project.key } : request,
+    );
   }
 
   /**
@@ -185,6 +285,10 @@ export function takes(paths?: readonly string[] | undefined): (file: string) => 
   const files = new Set(named);
   return (file) =>
     files.has(file) || named.some((one) => one === "." || file.startsWith(`${one}/`));
+}
+
+function cacheKey(key: PolicyKey): string {
+  return key.projectId ? `project:${key.projectId}` : `ws:${key.workspaceId}`;
 }
 
 /** A document that will not parse is no policy at all: a broken file never opens the gates. */

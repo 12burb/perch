@@ -117,6 +117,15 @@ export function PolicySection(props: { workspaceId: string; canAdmin: boolean })
             />
           )}
         </Field>
+        {draft === null && (policy.data?.notes.length ?? 0) > 0 ? (
+          <ul aria-label={t("policy.notes")} className="flex flex-col gap-1 text-sm text-warning">
+            {policy.data?.notes.map((note) => (
+              <li key={note} className="break-words">
+                {note}
+              </li>
+            ))}
+          </ul>
+        ) : null}
         {props.canAdmin ? (
           <div className="flex items-center gap-2">
             <Button type="submit" variant="primary" size="sm" disabled={save.isPending || !loaded}>

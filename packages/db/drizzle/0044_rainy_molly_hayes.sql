@@ -1,0 +1,1 @@
+ALTER TABLE "policies" ADD COLUMN "channels" jsonb DEFAULT '{}'::jsonb NOT NULL;

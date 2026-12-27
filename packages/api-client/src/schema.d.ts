@@ -17648,6 +17648,7 @@ export type components = {
             effective: {
                 [key: string]: unknown;
             };
+            notes: string[];
         };
         WritePolicy: {
             yaml: string;
@@ -17693,6 +17694,11 @@ export type components = {
             kind: "bot.mention";
             channel?: string;
             hop?: number;
+        } | {
+            /** @enum {string} */
+            kind: "deploy";
+            /** @enum {string} */
+            target: "preview" | "production";
         };
         ProjectEnv: {
             vars: components["schemas"]["ProjectEnvEntry"][];

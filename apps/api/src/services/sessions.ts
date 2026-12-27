@@ -1265,7 +1265,7 @@ export class SessionService {
           ref,
           project: project.key,
           ...(brain ? { profile: brain } : {}),
-          ...(channel?.name ? { channel: channel.name } : {}),
+          ...(channel?.name ? { channel: channel.name, channelId: channel.id } : {}),
         },
         by,
       );
