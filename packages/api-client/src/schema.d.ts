@@ -7763,6 +7763,64 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/threads/{root}/facts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the bots working in a thread have written down for each other */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    root: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The facts, by key */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            facts: components["schemas"]["ThreadFact"][];
+                        };
+                    };
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/messages/{message}/thread": {
         parameters: {
             query?: never;
@@ -9996,6 +10054,7 @@ export type paths = {
                             /** @enum {boolean} */
                             ok: true;
                             messages: components["schemas"]["BotHistoryMessage"][];
+                            has_more: boolean;
                         };
                     };
                 };
@@ -10061,11 +10120,13 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** A thread, root first */
+        /** A thread: its root, then a page of its replies */
         get: {
             parameters: {
                 query: {
                     ts: string;
+                    oldest?: string;
+                    latest?: string;
                     limit?: number;
                 };
                 header?: never;
@@ -10084,6 +10145,7 @@ export type paths = {
                             /** @enum {boolean} */
                             ok: true;
                             messages: components["schemas"]["BotHistoryMessage"][];
+                            has_more: boolean;
                         };
                     };
                 };
@@ -15110,7 +15172,7 @@ export type paths = {
                 };
             };
             responses: {
-                /** @description The endpoint, and its secret — null when the key was the provider's own */
+                /** @description The endpoint, and its secret — null when it was the provider's own */
                 201: {
                     headers: {
                         [name: string]: unknown;
@@ -15133,6 +15195,15 @@ export type paths = {
                 };
                 /** @description Not found */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -15210,6 +15281,238 @@ export type paths = {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/webhooks/outbound": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Where this workspace's events are posted */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    ws: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The endpoints */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            webhooks: components["schemas"]["OutboundWebhook"][];
+                        };
+                    };
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        /** Post events to an address; the secret they are signed with is shown exactly once */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    ws: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["CreateOutboundWebhook"];
+                };
+            };
+            responses: {
+                /** @description The endpoint, and its secret */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            webhook: components["schemas"]["OutboundWebhook"];
+                            secret: string;
+                        };
+                    };
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Validation failed */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/webhooks/outbound/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Stop posting to an address */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    ws: string;
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Gone */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        /** Switch an endpoint off, or on again */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    ws: string;
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["PatchOutboundWebhook"];
+                };
+            };
+            responses: {
+                /** @description The endpoint */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["OutboundWebhook"];
+                    };
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Validation failed */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
         trace?: never;
     };
     "/api/me/push-key": {
@@ -16563,6 +16866,17 @@ export type components = {
              */
             client_id?: string;
         };
+        ThreadFact: {
+            key: string;
+            value?: unknown;
+            updated_by: {
+                /** @enum {string} */
+                type: "user" | "bot";
+                /** Format: uuid */
+                id: string;
+            };
+            updated_at: string;
+        };
         PatchMessage: {
             text?: string;
             blocks?: ({
@@ -17038,7 +17352,7 @@ export type components = {
         UnfurlCard: {
             identifier: string;
             /** @enum {string} */
-            kind: "session" | "project" | "channel" | "message";
+            kind: "session" | "project" | "channel" | "message" | "item";
             title: string;
             subtitle: string | null;
             url: string;
@@ -17830,6 +18144,24 @@ export type components = {
             /** Format: uuid */
             connection_id?: string;
             key?: string;
+        };
+        OutboundWebhook: {
+            /** Format: uuid */
+            id: string;
+            url: string;
+            events: string[];
+            enabled: boolean;
+            last_delivery_at: string | null;
+            last_error: string | null;
+            created_at: string;
+        };
+        CreateOutboundWebhook: {
+            /** Format: uri */
+            url: string;
+            events: ("work_item.created" | "work_item.updated" | "work_item.state_changed" | "work_item.assigned" | "intake.received" | "intake.accepted" | "intake.declined" | "session.created" | "session.status" | "merge.landed" | "merge.failed" | "race.decided" | "project.created" | "project.updated" | "project.deleted" | "member.added" | "member.removed" | "member.role_changed" | "connection.failed" | "budget.warning" | "budget.exceeded" | "policy.violation")[];
+        };
+        PatchOutboundWebhook: {
+            enabled: boolean;
         };
         PushKey: {
             /** @description The instance's VAPID public key */
