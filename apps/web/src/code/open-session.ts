@@ -34,7 +34,7 @@ export function useOpenSession(input: {
   const queryClient = useQueryClient();
   const queue = useActionQueue((store) => store.run);
   const [error, setError] = useState<Error | null>(null);
-  /** One at a time: a key that is held down, or pressed again while the api thinks, is one ask. */
+  /** One at a time: a key pressed again while the api thinks is the same ask. */
   const busy = useRef(false);
 
   const start = useCallback(

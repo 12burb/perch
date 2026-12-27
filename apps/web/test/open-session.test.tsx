@@ -109,7 +109,7 @@ test("one key folds the agent away and back, or opens the newest; the other star
     data: { id: "new" },
     response: new Response(null, { status: 201 }),
   } as never);
-  // Held down, it is one session and not several.
+  // Pressed again while the api thinks, it is one session and not two.
   await act(async () => {
     none.at.sessions?.fresh();
     none.at.sessions?.fresh();
