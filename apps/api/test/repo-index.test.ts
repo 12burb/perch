@@ -765,7 +765,12 @@ describe("repo intelligence (task 2.17)", () => {
     const [profile] = await booted.db.db
       .select()
       .from(schema.modelProfiles)
-      .where(eq(schema.modelProfiles.workspaceId, ws));
+      .where(
+        and(
+          eq(schema.modelProfiles.workspaceId, ws),
+          eq(schema.modelProfiles.defaultFor, "embedding"),
+        ),
+      );
     const mine = eq(schema.modelProfiles.id, profile?.id ?? "");
     await booted.db.db.update(schema.modelProfiles).set({ defaultFor: null }).where(mine);
     try {
