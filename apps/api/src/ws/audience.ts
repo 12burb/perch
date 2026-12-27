@@ -29,7 +29,7 @@ export function audienceOf(db: Db): EventRouter {
   const types = new Map<string, ChannelType>();
 
   /** The channel's people when not everybody in the workspace may read it; null when they may. */
-  const readersOf = async (channelId: string): Promise<string[] | null> => {
+  const readersOf = async (workspaceId: string, channelId: string): Promise<string[] | null> => {
     let type = types.get(channelId);
     if (!type) {
       type = (await findChannel(db, channelId))?.type;
@@ -38,7 +38,12 @@ export function audienceOf(db: Db): EventRouter {
       if (types.size >= REMEMBERED) types.clear();
       types.set(channelId, type);
     }
-    return type === "public" ? null : await peopleOf(db, channelId);
+    if (type === "public") return null;
+    const people = await peopleOf(db, channelId);
+    // One that nobody is left in is there for those who may archive it (ADR-0220).
+    return people.length > 0 || type !== "private"
+      ? people
+      : await membersWithRole(db, workspaceId, ROLE_MATRIX["channels.archive"]);
   };
 
   return (type, payload, options) => {
@@ -55,7 +60,7 @@ export function audienceOf(db: Db): EventRouter {
     return (async () => {
       const channelId =
         about.channelId ?? (await getMessage(db, about.threadRootId ?? ""))?.channelId;
-      const people = channelId ? await readersOf(channelId) : [];
+      const people = channelId ? await readersOf(workspaceId, channelId) : [];
       return people && to([...people, ...(options.alsoFor ?? [])]);
     })();
   };

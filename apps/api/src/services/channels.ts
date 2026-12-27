@@ -9,7 +9,7 @@
 import type { Bus } from "@perch/bus";
 import type { Channel, ChannelType, Db } from "@perch/db";
 import type { ActorContext } from "../auth/authorize.ts";
-import { PerchError } from "../errors.ts";
+import { orConflict, PerchError } from "../errors.ts";
 import {
   addMember,
   type ChannelWithState,
@@ -18,6 +18,7 @@ import {
   findRoomOf,
   getChannel,
   insertChannel,
+  isLeftTo,
   listChannelsFor,
   listMembers,
   lockRoomOf,
@@ -48,6 +49,11 @@ export function normalizeChannelName(raw: string): string {
   return name;
 }
 
+/** What keeps two channels of a workspace from having one name, however close together they ask. */
+const NAME_INDEX = "channels_workspace_name_idx";
+const nameTaken = (name: string | null | undefined) =>
+  PerchError.conflict(`#${name ?? ""} already exists`);
+
 /** Whether a channel is one a member may open at all (spec §5.2: bots and people see the same). */
 export async function visibleTo(
   deps: ChannelDeps,
@@ -55,7 +61,8 @@ export async function visibleTo(
   userId: string,
 ): Promise<boolean> {
   if (channel.type === "public") return true;
-  return (await findMember(deps.db.db, channel.id, "user", userId)) !== null;
+  if (await findMember(deps.db.db, channel.id, "user", userId)) return true;
+  return channel.type === "private" && (await isLeftTo(deps.db.db, channel.id, userId));
 }
 
 export async function listChannels(
@@ -108,7 +115,7 @@ export async function createChannel(
   const name = named ? normalizeChannelName(input.name ?? "") : null;
   if (name) {
     const taken = await findChannelByName(deps.db.db, input.workspaceId, name);
-    if (taken) throw PerchError.conflict(`#${name} already exists`);
+    if (taken) throw nameTaken(name);
   }
   // Everybody named is a member of the workspace (spec §9.1 scoping), and so is the project,
   // checked before anything is written so a bad id leaves no half-made channel behind.
@@ -131,7 +138,7 @@ export async function createChannel(
   if (type === "group" && people.size < 3) {
     throw PerchError.validation("a group is with two or more other people");
   }
-  const { channel, fresh } = await deps.db.db.transaction(async (tx) => {
+  const making = deps.db.db.transaction(async (tx) => {
     if (type === "dm" || type === "group") {
       await lockRoomOf(tx, input.workspaceId, [...people]);
       const found = await findRoomOf(tx, input.workspaceId, type, [...people]);
@@ -154,6 +161,7 @@ export async function createChannel(
     }
     return { channel: made, fresh: true };
   });
+  const { channel, fresh } = await orConflict(making, NAME_INDEX, () => nameTaken(name));
   if (!fresh) return channel;
   await deps.bus.publish(
     "channel.created",
@@ -185,7 +193,7 @@ export async function editChannel(
     const name = normalizeChannelName(input.name);
     if (name !== channel.name) {
       const taken = await findChannelByName(deps.db.db, channel.workspaceId, name);
-      if (taken && taken.id !== channel.id) throw PerchError.conflict(`#${name} already exists`);
+      if (taken && taken.id !== channel.id) throw nameTaken(name);
       values.name = name;
       changes.push("name");
     }
@@ -202,7 +210,9 @@ export async function editChannel(
     }
   }
   if (changes.length === 0) return channel;
-  const row = await updateChannel(deps.db.db, channel.id, values);
+  const row = await orConflict(updateChannel(deps.db.db, channel.id, values), NAME_INDEX, () =>
+    nameTaken(values.name),
+  );
   if (!row) throw PerchError.notFound("channel");
   // Archiving is its own event, because it takes the channel away from everybody in it; coming
   // back out of the archive is an ordinary update.
@@ -228,7 +238,8 @@ export async function members(deps: ChannelDeps, channel: Channel): Promise<Memb
 
 /**
  * Joining, and adding somebody else. A public channel is open to every member of the workspace;
- * anything else has to be opened from the inside, by somebody already in it. A DM is between the two
+ * anything else has to be opened from the inside, by somebody already in it. A private one that nobody
+ * is left in is opened by whoever may archive it. A DM is between the two
  * it began with, so what they said to each other stays theirs: more people are a group.
  */
 export async function joinChannel(
@@ -238,7 +249,9 @@ export async function joinChannel(
 ): Promise<MemberRow[]> {
   if (channel.archivedAt) throw PerchError.conflict("this channel is archived");
   const targetId = input.targetId ?? input.userId;
-  if (targetId !== input.userId || channel.type !== "public") {
+  if (targetId === input.userId) {
+    if (!(await visibleTo(deps, channel, targetId))) throw PerchError.notFound("channel");
+  } else {
     const inside = await findMember(deps.db.db, channel.id, "user", input.userId);
     if (!inside) throw PerchError.notFound("channel");
   }

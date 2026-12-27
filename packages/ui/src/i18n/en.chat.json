@@ -223,7 +223,7 @@
   "chat.takeOutOf": "Take {name} out",
   "chat.leaveTitle": "Leave {name}?",
   "chat.leaveWords": "Only somebody who is in it can add you again.",
-  "chat.leaveLastWords": "You are the last one in it. Nobody can read what was said here once you have left.",
+  "chat.leaveLastWords": "You are the last one in it. After this only the owners and admins of the workspace can open it.",
   "chat.stay": "Stay",
   "chat.pins": "Pinned",
   "chat.pinsOf": "Pinned in {name}",

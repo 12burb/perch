@@ -1,8 +1,15 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { personalTopic } from "@perch/bus";
 import { schema } from "@perch/db";
 import type { Booted } from "../src/boot.ts";
+import type { PerchError } from "../src/errors.ts";
 import { type RunningServer, serve } from "../src/server.ts";
-import { normalizeChannelName } from "../src/services/channels.ts";
+import {
+  createChannel,
+  editChannel,
+  joinChannel,
+  normalizeChannelName,
+} from "../src/services/channels.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /**
@@ -409,6 +416,86 @@ describe("channels (task 2.1)", () => {
       body: { channels: Room[] };
     };
     expect(listed.body.channels.find((c) => c.name === "ours-talk")?.people).toEqual([]);
+  });
+
+  test("a private channel its last person leaves is there for who runs the workspace, and only them", async () => {
+    const [ops, lone] = [await joiner("Lark"), await joiner("Finch")];
+    const room = (await call(`/api/workspaces/${ws}/channels`, lone.cookie, {
+      method: "POST",
+      json: { type: "private", name: "ops" },
+    })) as { body: ChannelBody };
+    const path = `/api/workspaces/${ws}/channels/${room.body.id}`;
+    const said = (await call(`${path}/messages`, lone.cookie, {
+      method: "POST",
+      json: { text: "the runbook is here" },
+    })) as { status: number };
+    expect(said.status).toBe(201);
+    const names = async (cookie: string) =>
+      ((await call(`/api/workspaces/${ws}/channels`, cookie)) as Listing).body.channels.map(
+        (one) => one.name,
+      );
+    // While somebody is in it, it is theirs: an owner is not told that it exists.
+    expect((await call(path, owner.cookie)).status).toBe(404);
+    expect(await names(owner.cookie)).not.toContain("ops");
+
+    const heard: string[][] = [];
+    const off = booted.bus.subscribe("channel.updated", (event) => {
+      if (event.payload.channelId === room.body.id) heard.push(event.topics);
+    });
+    expect(
+      (await call(`${path}/members/${lone.id}`, lone.cookie, { method: "DELETE" })).status,
+    ).toBe(204);
+    off();
+    // Told so the list is right without a reload: whoever left, and whoever may open it now.
+    expect(heard).toEqual([[personalTopic(ws, owner.id), personalTopic(ws, lone.id)]]);
+
+    for (const { cookie } of [ops, lone]) {
+      expect((await call(path, cookie)).status).toBe(404);
+      expect((await call(`${path}/members`, cookie, { method: "POST", json: {} })).status).toBe(
+        404,
+      );
+      expect(await names(cookie)).not.toContain("ops");
+    }
+    expect(await names(owner.cookie)).toContain("ops");
+    expect((await call(path, owner.cookie)).body).toMatchObject({ member: false, member_count: 0 });
+    expect((await call(`${path}/messages`, owner.cookie)).text).toContain("the runbook is here");
+    const archived = await call(path, owner.cookie, { method: "PATCH", json: { archived: true } });
+    expect(archived.status).toBe(200);
+    await call(path, owner.cookie, { method: "PATCH", json: { archived: false } });
+    expect((await call(`${path}/members`, owner.cookie, { method: "POST", json: {} })).status).toBe(
+      200,
+    );
+    // Somebody is in it again, and lets one back in.
+    const back = await call(`${path}/members`, owner.cookie, {
+      method: "POST",
+      json: { user_id: lone.id },
+    });
+    expect(back.status).toBe(200);
+    expect(await names(lone.cookie)).toContain("ops");
+  });
+
+  test("two at once: joining is one membership, and a name goes to one of them", async () => {
+    const deps = { db: booted.db, bus: booted.bus };
+    const by = { actor: { type: "user" as const, id: owner.id }, meta: {} };
+    const make = (name: string) =>
+      createChannel(deps, { workspaceId: ws, type: "public", name, userId: owner.id, by });
+    const outcomes = async (both: Promise<unknown>[]) =>
+      (await Promise.allSettled(both))
+        .map((one) => (one.status === "fulfilled" ? "ok" : (one.reason as PerchError).code))
+        .sort();
+    expect(await outcomes([make("launch"), make("launch")])).toEqual(["conflict", "ok"]);
+
+    const [one, two] = [await make("one"), await make("two")];
+    expect(
+      await outcomes([one, two].map((channel) => editChannel(deps, channel, { name: "both" }, by))),
+    ).toEqual(["conflict", "ok"]);
+
+    const joiningBy = { actor: { type: "user" as const, id: member.id }, meta: {} };
+    const join = () => joinChannel(deps, one, { userId: member.id, by: joiningBy });
+    const joined = await Promise.all([join(), join()]);
+    for (const members of joined) {
+      expect(members.filter((row) => row.memberId === member.id)).toHaveLength(1);
+    }
   });
 
   test("a bot in a channel is listed by its name", async () => {
