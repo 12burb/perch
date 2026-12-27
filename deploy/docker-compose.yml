@@ -5,7 +5,8 @@ name: perch
 
 services:
   caddy:
-    image: ghcr.io/12burb/perch-caddy:${PERCH_IMAGE_TAG:-latest}
+    # One you built, for a DNS provider that is not Cloudflare (docs/deploy.md), goes in its place.
+    image: ${PERCH_CADDY_IMAGE:-ghcr.io/12burb/perch-caddy:${PERCH_IMAGE_TAG:-latest}}
     restart: unless-stopped
     ports:
       - "80:80"
@@ -39,8 +40,11 @@ services:
       PERCH_FILES_DIR: /data/files
       # Backups (task 4.4): a nightly one at PERCH_BACKUP_CRON, PERCH_BACKUP_KEEP of them kept.
       PERCH_BACKUP_DIR: ${PERCH_BACKUP_DIR:-/data/backups}
-      # Caddy is the proxy in front: its X-Forwarded-For is believed, a runner container's is not.
-      PERCH_TRUSTED_PROXIES: ${PERCH_TRUSTED_PROXIES:-caddy}
+      # Caddy is the proxy in front, and with the tunnel profile cloudflared: their X-Forwarded-For is
+      # believed, a runner container's is not. A name that is not running is nobody's.
+      PERCH_TRUSTED_PROXIES: ${PERCH_TRUSTED_PROXIES:-caddy,cloudflared}
+      # The `local` profile's Ollama, for Settings > Brains to find; without the profile, nobody's.
+      PERCH_OLLAMA_URL: ${PERCH_OLLAMA_URL:-http://ollama:11434/v1}
       # Where browsers find previews, and the port Caddy finds them on (the Caddyfile names it too).
       PERCH_PREVIEW_URL: ${PERCH_PREVIEW_URL:-${PERCH_PUBLIC_URL}:8443}
       PERCH_PREVIEW_PORT: "7373"

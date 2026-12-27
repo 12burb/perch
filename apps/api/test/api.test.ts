@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createPerchClient } from "@perch/api-client";
 import { errorResponseSchema } from "@perch/events";
+import { nextCronRun } from "@perch/jobs";
 import type { Booted } from "../src/boot.ts";
 import { API_VERSION } from "../src/context.ts";
 import { loadEnv, urlHost } from "../src/env.ts";
@@ -198,4 +199,34 @@ describe("embedded web assets (task 0.15)", () => {
     expect(((await api.json()) as { error: { code: string } }).error.code).toBe("not_found");
     await embedded.close();
   }, 30_000); // boots a whole app on PGlite, like the beforeAll hooks of the other suites
+});
+
+describe("the sample settings", () => {
+  const text = readFileSync(resolve(import.meta.dir, "../../../.env.example"), "utf8");
+  /** Every setting that is commented out, with its value as compose and Bun read it. */
+  const samples = [...text.matchAll(/^# ([A-Z][A-Z0-9_]+)=(.*)$/gm)].map((match) => {
+    const written = (match[2] ?? "").trim();
+    const [, , quoted] = /^(["'])(.*)\1$/.exec(written) ?? [];
+    return { name: match[1] ?? "", value: quoted ?? written.replace(/\s+#.*$/, "") };
+  });
+  const team = {
+    DATABASE_URL: "postgres://perch@localhost/perch",
+    PERCH_PUBLIC_URL: "https://perch.example.com",
+    PERCH_MASTER_KEY: Buffer.alloc(32, 7).toString("base64"),
+  };
+
+  test("work as they stand: uncommented, each is a value and not a sentence about it", () => {
+    expect(samples.length).toBeGreaterThan(40);
+    for (const { name, value } of samples) {
+      expect(value, name).not.toMatch(/\s\(|\)$/);
+      // Three spaces are where a remark used to begin.
+      expect(value, name).not.toContain("   ");
+      expect(() => loadEnv({ ...team, [name]: value }), name).not.toThrow();
+    }
+    const env = loadEnv({ ...team, ...Object.fromEntries(samples.map((s) => [s.name, s.value])) });
+    expect(nextCronRun(env.backup.cron, new Date()).getUTCHours()).toBe(3);
+    for (const url of env.ollamaUrls) expect(URL.canParse(url), url).toBe(true);
+    // Left empty, the session secret is the one derived from this instance's own key.
+    expect(env.sessionSecret).toBe(loadEnv(team).sessionSecret);
+  });
 });

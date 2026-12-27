@@ -26,7 +26,8 @@ Options:
   --preview-url <url>       PERCH_PREVIEW_URL, the origin previews run on: another port or host than
                             the public URL's (default: the public URL's host on port 8443)
   --preview-domain <host>   PERCH_PREVIEW_DOMAIN for wildcard previews (optional)
-  --dns-provider <name>     Caddy DNS-challenge provider for the wildcard (default: cloudflare)
+  --dns-provider <name>     Caddy DNS-challenge provider for the wildcard (default: cloudflare; any other
+                            needs a caddy image you build with its module, docs/deploy.md)
   --dns-token <token>       the provider token (optional; can be added to .env later)
   --telemetry               opt in to the daily anonymous ping (off by default; the wizard asks too)
   --image-tag <tag>         perch image tag to pin (default: this CLI's version)
@@ -136,6 +137,22 @@ function portsToPublish(addresses: readonly string[]): string {
         `\n\nport ${port} is not one docker-compose.yml opens: publish it on its caddy service ("${port}:${port}"), and let it through the firewall.`,
     )
     .join("");
+}
+
+/** The provider whose module the published Caddy image has. */
+const BUILT_IN_DNS = "cloudflare";
+
+/** What there is left to do for a DNS provider that Caddy's published image cannot speak to. */
+function imageToBuild(options: InitOptions): string {
+  if (!options.previewDomain || options.dnsProvider === BUILT_IN_DNS) return "";
+  const { dnsProvider: name } = options;
+  const image = `perch-caddy:${name}`;
+  return [
+    `\n\nthe published caddy image has ${BUILT_IN_DNS}'s DNS module only, and does not start with ${name} in the Caddyfile. Build one that has it, and set PERCH_CADDY_IMAGE=${image} in .env:`,
+    `  docker build -t ${image} -f Dockerfile.caddy \\`,
+    `    --build-arg CADDY_DNS_MODULE=github.com/caddy-dns/${name} \\`,
+    "    'https://github.com/12burb/perch.git#main:deploy'",
+  ].join("\n");
 }
 
 /** The origin previews get: the one asked for, or the public URL's host on the port Caddy has for them. */
@@ -285,7 +302,7 @@ export async function runInit(argv: string[]): Promise<number> {
     publicUrl,
     ...(previewUrl ? { previewUrl } : {}),
     ...(previewDomain ? { previewDomain } : {}),
-    dnsProvider: values["dns-provider"] ?? "cloudflare",
+    dnsProvider: values["dns-provider"] ?? BUILT_IN_DNS,
     ...(values["dns-token"] ? { dnsToken: values["dns-token"] } : {}),
     telemetry,
     imageTag: values["image-tag"] ?? CLI_VERSION,
@@ -295,7 +312,7 @@ export async function runInit(argv: string[]): Promise<number> {
     const written = writeInit(options, renderInit(options));
     const enter = resolve(dir) === resolve(".") ? "" : `cd ${dir} && `;
     console.log(
-      `wrote\n  ${written.join("\n  ")}${portsToPublish([publicUrl, previewOrigin(options)])}\n\nnext: ${enter}docker compose up -d, then open ${new URL(publicUrl).origin} to finish setup.`,
+      `wrote\n  ${written.join("\n  ")}${portsToPublish([publicUrl, previewOrigin(options)])}${imageToBuild(options)}\n\nnext: ${enter}docker compose up -d, then open ${new URL(publicUrl).origin} to finish setup.`,
     );
     return 0;
   } catch (error) {

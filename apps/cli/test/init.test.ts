@@ -287,6 +287,18 @@ describe("perch init in a directory that is a deployment", () => {
       expect(other.said).toContain("9443:9443");
       const own = await init(home, "--dir", "b", "--public-url", "http://perch.lan:8080");
       expect(own.said).toContain("8080:8080");
+
+      // And a DNS provider that is not in the published Caddy, with the name to give the one that is.
+      const wildcard = [...url, "--preview-domain", "preview.example.com"];
+      const built = await init(home, "--dir", "c", ...wildcard, "--dns-provider", "route53");
+      expect(built.code).toBe(0);
+      expect(built.said).toContain("CADDY_DNS_MODULE=github.com/caddy-dns/route53");
+      expect(built.said).toContain("PERCH_CADDY_IMAGE=perch-caddy:route53");
+      expect(readFileSync(join(home, "c", "docker-compose.yml"), "utf8")).toContain(
+        "${PERCH_CADDY_IMAGE:-",
+      );
+      const shipped = await init(home, "--dir", "d", ...wildcard);
+      expect(shipped.said).not.toContain("CADDY_DNS_MODULE");
     } finally {
       rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }

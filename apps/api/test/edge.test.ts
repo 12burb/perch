@@ -253,5 +253,8 @@ describe("a trusted proxy may be named rather than numbered", () => {
     expect(trust.trusts("127.0.0.1")).toBe(true);
     expect(trust.trusts("203.0.113.1")).toBe(false);
     expect(trust.trusts("not-an-address")).toBe(false);
+    // So the compose file can name the tunnel's container, which is there only with its profile.
+    const tunnel = { forwardedFor: "203.0.113.7", realIp: undefined };
+    expect(resolveClientAddress("127.0.0.1", tunnel, trust)).toBe("203.0.113.7");
   });
 });
