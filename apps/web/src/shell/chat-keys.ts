@@ -10,8 +10,11 @@ export type ChatKey = {
   run: () => void;
 };
 
-/** Binds them where chat is on screen: elsewhere the same keys are somebody else's. */
-export function useChatKeys(keys: readonly ChatKey[]): void {
+/**
+ * Binds them where what they are for is on screen: elsewhere the same keys are somebody else's. Whoever
+ * is nearer to a key has it first: the terminal's Ctrl+L clears it.
+ */
+export function useKeys(keys: readonly Pick<ChatKey, "key" | "shift" | "run">[]): void {
   useEffect(() => {
     if (keys.length === 0) return;
     const onKey = (event: KeyboardEvent) => {

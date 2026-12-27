@@ -488,3 +488,61 @@ test("a transcript that could not be read is not one with nothing in it", async 
   expect(page.all("pre")).toHaveLength(1);
   await leave(page);
 });
+
+test("the session's own commands are done here, and never sent to the agent as words", async () => {
+  const sent: { route: string; body: unknown }[] = [];
+  const realPost = api.POST;
+  Reflect.set(api, "POST", async (route: string, { body }: { body: unknown }) => {
+    sent.push({ route, body });
+    return { data: { turn: 1, files: [] }, response: new Response(null, { status: 200 }) };
+  });
+  const answers = api.GET;
+  Reflect.set(api, "GET", async (route: string) =>
+    route === "/api/sessions/{s}/events"
+      ? {
+          data: {
+            events: [1, 2].map((turn) => ({
+              seq: turn,
+              event: { type: "turn", text: "go", mode: "build" },
+            })),
+            last_seq: 2,
+          },
+          response: new Response(null, { status: 200 }),
+        }
+      : answers(route as never),
+  );
+  const page = await pane({ me: "ann" });
+  await settled(client);
+  const type = (text: string) =>
+    act(async () => {
+      await Promise.resolve(say(text)).catch(() => {});
+    });
+  const mode = () => page.all("input").find((one) => one.checked)?.value;
+
+  await type("/plan");
+  expect(sent).toEqual([]);
+  expect(mode()).toBe("plan");
+  expect(page.text()).toContain("The next turn: ");
+  await type("/build the thing");
+  expect(sent.at(-1)?.body).toMatchObject({ text: "the thing", mode: "build" });
+  sent.length = 0;
+
+  await type("/share");
+  expect(page.text()).toContain("Perch has no /share yet");
+  await type("/model");
+  expect(page.text()).toContain("A session keeps its brain");
+  // Going back is a question first, as it is from the transcript.
+  await type("/undo");
+  expect(page.all("dialog")[0]?.textContent).toContain("Restore to before turn 2?");
+  expect(sent).toEqual([]);
+
+  // An agent has commands of its own, and a path is a path.
+  await type("/compact");
+  await type("/etc/hosts is wrong");
+  expect(sent.map((one) => (one.body as { text: string }).text)).toEqual([
+    "/compact",
+    "/etc/hosts is wrong",
+  ]);
+  Reflect.set(api, "POST", realPost);
+  await leave(page);
+});

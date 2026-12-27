@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionEvent } from "@perch/events";
-import { reduceTranscript } from "../src/code/transcript.ts";
+import { lastStanding, reduceTranscript } from "../src/code/transcript.ts";
 
 /** Task 1.12: the transcript reducer folds session events into the pane's items. */
 
@@ -168,4 +168,20 @@ describe("reduceTranscript: replayed permissions (A-wc-14)", () => {
     );
     expect(permissions(result)).toEqual([expect.objectContaining({ answer: "deny" })]);
   });
+});
+
+test("undoing twice undoes two turns: one that was gone back before is not there to undo", () => {
+  const turn: SessionEvent = { type: "turn", text: "go", mode: "build", userId: "u" };
+  const back = (to: number): SessionEvent => ({
+    type: "restore",
+    turn: to,
+    gitRef: "r",
+    userId: "u",
+  });
+  const last = (events: SessionEvent[]) => lastStanding(reduceTranscript(records(events)).items);
+  expect(last([])).toBeUndefined();
+  expect(last([turn, turn])).toBe(2);
+  expect(last([turn, turn, back(2)])).toBe(1);
+  expect(last([turn, turn, back(2), turn])).toBe(3);
+  expect(last([turn, back(1)])).toBeUndefined();
 });

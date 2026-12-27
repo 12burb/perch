@@ -40,7 +40,7 @@ import { type Dropped, NOTHING, replaceable, useDiscardQuestion } from "./discar
 import { editorFor, useEditorStore } from "./editor-store.ts";
 import { asIn } from "./file-text.ts";
 import { useTerminalQueue } from "./terminal-store.ts";
-import { reduceTranscript, type TranscriptRecord } from "./transcript.ts";
+import { lastStanding, reduceTranscript, type TranscriptRecord } from "./transcript.ts";
 import { type FeedPage, TranscriptFeed } from "./transcript-feed.ts";
 
 type Mode = "plan" | "build";
@@ -306,7 +306,36 @@ export function SessionPane(props: SessionPaneProps) {
     [sessionId, mode, chips, dropChip, projectId, refresh],
   );
 
-  const send = useCallback((text: string) => sendTurn(text), [sendTurn]);
+  const lastTurn = lastStanding(transcript.items);
+  /**
+   * What the composer sends: a turn, or one of the session's own commands (spec §4), which are about
+   * the session and not for the agent. A command that cannot be done is refused like a turn is: said,
+   * and thrown, so that it is back in the box. Any other `/word` is the agent's business; so is
+   * `/compact`, which some of them have.
+   */
+  const send = useCallback(
+    async (text: string) => {
+      const [, command, rest = ""] =
+        /^\/(plan|build|undo|redo|share|model)(?:\s+([\s\S]*))?$/.exec(text.trim()) ?? [];
+      if (!command) return sendTurn(text);
+      const refuse = (why: string) => {
+        setError(why);
+        throw new Error(why);
+      };
+      setError(null);
+      if (command === "plan" || command === "build") {
+        setMode(command);
+        if (rest) return sendTurn(rest, { mode: command });
+        setNotice(t("session.command.mode", { mode: t(`session.mode.${command}`) }));
+      } else if (command === "undo") {
+        if (running) refuse(t("session.command.busy"));
+        if (lastTurn === undefined) refuse(t("session.command.nothing"));
+        else setRestoreTurn(lastTurn);
+      } else if (command === "model") refuse(t("session.command.model"));
+      else refuse(t("session.command.none", { command }));
+    },
+    [sendTurn, running, lastTurn],
+  );
 
   /** How hard this session thinks from the next round on (task 2.18). */
   const setReasoning = useCallback(

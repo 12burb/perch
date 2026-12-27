@@ -21,7 +21,7 @@ import {
 } from "../src/lib/queries.ts";
 import { asksAgain } from "../src/lib/query-client.ts";
 import { resetSocket } from "../src/lib/ws.ts";
-import { type ChatKey, useChatKeys } from "../src/shell/chat-keys.ts";
+import { type ChatKey, useKeys } from "../src/shell/chat-keys.ts";
 import { button, fire, type Mounted, miniWindow, mount, PlainDialog, settled } from "./mini-dom.ts";
 
 /** Home, its sidebar and what opens from a channel: what is there, what waits, and what failed. */
@@ -308,7 +308,7 @@ describe("what waits", () => {
       }),
     );
     const Keys = () => {
-      useChatKeys(keys);
+      useKeys(keys);
       return null;
     };
     const page = await mount(<Keys />);

@@ -102,8 +102,25 @@ asked for. The reasoning is ADR-0111.
 
 The row above the composer is the project's own, from `.perch/project.json`: its run commands plus
 any actions it declares. A prompt action sends its text as a turn in its own mode and level; a run
-action is typed into the project's terminal. The same actions are in ⌘K, and firing one there with
-no session open starts one. See [`projects.md`](projects.md).
+action is typed into the project's terminal. The same actions are in ⌘K, and firing one there opens the
+panel when it is folded away, or a session when none is open. When no session can be opened the page says
+why, and the action is not kept for a later one. See [`projects.md`](projects.md).
+
+## Keys and commands
+
+In a project, **⌘I** (Ctrl+I) folds the session away and brings it back, and opens your newest one when
+none is open. **⌘L** (Ctrl+L) starts a new one on the project's own engine and brain. Both are in ⌘K. In
+the terminal Ctrl+L and Ctrl+I are the shell's.
+
+In a session's composer:
+
+| Command | Does |
+|---|---|
+| `/plan`, `/build` | Switches the mode; with words behind it, sends them in that mode |
+| `/undo` | Asks to go back to before the last turn, as **Restore** in the transcript does; again, the one before |
+
+`/redo`, `/share` and `/model` are not there: Perch says so and sends nothing. Anything else that starts
+with a slash goes to the agent, which may have commands of its own; `/compact` is one that some have.
 
 ## Which model a session runs on (task 1.15)
 
