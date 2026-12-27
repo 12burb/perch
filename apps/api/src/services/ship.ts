@@ -26,7 +26,7 @@ import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import type { ConnectionsService } from "./connections.ts";
-import { commitRead, readWork } from "./keep-work.ts";
+import { changedSince, commitRead, READS, readWork } from "./keep-work.ts";
 import type { PolicyOverride, PolicyService } from "./policy.ts";
 import { type PreflightResult, type PreflightService, whatFailed } from "./preflight.ts";
 import {
@@ -269,14 +269,6 @@ export async function ship(deps: ShipDeps, input: ShipInput): Promise<Shipped> {
     deps.log.warn({ err: error, projectId: input.project.id }, "a shipped branch got no PR");
     return say(`pushed, but the pull request did not open: ${said}`);
   }
-}
-
-/** How often a commit reads the files again because somebody was writing them, before it says so. */
-const READS = 3;
-
-/** Whether the runner will not commit because the files are no longer the ones that were read. */
-function changedSince(error: unknown): boolean {
-  return error instanceof PerchError && error.details?.reason === "file_changed";
 }
 
 /** An answer from before the runner had the method, as what to do about it. */
