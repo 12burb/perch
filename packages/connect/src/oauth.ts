@@ -303,16 +303,20 @@ export async function revokeToken(options: {
 /**
  * GitHub's own way to take an OAuth app's authorization back (its OAuth apps have no RFC 7009
  * endpoint): `DELETE /applications/{client_id}/grant`, authenticated as the app, naming a token of
- * the grant. Every token of that grant stops working. 204 is done; 404 is a grant already gone.
+ * the grant. Every token the person ever gave that app stops working with it, so where another
+ * connection still has one, `/token` ends the one that is named and no other. 204 is done; 404 is
+ * one already gone.
  */
 export async function deleteGitHubGrant(options: {
   apiBase: string;
   clientId: string;
   clientSecret: string;
   accessToken: string;
+  what?: "grant" | "token" | undefined;
   fetcher?: ((input: string, init?: RequestInit) => Promise<Response>) | undefined;
 }): Promise<void> {
-  const url = `${options.apiBase.replace(/\/+$/, "")}/applications/${encodeURIComponent(options.clientId)}/grant`;
+  const what = options.what ?? "grant";
+  const url = `${options.apiBase.replace(/\/+$/, "")}/applications/${encodeURIComponent(options.clientId)}/${what}`;
   let response: Response;
   try {
     response = await (options.fetcher ?? fetch)(url, {
@@ -334,7 +338,7 @@ export async function deleteGitHubGrant(options: {
   await response.body?.cancel().catch(() => {});
   if (!response.ok && response.status !== 404) {
     throw new OAuthError(
-      `GitHub answered ${response.status} to the grant deletion`,
+      `GitHub answered ${response.status} to the ${what} deletion`,
       response.status,
     );
   }

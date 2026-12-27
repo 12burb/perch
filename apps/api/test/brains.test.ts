@@ -352,11 +352,19 @@ describe("brains (task 1.15)", () => {
     expect(after.body.credentials.find((c) => c.id === bad.body.id)?.status).toBe("invalid");
 
     // A member may add their own key, but not one the whole workspace runs on, and no profiles.
-    const mine = await call(`/api/workspaces/${ws}/credentials`, member.cookie, {
+    const told: string[][] = [];
+    const stop = booted.bus.subscribe("connection.created", (event) => {
+      told.push(event.topics);
+    });
+    const mine = (await call(`/api/workspaces/${ws}/credentials`, member.cookie, {
       method: "POST",
       json: { provider: "openai", kind: "api_key", scope: "user", label: "Mine", secret: KEY },
-    });
+    })) as { status: number; body: Credential };
+    stop();
     expect(mine.status).toBe(201);
+    // And nobody else hears of it.
+    const { body: me } = (await call("/api/me", member.cookie)) as { body: { id: string } };
+    expect(told).toEqual([[`inbox:${me.id}`]]);
     expect(
       (
         await call(`/api/workspaces/${ws}/credentials`, member.cookie, {

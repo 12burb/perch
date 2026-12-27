@@ -481,6 +481,8 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   // What a session was granted goes with it, and whoever listens at the gateway hears of a change.
   const stopMcp = mcp.start();
   const stopMcpListeners = mcpListeners.start();
+  // And what somebody connected as themselves goes when they leave.
+  const stopConnections = connections.start();
   // A bot hears what is said through the bus like everything else (task 2.6). Shutting down
   // unsubscribes so no new run starts; a run already in flight is abandoned rather than waited for,
   // because one extra tick inside `close` wakes a spin in the teardown that predates bots (ADR-0096).
@@ -512,6 +514,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   if (recover) {
     await settleInterrupted({ db: db.db, bus, log });
     await mcp.forgetEndedSessions();
+    await connections.forgetLeavers();
     stopMergeQueue = mergeQueue.start();
     stopRecovering = races.recover();
   }
@@ -545,6 +548,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       stopAudit();
       stopMcp();
       stopMcpListeners();
+      stopConnections();
       stopPush();
       stopInbox();
       stopAgentBots();
@@ -564,6 +568,8 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       await bots.settled();
       // A push already under way finishes its bookkeeping before the database goes (ADR-0173).
       await stopPush.settled();
+      // And so does handing a leaver's logins back, which a provider has ten seconds for.
+      await connections.settled();
       await db.close();
       // Last: a span written while the exporter was shutting down is a span nobody gets.
       await tracing?.shutdown().catch(() => undefined);

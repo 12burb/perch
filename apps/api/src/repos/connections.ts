@@ -17,7 +17,15 @@ import {
 } from "@perch/db";
 import { and, asc, desc, eq, isNull, ne, notExists, or, sql } from "drizzle-orm";
 
-const { codingSessions, connectionGrants, connections, oauthClients } = schema;
+const { codingSessions, connectionGrants, connections, memberships, oauthClients } = schema;
+
+/**
+ * Who hears what becomes of a connection: the workspace of one of its own, and of a person's own
+ * that person alone. It is invisible to everybody else, and so is what is done with it.
+ */
+export function topicsOf(row: Pick<Connection, "ownerType" | "ownerId" | "workspaceId">): string[] {
+  return [row.ownerType === "user" ? `inbox:${row.ownerId}` : `ws:${row.workspaceId}`];
+}
 
 export async function insertConnection(
   db: Db,
@@ -74,6 +82,64 @@ export function allConnections(db: Db, workspaceId: string): Promise<Connection[
       asc(connections.createdAt),
       asc(connections.id),
     );
+}
+
+/** What somebody connected as themselves in a workspace. */
+export function personalConnections(
+  db: Db,
+  workspaceId: string,
+  ownerId: string,
+): Promise<Connection[]> {
+  return db
+    .select()
+    .from(connections)
+    .where(
+      and(
+        eq(connections.workspaceId, workspaceId),
+        eq(connections.ownerType, "user"),
+        eq(connections.ownerId, ownerId),
+      ),
+    );
+}
+
+/** People's own connections in workspaces they are not in any more. */
+export function leaversConnections(db: Db): Promise<Connection[]> {
+  const member = db
+    .select({ id: memberships.id })
+    .from(memberships)
+    .where(
+      and(
+        eq(memberships.workspaceId, connections.workspaceId),
+        eq(memberships.userId, connections.ownerId),
+      ),
+    );
+  return db
+    .select()
+    .from(connections)
+    .where(and(eq(connections.ownerType, "user"), notExists(member)));
+}
+
+/**
+ * Whether another sign-in to the same account is kept, in any workspace: it hangs on the same
+ * permission at the provider. One whose account nobody knows may be to the same, so it counts.
+ */
+export async function hasSiblingSignIn(db: Db, row: Connection): Promise<boolean> {
+  const account = row.metadata.account;
+  const [other] = await db
+    .select({ id: connections.id })
+    .from(connections)
+    .where(
+      and(
+        eq(connections.kind, "oauth2"),
+        eq(connections.provider, row.provider),
+        ne(connections.id, row.id),
+        account
+          ? sql`coalesce(${connections.metadata} ->> 'account', ${account}) = ${account}`
+          : undefined,
+      ),
+    )
+    .limit(1);
+  return other !== undefined;
 }
 
 /** Gives a connection its MCP server's name, unless it already has one. */

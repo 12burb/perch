@@ -32,6 +32,7 @@ import {
   deleteEndedSessionGrants,
   deleteSessionGrants,
   findGrant,
+  topicsOf,
   upsertGrant,
 } from "../repos/connections.ts";
 import { getSession } from "../repos/sessions.ts";
@@ -382,7 +383,7 @@ export class McpGateway {
           argsHash: hash,
           outcome,
         },
-        { ...input.by, topics: [`ws:${input.connection.workspaceId}`] },
+        { ...input.by, topics: topicsOf(input.connection) },
       );
     if (!permits(input.allowList, input.tool)) {
       await audit("denied");

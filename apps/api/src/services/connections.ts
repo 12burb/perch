@@ -21,6 +21,7 @@ import {
   callbackUrl,
   chooseClient,
   clientMetadata,
+  DiscoveryError,
   deleteGitHubGrant,
   exchangeCode,
   exchangeCodeAt,
@@ -87,12 +88,16 @@ import {
   findGrant,
   findOauthClient,
   getConnection,
+  hasSiblingSignIn,
   insertConnection,
+  leaversConnections,
   listConnections,
   listGrants,
   markRefreshed,
   nameConnectionServer,
+  personalConnections,
   setConnectionStatus,
+  topicsOf,
   updateConnectionSecret,
   upsertGrant,
   upsertOauthClient,
@@ -236,6 +241,8 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return true;
 }
 
+const SYSTEM: ActorContext = { actor: { type: "system" }, meta: {} };
+
 /** What git is given of a connection, for one clone or one push. */
 export type GitCredential = {
   token: string;
@@ -259,6 +266,8 @@ export class ConnectionsService {
   private readonly pending = new Map<string, Pending>();
   /** Refreshes in flight, by connection id: one at a time per connection (ADR-0173). */
   private readonly refreshing = new Map<string, Promise<string | null>>();
+  /** What is being handed back to its provider after the row is gone. */
+  private readonly handingBack = new Set<Promise<void>>();
 
   constructor(private readonly deps: ConnectionsDeps) {
     // The ones this build ships, then any this instance was given a directory of. A manifest that
@@ -272,6 +281,42 @@ export class ConnectionsService {
         deps.log.error({ err: error, connector: id }, "a connector manifest could not be read");
       }
     }
+  }
+
+  /**
+   * What somebody connected as themselves goes when they do (ADR-0199). Returns the way to stop.
+   */
+  start(): () => void {
+    return this.deps.bus.subscribe("member.removed", async ({ payload, actor, meta }) => {
+      const { workspaceId, userId } = payload;
+      const by = { actor: actor ?? SYSTEM.actor, meta: meta ?? {} };
+      await this.forget(await personalConnections(this.deps.db, workspaceId, userId), by);
+    });
+  }
+
+  /** The same for a removal that nobody was there to hear. */
+  async forgetLeavers(): Promise<void> {
+    const rows = await leaversConnections(this.deps.db);
+    if (rows.length === 0) return;
+    await this.forget(rows, SYSTEM);
+    this.deps.log.info({ connections: rows.length }, "connections of people who left removed");
+  }
+
+  /**
+   * Gone here at once, and handed back to the provider without anybody waiting for that: whoever
+   * removed the person has no use for how long somebody else's servers take.
+   */
+  private async forget(rows: Connection[], by: ActorContext): Promise<void> {
+    for (const row of rows) await this.drop(row, by);
+    for (const row of rows) {
+      const work = this.handBack(row).finally(() => this.handingBack.delete(work));
+      this.handingBack.add(work);
+    }
+  }
+
+  /** Resolves when nothing is being handed back any more. */
+  async settled(): Promise<void> {
+    await Promise.all(this.handingBack);
   }
 
   /** Every provider this instance can connect to. */
@@ -523,6 +568,9 @@ export class ConnectionsService {
       redirectUri: this.callback(pending.provider),
       code: input.code,
       codeVerifier: pending.codeVerifier,
+      fetcher: this.direct(),
+    }).catch((error: unknown) => {
+      throw this.refusedCode(manifest, error);
     });
     const checked = await this.check(manifest, tokens.accessToken, "signed_in").catch(() => ({
       account: null,
@@ -547,6 +595,17 @@ export class ConnectionsService {
   }
 
   /**
+   * Why a sign-in came to nothing at the last step. The person is told on the page they come back
+   * to, and whoever runs this in the log: a client secret with a typo in it is theirs to put right.
+   */
+  private refusedCode(manifest: Manifest, error: unknown): PerchError {
+    this.deps.log.warn({ err: error, provider: manifest.id }, "a sign-in could not be finished");
+    return PerchError.validation(
+      `${manifest.name} did not finish the sign-in: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  /**
    * The MCP lane's other half: the code is traded at the token endpoint discovery found, with the
    * resource indicator that says which MCP server the token is for (RFC 8707).
    */
@@ -567,9 +626,7 @@ export class ConnectionsService {
       resource: mcp.resource,
       fetcher: mcp.override ? this.guarded() : this.direct(),
     }).catch((error: unknown) => {
-      throw PerchError.validation(
-        `${manifest.name} refused the code: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      throw this.refusedCode(manifest, error);
     });
     return this.store({
       workspaceId: pending.workspaceId,
@@ -664,6 +721,9 @@ export class ConnectionsService {
         }),
       ),
       fetcher,
+    }).catch((error: unknown) => {
+      if (error instanceof DiscoveryError) throw PerchError.validation(error.message);
+      throw error;
     });
     // The resource the token is asked for: the document's own spelling of it, which RFC 9728 has
     // already checked names the server asked about.
@@ -728,8 +788,10 @@ export class ConnectionsService {
   async connectionFor(workspaceId: string, userId: string, id: string): Promise<Connection | null> {
     const row = await getConnection(this.deps.db, id);
     if (!row || row.workspaceId !== workspaceId) return null;
-    if (row.ownerType === "user" && row.ownerId !== userId) return null;
-    return row;
+    if (row.ownerType === "workspace") return row;
+    // Theirs while they are here: what leaves with them may still be on its way out.
+    if (row.ownerId !== userId) return null;
+    return (await findMembership(this.deps.db, workspaceId, userId)) ? row : null;
   }
 
   /**
@@ -797,7 +859,7 @@ export class ConnectionsService {
       await this.deps.bus.publish(
         "connection.refreshed",
         { workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider },
-        { actor: { type: "system" }, meta: {} },
+        { ...SYSTEM, topics: topicsOf(row) },
       );
       return tokens.accessToken;
     } catch (error) {
@@ -1248,7 +1310,7 @@ export class ConnectionsService {
         subjectType: input.subjectType,
         subjectId: input.subjectId,
       },
-      input.by,
+      { ...input.by, topics: topicsOf(input.connection) },
     );
     return row;
   }
@@ -1267,7 +1329,7 @@ export class ConnectionsService {
           connectionId: connection.id,
           grantId,
         },
-        by,
+        { ...by, topics: topicsOf(connection) },
       );
     }
     return gone;
@@ -1326,24 +1388,33 @@ export class ConnectionsService {
    * down, or names nowhere to revoke at, is logged — and the connection goes either way.
    */
   async remove(row: Connection, by: ActorContext): Promise<void> {
+    await this.handBack(row);
+    await this.drop(row, by);
+  }
+
+  private async drop(row: Connection, by: ActorContext): Promise<void> {
+    await deleteConnection(this.deps.db, row.id);
+    await this.deps.bus.publish(
+      "connection.revoked",
+      { workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider },
+      { ...by, topics: topicsOf(row) },
+    );
+  }
+
+  private async handBack(row: Connection): Promise<void> {
     await this.revokeUpstream(row).catch((error: unknown) => {
       this.deps.log.warn(
         { err: error, connectionId: row.id, provider: row.provider },
         "a connection's tokens could not be revoked at the provider",
       );
     });
-    await deleteConnection(this.deps.db, row.id);
-    await this.deps.bus.publish(
-      "connection.revoked",
-      { workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider },
-      { ...by, topics: [`ws:${row.workspaceId}`] },
-    );
   }
 
   /**
    * The provider's side of a disconnect. An MCP-lane connection revokes at the RFC 7009 endpoint
    * its authorization server named (discovered again for a connection made before it was kept); a
-   * GitHub OAuth-app connection deletes its grant through GitHub's API, as the registered app.
+   * GitHub OAuth-app connection deletes its grant through GitHub's API, as the registered app, or
+   * only its token while another connection is on the same grant.
    * Other OAuth providers' manifests name no revocation endpoint, so there is nothing to call.
    */
   private async revokeUpstream(row: Connection): Promise<void> {
@@ -1383,6 +1454,7 @@ export class ConnectionsService {
       clientId: registered.clientId,
       clientSecret: secret,
       accessToken: pair.access,
+      what: (await hasSiblingSignIn(this.deps.db, row)) ? "token" : "grant",
       fetcher: this.restFetch(manifest, row.metadata.apiBase),
     });
   }
@@ -1576,7 +1648,7 @@ export class ConnectionsService {
     await this.deps.bus.publish(
       "connection.created",
       { workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider },
-      { ...input.by, topics: [`ws:${row.workspaceId}`] },
+      { ...input.by, topics: topicsOf(row) },
     );
     return row;
   }

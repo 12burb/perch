@@ -76,6 +76,8 @@ export function useLiveInbox(userId: string): void {
     socket.subscribe(`inbox:${userId}`);
     return socket.onEvent((envelope) => {
       if (envelope.topic !== `inbox:${userId}`) return;
+      // What is done with somebody's own connection is told to them here too, and is no item.
+      if (/^(connection|tools)\./.test(envelope.type)) return;
       void queryClient.invalidateQueries({ queryKey: ["inbox"] });
     });
   }, [userId, queryClient]);

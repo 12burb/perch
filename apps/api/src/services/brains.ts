@@ -104,6 +104,11 @@ const NOT_YOURS =
 
 const AAD = (workspaceId: string) => `provider_credential:${workspaceId}`;
 
+/** Somebody's own key is nobody else's business, as their own connection is not. */
+function topicsOf(row: ProviderCredential): string[] {
+  return [row.scope === "user" ? `inbox:${row.ownerId}` : `ws:${row.workspaceId}`];
+}
+
 export class BrainsService {
   constructor(private readonly deps: BrainsDeps) {}
 
@@ -188,7 +193,7 @@ export class BrainsService {
     await this.deps.bus.publish(
       "connection.created",
       { workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider },
-      { ...input.by, topics: [`ws:${row.workspaceId}`] },
+      { ...input.by, topics: topicsOf(row) },
     );
     return row;
   }
@@ -213,7 +218,7 @@ export class BrainsService {
     await this.deps.bus.publish(
       "connection.revoked",
       { workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider },
-      { ...by, topics: [`ws:${row.workspaceId}`] },
+      { ...by, topics: topicsOf(row) },
     );
     return { profiles: affected.map((profile) => profile.name) };
   }

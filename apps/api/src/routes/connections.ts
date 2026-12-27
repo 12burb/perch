@@ -560,8 +560,9 @@ export function registerConnections(app: OpenAPIHono<AppEnv>, deps: Deps): void 
       });
       return back("connected", row.provider);
     } catch (error) {
-      const reason = error instanceof PerchError ? error.message : `could not connect ${provider}`;
-      return back("error", reason);
+      if (error instanceof PerchError) return back("error", error.message);
+      c.get("log").warn({ err: error, provider }, "a sign-in could not be finished");
+      return back("error", `could not connect ${provider}`);
     }
   });
 
