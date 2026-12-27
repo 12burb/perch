@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { connect } from "node:net";
+import { Writable } from "node:stream";
 import { personalTopic } from "@perch/bus";
 import { schema } from "@perch/db";
 import { eq, like } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { createLogger } from "../src/logging.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { PresenceRegistry } from "../src/ws/presence.ts";
@@ -16,6 +18,8 @@ import { PresenceRegistry } from "../src/ws/presence.ts";
 let booted: Booted;
 let running: RunningServer;
 let base = "";
+/** What the api had to say for itself, warnings and worse. */
+const logged: string[] = [];
 
 type Envelope = {
   type: string;
@@ -116,7 +120,13 @@ class Client {
 }
 
 beforeAll(async () => {
-  booted = await bootTestApp();
+  const destination = new Writable({
+    write(chunk, _encoding, done) {
+      logged.push(String(chunk));
+      done();
+    },
+  });
+  booted = await bootTestApp({}, { log: createLogger({ level: "warn", destination }) });
   running = serve(booted, { port: 0, hostname: "127.0.0.1" });
   base = running.url;
 }, 60_000);
@@ -614,6 +624,22 @@ describe("what a socket hears of a workspace", () => {
     expect((await client.next((e) => e.type === "resync")).payload.oldest).toBeGreaterThan(3);
     await client.close();
   }, 20_000);
+
+  test("a client that cannot take all it missed is hung up on once, whatever was still to be sent", async () => {
+    const { client, seq } = await listen(ada);
+    const changes = ["x".repeat(500_000)];
+    for (let i = 0; i < 60; i++) {
+      await booted.bus.publish("workspace.updated", { workspaceId: ws, changes });
+      await client.next((e) => e.type === "workspace.updated");
+    }
+    const closed = new Promise((resolve) => client.socket.addEventListener("close", resolve));
+    const slow = () => logged.filter((line) => line.includes("reads too slowly")).length;
+    const before = slow();
+    // Thirty megabytes in one go, which is more than a socket may have waiting.
+    client.send({ op: "resume", topic: `ws:${ws}`, after_seq: seq });
+    await closed;
+    expect(slow() - before).toBe(1);
+  }, 30_000);
 
   test("a client that stops reading is hung up on, not left with a hole", async () => {
     // A client of our own, since a WebSocket cannot be told to stop reading.

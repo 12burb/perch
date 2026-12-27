@@ -64,11 +64,12 @@ export function createWsServer(deps: WsServerDeps) {
    * A client that reads slower than it is written to is not sent the rest: past what a socket may
    * have waiting, a frame is dropped without a word. So it is hung up on, which it does notice, and
    * it asks for what it missed when it is back (ADR-0220). Hono's own `send` does not say what
-   * became of a frame; Bun's does, with a 0.
+   * became of a frame; Bun's does, with a 0. Nor does its `readyState` move on from what it was when
+   * the socket opened, so that is Bun's as well: a socket that has closed is not a slow one.
    */
   function send(conn: Connection, envelope: WsServerEnvelope): void {
-    if (conn.ws.readyState !== 1) return;
-    const raw = conn.ws.raw as Pick<ServerWebSocket<unknown>, "send" | "terminate">;
+    const raw = conn.ws.raw as Pick<ServerWebSocket<unknown>, "readyState" | "send" | "terminate">;
+    if (raw.readyState !== 1) return;
     if (raw.send(JSON.stringify(envelope)) !== 0) return;
     deps.log.warn({ connection: conn.id }, "a websocket client reads too slowly: closing it");
     raw.terminate();
