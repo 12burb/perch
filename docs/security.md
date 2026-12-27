@@ -204,6 +204,10 @@ known to whoever has seen it, so after somebody leaves on bad terms, do these by
    working there). Perch ends their shells and what runs in them, but a program somebody deliberately
    detached from its shell is a process like any other.
 
+A new password signs a person out. A reset ends every session they have, and a change ends all but the
+one it was made in, sockets included. API tokens are not sessions and go on working until they are
+deleted under **Settings → Security**, so somebody whose laptop is gone looks there too.
+
 A socket lasts no longer than what opened it. Signing out, signing out everywhere, and revoking an api
 token close the sockets they had opened at once; a session or token that ends some other way is found
 before the socket's next request is acted on, and within a minute in any case. What is open through a
