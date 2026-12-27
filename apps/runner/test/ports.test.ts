@@ -6,6 +6,7 @@ import { dialAddress, type RunnerNotification } from "@perch/events";
 import { runnerPolicy } from "../src/policy.ts";
 import {
   dedupe,
+  listLinux,
   listPorts,
   PortTable,
   parseCwds,
@@ -37,6 +38,21 @@ describe("ports (task 1.5)", () => {
       { port: 8080, pid: 4242, address: "127.0.0.1" },
       { port: 22, address: "0.0.0.0" },
     ]);
+  });
+
+  test("a server that starts to listen during the look is not one nobody knows", () => {
+    // What nobody knows is let through to every project (`mayPreview`), so it has to be known or not
+    // be there yet.
+    for (const startsBefore of [1, 2]) {
+      let looks = 0;
+      const listens = () => ++looks >= startsBefore;
+      const table = () =>
+        listens() ? ["  sl\n   0: 0100007F:1F90 0:0 0A 0:0 0:0 0 1000 0 12345 1"] : [];
+      const held = () => new Map(listens() ? [["12345", 4242]] : []) as Map<string, number>;
+      expect(listLinux(table, held)).toEqual(
+        startsBefore === 1 ? [{ port: 8080, pid: 4242, address: "127.0.0.1" }] : [],
+      );
+    }
   });
 
   test("and where each is bound, on IPv6 as well", () => {

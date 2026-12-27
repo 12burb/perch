@@ -98,17 +98,22 @@ export function parseProcNetTcp(text: string, owners: Map<string, number>): List
   return out;
 }
 
-function listLinux(): ListeningPort[] {
-  const owners = socketOwners();
-  const out: ListeningPort[] = [];
-  for (const file of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+function socketTables(): string[] {
+  return ["/proc/net/tcp", "/proc/net/tcp6"].flatMap((file) => {
     try {
-      out.push(...parseProcNetTcp(readFileSync(file, "utf8"), owners));
+      return [readFileSync(file, "utf8")];
     } catch {
       // no such table on this kernel
+      return [];
     }
-  }
-  return out;
+  });
+}
+
+/** `tables` and `owners` are how the machine is looked at. */
+export function listLinux(tables = socketTables, owners = socketOwners): ListeningPort[] {
+  const listening = tables();
+  const held = owners();
+  return listening.flatMap((table) => parseProcNetTcp(table, held));
 }
 
 export function parseLsof(text: string): ListeningPort[] {
