@@ -17,6 +17,7 @@ import {
   connectionProvidersQuery,
   type WebhookRow,
 } from "../lib/queries.ts";
+import { roomsForCards } from "../lib/rooms.ts";
 import { useConfirm } from "./confirm.tsx";
 import { CopyRow } from "./connections-section.tsx";
 import { Loaded } from "./loaded.tsx";
@@ -177,10 +178,7 @@ function MakeWebhook(props: {
   const [provider, setProvider] = useState("github");
   const [key, setKey] = useState("");
   const chosen = props.providers.find((one) => one.id === provider);
-  // A private one that is only there to be looked into (ADR-0220) is wired up by somebody in it.
-  const rooms = props.channels.filter(
-    (row) => row.name && !row.archived && (row.member || row.type === "public"),
-  );
+  const rooms = roomsForCards(props.channels);
   const make = useMutation({
     mutationFn: async (body: {
       provider: string;

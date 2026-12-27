@@ -25,6 +25,7 @@ import {
   modelProfilesQuery,
   nestQuery,
 } from "../lib/queries.ts";
+import { isInReach } from "../lib/rooms.ts";
 import { useConfirm } from "./confirm.tsx";
 import { Loaded } from "./loaded.tsx";
 
@@ -865,7 +866,7 @@ export function BotCard(props: {
 
   const test = useMutation({
     mutationFn: async () => {
-      const channelId = props.bot.channels[0] ?? channels.data?.[0]?.id ?? "";
+      const channelId = props.bot.channels[0] ?? channels.data?.find(isInReach)?.id ?? "";
       return unwrap(
         await api.POST("/api/workspaces/{ws}/bots/{bot}/test", {
           params: { path: { ws: props.workspaceId, bot: props.bot.id } },
@@ -972,7 +973,7 @@ export function BotCard(props: {
         <legend className="text-sm font-medium">{t("forge.inChannels")}</legend>
         <div className="flex flex-wrap gap-2">
           {(channels.data ?? [])
-            .filter((channel) => channel.name && (channel.member || channel.type === "public"))
+            .filter((channel) => channel.name && isInReach(channel))
             .map((channel) => (
               <label key={channel.id} className="flex items-center gap-1 text-sm">
                 <input

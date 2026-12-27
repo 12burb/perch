@@ -22,6 +22,7 @@ import {
   connectionsQuery,
   oauthClientsQuery,
 } from "../lib/queries.ts";
+import { roomsForCards } from "../lib/rooms.ts";
 import { useConfirm } from "./confirm.tsx";
 import { GrantForm, limitsOf } from "./grant-form.tsx";
 import { Loaded } from "./loaded.tsx";
@@ -827,7 +828,7 @@ function AppWebhook(props: {
     ...channelsQuery(props.workspaceId),
     enabled: props.canAdmin && props.workspaceId !== "",
   });
-  const named = (channels.data ?? []).filter((row) => row.name);
+  const named = roomsForCards(channels.data ?? []);
   const [channelId, setChannelId] = useState("");
   const chosen = channelId || (named[0]?.id ?? "");
   const [error, setError] = useState<string | null>(null);
@@ -878,7 +879,9 @@ function AppWebhook(props: {
           </p>
         </>
       ) : named.length === 0 ? (
-        <p className="text-sm text-fg-muted">{t("connections.webhookNoChannels")}</p>
+        <Loaded query={channels}>
+          {() => <p className="text-sm text-fg-muted">{t("connections.webhookNoChannels")}</p>}
+        </Loaded>
       ) : (
         <div className="flex flex-wrap items-end gap-2">
           <Field id={`${id}-channel`} label={t("connections.webhookChannel")}>
