@@ -533,4 +533,71 @@ describe("orchestrators (task 3.10)", () => {
       .where(eq(schema.inboxItems.refId, root?.id ?? ""));
     expect(items.map((item) => [item.kind, item.userId])).toEqual([["chain", robin.id]]);
   }, 60_000);
+
+  test("what a bot has set aside for itself leaves something for those it asks", async () => {
+    // One answer of its own may cost all that the thread may.
+    const all = { perRunUsd: 0.4, perThreadUsd: 0.4 };
+    await makeBot("head", "Head", { orchestrator: true, tools: ["fan_out"], budget: all });
+    await makeBot("middle", "Middle", { tools: ["mention", "wait_for_replies"], budget: all });
+    MOVES.set("head", [
+      { tool: "fan_out", args: { tasks: [{ handle: "middle", text: "your piece" }] } },
+      { text: "It is all here." },
+    ]);
+    MOVES.set("middle", [
+      { tool: "mention", args: { handle: "julius", text: "a fact, please" } },
+      { tool: "wait_for_replies", args: { handles: ["julius"] } },
+      { text: "Middle: with a fact." },
+    ]);
+    MOVES.set("julius", [{ text: "Julius: a fact." }]);
+    const root = (await say("<@head> get it done")).body.id;
+    await booted.bots.settled();
+    const said = (await thread(root)).map((row) => row.blocks[0]?.text ?? "");
+    expect(said).toContain("Julius: a fact.");
+    expect(said).toContain("Middle: with a fact.");
+    expect((await chain(root)).hops.map((hop) => hop.to_name)).toEqual(["Head", "Middle", "Julius"]);
+  }, 90_000);
+
+  test("a bot that answers to a word is tagged with a text that has it", async () => {
+    const id = await makeBot("shipper", "Shipper");
+    await spec(id, {
+      spec: { brain: { profile: "Stub brain" }, triggers: [{ on: "keyword", match: "release" }] },
+    });
+    MOVES.set("shipper", [{ text: "Shipped." }]);
+    const code = (text: string) => `export default bot({
+      async onMessage(event, perch) {
+        return (await perch.mention({ handle: "shipper", text: "${text}" })).replaceAll("@", "");
+      },
+    });`;
+    const asker = await makeBot("asker", "Asker", { tools: ["mention"] });
+    for (const [text, answer] of [
+      ["the release is ready", "tagged shipper (hop 2)"],
+      ["good morning", "not tagged: shipper does not answer when it is tagged"],
+    ] as const) {
+      await booted.db.db
+        .update(schema.bots)
+        .set({ code: code(text) })
+        .where(eq(schema.bots.id, asker));
+      const root = (await say("<@asker> go")).body.id;
+      await booted.bots.settled();
+      expect((await thread(root)).map((row) => row.blocks[0]?.text ?? "")).toContain(answer);
+    }
+  }, 60_000);
+
+  test("a code bot's scheduled answer begins its thread on its own budget", async () => {
+    const crier = await makeBot("crier", "Crier", { budget: { maxHops: 1 } });
+    const triggers = [{ on: "schedule", cron: "0 9 * * *", prompt: "Good morning." }];
+    await spec(crier, { spec: { triggers } });
+    const code = `export default bot({ onSchedule() { return "<@julius> and <@paige>"; } });`;
+    await booted.db.db.update(schema.bots).set({ code }).where(eq(schema.bots.id, crier));
+    await booted.bots.runScheduled({ botId: crier, index: 0 });
+    await booted.bots.settled();
+    const [root] = await inTheRoom("Crier");
+    const { hops, stopped } = await chain(root?.id ?? "");
+    expect(hops.map((hop) => [hop.from_type, hop.to_name])).toEqual([
+      ["system", "Crier"],
+      ["bot", expect.stringMatching(/Julius|Paige/)],
+    ]);
+    // Its one hop, and not the six of the bot it named.
+    expect(stopped).toBe(true);
+  }, 60_000);
 });
