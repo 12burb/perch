@@ -185,6 +185,7 @@ export async function runBot(input: BotRunInput): Promise<BotRunResult> {
   };
 
   let text = "";
+  let step = 0;
   const words = answer.textStream[Symbol.asyncIterator]();
   try {
     let last = 0;
@@ -192,6 +193,9 @@ export async function runBot(input: BotRunInput): Promise<BotRunResult> {
       // A tool that does not listen to the signal would keep a stopped run waiting for its answer.
       const next = await unlessStopped(input.signal, words.next());
       if (next.done) break;
+      // What it says after a tool answered is a paragraph of its own, not the end of the last one.
+      if (step !== answer.steps() && text !== "" && !text.endsWith("\n")) text += "\n\n";
+      step = answer.steps();
       text += next.value;
       if (now() - last < editEvery) continue;
       last = now();
