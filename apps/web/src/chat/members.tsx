@@ -78,6 +78,7 @@ export default function Members(props: {
             label={t("chat.membersHeading")}
             keyOf={(row) => row.member_id}
             estimateSize={44}
+            readOnly={!changes}
             className="max-h-[40vh]"
           >
             {(row) => (

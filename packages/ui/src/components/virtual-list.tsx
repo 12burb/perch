@@ -25,6 +25,8 @@ export type VirtualListProps<T> = {
   className?: string;
   /** On each row. */
   rowClassName?: string;
+  /** For a list with nothing in it to press: a keyboard scrolls what it can stand on. */
+  readOnly?: boolean;
   "data-testid"?: string;
 };
 
@@ -43,6 +45,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
   return (
     <div
       ref={parentRef}
+      tabIndex={props.readOnly ? 0 : undefined}
       className={cn("min-h-0 overflow-y-auto", props.className)}
       data-testid={props["data-testid"]}
     >

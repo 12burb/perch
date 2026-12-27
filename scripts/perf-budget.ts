@@ -225,6 +225,11 @@ export const LIST_SURFACES = [
     how: "virtualized",
   },
   {
+    file: "apps/web/src/chat/home-people.tsx",
+    list: "the people in the workspace, in Home",
+    how: "virtualized",
+  },
+  {
     file: "apps/web/src/chat/members.tsx",
     list: "who is in a channel",
     how: "virtualized",
