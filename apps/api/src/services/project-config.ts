@@ -170,21 +170,28 @@ async function runPostCreate(
   userId: string,
   by: ActorContext,
 ): Promise<void> {
-  const link = await projectRunnerLink(deps, project, userId);
-  const raw = await runnerCall(
-    link,
-    "project.config",
-    {
-      workspace_id: project.workspaceId,
-      user_id: userId,
-      project: project.id,
-      postCreate: true,
-    },
-    { timeoutMs: POST_CREATE_MS },
+  const ran = async (): Promise<string | null | undefined> => {
+    const link = await projectRunnerLink(deps, project, userId);
+    const raw = await runnerCall(
+      link,
+      "project.config",
+      {
+        workspace_id: project.workspaceId,
+        user_id: userId,
+        project: project.id,
+        postCreate: true,
+      },
+      { timeoutMs: POST_CREATE_MS },
+    );
+    const { postCreate } = projectConfigResultSchema.parse(raw);
+    return postCreate && postCreateNote(postCreate);
+  };
+  // The runner went away, for one: what the project needs may not be there, and nobody waits to hear it.
+  const note = await ran().catch(
+    (error: unknown) =>
+      `postCreateCommand did not finish: ${error instanceof Error ? error.message : String(error)}`,
   );
-  const { postCreate } = projectConfigResultSchema.parse(raw);
-  if (!postCreate) return;
-  const note = postCreateNote(postCreate);
+  if (note === undefined) return;
   await updateProject(deps.db, project.id, {
     statusMessage: note ? scrub(note).slice(0, 1000) : null,
   });

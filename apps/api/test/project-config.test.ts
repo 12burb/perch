@@ -16,6 +16,8 @@ let booted: Booted;
 let projectsDir = "";
 let cookie = "";
 let ws = "";
+/** The runner goes away before a postCreateCommand has ended. */
+let away = false;
 
 type Project = {
   id: string;
@@ -74,7 +76,14 @@ const save = (id: string, path: string, content: unknown) =>
 beforeAll(async () => {
   booted = await bootTestApp({});
   projectsDir = mkdtempSync(join(tmpdir(), "perch-config-"));
-  booted.runners.attach(createInProcessRunner({ projectsDir, watchIntervalMs: 50 }));
+  const runner = createInProcessRunner({ projectsDir, watchIntervalMs: 50 });
+  booted.runners.attach({
+    ...runner,
+    call: async (method, params, options) => {
+      if (away && "postCreate" in params) throw new Error("the runner connection closed");
+      return runner.call(method, params, options);
+    },
+  });
   const signedUp = await booted.app.request(`${ORIGIN}/api/auth/sign-up/email`, {
     method: "POST",
     headers: { "content-type": "application/json", origin: ORIGIN },
@@ -194,4 +203,12 @@ test("an uploaded project's postCreateCommand runs after the upload that brings 
   const failed = await until(id, ({ status_message }) => status_message !== null);
   expect(failed.status_message).toBe("postCreateCommand exited 3");
   expect(failed.status).toBe("ready");
+
+  away = true;
+  await upload({ ".devcontainer.json": JSON.stringify({ postCreateCommand: "true" }) });
+  await until(id, ({ status_message }) => status_message !== failed.status_message);
+  expect((await read(id)).status_message).toBe(
+    "postCreateCommand did not finish: the runner connection closed",
+  );
+  away = false;
 }, 60_000);

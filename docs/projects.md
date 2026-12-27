@@ -85,8 +85,8 @@ applies them:
   and trailing commas allowed) is read for what Perch uses of it, its `name` and its
   `postCreateCommand`; those two are kept in `devcontainer`, and the rest of the file stays in the
   repository. The `postCreateCommand` (string or array) runs once after a clone, and in an uploaded
-  project after each upload that brings the file, with a 10-minute budget; a non-zero exit is reported
-  in `status_message` and the project is still `ready`. Where an upload takes several requests, send
+  project after each upload that brings the file, with a 10-minute budget; a non-zero exit, or a runner
+  that went away meanwhile, is reported in `status_message` and the project is still `ready`. Where an upload takes several requests, send
   the devcontainer in the last of them, as Code mode does: the command needs the other files. The image
   and features it names are honored when the supervisor builds per-project images (later task).
 
