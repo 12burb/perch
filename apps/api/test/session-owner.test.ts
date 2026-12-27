@@ -295,6 +295,18 @@ function firstCommit(dir: string): void {
   expect(made.exitCode, made.stderr.toString()).toBe(0);
 }
 
+/**
+ * Has the project's own tests run after its agent's rounds. In the row, as somebody allowed it, and in
+ * the file, which Perch reads again when the runner says that something changed there.
+ */
+async function testsItsWork(ws: string, project: string): Promise<void> {
+  const config = { run: { test: "true" }, background: { testLoop: { attempts: 1 } } };
+  await updateProject(booted.db.db, project, { config });
+  const dir = join(hostedDir, ws, project, ".perch");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "project.json"), JSON.stringify(config));
+}
+
 /** The room `dawnIn` made. */
 async function buildRoom(ws: string): Promise<string> {
   const rooms = await call<{ channels: { id: string; name: string | null }[] }>(
@@ -709,9 +721,7 @@ describe("a session on a hosted runner (ADR-0196)", () => {
     // as the agent did, and so does shipping them. With a first commit in it, the bot gets a branch
     // and a directory of its own there, and they are the bot's as well.
     firstCommit(join(hostedDir, ws, project));
-    await updateProject(booted.db.db, project, {
-      config: { run: { test: "true" }, background: { testLoop: { attempts: 1 } } },
-    });
+    await testsItsWork(ws, project);
     const from = calls.length;
     const { rootId, sessionId } = await mention(ws, await buildRoom(ws), bob, "edit the notes");
     await untilStatus(ann, sessionId, "needs_you");
@@ -886,9 +896,7 @@ describe("a session on a hosted runner (ADR-0196)", () => {
   test("a bot's sessions end with the bot: none of them carries on as its owner", async () => {
     // Everything that worked for the bot was the bot's: its uid, its home, its connections. Without
     // it the row would name nobody but Ann, and what the thread asked for would go on in her home.
-    await updateProject(booted.db.db, project, {
-      config: { run: { test: "true" }, background: { testLoop: { attempts: 1 } } },
-    });
+    await testsItsWork(ws, project);
     const brain = (await booted.brains.profiles(ws)).find((one) => one.name === "Team");
     if (!brain) throw new Error("no brain");
     await booted.brains.setDefault(ws, brain.id, "code");

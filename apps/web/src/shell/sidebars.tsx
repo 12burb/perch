@@ -2,10 +2,11 @@
  * The per-mode sidebars (spec §4 rail tabs). Every section exists from day one with an empty hint so
  * the shape of the product is visible; the lists fill in as the phases land.
  */
-import { type MessageKey, type RailMode, Sidebar, SidebarItem, SidebarSection, t } from "@perch/ui";
+import { type MessageKey, type RailMode, Sidebar, SidebarSection, t } from "@perch/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { BotsSection, ChannelsSection, DirectMessagesSection } from "../chat/channels.tsx";
+import { LaterSection } from "../chat/later.tsx";
 import { useEditorStore } from "../code/editor-store.ts";
 import { FileTree } from "../code/file-tree.tsx";
 import { projectNamed } from "../code/links.ts";
@@ -28,6 +29,8 @@ import {
 } from "../work/planning.tsx";
 import { AgentsSection } from "./agents.tsx";
 import { useAppShell } from "./app-shell.tsx";
+import { NavItem } from "./nav-item.tsx";
+import { SectionNote } from "./section-note.tsx";
 
 type Section = { title: MessageKey; empty: MessageKey };
 
@@ -111,7 +114,6 @@ const INBOX_SECTIONS: Partial<Record<MessageKey, InboxFilter>> = {
 };
 
 function InboxSection(props: { workspace: MyWorkspace; title: MessageKey; filter: InboxFilter }) {
-  const navigate = useNavigate();
   const search = useSearch({ strict: false }) as { filter?: string };
   const params = useParams({ strict: false }) as { mode?: string };
   const queue = useQuery(inboxQuery(askFor(props.filter)));
@@ -120,23 +122,19 @@ function InboxSection(props: { workspace: MyWorkspace; title: MessageKey; filter
   const waiting = queue.data?.items.length ?? 0;
   return (
     <SidebarSection title={t(props.title)}>
-      <SidebarItem
+      <NavItem
         label={t(props.title)}
         active={active}
         {...(waiting > 0 ? { unread: waiting } : {})}
-        onSelect={() =>
-          void navigate({
-            to: "/$workspace/$mode",
-            params: { workspace: props.workspace.slug, mode: "inbox" },
-            search: { filter: props.filter },
-          })
-        }
+        href={`/${props.workspace.slug}/inbox?filter=${props.filter}`}
       />
+      {queue.isError && !queue.data ? <SectionNote query={queue} count={0} empty="" /> : null}
     </SidebarSection>
   );
 }
 
 export function ModeSidebar(props: { mode: RailMode; workspace: MyWorkspace | null }) {
+  const { startMessage } = useAppShell();
   return (
     <Sidebar
       header={
@@ -154,7 +152,13 @@ export function ModeSidebar(props: { mode: RailMode; workspace: MyWorkspace | nu
         ) : section.title === "shell.home.channels" && props.workspace ? (
           <ChannelsSection key={section.title} workspace={props.workspace} />
         ) : section.title === "shell.home.dms" && props.workspace ? (
-          <DirectMessagesSection key={section.title} workspace={props.workspace} />
+          <DirectMessagesSection
+            key={section.title}
+            workspace={props.workspace}
+            onNew={startMessage}
+          />
+        ) : section.title === "shell.home.later" && props.workspace ? (
+          <LaterSection key={section.title} workspace={props.workspace} />
         ) : section.title === "shell.home.bots" && props.workspace ? (
           <BotsSection key={section.title} workspace={props.workspace} empty={section.empty} />
         ) : INBOX_SECTIONS[section.title] && props.workspace ? (
@@ -190,7 +194,7 @@ export function ModeSidebar(props: { mode: RailMode; workspace: MyWorkspace | nu
           <WorkspaceBots key={section.title} workspace={props.workspace} empty={section.empty} />
         ) : BOTS_PAGES[section.title] && props.workspace ? (
           <SidebarSection key={section.title} title={t(section.title)}>
-            <SidebarItem
+            <NavItem
               label={t(section.empty)}
               href={`/${props.workspace.slug}/${BOTS_PAGES[section.title]}`}
             />
@@ -218,18 +222,20 @@ function OpenProjectPreviews(props: { workspace: MyWorkspace; empty: MessageKey 
   const ports = previews.data?.ports ?? [];
   return (
     <SidebarSection title={t("shell.code.previews")}>
-      {!open || ports.length === 0 ? (
+      {!open ? (
         <li className="px-2 py-1 text-sm text-fg-subtle">{t(props.empty)}</li>
       ) : (
+        <SectionNote query={previews} count={ports.length} empty={t(props.empty)} />
+      )}
+      {open &&
         ports.map((port) => (
-          <SidebarItem
+          <NavItem
             key={port.port}
             label={`:${port.port}${port.configured ? " ★" : ""}`}
             href={`/${props.workspace.slug}/code/${open.key}?view=preview&port=${port.port}`}
             muted={port.runner_id === ""}
           />
-        ))
-      )}
+        ))}
     </SidebarSection>
   );
 }
@@ -239,26 +245,22 @@ const SIDEBAR_ROWS = 30;
 
 /** Bots mode's Bots section: each one leads to its card in the settings. */
 function WorkspaceBots(props: { workspace: MyWorkspace; empty: MessageKey }) {
-  const bots = useQuery(botsQuery(props.workspace.id)).data;
+  const query = useQuery(botsQuery(props.workspace.id));
+  const bots = query.data ?? [];
   const home = `/${props.workspace.slug}`;
   return (
     <SidebarSection title={t("shell.bots.bots")}>
-      {bots?.length === 0 ? (
-        <li className="px-2 py-1 text-sm text-fg-subtle">{t(props.empty)}</li>
-      ) : null}
-      {(bots ?? []).slice(0, SIDEBAR_ROWS).map((bot) => (
-        <SidebarItem
+      <SectionNote query={query} count={bots.length} empty={t(props.empty)} />
+      {bots.slice(0, SIDEBAR_ROWS).map((bot) => (
+        <NavItem
           key={bot.id}
           label={`@${bot.handle}`}
           href={`${home}/settings#bot-${bot.id}`}
           muted={bot.status !== "active"}
         />
       ))}
-      {bots && bots.length > SIDEBAR_ROWS ? (
-        <SidebarItem
-          label={t("shell.bots.allBots", { count: bots.length })}
-          href={`${home}/bots`}
-        />
+      {bots.length > SIDEBAR_ROWS ? (
+        <NavItem label={t("shell.bots.allBots", { count: bots.length })} href={`${home}/bots`} />
       ) : null}
     </SidebarSection>
   );
@@ -269,7 +271,8 @@ function WorkspaceBots(props: { workspace: MyWorkspace; empty: MessageKey }) {
  * project's file tree (task 1.6) with a way back to the list.
  */
 function ProjectsSection(props: { workspace: MyWorkspace; empty: MessageKey }) {
-  const projects = useQuery(projectsQuery(props.workspace.id)).data ?? [];
+  const query = useQuery(projectsQuery(props.workspace.id));
+  const projects = query.data ?? [];
   const params = useParams({ strict: false }) as { project?: string };
   const open = projectNamed(projects, params.project);
   const navigate = useNavigate();
@@ -286,10 +289,12 @@ function ProjectsSection(props: { workspace: MyWorkspace; empty: MessageKey }) {
   if (open) {
     return (
       <SidebarSection title={open.name}>
-        <SidebarItem label={t("files.backToProjects")} href={`/${props.workspace.slug}/code`} />
+        <NavItem label={t("files.backToProjects")} href={`/${props.workspace.slug}/code`} />
         <li className="h-[60vh] min-h-48">
           {open.status === "ready" ? (
             <FileTree
+              // What is unfolded and looked for in one project is not the next one's.
+              key={open.id}
               workspaceId={props.workspace.id}
               projectId={open.id}
               selectedPath={activePath}
@@ -304,26 +309,21 @@ function ProjectsSection(props: { workspace: MyWorkspace; empty: MessageKey }) {
   }
   return (
     <SidebarSection title={t("shell.code.projects")}>
-      {projects.length === 0 ? (
-        <li className="px-2 py-1 text-sm text-fg-subtle">{t(props.empty)}</li>
-      ) : (
-        <>
-          {projects.slice(0, SIDEBAR_ROWS).map((project) => (
-            <SidebarItem
-              key={project.id}
-              label={project.name}
-              href={`/${props.workspace.slug}/code/${project.key}`}
-              muted={project.status !== "ready"}
-            />
-          ))}
-          {projects.length > SIDEBAR_ROWS ? (
-            <SidebarItem
-              label={t("shell.code.allProjects", { count: projects.length })}
-              href={`/${props.workspace.slug}/code`}
-            />
-          ) : null}
-        </>
-      )}
+      <SectionNote query={query} count={projects.length} empty={t(props.empty)} />
+      {projects.slice(0, SIDEBAR_ROWS).map((project) => (
+        <NavItem
+          key={project.id}
+          label={project.name}
+          href={`/${props.workspace.slug}/code/${project.key}`}
+          muted={project.status !== "ready"}
+        />
+      ))}
+      {projects.length > SIDEBAR_ROWS ? (
+        <NavItem
+          label={t("shell.code.allProjects", { count: projects.length })}
+          href={`/${props.workspace.slug}/code`}
+        />
+      ) : null}
     </SidebarSection>
   );
 }
@@ -345,6 +345,7 @@ function OpenProjectSessions(props: { workspace: MyWorkspace; empty: MessageKey 
   }
   return (
     <SessionsSection
+      key={open.id}
       workspaceId={props.workspace.id}
       projectId={open.id}
       activeSessionId={search.session ?? null}

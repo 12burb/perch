@@ -56,7 +56,7 @@ const said = (text: string, over: Partial<SayInput> = {}): SayInput => ({
   threadRootId: null,
   chat: null,
   text,
-  file: null,
+  files: [],
   ...over,
 });
 

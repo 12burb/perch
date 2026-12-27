@@ -50,6 +50,20 @@ async function signUp(name: string, email: string) {
   return { cookie, id: me.body.id };
 }
 
+/** Somebody new, in the workspace by an invite. */
+async function joiner(name: string) {
+  const email = `${name.toLowerCase()}-joiner-${Date.now()}@perch.test`;
+  const person = await signUp(name, email);
+  const invite = (await call(`/api/workspaces/${ws}/invites`, owner.cookie, {
+    method: "POST",
+    json: { email, role: "member" },
+  })) as { body: { accept_url: string } };
+  const token = invite.body.accept_url.split("/invite/")[1] ?? "";
+  const accepted = await call(`/api/invites/${token}/accept`, person.cookie, { method: "POST" });
+  expect(accepted.status).toBe(200);
+  return person;
+}
+
 async function call(path: string, cookie: string, init: { method?: string; json?: unknown } = {}) {
   const res = await fetch(`${base}${path}`, {
     method: init.method ?? "GET",
@@ -353,5 +367,69 @@ describe("channels (task 2.1)", () => {
     })) as { status: number; body: { project_id: string | null } };
     expect(linked.status).toBe(201);
     expect(linked.body.project_id).toBe(ours.body.id);
+  });
+
+  test("a DM is called by who is in it, and the same two people have one", async () => {
+    const start = (cookie: string, type: string, members: string[]) =>
+      call(`/api/workspaces/${ws}/channels`, cookie, {
+        method: "POST",
+        json: { type, members },
+      }) as Promise<{ status: number; body: Room }>;
+    type Room = ChannelBody & { people: { member_type: string; name: string }[] };
+
+    // Both at once, from both sides: still one room.
+    const [mine, theirs] = await Promise.all([
+      start(owner.cookie, "dm", [member.id]),
+      start(member.cookie, "dm", [owner.id]),
+    ]);
+    expect(mine.status).toBe(201);
+    expect(theirs.body.id).toBe(mine.body.id);
+    expect(mine.body.name).toBeNull();
+    // Each is told of the other.
+    expect(mine.body.people).toMatchObject([{ member_type: "user", name: "Robin" }]);
+    expect(theirs.body.people).toMatchObject([{ name: "Wren" }]);
+
+    // It stays between the two of them, and is not with nobody.
+    const third = await joiner("Tern");
+    const widened = await call(
+      `/api/workspaces/${ws}/channels/${mine.body.id}/members`,
+      owner.cookie,
+      { method: "POST", json: { user_id: third.id } },
+    );
+    expect(widened.status).toBe(409);
+    expect((await start(owner.cookie, "dm", [])).status).toBe(422);
+    expect((await start(owner.cookie, "group", [member.id])).status).toBe(422);
+
+    const group = await start(owner.cookie, "group", [member.id, third.id]);
+    expect(group.status).toBe(201);
+    expect(group.body.people.map((one) => one.name).sort()).toEqual(["Robin", "Tern"]);
+    expect((await start(third.cookie, "group", [owner.id, member.id])).body.id).toBe(group.body.id);
+    // A room with a name is called by it.
+    const listed = (await call(`/api/workspaces/${ws}/channels`, owner.cookie)) as {
+      body: { channels: Room[] };
+    };
+    expect(listed.body.channels.find((c) => c.name === "ours-talk")?.people).toEqual([]);
+  });
+
+  test("a bot in a channel is listed by its name", async () => {
+    const bot = (await call(`/api/workspaces/${ws}/bots`, owner.cookie, {
+      method: "POST",
+      json: { handle: "grok", name: "Grok", spec: {} },
+    })) as { status: number; body: { id: string } };
+    expect(bot.status).toBe(201);
+    const listing = (await call(`/api/workspaces/${ws}/channels`, owner.cookie)) as Listing;
+    const room = listing.body.channels.find((c) => c.name === "ours-talk");
+    if (!room) throw new Error("no channel");
+    const installed = await call(
+      `/api/workspaces/${ws}/bots/${bot.body.id}/install`,
+      owner.cookie,
+      { method: "POST", json: { channel_id: room.id } },
+    );
+    expect(installed.status).toBeLessThan(300);
+    const members = (await call(
+      `/api/workspaces/${ws}/channels/${room.id}/members`,
+      owner.cookie,
+    )) as Members;
+    expect(members.body.members.map((one) => one.name).sort()).toEqual(["Grok", "Wren"]);
   });
 });

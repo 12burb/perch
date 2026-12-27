@@ -678,7 +678,7 @@ export function ScreenshotButton(props: {
       {named.length > 0 ? (
         <select
           aria-label={t("inspect.screenshotPost")}
-          className="h-8 rounded-md border border-border bg-bg px-1 text-sm"
+          className="h-8 rounded-md border border-border bg-surface px-1 text-sm"
           value={channelId}
           onChange={(event) => {
             setChannelId(event.target.value);

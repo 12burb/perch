@@ -8,12 +8,14 @@
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import { INBOX_KINDS, INBOX_STATUSES, type InboxItem } from "@perch/db";
+import { actorOf } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import { boundWorkspace, tokenGate } from "../auth/token-gate.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import { getItem, listItems, setStatus } from "../repos/inbox.ts";
 import { findMembership } from "../repos/workspaces.ts";
+import { tellResolved, tellSnoozed } from "../services/inbox.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 
 const itemSchema = z
@@ -55,7 +57,12 @@ const listRoute = createRoute({
   request: {
     query: z.object({
       status: z.enum([...INBOX_STATUSES, "all"]).optional(),
-      kind: z.enum(INBOX_KINDS).optional(),
+      kind: z
+        .string()
+        .transform((raw) => raw.split(","))
+        .pipe(z.array(z.enum(INBOX_KINDS)))
+        .optional()
+        .openapi({ type: "string", description: "One kind, or several with commas between them" }),
       limit: z.coerce.number().int().min(1).max(200).optional(),
     }),
   },
@@ -140,7 +147,7 @@ export function registerInbox(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const items = await listItems(deps.db.db, user.id, {
       ...scope,
       ...(status ? { status } : {}),
-      ...(kind ? { kinds: [kind] } : {}),
+      ...(kind ? { kinds: kind } : {}),
       ...(limit ? { limit } : {}),
     });
     // The count is what the rail's badge and the phone's launch tab read (spec §4).
@@ -159,11 +166,7 @@ export function registerInbox(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       resolvedAt: new Date(),
     });
     if (!saved) throw PerchError.notFound("inbox item");
-    await deps.bus.publish(
-      "inbox.resolved",
-      { workspaceId: saved.workspaceId, userId: saved.userId, inboxItemId: saved.id },
-      { actor: { type: "user", id: saved.userId }, topics: [`inbox:${saved.userId}`] },
-    );
+    await tellResolved(deps.bus, [saved], actorOf(c));
     return c.json(body(saved), 200);
   });
 
@@ -181,6 +184,7 @@ export function registerInbox(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       resolvedAt: null,
     });
     if (!saved) throw PerchError.notFound("inbox item");
+    await tellSnoozed(deps.bus, saved, actorOf(c));
     return c.json(body(saved), 200);
   });
 }

@@ -182,4 +182,14 @@ test("what a note links to is a path and its query, apart", () => {
     search: { message: "m" },
   });
   expect(linkOf("/nest/home")).toEqual({ to: "/nest/home", search: {} });
+  // A port stays a number, as it is when the address bar is read, and a card's name is a place.
+  expect(linkOf("/nest/code/site?view=preview&port=3000")).toEqual({
+    to: "/nest/code/site",
+    search: { view: "preview", port: 3000 },
+  });
+  expect(linkOf("/nest/settings#bot-1")).toEqual({
+    to: "/nest/settings",
+    search: {},
+    hash: "bot-1",
+  });
 });

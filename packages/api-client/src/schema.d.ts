@@ -7288,7 +7288,10 @@ export type paths = {
             };
         };
         put?: never;
-        /** Start a channel, a DM, or a group */
+        /**
+         * Start a channel, a DM, or a group
+         * @description A DM is with one other person and a group with two or more. The same people have one of them: asked for again, the answer is the room that is there.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -8388,7 +8391,10 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        /** Mark a channel read up to a message */
+        /**
+         * Mark a channel read up to a message
+         * @description The last message of the channel's flow reads the whole channel. A reply reads its thread, and any message of a chat with a bot reads that chat.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -10878,7 +10884,8 @@ export type paths = {
             parameters: {
                 query?: {
                     status?: "open" | "snoozed" | "resolved" | "all";
-                    kind?: "permission" | "preflight" | "pr" | "budget" | "bot_failure" | "chain" | "intake" | "mention";
+                    /** @description One kind, or several with commas between them */
+                    kind?: string;
                     limit?: number;
                 };
                 header?: never;
@@ -16478,9 +16485,23 @@ export type components = {
             archived: boolean;
             member: boolean;
             unread: number;
+            /**
+             * Format: uuid
+             * @description The oldest thread with something unread in it, or an unread message that started none. In a chat with a bot, the chat to open next.
+             */
+            unread_thread_id: string | null;
             mentions: number;
             member_count: number;
+            /** @description Who else is in a DM or a group, up to eight of them: what it is called. Empty for a room with a name. */
+            people: components["schemas"]["ChannelPerson"][];
             created_at: string;
+        };
+        ChannelPerson: {
+            /** @enum {string} */
+            member_type: "user" | "bot";
+            /** Format: uuid */
+            member_id: string;
+            name: string;
         };
         CreateChannel: {
             /**
@@ -16525,6 +16546,8 @@ export type components = {
             channel_id: string;
             /** Format: uuid */
             thread_root_id: string | null;
+            /** @description A reply that was also sent to the channel, which shows it too */
+            in_channel: boolean;
             /** @enum {string} */
             author_type: "user" | "bot" | "system";
             /** Format: uuid */
@@ -16569,6 +16592,8 @@ export type components = {
             })[];
             /** Format: uuid */
             thread_root_id?: string;
+            /** @description With a reply: it is in the channel's own flow as well as in its thread */
+            in_channel?: boolean;
             /**
              * Format: uuid
              * @description An id you make for this message, a UUIDv7, so that sending it again is safe: the answer is the message already stored under it. The stored message's id ends with this id's last two groups.
@@ -17068,7 +17093,7 @@ export type components = {
             /** Format: uuid */
             workspace_id: string;
             /** @enum {string} */
-            kind: "permission" | "preflight" | "pr" | "budget" | "bot_failure" | "chain" | "intake" | "mention";
+            kind: "permission" | "preflight" | "pr" | "budget" | "bot_failure" | "chain" | "intake" | "mention" | "reply";
             ref_type: string;
             ref_id: string;
             /** @enum {string} */

@@ -7,16 +7,17 @@
  * and the phone — read in a single query (ADR-0100).
  */
 import type { Bus, Unsubscribe } from "@perch/bus";
-import type { Db, InboxKind, InboxPayload } from "@perch/db";
+import type { Channel, Db, InboxKind, InboxPayload } from "@perch/db";
 import { schema } from "@perch/db";
 import { eq } from "drizzle-orm";
 import type { Logger } from "../logging.ts";
 import { getBot, getBotToolCall } from "../repos/bots.ts";
 import { findMember, getChannel } from "../repos/channels.ts";
 import { addItem, resolveRef, resolveSessionPermissions } from "../repos/inbox.ts";
-import { getMessage, usersByHandle } from "../repos/messages.ts";
+import { getMessage, hasReadThread, peopleInThread, usersByHandle } from "../repos/messages.ts";
 import { getSession } from "../repos/sessions.ts";
 import { findMembership } from "../repos/workspaces.ts";
+import { tellResolved } from "../services/inbox.ts";
 import { mentionedHandles, messagePath, spokenBlocks, threadPath } from "../services/messages.ts";
 
 const { users, workspaces } = schema;
@@ -36,6 +37,11 @@ function preview(blocks: { type: string }[]): string {
     .replace(/<#([a-z0-9._-]+)>/gi, "#$1")
     .trim();
   return said.length > 200 ? `${said.slice(0, 197)}…` : said;
+}
+
+/** A channel by its name; a room that has none is a conversation. */
+function placeOf(channel: Pick<Channel, "name"> | null): string {
+  return channel?.name ? `#${channel.name}` : "a chat";
 }
 
 export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
@@ -76,6 +82,10 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
     );
   };
 
+  /** Dealt with, wherever that was: every device that shows the item hears that it is not waiting. */
+  const resolved = async (ref: Parameters<typeof resolveRef>[1]) =>
+    tellResolved(deps.bus, await resolveRef(db, ref));
+
   const guard = async (what: string, run: () => Promise<void>): Promise<void> => {
     try {
       await run();
@@ -111,7 +121,7 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
     deps.bus.subscribe("session.permission_answered", (event) =>
       guard("answering a permission", async () => {
         const { sessionId, permissionId } = event.payload;
-        await resolveRef(db, {
+        await resolved({
           kind: "permission",
           refType: "session_permission",
           refId: `${sessionId}:${permissionId}`,
@@ -124,7 +134,7 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
         const { sessionId, status } = event.payload;
         if (!["idle", "stopped", "ended", "error"].includes(status)) return;
         const session = await getSession(db, sessionId);
-        if (session) await resolveSessionPermissions(db, session);
+        if (session) await tellResolved(deps.bus, await resolveSessionPermissions(db, session));
       }),
     ),
     // A bot wants to use a connection a person has to say yes to (spec §3.5 "requires_permission
@@ -146,7 +156,7 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
           refId: callId,
           payload: {
             title: `${bot.name} wants to use ${tool}`,
-            body: `in #${channel?.name ?? "a chat"}`,
+            body: `in ${placeOf(channel)}`,
             url: thread ? threadPath(slug, channelId, thread) : `/${slug}/home/${channelId}`,
           },
         });
@@ -155,7 +165,7 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
     // Answered is done, wherever it was answered.
     deps.bus.subscribe("bot.permission_answered", (event) =>
       guard("answering a bot's permission", async () => {
-        await resolveRef(db, {
+        await resolved({
           kind: "permission",
           refType: "bot_tool_call",
           refId: event.payload.callId,
@@ -181,7 +191,7 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
           refType: "thread",
           refId: threadRootId,
           payload: {
-            title: `A thread in #${channel?.name ?? "a chat"} is paused`,
+            title: `A thread in ${placeOf(channel)} is paused`,
             body: reason,
             url: threadPath(slug, root.channelId, threadRootId),
           },
@@ -230,16 +240,23 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
         });
       }),
     ),
-    // Being named is the one item a person puts there themselves, by talking (spec §5.2).
+    // Being named, and being answered, are what a person puts there themselves, by talking (spec §5.2).
     deps.bus.subscribe("message.created", (event) =>
-      guard("a mention", async () => {
+      guard("a message", async () => {
         const { workspaceId, messageId } = event.payload;
         const message = await getMessage(db, messageId);
         // A card Perch posted is nobody talking: a commit message is not a way into an inbox
         // (ADR-0198).
         if (!message || message.authorType === "system") return;
         const handles = mentionedHandles(spokenBlocks(message));
-        if (handles.length === 0) return;
+        // A bot's answer is in the unread count of whoever asked, and is written after it is posted;
+        // the inbox has what people say (ADR-0215).
+        const { threadRootId } = message;
+        const answered =
+          threadRootId && message.authorType === "user"
+            ? await peopleInThread(db, threadRootId)
+            : [];
+        if (handles.length === 0 && answered.length === 0) return;
         const channel = await getChannel(db, message.channelId);
         if (!channel) return;
         const [author] =
@@ -255,7 +272,8 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
             ? ((await getBot(db, message.authorId))?.name ?? "A bot")
             : (author?.name ?? "Someone");
         const slug = await slugOf(workspaceId);
-        for (const person of await usersByHandle(db, handles)) {
+        const named = await usersByHandle(db, handles);
+        for (const person of named) {
           if (person.id === message.authorId) continue;
           if (!(await findMember(db, channel.id, "user", person.id))) continue;
           await put({
@@ -265,11 +283,33 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
             refType: "message",
             refId: message.id,
             payload: {
-              title: `${said} named you in #${channel.name ?? "a chat"}`,
+              title: `${said} named you in ${placeOf(channel)}`,
               body: preview(message.blocks),
               url: messagePath(slug, message),
             },
           });
+        }
+        if (!threadRootId) return;
+        // One line for a thread, about the last thing said in it. Whoever it named has theirs.
+        for (const userId of answered) {
+          if (userId === message.authorId || named.some((person) => person.id === userId)) continue;
+          if (!(await findMember(db, channel.id, "user", userId))) continue;
+          await put({
+            workspaceId,
+            userId,
+            kind: "reply",
+            refType: "thread",
+            refId: threadRootId,
+            payload: {
+              title: `${said} replied in a thread in ${placeOf(channel)}`,
+              body: preview(message.blocks),
+              url: messagePath(slug, message),
+            },
+          });
+          // Whoever has the thread open may have read it by now, before there was a line to take away.
+          if (await hasReadThread(db, { userId, threadRootId, messageId: message.id })) {
+            await resolved({ kind: "reply", refType: "thread", refId: threadRootId, userId });
+          }
         }
       }),
     ),

@@ -75,7 +75,10 @@ export function withRows(window: MessageWindow, read: readonly MessageRow[]): Me
   const root = read.find((row) => row.id === window.root?.id);
   const own = read.filter(
     (row) =>
-      row.thread_root_id === (window.root?.id ?? null) &&
+      // A reply that was also sent to the channel is in both.
+      (window.root
+        ? row.thread_root_id === window.root.id
+        : row.thread_root_id === null || row.in_channel) &&
       (row.id >= first || !window.older) &&
       (row.id <= last || !window.newer),
   );

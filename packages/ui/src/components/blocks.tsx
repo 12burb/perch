@@ -30,6 +30,12 @@ export type BlockAnswer = {
   values: Record<string, string>;
 };
 
+/**
+ * What somebody has filled in and not sent, by block. The owner of the list keeps it: a message that
+ * scrolls out of a virtual list is taken away, and its half-filled form is not to go with it.
+ */
+export type BlockDrafts = Map<string, Record<string, string>>;
+
 export type BlockAct = { blockId: string; values: Record<string, string> };
 
 export type BlockOption = { label: string; value: string };
@@ -118,7 +124,27 @@ type Acting = {
   answer: BlockAnswer | null;
   pending: boolean;
   onAct: ((input: BlockAct) => void) | undefined;
+  drafts: BlockDrafts | undefined;
 };
+
+/** A block's answer while it is being made, and in the drafts for when the block comes back. */
+function useDraft(
+  acting: Acting,
+  initial: Record<string, string>,
+): [Record<string, string>, (name: string, value: string) => void] {
+  const { blockId, drafts } = acting;
+  const [values, setValues] = useState(() => drafts?.get(blockId) ?? initial);
+  const set = (name: string, value: string) =>
+    setValues((current) => {
+      const next = { ...current, [name]: value };
+      drafts?.set(blockId, next);
+      return next;
+    });
+  return [values, set];
+}
+
+/** On a phone a thumb answers, and an answer is not taken back (spec §4). */
+const THUMB = "max-md:min-h-touch";
 
 /** Answered, still being sent, no id to answer, or nobody who may: all of them mean "look, don't touch". */
 function locked(acting: Acting): boolean {
@@ -131,6 +157,7 @@ function ButtonBlock(props: { block: ChatBlock; acting: Acting }) {
   return (
     <div data-testid="block-button" className="mt-1">
       <Button
+        className={THUMB}
         variant={style === "primary" ? "primary" : style === "danger" ? "danger" : "secondary"}
         disabled={locked(props.acting)}
         onClick={() =>
@@ -152,7 +179,8 @@ function SelectBlock(props: { block: ChatBlock; acting: Acting }) {
   const options = optionsOf(props.block.options);
   const label = str(props.block.text) || t("block.choose");
   const answer = props.acting.answer;
-  const [value, setValue] = useState(options[0]?.value ?? "");
+  const [draft, setDraft] = useDraft(props.acting, { value: options[0]?.value ?? "" });
+  const value = draft.value ?? "";
   if (answer) {
     const chosen = options.find((option) => option.value === answer.values.value);
     return (
@@ -173,8 +201,8 @@ function SelectBlock(props: { block: ChatBlock; acting: Acting }) {
           id={id}
           value={value}
           disabled={locked(props.acting)}
-          onChange={(event) => setValue(event.target.value)}
-          className="h-8 rounded border border-border bg-surface px-2 text-md text-fg"
+          onChange={(event) => setDraft("value", event.target.value)}
+          className="h-8 rounded border border-border bg-surface px-2 text-md text-fg max-md:min-h-touch"
         >
           {options.map((option) => (
             <option key={option.value} value={option.value}>
@@ -184,6 +212,7 @@ function SelectBlock(props: { block: ChatBlock; acting: Acting }) {
         </select>
       </div>
       <Button
+        className={THUMB}
         variant="primary"
         disabled={locked(props.acting) || value === ""}
         onClick={() => props.acting.onAct?.({ blockId: props.acting.blockId, values: { value } })}
@@ -199,9 +228,7 @@ function FormBlock(props: { block: ChatBlock; acting: Acting }) {
   const fields = fieldsOf(props.block.fields);
   const label = str(props.block.text) || t("block.form");
   const answer = props.acting.answer;
-  const [values, setValues] = useState<Record<string, string>>({});
-  const set = (name: string, value: string) =>
-    setValues((current) => ({ ...current, [name]: value }));
+  const [values, set] = useDraft(props.acting, {});
 
   if (answer) {
     return (
@@ -280,7 +307,7 @@ function FormBlock(props: { block: ChatBlock; acting: Acting }) {
                 value={value === "" ? firstValue(field) : value}
                 disabled={locked(props.acting)}
                 onChange={(event) => set(field.name, event.target.value)}
-                className="h-8 rounded border border-border bg-surface px-2 text-md text-fg"
+                className="h-8 rounded border border-border bg-surface px-2 text-md text-fg max-md:min-h-touch"
               >
                 {(field.options ?? []).map((option) => (
                   <option key={option.value} value={option.value}>
@@ -291,6 +318,7 @@ function FormBlock(props: { block: ChatBlock; acting: Acting }) {
             ) : (
               <Input
                 id={fieldId}
+                className={THUMB}
                 name={field.name}
                 required={field.required === true}
                 value={value}
@@ -302,7 +330,7 @@ function FormBlock(props: { block: ChatBlock; acting: Acting }) {
         );
       })}
       <div>
-        <Button type="submit" variant="primary" disabled={locked(props.acting)}>
+        <Button type="submit" className={THUMB} variant="primary" disabled={locked(props.acting)}>
           {t("block.submit")}
         </Button>
       </div>
@@ -345,6 +373,7 @@ function ApproveDenyBlock(props: {
       ) : (
         <>
           <Button
+            className={THUMB}
             variant="primary"
             disabled={locked(props.acting)}
             onClick={() =>
@@ -357,6 +386,7 @@ function ApproveDenyBlock(props: {
             {t("block.approve")}
           </Button>
           <Button
+            className={THUMB}
             variant="danger"
             disabled={locked(props.acting)}
             onClick={() =>
@@ -389,7 +419,7 @@ function ProgressBlock(props: { block: ChatBlock }) {
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={percent}
-        className="h-2 w-full max-w-64 overflow-hidden rounded-full bg-surface-2"
+        className="h-2 w-full max-w-64 overflow-hidden rounded-full border border-border bg-raised"
       >
         <div
           className={cn("h-full rounded-full bg-accent transition-[width]")}
@@ -411,6 +441,8 @@ export type BlockRendererProps = {
   viewerId?: string | undefined;
   /** An answer already on its way: the controls hold still until it lands. */
   pending?: boolean | undefined;
+  /** Where a half-made answer is kept while its message is out of sight. */
+  drafts?: BlockDrafts | undefined;
   /** The blocks the app draws itself: text with its mentions, files, the cards a session sends. */
   fallback?: ((block: ChatBlock) => ReactNode) | undefined;
 };
@@ -422,6 +454,7 @@ export function BlockRenderer(props: BlockRendererProps): ReactNode {
     answer: answerOf(block),
     pending: props.pending === true,
     onAct: props.onAct,
+    drafts: props.drafts,
   };
   switch (block.type) {
     case "button":

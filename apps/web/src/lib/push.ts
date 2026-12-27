@@ -6,6 +6,7 @@
  * origin, and a person who said no all arrive at the same place: `state()` says why, and nothing
  * else in the app has to care.
  */
+import { defaultParseSearch } from "@tanstack/react-router";
 import { api, unwrap } from "./api.ts";
 
 export type PushState = "unsupported" | "denied" | "off" | "on";
@@ -175,10 +176,19 @@ export function onPush(handler: (note: PushNote) => void): () => void {
 }
 
 /**
- * What a note links to, the way the router takes it: a path, and its query apart. Handed over in one
- * piece, a `?message=…` would be part of the channel's name.
+ * An address in this Perch the way the router takes it: a path, and its query and its place in the
+ * page apart. Handed over in one piece, a `?message=…` would be part of the channel's name. The query
+ * is read as the router reads the address bar, so that a port in it stays a number.
  */
-export function linkOf(url: string): { to: string; search: Record<string, string> } {
-  const { pathname, searchParams } = new URL(url, "https://perch.invalid");
-  return { to: pathname, search: Object.fromEntries(searchParams) };
+export function linkOf(url: string): {
+  to: string;
+  search: Record<string, unknown>;
+  hash?: string;
+} {
+  const { pathname, search, hash } = new URL(url, "https://perch.invalid");
+  return {
+    to: pathname,
+    search: defaultParseSearch(search),
+    ...(hash ? { hash: hash.slice(1) } : {}),
+  };
 }

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { echoScript, FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
+import { markThreadRead } from "../src/repos/messages.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -253,6 +254,115 @@ describe("the inbox (task 2.10)", () => {
     expect(item.url).toEndWith(`/home/${channel}?message=${said.body.id}`);
     // Naming yourself is not something that needs you.
     expect((await inbox(ada.cookie)).items.some((row) => row.kind === "mention")).toBe(false);
+  }, 60_000);
+
+  test("a reply in a thread you are in is one line for the thread, until it is read", async () => {
+    const say = async (cookie: string, text: string, root?: string) =>
+      (
+        (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, cookie, {
+          method: "POST",
+          json: { text, ...(root ? { thread_root_id: root } : {}) },
+        })) as { body: { id: string } }
+      ).body.id;
+    const root = await say(ada.cookie, "who has the staging key?");
+    await say(bo.cookie, "me", root);
+    const last = await say(bo.cookie, "it is in the vault", root);
+    const deadline = Date.now() + 10_000;
+    let item = await untilItem(ada.cookie, "reply");
+    while (!item.body.includes("vault")) {
+      if (Date.now() > deadline) throw new Error("the line stayed at the first reply");
+      await Bun.sleep(20);
+      item = await untilItem(ada.cookie, "reply");
+    }
+    expect(item).toMatchObject({
+      ref_type: "thread",
+      ref_id: root,
+      title: "Bo replied in a thread in #general",
+      body: "it is in the vault",
+    });
+    expect(item.url).toEndWith(`?message=${last}`);
+    // The Threads section asks for both kinds a thread can put there.
+    const threads = await inbox(ada.cookie, "?kind=chain,reply");
+    expect(threads.items.map((row) => row.id)).toEqual([item.id]);
+    expect((await call("/api/inbox?kind=chain,nonsense", ada.cookie)).status).toBe(422);
+    // Bo wrote it, and is told of nothing.
+    expect((await inbox(bo.cookie)).items.some((row) => row.kind === "reply")).toBe(false);
+
+    const left: string[] = [];
+    const off = booted.bus.subscribe("inbox.resolved", (event) => {
+      left.push(event.payload.inboxItemId);
+    });
+    await call(`/api/workspaces/${ws}/channels/${channel}/read`, ada.cookie, {
+      method: "POST",
+      json: { message_id: last },
+    });
+    off();
+    expect(left).toEqual([item.id]);
+    expect((await inbox(ada.cookie)).items.some((row) => row.id === item.id)).toBe(false);
+  }, 60_000);
+
+  test("a reply that was read before its line was written leaves none", async () => {
+    const say = async (cookie: string, text: string, root?: string) =>
+      (
+        (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, cookie, {
+          method: "POST",
+          json: { text, ...(root ? { thread_root_id: root } : {}) },
+        })) as { body: { id: string } }
+      ).body.id;
+    const root = await say(ada.cookie, "is the door open?");
+    // Ada has the thread on screen: it is read the moment it is there, ahead of everything else.
+    const off = booted.bus.subscribeTopic(`ws:${ws}`, async (event) => {
+      if (event.type !== "message.created") return;
+      const { messageId } = event.payload as { messageId: string };
+      const { db } = booted.db;
+      await markThreadRead(db, {
+        userId: ada.id,
+        threadRootId: root,
+        lastReadMessageId: messageId,
+      });
+    });
+    await say(bo.cookie, "it is now", root);
+    off();
+    expect((await inbox(ada.cookie)).items.filter((row) => row.ref_id === root)).toEqual([]);
+  }, 60_000);
+
+  test("every way out of the queue is told to the queue's own topic", async () => {
+    const heard: { type: string; id: string }[] = [];
+    const off = booted.bus.subscribeTopic(`inbox:${ada.id}`, (event) => {
+      if (!event.type.startsWith("inbox.")) return;
+      heard.push({
+        type: event.type,
+        id: (event.payload as { inboxItemId: string }).inboxItemId,
+      });
+    });
+    const until = async (type: string, id: string) => {
+      const deadline = Date.now() + 10_000;
+      while (!heard.some((one) => one.type === type && one.id === id)) {
+        if (Date.now() > deadline) throw new Error(`no ${type}: ${JSON.stringify(heard)}`);
+        await Bun.sleep(20);
+      }
+    };
+    const ask = async () => {
+      const made = (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, ada.cookie, {
+        method: "POST",
+        json: { engine: "fake", title: "Ask", prompt: "ask: write a file" },
+      })) as { body: { id: string } };
+      return { session: made.body.id, item: (await untilItem(ada.cookie, "permission")).id };
+    };
+    // Answered in the session's own pane, on another device.
+    const first = await ask();
+    await call(`/api/sessions/${first.session}/permissions/p-1`, ada.cookie, {
+      method: "POST",
+      json: { answer: "allow" },
+    });
+    await until("inbox.resolved", first.item);
+    // Put off, and then stopped with its round.
+    const second = await ask();
+    await call(`/api/inbox/${second.item}/snooze`, ada.cookie, { method: "POST", json: {} });
+    await until("inbox.snoozed", second.item);
+    await call(`/api/sessions/${second.session}/cancel`, ada.cookie, { method: "POST" });
+    await until("inbox.resolved", second.item);
+    off();
   }, 60_000);
 
   test("put it away, or come back to it later", async () => {

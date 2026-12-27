@@ -9,8 +9,12 @@
 import "@perch/ui/i18n/chat";
 import { parseFenceInfo } from "@perch/events/code-blocks";
 import { t } from "@perch/ui";
+// With the page and not with the parser: a stylesheet that is asked for as Perch goes away is an error
+// that nobody can catch.
+import "../code/markdown.css";
 import { type ReactNode, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { Destination } from "../code/markdown.tsx";
+import { AppLink } from "../components/app-link.tsx";
 import { internalHref } from "./cards.ts";
 
 type Renderer = Pick<typeof import("../code/markdown.tsx"), "renderMessage">;
@@ -140,13 +144,13 @@ export function CodeBlock(props: {
         <div className="flex items-center gap-2 border-b border-border px-2 py-0.5 text-sm text-fg-muted">
           <span className="min-w-0 truncate font-mono">{label}</span>
           {path && props.home ? (
-            <a
+            <AppLink
               className="ml-auto shrink-0 text-accent underline"
               href={`/${props.home.workspaceSlug}/code/${props.home.projectId}?${where}`}
               aria-label={t("chat.codeOpenFile", { path })}
             >
               {t("chat.sessionOpen")}
-            </a>
+            </AppLink>
           ) : null}
         </div>
       ) : null}
@@ -182,6 +186,11 @@ export function MessageText(props: { text: string; home: CodeHome }): ReactNode 
       loaded?.renderMessage(text, {
         className: LOOK,
         destination: destinationOf,
+        here: (href, words, key) => (
+          <AppLink key={key} href={href}>
+            {words}
+          </AppLink>
+        ),
         mention: (token, key) => (
           <Mention
             key={key}

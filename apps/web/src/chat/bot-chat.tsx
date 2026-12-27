@@ -12,7 +12,7 @@ import { BotBadge, Button, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, useSyncExternalStore } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
-import { type BotRow, modelProfilesQuery } from "../lib/queries.ts";
+import { type BotRow, channelsQuery, modelProfilesQuery } from "../lib/queries.ts";
 import { type OpenChat, openAtFirst, titleOf } from "./chats.ts";
 import { messagesQuery, widenChannel } from "./messages-query.ts";
 import { getOutbox, NO_ANSWER_MS } from "./sending.ts";
@@ -43,6 +43,10 @@ export function BotChat(props: {
   const [error, setError] = useState<string | null>(null);
   const known = useQuery(messagesQuery(props.workspaceId, props.channelId)).data;
   const chats = known?.rows ?? [];
+  // Which chat has an answer that has not been read. The number on the room's row does not say.
+  const unread =
+    useQuery(channelsQuery(props.workspaceId)).data?.find((row) => row.id === props.channelId)
+      ?.unread_thread_id ?? null;
   const profiles = useQuery(modelProfilesQuery(props.workspaceId)).data ?? [];
 
   // Chats that have been started here and have not arrived: they are as real as the others, and
@@ -56,7 +60,7 @@ export function BotChat(props: {
       saying.findIndex((other) => other.chat === one.chat) === index,
   );
   // The chat you were last in, until one is chosen; and then that one, whatever arrives elsewhere.
-  if (chosen === null && known) setChosen(openAtFirst(started, chats));
+  if (chosen === null && known) setChosen(openAtFirst(started, chats, unread));
   const open: OpenChat = chosen ?? { rootId: null, key: null };
   const rootId = open.rootId ?? (open.key ? outbox.rootOf(open.key) : null);
   const picked = rootId ?? open.key ?? "";
@@ -76,10 +80,11 @@ export function BotChat(props: {
       outbox.after(props.channelId, change);
       return change;
     },
+    // Which one the room is on is the api's to say; until it has, what was picked is shown.
     onSuccess: async () => {
       setError(null);
       await queryClient.invalidateQueries({
-        queryKey: ["workspace", props.workspaceId, "channels"],
+        queryKey: ["workspace", props.workspaceId, "bots", props.bot.id, "dm"],
       });
     },
     onError: (err: unknown) =>
@@ -103,8 +108,8 @@ export function BotChat(props: {
               </label>
               <select
                 id={`${id}-brain`}
-                className="h-8 rounded border border-border bg-surface px-2 text-md"
-                value={pick.variables ?? props.brain ?? ""}
+                className="h-8 rounded border border-border bg-surface px-2 text-md max-md:min-h-touch"
+                value={(pick.isPending ? pick.variables : props.brain) ?? ""}
                 disabled={pick.isPending}
                 onChange={(event) => pick.mutate(event.target.value || null)}
               >
@@ -118,7 +123,7 @@ export function BotChat(props: {
             </>
           ) : null}
           <Button
-            size="sm"
+            size="compact"
             variant="primary"
             onClick={() => setChosen({ rootId: null, key: null })}
           >
@@ -133,7 +138,7 @@ export function BotChat(props: {
         </label>
         <select
           id={`${id}-chat`}
-          className="h-8 min-w-0 max-w-full flex-1 rounded border border-border bg-surface px-2 text-md"
+          className="h-8 min-w-0 max-w-full flex-1 rounded border border-border bg-surface px-2 text-md max-md:min-h-touch"
           value={picked}
           onChange={(event) => {
             const { value } = event.target;
@@ -153,7 +158,7 @@ export function BotChat(props: {
           <option value="">{t("chat.newChat")}</option>
           {[...started].reverse().map((one) => (
             <option key={one.clientId} value={one.chat ?? ""}>
-              {titleOf(one.text || (one.file?.name ?? ""), t("chat.chatUntitled"))}
+              {titleOf(one.text || (one.files[0]?.name ?? ""), t("chat.chatUntitled"))}
             </option>
           ))}
           {/* One that a link led to may be older than those that have been read. */}
@@ -170,6 +175,11 @@ export function BotChat(props: {
           ))}
           {known?.older ? <option value={OLDER}>{t("chat.chatsOlder")}</option> : null}
         </select>
+        {unread && unread !== rootId ? (
+          <Button size="compact" onClick={() => setChosen({ rootId: unread, key: null })}>
+            {t("chat.chatUnread")}
+          </Button>
+        ) : null}
       </div>
 
       {picked === "" ? (

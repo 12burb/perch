@@ -431,7 +431,7 @@ export function PreviewPane(props: {
           <label className="flex items-center gap-1 text-sm">
             <span className="sr-only">{t("preview.port")}</span>
             <select
-              className="h-8 rounded-md border border-border bg-bg px-2 text-sm"
+              className="h-8 rounded-md border border-border bg-surface px-2 text-sm"
               aria-label={t("preview.port")}
               value={chosen?.port ?? ""}
               onChange={(event) => props.onPort(Number(event.target.value))}
@@ -448,7 +448,7 @@ export function PreviewPane(props: {
         <label className="flex items-center gap-1 text-sm">
           <span className="sr-only">{t("preview.viewport")}</span>
           <select
-            className="h-8 rounded-md border border-border bg-bg px-2 text-sm"
+            className="h-8 rounded-md border border-border bg-surface px-2 text-sm"
             aria-label={t("preview.viewport")}
             value={viewport}
             onChange={(event) => setViewport(event.target.value as ViewportName)}
@@ -522,7 +522,7 @@ export function PreviewPane(props: {
         />
       ) : null}
 
-      <div className="flex min-h-0 flex-1 justify-center overflow-auto rounded-md border border-border bg-bg-subtle">
+      <div className="flex min-h-0 flex-1 justify-center overflow-auto rounded-md border border-border bg-raised">
         {!src ? (
           <p role="alert" className="p-4 text-sm text-danger">
             {t("preview.noAddress")}
@@ -649,7 +649,7 @@ function SharePanel(props: { workspaceId: string; projectId: string; port: numbe
       </div>
       {link ? (
         <div className="flex flex-col gap-1">
-          <p className="break-all rounded-md bg-bg-subtle p-2 font-mono text-xs">{link}</p>
+          <p className="break-all rounded-md bg-raised p-2 font-mono text-xs">{link}</p>
           <div className="flex items-center gap-2">
             <Button
               size="sm"

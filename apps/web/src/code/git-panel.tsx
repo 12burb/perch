@@ -231,7 +231,7 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
           <select
             id={branchId}
             aria-label={t("git.branch")}
-            className="h-8 min-w-40 rounded-md border border-border bg-bg px-2 text-sm"
+            className="h-8 min-w-40 rounded-md border border-border bg-surface px-2 text-sm"
             value={current}
             onChange={(event) => void switchTo(event.target.value)}
           >
@@ -340,7 +340,7 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
               rows={3}
               value={text}
               onChange={(event) => setText(event.target.value)}
-              className="w-full rounded-md border border-border bg-bg p-2 font-mono text-sm"
+              className="w-full rounded-md border border-border bg-surface p-2 font-mono text-sm"
             />
           )}
         </Field>
@@ -364,7 +364,7 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
             <span className="text-fg-muted">{t("git.connection")}</span>
             <select
               aria-label={t("git.connection")}
-              className="h-8 rounded-md border border-border bg-bg px-2 text-sm"
+              className="h-8 rounded-md border border-border bg-surface px-2 text-sm"
               value={connectionId}
               onChange={(event) => setConnectionId(event.target.value)}
             >

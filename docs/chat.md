@@ -16,14 +16,22 @@ files, unfurls, search, and the blocks a bot asks a question with.
 A name is what people type after a `#`: lower case, digits and dashes. Perch normalizes what you
 type — `Release Notes` becomes `release-notes` — and refuses a second channel with the same name in
 the same workspace, whatever case it was typed in. A DM, a group and an item thread have no name at
-all; the client draws them from who or what is in them.
+all. A DM and a group are called by the other people in them, a chat with a bot by the bot; the api
+sends those names with the room (`people`, up to eight).
+
+**New message**, in Home and beside Direct messages in the sidebar, is where one starts: one person is
+a DM, several are a group. The same people have one such room between them, so asking for it again, from
+whichever side, opens the one that is there (ADR-0215). A DM stays between its two people; adding a
+third is starting a group.
 
 ## Getting in, and out
 
 A public channel is open: any member joins it from Home, and nobody has to be asked. Anything else
 is opened from the inside — somebody already in it adds you — which is also how a private channel
-fills up. Leaving is always yours to do, and taking somebody else out needs you to be in the channel
-with them.
+fills up. The button with the number of people in a channel's header opens the list of them, with **Add
+people** and **Take out** for whoever is in it; a private channel can also be started with people in it.
+Leaving is always yours to do, and the app asks first where only somebody inside could let you back.
+Taking somebody else out needs you to be in the channel with them.
 
 Nobody joins an archived channel.
 
@@ -44,14 +52,25 @@ The sidebar's weight is what is waiting for you: channels sort by unread first a
 a channel with unread messages shows the count. What counts is every message that arrived after the
 one you last read, minus your own and anything deleted. The read mark is a message id, and ids are
 UUIDv7 (ADR-0025), so "newer than the mark" is an id comparison rather than a timestamp one — two
-messages written in the same instant cannot confuse it.
+messages written in the same instant cannot confuse it. It only goes forward: a tab left open somewhere
+unreads nothing.
+
+A reply counts for those it answers: whoever started its thread or has said something in it. In a DM
+every reply counts, and a bot answers in a thread, so its answer shows on its row. Reading a thread
+reads its replies; reading a channel to its end reads all of it. In a chat with a bot each chat is read
+for itself, and the row is quiet when all of them are: the room opens at a chat with something unread in
+it, and **Unread in another chat** leads to the next (`unread_thread_id` of the channel).
+
+The number is the api's and is asked for again whenever something is said or taken down, and when you
+have read something on another device, on every screen of the app. Home in the rail and the tab bar
+carries the sum, and Inbox the number of things that need you.
 
 ## Routes
 
 | Route | Does |
 |---|---|
 | `GET /api/workspaces/{ws}/channels` | every channel you can see, with `member`, `unread` and `member_count` |
-| `POST /api/workspaces/{ws}/channels` | start one: `{type, name?, topic?, project_id?, members?}`; a `project_id` or member outside this workspace is 404 |
+| `POST /api/workspaces/{ws}/channels` | start one: `{type, name?, topic?, project_id?, members?}`; a `dm` or `group` that is there already is the answer; a `project_id` or member outside this workspace is 404 |
 | `GET /api/workspaces/{ws}/channels/{channel}` | one channel |
 | `PATCH /api/workspaces/{ws}/channels/{channel}` | `{name?, topic?, archived?}` |
 | `GET /api/workspaces/{ws}/channels/{channel}/members` | who is in it |
@@ -85,13 +104,13 @@ path on this origin.
 |---|---|
 | `GET …/channels/{c}/messages?before&after&limit` | a page, oldest first |
 | `GET …/channels/{c}/messages?ids=a,b,…` | these messages of the channel, replies included (at most 100) |
-| `POST …/channels/{c}/messages` | `{text \| blocks, thread_root_id?, client_id?}` |
+| `POST …/channels/{c}/messages` | `{text \| blocks, thread_root_id?, in_channel?, client_id?}` |
 | `GET …/messages/{m}/thread?before&after&limit` | a thread: its root and its newest replies (200 unless `limit` says fewer); with `before` or `after`, that page of the replies alone |
 | `PATCH …/messages/{m}` | `{text \| blocks}` to edit, `{pinned}`, `{bookmarked}` |
 | `DELETE …/messages/{m}` | take it down |
 | `GET …/messages/{m}/edits` | what it said before |
 | `GET …/channels/{c}/pins` · `GET …/bookmarks?before&limit` | the channel's pins; your own Later list in this workspace |
-| `POST …/channels/{c}/read` | `{message_id}`: where you have read up to |
+| `POST …/channels/{c}/read` | `{message_id}`: where you have read up to; a reply reads its thread |
 
 Paging is by message id. Ids are UUIDv7 (ADR-0025), so `before` is "older than this" and `after` is
 "newer than this" with no cursor of its own, and two messages written in the same instant cannot
@@ -127,12 +146,17 @@ thread; when one was not sent, the message it answers says so in the channel as 
 - **Not much later.** When a page is opened more than an hour after Send, nothing is sent unasked: the
   message is shown, and its author says whether it still goes.
 - **In one chat.** In a new chat with a bot, the first message to arrive is the one the others hang
-  off, so what is said before it has arrived waits for it, and an attachment whose upload ends later
-  still joins it.
+  off, so what is said before it has arrived waits for it, files included.
 - **After what it counts on.** Whoever picks a brain in a chat with a bot and then says something says it
   to that brain: the message waits until the api has answered the choice.
 
-An attachment is uploaded first and is a message from then on; the upload itself is not kept.
+Files are picked, pasted or dropped into the box, up to ten for a message. Each is uploaded at once and
+waits beside the words, and they go out together, in the thread when it was the thread's box. One that
+was refused says why and can be tried again without holding up the rest. An upload that has not gone out
+lasts as long as the page does.
+
+What is half written is kept in the browser under the person who wrote it, and taken out of it when
+they sign out (ADR-0215).
 
 ### The address of a message
 
@@ -168,12 +192,15 @@ project; one that names none has nothing to open.
 
 A reply carries `thread_root_id`. Threads are one deep: replying to a reply joins the same thread
 rather than starting another. The root keeps `reply_count`, which is what the channel shows beside
-it, and replies stay out of the channel's flow — they are read in the thread.
+it, and replies stay out of the channel's flow — they are read in the thread. **Also send to** the
+channel, under the thread's box, puts one reply in both (`in_channel`): it is one message, and in the
+channel it has a way to its thread.
 
 ### Editing and deleting
 
 Editing is the author's own; each edit files the blocks it replaced in `message_edits`, so
-"(edited)" can be opened rather than merely believed. The version filed is the one in the row when
+"(edited)" can be opened rather than merely believed. In the app the words are edited, and files that
+went out with them stay. The version filed is the one in the row when
 the edit lands (the row is locked for the change), so two quick edits from two tabs keep every
 version. Deleting is the author's, or an admin's when something has to go (`messages.moderate`);
 the row stays, empty, so a thread keeps its shape and a reply count stays honest. A delete takes the
@@ -192,20 +219,36 @@ A **pin** belongs to the channel: everybody sees it, anybody in the channel sets
 is one person's own Later list and is published to nobody. The list is per workspace and is read
 against the channels you can open now: a bookmark outlives leaving a channel, but the message it
 points at stops being listed when you can no longer read it there. It is a page, newest save first
-(`limit` up to 200, default 50; `before=<message id>` for the next one).
+(`limit` up to 200, default 50; `before=<message id>` for the next one). It is the **Later** section of
+Home's sidebar, and **Pinned** in a channel's header has the pins; each line leads to the message where it
+was said.
 
-The unread count is every message in the channel's flow that arrived after the one you last read —
-not your own, not deleted ones, and **not replies in a thread**, because a reply is not in the flow
-and reading the channel could never clear it. Reading is the client saying where it has got to:
+Reading is the client saying where it has got to:
 `POST …/read` with the last message it has shown you. Shown means on screen: the web app says it when
 the end of the conversation is in view in a tab that is, so a channel left open in the background, or
 read further up, keeps what arrived meanwhile as unread.
+
+The flow and the thread beside it are read each for itself.
+
+### What a message can become
+
+**Create work item** in a message's actions puts it on the board of a project you choose, the channel's
+own first: what it says is the title, cut short and yours to change, and the description, and the item keeps the thread it came
+from ([`work.md`](work.md)). **Share to session** says it to one of your own sessions, quoted and with who
+said it where. Nobody else's sessions are offered, since a session answers to its owner alone (ADR-0196).
+
+### Writing
+
+`↑` in an empty box edits the last thing you said there. Others see that you are writing while you do,
+and for five seconds after; in a chat with a bot there is nobody to see it. In Home, ⌘⇧A goes to what is
+unread, ⌘G to the search and ⌘⇧D asks whom to write to; the palette (⌘K) has all three everywhere.
 
 ### Mentions
 
 A mention is `<@handle>` for a person and `<#name>` for a channel — the shape §7.3 already promises
 bots ("a bot posting `<@dawn>` triggers exactly the same mention path as a human"). The composer
-writes the token when somebody picks from its list, and the client renders it back as a name; the
+writes the token when somebody picks from its list of people, of the bots that are in this channel, or of
+channels; a name may be typed in any script. The client renders the token back as a name; the
 api resolves the handles, and every mentioned member of that channel gets one more on their mention
 count. Editing a message counts only the mentions the edit adds: fixing a typo in a line that names
 somebody does not name them again. Typing `@` or `#` at a word boundary opens the list, the arrows move through it, Enter or Tab
@@ -324,12 +367,14 @@ Work items (`NEST-123`) and pull requests (`pr:42`) unfurl when they exist: Phas
 
 ## Web push
 
-A mention reaches a phone (task 2.3). The browser registers Perch's service worker, Settings →
+What is said to you reaches your phone (task 2.3): being named, a direct message, and an answer from
+somebody in a thread you are in (ADR-0215). A bot's answer is not pushed: it is still being written when it
+is posted. The browser registers Perch's service worker, Settings →
 Profile → Notifications asks for permission once, and the subscription — an endpoint at whatever
 push service that browser uses, plus the two keys — is stored against the person, one row per
 device.
 
-When somebody is named in a channel they are in, in a workspace they are in, the push subscriber hears `message.created` on the
+When something is said to somebody in a channel they are in, in a workspace they are in, the push subscriber hears `message.created` on the
 bus and sends each of their devices one notification: who said it, the first line of what they said,
 and where to land. It is encrypted to that device's keys (RFC 8291, `aes128gcm`) and identified with
 a VAPID assertion (RFC 8292), so the push service carries ciphertext and learns nothing — not who it
@@ -350,8 +395,10 @@ on a push service are abandoned.
 The instance's VAPID key pair is made on first use and kept in `instance_settings`, the private half
 sealed by the vault: a laptop-mode Perch notifies people with no configuration at all.
 
-While the tab is open the worker passes the message to the page instead, and it shows as a live
-region at the bottom of the shell with a link to follow.
+While Perch is on screen the page says it instead, once: a live region with a link to follow, at the top
+on a phone and in the corner elsewhere, for eight seconds, and not at all for the channel that is open.
+The browser is still shown a notification, silent and closed at once, because one that sees none for a
+push may stop delivering them.
 
 Signing out releases the device: Perch deletes its subscription row while the session still works,
 then the browser unsubscribes, so the person who signed out gets no more notifications there and

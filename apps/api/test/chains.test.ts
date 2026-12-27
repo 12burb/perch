@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { insertMessage } from "../src/repos/messages.ts";
 import { threadFactsOf, upsertThreadFacts } from "../src/repos/threads.ts";
+import { insertMembership } from "../src/repos/workspaces.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { BOT_QUEUE } from "../src/services/bots.ts";
 import { bootTestApp, TEST_ADMIN } from "../src/testing.ts";
@@ -451,9 +452,16 @@ describe("bots tagging bots (task 2.7)", () => {
   }, 60_000);
 
   test("two bots in one group each answer the person, and not each other", async () => {
+    const members = await Promise.all(
+      ["Wren", "Lark"].map(async (name) => {
+        const { id } = await signUp(name, `${name.toLowerCase()}-chain-${Date.now()}@perch.test`);
+        await insertMembership(booted.db.db, { workspaceId: ws, userId: id, role: "member" });
+        return id;
+      }),
+    );
     const group = (await call(`/api/workspaces/${ws}/channels`, robin.cookie, {
       method: "POST",
-      json: { type: "group" },
+      json: { type: "group", members },
     })) as { status: number; body: { id: string } };
     expect(group.status).toBe(201);
     const dm = { spec: { triggers: [{ on: "dm" }, { on: "mention" }] }, channel: group.body.id };

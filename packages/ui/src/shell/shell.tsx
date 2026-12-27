@@ -136,6 +136,9 @@ export function Shell(props: ShellProps) {
   );
 }
 
+/** On a phone they are the way to everything that is not the page: as large as a thumb (spec §4). */
+const THUMB = "max-md:min-h-touch max-md:min-w-touch";
+
 /** Toggle buttons for the three on-demand regions (⌘B sidebar, ⌘. panel, ⌘J drawer per spec §4). */
 export function ShellToggles(props: {
   state: ShellState;
@@ -158,17 +161,28 @@ export function ShellToggles(props: {
       : set({ panelOpen: !props.state.panelOpen });
   return (
     <div className="flex items-center gap-1">
-      <IconButton label={t("ui.toggleSidebar")} aria-pressed={sidebarOn} onClick={toggleSidebar}>
+      <IconButton
+        label={t("ui.toggleSidebar")}
+        className={THUMB}
+        aria-pressed={sidebarOn}
+        onClick={toggleSidebar}
+      >
         <PanelLeft className="size-4" aria-hidden="true" />
       </IconButton>
       {props.hasPanel ? (
-        <IconButton label={t("ui.togglePanel")} aria-pressed={panelOn} onClick={togglePanel}>
+        <IconButton
+          label={t("ui.togglePanel")}
+          className={THUMB}
+          aria-pressed={panelOn}
+          onClick={togglePanel}
+        >
           <PanelRight className="size-4" aria-hidden="true" />
         </IconButton>
       ) : null}
       {props.hasDrawer ? (
         <IconButton
           label={t("ui.toggleDrawer")}
+          className={THUMB}
           aria-pressed={props.state.drawerOpen}
           onClick={() => set({ drawerOpen: !props.state.drawerOpen })}
         >
@@ -183,6 +197,8 @@ export function ShellToggles(props: {
 export function useShellShortcuts(state: ShellState, onStateChange: (s: ShellState) => void): void {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // Somebody nearer has used the key already: ⌘B in a description makes a word bold.
+      if (event.defaultPrevented) return;
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
       if (event.key === "b") {
         event.preventDefault();

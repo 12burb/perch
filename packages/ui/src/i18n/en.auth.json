@@ -1,6 +1,8 @@
 {
   "auth.forgot": "Forgot your password?",
   "auth.noAnswer": "Perch did not answer. Try again in a moment.",
+  "auth.stillSignedIn": "You are still signed in here. Perch did not answer when you signed out.",
+  "auth.signOutAgain": "Sign out again",
   "auth.tooMany": "Too many tries. Wait a minute, then try again.",
   "auth.forgotTitle": "Forgot your password?",
   "auth.forgotHint": "You get a mail with a link to set a new one.",

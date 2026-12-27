@@ -4,17 +4,26 @@
  * workspace, everything else only to the people in it.
  */
 import { type Channel, type ChannelMember, type ChannelType, type Db, schema } from "@perch/db";
-import { and, asc, count, eq, gt, inArray, isNull, ne, or } from "drizzle-orm";
+import { and, asc, count, eq, exists, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-const { channels, channelMembers, messages, readState, users } = schema;
+const { bots, channels, channelMembers, messages, readState, threadReads, users } = schema;
+
+/** Somebody in a room, by name. */
+export type RoomPerson = { memberType: "user" | "bot"; memberId: string; name: string };
+/** How many of the people in a room its row names. A group's heading has no room for more. */
+const NAMED = 8;
 
 export type ChannelWithState = Channel & {
   /** Whether the caller is in it, how much they have not read, and how much of it named them. */
   member: boolean;
   unread: number;
+  /** The oldest thread with some of that in it, or a message that started none. */
+  unreadThreadId: string | null;
   mentions: number;
   memberCount: number;
+  /** Who else is in a DM or a group, which is what it is called; empty for a room with a name. */
+  people: RoomPerson[];
 };
 
 /** The channel ids a member belongs to, in one query. */
@@ -55,34 +64,94 @@ export async function listChannelsFor(
   const memberCounts = new Map(counts.map((row) => [row.channelId, Number(row.total)]));
   const unread = await unreadCounts(db, userId, ids);
   const mentions = await mentionCounts(db, userId, ids);
+  const people = await peopleIn(
+    db,
+    userId,
+    rows.filter((row) => row.type === "dm" || row.type === "group").map((row) => row.id),
+  );
   const mineSet = new Set(mine);
   return rows.map((row) => ({
     ...row,
     member: mineSet.has(row.id),
-    unread: unread.get(row.id) ?? 0,
+    unread: unread.get(row.id)?.total ?? 0,
+    unreadThreadId: unread.get(row.id)?.threadId ?? null,
     mentions: mentions.get(row.id) ?? 0,
     memberCount: memberCounts.get(row.id) ?? 0,
+    people: people.get(row.id) ?? [],
   }));
+}
+
+/** Everybody but the reader in each of these rooms, in the order they came. */
+async function peopleIn(
+  db: Db,
+  readerId: string,
+  channelIds: string[],
+): Promise<Map<string, RoomPerson[]>> {
+  const found = new Map<string, RoomPerson[]>();
+  if (channelIds.length === 0) return found;
+  const rows = await db
+    .select({
+      channelId: channelMembers.channelId,
+      memberType: channelMembers.memberType,
+      memberId: channelMembers.memberId,
+      name: sql<string>`coalesce(${users.name}, ${bots.name}, '')`,
+    })
+    .from(channelMembers)
+    .leftJoin(
+      users,
+      and(eq(channelMembers.memberType, "user"), eq(channelMembers.memberId, users.id)),
+    )
+    .leftJoin(bots, and(eq(channelMembers.memberType, "bot"), eq(channelMembers.memberId, bots.id)))
+    .where(
+      and(inArray(channelMembers.channelId, channelIds), ne(channelMembers.memberId, readerId)),
+    )
+    .orderBy(asc(channelMembers.joinedAt), asc(channelMembers.id));
+  for (const { channelId, ...person } of rows) {
+    const people = found.get(channelId) ?? [];
+    if (people.length < NAMED) people.push(person);
+    found.set(channelId, people);
+  }
+  return found;
 }
 
 /**
  * How many messages in each channel arrived after the caller last read it — their own and deleted
  * ones never count. A channel with no read_state row is unread in full, which is what a channel
  * somebody was just added to should look like.
+ *
+ * A reply counts for those it is an answer to (ADR-0215): whoever started its thread or said
+ * something in it, and in a DM both of them, which is how a bot's answer in its own chat counts. It
+ * has been read when its thread has been, or the channel after it.
  */
 export async function unreadCounts(
   db: Db,
   userId: string,
   channelIds: string[],
-): Promise<Map<string, number>> {
+): Promise<Map<string, { total: number; threadId: string }>> {
   if (channelIds.length === 0) return new Map();
   // The read mark is a message id, and ids are UUIDv7 (ADR-0025): time-ordered, so "newer than the
   // mark" is `id > mark.id` — which, unlike created_at, cannot tie between two messages written in
   // the same instant. No mark at all means the whole channel is unread.
   const mark = alias(messages, "read_mark");
+  const root = alias(messages, "thread_root");
+  const own = alias(messages, "own_reply");
   const rows = await db
-    .select({ channelId: messages.channelId, total: count() })
+    .select({
+      channelId: messages.channelId,
+      total: count(),
+      // As text, which sorts as the id does: Postgres has no min() of a uuid.
+      threadId: sql<string>`min(coalesce(${messages.threadRootId}, ${messages.id})::text)`,
+    })
     .from(messages)
+    .innerJoin(channels, eq(channels.id, messages.channelId))
+    .leftJoin(root, eq(root.id, messages.threadRootId))
+    .leftJoin(
+      threadReads,
+      and(
+        eq(threadReads.userId, userId),
+        sql`${threadReads.threadRootId} = coalesce(${messages.threadRootId}, ${messages.id})`,
+      ),
+    )
     .leftJoin(
       readState,
       and(eq(readState.channelId, messages.channelId), eq(readState.userId, userId)),
@@ -92,15 +161,33 @@ export async function unreadCounts(
       and(
         inArray(messages.channelId, channelIds),
         isNull(messages.deletedAt),
-        // A thread's replies are not in the channel's flow, so they cannot be read by reading it;
-        // counting them would leave an unread nobody can clear (task 2.2).
-        isNull(messages.threadRootId),
+        or(
+          isNull(messages.threadRootId),
+          messages.inChannel,
+          eq(channels.type, "dm"),
+          eq(root.authorId, userId),
+          exists(
+            db
+              .select({ id: own.id })
+              .from(own)
+              .where(
+                and(
+                  eq(own.threadRootId, messages.threadRootId),
+                  eq(own.authorId, userId),
+                  isNull(own.deletedAt),
+                ),
+              ),
+          ),
+        ),
         ne(messages.authorId, userId),
         or(isNull(mark.id), gt(messages.id, mark.id)),
+        or(isNull(threadReads.id), gt(messages.id, threadReads.lastReadMessageId)),
       ),
     )
     .groupBy(messages.channelId);
-  return new Map(rows.map((row) => [row.channelId, Number(row.total)]));
+  return new Map(
+    rows.map((row) => [row.channelId, { total: Number(row.total), threadId: row.threadId }]),
+  );
 }
 
 /** How many unread messages named the caller (task 2.2): the weight a mention carries. */
@@ -165,18 +252,39 @@ export async function updateChannel(
 
 export type MemberRow = ChannelMember & { name: string | null; email: string | null };
 
-/** Who is in a channel: people with their names, bots by id until task 2.6 gives them one. */
+/** Who is in a channel, people and bots alike, with their names. */
 export async function listMembers(db: Db, channelId: string): Promise<MemberRow[]> {
   const rows = await db
-    .select({ member: channelMembers, name: users.name, email: users.email })
+    .select({
+      member: channelMembers,
+      name: users.name,
+      email: users.email,
+      botName: bots.name,
+    })
     .from(channelMembers)
     .leftJoin(
       users,
       and(eq(channelMembers.memberType, "user"), eq(channelMembers.memberId, users.id)),
     )
+    .leftJoin(bots, and(eq(channelMembers.memberType, "bot"), eq(channelMembers.memberId, bots.id)))
     .where(eq(channelMembers.channelId, channelId))
     .orderBy(asc(channelMembers.joinedAt));
-  return rows.map((row) => ({ ...row.member, name: row.name, email: row.email }));
+  return rows.map((row) => ({
+    ...row.member,
+    name: row.name ?? row.botName,
+    email: row.email,
+  }));
+}
+
+/** Whether a bot is one of the two in a DM: every message in such a room is a chat of its own. */
+export async function isBotChat(db: Db, channel: Channel): Promise<boolean> {
+  if (channel.type !== "dm") return false;
+  const [bot] = await db
+    .select({ id: channelMembers.id })
+    .from(channelMembers)
+    .where(and(eq(channelMembers.channelId, channel.id), eq(channelMembers.memberType, "bot")))
+    .limit(1);
+  return bot !== undefined;
 }
 
 export async function findMember(
@@ -231,6 +339,57 @@ export async function removeMember(
     )
     .returning({ id: channelMembers.id });
   return removed.length > 0;
+}
+
+/** One conversation between the same people is made at a time, so two requests make one room. */
+export async function lockRoomOf(tx: Db, workspaceId: string, people: string[]): Promise<void> {
+  const lock = `room:${workspaceId}:${[...people].sort().join(":")}`;
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lock}, 0))`);
+}
+
+/** The DM or the group whose members are exactly these people, when there is one. */
+export async function findRoomOf(
+  db: Db,
+  workspaceId: string,
+  type: "dm" | "group",
+  people: string[],
+): Promise<Channel | null> {
+  const [first = ""] = people;
+  // One of them is in it, and of all who are in it as many are these people as there are of them.
+  const [row] = await db
+    .select({ channel: channels })
+    .from(channels)
+    .innerJoin(channelMembers, eq(channelMembers.channelId, channels.id))
+    .where(
+      and(
+        eq(channels.workspaceId, workspaceId),
+        eq(channels.type, type),
+        isNull(channels.archivedAt),
+        inArray(
+          channels.id,
+          db
+            .select({ id: channelMembers.channelId })
+            .from(channelMembers)
+            .where(and(eq(channelMembers.memberType, "user"), eq(channelMembers.memberId, first))),
+        ),
+      ),
+    )
+    .groupBy(channels.id)
+    .having(
+      and(
+        eq(count(), people.length),
+        eq(
+          sql<number>`count(*) filter (where ${and(
+            eq(channelMembers.memberType, "user"),
+            inArray(channelMembers.memberId, people),
+          )})`,
+          people.length,
+        ),
+      ),
+    )
+    .orderBy(asc(channels.createdAt))
+    .limit(1);
+  return row?.channel ?? null;
 }
 
 /** Takes somebody out of every channel of a workspace, and answers with the ones they were in. */

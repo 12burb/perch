@@ -177,7 +177,7 @@ export function PullRequestsPanel(props: {
                     <button
                       type="button"
                       data-testid="pr-row"
-                      className="flex w-full flex-col gap-0.5 rounded px-2 py-1 text-left hover:bg-surface-2"
+                      className="flex w-full flex-col gap-0.5 rounded px-2 py-1 text-left hover:bg-raised"
                       onClick={() => show(row.number)}
                     >
                       <span className="truncate text-sm">

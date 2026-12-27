@@ -640,7 +640,7 @@ export function BotTokens(props: { workspaceId: string; botId: string }) {
               className="flex flex-wrap items-center gap-2 text-sm"
             >
               <span className="font-medium">{row.name}</span>
-              <code className="rounded bg-surface-2 px-1">{row.hint}</code>
+              <code className="rounded bg-raised px-1">{row.hint}</code>
               <span className="text-fg-muted">{row.scopes.join(", ")}</span>
               {row.created_by ? (
                 <span className="text-fg-muted">
@@ -672,7 +672,7 @@ export function BotTokens(props: { workspaceId: string; botId: string }) {
         </ul>
 
         {minted ? (
-          <div className="flex flex-col gap-1 rounded bg-surface-2 p-2">
+          <div className="flex flex-col gap-1 rounded bg-raised p-2">
             <p className="text-sm">{t("forge.tokenOnce")}</p>
             <div className="flex items-center gap-2">
               <code data-testid="bot-token-value" className="flex-1 break-all text-sm">
@@ -994,7 +994,7 @@ export function BotCard(props: {
       {reply ? (
         <p
           data-testid="bot-test-reply"
-          className="whitespace-pre-wrap rounded bg-surface-2 p-2 text-sm"
+          className="whitespace-pre-wrap rounded bg-raised p-2 text-sm"
         >
           {reply}
         </p>

@@ -224,6 +224,28 @@ export const LIST_SURFACES = [
     list: "every channel in the workspace, in Home",
     how: "virtualized",
   },
+  {
+    file: "apps/web/src/chat/home-people.tsx",
+    list: "the people in the workspace, in Home",
+    how: "virtualized",
+  },
+  {
+    file: "apps/web/src/chat/members.tsx",
+    list: "who is in a channel",
+    how: "virtualized",
+  },
+  {
+    file: "apps/web/src/chat/people-picker.tsx",
+    list: "the people to write to, or to add to a channel",
+    how: "virtualized",
+  },
+  { file: "apps/web/src/chat/pins.tsx", list: "what is pinned in a channel", how: "virtualized" },
+  {
+    file: "apps/web/src/chat/later.tsx",
+    list: "what somebody saved, in the sidebar",
+    // A page, and another each time somebody asks for it.
+    how: { capped: 30, in: "apps/web/src/lib/queries.ts", proof: "LATER_PAGE = 30" },
+  },
   { file: "apps/web/src/code/file-tree.tsx", list: "a project's files", how: "virtualized" },
   {
     file: "apps/web/src/code/git-panel.tsx",

@@ -192,6 +192,32 @@ describe("web push (task 2.3)", () => {
     expect(sent).toHaveLength(before + 1);
   }, 60_000);
 
+  test("a direct message and an answer in one's thread reach the phone without a name in them", async () => {
+    const say = (room: string, cookie: string, text: string, root?: string) =>
+      call(`/api/workspaces/${ws}/channels/${room}/messages`, cookie, {
+        method: "POST",
+        json: { text, ...(root ? { thread_root_id: root } : {}) },
+      }) as Promise<{ body: { id: string } }>;
+    const next = async (before: number) =>
+      JSON.parse(await decryptPush((await untilPushed(before + 1)).body, ua)) as {
+        title: string;
+        body: string;
+      };
+    const dm = (await call(`/api/workspaces/${ws}/channels`, wren.cookie, {
+      method: "POST",
+      json: { type: "dm", members: [robin.id] },
+    })) as { status: number; body: { id: string } };
+    expect(dm.status).toBe(201);
+    let before = sent.length;
+    await say(dm.body.id, wren.cookie, "have you a minute?");
+    expect(await next(before)).toMatchObject({ title: "Wren", body: "have you a minute?" });
+
+    const asked = await say(channel, robin.cookie, "where is the runbook?");
+    before = sent.length;
+    await say(channel, wren.cookie, "in the wiki", asked.body.id);
+    expect(await next(before)).toMatchObject({ title: "Wren in #general", body: "in the wiki" });
+  }, 60_000);
+
   test("nothing is pushed for a card Perch posted, whoever its text names", async () => {
     // ADR-0198: a delivery's card says what somebody outside wrote, a commit message for one.
     const before = sent.length;

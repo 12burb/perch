@@ -32,9 +32,10 @@ let truncated = false;
 /** The composer's way to send. */
 let say: (text: string) => void | Promise<void> = () => {};
 mock.module("@perch/ui/composer", () => ({
-  Composer: (props: { onSend: typeof say }) => {
+  ...composer,
+  Composer: (props: { draftKey: string; onSend: typeof say }) => {
     say = props.onSend;
-    return <textarea aria-label="composer" />;
+    return <textarea aria-label="composer" name={props.draftKey} />;
   },
 }));
 mock.module("@perch/ui", () => ({ ...ui, Dialog: PlainDialog }));
@@ -164,6 +165,8 @@ async function leave(page: Awaited<ReturnType<typeof pane>>): Promise<void> {
 test("its owner has the composer, and the prompts are theirs to answer", async () => {
   const page = await pane({ me: "ann" });
   expect(page.all("textarea")).toHaveLength(1);
+  // What is half written in it is kept under its author.
+  expect(page.all("textarea")[0]?.getAttribute("name")).toBe("ann/session:s");
   expect(page.all("section")).toHaveLength(0);
   expect(page.all("pre")[0]?.textContent).toBe("you restore");
   await leave(page);

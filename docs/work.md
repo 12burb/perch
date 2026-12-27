@@ -28,8 +28,8 @@ request that finished it.
   (`p1` to `p4`) and which cycle it is in (`12` finds *Cycle 12*; closed cycles do not count). A word
   that names nobody and no cycle here stays in the title, and the line under the box says so. Without
   a `cycle:` the item goes into the cycle and the module that are on screen.
-- **From a message.** Pass `thread_root_id` and the item remembers the conversation that started
-  it, so the work and the talking stay one thing.
+- **From a message.** Create work item in its actions, or `thread_root_id` with a message you can read:
+  the item remembers the conversation that started it, so the work and the talking stay one thing.
 - **From an agent**, over `/mcp/perch` (`work.create`, `work.update`; see
   [the MCP gateway](./mcp-gateway.md)). It acts for the person whose token it has, so the item goes on
   the board, with the source `bot`.

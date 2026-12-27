@@ -4,7 +4,7 @@
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import { actorOf, authorize } from "../auth/authorize.ts";
-import { requireUser } from "../auth/middleware.ts";
+import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 
@@ -69,7 +69,7 @@ export function registerAgents(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { ws } = c.req.valid("param");
     // Reading the floor is reading sessions: somebody who may not see them may not count them.
     await authorize(c, deps, "sessions.read", { type: "workspace", id: ws });
-    const rows = await deps.agents.list(ws);
+    const rows = await deps.agents.list(ws, currentUser(c).id);
     return c.json(
       {
         agents: rows.map((one) => ({

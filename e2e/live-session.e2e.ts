@@ -353,6 +353,8 @@ test("a first day on Perch, a restart, and all of it still there", async ({ page
       mimeType: "text/plain",
       buffer: Buffer.from(PLAN),
     });
+    await expect(page.getByTestId("attached")).toContainText(/launch-plan\.txt.* B/);
+    await page.getByRole("button", { name: "Send" }).click();
     await expectTheChannel(page);
     await shot(
       page,

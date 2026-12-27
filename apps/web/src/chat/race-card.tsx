@@ -96,7 +96,7 @@ export function RaceCard(props: {
         ) : null}
         {isOpen(view, props.authorType) ? (
           <Button
-            size="sm"
+            size="compact"
             variant="ghost"
             className="ml-auto"
             aria-label={t("chat.raceCancelThis")}
@@ -141,7 +141,7 @@ export function RaceCard(props: {
               ) : null}
               {canPick(view, props.authorType, one) ? (
                 <Button
-                  size="sm"
+                  size="compact"
                   variant="ghost"
                   aria-label={t("chat.racePickOne", { engine: one.engine })}
                   disabled={busy}

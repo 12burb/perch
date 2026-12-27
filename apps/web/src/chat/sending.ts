@@ -12,10 +12,16 @@ async function post(message: Unsent) {
     await api.POST("/api/workspaces/{ws}/channels/{channel}/messages", {
       params: { path: { ws: message.workspaceId, channel: message.channelId } },
       body: {
-        ...(message.file
-          ? { blocks: [{ type: "file", fileId: message.file.id }] }
+        ...(message.files.length > 0
+          ? {
+              blocks: [
+                ...(message.text ? [{ type: "text", text: message.text }] : []),
+                ...message.files.map((file) => ({ type: "file", fileId: file.id })),
+              ],
+            }
           : { text: message.text }),
         ...inChat({ rootId: message.threadRootId }),
+        ...(message.inChannel ? { in_channel: true } : {}),
         client_id: message.clientId,
       },
       signal: AbortSignal.timeout(NO_ANSWER_MS),

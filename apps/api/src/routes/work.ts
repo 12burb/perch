@@ -24,8 +24,10 @@ import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { getMessage } from "../repos/messages.ts";
 import { findProject } from "../repos/projects.ts";
 import { type BoardOptions, optionsFrom, type WorkItemPage } from "../repos/work.ts";
+import { channelFor } from "../services/channels.ts";
 import { pullRequestUrl, workDescription, workPriority, workTitle } from "../services/limits.ts";
 import { type Planned, viewWorkItem, viewWorkItemRow } from "../services/work.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
@@ -532,6 +534,14 @@ export function registerWork(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const project = await findProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
     const body = c.req.valid("json");
+    // What the item's sessions have to say goes to that thread: it is one this person can open.
+    let threadRootId: string | undefined;
+    if (body.thread_root_id) {
+      const said = await getMessage(deps.db.db, body.thread_root_id);
+      if (!said) throw PerchError.notFound("message");
+      await channelFor(deps, ws, said.channelId, currentUser(c).id);
+      threadRootId = said.threadRootId ?? said.id;
+    }
     const item = await deps.work.create({
       project,
       userId: currentUser(c).id,
@@ -544,9 +554,7 @@ export function registerWork(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       ...(body.assignee !== undefined ? { assignee: body.assignee } : {}),
       ...(body.labels ? { labels: body.labels } : {}),
       // A thread is where it came from, which is what `source: message` records.
-      ...(body.thread_root_id
-        ? { threadRootId: body.thread_root_id, source: "message" as const }
-        : {}),
+      ...(threadRootId ? { threadRootId, source: "message" as const } : {}),
       ...plannedFrom(body),
     });
     return c.json(viewWorkItem(item, project.key), 201);

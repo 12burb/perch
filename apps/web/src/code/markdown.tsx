@@ -4,7 +4,6 @@ import "@perch/ui/i18n/code";
 import { t } from "@perch/ui";
 import { Fragment, type ReactNode, useMemo } from "react";
 import { withPlainBreaks } from "./file-text.ts";
-import "./markdown.css";
 
 /**
  * Markdown (spec §5.1, §5.2) rendered from the @lezer/markdown tree straight into React elements: no
@@ -113,6 +112,8 @@ export type MessageParts = {
   code: (code: string, info: string, key: number) => ReactNode;
   /** Null for a link that is not followed: its words are shown and lead nowhere. */
   destination: (href: string) => Destination | null;
+  /** How the app draws a link to a place of its own, so that following it loads no page afresh. */
+  here?: (href: string, words: ReactNode, key: number) => ReactNode;
   className: string;
 };
 
@@ -338,6 +339,7 @@ function ToFile(props: {
 function said(message: MessageParts, address: string, words: ReactNode, key: number): ReactNode {
   const to = message.destination(address.trim());
   if (!to) return <span key={key}>{words}</span>;
+  if (to.here && message.here) return message.here(to.href, words, key);
   const inPlace = to.here || /^mailto:/i.test(to.href);
   return (
     <a key={key} href={to.href} rel="noreferrer noopener" target={inPlace ? undefined : "_blank"}>
