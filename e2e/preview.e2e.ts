@@ -35,7 +35,14 @@ test("a dev server runs in the Preview tab, hot-reloads, and shares by link", as
   // its client retries straight at the dev server when the proxied socket fails, which would work
   // here only because the browser happens to share a machine with it.
   const sockets: string[] = [];
-  page.on("websocket", (ws) => sockets.push(ws.url()));
+  // Vite's says `connected` once it is open, and tells a page nothing of what changed before that.
+  let live = false;
+  page.on("websocket", (ws) => {
+    sockets.push(ws.url());
+    ws.on("framereceived", ({ payload }) => {
+      if (ws.url().includes(`${VITE_PORT}--`) && payload.includes('"connected"')) live = true;
+    });
+  });
   // Every navigation of the preview's own frame: the member ticket the ports poll mints must not
   // turn into a reload every four seconds (ADR-0169), and HMR is a change with no navigation.
   const loads: string[] = [];
@@ -76,6 +83,7 @@ test("a dev server runs in the Preview tab, hot-reloads, and shares by link", as
   const before = (await app.textContent())?.trim() ?? "";
   const after = before === "version one" ? "version two" : "version one";
   const loaded = loads.length;
+  await expect.poll(() => live, { timeout: 30_000, message: "HMR is connected" }).toBe(true);
   writeFileSync(join(VITE_DIR, "src", "message.js"), `export const message = "${after}";\n`);
   await expect(app).toHaveText(after, { timeout: 30_000 });
   // Two of the ports poll's four-second intervals with the frame left alone: a reload in that
