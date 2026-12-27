@@ -75,7 +75,7 @@ is for that one time:
 
 - a commit is let past for exactly the change that was refused. With another edit in it, it is read and
   refused like any other;
-- a push is let past for that push. Preflight is not the policy's, and still runs.
+- a push is let past for that push, of the branch that was refused. Preflight is not the policy's, and still runs.
 
 A member sees that an admin can do this, there, with their change. A refused model, budget, command or
 path has no such button: an admin changes the document. An agent's or a bot's commit is not let past

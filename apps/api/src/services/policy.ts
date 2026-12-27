@@ -255,6 +255,7 @@ export class PolicyService {
       throw new PerchError("policy_violation", decision.reason, {
         rule: decision.rule,
         kind: request.kind,
+        ...(request.kind === "git.push" ? { branch: request.branch } : {}),
       });
     }
   }

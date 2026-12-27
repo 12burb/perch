@@ -198,7 +198,7 @@ describe("the Git panel", async () => {
 
   test("what the policy stopped is an admin's to let past, that once and with a reason", async () => {
     const finding = { name: "an AWS access key id", path: "a.ts", line: 1, sample: "AKIA…WERT" };
-    const details = { rule: "secrets.scan", findings: [finding], change: "aa:bb" };
+    const details = { rule: "secrets.scan", findings: [finding], change: "aa:bb", branch: "main" };
     const reason = "the provider's own sample";
     const at = await shown(["a.ts"], { remote: "origin" }, { canAdmin: true, details });
     await at.write();
@@ -220,7 +220,11 @@ describe("the Git panel", async () => {
     await at.press("Push");
     expect(at.page.text()).toContain("main is protected");
     await say();
-    expect(at.sent.at(-1)).toEqual({ route: "push", body: { override: { reason } } });
+    // The branch that was refused, whatever is checked out by now.
+    expect(at.sent.at(-1)).toEqual({
+      route: "push",
+      body: { branch: "main", override: { reason } },
+    });
     expect(at.page.text()).toContain("Pushed to origin");
     expect(at.page.text()).not.toContain("main is protected");
     await at.done();

@@ -362,7 +362,7 @@ describe("the git panel's routes (task 1.20)", () => {
       try {
         return (await call(path, { method, json })) as {
           status: number;
-          body: { error?: { details?: { change?: string; rule?: string } } };
+          body: { error?: { details?: { change?: string; branch?: string } } };
         };
       } finally {
         cookie = owner;
@@ -390,7 +390,11 @@ describe("the git panel's routes (task 1.20)", () => {
       "PUT",
     );
     const reason = "the release cannot wait";
-    expect((await as(owner, `${at}/git/push`, {})).status).toBe(451);
+    const held = await as(owner, `${at}/git/push`, {});
+    expect(held.status).toBe(451);
+    expect(held.body.error?.details?.branch).toBe(
+      Bun.spawnSync(["git", "branch", "--show-current"], { cwd: dir }).stdout.toString().trim(),
+    );
     expect((await as(member, `${at}/git/push`, { override: { reason } })).status).toBe(403);
     // Past the policy, and as far as git, which has nowhere to push to.
     expect((await as(owner, `${at}/git/push`, { override: { reason } })).status).not.toBe(451);

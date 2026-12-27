@@ -36,12 +36,15 @@ export function findingsIn(error: unknown): SecretFinding[] {
   );
 }
 
-/** The rule and the change a refusal is about, when it is one an admin may let past (ADR-0227). */
-function refusalIn(error: unknown): { rule: string; change: string } | null {
+/** What a refusal is about, a change or a branch, when an admin may let it past (ADR-0227). */
+function refusalIn(error: unknown): { change: string; branch: string } | null {
   if (!(error instanceof RequestFailed) || error.code !== "policy_violation") return null;
-  const { rule, change } = error.details ?? {};
+  const { rule, change, branch } = error.details ?? {};
   if (typeof rule !== "string") return null;
-  return { rule, change: typeof change === "string" ? change : "" };
+  return {
+    change: typeof change === "string" ? change : "",
+    branch: typeof branch === "string" ? branch : "",
+  };
 }
 
 /** Letting one refused thing past, with the reason that goes in the audit log. */
@@ -121,8 +124,8 @@ export function GitPanel(props: {
   const [blocked, setBlocked] = useState<SecretFinding[]>([]);
   /** The change that was refused, which is the one an admin lets past, and no other. */
   const [refused, setRefused] = useState("");
-  /** What the policy said to a push. */
-  const [held, setHeld] = useState<string | null>(null);
+  /** What the policy said to a push, and of which branch: another may be checked out by now. */
+  const [held, setHeld] = useState<{ why: string; branch: string } | null>(null);
   /** Bot directories the last sync could not read (task 3.1). */
   const [botErrors, setBotErrors] = useState<{ handle: string; error: string }[]>([]);
   const [connectionId, setConnectionId] = useState("");
@@ -188,13 +191,14 @@ export function GitPanel(props: {
   });
 
   const push = useMutation({
-    mutationFn: async (override?: { reason: string }) =>
+    mutationFn: async (past?: { branch: string; reason: string }) =>
       unwrap(
         await api.POST("/api/workspaces/{ws}/projects/{project}/git/push", {
           params: { path: { ws: props.workspaceId, project: props.projectId } },
           body: {
             ...(connectionId ? { connection_id: connectionId } : {}),
-            ...(override ? { override } : {}),
+            ...(past?.branch ? { branch: past.branch } : {}),
+            ...(past ? { override: { reason: past.reason } } : {}),
           },
         }),
       ),
@@ -212,8 +216,8 @@ export function GitPanel(props: {
       await refresh();
     },
     onError: (err: unknown) => {
-      const stopped = refusalIn(err) !== null;
-      setHeld(stopped ? message(err) : null);
+      const stopped = refusalIn(err);
+      setHeld(stopped && { why: message(err), branch: stopped.branch });
       setError(stopped ? null : message(err));
     },
   });
@@ -544,12 +548,12 @@ export function GitPanel(props: {
           className="flex flex-col gap-1 rounded border border-danger bg-raised p-2"
         >
           <h3 className="text-sm font-semibold text-danger">{t("git.held.title")}</h3>
-          <p className="text-sm">{held}</p>
+          <p className="text-sm">{held.why}</p>
           <OverrideForm
             canAdmin={props.canAdmin === true}
             label={t("git.override.push")}
             pending={push.isPending}
-            onOverride={(reason) => push.mutate({ reason })}
+            onOverride={(reason) => push.mutate({ branch: held.branch, reason })}
           />
           <div>
             <Button size="sm" variant="ghost" onClick={() => setHeld(null)}>
