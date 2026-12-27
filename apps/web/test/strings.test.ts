@@ -76,3 +76,16 @@ describe("user-facing strings", () => {
     expect(offenders).toEqual([]);
   });
 });
+
+test("text that scrolls in its place is in a keyboard's reach: it is a ScrollText", () => {
+  const offenders: string[] = [];
+  for (const dir of ROOTS) {
+    for (const path of tsxFiles(join(root, dir))) {
+      if (path.endsWith("scroll-text.tsx")) continue;
+      for (const [tag] of readFileSync(path, "utf8").matchAll(/<pre\b[^>]*\boverflow-[^>]*>/g)) {
+        offenders.push(`${relative(root, path)} ${tag}`);
+      }
+    }
+  }
+  expect(offenders).toEqual([]);
+});

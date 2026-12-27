@@ -1,5 +1,5 @@
 import "@perch/ui/i18n/work";
-import { Button, t } from "@perch/ui";
+import { Button, ScrollText, t } from "@perch/ui";
 import { type Editor, EditorContent, getSchema, type JSONContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { useEffect, useMemo, useState } from "react";
@@ -121,10 +121,9 @@ export default function Description(props: DescriptionProps) {
           className="flex flex-col gap-2 rounded border border-warning p-2 text-sm"
         >
           <p>{t("work.description.changed")}</p>
-          {/* biome-ignore lint/a11y/noNoninteractiveTabindex: it scrolls, so a keyboard has to reach it */}
-          <pre tabIndex={0} className="max-h-40 overflow-auto whitespace-pre-wrap break-words">
+          <ScrollText className="max-h-40 whitespace-pre-wrap break-words">
             {item.description}
-          </pre>
+          </ScrollText>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" onClick={() => keepDraft(item.id, null)}>
               {t("work.description.theirs")}

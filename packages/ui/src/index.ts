@@ -34,6 +34,7 @@ export {
   Textarea,
   VisuallyHidden,
 } from "./components/primitives.tsx";
+export { ScrollText } from "./components/scroll-text.tsx";
 export { getLocale, type Locale, type MessageKey, setLocale, t } from "./i18n/index.ts";
 export type { PaletteCommand } from "./shell/command-palette.tsx";
 export { EmptyState } from "./shell/empty-state.tsx";

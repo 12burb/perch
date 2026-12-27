@@ -1,4 +1,4 @@
-import { t } from "@perch/ui";
+import { ScrollText, t } from "@perch/ui";
 
 export type Checked = { name: string; ok: boolean; detail?: string; fileId?: string };
 
@@ -40,9 +40,9 @@ export function Checklist(props: { label: string; rows: Checked[] }) {
             <span className={row.ok ? "" : "text-danger"}>{row.name}</span>
           </span>
           {row.detail ? (
-            <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words text-xs text-fg-subtle">
+            <ScrollText className="max-h-24 whitespace-pre-wrap break-words text-xs text-fg-subtle">
               {row.detail}
-            </pre>
+            </ScrollText>
           ) : null}
           {row.fileId ? (
             <img

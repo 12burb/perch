@@ -10,7 +10,7 @@
  * context for the next turn and the agent edits the file the dev plugin named.
  */
 import "@perch/ui/i18n/code";
-import { Badge, Button, t } from "@perch/ui";
+import { Badge, Button, ScrollText, t } from "@perch/ui";
 import { useMutation } from "@tanstack/react-query";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
@@ -561,12 +561,12 @@ function Tweak(props: {
       </span>
       {applied ? (
         // The diff card, at panel size: what the file says now, beside what it said before.
-        <pre
+        <ScrollText
           data-testid="tweak-diff"
-          className="max-h-32 overflow-auto rounded border border-border bg-raised p-1 font-mono text-xs"
+          className="max-h-32 rounded border border-border bg-raised p-1 font-mono text-xs"
         >
           {applied.diff}
-        </pre>
+        </ScrollText>
       ) : null}
       {question}
     </div>

@@ -14,7 +14,7 @@
  */
 import "@perch/ui/i18n/chat";
 import { identifiersIn } from "@perch/events/identifiers";
-import { Badge, BotBadge, Button, t } from "@perch/ui";
+import { Badge, BotBadge, Button, ScrollText, t } from "@perch/ui";
 import { type BlockAct, type BlockDrafts, BlockRenderer, type ChatBlock } from "@perch/ui/blocks";
 import { ChainHeader, type ChainHop } from "@perch/ui/chain";
 import {
@@ -2022,9 +2022,9 @@ function QueueCard(props: { block: Record<string, unknown> }) {
         <span className="text-sm text-fg-muted">{t("chat.queueAsked")}</span>
       ) : null}
       {detail ? (
-        <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-sm text-fg-subtle">
+        <ScrollText className="max-h-40 whitespace-pre-wrap break-words text-sm text-fg-subtle">
           {detail}
-        </pre>
+        </ScrollText>
       ) : null}
     </div>
   );
@@ -2124,9 +2124,9 @@ function BackgroundCard(props: { block: Record<string, unknown> }) {
         ) : null}
       </span>
       {detail ? (
-        <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-sm text-fg-subtle">
+        <ScrollText className="max-h-40 whitespace-pre-wrap break-words text-sm text-fg-subtle">
           {detail}
-        </pre>
+        </ScrollText>
       ) : null}
       {url ? (
         <AppLink href={url} className="text-sm text-accent hover:underline">

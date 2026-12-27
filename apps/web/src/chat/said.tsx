@@ -8,7 +8,7 @@
  */
 import "@perch/ui/i18n/chat";
 import { parseFenceInfo } from "@perch/events/code-blocks";
-import { t } from "@perch/ui";
+import { ScrollText, t } from "@perch/ui";
 // With the page and not with the parser: a stylesheet that is asked for as Perch goes away is an error
 // that nobody can catch.
 import "../code/markdown.css";
@@ -154,13 +154,9 @@ export function CodeBlock(props: {
           ) : null}
         </div>
       ) : null}
-      <pre
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: it scrolls sideways, and a keyboard has to be able to
-        tabIndex={0}
-        className="overflow-x-auto p-2 font-mono text-sm"
-      >
+      <ScrollText className="p-2 font-mono text-sm">
         <code>{props.code}</code>
-      </pre>
+      </ScrollText>
     </div>
   );
 }

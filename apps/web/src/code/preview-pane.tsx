@@ -10,7 +10,7 @@
  * link never carries it (§5.6).
  */
 import "@perch/ui/i18n/code";
-import { Button, EmptyState, Field, Input, t } from "@perch/ui";
+import { Button, EmptyState, Field, Input, ScrollText, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Loaded } from "../components/loaded.tsx";
@@ -232,9 +232,9 @@ function RunControl(props: { workspaceId: string; projectId: string; command: st
             {failed.why}
           </p>
           {failed.log ? (
-            <pre className="max-h-40 overflow-auto rounded border border-border bg-surface p-2 font-mono text-xs">
+            <ScrollText className="max-h-40 rounded border border-border bg-surface p-2 font-mono text-xs">
               {failed.log.slice(-2000)}
-            </pre>
+            </ScrollText>
           ) : null}
         </div>
       ) : null}
