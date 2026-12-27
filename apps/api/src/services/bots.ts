@@ -820,7 +820,7 @@ export class BotsService {
         });
         servers.push({
           provider: hosted.name,
-          tools: upstream.map((one) => ({ name: one.name, description: one.description })),
+          tools: upstream,
           needsPerson: () => false,
           call: async (name: string, args: Record<string, unknown>) =>
             await spanUnder(
@@ -878,7 +878,7 @@ export class BotsService {
       servers.push({
         // Its server's name, so that two connections to one provider are two sets of tools.
         provider: names.get(connection.id) ?? connection.provider,
-        tools: upstream.map((one) => ({ name: one.name, description: one.description })),
+        tools: upstream,
         needsPerson: (name: string) => needs.has(name),
         // A span per tool the bot actually calls (task 3.22): the name and the provider, never
         // the arguments — a tool's arguments are the conversation.

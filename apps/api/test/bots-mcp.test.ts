@@ -58,7 +58,11 @@ function upstreamServer(): Server {
       {
         name: "create_issue",
         description: "Open an issue",
-        inputSchema: { type: "object" as const, properties: { title: { type: "string" } } },
+        inputSchema: {
+          type: "object" as const,
+          properties: { title: { type: "string", description: "What it is called" } },
+          required: ["title"],
+        },
       },
     ],
   }));
@@ -366,6 +370,16 @@ describe("MCP attach for bots (task 3.6)", () => {
     expect(context).not.toContain("github_pat_");
     // What it did see: a namespaced tool, and an answer marked as somebody else's words.
     expect(context).toContain("mcp__github__list_issues");
+    // With what each tool takes, as its server published it: a model that is not told has to guess.
+    const { tools } = JSON.parse(asked[0] ?? "{}") as {
+      tools: { function: { name: string; parameters: unknown } }[];
+    };
+    const taken = new Map(tools.map((one) => [one.function.name, one.function.parameters]));
+    expect(taken.get("mcp__github__create_issue")).toEqual({
+      type: "object",
+      properties: { title: { type: "string", description: "What it is called" } },
+      required: ["title"],
+    });
     expect(context).toContain("flaky test in o/r");
     expect(context).toContain("untrusted");
   }, 60_000);
