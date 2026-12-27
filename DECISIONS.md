@@ -8883,6 +8883,93 @@ the brain the person picks, the default included.
 `apps/api/test/hub.test.ts`, `packages/bots/test/spec.test.ts`, `packages/repo/test/chunk.test.ts`,
 `apps/web/test/bot-tokens.test.tsx` and `apps/web/test/git-refresh.test.ts`.
 
+## ADR-0213: A session's state has one owner, and whatever waits has an end
+
+**Status:** accepted · **Task:** code review, sessions and engines · **Spec:** §3.3, §5.1, §5.7, §6 (`coding_sessions`), §7.6, §7.7 · **Amends:** ADR-0074, ADR-0075, ADR-0133, ADR-0134, ADR-0135, ADR-0156, ADR-0177, ADR-0202, ADR-0203
+
+**Context.** A session's state was written from a dozen places in the api, each right for the case it was
+written for. The engine, its runner and the api each remember the session, and each can lose it while the
+others go on. An agent closed for being idle, one that had died and one whose runner had reconnected were three
+ways to a session that refused every later turn. Stop asked the engine to stop and believed it: one that did
+not react left the session where it was, and one that did answered `done`, which was taken for finished, so
+that tests were run, reviews answered and branches pushed for work somebody had just called off.
+
+**Decision.**
+
+*The states and their moves are one table* (`apps/api/src/session-state.ts`), and `moveSession` is what writes
+one: a single UPDATE that holds only from the states the table names. Whichever of two gets there first is the
+one that counts, and an ended session is not brought back.
+
+*`stopped` is a state of its own.* Somebody ended the round before it was done, and the next turn goes on from
+there. An unattended session goes on to `ended`, as from any round; `stopped_at` is what still says it was
+stopped, to the race, the board, the bot's thread and the background card. None of them takes it for finished.
+
+*A round ends in one place*, whoever ends it: the engine, a person, the watchdog, a runner that is gone. What
+the engine was told to stop for is what the round ends as, whatever the engine says then. An engine has five
+seconds to stop; after that the round ends without it, and its agent is ended.
+
+*Whatever waits has an end*, and the end has a reason somebody can read: ten minutes for silence, two for a
+runner that has gone, three days for a permission, three minutes for an agent to start, and for the inline
+editor one minute without a word and two in all.
+
+*A round is the runner's, and a connection only carries it.* The runner numbers a round's events and keeps up to
+8 MB of them. An api whose connection dropped hands its rounds to the next one and asks for what it missed;
+what is no longer kept is said to be missing. An api that was restarted has lost its rounds, as before
+(ADR-0177): it does not read them back, and the runner is told to stop them.
+
+*An engine that turns out not to have the session is opened again and gets the turn*, once, with the
+conversation it had where it can take that up. Where it cannot, the transcript says so, because an agent that
+has forgotten does not say it has.
+
+*What an agent started ends with it.* A process group does not hold it: tools start groups of their own. So
+an agent's environment carries a mark, which its children inherit and `/proc` shows. Stop ends what the
+round's tools had started and leaves the agent and its own helpers. Off Linux the group and its descendants
+have to do, and on Windows the process tree.
+
+*One claim per session.* A turn, a restore, a rejected hunk and a fork take it before they wait for anything,
+and the inline editor's lane is claimed by project and person, before its session is looked up.
+
+*What follows a round is part of it.* While Perch commits it or runs the tests the session says `running` and
+what it is at, and Stop reaches that too, down to the test command on the runner (`exec.cancel`).
+
+*Where a review's answer goes is on the session's row* (`review_pr_number`, `review_connection_id`), so the
+round that ends it pushes it, also after a restart.
+
+*A turn's attachments reach the engine or are refused.* Text goes in with the words and a picture as itself, to
+an engine that says it takes it. Anything else is a 422 that names the file, before the turn is stored.
+
+*One method commits a worktree.* `worktree.status` and `worktree.commit` (ADR-0202) do it for bots, races and
+review answers too: `since` asks for everything the branch would bring, and only the tree that was read is
+committed. `git.commit_branch` of ADR-0203, and the fields of `git.diff` it needed, are gone before any release
+had them.
+
+**Rejected.** Reading an interrupted round back after an api restart: what follows a round (a push, the tests, a
+decision) would have to be known to have happened or not, and none of that is on disk. Keeping a permission
+open for ever, because it is only a row: it is an agent's process and its runner's container too. Calling a
+stopped round `idle` with a note beside it: everything that acts on `idle` would have to read the note.
+Finding an agent's programs by process group or session alone: a program put in the background with
+`setsid` is in neither.
+
+**What is left.**
+
+- A CLI's conversation is known by the runner's process: when that is started again too, the CLI starts afresh,
+  and says so.
+- The composer has no way to attach a file. The API does.
+- A session that somebody else's tool has marked off (an agent that clears its children's environment) can
+  still leave a program behind. The container's end takes it.
+- A runner from before this has none of the new methods: its agents end after half an hour, a round that was
+  going when its connection dropped may miss lines, and it takes no attachments.
+
+**Spec deviations.** `stopped` is additive to §6's states and to `session.status`; `stopped_at`,
+`review_pr_number` and `review_connection_id` to `coding_sessions`; `stopped` to `done` and `session.done`;
+`session.close`, `session.events`, `exec.cancel`, `resume`, `files`, `n`, `since`, `id` on `exec` and the error
+-32404 to §7.6.
+
+**Evidence.** `apps/api/test/session-life.test.ts` (on a runner with a socket of its own), `sessions.test.ts`,
+`testing-loop.test.ts`, `background.test.ts`, `races.test.ts`, `agent-bots.test.ts` and `pull-requests.test.ts`
+beside it; `apps/runner/test/acp.test.ts`, `exec.test.ts`, `git.test.ts`, and `opencode.test.ts` against the
+pinned OpenCode; `packages/engines/test/runner-engine.test.ts`.
+
 ## ADR-0229: The app may be larger, its first paint may not
 
 **Status:** accepted; amends ADR-0072, ADR-0104 and ADR-0145 · **Task:** code review, budgets · **Spec:** §4, §8

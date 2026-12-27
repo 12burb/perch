@@ -114,7 +114,7 @@ that mounts the Docker socket) runs the hosted runners:
   open (the agent closes one nobody has used for half an hour), no terminal, no server on a port, no
   call in flight. After `PERCH_RUNNER_IDLE_MINUTES` (30) of that the supervisor stops and removes the
   container, and whatever needs it next starts a new one. A dev server or a job left running in a
-  terminal keeps it up for as long as it runs, and so does an agent that waits for somebody's answer; the
+  terminal keeps it up for as long as it runs, and so does an agent that waits for somebody's answer, for three days at the longest; the
   rounds that a restart of the api interrupted are stopped when the runner is back. A runner that had
   work when it was last heard of keeps its container for a day: it may be the api that is away.
 - **One thing at a time.** Starting and stopping a workspace's container take turns, so a runner that is
@@ -244,7 +244,8 @@ each one resolves paths inside the project directory and goes through the policy
 | `worktree.commit` | `{project, branch, tree, message, author?}` | `{commit, branch}`; commits everything in the branch's own worktree, if it still is that `tree`: what was not read is not committed. The only method that commits a worktree (ADR-0213) |
 | `worktree.remove` | `{project, branch, discard?}` | `{removed}`; refused while something in it is uncommitted, committed on no branch, or in a repository inside it and nowhere else, unless `discard` |
 | `ports.list` | `{owners?}` | `{ports: [{port, pid?}]}` (Linux: /proc/net/tcp; macOS: lsof; Windows: netstat); with `owners`, also each port's `address` and `owner`, below |
-| `exec` | `{command, cwd, timeout}` | `{exitCode, stdout, stderr, timedOut, durationMs}` (1 MiB caps; the process tree is killed at the budget) |
+| `exec` | `{command, cwd, timeout, id?}` | `{exitCode, stdout, stderr, timedOut, durationMs}` (1 MiB caps; the process tree is killed at the budget) |
+| `exec.cancel` | `{id}` | `{cancelled}`; ends the command that was given this `id`, with its process tree |
 
 A UTF-8 byte-order mark is left out of what `fs.read` answers and put back by an `fs.write` of text to
 a file that has one, so that a file read and saved keeps it.
@@ -372,15 +373,18 @@ points outside it is not followed, and a write never goes through a link.
 
 The `session.*` methods run agent sessions where the project is (spec §7.6); the runner answers
 `session.create` and `session.send` and streams a round's EngineEvents back as `session.event
-{session_id, event}` notifications (`session.send` returns `{started}` as soon as the round is
-under way).
+{session_id, event, n}` notifications (`session.send` returns `{started}` as soon as the round is
+under way). `n` counts the round's events from 1, so that an api whose connection dropped can ask for the
+ones it missed.
 
 | Method | Params (beyond `workspace_id`, `user_id`, `cap`) | Result |
 |---|---|---|
-| `session.create` | `{session_id, project, engine, agent?, model, mode, worktree?, env?}` | `{engine_session_id?, agent?: {id, name}, modes?: {current, available}}`. `agent` names the program to run — an ACP agent id, a CLI id — and is additive to §7.6 (ADR-0081); without it the runner uses its default agent, and cli-harness asks for the name unless it hosts exactly one CLI. `env` carries the brain's provider key and base URL, which go to the process and nowhere else |
-| `session.send` | `{session_id, turn: {text, attachments?}, mode?}` | `{started}` |
+| `session.create` | `{session_id, project, engine, agent?, model, mode, worktree?, env?, resume?}` | `{engine_session_id?, agent?: {id, name}, modes?: {current, available}, resumed?, takes?}`. A session that is open and at rest is gone on with; one whose agent has died, or is at a round the api has lost, is replaced; a second call while the agent starts waits for the first. `resume` is the engine's own id of the conversation to go on with, and `resumed` whether it did. `takes` says which attachments a turn may have (`text`, `image`). `agent` names the program to run — an ACP agent id, a CLI id — and is additive to §7.6 (ADR-0081); without it the runner uses its default agent, and cli-harness asks for the name unless it hosts exactly one CLI. `env` carries the brain's provider key and base URL, which go to the process and nowhere else |
+| `session.send` | `{session_id, turn: {text, attachments?, files?}, mode?}` | `{started}`; `files` is what the attachments hold: `{name, kind, mime, data}`. A session that is not open, or whose agent has died, is refused with -32404, and the api opens it again |
 | `session.permission` | `{session_id, permission_id, answer}` | `{answered}` |
-| `session.cancel` | `{session_id}` | `{cancelled}` |
+| `session.cancel` | `{session_id}` | `{cancelled}`; what the round's tools had started ends too |
+| `session.close` | `{session_id}` | `{closed}`; the agent ends, with everything it started |
+| `session.events` | `{session_id, after}` | `{events: [{n, event}]}` of the running round, or the last one, after the `after`th; up to 8 MB of them are kept |
 
 `engine` is `acp` (ADR-0075), `opencode` (ADR-0076), or `cli-harness` (ADR-0077; local runners
 only, behind the api's `cli_harness` flag; `model.provider` is `codex` or `claude`). For

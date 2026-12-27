@@ -81,7 +81,7 @@ the same worktree: the item only takes a session while it points at none, in one
 (ADR-0177). A session that failed does not hold the item: hand it over again, to another engine if that
 was the trouble, and the failed one is ended.
 
-A session that was mid-round when the api restarted cannot finish: its round lived in the process
+A session that was mid-round when the api restarted cannot finish that round: it lived in the process
 that stopped. The api that boots next marks it **error** with "interrupted by a restart", says so in
 its transcript and on the bus, and the item follows it to **Needs you**. Send it a turn to carry on, or
 hand the item over again. A session the board had opened and not yet sent its first turn is treated the
@@ -121,7 +121,8 @@ directory and on no branch is committed first, as above, and a directory whose w
 back, and the directory goes. An agent still at work is **stopped first** — its round is cancelled — and
 the directory goes once that round has ended, never from under it (ADR-0177); nor from under the
 project's checks while the branch is landing, nor from somebody the item was handed to meanwhile. An
-agent that is stopped while the project's tests run is not sent back to fix them. Files that
+agent that is stopped, at work or while the project's tests run, is not sent back to work, and its item
+waits in **Needs you**: nobody has finished anything. Files that
 `.gitignore` names are nobody's work and go with the directory.
 
 A project that is not yet a repository — an empty one with no commit to branch from — has no worktree to
@@ -228,7 +229,8 @@ Perch first **commits what it left** on the entrant's branch, by that engine, af
 commit gets. Then it measures: the diff against the branch it came off, what the session cost, and what
 the project's checks made of it — the same checks the merge queue would have held it to. What is compared is
 what would land. An entrant whose session failed, or whose work looks like it has a credential in it, has
-**failed**, and the card says why.
+**failed**, and the card says why. So has one that somebody stopped, or that was given up on for saying
+nothing: what it had written is on its branch, and it is no answer to compare.
 
 | Decided by | When |
 |---|---|

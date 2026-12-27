@@ -15947,7 +15947,7 @@ export type components = {
             /** @enum {string} */
             reasoning: "auto" | "low" | "medium" | "high";
             /** @enum {string} */
-            status: "idle" | "running" | "needs_you" | "error" | "ended";
+            status: "idle" | "running" | "needs_you" | "stopped" | "error" | "ended";
             status_message: string | null;
             title: string | null;
             /** Format: uuid */
@@ -16088,6 +16088,8 @@ export type components = {
             } | {
                 /** @enum {string} */
                 type: "done";
+                /** @enum {boolean} */
+                stopped?: true;
             } | {
                 /** @enum {string} */
                 type: "error";

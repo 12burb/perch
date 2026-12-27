@@ -1995,6 +1995,7 @@
               "idle",
               "running",
               "needs_you",
+              "stopped",
               "error",
               "ended"
             ]
@@ -2617,6 +2618,12 @@
                     "type": "string",
                     "enum": [
                       "done"
+                    ]
+                  },
+                  "stopped": {
+                    "type": "boolean",
+                    "enum": [
+                      true
                     ]
                   }
                 },

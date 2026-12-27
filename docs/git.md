@@ -131,7 +131,7 @@ pushed, and what it wrote stays in the directory for whoever asks next.
 
 The session is **unattended** (ADR-0133): nobody is sitting in front of it, so it settles when the answer
 is pushed rather than holding a runner open. When the api restarts while the agent is at work the session
-is an error like any other, and nothing is pushed; press the button again.
+is an error like any other: one more turn in it goes on, and the push follows when that one is done.
 
 A pull request whose branch this checkout has never seen is refused with a `422` naming the branch.
 The alternative would be a session working on an empty branch cut from `main`, which looks like it
