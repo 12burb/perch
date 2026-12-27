@@ -8549,3 +8549,65 @@ engines to commit: some do, and nothing could rely on it.
   While it does, git will not check that branch out in the project's own directory.
 - A commit of everything in the Git panel reads new files up to a size and a number, so that it does not take
   minutes. Ticked files are all read.
+## ADR-0208: A message is sent once and seen until it has arrived, and an open channel is a window that is kept
+
+**Status:** accepted · **Task:** code review, chat · **Spec:** §4, §5.2, §7.1, §7.2
+
+**Context.** The web client left a message to one request, read a channel as its newest 200 messages,
+and read all of them again for every message event in the workspace. What was written without a
+connection was lost, or arrived in another order; an answer that was lost made two messages of one;
+history ended at the 200th; and a bot that wrote faster than the network answered was never seen
+writing. The spec asks for persistent drafts, virtualized lists, a stable URL for every object and
+Markdown in messages, and leaves how to the client.
+
+**Decision.**
+
+1. **A message carries an id its client made** (`client_id`, a UUIDv7), and the same id from the same
+   person in the same channel is the same message. There is no column for it: the stored id is the
+   api's own time followed by the client id's last two groups, 62 random bits. A request looks for it
+   among its author's messages in the channel, no further back than a day before the client id was made
+   (`messages_channel_created_idx`), under an advisory lock for the length of the transaction. Ids go
+   on sorting by when the api stored them (ADR-0025), and a client knows its own message in the flow
+   without having heard an answer. The rest of `POST` (the row, the reply count, the mention counts) is
+   that same transaction.
+2. **The client has an outbox**, in the browser's storage and under the person's id. One message of a
+   channel is on its way at a time. No answer holds the channel and is tried again; a refusal is given
+   back to its author. After an hour a page that is opened sends nothing unasked: that late, sending is
+   a decision and not a retry.
+3. **A conversation is a window**: a run without a gap, widened a page at a time at either end, kept by
+   message id. A thread shows the message it answers only once it has been read back to it, since above
+   replies that are not the first it would say that nothing is missing. The list is anchored to its end
+   (`@tanstack/react-virtual`), and the first message of a window has no date line while there is more
+   before it: a line that goes away when that arrives would move the page.
+4. **Events are read for what they name.** They carry ids and not text, since everybody in a workspace
+   listens to the same topic and not everybody may read every channel. So the client reads the messages
+   by id, one request at a time and a burst in one; `GET …/messages` takes `ids` for that. Above a
+   hundred it reads what is on screen.
+5. **Read is seen**: the end of the conversation in view, in a visible tab (ADR-0092 point 9).
+6. **Messages go through the renderer that files do.** Images are links, headings are not headings of
+   the page, and links are `http`, `https`, `mailto` or a path here.
+7. **`?message=` and `?thread=`** are a message's and a thread's address. The page finds a reply's
+   thread from the reply, so whoever writes a link needs only the message.
+
+**Spec deviations.** §7.1's list of query parameters gains `ids` on a channel's messages and
+`before`, `after` and `limit` on a thread; the body of a `POST` gains `client_id`. All are optional,
+and a call without them answers as it did.
+
+**Not built.**
+
+- §4's swipe to reply and long-press actions. Each message has a button for its actions on a phone
+  instead. A long press is how a phone selects text to copy, which a message is for as well.
+- Open in IDE on a block that names no file, or in a channel that belongs to no project: there is
+  nothing to open. Editing an uploaded file that waits in the outbox, and keeping an upload that was
+  cut off, are not there either; the file is still on the person's device.
+- A bot's `chat.postMessage` takes no client id. A bot that sends twice says it twice.
+
+**Consequences.** A client whose clock is more than a day ahead can store a message twice, when the
+answer was lost and it is sent again more than a day later. Two tabs that open with the same unsent message may both send it,
+which is one message. The initial bundle grew by about 1 KB, for the first-subscription reading and the
+outbox's start; the outbox and the window are in the channel's chunk, and the parser in its own.
+
+**Evidence.** `apps/api/test/messages.test.ts` (one row for three requests, two of them at once),
+`apps/web/test/outbox.test.ts`, `message-window.test.ts`, `channel.test.tsx` and `ws.test.ts`, and
+`e2e/messages.e2e.ts` at both viewports: 250 messages of different heights read back to the first with
+nothing on screen moving by itself, and three messages written offline arriving once and in order.

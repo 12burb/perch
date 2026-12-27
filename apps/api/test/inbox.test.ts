@@ -249,7 +249,8 @@ describe("the inbox (task 2.10)", () => {
     expect(item).toMatchObject({ ref_type: "message", ref_id: said.body.id, status: "open" });
     expect(item.title).toBe("Ada named you in #general");
     expect(item.body).toContain("look at the deploy");
-    expect(item.url).toContain(`/home/${channel}`);
+    // It opens at what was said, not at the end of the channel.
+    expect(item.url).toEndWith(`/home/${channel}?message=${said.body.id}`);
     // Naming yourself is not something that needs you.
     expect((await inbox(ada.cookie)).items.some((row) => row.kind === "mention")).toBe(false);
   }, 60_000);

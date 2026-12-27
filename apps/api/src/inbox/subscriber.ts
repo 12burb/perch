@@ -11,13 +11,13 @@ import type { Db, InboxKind, InboxPayload } from "@perch/db";
 import { schema } from "@perch/db";
 import { eq } from "drizzle-orm";
 import type { Logger } from "../logging.ts";
-import { getBot } from "../repos/bots.ts";
+import { getBot, getBotToolCall } from "../repos/bots.ts";
 import { findMember, getChannel } from "../repos/channels.ts";
 import { addItem, resolveRef, resolveSessionPermissions } from "../repos/inbox.ts";
 import { getMessage, usersByHandle } from "../repos/messages.ts";
 import { getSession } from "../repos/sessions.ts";
 import { findMembership } from "../repos/workspaces.ts";
-import { mentionedHandles, spokenBlocks } from "../services/messages.ts";
+import { mentionedHandles, messagePath, spokenBlocks, threadPath } from "../services/messages.ts";
 
 const { users, workspaces } = schema;
 
@@ -135,6 +135,7 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
         const bot = await getBot(db, botId);
         if (!bot) return;
         const channel = await getChannel(db, channelId);
+        const thread = (await getBotToolCall(db, callId))?.threadRootId;
         const slug = await slugOf(workspaceId);
         await put({
           workspaceId,
@@ -146,7 +147,7 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
           payload: {
             title: `${bot.name} wants to use ${tool}`,
             body: `in #${channel?.name ?? "a chat"}`,
-            url: `/${slug}/home/${channelId}`,
+            url: thread ? threadPath(slug, channelId, thread) : `/${slug}/home/${channelId}`,
           },
         });
       }),
@@ -178,7 +179,7 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
           payload: {
             title: `A thread in #${channel?.name ?? "a chat"} is paused`,
             body: reason,
-            url: `/${slug}/home/${root.channelId}`,
+            url: threadPath(slug, root.channelId, threadRootId),
           },
         });
       }),
@@ -262,7 +263,7 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
             payload: {
               title: `${said} named you in #${channel.name ?? "a chat"}`,
               body: preview(message.blocks),
-              url: `/${slug}/home/${channel.id}`,
+              url: messagePath(slug, message),
             },
           });
         }

@@ -4389,6 +4389,11 @@
           "thread_root_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "client_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "An id you make for this message, a UUIDv7, so that sending it again is safe: the answer is the message already stored under it. The stored message's id ends with this id's last two groups."
           }
         }
       },
@@ -19845,6 +19850,16 @@
             "required": false,
             "name": "limit",
             "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "In place of a page: these messages, by id and separated by commas (at most 100), replies in threads included. Whatever is not in this channel is left out."
+            },
+            "required": false,
+            "description": "In place of a page: these messages, by id and separated by commas (at most 100), replies in threads included. Whatever is not in this channel is left out.",
+            "name": "ids",
+            "in": "query"
           }
         ],
         "responses": {
@@ -19981,7 +19996,8 @@
         "tags": [
           "messages"
         ],
-        "summary": "A thread: its root and everything hanging off it",
+        "summary": "A thread: its root and the newest replies",
+        "description": "The newest `limit` replies (200 by default), oldest first, after the message they answer. With `before` or `after` it is that page of the replies alone.",
         "security": [
           {
             "session": []
@@ -20008,6 +20024,34 @@
             "required": true,
             "name": "message",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "before",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "after",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
           }
         ],
         "responses": {

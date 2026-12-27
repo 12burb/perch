@@ -397,11 +397,13 @@ describe("MCP attach for bots (task 3.6)", () => {
     const card = posted.flatMap((row) => row.blocks).find((block) => block.type === "approve_deny");
     expect(card?.text).toContain("Scout wants to call github/create_issue");
     const inbox = (await call("/api/inbox?status=open", robin.cookie)) as {
-      body: { items: { kind: string; ref_type: string; ref_id: string; title: string }[] };
+      body: { items: { kind: string; ref_type: string; ref_id: string; url: string }[] };
     };
     const item = inbox.body.items.find((row) => row.ref_type === "bot_tool_call");
     expect(item?.kind).toBe("permission");
     expect(item?.ref_id).toBe(parked?.id);
+    // Opening the item opens the thread the card is in.
+    expect(item?.url).toEndWith(`?thread=${question.body.id}`);
 
     // Saying yes runs it, on the connection's own token, and the answer lands in the thread.
     const decided = (await call(

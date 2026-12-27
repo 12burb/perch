@@ -44,6 +44,24 @@ while it is closed, ignoring anything inside a dialog, and puts focus back once 
 settled. When nothing had focus — ⌘K on a page nobody has tabbed into — focus lands on `<main>`
 instead, or the next Tab would start the document over.
 
+**A conversation speaks through a line of its own.** The flow is a `log` with `aria-live="off"`: it is
+virtualized, so scrolling up puts old messages into the page, and a bot rewrites its answer while it
+writes. A visually hidden region beside it says each message once when it has arrived, a bot's when it
+has stopped writing for two seconds, and how many there are when there are more than five. One's own
+are not read back, except one that was not sent.
+
+**What opens over a conversation takes the focus and gives it back.** Edit, a thread, the edit history
+and the emoji picker put the caret or the focus in what they open; Escape closes each of
+them, and the focus returns to the button that opened it, or to the message when that
+button is gone. On a phone a thread takes the focus itself rather than its box, which would bring the
+keyboard up over it. Following a link to a message puts the focus on the message.
+The buttons of a message that was not sent go when one of them is pressed: after Edit the caret is in the
+box with the words, and after the others the conversation has the focus.
+
+**What cannot be seen cannot be pressed.** A message's toolbar comes with the pointer or the keyboard.
+Where nothing hovers there is a 44 px button in its place, and the toolbar is not there until that is
+pressed.
+
 **A region that scrolls is focusable.** A keyboard has to be able to scroll what a thumb can, which
 axe calls `scrollable-region-focusable`. The Work board's column strip carries `tabIndex={0}` and no
 label, because a second landmark inside the board's own would be a violation of its own.

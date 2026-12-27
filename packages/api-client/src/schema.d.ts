@@ -7588,6 +7588,8 @@ export type paths = {
                     before?: string;
                     after?: string;
                     limit?: number;
+                    /** @description In place of a page: these messages, by id and separated by commas (at most 100), replies in threads included. Whatever is not in this channel is left out. */
+                    ids?: string;
                 };
                 header?: never;
                 path: {
@@ -7705,10 +7707,17 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** A thread: its root and everything hanging off it */
+        /**
+         * A thread: its root and the newest replies
+         * @description The newest `limit` replies (200 by default), oldest first, after the message they answer. With `before` or `after` it is that page of the replies alone.
+         */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    before?: string;
+                    after?: string;
+                    limit?: number;
+                };
                 header?: never;
                 path: {
                     ws: string;
@@ -16407,6 +16416,11 @@ export type components = {
             })[];
             /** Format: uuid */
             thread_root_id?: string;
+            /**
+             * Format: uuid
+             * @description An id you make for this message, a UUIDv7, so that sending it again is safe: the answer is the message already stored under it. The stored message's id ends with this id's last two groups.
+             */
+            client_id?: string;
         };
         PatchMessage: {
             text?: string;

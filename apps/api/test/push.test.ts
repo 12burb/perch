@@ -146,10 +146,10 @@ describe("web push (task 2.3)", () => {
     expect(subscribed.status).toBe(201);
 
     // Wren names Robin in a channel they are both in.
-    const said = await call(`/api/workspaces/${ws}/channels/${channel}/messages`, wren.cookie, {
+    const said = (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, wren.cookie, {
       method: "POST",
       json: { text: `over to you <@${robin.handle}>` },
-    });
+    })) as { status: number; body: { id: string } };
     expect(said.status).toBe(201);
 
     const push = await untilPushed(1);
@@ -167,7 +167,7 @@ describe("web push (task 2.3)", () => {
     };
     expect(note.title).toBe("Wren in #general");
     expect(note.body).toBe(`over to you @${robin.handle}`);
-    expect(note.url).toBe(`/${made.body.slug}/home/${channel}`);
+    expect(note.url).toBe(`/${made.body.slug}/home/${channel}?message=${said.body.id}`);
     expect(note.tag).toBe(`channel:${channel}`);
   }, 60_000);
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { WsClientOp, WsServerEnvelope } from "@perch/events";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { PerchSocket, refetchOnResync } from "../src/lib/ws.ts";
 
 /**
@@ -162,6 +162,81 @@ describe("the /api/ws client", () => {
     off();
     const state = queryClient.getQueryState(["workspace", "w", "messages", "c"]);
     expect(state?.isInvalidated).toBe(true);
+  });
+
+  test("what was read before the first subscription is read once more, and nothing else is", async () => {
+    // The page read over REST while the socket was still connecting, and something was said then.
+    const queryClient = new QueryClient();
+    const workspaceId = TOPIC.slice(3);
+    const reads: string[] = [];
+    const watch = (key: string[], read: () => Promise<string>) => {
+      const observer = new QueryObserver(queryClient, {
+        queryKey: key,
+        queryFn: () => {
+          reads.push(key.at(-1) ?? "");
+          return read();
+        },
+      });
+      return observer.subscribe(() => {});
+    };
+    socket.stop();
+    socket = new PerchSocket("ws://perch.test/api/ws");
+    const offs = [
+      refetchOnResync(socket, queryClient),
+      watch(["workspace", workspaceId, "messages"], async () => "read"),
+      watch(["workspace", workspaceId, "slow"], () => Bun.sleep(30).then(() => "read")),
+      watch(["hub"], async () => "read"),
+    ];
+    await Bun.sleep(0);
+    api.publish("message.created");
+    socket.subscribe(TOPIC);
+    socket.start();
+    await Bun.sleep(100);
+    // One whose request was still out may have been answered from before the message as well.
+    expect(reads).toEqual(["messages", "slow", "hub", "messages", "slow"]);
+
+    // A reconnect replays what was missed: that is not another first time.
+    await drop(() => api.publish("message.created"));
+    expect(reads).toHaveLength(5);
+    for (const off of offs) off();
+  });
+
+  test("what could not be read while Perch was away is read when it answers", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let away = true;
+    const observer = new QueryObserver(queryClient, {
+      queryKey: ["workspace", TOPIC.slice(3), "messages"],
+      queryFn: async () => {
+        if (away) throw new TypeError("Failed to fetch");
+        return "read";
+      },
+    });
+    socket.stop();
+    socket = new PerchSocket("ws://perch.test/api/ws");
+    const offs = [refetchOnResync(socket, queryClient), observer.subscribe(() => {})];
+    await Bun.sleep(5);
+    expect(observer.getCurrentResult().isError).toBe(true);
+    away = false;
+    api.publish("message.created");
+    socket.subscribe(TOPIC);
+    socket.start();
+    await Bun.sleep(100);
+    expect(observer.getCurrentResult().data).toBe("read");
+    for (const off of offs) off();
+  });
+
+  test("a topic nothing was ever published on had nothing to miss", async () => {
+    const queryClient = new QueryClient();
+    socket.stop();
+    socket = new PerchSocket("ws://perch.test/api/ws");
+    const off = refetchOnResync(socket, queryClient);
+    const key = ["workspace", TOPIC.slice(3), "messages"];
+    queryClient.setQueryData(key, []);
+    socket.subscribe(TOPIC);
+    socket.start();
+    await Bun.sleep(20);
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+    off();
   });
 
   test("an api that restarted counts from the start again, which is a gap as well", async () => {
