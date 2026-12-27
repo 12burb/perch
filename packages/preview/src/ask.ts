@@ -8,11 +8,12 @@
  * or network needs, one exchange to a connection.
  */
 import { dlopen, FFIType, ptr } from "bun:ffi";
-import { Readable, type Transform } from "node:stream";
+import { pipeline, type Transform } from "node:stream";
 import {
   createBrotliDecompress,
   createGunzip,
   createInflate,
+  createInflateRaw,
   createZstdDecompress,
 } from "node:zlib";
 import type { Socket } from "bun";
@@ -29,7 +30,7 @@ export type AskOptions = {
   method: string;
   headers: Headers;
   body?: ReadableStream<Uint8Array> | null;
-  /** Ends the exchange before its answer has begun; the answer's own body ends it after that. */
+  /** Ends the exchange, however far it has come. */
   signal?: AbortSignal;
   /** Called each time the dev server has taken a piece of the body. */
   onSent?: () => void;
@@ -129,8 +130,8 @@ class Connection {
     for (const wake of waiting) wake?.();
   }
 
-  close(): void {
-    this.#end();
+  close(reason?: Error): void {
+    this.#end(reason);
     this.#socket?.terminate();
   }
 
@@ -259,16 +260,34 @@ function bodyOf(
 }
 
 /** The codings an answer is unpacked from, so that a page can be read (and the inspector put in it). */
-const UNPACKERS: Record<string, () => Transform> = {
-  gzip: createGunzip,
-  "x-gzip": createGunzip,
-  deflate: createInflate,
-  br: createBrotliDecompress,
-  zstd: createZstdDecompress,
+const UNPACKERS: Record<string, (first: Uint8Array) => Transform> = {
+  gzip: () => createGunzip(),
+  "x-gzip": () => createGunzip(),
+  // With zlib's wrapper, which its first byte tells, or bare: servers send both under the one name.
+  deflate: ([byte = 0]) => ((byte & 15) === 8 ? createInflate() : createInflateRaw()),
+  br: () => createBrotliDecompress(),
+  zstd: () => createZstdDecompress(),
 };
 
-function unpackerFor(headers: Headers): (() => Transform) | undefined {
+function unpackerFor(headers: Headers): ((first: Uint8Array) => Transform) | undefined {
   return UNPACKERS[headers.get("content-encoding")?.trim().toLowerCase() ?? ""];
+}
+
+/** Nothing at all unpacks to nothing, whatever it says it is packed with. */
+async function* unpacked(
+  packed: AsyncGenerator<Uint8Array>,
+  unpackerOf: (first: Uint8Array) => Transform,
+): AsyncGenerator<Uint8Array> {
+  const first = await packed.next();
+  if (first.done) return;
+  const unpacker = unpackerOf(first.value);
+  const all = async function* () {
+    yield first.value;
+    yield* packed;
+  };
+  // What goes wrong on the way is thrown where the pieces are read.
+  pipeline(all, unpacker, () => {});
+  yield* unpacker;
 }
 
 /**
@@ -318,19 +337,21 @@ export async function ask(address: string, options: AskOptions): Promise<Respons
   const url = new URL(address);
   const { method, body, signal } = options;
   signal?.throwIfAborted();
-  let abort = () => {};
-  const aborted = new Promise<never>((_resolve, reject) => {
-    abort = () => reject(signal?.reason);
-    signal?.addEventListener("abort", abort, { once: true });
-  });
-  aborted.catch(() => {});
   const connecting = Connection.open(url.hostname.replace(/^\[|\]$/g, ""), Number(url.port || 80));
-  const leave = () => {
+  const leave = (reason?: Error) => {
     connecting.then(
-      (connection) => connection.close(),
+      (connection) => connection.close(reason),
       () => {},
     );
   };
+  const aborted = new Promise<never>((_resolve, reject) => {
+    const abort = () => {
+      reject(signal?.reason);
+      leave(signal?.reason);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+  aborted.catch(() => {});
   try {
     const connection = await Promise.race([connecting, aborted]);
     const headers = new Headers(options.headers);
@@ -360,8 +381,6 @@ export async function ask(address: string, options: AskOptions): Promise<Respons
   } catch (error) {
     leave();
     throw error;
-  } finally {
-    signal?.removeEventListener("abort", abort);
   }
 }
 
@@ -375,20 +394,12 @@ function streamOf(
     hangUp();
     return null;
   }
-  let pieces: AsyncIterator<Uint8Array> = source;
-  let leave = hangUp;
-  const unpacker = unpackerFor(head.headers)?.();
-  if (unpacker) {
-    const packed = Readable.from(source, { objectMode: false });
-    packed.on("error", (error) => unpacker.destroy(error));
-    packed.pipe(unpacker);
-    pieces = unpacker[Symbol.asyncIterator]();
-    leave = () => {
-      hangUp();
-      packed.destroy();
-      unpacker.destroy();
-    };
-  }
+  const unpackerOf = unpackerFor(head.headers);
+  const pieces = unpackerOf ? unpacked(source, unpackerOf) : source;
+  const leave = () => {
+    hangUp();
+    void pieces.return(undefined).catch(() => {});
+  };
   return new ReadableStream<Uint8Array>(
     {
       async pull(controller) {

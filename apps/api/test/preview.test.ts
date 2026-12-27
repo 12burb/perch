@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { connect } from "node:net";
+import { type AddressInfo, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { schema } from "@perch/db";
@@ -291,6 +291,46 @@ describe("the preview proxy (task 1.18)", () => {
       "data: one\n\ndata: two\n\n",
       "data: one\n\ndata: two\n\n",
     ]);
+  }, 40_000);
+
+  test("nothing is left open for a browser that has gone, however far its answer had come", async () => {
+    // What is still open at the dev server, by what was asked of it.
+    const open = new Map<string, number>();
+    const streamed = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\ndata: one\n\n";
+    const answers: Record<string, [number, string]> = {
+      "/begun": [0, streamed],
+      "/not-yet": [900, streamed],
+      "/half": [0, "HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nhalf"],
+    };
+    const server = createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", (data) => {
+        const path = String(data).split(" ")[1] ?? "";
+        const [after, answer] = answers[path] ?? [0, ""];
+        open.set(path, 1);
+        socket.on("close", () => open.set(path, 0));
+        setTimeout(() => socket.write(answer), after);
+      });
+    });
+    await new Promise<void>((up) => server.listen(0, "127.0.0.1", up));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const browsers = Object.keys(answers).map((path) => {
+        const browser = connect(Number(new URL(previews).port), "127.0.0.1");
+        browser.write(
+          `GET /p/${ws}/${port}${path} HTTP/1.1\r\nHost: ${new URL(previews).host}\r\nCookie: ${cookie}\r\n\r\n`,
+        );
+        return browser;
+      });
+      await until("the dev server is asked", () => open.size === browsers.length);
+      await Bun.sleep(300);
+      for (const browser of browsers) browser.destroy();
+      // Long enough for the late one to begin, for nobody.
+      await Bun.sleep(1_000);
+      await until("all of it is let go of", () => [...open.values()].every((one) => one === 0));
+    } finally {
+      server.close();
+    }
   }, 40_000);
 
   test("the listing shows the port, and only members may open it", async () => {

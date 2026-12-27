@@ -76,6 +76,9 @@ export class PreviewFailed extends Error {
 /** Said of a dev server that took the request and went quiet, on both lanes. */
 export const NO_ANSWER = "the preview did not answer in time";
 
+/** Said to nobody but the log, and on both lanes as well. */
+export const BROWSER_LEFT = "the browser has left";
+
 /** The cookies that are the app's own; null when there is none. */
 function ownCookies(header: string): string | null {
   const own = header
@@ -303,6 +306,11 @@ export async function proxyRequest(options: ProxyOptions): Promise<Response> {
   // For the answer to begin, counted from the last the dev server was sent: a large upload takes as
   // long as it takes. The answer's body may go on for as long as the page is open.
   const giveUp = new AbortController();
+  // The browser may leave at any time, and nobody is asked anything on its behalf after that.
+  const { signal } = options.request;
+  const left = () => giveUp.abort(new PreviewFailed(BROWSER_LEFT));
+  if (signal.aborted) left();
+  signal.addEventListener("abort", left, { once: true });
   const silence = () =>
     setTimeout(() => giveUp.abort(new PreviewFailed(NO_ANSWER)), options.timeoutMs ?? 30_000);
   let waiting = true;

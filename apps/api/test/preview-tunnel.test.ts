@@ -95,6 +95,13 @@ beforeAll(async () => {
           },
         });
       }
+      if (url.pathname === "/not-yet") {
+        streaming += 1;
+        request.signal.addEventListener("abort", () => {
+          streaming -= 1;
+        });
+        return new Promise<Response>(() => {});
+      }
       if (url.pathname === "/events") {
         let beat: ReturnType<typeof setInterval>;
         return new Response(
@@ -276,6 +283,24 @@ describe("the preview tunnel (task 1.19)", () => {
     const deadline = Date.now() + 5_000;
     while (streaming > 0 && Date.now() < deadline) await Bun.sleep(25);
     expect(streaming).toBe(0);
+  }, 30_000);
+
+  test("and so does leaving before the laptop's dev server has answered", async () => {
+    await untilListening(devPort);
+    const leaving = new AbortController();
+    const asked = fetch(`${previews}/p/${workspaceId}/${devPort}/not-yet`, {
+      headers: { cookie },
+      signal: leaving.signal,
+    }).catch(() => "left");
+    const until = async (count: number) => {
+      const deadline = Date.now() + 5_000;
+      while (streaming !== count && Date.now() < deadline) await Bun.sleep(25);
+      expect(streaming).toBe(count);
+    };
+    await until(1);
+    leaving.abort();
+    expect(await asked).toBe("left");
+    await until(0);
   }, 30_000);
 
   test("a redirect and its cookies are kept to the preview, as on the direct lane", async () => {

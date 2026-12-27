@@ -13,6 +13,7 @@ export {
 } from "./inject.ts";
 export {
   type Answering,
+  BROWSER_LEFT,
   confineCookie,
   downstreamHeaders,
   downstreamResponse,

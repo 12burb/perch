@@ -19,7 +19,13 @@ import {
   TunnelInflow,
   TunnelOutflow,
 } from "@perch/events";
-import { downstreamHeaders, NO_ANSWER, type PublicAddress, upstreamHeaders } from "@perch/preview";
+import {
+  BROWSER_LEFT,
+  downstreamHeaders,
+  NO_ANSWER,
+  type PublicAddress,
+  upstreamHeaders,
+} from "@perch/preview";
 import { PerchError } from "../errors.ts";
 import { runnerCall } from "./runners.ts";
 
@@ -113,6 +119,13 @@ export async function tunnelRequest(
       );
     };
     wait();
+    // Before the answer has begun nobody reads it who could stop, so the browser's leaving is heard here.
+    const left = () => {
+      refuse(PerchError.upstream(BROWSER_LEFT, { port: target.port }));
+      stream.close();
+    };
+    if (request.signal.aborted) left();
+    else request.signal.addEventListener("abort", left, { once: true });
 
     const out = new TunnelOutflow(window);
     const answer = new TunnelInflow({

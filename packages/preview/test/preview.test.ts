@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createServer } from "node:http";
 import { type AddressInfo, createServer as createTcpServer, type Server } from "node:net";
+import { deflateRawSync, deflateSync } from "node:zlib";
 import {
   ask,
   confineCookie,
@@ -482,6 +483,61 @@ describe("the proxy", () => {
       expect(answered.headers.get("content-length")).toBeNull();
     } finally {
       server.stop(true);
+    }
+  });
+
+  test("and so does one that is packed the other way, or says so of nothing at all", async () => {
+    // `deflate` comes with zlib's wrapper and without it, and browsers take both.
+    const packed: Record<string, [string, Buffer]> = {
+      "/wrapped": ["deflate", deflateSync("a page")],
+      "/bare": ["deflate", deflateRawSync("a page")],
+      "/nothing": ["gzip", Buffer.alloc(0)],
+    };
+    const server = createServer((request, response) => {
+      const [coding, body] = packed[request.url ?? ""] ?? ["identity", Buffer.alloc(0)];
+      response.setHeader("content-encoding", coding);
+      response.end(body);
+    });
+    await new Promise<void>((up) => server.listen(0, "127.0.0.1", up));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const read = Object.keys(packed).map(async (path) =>
+        (
+          await ask(`http://127.0.0.1:${port}${path}`, { method: "GET", headers: new Headers() })
+        ).text(),
+      );
+      expect(await Promise.all(read)).toEqual(["a page", "a page", ""]);
+    } finally {
+      server.close();
+    }
+  });
+
+  test("a browser that leaves before the answer has begun takes the question back", async () => {
+    let open = 0;
+    const quiet = createTcpServer((socket) => {
+      open += 1;
+      socket.on("error", () => {});
+      socket.on("close", () => {
+        open -= 1;
+      });
+      socket.resume();
+    });
+    await new Promise<void>((up) => quiet.listen(0, "127.0.0.1", up));
+    const { port } = quiet.address() as AddressInfo;
+    try {
+      const browser = new AbortController();
+      const asked = proxyRequest({
+        target: { host: "127.0.0.1", port },
+        path: "/",
+        request: new Request("https://perch.test/", { signal: browser.signal }),
+      });
+      while (open === 0) await Bun.sleep(5);
+      browser.abort();
+      await expect(asked).rejects.toThrow("the browser has left");
+      for (const stop = Date.now() + 5_000; open > 0 && Date.now() < stop; ) await Bun.sleep(5);
+      expect(open).toBe(0);
+    } finally {
+      quiet.close();
     }
   });
 
