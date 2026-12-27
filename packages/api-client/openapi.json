@@ -9485,6 +9485,21 @@
               "string",
               "null"
             ]
+          },
+          "truncated": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "unread": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -9492,7 +9507,9 @@
           "chunks",
           "files",
           "embedded",
-          "embedding_skipped"
+          "embedding_skipped",
+          "truncated",
+          "unread"
         ]
       },
       "Reindex": {
@@ -28819,6 +28836,16 @@
                 }
               }
             }
+          },
+          "502": {
+            "description": "Upstream failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -29028,6 +29055,16 @@
           },
           "422": {
             "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream failed",
             "content": {
               "application/json": {
                 "schema": {

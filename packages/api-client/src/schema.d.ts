@@ -14609,6 +14609,15 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Upstream failed */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
             };
         };
         delete?: never;
@@ -14761,6 +14770,15 @@ export type paths = {
                 };
                 /** @description Validation failed */
                 422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Upstream failed */
+                502: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -17549,6 +17567,8 @@ export type components = {
             files: number | null;
             embedded: number | null;
             embedding_skipped: string | null;
+            truncated: boolean | null;
+            unread: string[] | null;
         };
         Reindex: {
             /** @default false */

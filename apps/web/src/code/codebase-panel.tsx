@@ -70,7 +70,12 @@ export function CodebasePanel(props: {
         }),
       ),
     onSuccess: async (result) => {
-      setError(result.embedding_skipped);
+      const left = [
+        result.embedding_skipped,
+        result.truncated ? t("codebase.truncated", { files: String(result.files) }) : null,
+        result.unread?.length ? t("codebase.unread", { paths: result.unread.join(", ") }) : null,
+      ].filter(Boolean);
+      setError(left.length > 0 ? left.join(" ") : null);
       await queryClient.invalidateQueries({ queryKey: key });
     },
     onError: (err) => setError(message(err)),
@@ -180,7 +185,7 @@ export function CodebasePanel(props: {
       </form>
 
       {error ? (
-        <p role="alert" className="text-sm text-danger">
+        <p role="alert" className="break-words text-sm text-danger">
           {error}
         </p>
       ) : null}

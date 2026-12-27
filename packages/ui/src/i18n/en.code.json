@@ -394,6 +394,8 @@
   "codebase.indexed": "{files} files, {chunks} chunks",
   "codebase.embedded": "Meaning too, via {model}",
   "codebase.wordsOnly": "Words only",
+  "codebase.truncated": "This project has more files than one pass reads: the {files} nearest its top are in the index.",
+  "codebase.unread": "Could not be read, and left as they were in the index: {paths}.",
   "codebase.index": "Index now",
   "codebase.indexing": "Indexing…",
   "codebase.ask": "Question",

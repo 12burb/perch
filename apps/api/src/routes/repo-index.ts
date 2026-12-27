@@ -92,12 +92,16 @@ const reindexRoute = createRoute({
               embedded: z.number().int().nullable(),
               /** Why nothing was embedded, when nothing was. */
               embedding_skipped: z.string().nullable(),
+              /** Whether the project has more files than one pass reads. */
+              truncated: z.boolean().nullable(),
+              /** What is there and could not be read: the index has what it had of these. */
+              unread: z.array(z.string()).nullable(),
             })
             .openapi("ReindexStarted"),
         },
       },
     },
-    ...errorResponses(403, 404, 409, 422),
+    ...errorResponses(403, 404, 409, 422, 502),
   },
 });
 
@@ -159,7 +163,7 @@ const draftRoute = createRoute({
         },
       },
     },
-    ...errorResponses(403, 404, 409, 422),
+    ...errorResponses(403, 404, 409, 422, 502),
   },
 });
 
@@ -203,7 +207,15 @@ export function registerRepoIndex(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         payload: { workspaceId: ws, projectId: project.id, userId: user.id },
       });
       return c.json(
-        { queued: true, chunks: null, files: null, embedded: null, embedding_skipped: null },
+        {
+          queued: true,
+          chunks: null,
+          files: null,
+          embedded: null,
+          embedding_skipped: null,
+          truncated: null,
+          unread: null,
+        },
         202,
       );
     }
@@ -221,6 +233,8 @@ export function registerRepoIndex(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         files: result.files,
         embedded: result.embedded,
         embedding_skipped: result.embeddingSkipped ?? null,
+        truncated: result.truncated,
+        unread: result.unread,
       },
       202,
     );
