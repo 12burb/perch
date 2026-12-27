@@ -19,6 +19,11 @@ import {
   scheduleAuditRetention,
   scheduleBackups,
 } from "./jobs/backups.ts";
+import {
+  HOUSEKEEPING_QUEUE,
+  housekeepingJobHandlers,
+  scheduleHousekeeping,
+} from "./jobs/housekeeping.ts";
 import { repoIndexJobHandlers } from "./jobs/repo-index.ts";
 import { startWorkers } from "./jobs/workers.ts";
 import { type RunningServer, serve } from "./server.ts";
@@ -80,13 +85,15 @@ if (entrypoint === "worker" || entrypoint === "api") {
   // The nightly backup is a cron row, put in place (or taken away) every time a worker starts.
   await scheduleBackups(booted);
   await scheduleAuditRetention(booted);
+  await scheduleHousekeeping(booted);
   const stopWorkers = startWorkers(booted.queue, {
-    queues: ["system", "bots", BACKUPS_QUEUE, AUDIT_QUEUE],
+    queues: ["system", "bots", BACKUPS_QUEUE, AUDIT_QUEUE, HOUSEKEEPING_QUEUE],
     handlers: {
       ...booted.bots.jobHandlers(),
       ...repoIndexJobHandlers(booted),
       ...backupJobHandlers(booted),
       ...auditJobHandlers(booted),
+      ...housekeepingJobHandlers(booted),
     },
   });
   const stop = async () => {

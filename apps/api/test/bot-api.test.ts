@@ -248,6 +248,44 @@ describe("the Bot API (task 2.19)", () => {
     expect(await fetched.text()).toBe("colophon\n");
   }, 60_000);
 
+  test("a bot posts a file only when it could have read it", async () => {
+    const bot = new PerchBot({ url: base, token });
+    const { db } = booted.db;
+    // Somebody else's workspace, whose files this one has nothing to do with.
+    const elsewhere = (await call("/api/workspaces", {
+      method: "POST",
+      json: { name: "Next Door" },
+    })) as { body: Id };
+    const row = async (workspaceId: string, name: string) => {
+      const [file] = await db
+        .insert(schema.files)
+        .values({
+          workspaceId,
+          uploaderType: "user",
+          uploaderId: crypto.randomUUID(),
+          storageKey: crypto.randomUUID(),
+          name,
+          mime: "text/plain",
+          size: 11,
+          sha256: "0",
+        })
+        .returning();
+      return file?.id ?? "";
+    };
+    const foreign = await row(elsewhere.body.id, "their-salaries.txt");
+    const unsaid = await row(ws, "nobody-said-this.txt");
+    const status = (made: Promise<unknown>) =>
+      made.then(() => 200).catch((error: unknown) => (error as PerchBotError).status);
+    const mine = await bot.chat.postMessage({ channel: channelId, text: "plain" });
+    for (const fileId of [foreign, unsaid]) {
+      const blocks = [{ type: "file" as const, fileId, text: "look" }];
+      expect(await status(bot.chat.postMessage({ channel: channelId, blocks }))).toBe(422);
+      expect(await status(bot.chat.update({ ts: mine.ts, blocks }))).toBe(422);
+    }
+    const page = await call(`/api/workspaces/${ws}/channels/${channelId}/messages`);
+    expect(page.text).not.toContain("salaries");
+  }, 60_000);
+
   test("a button press reaches the script, and it rewrites the message in place", async () => {
     const bot = new PerchBot({ url: base, token });
     const presses: { action: string; values: Record<string, string>; message_id: string }[] = [];

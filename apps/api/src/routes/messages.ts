@@ -12,10 +12,10 @@ import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { fileIdsIn, filesByIds } from "../repos/files.ts";
 import type { MessageRow } from "../repos/messages.ts";
 import { getMessage, getMessageRow, listPinned } from "../repos/messages.ts";
 import { channelFor } from "../services/channels.ts";
-import { fileIdsIn, filesByIds } from "../services/files.ts";
 import { act } from "../services/interactions.ts";
 import { messageText } from "../services/limits.ts";
 import {
@@ -381,9 +381,11 @@ export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     return { message, channel };
   };
 
-  /** A page, with the files its blocks point at fetched once for the whole page. */
+  /** A page of one workspace, with the files its blocks point at fetched once for the whole page. */
   const bodies = async (rows: MessageRow[]) => {
-    const files = await filesByIds(deps.db.db, fileIdsIn(rows));
+    const [first] = rows;
+    if (!first) return [];
+    const files = await filesByIds(deps.db.db, first.workspaceId, fileIdsIn(rows));
     return rows.map((row) => messageBody(row, files));
   };
 

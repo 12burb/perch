@@ -6,6 +6,7 @@
 import type { Db, Message, MessageBlock, MessageEdit } from "@perch/db";
 import { newId, schema } from "@perch/db";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
+import { fileIdsIn, releaseFiles } from "./files.ts";
 import { storable } from "./storable.ts";
 
 const { messages, messageEdits, messageReactions, pins, bookmarks, readState, users, bots } =
@@ -366,6 +367,12 @@ export async function rewriteMessageBlocks(
       .set({ blocks, ...(keepHistory ? { editedAt: now } : {}), updatedAt: now })
       .where(eq(messages.id, messageId))
       .returning();
+    // A file it had and has no longer goes, unless another message has it.
+    const kept = fileIdsIn([{ blocks }]);
+    await releaseFiles(
+      tx,
+      fileIdsIn([current]).filter((id) => !kept.includes(id)),
+    );
     return row ?? null;
   });
 }
@@ -380,8 +387,8 @@ export async function listEdits(db: Db, messageId: string): Promise<MessageEdit[
 
 /**
  * Deleting leaves the row: a thread keeps its shape and a reply count stays honest. What the
- * message said goes with it — its blocks and every earlier version in its history — so a delete is
- * one, however many people pressed it at once.
+ * message said goes with it — its blocks, every earlier version in its history, and the files no
+ * other message has — so a delete is one, however many people pressed it at once.
  *
  * Null when it was already gone: the second of two deletes changes nothing, and takes nothing off
  * the thread's count.
@@ -389,12 +396,20 @@ export async function listEdits(db: Db, messageId: string): Promise<MessageEdit[
 export async function softDeleteMessage(db: Db, message: Message): Promise<Message | null> {
   return db.transaction(async (tx) => {
     const now = new Date();
+    // The row as it is now, not as the caller read it: an edit may have changed its files since.
+    const [current] = await tx
+      .select({ blocks: messages.blocks })
+      .from(messages)
+      .where(and(eq(messages.id, message.id), isNull(messages.deletedAt)))
+      .for("update");
+    if (!current) return null;
     const [row] = await tx
       .update(messages)
       .set({ deletedAt: now, blocks: [], updatedAt: now })
-      .where(and(eq(messages.id, message.id), isNull(messages.deletedAt)))
+      .where(eq(messages.id, message.id))
       .returning();
     if (!row) return null;
+    await releaseFiles(tx, fileIdsIn([current]));
     await tx.delete(messageEdits).where(eq(messageEdits.messageId, row.id));
     if (row.threadRootId) {
       await tx

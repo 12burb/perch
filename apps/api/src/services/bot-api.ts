@@ -51,7 +51,7 @@ import { findMembership } from "../repos/workspaces.ts";
 import { type BotsService, mentionsIn } from "./bots.ts";
 import type { ConnectionsService } from "./connections.ts";
 import type { McpGateway } from "./mcp.ts";
-import { spokenBlocks } from "./messages.ts";
+import { requireReadableFiles, spokenBlocks } from "./messages.ts";
 import { getProject } from "./projects.ts";
 import type { SessionService } from "./sessions.ts";
 import { hashToken } from "./tokens.ts";
@@ -217,13 +217,16 @@ export class BotApiService {
       if (!root || root.channelId !== channel.id) throw PerchError.notFound("message");
       threadRootId = root.threadRootId ?? root.id;
     }
-    const message = await insertMessage(this.deps.db, {
-      workspaceId: channel.workspaceId,
-      channelId: channel.id,
-      threadRootId,
-      authorType: "bot",
-      authorId: caller.bot.id,
-      blocks: input.blocks,
+    const message = await this.deps.db.transaction(async (tx) => {
+      await this.requireFiles(tx, caller, input.blocks);
+      return insertMessage(tx, {
+        workspaceId: channel.workspaceId,
+        channelId: channel.id,
+        threadRootId,
+        authorType: "bot",
+        authorId: caller.bot.id,
+        blocks: input.blocks,
+      });
     });
     await this.deps.bus.publish(
       "message.created",
@@ -238,6 +241,22 @@ export class BotApiService {
       { actor: { type: "bot", id: caller.bot.id }, meta: {} },
     );
     return message;
+  }
+
+  /** A bot posts what it uploaded itself, or what was said in a channel it is in (ADR-0221). */
+  private requireFiles(
+    tx: Db,
+    caller: BotCaller,
+    blocks: MessageBlock[],
+    already?: MessageBlock[],
+  ): Promise<void> {
+    return requireReadableFiles(tx, {
+      workspaceId: caller.bot.workspaceId,
+      blocks,
+      already,
+      author: { type: "bot", id: caller.bot.id },
+      channels: async () => (await installsOf(tx, caller.bot.id)).map((one) => one.channelId),
+    });
   }
 
   /** Its own messages only: a bot may not rewrite what somebody else said. */
@@ -257,9 +276,9 @@ export class BotApiService {
     blocks: MessageBlock[],
   ): Promise<Message> {
     const message = await this.ownMessage(caller, messageId);
-    const updated = await updateMessageBlocks(this.deps.db, message, blocks, {
-      type: "bot",
-      id: caller.bot.id,
+    const updated = await this.deps.db.transaction(async (tx) => {
+      await this.requireFiles(tx, caller, blocks, message.blocks);
+      return updateMessageBlocks(tx, message, blocks, { type: "bot", id: caller.bot.id });
     });
     // Deleted between the read and the write: there is nothing of the bot's left to change.
     if (!updated) throw PerchError.notFound("message");

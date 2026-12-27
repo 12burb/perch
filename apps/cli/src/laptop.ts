@@ -10,6 +10,11 @@ import { join } from "node:path";
 import { type Booted, boot } from "@perch/api/boot";
 import { loadEnv, urlHost } from "@perch/api/env";
 import { repoIndexJobHandlers } from "@perch/api/jobs";
+import {
+  HOUSEKEEPING_QUEUE,
+  housekeepingJobHandlers,
+  scheduleHousekeeping,
+} from "@perch/api/jobs/housekeeping";
 import { startWorkers } from "@perch/api/jobs/workers";
 import { createLogger } from "@perch/api/logging";
 import { serve } from "@perch/api/server";
@@ -159,9 +164,14 @@ async function bootLaptop(
       "random port: PERCH_PUBLIC_URL does not match; use --port for real work",
     );
   }
+  await scheduleHousekeeping(booted);
   const stopWorkers = startWorkers(booted.queue, {
-    queues: ["system", "bots"],
-    handlers: { ...booted.bots.jobHandlers(), ...repoIndexJobHandlers(booted) },
+    queues: ["system", "bots", HOUSEKEEPING_QUEUE],
+    handlers: {
+      ...booted.bots.jobHandlers(),
+      ...repoIndexJobHandlers(booted),
+      ...housekeepingJobHandlers(booted),
+    },
   });
   let stopping: Promise<void> | null = null;
   return {

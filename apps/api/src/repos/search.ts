@@ -191,17 +191,17 @@ export async function searchFiles(
 }
 
 /**
- * May this person read this file? The uploader always; anybody else only through a message in a
- * channel they can see. That is what makes a private channel's attachments as private as its
+ * May this person, or this bot, read this file? The uploader always; anybody else only through a
+ * message in a channel they can see. That is what makes a private channel's attachments as private as its
  * messages (ADR-0094). A file nobody has said yet is its uploader's alone.
  */
 export async function canReadFile(
   db: Db,
   file: FileRow,
-  userId: string,
+  reader: { type: "user" | "bot"; id: string },
   scope: string[],
 ): Promise<boolean> {
-  if (file.uploaderType === "user" && file.uploaderId === userId) return true;
+  if (file.uploaderType === reader.type && file.uploaderId === reader.id) return true;
   if (scope.length === 0) return false;
   const [hit] = await db
     .select({ id: messages.id })

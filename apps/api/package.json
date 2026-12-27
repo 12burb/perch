@@ -13,6 +13,7 @@
     "./env": "./src/env.ts",
     "./logging": "./src/logging.ts",
     "./jobs": "./src/jobs/repo-index.ts",
+    "./jobs/housekeeping": "./src/jobs/housekeeping.ts",
     "./jobs/workers": "./src/jobs/workers.ts",
     "./services/backups": "./src/services/backups.ts",
     "./services/repo-index": "./src/services/repo-index.ts",
