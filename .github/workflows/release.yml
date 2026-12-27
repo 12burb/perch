@@ -1,19 +1,29 @@
 name: Release
 
-# Spec §8 on tag: multi-arch build/push to GHCR, cosign (keyless), SBOM, perch binaries per platform,
-# npm publish of the perch package, SDK generation. A pre-release tag (v1.2.3-rc.1) publishes signed
-# images tagged with the pre-release version and no `latest`. Docs deploy arrives with the docs site
-# (Phase 4). `workflow_dispatch` with a version does the same from any ref and creates the tag there
-# (ADR-0065: the maintainer's sessions cannot push tags through their git proxy).
+# Spec §8: multi-arch images to GHCR, cosign (keyless), SBOMs, perch binaries and desktop apps per
+# platform, the SDKs, the npm packages. A pre-release (v1.2.3-rc.1) publishes under its own version and
+# moves no `latest`. `workflow_dispatch` with a version does the same from any ref and creates the tag
+# there (ADR-0065: the maintainer's sessions cannot push tags through their git proxy).
+#
+# Nothing here is public before all of it is there (ADR-0226). Images are pushed by digest, without a
+# name; everything is built, scanned, started and signed; then, in this order, a draft release with
+# every file, the images' names, the release itself, and what only points at it. A job that fails can be
+# run again ("Re-run failed jobs"); a version that is out cannot be released a second time. What each
+# step does is in scripts/release.ts, scripts/try-release.ts and scripts/packaging.ts, which have tests.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release without the v (e.g. 0.1.0); the tag v<version> is created at this ref when it does not exist"
+        description: "Version to release without the v (e.g. 0.1.0); the tag v<version> is created at this ref. Refused when that version is released, or tagged at another commit"
         required: true
         type: string
+
+# One at a time: two would race for `latest`.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -22,33 +32,54 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
-  meta:
-    name: Version
+  check:
+    name: Is this version free?
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.v.outputs.version }}
-      major_minor: ${{ steps.v.outputs.major_minor }}
-      prerelease: ${{ steps.v.outputs.prerelease }}
-    steps:
-      - id: v
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          tag="${INPUT_VERSION:-$GITHUB_REF_NAME}"
-          tag="${tag#v}"
-          if ! [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then echo "::error::not a version: $tag"; exit 1; fi
-          echo "version=$tag" >> "$GITHUB_OUTPUT"
-          echo "major_minor=${tag%.*}" >> "$GITHUB_OUTPUT"
-          if [[ "$tag" == *-* ]]; then echo "prerelease=true" >> "$GITHUB_OUTPUT"; else echo "prerelease=false" >> "$GITHUB_OUTPUT"; fi
-
-  artifacts:
-    name: Web build, SDK, binaries, npm package
-    needs: meta
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     permissions:
       contents: read
-      id-token: write # cosign keyless, over SHA256SUMS
+      packages: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # npm is opt-in: a token added for something else must not start publishing packages. Asked for
+      # without one, it is better said now than after everything else is out.
+      - name: npm has its token, when NPM_PUBLISH is on
+        env:
+          NPM_PUBLISH: ${{ vars.NPM_PUBLISH }}
+          HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+        run: |
+          if [ "$NPM_PUBLISH" = on ] && [ "$HAS_NPM_TOKEN" != true ]; then
+            echo "::error::NPM_PUBLISH is on and there is no NPM_TOKEN secret"
+            exit 1
+          fi
+      - id: version
+        name: Not tagged elsewhere, not released, not an image's name
+        env:
+          ASKED: ${{ inputs.version || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ghcr.io/${{ github.repository_owner }}
+        run: |
+          bun scripts/release.ts check --version "$ASKED" --sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" \
+            --image "$OWNER/perch-api" --image "$OWNER/perch-runner" --image "$OWNER/perch-caddy" --image "$OWNER/perch"
+
+  artifacts:
+    name: Web build, SDKs, binaries, npm packages
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -59,21 +90,25 @@ jobs:
           node-version: 24
       - run: bun install --frozen-lockfile
       - run: bun run --filter @perch/web build
-      - name: SDK generation
-        run: bun run sdk:generate
-      - name: perch binaries and the perch-dev npm package
-        run: bun run build:cli -- --version ${{ needs.meta.outputs.version }}
-      - name: The perch-bot-sdk npm package
-        run: bun run build:bot-sdk -- --version ${{ needs.meta.outputs.version }}
+      - name: SDK generation (openapi.json and the TypeScript client; the Python one is made from the first)
+        run: |
+          bun run sdk:generate
+          bun scripts/build-python-sdk.ts --version "$VERSION" --out dist/assets
+          cp packages/api-client/openapi.json dist/assets/
+      - name: perch binaries and the npm packages, as the tarballs npm gets
+        run: |
+          bun run build:cli -- --version "$VERSION"
+          bun run build:bot-sdk -- --version "$VERSION"
+          cp dist/cli/perch-* dist/assets/
+          mkdir -p dist/npm
+          npm pack --pack-destination dist/npm ./dist/cli/npm ./dist/bot-sdk
       # The docs site, carrying this release's version in its title (task 4.7).
       - name: The docs site
         env:
-          PERCH_DOCS_VERSION: v${{ needs.meta.outputs.version }}
+          PERCH_DOCS_VERSION: v${{ needs.check.outputs.version }}
         run: |
-          set -euo pipefail
           (cd docs/site && bun install --frozen-lockfile && bun run build)
-          mkdir -p dist/docs
-          tar -czf "dist/docs/docs-site-${{ needs.meta.outputs.version }}.tar.gz" -C docs/site/dist .
+          tar -czf "dist/assets/docs-site-$VERSION.tar.gz" -C docs/site/dist .
       # The source SBOM (task 4.9): the images carry their own (below); this one is the dependency
       # graph the binaries were built from, which is what somebody auditing a downloaded `perch`
       # actually needs. It is checksummed with them, so the one signature covers it too.
@@ -82,69 +117,62 @@ jobs:
         with:
           path: .
           format: spdx-json
-          output-file: dist/cli/sbom-perch-${{ needs.meta.outputs.version }}.spdx.json
+          output-file: dist/assets/sbom-perch-${{ needs.check.outputs.version }}.spdx.json
           upload-artifact: false
           upload-release-assets: false
-      - name: Checksums
-        working-directory: dist/cli
-        run: sha256sum perch-* sbom-perch-*.spdx.json > SHA256SUMS
-      - uses: sigstore/cosign-installer@v4.1.2
-      - name: Sign the checksums (keyless, Sigstore)
-        working-directory: dist/cli
-        # cosign 3 signs into a Sigstore bundle and refuses the old --output-signature /
-        # --output-certificate pair outright. The pair is still what `install.sh` and `perch
-        # upgrade` verify with — including the copies already on people's machines — so it is taken
-        # out of the bundle, and then cosign is asked to verify both forms before anything is
-        # published: a signature nobody checked is not a signature.
-        run: |
-          set -euo pipefail
-          cosign sign-blob --yes --bundle SHA256SUMS.bundle SHA256SUMS
-          bun "$GITHUB_WORKSPACE/scripts/sigstore-pair.ts" SHA256SUMS.bundle SHA256SUMS.sig SHA256SUMS.pem
-          test -s SHA256SUMS.sig && test -s SHA256SUMS.pem && test -s SHA256SUMS.bundle
-          identity='^https://github\.com/${{ github.repository }}/\.github/workflows/release\.yml@'
-          cosign verify-blob --bundle SHA256SUMS.bundle \
-            --certificate-identity-regexp "$identity" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            SHA256SUMS
-          cosign verify-blob --signature SHA256SUMS.sig --certificate SHA256SUMS.pem \
-            --certificate-identity-regexp "$identity" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            SHA256SUMS
-      - name: Package-manager manifests (Homebrew, winget, AUR, nix)
-        run: bun scripts/packaging.ts --version v${{ needs.meta.outputs.version }} --sums dist/cli/SHA256SUMS --out dist/packaging --repo ${{ github.repository }}
+      # Every artifact called assets-* is, file by file, what the release carries.
       - uses: actions/upload-artifact@v7
         with:
-          name: cli
-          path: |
-            dist/cli/perch-*
-            dist/cli/sbom-perch-*.spdx.json
-            dist/cli/SHA256SUMS
-            dist/cli/SHA256SUMS.sig
-            dist/cli/SHA256SUMS.pem
-            dist/cli/SHA256SUMS.bundle
-            dist/cli/npm
+          name: assets-cli
+          path: dist/assets
       - uses: actions/upload-artifact@v7
         with:
-          name: packaging
-          path: dist/packaging
-      - uses: actions/upload-artifact@v7
+          name: npm
+          path: dist/npm
+
+  # Cross-compiled, all five, on one machine; run here, each on one of its own kind.
+  try:
+    name: Run ${{ matrix.binary }}
+    needs: [check, artifacts]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            binary: perch-linux-x64
+          - os: ubuntu-24.04-arm
+            binary: perch-linux-arm64
+          - os: macos-latest
+            binary: perch-darwin-arm64
+          - os: macos-15-intel
+            binary: perch-darwin-x64
+          - os: windows-latest
+            binary: perch-windows-x64.exe
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
         with:
-          name: bot-sdk
-          path: dist/bot-sdk
-      - uses: actions/upload-artifact@v7
+          bun-version-file: package.json
+      - uses: actions/download-artifact@v8
         with:
-          name: docs
-          path: dist/docs
-      - uses: actions/upload-artifact@v7
+          name: assets-cli
+          path: release/assets
+      - name: Its version, and what it says of itself
+        run: bun scripts/try-release.ts --version ${{ needs.check.outputs.version }} --binary release/assets/${{ matrix.binary }}
+      - uses: actions/download-artifact@v8
+        if: matrix.binary == 'perch-linux-x64'
         with:
-          name: sdk
-          path: |
-            packages/api-client/openapi.json
-            packages/api-client/src/schema.d.ts
+          name: npm
+          path: release/npm
+      - name: The npm packages, installed from their tarballs
+        if: matrix.binary == 'perch-linux-x64'
+        run: bun scripts/try-release.ts --version ${{ needs.check.outputs.version }} --npm release/npm
 
   desktop:
     name: Desktop app on ${{ matrix.os }}
-    needs: meta
+    needs: check
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -165,30 +193,22 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0 libxdo3
       - name: Build the desktop app
-        run: bun scripts/build-desktop.ts --out dist/desktop --version ${{ needs.meta.outputs.version }}
+        run: bun scripts/build-desktop.ts --out dist/desktop --version ${{ needs.check.outputs.version }}
       - name: Check the native layer from the binary
         shell: bash
         run: '"dist/desktop/$(cat dist/desktop/BINARY)" --check'
-      - name: Checksums
-        shell: bash
-        working-directory: dist/desktop
-        run: |
-          sum() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
-          files=$(ls perch-desktop-* Perch-*.app.zip 2>/dev/null || true)
-          sum $files > "SHA256SUMS-desktop-${{ matrix.os }}"
       - uses: actions/upload-artifact@v7
         with:
-          name: desktop-${{ matrix.os }}
+          name: assets-desktop-${{ matrix.os }}
           path: |
             dist/desktop/perch-desktop-*
             dist/desktop/Perch-*.app.zip
-            dist/desktop/SHA256SUMS-desktop-*
 
   # Each architecture on a machine of its own kind (ADR-0195). Under QEMU a TLS handshake took long
   # enough for a download's server to hang up on it, and arm64 was built where nothing had run it.
   image-builds:
     name: Build ${{ matrix.image }} for ${{ matrix.arch }}
-    needs: meta
+    needs: check
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 60
     permissions:
@@ -222,6 +242,9 @@ jobs:
             context: .
     steps:
       - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
@@ -232,7 +255,9 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE }}
-      # Pushed without a name: nobody can pull it until `images` has both and gives them one.
+      # Pushed without a name: nobody can pull it until `names` gives it one. And without a cache: the
+      # layer that takes the distribution's security updates is the same line in every release, and a
+      # cached one is the last release's.
       - id: build
         uses: docker/build-push-action@v7
         with:
@@ -242,12 +267,24 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.labels.outputs.labels }}
+          no-cache: true
           build-args: |
-            PERCH_VERSION=${{ needs.meta.outputs.version }}
+            PERCH_VERSION=${{ needs.check.outputs.version }}
             PERCH_COMMIT=${{ github.sha }}
-          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
-      - name: The digest, for the job that names it
+      # The builder still holds every layer, and the next two steps want the image itself.
+      - run: docker buildx prune --all --force
+      - name: It starts
+        run: bun scripts/try-release.ts --version ${{ needs.check.outputs.version }} --image ${{ matrix.image }} --ref "$IMAGE@${{ steps.build.outputs.digest }}"
+      - name: Trivy (this very image)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          trivyignores: .trivyignore.yaml
+      - name: The digest, for the job that joins the two
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: mkdir -p digests && touch "digests/${DIGEST#sha256:}"
@@ -256,11 +293,10 @@ jobs:
           name: digest-${{ matrix.image }}-${{ matrix.arch }}
           path: digests/*
           if-no-files-found: error
-          retention-days: 1
 
   images:
-    name: Image ${{ matrix.image }}
-    needs: [meta, image-builds]
+    name: Sign image ${{ matrix.image }}
+    needs: [check, image-builds]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -282,6 +318,10 @@ jobs:
           - image: one
             repository: perch
     steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
       - uses: actions/download-artifact@v8
         with:
           pattern: digest-${{ matrix.image }}-*
@@ -293,60 +333,152 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - id: tags
-        uses: docker/metadata-action@v6
-        with:
-          images: ${{ env.IMAGE }}
-          tags: |
-            type=raw,value=${{ needs.meta.outputs.version }}
-            type=raw,value=${{ needs.meta.outputs.major_minor }},enable=${{ needs.meta.outputs.prerelease == 'false' }}
-            type=raw,value=latest,enable=${{ needs.meta.outputs.prerelease == 'false' }}
-      - id: build
-        name: One image of the two, and its names
-        env:
-          TAGS: ${{ steps.tags.outputs.tags }}
-          VERSION: ${{ needs.meta.outputs.version }}
-        run: |
-          set -euo pipefail
-          test "$(ls digests | wc -l)" = 2
-          names=(); while read -r tag; do names+=(--tag "$tag"); done <<< "$TAGS"
-          parts=(); for digest in digests/*; do parts+=("$IMAGE@sha256:$(basename "$digest")"); done
-          docker buildx imagetools create "${names[@]}" "${parts[@]}"
-          docker buildx imagetools inspect "$IMAGE:$VERSION" | tee /tmp/image.txt
-          grep -q linux/amd64 /tmp/image.txt && grep -q linux/arm64 /tmp/image.txt
-          echo "digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}')" >> "$GITHUB_OUTPUT"
+      - id: joined
+        name: One image of the two, by digest
+        run: bun scripts/release.ts join --image "$IMAGE" --dir digests
       - uses: sigstore/cosign-installer@v4.1.2
       - name: Sign the image (keyless, Sigstore)
-        run: cosign sign --yes "${{ env.IMAGE }}@${{ steps.build.outputs.digest }}"
+        run: |
+          cosign sign --yes "$IMAGE@${{ steps.joined.outputs.digest }}"
+          cosign verify "$IMAGE@${{ steps.joined.outputs.digest }}" \
+            --certificate-identity-regexp '^https://github\.com/${{ github.repository }}/\.github/workflows/release\.yml@' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
       - name: SBOM (SPDX)
         uses: anchore/sbom-action@v0.24.2
         with:
-          image: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          image: ${{ env.IMAGE }}@${{ steps.joined.outputs.digest }}
           format: spdx-json
           output-file: sbom-${{ matrix.image }}.spdx.json
           upload-artifact: false
+          upload-release-assets: false
       - name: Attest the SBOM
-        run: cosign attest --yes --type spdxjson --predicate sbom-${{ matrix.image }}.spdx.json "${{ env.IMAGE }}@${{ steps.build.outputs.digest }}"
+        run: cosign attest --yes --type spdxjson --predicate sbom-${{ matrix.image }}.spdx.json "$IMAGE@${{ steps.joined.outputs.digest }}"
       - uses: actions/upload-artifact@v7
         with:
-          name: sbom-${{ matrix.image }}
+          name: assets-sbom-${{ matrix.image }}
           path: sbom-${{ matrix.image }}.spdx.json
+      - run: echo "$IMAGE@${{ steps.joined.outputs.digest }}" > image-${{ matrix.image }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: image-${{ matrix.image }}
+          path: image-${{ matrix.image }}
 
-  publish:
-    name: GitHub release and npm
-    needs: [meta, artifacts, desktop, images]
+  # The last job that makes anything. From here on a failure leaves nothing half public.
+  draft:
+    name: One signature over every file, and a draft with them
+    needs: [check, artifacts, try, desktop, images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write # cosign keyless, over SHA256SUMS
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: assets-*
+          merge-multiple: true
+          path: release/assets
+      # The package managers' manifests hold the binaries' checksums, and are files of the release
+      # themselves: the binaries are summed first, and then everything.
+      - name: Package-manager manifests (Homebrew, winget, AUR, nix), and the checksums
+        run: |
+          (cd release/assets && sha256sum -- perch-*) > release/binaries
+          bun scripts/packaging.ts --version "v$VERSION" --sums release/binaries --out release/packaging --repo "$GITHUB_REPOSITORY"
+          cp release/packaging/*/* release/assets/
+          (cd release/assets && sha256sum -- *) > release/SHA256SUMS
+          mv release/SHA256SUMS release/assets/
+      - uses: sigstore/cosign-installer@v4.1.2
+      - name: Sign the checksums (keyless, Sigstore)
+        working-directory: release/assets
+        # cosign 3 signs into a Sigstore bundle and refuses the old --output-signature /
+        # --output-certificate pair outright. The pair is still what `install.sh` and `perch
+        # upgrade` verify with — including the copies already on people's machines — so it is taken
+        # out of the bundle, and then cosign is asked to verify both forms before anything is
+        # published: a signature nobody checked is not a signature.
+        run: |
+          set -euo pipefail
+          cosign sign-blob --yes --bundle SHA256SUMS.bundle SHA256SUMS
+          bun "$GITHUB_WORKSPACE/scripts/sigstore-pair.ts" SHA256SUMS.bundle SHA256SUMS.sig SHA256SUMS.pem
+          test -s SHA256SUMS.sig && test -s SHA256SUMS.pem && test -s SHA256SUMS.bundle
+          identity='^https://github\.com/${{ github.repository }}/\.github/workflows/release\.yml@'
+          cosign verify-blob --bundle SHA256SUMS.bundle \
+            --certificate-identity-regexp "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            SHA256SUMS
+          cosign verify-blob --signature SHA256SUMS.sig --certificate SHA256SUMS.pem \
+            --certificate-identity-regexp "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            SHA256SUMS
+      - name: The GitHub release, as a draft (pre-release when the version has a suffix)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun scripts/release.ts draft --version "$VERSION" --sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --dir release/assets
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sums
+          path: release/assets/SHA256SUMS
+
+  names:
+    name: The images get their names
+    needs: [check, images, draft]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: images
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: The version on all four, then what moves with a full release
+        run: |
+          test "$(cat images/* | wc -l)" = 4
+          bun scripts/release.ts name --version ${{ needs.check.outputs.version }} --dir images
+
+  publish:
+    name: The draft becomes the release
+    needs: [check, names]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
       contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Publish it, which makes the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun scripts/release.ts publish --version ${{ needs.check.outputs.version }} --sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"
+
+  npm:
+    name: npm (only with the variable NPM_PUBLISH=on)
+    needs: [check, publish]
+    if: vars.NPM_PUBLISH == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
       id-token: write # npm provenance
-      actions: write # to start the docs site's deploy (see below)
-    # At the job, not on the steps: a step's own `env:` is not in scope for that step's own `if:`,
-    # so `if: env.NPM_TOKEN != ''` beside a step-level NPM_TOKEN is always false and the publish is
-    # skipped even when the secret is set. That is how `npx perch-dev@latest` stayed a 404.
-    env:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-      NPM_PUBLISH: ${{ vars.NPM_PUBLISH }}
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -358,72 +490,56 @@ jobs:
           registry-url: https://registry.npmjs.org
       - uses: actions/download-artifact@v8
         with:
-          path: release
-      - name: GitHub release (pre-release when the version has a suffix; creates the tag on dispatch)
-        uses: softprops/action-gh-release@v3
+          name: npm
+          path: release/npm
+      - name: perch-dev and perch-bot-sdk, each unless npm has it
+        run: bun scripts/release.ts npm --version ${{ needs.check.outputs.version }} --dir release/npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  # Two manifests live on the default branch rather than only on the release, because that is
+  # where the tools read them from: `nix run github:…` resolves the branch, and `brew tap <user>
+  # <url>` clones it. Both have to name the release that just happened rather than the one
+  # before it, and both are generated from this release's own checksums, which only exist now.
+  manifests:
+    name: flake.nix and Formula/perch.rb on the default branch
+    needs: [check, publish]
+    if: needs.check.outputs.prerelease != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
         with:
-          tag_name: v${{ needs.meta.outputs.version }}
-          target_commitish: ${{ github.sha }}
-          prerelease: ${{ needs.meta.outputs.prerelease }}
-          generate_release_notes: true
-          files: |
-            release/cli/perch-*
-            release/cli/sbom-perch-*.spdx.json
-            release/cli/SHA256SUMS
-            release/cli/SHA256SUMS.sig
-            release/cli/SHA256SUMS.pem
-            release/cli/SHA256SUMS.bundle
-            release/packaging/homebrew/perch.rb
-            release/packaging/winget/*.yaml
-            release/packaging/aur/PKGBUILD
-            release/packaging/nix/flake.nix
-            release/desktop-*/perch-desktop-*
-            release/desktop-*/Perch-*.app.zip
-            release/desktop-*/SHA256SUMS-desktop-*
-            release/sdk/openapi.json
-            release/docs/docs-site-*.tar.gz
-            release/sbom-*/sbom-*.spdx.json
-      # Two manifests live on the default branch rather than only on the release, because that is
-      # where the tools read them from: `nix run github:…` resolves the branch, and `brew tap <user>
-      # <url>` clones it. Both have to name the release that just happened rather than the one
-      # before it, and both are generated from this release's own checksums, which only exist now.
-      # npm is opt-in: the maintainer publishes the binaries and the images, and a token added for
-      # something else must not start publishing packages. NPM_PUBLISH is a repository variable.
-      - name: npm publish perch-dev (skipped without NPM_TOKEN and NPM_PUBLISH=on)
-        if: ${{ env.NPM_TOKEN != '' && vars.NPM_PUBLISH == 'on' }}
-        working-directory: release/cli/npm
-        run: npm publish --provenance --access public ${{ needs.meta.outputs.prerelease == 'true' && '--tag next' || '' }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      - name: npm publish perch-bot-sdk (skipped without NPM_TOKEN and NPM_PUBLISH=on)
-        if: ${{ env.NPM_TOKEN != '' && vars.NPM_PUBLISH == 'on' }}
-        working-directory: release/bot-sdk
-        run: npm publish --provenance --access public ${{ needs.meta.outputs.prerelease == 'true' && '--tag next' || '' }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      # A release that quietly published less than it looks like it did is how a 404 goes unnoticed
-      # for two releases. This says, on the run's own summary, which lanes a stranger can use.
-      - name: Refresh flake.nix and Formula/perch.rb on the default branch
-        if: ${{ needs.meta.outputs.prerelease != 'true' }}
+          bun-version-file: package.json
+      - uses: actions/download-artifact@v8
+        with:
+          name: sums
+          path: release
+      - name: Refresh them
         run: |
           set -euo pipefail
           branch=${{ github.event.repository.default_branch }}
           git fetch origin "$branch"
           git checkout "$branch"
           bun scripts/packaging.ts \
-            --version v${{ needs.meta.outputs.version }} \
-            --sums release/cli/SHA256SUMS \
+            --version "v$VERSION" \
+            --sums release/SHA256SUMS \
             --out /tmp/packaging \
             --repo ${{ github.repository }}
           cp /tmp/packaging/nix/flake.nix flake.nix
           cp /tmp/packaging/homebrew/perch.rb Formula/perch.rb
           if git diff --quiet -- flake.nix Formula/perch.rb; then
-            echo "flake.nix and Formula/perch.rb already name v${{ needs.meta.outputs.version }}"
+            echo "flake.nix and Formula/perch.rb already name v$VERSION"
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -s -m "chore(release): flake.nix and the formula track v${{ needs.meta.outputs.version }}" -- flake.nix Formula/perch.rb
+          git commit -s -m "chore(release): flake.nix and the formula track v$VERSION" -- flake.nix Formula/perch.rb
           # Somebody may have pushed meanwhile: rebase onto whatever is there and try again,
           # three times, rather than leave the manifests behind the release they name.
           for attempt in 1 2 3; do
@@ -433,26 +549,35 @@ jobs:
             [ "$attempt" = 3 ] && exit 1
             sleep $((attempt * 5))
           done
-      - name: Start the docs site's deploy (a release made with GITHUB_TOKEN starts no workflow by itself)
-        if: ${{ needs.meta.outputs.prerelease != 'true' }}
+
+  docs:
+    name: Start the docs site's deploy
+    needs: [check, publish]
+    if: needs.check.outputs.prerelease != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # A release made with GITHUB_TOKEN starts no workflow by itself. The default branch, because
+      # github-pages takes a deploy from nowhere else, and a release may have been started by its tag.
+      - run: gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref ${{ github.event.repository.default_branch }} -f version=v${{ needs.check.outputs.version }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run docs.yml --ref "${{ github.ref_name }}"
-      - name: What this release actually published
-        if: always()
-        run: |
-          {
-            echo "### What v${{ needs.meta.outputs.version }} published"
-            echo ""
-            echo "- GitHub release: binaries, desktop apps, SBOMs, \`SHA256SUMS\` + signature"
-            echo "- Images: \`ghcr.io/${{ github.repository_owner }}/perch-{api,runner,caddy}\`, and Perch in one container, \`ghcr.io/${{ github.repository_owner }}/perch\`, signed"
-            if [ -n "$NPM_TOKEN" ] && [ "$NPM_PUBLISH" = on ]; then
-              echo "- npm: \`perch-dev\`, \`perch-bot-sdk\`"
-            else
-              echo "- npm: **not published** — it needs the \`NPM_TOKEN\` secret and the \`NPM_PUBLISH=on\` variable, so \`npx perch-dev@latest\` is a 404"
-            fi
-            echo "- nix and Homebrew: \`flake.nix\` and \`Formula/perch.rb\` on the default branch now track this release"
-            echo "- winget, AUR: manifests are attached to the release, but **not published**"
-            echo ""
-            echo "See \`docs/install.md\` for which lanes work today."
-          } >> "$GITHUB_STEP_SUMMARY"
+
+  # A release that quietly published less than it looks like it did is how a 404 goes unnoticed
+  # for two releases. This says, on the run's own summary, which lanes a stranger can use.
+  summary:
+    name: What this release published
+    needs: [check, draft, names, publish, npm, manifests, docs]
+    if: always() && needs.check.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun scripts/release.ts summary --version ${{ needs.check.outputs.version }} --repo "$GITHUB_REPOSITORY"
+        env:
+          NEEDS: ${{ toJSON(needs) }}

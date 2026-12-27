@@ -7,7 +7,7 @@
  */
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Extension } from "@electric-sql/pglite";
 import type { PgliteRuntime } from "@perch/db";
@@ -28,6 +28,12 @@ import vectorTar from "../node_modules/@electric-sql/pglite-pgvector/dist/vector
 };
 
 let cached: Promise<PgliteRuntime> | null = null;
+
+/**
+ * Where an embedded file is. From source and in a compiled binary the import is an absolute path; in
+ * the npm bundle it is relative to the bundle, which Bun.file would look for where perch was started.
+ */
+const embedded = (path: string) => (isAbsolute(path) ? path : join(import.meta.dir, path));
 
 /**
  * The copy is named by its content, so a Perch with another PGlite never picks up this one's, and
@@ -64,11 +70,11 @@ function bundled(name: string, path: string, passEmscripten = false): Extension 
 export function pgliteRuntime(): Promise<PgliteRuntime> {
   cached ??= (async () => {
     const [pgliteWasmModule, initdbWasmModule, data, vectorPath, citextPath] = await Promise.all([
-      WebAssembly.compile(await Bun.file(pgliteWasm).arrayBuffer()),
-      WebAssembly.compile(await Bun.file(initdbWasm).arrayBuffer()),
-      Bun.file(pgliteData).arrayBuffer(),
-      materialize(vectorTar, "vector.tar.gz"),
-      materialize(citextTar, "citext.tar.gz"),
+      WebAssembly.compile(await Bun.file(embedded(pgliteWasm)).arrayBuffer()),
+      WebAssembly.compile(await Bun.file(embedded(initdbWasm)).arrayBuffer()),
+      Bun.file(embedded(pgliteData)).arrayBuffer(),
+      materialize(embedded(vectorTar), "vector.tar.gz"),
+      materialize(embedded(citextTar), "citext.tar.gz"),
     ]);
     return {
       pgliteWasmModule,

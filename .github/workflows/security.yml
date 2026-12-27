@@ -2,8 +2,8 @@
 #
 # CI scans every push, which catches a vulnerable dependency somebody *adds*. It does not catch the
 # far more common case: a dependency that was fine on Monday and has an advisory on Thursday. This
-# runs daily over the same targets — every lockfile in the repository, and the images the last
-# release published — so a new advisory turns something red within a day instead of waiting for a
+# runs daily over the same targets — every lockfile in the repository, and the images as this commit
+# builds them — so a new advisory turns something red within a day instead of waiting for a
 # push. CodeQL (codeql.yml) covers Perch's own code weekly; this covers what Perch depends on.
 name: Security scan
 
@@ -58,6 +58,11 @@ jobs:
           - name: one
             dockerfile: deploy/Dockerfile.runner
             target: one
+          # The one that faces the network, on 80 and 443.
+          - name: caddy
+            dockerfile: deploy/Dockerfile.caddy
+            target: ""
+            context: deploy
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
@@ -69,7 +74,7 @@ jobs:
         run: |
           docker build -f ${{ matrix.dockerfile }} \
             ${{ matrix.target && format('--target {0}', matrix.target) || '' }} \
-            -t perch-${{ matrix.name }}:scan .
+            -t perch-${{ matrix.name }}:scan ${{ matrix.context || '.' }}
       - uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: perch-${{ matrix.name }}:scan

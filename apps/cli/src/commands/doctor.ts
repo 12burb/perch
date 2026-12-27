@@ -41,16 +41,26 @@ async function which(binary: string): Promise<string | null> {
   return Bun.which(binary);
 }
 
-/** Opens the database, bringing it up to this build's schema, as `perch dev` would. */
+/**
+ * Opens the database, bringing it up to this build's schema, as `perch dev` would. Where there is none
+ * yet it makes one in memory, so that a build which left the database's files behind is found out, and
+ * none on the disk: an empty one is what `perch restore` would not replace.
+ */
 async function databaseCheck(layout: ReturnType<typeof laptopLayout>): Promise<Check> {
-  const handle = await createDb({ url: layout.databaseUrl, pglite: await pgliteRuntime() });
+  const made = existsSync(layout.pglite) && readdirSync(layout.pglite).length > 0;
+  const handle = await createDb({
+    url: made ? layout.databaseUrl : "pglite://memory",
+    pglite: await pgliteRuntime(),
+  });
   try {
     const result = await handle.migrate();
     return {
       name: "database (PGlite)",
       ok: true,
       required: true,
-      detail: `${layout.pglite}: ${result.total} migrations, ${result.applied} applied now`,
+      detail: made
+        ? `${layout.pglite}: ${result.total} migrations, ${result.applied} applied now`
+        : `not made yet (perch dev makes it on first run); a trial one in memory took all ${result.total} migrations`,
     };
   } finally {
     await handle.close();
@@ -94,17 +104,7 @@ export async function collectChecks(options: {
     let lock: ReturnType<typeof lockDataDir> | null = null;
     try {
       lock = lockDataDir(layout.dataDir, "perch doctor");
-      if (!existsSync(layout.pglite) || readdirSync(layout.pglite).length === 0) {
-        // Looking for it does not make it: an empty one is what `perch restore` would not replace.
-        checks.push({
-          name: "database (PGlite)",
-          ok: true,
-          required: true,
-          detail: "not made yet (perch dev makes it on first run)",
-        });
-      } else {
-        checks.push(await databaseCheck(layout));
-      }
+      checks.push(await databaseCheck(layout));
     } catch (error) {
       if (error instanceof DataDirInUse) holder = error.holder;
       checks.push(

@@ -12,7 +12,7 @@ The `perch` binary (spec §2): laptop mode and the deployment helpers. Built per
 | `perch init --public-url https://… [--preview-url …] [--preview-domain …]` | writes `.env`, `docker-compose.yml`, and a Caddyfile for docker compose (team mode); with `--force` in a deployment's own directory it renews that one and keeps its secrets |
 | `perch runner connect <api-url> --token prt_…` | joins this machine to a Perch as one of your environments |
 | `perch connectors check <dir>` | puts connector manifests through the harness before an instance loads them |
-| `perch upgrade [--check] [--force] [--require-signature]` | replaces this binary with the newest release, after checking it against the release's `SHA256SUMS` and, where cosign is installed, the signature over them |
+| `perch upgrade [--check] [--force] [--require-signature] [--allow-unsigned]` | replaces this binary with the newest release, after checking it against the release's `SHA256SUMS` and, where cosign is installed, the signature over them, and running it once |
 
 `perch migrate --to-compose` comes later.
 

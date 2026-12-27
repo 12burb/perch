@@ -36,15 +36,12 @@ export function laptopLayout(dataDir: string) {
  * the bundled npm script. The compiled binary embeds the app instead (web-assets.gen.ts, ADR-0060).
  */
 export function webDistDir(): string {
+  const inCheckout = resolve(import.meta.dir, "..", "..", "web", "dist");
+  // The npm package's own first: two directories up from it is the project it is installed in.
   const candidates = [
     process.env.PERCH_WEB_DIST,
-    resolve(import.meta.dir, "..", "..", "web", "dist"),
     resolve(import.meta.dir, "web"),
+    inCheckout,
   ].filter((c): c is string => typeof c === "string" && c.length > 0);
-  return (
-    candidates.find((c) => existsSync(join(c, "index.html"))) ??
-    candidates[1] ??
-    candidates[0] ??
-    ""
-  );
+  return candidates.find((c) => existsSync(join(c, "index.html"))) ?? inCheckout;
 }

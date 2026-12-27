@@ -74,7 +74,7 @@ Outside contributors keep the branch-and-PR flow of `CONTRIBUTING.md`, with the 
 | `bun run lint` / `bun run format` | Biome lint / Biome format (write) |
 | `bun run typecheck` | `tsc --noEmit` in every workspace |
 | `bun run test` | every workspace's tests, one `bun test` process per workspace (PGlite in memory for db tests) |
-| `bun run gate` | the whole local gate before a push, in CI's order: web build, check, ct, e2e, perf, SDK drift, drill, reliability (`scripts/gate.sh`, ~35 min) |
+| `bun run gate` | the whole local gate before a push, in CI's order: web build, check, ct, e2e from the setup wizard, launch bar, perf, SDK drift, the Python SDK, the docs site, drill, reliability (`scripts/gate.sh`, ~35 min); the images, macOS and Windows are CI's alone |
 | `bun run e2e` | Playwright against the laptop-mode server |
 | `bun run dev` | api + web + in-process runner in watch mode against PGlite |
 | `bun run build` | production builds for every app |

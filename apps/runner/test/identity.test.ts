@@ -37,8 +37,9 @@ import { removeTree } from "./helpers/tmp.ts";
 /**
  * ADR-0171, as the kernel sees it: members of one workspace on one hosted runner run as uids of
  * their own. These tests switch uids for real, so they run where the test process is root on Linux
- * (a container, CI as root) and are skipped, saying so, everywhere else. The rest of the runner's
- * tests run with isolation off, which is how every non-hosted runner runs.
+ * (a container, the step of CI's laptop smoke that runs this file with sudo) and are skipped, saying so,
+ * everywhere else. The rest of the runner's tests run with isolation off, which is how every non-hosted
+ * runner runs.
  */
 
 const rootOnLinux = process.platform === "linux" && process.getuid?.() === 0;
@@ -818,6 +819,13 @@ process.exit(0);
     }, 60_000);
   },
 );
+
+// That step sets PERCH_REQUIRE_ROOT: there a skip is a failure, as PERCH_REQUIRE_BROWSER has it.
+test.skipIf(!process.env.PERCH_REQUIRE_ROOT)("where CI says these run as root, they do", () => {
+  expect(rootOnLinux).toBe(true);
+  // And with tmux, which one of them is about.
+  expect(tmux()).not.toBeNull();
+});
 
 describe.skipIf(rootOnLinux)("members on a hosted runner (root on Linux only)", () => {
   test("skipped: switching uids needs a root test process on Linux; there every test above runs", () => {

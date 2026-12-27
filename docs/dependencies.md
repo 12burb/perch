@@ -102,6 +102,7 @@ only the packages it declares.
 | `openapi-fetch` | 0.17.0 | packages/api-client | the generated TypeScript SDK's runtime (ADR-0022) |
 | `openapi-typescript` | 7.13.0 | packages/api-client (dev) | generates the SDK types from `/api/openapi.json` |
 | `typescript` (5.x line) | 5.9.3 | packages/api-client (dev) | the compiler API `openapi-typescript` needs; scoped to this workspace by the isolated linker (ADR-0042) |
+| `openapi-python-client`, `build` (PyPI) | 0.30.0, 1.6.1 | `scripts/build-python-sdk.ts` | generate the Python SDK and make its wheel, in a virtual environment of their own (ADR-0022) |
 
 ## Deliberately not added
 
@@ -118,7 +119,8 @@ than reaching a root or sibling install by hoisting; and it declares nothing it 
 (ADR-0166). Renovate groups minor and patch updates weekly and opens majors one at a time behind the
 dependency dashboard. Its built-in managers read `package.json`, the Dockerfiles' `FROM` lines and the
 workflows; the regex managers in `renovate.json` cover the pins they cannot see: the agent CLIs in
-`deploy/agents.json` (npm), and the runner image's `BUN_VERSION`, `PLAYWRIGHT_VERSION` and
+`deploy/agents.json` together with the same packages' npx pins in `apps/runner/src/acp.ts` (npm), the Go
+modules of `deploy/Dockerfile.caddy`, the Python SDK's tools, and the runner image's `BUN_VERSION`, `PLAYWRIGHT_VERSION` and
 `HERMES_VERSION` build arguments (the last together with the same constant in
 `apps/runner/src/hermes.ts`). OpenCode's SDK and binary are one group, as are Playwright's test runner
 and the image's browser build, so each pair moves together.
@@ -134,9 +136,8 @@ chose for their runner image, and the runner spawns it as given (`docs/inspector
 ## Container images (task 0.13, ADR-0058)
 
 Resolved from Docker Hub and PyPI on 2026-09-13 (Hermes Agent on 2026-09-16); Renovate keeps them
-current. The runner image downloads Node, Bun and uv from their release pages and checks each against
-the checksums published with that release before anything runs; no install script is piped into a
-shell (ADR-0168). Hermes Agent is installed from its own repository at a tag rather than from PyPI, because
+current. The runner image downloads Node and checks it against Node's own signed checksums, and copies Bun
+and uv out of their makers' images (ADR-0170); no install script is piped into a shell (ADR-0168). Hermes Agent is installed from its own repository at a tag rather than from PyPI, because
 upstream deprecated the `hermes-agent` PyPI package at v0.19.0 and the install path since is the
 repository checkout (task 3.8, ADR-0123).
 
@@ -172,7 +173,9 @@ install and out of both images (task 4.7, ADR-0153).
 | Hermes Agent | `v2026.9.14` (git tag; package version `0.21.3`, extra `[acp]`, Python 3.12) | `deploy/Dockerfile.runner`, `HERMES_VERSION` in `apps/runner/src/hermes.ts` |
 | Hermes' overrides | `PyJWT` 2.14.0, `certifi` 2026.10.18, `Pillow` 13.0.0: the fixed versions of what that tag pins lower (ADR-0195). Drop each once the tag moves past it | `deploy/Dockerfile.runner`, `tools` |
 | tini | Ubuntu 24.04's own package, unpinned as `git` and `tmux` are | `deploy/Dockerfile.runner`, `one` |
-| `caddy` | `2.11.4`, `2.11.4-builder` | `deploy/Dockerfile.caddy` |
+| `caddy` | `2.11.9`, `2.11.9-builder` | `deploy/Dockerfile.caddy` |
+| `github.com/caddy-dns/cloudflare` | `v0.2.4` | `deploy/Dockerfile.caddy`, `CADDY_DNS_MODULE` |
+| Caddy's overrides | `golang.org/x/net` v0.64.0, `github.com/klauspost/compress` v1.20.2: the fixed versions of what Caddy 2.11.9 pins lower (ADR-0226). Drop each once Caddy moves past it | `deploy/Dockerfile.caddy` |
 | `pgvector/pgvector` | `0.8.6-pg16` | `deploy/docker-compose.yml` |
 | `ollama/ollama` | `0.34.0` (profile `local`) | `deploy/docker-compose.yml` |
 | `cloudflare/cloudflared` | `2026.9.1` (profile `tunnel`) | `deploy/docker-compose.yml` |

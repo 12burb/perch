@@ -629,7 +629,10 @@ describe("laptop mode (task 0.14)", () => {
       const checks = await collectChecks({ dataDir: fresh, port: 0, host: "127.0.0.1" });
       expect(checks.find((c) => c.name === "database (PGlite)")).toMatchObject({
         ok: true,
-        detail: "not made yet (perch dev makes it on first run)",
+        // The database's own files are tried all the same: a build can leave them behind.
+        detail: expect.stringMatching(
+          /^not made yet \(perch dev makes it on first run\); a trial one in memory took all \d+ migrations$/,
+        ),
       });
       expect(existsSync(laptopLayout(fresh).pglite)).toBe(false);
       await createBackup(dataDir, backup);

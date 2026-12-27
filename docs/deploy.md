@@ -85,9 +85,11 @@ in `.env` as `PERCH_CADDY_IMAGE=perch-caddy:route53`:
 
 ```sh
 docker build -t perch-caddy:route53 -f Dockerfile.caddy \
-  --build-arg CADDY_DNS_MODULE=github.com/caddy-dns/route53 \
+  --build-arg CADDY_DNS_MODULE=github.com/caddy-dns/route53@v1.6.3 \
   'https://github.com/12burb/perch.git#main:deploy'
 ```
+
+Name the module's version, as here: without one the build takes whatever is newest that day.
 
 The Caddyfile gives the module one token. One that wants more (Route 53 does) takes it in the `tls`
 block of your `Caddyfile`, as its own page describes.
@@ -230,7 +232,7 @@ macOS, and Windows.
 | `ghcr.io/12burb/perch-api` | `deploy/Dockerfile.api` | `oven/bun:1.3.11` (build, with Node 24.24.0 for Vite) → `oven/bun:1.3.11-slim` |
 | `ghcr.io/12burb/perch-runner` | `deploy/Dockerfile.runner` (repo root context) | `ubuntu:24.04` + Bun 1.3.11, Node 24.24.0, uv 0.12.13, Playwright 1.62.1 Chromium, the runner agent at `/opt/perch` |
 | `ghcr.io/12burb/perch` | `deploy/Dockerfile.runner --target one` | the runner image's toolchain with laptop mode on top, for [one container](docker.md); compose does not use it (ADR-0195) |
-| `ghcr.io/12burb/perch-caddy` | `deploy/Dockerfile.caddy` | `caddy:2.11.4` (+ `caddy-dns/<provider>`) |
+| `ghcr.io/12burb/perch-caddy` | `deploy/Dockerfile.caddy` | `caddy:2.11.9` (+ `caddy-dns/<provider>`) |
 | postgres | upstream | `pgvector/pgvector:0.8.6-pg16` |
 | ollama, cloudflared | upstream | `ollama/ollama:0.34.0`, `cloudflare/cloudflared:2026.9.1` |
 

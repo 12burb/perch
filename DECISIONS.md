@@ -424,7 +424,7 @@ Registry agents are spawned and driven through this package only; the older name
 
 ## ADR-0022: The TypeScript SDK is generated with openapi-typescript and runs on openapi-fetch
 
-- Status: accepted
+- Status: accepted (the Python SDK is built since ADR-0226)
 - Date: 2026-09-12
 - Task: 0.3, 0.7
 
@@ -5875,7 +5875,7 @@ narrow a bot; a workspace budget is another ceiling above them, not a permission
 
 ## ADR-0149: A release signs its checksums, and generates the packaging rather than keeping it
 
-- **Status:** accepted
+- **Status:** accepted; amended by ADR-0226
 - **Date:** 2026-09-16
 - **Task:** 4.3 (install anywhere)
 
@@ -7479,7 +7479,7 @@ only when somebody looked it up.
 
 ## ADR-0195: Perch in one container is laptop mode on the runner's toolchain
 
-**Status:** accepted; amends ADR-0175; amended by ADR-0197 (a second port, 7373) · **Task:** D.2 · **Spec:** §1.6, §2, §3.1, §8, ADR-0062, ADR-0170, ADR-0171
+**Status:** accepted; amends ADR-0175; amended by ADR-0197 (a second port, 7373) and ADR-0226 (when images get their names) · **Task:** D.2 · **Spec:** §1.6, §2, §3.1, §8, ADR-0062, ADR-0170, ADR-0171
 
 **Context.** The maintainer asked for Perch in a docker instance. Docker meant the four-container team
 deployment; there was nothing to `docker run`. Laptop mode is already everything in one process, so
@@ -9122,6 +9122,80 @@ it would break callbacks people have registered. Merging a backup's files into t
 `scripts/dockerfiles.test.ts`. The window, its failure page and a signal were seen under Xvfb with
 WebKitGTK. `docker compose config` took every sample setting, and `caddy validate` both Caddyfiles. On a Mac
 and on Windows only CI has run it: the click, the message box and the Dock have not been seen there.
+
+## ADR-0226: A release is public when all of it is there, and an installer tries what it installs
+
+**Status:** accepted; amends ADR-0022, ADR-0149 and ADR-0195 · **Task:** code review, releases · **Spec:** §1.3, §2, §8, §9.1, ADR-0058, ADR-0170, ADR-0171
+
+**Context.** ADR-0195 gave the images their names once all of the images were built, which is not once the
+release is: `latest` moved before the binaries, the desktop apps or the signatures existed. Two of the five
+binaries had never been run anywhere, and the npm package could not be run at all. Running the workflow for a
+version that was out replaced its files with a build of another commit. The installers could leave half a file
+where a working perch had been, said "installed" of a binary that does not start on that machine, and took a
+signature that could not be had for a release that has none.
+
+**Decision.**
+
+- **Everything is made first; names come last.** Images are pushed by digest, and the index over the two
+  architectures too: its digest is the hash of what buildx would push, so it needs no tag, not even one that
+  says "candidate". Every binary is run on a machine of its own kind, every image is started and scanned by
+  its digest. (What it is asked is `perch doctor`, which on a new data directory tries a database in memory:
+  it makes none on the disk, and a build without the database's own files is still found out.) Then, in this order: one signature, a draft release with every file, the version's tag on all
+  four images, `latest` and `<major>.<minor>`, the release, and what points at it. The images come before the
+  release because a new `perch init` asks for them by its own version.
+- **A version is one build of one commit.** It is refused before anything is built when it is released, tagged
+  at another commit or an image's tag, and a version's image tag is never moved. What failed is finished with
+  "Re-run failed jobs", which uses what was built. The way out of a release that is wrong is the next one.
+- **One signature over the whole directory** that becomes the release, whatever is in it. The desktop apps'
+  own checksum files, which nothing vouched for, are gone.
+- **No cache.** The layer that takes the distribution's security updates is the same line in every release, so
+  a cached one is the last release's. The price is build time.
+- **What decides or cannot be undone is a script** (`scripts/release.ts`) with tests against stand-ins; the
+  workflow is what waits for what, which is tested as text. `gh` in place of a third party's release action:
+  that job may write to the repository.
+- **A long-lived secret is in one step's environment.** There is one, npm's. A job that has to know whether
+  it is set is given a yes or no.
+- **An installer verifies or stops** (`install.sh`, `install.ps1`, `perch upgrade`). With cosign on the
+  machine, a signature that is missing stops it, as one that does not hold always has: whoever can change a
+  file can leave one out. `PERCH_ALLOW_UNSIGNED=1` and `--allow-unsigned` are for v0.2.0 and older. A server's
+  error is never an unsigned release. Without cosign it is as ADR-0149 has it.
+- **It tries the new one, beside the old one, and replaces it by a rename.** What is asked is `--version`, and
+  the answer has to be the release's: an old, signed file under a new name is not that. Downloads are given up
+  on after thirty seconds of silence and tried four times. The Linux binary stays glibc's and AVX2's; the
+  container image has Bun's baseline build and needs neither, and the installer says so.
+- **`install.ps1` downloads with `curl.exe`**, which every Windows that Bun runs on has: Windows PowerShell's
+  own command has no limit on a transfer that has stopped. It is told of the proxy in Windows' settings, and
+  not to look up revoked certificates, which is how that command goes out. The user's PATH is edited in the
+  registry, unexpanded.
+- **The npm package depends on `bun-pty`** instead of bundling it, since the library for each platform is in
+  that package, and finds its embedded files beside itself. The tarball that was tried is the one published.
+- **The Python SDK is built**, as ADR-0022 decided: a wheel from the committed `openapi.json`, on the release
+  and not on PyPI. CI generates and loads it on every push. It is a tool of the release, and no Python of
+  Perch's own is in it.
+- **Caddy's module has a version**, and the two modules Caddy pins below their fixed versions are replaced, as
+  Hermes' are (ADR-0195).
+
+**Rejected.** A `candidate` tag for the images on trial: somebody would pull it. Refusing a release whose CI
+is not green: the maintainer's sessions push to `main` and release from it (ADR-0065), and the workflow now
+runs what it publishes itself. musl and baseline binaries: the terminal's native library has no musl build,
+and ten more targets would be ten more to run. Checking the signature without cosign (ADR-0149).
+
+**Not done.**
+
+- A patch for an older version, released after a newer one, takes `latest`. Perch supports the newest
+  release only (`SECURITY.md`).
+- The operating systems' own signatures: the desktop apps are still not notarized, nor signed for SmartScreen.
+- Actions are on major tags until Renovate's first run pins them (`docs/ci.md`).
+- `npx perch-dev` runs on the machine's Bun, which reads a `bunfig.toml` and a `.env` where it is started; the
+  binaries do not (ADR-0200).
+
+**Evidence.** `scripts/release.test.ts`, `disclosure-drill.test.ts`, `dockerfiles.test.ts`,
+`repo-invariants.test.ts`; `apps/cli/test/install.test.ts`, `upgrade.test.ts` and `build.test.ts`; and
+`apps/runner/test/identity.test.ts` as root. Joining and naming were run with buildx against a registry on
+one machine, `install.ps1` under PowerShell 7 on Linux up to the registry, `install.sh` against the real
+releases. Not seen yet, because only a release shows it: the workflow on GitHub's machines, the Intel Mac
+among them, GHCR taking an index by its digest, cosign's part, and a draft with every file. The first run of
+it should be a pre-release, which moves nothing people use.
 
 ## ADR-0229: The app may be larger, its first paint may not
 
