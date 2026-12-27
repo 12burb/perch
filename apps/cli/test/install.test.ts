@@ -289,6 +289,17 @@ describe.skipIf(process.platform === "win32")("install.sh (task 4.3)", () => {
     expect(readdirSync(join(taken, "perch"))).toEqual([]);
   });
 
+  test.skipIf(process.getuid?.() === 0)(
+    "a directory that is not theirs is said to be (root may write anywhere)",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "perch-install-"));
+      chmodSync(dir, 0o555);
+      const run = await install({ PERCH_INSTALL_DIR: dir, ...release().env });
+      expect(run.code, run.out).toBe(1);
+      expect(run.out).toContain("choose another place with PERCH_INSTALL_DIR");
+    },
+  );
+
   test("a terminal under Rosetta gets the Apple silicon binary", async () => {
     const dir = mkdtempSync(join(tmpdir(), "perch-install-"));
     const bin = commands({

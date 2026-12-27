@@ -101,7 +101,7 @@ dir="$(cd "$dir" && pwd)"
 [ ! -d "$dir/perch" ] || die "${dir}/perch is a directory, so perch cannot go there; nothing was installed"
 # Beside its place rather than in /tmp: from there the last step would be a copy, which can stop half-way.
 staged="$dir/.perch.new.$$"
-{ : >"$staged"; } 2>/dev/null || die "cannot write to ${dir}; choose another place with PERCH_INSTALL_DIR"
+(: >"$staged") 2>/dev/null || die "cannot write to ${dir}; choose another place with PERCH_INSTALL_DIR"
 
 say "perch: downloading ${asset} ${version}"
 download "${base}/${asset}" "$staged" || die "could not download ${base}/${asset} (${why}); nothing was installed"
