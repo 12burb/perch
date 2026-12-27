@@ -615,6 +615,9 @@ describe("a bot acts for the person who asked it (ADR-0198)", () => {
     await remember("これは鍵です");
     expect(await recalled("что в пятницу и когда?")).toBe("Релиз выходит в пятницу");
     expect(await recalled("リリースはいつですか？")).toBe("リリースは金曜日です");
+    // Read out of a file, with a character in it that no database keeps.
+    await remember("The spare fuse\u0000 is in the drawer");
+    expect(await recalled("fuse")).toBe("The spare fuse\ufffd is in the drawer");
   }, 60_000);
 
   test("with a brain for embedding it is found by what it means, and that is on the ledger", async () => {

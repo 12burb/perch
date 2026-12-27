@@ -34,6 +34,7 @@ import {
 } from "drizzle-orm";
 import { resolveBot } from "./inbox.ts";
 import { mayMove, moved } from "./sessions.ts";
+import { storable, storableText } from "./storable.ts";
 
 const {
   bots,
@@ -273,7 +274,7 @@ export async function finishRun(
       ...(values.outputTokens === undefined ? {} : { outputTokens: values.outputTokens }),
       ...(values.costUsd === undefined ? {} : { costUsd: values.costUsd.toFixed(6) }),
       ...(values.modelId === undefined ? {} : { modelId: values.modelId }),
-      ...(values.error === undefined ? {} : { error: values.error }),
+      ...(values.error === undefined ? {} : { error: storable(values.error) }),
     })
     .where(eq(botRuns.id, id))
     .returning();
@@ -446,9 +447,9 @@ export async function keepMemory(
     .values({
       botId: values.botId,
       scope: values.scope,
-      content: values.content,
+      content: storableText(values.content),
       ...(values.embedding ? { embedding: values.embedding } : {}),
-      ...(values.metadata ? { metadata: values.metadata } : {}),
+      ...(values.metadata ? { metadata: storable(values.metadata) } : {}),
       ...(values.sourceMessageId ? { sourceMessageId: values.sourceMessageId } : {}),
     })
     .returning();
@@ -666,9 +667,15 @@ export async function refusedLately(
   return rows.some((row) => row.status === "refused" && row.error === input.reason);
 }
 
-/** A tool call a bot wants to make and a person has to approve (task 3.6). */
+/**
+ * A tool call a bot wants to make and a person has to approve (task 3.6). What is shown and what is
+ * sent are both the row's, so a character it cannot keep is replaced in all three.
+ */
 export async function insertBotToolCall(db: Db, values: NewBotToolCall): Promise<BotToolCall> {
-  const [row] = await db.insert(botToolCalls).values(values).returning();
+  const [row] = await db
+    .insert(botToolCalls)
+    .values({ ...values, args: storable(values.args) })
+    .returning();
   if (!row) throw new Error("insert bot_tool_calls returned no row");
   return row;
 }
@@ -689,7 +696,7 @@ export async function decideBotToolCall(
       status: values.status,
       decidedAt: new Date(),
       ...(values.decidedBy === undefined ? {} : { decidedBy: values.decidedBy }),
-      ...(values.error === undefined ? {} : { error: values.error }),
+      ...(values.error === undefined ? {} : { error: storable(values.error) }),
       updatedAt: new Date(),
     })
     .where(and(eq(botToolCalls.id, id), eq(botToolCalls.status, "pending")))
@@ -710,7 +717,7 @@ export async function markBotToolCall(
     .update(botToolCalls)
     .set({
       status: values.status,
-      ...(values.error === undefined ? {} : { error: values.error }),
+      ...(values.error === undefined ? {} : { error: storable(values.error) }),
       updatedAt: new Date(),
     })
     .where(eq(botToolCalls.id, id))
