@@ -728,6 +728,9 @@ export class SessionService {
       ...(brain ? { modelProfileId: brain.id } : {}),
       ...(input.engine ? { engine: input.engine } : {}),
       title: `Opened by a bot`,
+      // What it was given to do is the whole of it: nobody is at a keyboard to end the session, and
+      // its ending is what the bot waits for. One without a prompt is left for its owner to use.
+      unattended: input.prompt !== undefined,
       by,
     });
     if (!input.prompt) return { id: session.id, status: session.status };

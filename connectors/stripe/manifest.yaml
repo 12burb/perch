@@ -20,8 +20,11 @@ account_field: id
 webhook_signature: hmac_sha256
 # `Stripe-Signature: t=<seconds>,v1=<hex>` over `<timestamp>.<body>`. The time rides in the same
 # header as the signature, which is what `timestamp_prefix` is for. Five minutes of tolerance is
-# Stripe's own recommendation. The event's id is in the body, not a header.
+# Stripe's own recommendation. The secret is the endpoint's own, `whsec_` included in the key, and the
+# event's id and type are in the body.
 webhook:
+  secret_from: provider
+  secret_hint: the endpoint's Signing secret, which begins with whsec_
   header: stripe-signature
   prefix: "v1="
   encoding: hex
@@ -29,3 +32,5 @@ webhook:
   timestamp_header: stripe-signature
   timestamp_prefix: "t="
   tolerance_s: 300
+  id_path: id
+  event_path: type

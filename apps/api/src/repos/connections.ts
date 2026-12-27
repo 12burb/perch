@@ -166,16 +166,17 @@ export async function getConnection(db: Db, id: string): Promise<Connection | nu
 
 /**
  * What the last use of it said, and the account it speaks as when that is known now. A provider that
- * could not be reached takes nothing back: one that had refused has still refused.
+ * could not be reached takes nothing back: one that had refused has still refused. Answers whether the
+ * state is another than it was, which of several calls that fail at once only the first is told.
  */
 export async function setConnectionStatus(
   db: Db,
   id: string,
   status: ConnectionStatus,
   account?: string,
-): Promise<void> {
+): Promise<boolean> {
   const known: ConnectionMetadata = account ? { account } : {};
-  await db
+  const rows = await db
     .update(connections)
     .set({
       status,
@@ -186,8 +187,11 @@ export async function setConnectionStatus(
       and(
         eq(connections.id, id),
         status === "unreachable" ? eq(connections.status, "active") : undefined,
+        account ? undefined : ne(connections.status, status),
       ),
-    );
+    )
+    .returning({ id: connections.id });
+  return rows.length > 0;
 }
 
 /** After a refresh: a new secret, a new expiry, and the moment it happened. */

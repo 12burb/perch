@@ -31,6 +31,7 @@ export type ProviderRow = components["schemas"]["Provider"];
 export type ConnectionRow = components["schemas"]["Connection"];
 export type ConnectionGrantRow = components["schemas"]["ConnectionGrant"];
 export type ConnectionProviderRow = components["schemas"]["ConnectionProvider"];
+export type WebhookRow = components["schemas"]["Webhook"];
 export type ChannelRow = components["schemas"]["Channel"];
 export type ChannelMemberRow = components["schemas"]["ChannelMember"];
 export type MessageRow = components["schemas"]["Message"];

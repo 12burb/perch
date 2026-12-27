@@ -3113,6 +3113,32 @@
           },
           "callback_url": {
             "type": "string"
+          },
+          "webhook": {
+            "type": "object",
+            "properties": {
+              "secret_from": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "perch",
+                  "provider",
+                  null
+                ]
+              },
+              "secret_hint": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "secret_from",
+              "secret_hint"
+            ]
           }
         },
         "required": [
@@ -3121,7 +3147,8 @@
           "lanes",
           "api_base",
           "token_prefix",
-          "callback_url"
+          "callback_url",
+          "webhook"
         ]
       },
       "Connection": {
@@ -4549,6 +4576,43 @@
             "description": "An id you make for this message, a UUIDv7, so that sending it again is safe: the answer is the message already stored under it. The stored message's id ends with this id's last two groups."
           }
         }
+      },
+      "ThreadFact": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": {},
+          "updated_by": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "user",
+                  "bot"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ]
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "updated_by",
+          "updated_at"
+        ]
       },
       "PatchMessage": {
         "type": "object",
@@ -6571,7 +6635,8 @@
               "session",
               "project",
               "channel",
-              "message"
+              "message",
+              "item"
             ]
           },
           "title": {
@@ -9923,6 +9988,108 @@
           "provider",
           "name",
           "channel_id"
+        ]
+      },
+      "OutboundWebhook": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "url": {
+            "type": "string"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "last_delivery_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "url",
+          "events",
+          "enabled",
+          "last_delivery_at",
+          "last_error",
+          "created_at"
+        ]
+      },
+      "CreateOutboundWebhook": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 2000,
+            "format": "uri"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "work_item.created",
+                "work_item.updated",
+                "work_item.state_changed",
+                "work_item.assigned",
+                "intake.received",
+                "intake.accepted",
+                "intake.declined",
+                "session.created",
+                "session.status",
+                "merge.landed",
+                "merge.failed",
+                "race.decided",
+                "project.created",
+                "project.updated",
+                "project.deleted",
+                "member.added",
+                "member.removed",
+                "member.role_changed",
+                "connection.failed",
+                "budget.warning",
+                "budget.exceeded",
+                "policy.violation"
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 22
+          }
+        },
+        "required": [
+          "url",
+          "events"
+        ]
+      },
+      "PatchOutboundWebhook": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
         ]
       },
       "PushKey": {
@@ -20530,6 +20697,76 @@
         }
       }
     },
+    "/api/threads/{root}/facts": {
+      "get": {
+        "tags": [
+          "messages"
+        ],
+        "summary": "What the bots working in a thread have written down for each other",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "root",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The facts, by key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "facts": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ThreadFact"
+                      }
+                    }
+                  },
+                  "required": [
+                    "facts"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/messages/{message}/thread": {
       "get": {
         "tags": [
@@ -23418,11 +23655,15 @@
                       "items": {
                         "$ref": "#/components/schemas/BotHistoryMessage"
                       }
+                    },
+                    "has_more": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "ok",
-                    "messages"
+                    "messages",
+                    "has_more"
                   ]
                 }
               }
@@ -23486,7 +23727,7 @@
         "tags": [
           "bot-api"
         ],
-        "summary": "A thread, root first",
+        "summary": "A thread: its root, then a page of its replies",
         "security": [
           {
             "bearer": []
@@ -23500,6 +23741,24 @@
             },
             "required": true,
             "name": "ts",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "oldest",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "latest",
             "in": "query"
           },
           {
@@ -23532,11 +23791,15 @@
                       "items": {
                         "$ref": "#/components/schemas/BotHistoryMessage"
                       }
+                    },
+                    "has_more": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "ok",
-                    "messages"
+                    "messages",
+                    "has_more"
                   ]
                 }
               }
@@ -30042,7 +30305,7 @@
         },
         "responses": {
           "201": {
-            "description": "The endpoint, and its secret — null when the key was the provider's own",
+            "description": "The endpoint, and its secret — null when it was the provider's own",
             "content": {
               "application/json": {
                 "schema": {
@@ -30086,6 +30349,16 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation failed",
             "content": {
@@ -30105,6 +30378,320 @@
           "connections"
         ],
         "summary": "Stop answering on an endpoint",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "ws",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Gone"
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/webhooks/outbound": {
+      "get": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Where this workspace's events are posted",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "ws",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The endpoints",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "webhooks": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/OutboundWebhook"
+                      }
+                    }
+                  },
+                  "required": [
+                    "webhooks"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Post events to an address; the secret they are signed with is shown exactly once",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "ws",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOutboundWebhook"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The endpoint, and its secret",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "webhook": {
+                      "$ref": "#/components/schemas/OutboundWebhook"
+                    },
+                    "secret": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "webhook",
+                    "secret"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/webhooks/outbound/{id}": {
+      "patch": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Switch an endpoint off, or on again",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "ws",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchOutboundWebhook"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutboundWebhook"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Stop posting to an address",
         "security": [
           {
             "session": []

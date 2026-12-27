@@ -8,7 +8,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./diff": "./src/unified-diff.ts",
-    "./code-blocks": "./src/code-blocks.ts"
+    "./code-blocks": "./src/code-blocks.ts",
+    "./identifiers": "./src/identifiers.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

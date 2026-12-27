@@ -5,6 +5,7 @@ import type { ActorContext } from "../src/auth/authorize.ts";
 import type { Booted } from "../src/boot.ts";
 import { getChannel } from "../src/repos/channels.ts";
 import { getMessage, messagePage, updateMessageBlocks } from "../src/repos/messages.ts";
+import { upsertThreadFacts } from "../src/repos/threads.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { edit, mentionedHandles, parseBlocks, remove } from "../src/services/messages.ts";
 import { bootTestApp, planOf } from "../src/testing.ts";
@@ -333,6 +334,37 @@ describe("messages (task 2.2)", () => {
     const shown = channelFlow.body.messages.find((m) => m.id === root.body.id);
     expect(shown?.reply_count).toBe(2);
     expect(channelFlow.body.messages.map((m) => m.blocks[0]?.text)).not.toContain("me");
+  });
+
+  test("what the bots of a thread wrote down is read by whoever reads the thread", async () => {
+    const room = (await call(`/api/workspaces/${ws}/channels`, wren.cookie, {
+      method: "POST",
+      json: { type: "private", name: "planning-facts" },
+    })) as { body: { id: string } };
+    const root = (await call(
+      `/api/workspaces/${ws}/channels/${room.body.id}/messages`,
+      wren.cookie,
+      { method: "POST", json: { text: "what do we know?" } },
+    )) as { body: MessageBody };
+    const bot = { type: "bot" as const, id: crypto.randomUUID() };
+    await upsertThreadFacts(
+      booted.db.db,
+      root.body.id,
+      // The chain's own rails are kept in the same place, and are nobody's notes.
+      { deadline: "Friday", "chain.stopped": true },
+      bot,
+    );
+    const facts = (cookie: string, id = root.body.id) => call(`/api/threads/${id}/facts`, cookie);
+    const read = await facts(wren.cookie);
+    expect(read.status).toBe(200);
+    expect(read.body).toEqual({
+      facts: [
+        { key: "deadline", value: "Friday", updated_by: bot, updated_at: expect.any(String) },
+      ],
+    });
+    // Robin is not in that room, so there is no such thread; nor is there one nobody began.
+    expect((await facts(robin.cookie)).status).toBe(404);
+    expect((await facts(wren.cookie, crypto.randomUUID())).status).toBe(404);
   });
 
   test("pins belong to the channel, bookmarks to the person", async () => {

@@ -12,8 +12,9 @@ import { authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { getFile } from "../repos/files.ts";
 import { canReadFile, visibleChannelIds } from "../repos/search.ts";
-import { bodyOf, getFile, isInline, MAX_UPLOAD_BYTES, storeUpload } from "../services/files.ts";
+import { bodyOf, isInline, MAX_UPLOAD_BYTES, storeUpload } from "../services/files.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 
 export const fileSchema = z
@@ -109,9 +110,11 @@ export function registerFiles(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const row = await getFile(deps.db.db, id);
     if (!row) throw PerchError.notFound("file");
     await authorize(c, deps, "files.read", { type: "workspace", id: row.workspaceId });
-    const userId = currentUser(c).id;
+    const { id: userId } = currentUser(c);
     const scope = await visibleChannelIds(deps.db.db, row.workspaceId, userId);
-    if (!(await canReadFile(deps.db.db, row, userId, scope))) throw PerchError.notFound("file");
+    if (!(await canReadFile(deps.db.db, row, { type: "user", id: userId }, scope))) {
+      throw PerchError.notFound("file");
+    }
     return row;
   };
 

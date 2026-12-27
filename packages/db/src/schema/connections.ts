@@ -227,6 +227,36 @@ export type Webhook = typeof webhooks.$inferSelect;
 export type NewWebhook = typeof webhooks.$inferInsert;
 
 /**
+ * An outbound webhook (spec §6 `outbound_webhooks`; ADR-0221): an address a workspace's events are
+ * posted to. Spec §6 gives it a hash of the secret, which can check a signature's secret and never
+ * make a signature, so it is kept as the inbound one is, encrypted.
+ */
+export const outboundWebhooks = pgTable(
+  "outbound_webhooks",
+  {
+    id: id(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    url: text("url").notNull(),
+    /** Names out of the bus catalog, among the ones a webhook may ask for. */
+    events: jsonb("events").$type<string[]>().notNull(),
+    ciphertext: bytea("ciphertext").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    /** Events given up on since the last that arrived; a few in a row switch it off. */
+    failures: integer("failures").notNull().default(0),
+    lastError: text("last_error"),
+    lastDeliveryAt: timestamptz("last_delivery_at"),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    ...timestamps(),
+  },
+  (t) => [index("outbound_webhooks_workspace_idx").on(t.workspaceId)],
+);
+
+export type OutboundWebhook = typeof outboundWebhooks.$inferSelect;
+export type NewOutboundWebhook = typeof outboundWebhooks.$inferInsert;
+
+/**
  * What has already been delivered, so the same delivery twice is one card (task 3.4). A provider
  * that never heard the 200 will send again; the second one is not news.
  */

@@ -38,6 +38,13 @@ const providerSchema = z
      * not here: each one belongs to an endpoint made under `.../webhooks`, whose id is in it.
      */
     callback_url: z.string(),
+    /** What making a webhook endpoint for it takes (ADR-0221). */
+    webhook: z.object({
+      /** Who makes the signing secret: Perch, the provider, or nobody, when it signs nothing. */
+      secret_from: z.enum(["perch", "provider"]).nullable(),
+      /** Where the provider shows a secret of its own. */
+      secret_hint: z.string().nullable(),
+    }),
   })
   .openapi("ConnectionProvider");
 
@@ -524,6 +531,11 @@ export function registerConnections(app: OpenAPIHono<AppEnv>, deps: Deps): void 
           api_base: manifest.api_base,
           token_prefix: manifest.token_prefix,
           callback_url: connections.callback(manifest.id),
+          webhook: {
+            secret_from:
+              manifest.webhook_signature === "none" ? null : manifest.webhook.secret_from,
+            secret_hint: manifest.webhook.secret_hint ?? null,
+          },
         })),
       },
       200,

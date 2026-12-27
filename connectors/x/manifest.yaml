@@ -5,7 +5,8 @@
 # is inside X's `data` envelope.
 #
 # Deliveries from the Account Activity API are signed HMAC-SHA256 over the raw body with the app's
-# consumer secret, base64, behind `sha256=` in `x-twitter-webhooks-signature`.
+# consumer secret, base64, behind `sha256=` in `x-twitter-webhooks-signature`. Before it sends any, X
+# asks the URL to sign a value of its choosing, which Perch does not answer (ADR-0221).
 id: x
 name: X
 summary: Post, read timelines, and hear about activity on an account.
@@ -27,6 +28,8 @@ oauth:
   refresh: true
 webhook_signature: hmac_sha256
 webhook:
+  secret_from: provider
+  secret_hint: the app's API Key Secret (its consumer secret)
   header: x-twitter-webhooks-signature
   prefix: "sha256="
   encoding: base64

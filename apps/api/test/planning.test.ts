@@ -389,6 +389,7 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
     ]);
     // By what it is called, and by its name.
     expect((await list("q=JUST")).items.map((one) => one.id)).toEqual([fresh.id]);
+    expect((await list("q=JUST%00made")).items.map((one) => one.id)).toEqual([fresh.id]);
     expect((await list("q=old-7")).items.map((one) => one.title)).toEqual(["old 7"]);
 
     // Every page once, in every order, whatever shares a value with whatever.

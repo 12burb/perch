@@ -44,10 +44,18 @@ const RESERVED: Record<ReservedEnv, string> = {
  * set a project's variables and everybody's sessions get them, so one that would decide where the
  * next person's credential goes is nobody's to set (ADR-0196).
  */
-export function checkEnvNames(vars: readonly { key: string }[]): void {
+export function checkEnv(vars: readonly { key: string; value: string }[]): void {
   for (const one of vars) {
     if (!ENV_KEY.test(one.key)) {
       throw PerchError.validation(`${one.key} is not a name an environment can carry`);
+    }
+    // No system starts a program with one, so a value like that would stop every session, terminal
+    // and preview of the project. The name is what to say: nobody can read a value back.
+    if (one.value.includes("\0")) {
+      throw PerchError.validation(
+        `the value of ${one.key} has a zero byte in it, which no environment can carry; encode it, as base64 for one`,
+        { key: one.key },
+      );
     }
   }
   const reserved = vars.flatMap(({ key }) => {
@@ -67,7 +75,7 @@ export async function setEnv(
   project: Project,
   vars: readonly { key: string; value: string; source?: ProjectEnvSource | undefined }[],
 ): Promise<EnvEntry[]> {
-  checkEnvNames(vars);
+  checkEnv(vars);
   for (const one of vars) {
     const ciphertext = await deps.vault.encrypt(one.value, aad(project.id, one.key));
     await upsertEnvRow(deps.db, {
@@ -99,7 +107,9 @@ export async function envFor(
   const rows = await listEnvRows(deps.db, project.id);
   const env: Record<string, string> = {};
   for (const row of rows) {
-    env[row.key] = await open(deps, row);
+    const value = await open(deps, row);
+    // From before `checkEnv` refused them: left in, no process with this environment would start.
+    if (!value.includes("\0")) env[row.key] = value;
   }
   return env;
 }

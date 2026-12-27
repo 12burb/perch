@@ -7,8 +7,9 @@
 import type { Db } from "@perch/db";
 import type { SessionFile, SessionFileKind } from "@perch/events";
 import { PerchError } from "../errors.ts";
+import { getFile } from "../repos/files.ts";
 import { canReadFile, visibleChannelIds } from "../repos/search.ts";
-import { bodyOf, getFile } from "./files.ts";
+import { bodyOf } from "./files.ts";
 
 /** The pictures every model that looks at pictures takes. */
 const PICTURES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
@@ -51,7 +52,7 @@ export async function filesOfTurn(
     const row = UUID.test(id) ? await getFile(deps.db, id) : null;
     const theirs =
       row?.workspaceId === input.workspaceId &&
-      (await canReadFile(deps.db, row, input.userId, scope));
+      (await canReadFile(deps.db, row, { type: "user", id: input.userId }, scope));
     if (!row || !theirs) {
       throw PerchError.validation(`there is no file ${id} to attach`, { attachment: id });
     }

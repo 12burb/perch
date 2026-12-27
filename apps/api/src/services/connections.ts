@@ -1007,7 +1007,7 @@ export class ConnectionsService {
       const fresher = await this.refreshed(manifest, row, pair);
       if (fresher !== null || !hasRunOut(row)) return fresher ?? pair.access;
       // Nothing to renew it with, or nobody to renew it as: the provider would only say no to it.
-      if (row.status !== "expired") await setConnectionStatus(this.deps.db, row.id, "expired");
+      await this.lost(row, "expired", "it has run out and cannot be renewed");
       throw PerchError.upstream(
         `this ${manifest.name} sign-in has run out and cannot be renewed; connect it again in Settings, Connections`,
         { reason: "expired" },
@@ -1056,7 +1056,21 @@ export class ConnectionsService {
 
   /** It did not work, and the state says which of the two it was: a no, or no answer. */
   async failed(row: Connection, error: unknown): Promise<void> {
-    await setConnectionStatus(this.deps.db, row.id, isRefusal(error) ? "invalid" : "unreachable");
+    if (isRefusal(error)) await this.lost(row, "invalid", "the provider refused it");
+    else await setConnectionStatus(this.deps.db, row.id, "unreachable");
+  }
+
+  /**
+   * It is no use until somebody connects it again, which is told once, by whoever noticed first: to
+   * the audit log, and to a webhook that asked (ADR-0221). `why` is ours, never the provider's words.
+   */
+  private async lost(row: Connection, state: "invalid" | "expired", why: string): Promise<void> {
+    if (!(await setConnectionStatus(this.deps.db, row.id, state))) return;
+    await this.deps.bus.publish(
+      "connection.failed",
+      { workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider, error: why },
+      { ...SYSTEM, topics: topicsOf(row) },
+    );
   }
 
   /**

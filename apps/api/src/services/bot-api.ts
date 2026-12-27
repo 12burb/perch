@@ -41,6 +41,7 @@ import {
   getMessage,
   insertMessage,
   listMessages,
+  lockMessage,
   softDeleteMessage,
   updateMessageBlocks,
 } from "../repos/messages.ts";
@@ -51,7 +52,7 @@ import { findMembership } from "../repos/workspaces.ts";
 import { type BotsService, mentionsIn } from "./bots.ts";
 import type { ConnectionsService } from "./connections.ts";
 import type { McpGateway } from "./mcp.ts";
-import { spokenBlocks } from "./messages.ts";
+import { requireReadableFiles, spokenBlocks } from "./messages.ts";
 import { getProject } from "./projects.ts";
 import type { SessionService } from "./sessions.ts";
 import { hashToken } from "./tokens.ts";
@@ -100,6 +101,9 @@ export type BotApiDeps = {
 
 /** Who is calling: the bot, the token it used, and what that token may do. */
 export type BotCaller = { bot: Bot; token: BotToken; scopes: BotScope[] };
+
+/** Which page of a channel or a thread: up to 200 messages, between two of them. */
+export type PageOf = { limit?: number; oldest?: string; latest?: string };
 
 export function botTokenValue(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
@@ -223,13 +227,16 @@ export class BotApiService {
       if (!root || root.channelId !== channel.id) throw PerchError.notFound("message");
       threadRootId = root.threadRootId ?? root.id;
     }
-    const message = await insertMessage(this.deps.db, {
-      workspaceId: channel.workspaceId,
-      channelId: channel.id,
-      threadRootId,
-      authorType: "bot",
-      authorId: caller.bot.id,
-      blocks: input.blocks,
+    const message = await this.deps.db.transaction(async (tx) => {
+      await this.requireFiles(tx, caller, input.blocks);
+      return insertMessage(tx, {
+        workspaceId: channel.workspaceId,
+        channelId: channel.id,
+        threadRootId,
+        authorType: "bot",
+        authorId: caller.bot.id,
+        blocks: input.blocks,
+      });
     });
     await this.deps.bus.publish(
       "message.created",
@@ -244,6 +251,22 @@ export class BotApiService {
       { actor: { type: "bot", id: caller.bot.id }, meta: {} },
     );
     return message;
+  }
+
+  /** A bot posts what it uploaded itself, or what was said in a channel it is in (ADR-0221). */
+  private requireFiles(
+    tx: Db,
+    caller: BotCaller,
+    blocks: MessageBlock[],
+    already?: MessageBlock[],
+  ): Promise<void> {
+    return requireReadableFiles(tx, {
+      workspaceId: caller.bot.workspaceId,
+      blocks,
+      already,
+      author: { type: "bot", id: caller.bot.id },
+      channels: async () => (await installsOf(tx, caller.bot.id)).map((one) => one.channelId),
+    });
   }
 
   /** Its own messages only: a bot may not rewrite what somebody else said. */
@@ -263,9 +286,11 @@ export class BotApiService {
     blocks: MessageBlock[],
   ): Promise<Message> {
     const message = await this.ownMessage(caller, messageId);
-    const updated = await updateMessageBlocks(this.deps.db, message, blocks, {
-      type: "bot",
-      id: caller.bot.id,
+    const updated = await this.deps.db.transaction(async (tx) => {
+      const current = await lockMessage(tx, message.id);
+      if (!current) return null;
+      await this.requireFiles(tx, caller, blocks, current.blocks);
+      return updateMessageBlocks(tx, message, blocks, { type: "bot", id: caller.bot.id });
     });
     // Deleted between the read and the write: there is nothing of the bot's left to change.
     if (!updated) throw PerchError.notFound("message");
@@ -298,26 +323,49 @@ export class BotApiService {
 
   async history(
     caller: BotCaller,
-    input: { channelId: string; limit?: number; oldest?: string; latest?: string },
-  ): Promise<Message[]> {
+    input: { channelId: string } & PageOf,
+  ): Promise<{ messages: Message[]; hasMore: boolean }> {
     const channel = await this.channelFor(caller, input.channelId);
-    const rows = await listMessages(this.deps.db, channel.id, caller.bot.id, {
-      ...(input.limit ? { limit: input.limit } : {}),
+    return this.page(caller, channel.id, input);
+  }
+
+  /**
+   * A page, oldest first, and whether there is more in the direction it was read: backwards from the
+   * newest or from `latest`, or forwards from `oldest` when only that is given.
+   */
+  private async page(
+    caller: BotCaller,
+    channelId: string,
+    input: PageOf & { threadRootId?: string },
+  ): Promise<{ messages: Message[]; hasMore: boolean }> {
+    const limit = input.limit ?? 50;
+    const rows = await listMessages(this.deps.db, channelId, caller.bot.id, {
+      limit: limit + 1,
+      ...(input.threadRootId ? { threadRootId: input.threadRootId } : {}),
       ...(input.oldest ? { after: input.oldest } : {}),
       ...(input.latest ? { before: input.latest } : {}),
     });
-    return rows;
+    if (rows.length <= limit) return { messages: rows, hasMore: false };
+    const forwards = Boolean(input.oldest) && !input.latest;
+    return { messages: forwards ? rows.slice(0, limit) : rows.slice(-limit), hasMore: true };
   }
 
-  async replies(caller: BotCaller, input: { ts: string; limit?: number }): Promise<Message[]> {
-    const root = await getMessage(this.deps.db, input.ts);
+  /** A thread: the message that began it, then a page of its replies. */
+  async replies(
+    caller: BotCaller,
+    input: { ts: string } & PageOf,
+  ): Promise<{ messages: Message[]; hasMore: boolean }> {
+    const said = await getMessage(this.deps.db, input.ts);
+    if (!said) throw PerchError.notFound("message");
+    const channel = await this.channelFor(caller, said.channelId);
+    // A thread is one deep, so a reply's own thread is its root's.
+    const root = said.threadRootId ? await getMessage(this.deps.db, said.threadRootId) : said;
     if (!root) throw PerchError.notFound("message");
-    const channel = await this.channelFor(caller, root.channelId);
-    const rows = await listMessages(this.deps.db, channel.id, caller.bot.id, {
-      threadRootId: root.threadRootId ?? root.id,
-      ...(input.limit ? { limit: input.limit } : {}),
+    const { messages, hasMore } = await this.page(caller, channel.id, {
+      ...input,
+      threadRootId: root.id,
     });
-    return [root, ...rows.filter((one) => one.id !== root.id)];
+    return { messages: [root, ...messages], hasMore };
   }
 
   /**

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Db, schema } from "@perch/db";
 import { createVault, generateMasterKey, type Vault } from "@perch/vault";
-import { and, eq } from "drizzle-orm";
+import { and, eq, getTableName, is } from "drizzle-orm";
+import { type AnyPgColumn, getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import { type Booted, boot } from "../src/boot.ts";
 import { loadEnv } from "../src/env.ts";
 import { silentLogger } from "../src/logging.ts";
@@ -17,7 +18,7 @@ import { getWorkItem, insertWorkItem } from "../src/repos/work.ts";
 import { INTERRUPTED } from "../src/services/bots.ts";
 import { decryptDeployKey, getOrCreateDeployKey } from "../src/services/deploy-keys.ts";
 import { publicKey } from "../src/services/push.ts";
-import { lookAtKey } from "../src/services/sealed.ts";
+import { lookAtKey, SEALED } from "../src/services/sealed.ts";
 import { completeSetup } from "../src/services/setup.ts";
 import { whyNotStarted } from "../src/startup.ts";
 import { bootTestApp, sessionIs, TEST_ADMIN } from "../src/testing.ts";
@@ -422,6 +423,15 @@ describe("a master key that opens nothing", () => {
     // It is said once.
     await (await start()).close();
   }, 120_000);
+
+  test("whatever is sealed in the database is looked at", () => {
+    const sealed = Object.values(schema)
+      .filter((one) => is(one, PgTable))
+      .flatMap((table) => getTableConfig(table).columns)
+      .filter((column) => column.getSQLType() === "bytea");
+    const name = (column: AnyPgColumn) => `${getTableName(column.table)}.${column.name}`;
+    expect(sealed.map(name).sort()).toEqual(SEALED.map(([, column]) => name(column)).sort());
+  });
 
   test("a Perch with nothing sealed in it takes a new key without a word", async () => {
     const empty = {

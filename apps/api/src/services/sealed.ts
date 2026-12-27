@@ -15,7 +15,15 @@ import { type Env, EnvError } from "../env.ts";
 import { sealedPushKey } from "./push.ts";
 import { getSetting, setSetting } from "./setup.ts";
 
-const { connections, deployKeys, oauthClients, projectEnv, providerCredentials, webhooks } = schema;
+const {
+  connections,
+  deployKeys,
+  oauthClients,
+  outboundWebhooks,
+  projectEnv,
+  providerCredentials,
+  webhooks,
+} = schema;
 
 /** Keys an operator has said are gone for good, so what they sealed keeps no Perch from starting. */
 const LOST_KEYS = "vault.lost_keys";
@@ -24,10 +32,12 @@ const LOST_KEYS = "vault.lost_keys";
 const keyIdOf = (column: AnyPgColumn) =>
   sql<string>`encode(substring(${column} from 4 for 8), 'hex')`;
 
-const SEALED: readonly (readonly [PgTable, AnyPgColumn])[] = [
+/** Every column the vault seals; `restart.test.ts` holds this against the schema. */
+export const SEALED: readonly (readonly [PgTable, AnyPgColumn])[] = [
   [connections, connections.ciphertext],
   [oauthClients, oauthClients.ciphertextSecret],
   [webhooks, webhooks.ciphertext],
+  [outboundWebhooks, outboundWebhooks.ciphertext],
   [providerCredentials, providerCredentials.ciphertext],
   [deployKeys, deployKeys.privateKeyCiphertext],
   [projectEnv, projectEnv.ciphertext],

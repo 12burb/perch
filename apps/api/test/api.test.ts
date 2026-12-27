@@ -31,6 +31,97 @@ afterAll(async () => {
   await booted.close();
 });
 
+const WS = "/api/workspaces/{ws}";
+const PROJECT = `${WS}/projects/{p}`;
+
+/** Spec §7.1's REST resources, written out, in its order. better-auth's and the ones that are not
+ * JSON (`/p/…`, `/hooks/…`, `/v1`, `/mcp`) are not in the document. */
+const SPEC_PATHS = [
+  "/api/me",
+  "/api/me/tokens",
+  "/api/workspaces",
+  `${WS}/members`,
+  `${WS}/invites`,
+  "/api/invites/{token}/accept",
+  `${WS}/projects`,
+  `${WS}/projects/clone`,
+  `${PROJECT}/env`,
+  `${WS}/runners`,
+  `${WS}/runners/{runner}/ports`,
+  `${WS}/files`,
+  "/api/files/{id}",
+  "/api/files/{id}/preview",
+  `${WS}/channels`,
+  `${WS}/channels/{channel}/members`,
+  `${WS}/channels/{channel}/messages`,
+  "/api/messages/{m}",
+  "/api/messages/{m}/reactions",
+  "/api/messages/{m}/thread",
+  "/api/threads/{root}/facts",
+  `${WS}/search`,
+  `${WS}/bots`,
+  `${WS}/bots/{bot}/install`,
+  `${WS}/bots/{bot}/test`,
+  `${WS}/bots/{bot}/runs`,
+  `${WS}/bots/{bot}/tokens`,
+  `${WS}/credentials`,
+  `${WS}/model-profiles`,
+  `${WS}/models`,
+  `${WS}/virtual-keys`,
+  `${WS}/usage`,
+  `${PROJECT}/sessions`,
+  "/api/sessions/{s}/turns",
+  "/api/sessions/{s}/permissions/{id}",
+  "/api/sessions/{s}/cancel",
+  "/api/sessions/{s}/events",
+  "/api/sessions/{s}/diff",
+  "/api/sessions/{s}/diff/apply",
+  "/api/sessions/{s}/checkpoints/{turn}/restore",
+  "/api/sessions/{s}/share",
+  `${WS}/connections`,
+  `${WS}/connections/start`,
+  "/api/connect/callback/{provider}",
+  `${WS}/connections/{id}/test`,
+  `${WS}/connections/{id}/grants`,
+  `${WS}/oauth-clients`,
+  `${WS}/mcp-servers`,
+  "/.well-known/oauth-client-metadata.json",
+  `${PROJECT}/previews`,
+  `${PROJECT}/previews/{port}/share`,
+  "/api/preview-shares/{id}",
+  `${PROJECT}/work-items`,
+  "/api/work-items/{id}",
+  "/api/work-items/{id}/start-session",
+  "/api/work-items/{id}/intake/accept",
+  "/api/work-items/{id}/intake/decline",
+  `${PROJECT}/cycles`,
+  `${PROJECT}/modules`,
+  `${WS}/views`,
+  `${PROJECT}/intake`,
+  "/api/inbox",
+  "/api/inbox/{id}/resolve",
+  "/api/inbox/{id}/snooze",
+  `${WS}/policy`,
+  `${PROJECT}/policy`,
+  `${WS}/policy/evaluate`,
+  `${WS}/webhooks/inbound`,
+  `${WS}/webhooks/outbound`,
+  "/api/admin/settings",
+  "/api/admin/audit",
+  "/api/admin/backup",
+  "/api/health",
+  "/api/version",
+];
+
+/** The ones that are somewhere else, or (null) not built: ADR-0221 records each. */
+const MOVED: Record<string, string | null> = {
+  "/api/messages/{m}": `${WS}/messages/{m}`,
+  "/api/messages/{m}/reactions": `${WS}/messages/{m}/reactions`,
+  "/api/messages/{m}/thread": `${WS}/messages/{m}/thread`,
+  "/api/sessions/{s}/share": null,
+  [`${WS}/webhooks/inbound`]: `${WS}/webhooks`,
+};
+
 describe("apps/api skeleton (task 0.7)", () => {
   test("GET /api/health is typed end to end through the generated client", async () => {
     const { data, error, response } = await client().GET("/api/health");
@@ -69,6 +160,20 @@ describe("apps/api skeleton (task 0.7)", () => {
     ) as Record<string, unknown>;
     doc.servers = [{ url: "/" }];
     expect(committed).toEqual(doc);
+  });
+
+  test("every resource spec §7.1 names is there, or an ADR says where it went", async () => {
+    const { paths } = (await (await booted.app.request("/api/openapi.json")).json()) as {
+      paths: Record<string, unknown>;
+    };
+    /** A path without the names of its parameters, which are nobody's contract. */
+    const shape = (path: string) => path.replace(/\{[^}]+\}/g, "{}");
+    const served = new Set(Object.keys(paths).map(shape));
+    const missing = SPEC_PATHS.filter((path) => !served.has(shape(path)));
+    expect(missing).toEqual(Object.keys(MOVED));
+    for (const [path, now] of Object.entries(MOVED)) {
+      if (now) expect(served.has(shape(now)), `${path} is at ${now}`).toBe(true);
+    }
   });
 
   test("errors use the §7.8 shape with a request id; unknown routes are not_found", async () => {
@@ -204,8 +309,7 @@ describe("apps/api skeleton (task 0.7)", () => {
     const unread = Object.keys(booted.env).filter(
       (key) => !new RegExp(`[.?]${key}\\b|\\b${key}\\b[^:]*\\} = `).test(code),
     );
-    // But for the data directory, which env.ts asks itself: the key and the files are under it.
-    expect(unread).toEqual(["dataDir"]);
+    expect(unread).toEqual([]);
 
     // And the file operators copy offers none of them.
     const example = readFileSync(resolve(src, "..", "..", "..", ".env.example"), "utf8");

@@ -69,7 +69,7 @@ export type DbManifest = z.infer<typeof dbSchema>;
  * signature verification"; task 3.4). Three shapes cover every provider Perch ships:
  *
  * - GitHub: `X-Hub-Signature-256: sha256=<hex>` over the raw body;
- * - Vercel: `x-vercel-signature: <hex>` over the raw body, no prefix;
+ * - Vercel: `x-vercel-signature: <hex>` over the raw body, no prefix, with SHA-1;
  * - Clerk (Svix): `svix-signature: v1,<base64>` over `<id>.<timestamp>.<body>`, with the id and
  *   the timestamp in their own headers and a tolerance either side of now.
  *
@@ -80,14 +80,15 @@ export type DbManifest = z.infer<typeof dbSchema>;
  * `jws_hs256` for Netlify's signed JWT.
  */
 /**
- * The signature schemes a manifest can name. `hmac_sha256` is the common one; `ed25519` is
- * Discord's, where the key belongs to the provider rather than to Perch; `shared_secret` is the
+ * The signature schemes a manifest can name. `hmac_sha256` is the common one, and `hmac_sha1` the same
+ * with the older hash, which is Vercel's; `ed25519` is Discord's, where the key belongs to the provider rather than to Perch; `shared_secret` is the
  * providers who simply send the secret back in a header (Cloudflare's `cf-webhook-auth`, Google's
  * `X-Goog-Channel-Token`), which proves who sent it and says nothing about the body; `jws_hs256` is
  * Netlify's signed JWT carrying the body's SHA-256.
  */
 export const SIGNATURE_KINDS = [
   "hmac_sha256",
+  "hmac_sha1",
   "ed25519",
   "shared_secret",
   "jws_hs256",
@@ -95,8 +96,26 @@ export const SIGNATURE_KINDS = [
 ] as const;
 export type SignatureKind = (typeof SIGNATURE_KINDS)[number];
 
+/** A dotted path into the body, or several of them, best first. */
+const bodyPath = z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional();
+
 const webhookSchema = z
   .object({
+    /**
+     * Who makes the secret. `perch` generates one to paste into the provider's own field; `provider`
+     * is one that shows a signing secret of its own and has no such field, so it is pasted into Perch
+     * (ADR-0221). An `ed25519` key is always the provider's.
+     */
+    secret_from: z.enum(["perch", "provider"]).default("perch"),
+    /** What the provider calls that secret and where it shows it, for whoever has to find it. */
+    secret_hint: z.string().max(200).optional(),
+    /**
+     * How the secret's text becomes the HMAC key. Most sign with the text itself, a `whsec_` in front
+     * of it included; Svix's is base64 behind that prefix.
+     */
+    secret_encoding: z.enum(["text", "base64"]).default("text"),
+    /** What stands in front of a base64 secret and is not part of it. */
+    secret_prefix: z.string().default(""),
     /** The header carrying the signature. */
     header: z.string().min(1).default("x-hub-signature-256"),
     /** What the signature is prefixed with, when it is. `sha256=` for GitHub, `v1,` for Svix. */
@@ -109,12 +128,26 @@ const webhookSchema = z
     signed: z.string().default("{body}"),
     /**
      * The header carrying the delivery's own id, which is how a replay is spotted. Absent when the
-     * provider does not put one in a header — Slack's event id is in the body — and then a
-     * delivery cannot be recognised as one Perch has already had (task 3.11).
+     * provider does not put one in a header; `id_path` then says where in the body it is.
      */
     id_header: z.string().optional(),
-    /** The header naming what happened, which is what a card is titled with. Absent for the same reason. */
+    /** The header naming what happened, which is what a card is titled with. */
     event_header: z.string().optional(),
+    /**
+     * Where the same two are in the body, for a provider that names them there: Stripe's `id` and
+     * `type`, Slack's `event_id` and `event.type`. Read once the delivery has been verified, and only
+     * for what no header said.
+     */
+    id_path: bodyPath,
+    event_path: bodyPath,
+    /**
+     * A delivery that asks for a value back before the provider sends anything else: the event it is
+     * called and where the value is. Slack's `url_verification` and its `challenge`.
+     */
+    challenge: z
+      .object({ event: z.string().min(1), path: z.string().min(1) })
+      .strict()
+      .optional(),
     /**
      * The header carrying the time it was signed, when the scheme signs one. Some providers put it
      * in the signature header itself as a list — Stripe sends `t=<ts>,v1=<hex>` — and then this
@@ -253,6 +286,8 @@ export function parseManifest(source: string): Manifest {
       "webhook.encoding: must be hex when webhook_signature is ed25519",
     ]);
   }
+  // Nobody else can hold the private half, so this one is never Perch's to make.
+  if (data.webhook_signature === "ed25519") data.webhook.secret_from = "provider";
   if (data.auth.includes("oauth2") && !data.oauth) {
     throw new ManifestError("a manifest with the oauth2 lane needs an oauth block", [
       "oauth: required when auth includes oauth2",
@@ -373,10 +408,9 @@ export function accountFrom(
 }
 
 /**
- * Whether the key that checks a delivery is the provider's rather than one Perch generates. Ed25519
- * is asymmetric: Discord signs with a private key nobody else has and publishes the public half, so
- * making an endpoint for it means pasting that half in rather than pasting a secret out (task 3.25).
+ * Whether the secret that checks a delivery is the provider's rather than one Perch generates, so that
+ * making an endpoint means pasting it in rather than pasting one out (task 3.25, ADR-0221).
  */
-export function keyIsTheProviders(manifest: Pick<Manifest, "webhook_signature">): boolean {
-  return manifest.webhook_signature === "ed25519";
+export function secretIsTheProviders(manifest: Pick<Manifest, "webhook">): boolean {
+  return manifest.webhook.secret_from === "provider";
 }

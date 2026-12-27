@@ -6,12 +6,13 @@
  * What comes back out is deliberately dull: everything downloads as an attachment except the image
  * types a browser can draw without running anything, and nothing is ever sniffed (ADR-0093).
  */
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { Db, FileRow, MessageBlock } from "@perch/db";
+import type { Db, FileRow } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, eq, inArray, isNull } from "drizzle-orm";
 import { PerchError } from "../errors.ts";
+import type { Logger } from "../logging.ts";
+import { deleteFileRow, releasedFiles, releaseFiles, unsaidFiles } from "../repos/files.ts";
 
 const { files } = schema;
 
@@ -94,40 +95,46 @@ export async function storeUpload(deps: FileDeps, input: UploadInput): Promise<F
   return row;
 }
 
-export async function getFile(db: Db, id: string): Promise<FileRow | null> {
-  const [row] = await db
-    .select()
-    .from(files)
-    .where(and(eq(files.id, id), isNull(files.deletedAt)))
-    .limit(1);
-  return row ?? null;
-}
-
-/** The file ids a message's blocks point at, in the order the blocks are in. */
-export function fileIdsIn(rows: { blocks: MessageBlock[] }[]): string[] {
-  const ids: string[] = [];
-  for (const row of rows) {
-    for (const block of row.blocks) {
-      if (block.type !== "file") continue;
-      if (!ids.includes(block.fileId)) ids.push(block.fileId);
-    }
-  }
-  return ids;
-}
-
-/** The files a page of messages points at, for the client to draw without asking again. */
-export async function filesByIds(db: Db, ids: string[]): Promise<Map<string, FileRow>> {
-  const out = new Map<string, FileRow>();
-  if (ids.length === 0) return out;
-  const rows = await db
-    .select()
-    .from(files)
-    .where(and(inArray(files.id, ids), isNull(files.deletedAt)));
-  for (const row of rows) out.set(row.id, row);
-  return out;
-}
-
 /** The bytes, as something a Response can stream. */
 export function bodyOf(deps: FileDeps, row: FileRow): ReturnType<typeof Bun.file> {
   return Bun.file(pathOf(deps, row.storageKey));
+}
+
+/** How long an upload may wait for a message: long enough for a draft somebody comes back to. */
+export const UNPOSTED_KEPT_MS = 7 * 24 * 60 * 60_000;
+
+const SWEEP_BATCH = 500;
+
+/**
+ * Takes away what nobody can read any more: uploads that no message went on to have, and the bytes
+ * of every file that was let go of. The row goes last, so bytes that could not be removed (a disk
+ * that is read-only for a night) are tried again tomorrow.
+ */
+export async function sweepFiles(
+  deps: FileDeps & { log: Logger },
+  now = new Date(),
+): Promise<number> {
+  const { db } = deps.db;
+  const before = new Date(now.getTime() - UNPOSTED_KEPT_MS);
+  for (;;) {
+    const unposted = await unsaidFiles(db, before, SWEEP_BATCH);
+    // None let go of, though there were some: each has a message by now.
+    if ((await releaseFiles(db, unposted)).length === 0) break;
+  }
+  let removed = 0;
+  let after: string | null = null;
+  for (;;) {
+    const page = await releasedFiles(db, after, SWEEP_BATCH);
+    for (const row of page) {
+      try {
+        await rm(pathOf(deps, row.storageKey), { force: true });
+        await deleteFileRow(db, row.id);
+        removed += 1;
+      } catch (error) {
+        deps.log.warn({ err: error, fileId: row.id }, "a deleted file could not be removed");
+      }
+    }
+    after = page.at(-1)?.id ?? null;
+    if (!after) return removed;
+  }
 }

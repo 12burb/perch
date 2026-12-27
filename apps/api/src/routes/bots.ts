@@ -944,6 +944,11 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         ? { expiresAt: new Date(Date.now() + body.expires_in_days * 86_400_000) }
         : {}),
     });
+    await deps.bus.publish(
+      "bot.token_created",
+      { workspaceId: ws, botId: bot.id, tokenId: row.id, scopes: row.scopes },
+      actorOf(c),
+    );
     return c.json({ token, row: tokenBody({ token: row, maker: user, makerHere: true }) }, 201);
   });
 
@@ -953,6 +958,11 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     // A token acts as the bot, so it is the owner's to mint — or an admin's (ADR-0112, revised).
     const bot = await mine(c, ws, id);
     if (!(await revokeBotToken(deps.db.db, bot.id, token))) throw PerchError.notFound("token");
+    await deps.bus.publish(
+      "bot.token_revoked",
+      { workspaceId: ws, botId: bot.id, tokenId: token },
+      actorOf(c),
+    );
     return c.body(null, 204);
   });
 

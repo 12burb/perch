@@ -13,7 +13,7 @@ A directory, with a name that sorts: `perch-2026-09-16T03-00-00Z`, readable by i
 | In it | What |
 |---|---|
 | `database.jsonl.gz` | every row Perch keeps, as JSON lines — a header, then one line per row, table by table |
-| `files/` | the files directory (`PERCH_FILES_DIR`), as it was |
+| `files/` | the files directory (`PERCH_FILES_DIR`), as it was; a file whose last message was deleted goes from it at 02:30 UTC ([`chat.md`](chat.md#files)) |
 | `projects.tar.gz` | the project working copies, added by the supervisor a little later (team mode) |
 | `pglite.tar.gz` | laptop mode only: the PGlite data directory byte for byte, the fastest way back for `perch restore` |
 | `master.key` | the vault key — **only** when `PERCH_BACKUP_INCLUDE_KEY=on` (or `perch backup --include-key`) |
@@ -111,7 +111,8 @@ PERCH_MASTER_KEY_LOST=on perch dev          # or PERCH_MASTER_KEY_LOST=on in .en
 ```
 
 Everything else is kept. Connections and model keys that no longer open are marked **Not accepted** and are
-entered again, a project's variables and webhook secrets too; the deploy key is a new one, to be added to your
+entered again, a project's variables and webhook secrets too (an outbound webhook is switched off at its next
+event, and is made again); the deploy key is a new one, to be added to your
 repositories, and phones and browsers have to turn notifications on again. When only some of the
 credentials open, because a key was lost once before, Perch starts and marks the others.
 

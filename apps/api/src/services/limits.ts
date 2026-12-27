@@ -4,6 +4,14 @@
  */
 import { z } from "zod";
 
+/**
+ * What somebody typed or pasted to look for. A copy out of a terminal or a binary file can hold a zero
+ * byte, which neither Postgres nor a program's argument takes; nothing is ever found by one.
+ */
+export function lookedFor(typed: string): string {
+  return typed.replaceAll("\0", " ");
+}
+
 export const messageText = z.string().max(100_000);
 export const searchQuery = z.string().min(1).max(200);
 export const engineId = z.string().min(1).max(64);

@@ -13,6 +13,7 @@
  * person has said that has not arrived yet (`outbox.ts`).
  */
 import "@perch/ui/i18n/chat";
+import { identifiersIn } from "@perch/events/identifiers";
 import { Badge, BotBadge, Button, t } from "@perch/ui";
 import { type BlockAct, type BlockDrafts, BlockRenderer, type ChatBlock } from "@perch/ui/blocks";
 import { ChainHeader, type ChainHop } from "@perch/ui/chain";
@@ -87,26 +88,6 @@ function message(error: unknown): string {
   return error instanceof RequestFailed ? error.message : t("common.error");
 }
 
-/**
- * Perch identifiers in a line — `session:8f2c`, `project:NEST`, `channel:general`, `message:<id>`
- * and their `perch://` longhand. Kept in step with `identifiersIn` in the api's unfurl service,
- * which is the side that decides what any of them resolve to.
- */
-export function identifiersIn(text: string): string[] {
-  const found: string[] = [];
-  const patterns = [
-    /(?:^|[\s(<])(session|project|channel|message):([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})/g,
-    /perch:\/\/(session|project|channel|message)\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})/g,
-  ];
-  for (const pattern of patterns) {
-    for (const match of text.matchAll(pattern)) {
-      const identifier = `${(match[1] ?? "").toLowerCase()}:${match[2] ?? ""}`;
-      if (!found.includes(identifier)) found.push(identifier);
-    }
-  }
-  return found;
-}
-
 /** How many identifiers the api resolves in one ask. */
 const MAX_IDENTIFIERS = 20;
 
@@ -118,7 +99,7 @@ function identifiersOf(rows: readonly MessageRow[]): string[] {
   const found = new Set<string>();
   for (const row of [...rows].sort((a, b) => (a.id < b.id ? 1 : -1))) {
     for (const block of row.blocks) {
-      for (const identifier of identifiersIn(String(block.text ?? ""))) {
+      for (const { identifier } of identifiersIn(String(block.text ?? ""))) {
         found.add(identifier);
         if (found.size === MAX_IDENTIFIERS) return [...found];
       }
@@ -139,7 +120,7 @@ export type UnfurlCard = {
 function Unfurls(props: { row: MessageRow; cards: Map<string, UnfurlCard> }) {
   const found = props.row.blocks
     .flatMap((block) => identifiersIn(String(block.text ?? "")))
-    .map((identifier) => props.cards.get(identifier))
+    .map(({ identifier }) => props.cards.get(identifier))
     .filter((card): card is UnfurlCard => Boolean(card));
   if (found.length === 0) return null;
   return (
@@ -1930,7 +1911,7 @@ function WebhookCard(props: { block: Record<string, unknown> }) {
     >
       <div className="flex flex-wrap items-center gap-2">
         <Badge>{provider}</Badge>
-        <span className="text-sm text-fg-muted">{event}</span>
+        {event === title ? null : <span className="text-sm text-fg-muted">{event}</span>}
         <span className="font-medium">{title}</span>
       </div>
       {text ? <p className="whitespace-pre-wrap break-words text-sm">{text}</p> : null}

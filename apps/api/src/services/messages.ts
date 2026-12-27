@@ -11,6 +11,7 @@ import { messageBlocksSchema } from "@perch/db";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import { findMember, isBotChat, unreadCounts } from "../repos/channels.ts";
+import { fileIdsIn, holdFiles } from "../repos/files.ts";
 import { resolveRef } from "../repos/inbox.ts";
 import {
   addMentions,
@@ -22,6 +23,7 @@ import {
   listBookmarks,
   listEdits,
   listMessages,
+  lockMessage,
   type MessageRow,
   markRead,
   markThreadRead,
@@ -34,8 +36,7 @@ import {
   unpinMessage,
   usersByHandle,
 } from "../repos/messages.ts";
-import { visibleChannelIds } from "../repos/search.ts";
-import { fileIdsIn, filesByIds } from "./files.ts";
+import { canReadFile, visibleChannelIds } from "../repos/search.ts";
 import { tellResolved } from "./inbox.ts";
 
 export type MessageDeps = { db: { db: Db }; bus: Bus };
@@ -140,21 +141,33 @@ export async function requireWriteable(
 }
 
 /**
- * A `file` block may only point at a file of this workspace (task 2.3). Ids are guessable in the
- * sense that any uuid is; the check is what stops one workspace naming another's upload.
+ * A `file` block points at a file its author can read, in this workspace (task 2.3, ADR-0094). A file
+ * is as private as where it was said, so saying one again would otherwise hand it to whoever knows its
+ * id. What the message has already is its own to keep. Within the transaction that writes the message,
+ * which holds the files until it is there.
  */
-export async function requireOwnFiles(
-  deps: MessageDeps,
-  workspaceId: string,
-  blocks: MessageBlock[],
+export async function requireReadableFiles(
+  tx: Db,
+  input: {
+    workspaceId: string;
+    blocks: MessageBlock[];
+    /** What the message says now, when it is being changed: read under its lock (`lockMessage`). */
+    already?: MessageBlock[] | undefined;
+    author: { type: "user" | "bot"; id: string };
+    /** The channels its author can read. */
+    channels: () => Promise<string[]>;
+  },
 ): Promise<void> {
-  const ids = fileIdsIn([{ blocks }]);
+  const had = fileIdsIn([{ blocks: input.already ?? [] }]);
+  const ids = fileIdsIn([{ blocks: input.blocks }]).filter((id) => !had.includes(id));
   if (ids.length === 0) return;
-  const found = await filesByIds(deps.db.db, ids);
+  const found = await holdFiles(tx, input.workspaceId, ids);
+  const scope = await input.channels();
   for (const id of ids) {
     const file = found.get(id);
-    if (!file || file.workspaceId !== workspaceId) {
-      throw PerchError.validation("that file is not in this workspace");
+    // One answer for all of them: which it was would say that a file with this id exists.
+    if (!file || !(await canReadFile(tx, file, input.author, scope))) {
+      throw PerchError.validation("that file is not one you can post here");
     }
   }
 }
@@ -216,7 +229,12 @@ export async function post(deps: MessageDeps, input: PostInput): Promise<Message
       : null;
     if (sent) return { message: sent, fresh: false };
     await requireWriteable(within, channel, input.userId);
-    await requireOwnFiles(within, channel.workspaceId, input.blocks);
+    await requireReadableFiles(tx, {
+      workspaceId: channel.workspaceId,
+      blocks: input.blocks,
+      author: { type: "user", id: input.userId },
+      channels: () => visibleChannelIds(tx, channel.workspaceId, input.userId),
+    });
     let threadRootId: string | null = null;
     if (input.threadRootId) {
       const root = await getMessage(tx, input.threadRootId);
@@ -297,19 +315,29 @@ export async function edit(
     throw PerchError.forbidden("only the person who wrote a message edits it");
   }
   if (input.channel.archivedAt) throw PerchError.conflict("this channel is archived");
-  await requireOwnFiles(deps, input.channel.workspaceId, input.blocks);
   // The version this edit replaces is the one in the row when it lands, not the one this request
   // read: that is what the history keeps, and what decides which mentions are new.
   let replaced: MessageBlock[] = [];
-  const row = await rewriteMessageBlocks(
-    deps.db.db,
-    input.message.id,
-    (current) => {
-      replaced = current.blocks;
-      return input.blocks;
-    },
-    { type: "user", id: input.userId },
-  );
+  const row = await deps.db.db.transaction(async (tx) => {
+    const current = await lockMessage(tx, input.message.id);
+    if (!current) return null;
+    await requireReadableFiles(tx, {
+      workspaceId: input.channel.workspaceId,
+      blocks: input.blocks,
+      already: current.blocks,
+      author: { type: "user", id: input.userId },
+      channels: () => visibleChannelIds(tx, input.channel.workspaceId, input.userId),
+    });
+    return rewriteMessageBlocks(
+      tx,
+      input.message.id,
+      (current) => {
+        replaced = current.blocks;
+        return input.blocks;
+      },
+      { type: "user", id: input.userId },
+    );
+  });
   if (!row) throw PerchError.conflict("that message is gone");
   await notifyMentions(deps, input.channel, input.blocks, input.userId, mentionedHandles(replaced));
   await deps.bus.publish(

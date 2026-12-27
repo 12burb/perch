@@ -50,6 +50,7 @@ import { McpListeners } from "./services/mcp-listeners.ts";
 import { MergeQueueService } from "./services/merge-queue.ts";
 import { ModelGatewayService } from "./services/model-gateway.ts";
 import { NestService } from "./services/nest.ts";
+import { OutboundWebhooksService } from "./services/outbound-webhooks.ts";
 import { PerchMcpService } from "./services/perch-mcp.ts";
 import { PlanningService } from "./services/planning.ts";
 import { PolicyService } from "./services/policy.ts";
@@ -372,6 +373,15 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   // What a provider posts when something happens (spec §3.5; task 3.4): checked against the
   // manifest's own scheme, refused if it is a replay, and posted as a card.
   const webhooks = new WebhooksService({ db: db.db, bus, vault, connections, bots, log });
+  // And the other way: this workspace's events, posted to somebody else's address (ADR-0221).
+  const outboundWebhooks = new OutboundWebhooksService({
+    db: db.db,
+    bus,
+    vault,
+    queue,
+    log,
+    outbound: { policy: { allowPrivate: env.outboundAllowPrivate } },
+  });
   // The Bot API seam (spec §7.3; task 2.19): what an external bot may do, and what it is told.
   const botApi = new BotApiService({
     db: db.db,
@@ -495,12 +505,14 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     repoIndex,
     specBots,
     webhooks,
+    outboundWebhooks,
     botApi,
     flags,
     log,
     version: versionInfo(env),
   };
   const stopAudit = startAuditSubscriber({ bus, db, log });
+  const stopOutbound = outboundWebhooks.start();
   // What a session was granted goes with it, and whoever listens at the gateway hears of a change.
   const stopMcp = mcp.start();
   const stopMcpListeners = mcpListeners.start();
@@ -571,6 +583,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       stopBots();
       stopBotApi();
       stopAudit();
+      stopOutbound();
       stopMcp();
       stopMcpListeners();
       stopConnections();

@@ -6,6 +6,7 @@
 import type { Db, Message, MessageBlock, MessageEdit } from "@perch/db";
 import { newId, schema } from "@perch/db";
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, or, type SQL, sql } from "drizzle-orm";
+import { fileIdsIn, releaseFiles } from "./files.ts";
 import { storable } from "./storable.ts";
 
 const {
@@ -68,9 +69,12 @@ function decorate(
   }));
 }
 
+/** The largest page a route gives. One row more can be read, which is how a page knows there is more. */
+export const MAX_PAGE = 200;
+
 /** One page's rows, unread, so that a test can ask how the database goes about it. */
 export function messagePage(db: Db, channelId: string, options: ListOptions = {}) {
-  const limit = Math.min(Math.max(options.limit ?? 50, options.ids?.length ?? 1), 200);
+  const limit = Math.min(Math.max(options.limit ?? 50, options.ids?.length ?? 1), MAX_PAGE + 1);
   const where: (SQL | undefined)[] = [eq(messages.channelId, channelId)];
   if (options.ids) where.push(inArray(messages.id, options.ids));
   else if (options.threadRootId) where.push(eq(messages.threadRootId, options.threadRootId));
@@ -350,6 +354,16 @@ export async function updateMessageBlocks(
   return row ?? null;
 }
 
+/** A message as it is now, which nobody else changes until this transaction ends; null once deleted. */
+export async function lockMessage(tx: Db, messageId: string): Promise<Message | null> {
+  const [row] = await tx
+    .select()
+    .from(messages)
+    .where(and(eq(messages.id, messageId), isNull(messages.deletedAt)))
+    .for("update");
+  return row ?? null;
+}
+
 /**
  * Blocks rewritten from the row as it is now, not as some caller read it earlier. The row is
  * locked for the length of the change, so two edits each record the version before their own, and
@@ -366,11 +380,7 @@ export async function rewriteMessageBlocks(
 ): Promise<Message | null> {
   const keepHistory = editedBy.history !== false;
   return db.transaction(async (tx) => {
-    const [current] = await tx
-      .select()
-      .from(messages)
-      .where(and(eq(messages.id, messageId), isNull(messages.deletedAt)))
-      .for("update");
+    const current = await lockMessage(tx, messageId);
     if (!current) return null;
     const blocks = storable(change(current));
     if (keepHistory) {
@@ -387,6 +397,12 @@ export async function rewriteMessageBlocks(
       .set({ blocks, ...(keepHistory ? { editedAt: now } : {}), updatedAt: now })
       .where(eq(messages.id, messageId))
       .returning();
+    // A file it had and has no longer goes, unless another message has it.
+    const kept = fileIdsIn([{ blocks }]);
+    await releaseFiles(
+      tx,
+      fileIdsIn([current]).filter((id) => !kept.includes(id)),
+    );
     return row ?? null;
   });
 }
@@ -401,8 +417,8 @@ export async function listEdits(db: Db, messageId: string): Promise<MessageEdit[
 
 /**
  * Deleting leaves the row: a thread keeps its shape and a reply count stays honest. What the
- * message said goes with it — its blocks and every earlier version in its history — so a delete is
- * one, however many people pressed it at once.
+ * message said goes with it — its blocks, every earlier version in its history, and the files no
+ * other message has — so a delete is one, however many people pressed it at once.
  *
  * Null when it was already gone: the second of two deletes changes nothing, and takes nothing off
  * the thread's count.
@@ -410,12 +426,16 @@ export async function listEdits(db: Db, messageId: string): Promise<MessageEdit[
 export async function softDeleteMessage(db: Db, message: Message): Promise<Message | null> {
   return db.transaction(async (tx) => {
     const now = new Date();
+    // The row as it is now, not as the caller read it: an edit may have changed its files since.
+    const current = await lockMessage(tx, message.id);
+    if (!current) return null;
     const [row] = await tx
       .update(messages)
       .set({ deletedAt: now, blocks: [], updatedAt: now })
-      .where(and(eq(messages.id, message.id), isNull(messages.deletedAt)))
+      .where(eq(messages.id, message.id))
       .returning();
     if (!row) return null;
+    await releaseFiles(tx, fileIdsIn([current]));
     await tx.delete(messageEdits).where(eq(messageEdits.messageId, row.id));
     if (row.threadRootId) {
       await tx

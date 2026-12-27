@@ -306,11 +306,12 @@ export function resolveClientAddress(
   return last;
 }
 
-const clientAddresses = new WeakMap<Request, string | undefined>();
+// By the context and not its request, which a body read on the way in is replaced with (`bodyLimit`).
+const clientAddresses = new WeakMap<Context<AppEnv>, string | undefined>();
 
 /** The address a browser asked for, as far as a trusted proxy in front has said (ADR-0209). */
 export type AskedAddress = { proto?: "http" | "https"; host?: string };
-const askedAddresses = new WeakMap<Request, AskedAddress>();
+const askedAddresses = new WeakMap<Context<AppEnv>, AskedAddress>();
 
 /** What a trusted peer wrote itself is the last of a list; the rest is what it was sent. */
 function askedAddress(forwarded: { proto: string | undefined; host: string | undefined }) {
@@ -325,7 +326,7 @@ function askedAddress(forwarded: { proto: string | undefined; host: string | und
 
 /** Where the browser went, when a proxy that is believed about it stands in front; else nothing. */
 export function askedAddressOf(c: Context<AppEnv>): AskedAddress {
-  return askedAddresses.get(c.req.raw) ?? {};
+  return askedAddresses.get(c) ?? {};
 }
 
 /** Resolves the client address once per request, for the audit log and for better-auth. */
@@ -335,7 +336,7 @@ export function clientAddress(trust: ProxyTrust): MiddlewareHandler<AppEnv> {
     const peer = peerOf(c);
     if (peer && trust.trusts(normalizeAddress(peer))) {
       askedAddresses.set(
-        c.req.raw,
+        c,
         askedAddress({
           proto: c.req.header("x-forwarded-proto"),
           host: c.req.header("x-forwarded-host"),
@@ -343,7 +344,7 @@ export function clientAddress(trust: ProxyTrust): MiddlewareHandler<AppEnv> {
       );
     }
     clientAddresses.set(
-      c.req.raw,
+      c,
       resolveClientAddress(
         peer,
         { forwardedFor: c.req.header("x-forwarded-for"), realIp: c.req.header("x-real-ip") },
@@ -356,7 +357,7 @@ export function clientAddress(trust: ProxyTrust): MiddlewareHandler<AppEnv> {
 
 /** The address clientAddress() resolved; without it, the socket peer and never a header. */
 export function clientIpOf(c: Context<AppEnv>): string | undefined {
-  if (clientAddresses.has(c.req.raw)) return clientAddresses.get(c.req.raw);
+  if (clientAddresses.has(c)) return clientAddresses.get(c);
   const peer = peerOf(c);
   return peer ? normalizeAddress(peer) : undefined;
 }

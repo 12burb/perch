@@ -18,6 +18,7 @@ import {
   withResolvedClient,
 } from "./auth/edge.ts";
 import { authenticate, requireUser } from "./auth/middleware.ts";
+import { bodyLimit } from "./body-limit.ts";
 import { API_VERSION, type AppEnv, type Deps, SUPPORTED_API_VERSIONS } from "./context.ts";
 import { errorHandler, fromZodError, PerchError } from "./errors.ts";
 import { requestLogger } from "./logging.ts";
@@ -40,6 +41,7 @@ import { registerMcpServers } from "./routes/mcp-servers.ts";
 import { registerMe } from "./routes/me.ts";
 import { registerMergeQueue } from "./routes/merge-queue.ts";
 import { registerMessages } from "./routes/messages.ts";
+import { registerOutboundWebhooks } from "./routes/outbound-webhooks.ts";
 import { registerPlanning } from "./routes/planning.ts";
 import { registerPolicy } from "./routes/policy.ts";
 import { isPreviewRequest, registerHostPreviews, registerMovedPreviews } from "./routes/preview.ts";
@@ -81,6 +83,16 @@ export type AppOptions = {
   /** The runner control channel for /api/runner (spec §7.6); absent in tests that only need HTTP. */
   runnerChannel?: RunnerChannel;
 };
+
+/**
+ * What somebody nobody knows may send: a sign-in, a setup, a token to look at. A body is held in
+ * memory before anything looks at it, so past this it takes a signed-in caller, or a bot's token.
+ */
+const MAX_ANONYMOUS_BYTES = 1024 * 1024;
+
+const anonymousLimit = bodyLimit(MAX_ANONYMOUS_BYTES, () =>
+  PerchError.validation("that body is larger than a caller who is not signed in may send"),
+);
 
 export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<AppEnv> {
   const app = new OpenAPIHono<AppEnv>({
@@ -137,6 +149,7 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
       await next();
     });
   }
+  app.use("/api/auth/*", anonymousLimit);
   // better-auth owns /api/auth/* (spec §7.1); everything else resolves the caller first.
   // Its per-address limits see the address resolved at the edge, not a header a caller wrote.
   app.on(["GET", "POST"], "/api/auth/*", (c) => deps.auth.handler(withResolvedClient(c)));
@@ -152,6 +165,11 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
   // A write the session cookie authenticates comes from Perch's own pages (ADR-0172): a same-site
   // preview's requests carry the cookie too, and Origin is what tells them apart.
   app.use("/api/*", crossOriginWrites(deps.env));
+
+  // A bot's token is looked at by the Bot API itself, before it reads anything.
+  app.use("/api/*", (c, next) =>
+    c.get("user") || c.req.path.startsWith("/api/bot/") ? next() : anonymousLimit(c, next),
+  );
 
   if (options.ws) {
     // Upgrades need a signed-in user (cookie or bearer); the §7.8 forbidden body is returned otherwise.
@@ -211,6 +229,7 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
   registerRepoIndex(app, deps);
   registerSpecBots(app, deps);
   registerWebhooks(app, deps);
+  registerOutboundWebhooks(app, deps);
   registerPush(app, deps);
   registerSearch(app, deps);
 

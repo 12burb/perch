@@ -332,7 +332,8 @@ instance's own volume (`PERCH_FILES_DIR`) — there is no object store to run (s
 is metadata; the bytes are a second request, so a transcript decides for itself what it draws and
 what it only names. A message points at a file with a `file` block, and the api hands the file's
 name, type and size back beside the message so the client can draw it without asking again. A file
-block may only name a file of its own workspace.
+block names a file of its own workspace that its author can read: their own upload, or one said where
+they can see it. Anything else is a `422`, for a bot on the Bot API too.
 
 What comes back is deliberately dull (ADR-0093):
 
@@ -351,19 +352,33 @@ only through a message in a channel you can see (ADR-0094). A file attached in a
 as private as the channel — asking for it by id answers 404, the same way the channel does. A file
 nobody has posted yet is its uploader's alone.
 
+A file is there for as long as a message has it. Deleting the last one that does, or editing the file out
+of it, takes the file away at once, from whoever uploaded it too (ADR-0221). Its bytes go with the daily
+clean-up, at 02:30 UTC and so before the night's backup is taken; an upload that no message went on to have
+goes after a week. Backups taken before keep what was there then. The pictures on a preflight card are the
+card's in the same way: whoever sees it can open them, and they go when it does.
+
 ## Unfurls
 
 Every Perch object has an identifier (spec §1), and pasting one in a message turns it into a card:
-`session:8f2c`, `project:NEST`, `channel:general`, `message:<id>`, or the same thing longhand as a
-`perch://` link. The client collects the identifiers on screen, the newest twenty, and asks
-`POST /api/workspaces/{ws}/unfurl` once for the page; the api answers with a card for each — a
+`session:<id>`, `project:NEST`, `channel:general`, `message:<id>`, and a work item as `NEST-123`, or
+`item:nest-123` in any case. The longhand is a link that says whose workspace it is about,
+`perch://ws/<slug>/session/<id>` (or `channel`, `item`, `project`, `message`); one that names another
+workspace is not a card in this one. The client collects the identifiers on screen, the newest twenty, and
+asks `POST /api/workspaces/{ws}/unfurl` once for the page; the api answers with a card for each — a
 title, a line under it, and where it lives — and with nothing at all for anything the caller could
 not have opened anyway. A private channel unfurls for the people in it and for nobody else, and an
 identifier from another workspace is not a card. A reference is looked up as an id only when it is
-shaped like a uuid; anything else is a name, a key or a session-id prefix, so a 36-character name is
+shaped like a uuid; anything else is a name, a key or a part of a session's id, so a 36-character name is
 found by its name and a 36-character token that names nothing is simply not a card.
 
-Work items (`NEST-123`) and pull requests (`pr:42`) unfurl when they exist: Phase 3 and task 2.14.
+A part of a session's id works when it can be no other session's: four characters or more from its end,
+which is random, are usually enough. Its beginning is the time, and sessions opened within a minute of
+each other share the first eight characters, so a beginning needs more than that. A part that fits two
+sessions gets no card.
+
+A pull request has no card: it is the provider's, and Perch keeps no copy to answer from
+(ADR-0221).
 
 ## Web push
 

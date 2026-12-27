@@ -321,6 +321,12 @@ describe("repo intelligence (task 2.17)", () => {
       `/api/workspaces/${ws}/projects/${project}/codebase?q=WEBHOOK_TIMEOUT_MS`,
     )) as { body: { hits: Hit[] } };
     expect(found.body.hits[0]?.path).toBe("src/webhooks.ts");
+    // Pasted out of a terminal with a zero byte behind it, it is the same question.
+    const pasted = (await call(
+      `/api/workspaces/${ws}/projects/${project}/codebase?q=WEBHOOK_TIMEOUT_MS%00`,
+    )) as { status: number; body: { hits: Hit[] } };
+    expect(pasted.status).toBe(200);
+    expect(pasted.body.hits[0]?.path).toBe("src/webhooks.ts");
   }, 60_000);
 
   test("asked for twice it runs once, and a bot's schedule does not wait for it", async () => {

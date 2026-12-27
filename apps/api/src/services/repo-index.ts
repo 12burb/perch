@@ -46,6 +46,7 @@ import {
 } from "../repos/repo-index.ts";
 import type { BrainsService } from "./brains.ts";
 import type { BudgetsService } from "./budgets.ts";
+import { lookedFor } from "./limits.ts";
 import type { ModelGatewayService } from "./model-gateway.ts";
 import type { PolicyService } from "./policy.ts";
 import { getProject } from "./projects.ts";
@@ -431,7 +432,7 @@ export class RepoIndexService {
     query: string;
     limit?: number;
   }): Promise<Hit[]> {
-    const query = input.query.trim();
+    const query = lookedFor(input.query).trim();
     if (!query) return [];
     const limit = Math.min(Math.max(input.limit ?? 8, 1), 50);
     const words = await searchWords(this.deps.db, {
@@ -439,7 +440,7 @@ export class RepoIndexService {
       query,
       limit: limit * 2,
     });
-    const vectors = await this.searchByMeaning(input, limit * 2);
+    const vectors = await this.searchByMeaning({ ...input, query }, limit * 2);
     return merge(words, vectors).slice(0, limit);
   }
 

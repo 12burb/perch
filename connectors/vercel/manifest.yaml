@@ -14,11 +14,15 @@ token_prefix: []
 test_path: /v2/user
 account_field: user.username
 mcp_url: https://mcp.vercel.com
-webhook_signature: hmac_sha256
+# HMAC with SHA-1, over the raw body, with the secret Vercel shows once when the webhook is made. The
+# signature is the only header of its own: the delivery's id and event are in the payload.
+webhook_signature: hmac_sha1
 webhook:
+  secret_from: provider
+  secret_hint: the secret Vercel shows once, when the webhook is created
   header: x-vercel-signature
   prefix: ""
   encoding: hex
   signed: "{body}"
-  id_header: x-vercel-id
-  event_header: x-vercel-event
+  id_path: id
+  event_path: type

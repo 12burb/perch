@@ -12,10 +12,11 @@ import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { fileIdsIn, filesByIds } from "../repos/files.ts";
 import type { MessageRow } from "../repos/messages.ts";
 import { getMessage, getMessageRow, listPinned } from "../repos/messages.ts";
+import { sharedFacts } from "../repos/threads.ts";
 import { channelFor } from "../services/channels.ts";
-import { fileIdsIn, filesByIds } from "../services/files.ts";
 import { act } from "../services/interactions.ts";
 import { messageText } from "../services/limits.ts";
 import {
@@ -190,6 +191,38 @@ const threadRoute = createRoute({
   request: { params: messageParam, query: pageQuery },
   responses: {
     200: { description: "The thread", content: { "application/json": { schema: messagesSchema } } },
+    ...errorResponses(403, 404),
+  },
+});
+
+const factsRoute = createRoute({
+  method: "get",
+  path: "/api/threads/{root}/facts",
+  tags: ["messages"],
+  summary: "What the bots working in a thread have written down for each other",
+  middleware: [requireUser] as const,
+  security: SESSION_OR_BEARER,
+  request: { params: z.object({ root: z.uuid() }) },
+  responses: {
+    200: {
+      description: "The facts, by key",
+      content: {
+        "application/json": {
+          schema: z.object({
+            facts: z.array(
+              z
+                .object({
+                  key: z.string(),
+                  value: z.unknown(),
+                  updated_by: z.object({ type: z.enum(["user", "bot"]), id: z.uuid() }),
+                  updated_at: z.string(),
+                })
+                .openapi("ThreadFact"),
+            ),
+          }),
+        },
+      },
+    },
     ...errorResponses(403, 404),
   },
 });
@@ -390,9 +423,11 @@ export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     return { message, channel };
   };
 
-  /** A page, with the files its blocks point at fetched once for the whole page. */
+  /** A page of one workspace, with the files its blocks point at fetched once for the whole page. */
   const bodies = async (rows: MessageRow[]) => {
-    const files = await filesByIds(deps.db.db, fileIdsIn(rows));
+    const [first] = rows;
+    if (!first) return [];
+    const files = await filesByIds(deps.db.db, first.workspaceId, fileIdsIn(rows));
     return rows.map((row) => messageBody(row, files));
   };
 
@@ -431,6 +466,26 @@ export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       by: actorOf(c),
     });
     return c.json(await rowOf(message.id, user.id), 201);
+  });
+
+  app.openapi(factsRoute, async (c) => {
+    const root = await getMessage(deps.db.db, c.req.valid("param").root);
+    if (!root) throw PerchError.notFound("thread");
+    await authorize(c, deps, "messages.read", { type: "workspace", id: root.workspaceId });
+    // As the messages of the thread are read: by whoever may see the channel.
+    await channelFor(deps, root.workspaceId, root.channelId, currentUser(c).id);
+    const facts = await sharedFacts(deps.db.db, root.threadRootId ?? root.id);
+    return c.json(
+      {
+        facts: facts.map((row) => ({
+          key: row.key,
+          value: row.value as unknown,
+          updated_by: { type: row.updatedByType, id: row.updatedById },
+          updated_at: row.updatedAt.toISOString(),
+        })),
+      },
+      200,
+    );
   });
 
   app.openapi(threadRoute, async (c) => {

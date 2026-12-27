@@ -257,9 +257,14 @@ function fires(
       // `match:` narrows to one provider, or to `provider:event` when a bot wants only one thing.
       const want = trigger.match?.trim().toLowerCase();
       if (!want) return true;
-      const [provider, named] = want.split(":");
+      // Only the first colon divides: Jira calls an event `jira:issue_updated`, and that by itself
+      // is as good as `jira:jira:issue_updated`.
+      const colon = want.indexOf(":");
+      const provider = colon === -1 ? want : want.slice(0, colon);
+      const named = colon === -1 ? "" : want.slice(colon + 1);
       if (provider && provider !== event.provider.toLowerCase()) return false;
-      return !named || named === (event.event ?? "").toLowerCase();
+      const said = (event.event ?? "").toLowerCase();
+      return !named || named === said || want === said;
     }
     default:
       return false;

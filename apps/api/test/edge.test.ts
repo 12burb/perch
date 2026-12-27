@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { schema } from "@perch/db";
 import { errorResponseSchema } from "@perch/events";
+import { eq } from "drizzle-orm";
 import {
   hostAllowed,
   ownOriginOf,
@@ -124,6 +126,49 @@ describe("a cookie-authenticated write or upgrade comes from Perch's own pages",
       headers: { authorization: `Bearer ${token}`, origin: PREVIEW_ORIGIN },
     });
     expect(bearer.status).toBe(200);
+  });
+
+  test("a caller nobody knows has only a small body read, and a bot without a token none", async () => {
+    // Forty megabytes, if anybody asks for them.
+    const large = async (path: string, headers: Record<string, string> = {}) => {
+      let sent = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent >= 40) return controller.close();
+          sent += 1;
+          controller.enqueue(new Uint8Array(1024 * 1024).fill(97));
+        },
+      });
+      const res = await booted.app.fetch(
+        new Request(`${BASE}${path}`, {
+          method: "POST",
+          headers: { origin: BASE, "content-type": "application/json", ...headers },
+          body,
+        }),
+      );
+      return { status: res.status, sent };
+    };
+    const signIn = await large("/api/auth/sign-in/email");
+    expect(signIn.status).toBe(422);
+    expect(signIn.sent).toBeLessThanOrEqual(4);
+    const setup = await large("/api/setup");
+    expect(setup.status).toBe(422);
+    expect(setup.sent).toBeLessThanOrEqual(4);
+    // The token is looked at first, so one that is not there, or not one, is all that is said.
+    const upload = await large("/api/bot/files.upload", {
+      "content-type": "multipart/form-data; boundary=x",
+    });
+    expect(upload.status).toBe(401);
+    expect(upload.sent).toBeLessThanOrEqual(1);
+    const wrong = await booted.app.request(`${BASE}/api/bot/chat.postMessage`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer pbot_nobody" },
+      body: JSON.stringify({ nothing: "right" }),
+    });
+    expect(wrong.status).toBe(401);
+    // Somebody who is signed in sends what the route itself allows.
+    const known = await large(`/api/workspaces/${ws}/channels`, { cookie });
+    expect(known.sent).toBe(40);
   });
 
   test("the /api/ws and terminal upgrades refuse another origin", async () => {
@@ -333,6 +378,40 @@ describe("the client address believes X-Forwarded-For only from a trusted proxy"
     ).json()) as { rows: { ip: string | null }[] };
     // Newest first: the two renames above.
     expect(audit.rows.slice(0, 2).map((row) => row.ip)).toEqual(["203.0.113.77", "198.51.100.7"]);
+  });
+
+  test("a sign-in sent without its length is from the same address as any other", async () => {
+    const signIn = async (forwardedFor: string, chunked: boolean) => {
+      const text = JSON.stringify({
+        email: "edge@example.test",
+        password: "correct horse battery staple",
+      });
+      const request = new Request(`${BASE}/api/auth/sign-in/email`, {
+        method: "POST",
+        headers: {
+          origin: BASE,
+          "content-type": "application/json",
+          "x-forwarded-for": forwardedFor,
+          ...(chunked ? {} : { "content-length": String(text.length) }),
+        },
+        body: chunked ? new Blob([text]).stream() : text,
+      });
+      // Bun knows the peer of the request it handed over, and of no other object.
+      const server = {
+        requestIP: (asked: Request) =>
+          asked === request ? { address: "10.0.0.2", family: "IPv4", port: 1 } : null,
+      };
+      const res = await booted.app.fetch(request, server);
+      expect(res.status).toBe(200);
+      const { token } = (await res.json()) as { token: string };
+      const [row] = await booted.db.db
+        .select({ ip: schema.authSession.ipAddress })
+        .from(schema.authSession)
+        .where(eq(schema.authSession.token, token));
+      return row?.ip;
+    };
+    expect(await signIn("203.0.113.8", false)).toBe("203.0.113.8");
+    expect(await signIn("203.0.113.9", true)).toBe("203.0.113.9");
   });
 });
 

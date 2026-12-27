@@ -9,6 +9,22 @@ import { asc, eq, sql } from "drizzle-orm";
 
 const { threadFacts } = schema;
 
+/** What Perch keeps about a bot chain beside the bots' own facts: its rails, not anybody's notes. */
+const CHAIN_FACTS = "chain.";
+
+/** The facts the bots working in a thread share, for a person to read, and who wrote each last. */
+export async function sharedFacts(
+  db: Db,
+  threadRootId: string,
+): Promise<(typeof threadFacts.$inferSelect)[]> {
+  const rows = await db
+    .select()
+    .from(threadFacts)
+    .where(eq(threadFacts.threadRootId, threadRootId))
+    .orderBy(asc(threadFacts.key));
+  return rows.filter((row) => !row.key.startsWith(CHAIN_FACTS));
+}
+
 export async function threadFactsOf(
   db: Db,
   threadRootId: string,

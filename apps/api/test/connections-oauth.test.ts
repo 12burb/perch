@@ -855,6 +855,60 @@ describe("a connection's state is what the provider said", () => {
     expect(sent).toEqual([]);
   }, 30_000);
 
+  test("one that has to be connected again is told of once, to those it belongs to", async () => {
+    const heard: { id: string; error: string; topics: string[] }[] = [];
+    const stop = booted.bus.subscribe("connection.failed", (event) => {
+      const { connectionId: id, error } = event.payload;
+      heard.push({ id, error, topics: event.topics });
+    });
+    let answer: () => Response = () => Response.json({ login: "ada" });
+    const { service } = perch(() => answer());
+    const add = (ownerType: "user" | "workspace") =>
+      service.addToken({
+        workspaceId: ws,
+        userId,
+        provider: "github",
+        token: "ghp_shared",
+        ownerType,
+        by,
+      });
+    const shared = await add("workspace");
+    const own = await add("user");
+    const ask = async (id: string, now: () => Response) => {
+      answer = now;
+      await service.test(await read(id)).catch(() => undefined);
+    };
+    const down = () => new Response("down", { status: 503 });
+    const no = () => Response.json({ message: "Bad credentials" }, { status: 401 });
+    // A provider that is down has said nothing about it.
+    await ask(shared.id, down);
+    // Two that hear the no at the same moment are one thing that happened.
+    const row = await read(shared.id);
+    answer = no;
+    await Promise.allSettled([service.test(row), service.test(row)]);
+    await ask(shared.id, no);
+    await ask(own.id, no);
+    const ran = await signedIn({
+      provider: "netlify",
+      kind: "oauth2",
+      pair: { access: "yesterday" },
+      expiresInMs: -1_000,
+    });
+    await service.tokenFor(ran).catch(() => undefined);
+    await service.tokenFor(await read(ran.id)).catch(() => undefined);
+    stop();
+    const refused = "the provider refused it";
+    expect(heard).toEqual([
+      { id: shared.id, error: refused, topics: [`ws:${ws}`] },
+      { id: own.id, error: refused, topics: [`inbox:${userId}`] },
+      {
+        id: ran.id,
+        error: "it has run out and cannot be renewed",
+        topics: [`inbox:${userId}`],
+      },
+    ]);
+  }, 30_000);
+
   /** An MCP server that takes one token, and a REST API that takes none of its tokens. */
   function server(token: string, host: string): Answer {
     return ({ url, method, authorization, body }) => {

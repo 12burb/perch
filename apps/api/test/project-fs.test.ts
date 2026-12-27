@@ -154,6 +154,9 @@ describe("project files api (task 1.6)", () => {
     expect(found.body.matches).toEqual([
       { path: "src/index.ts", line: 1, column: 14, text: "export const hello = 1;" },
     ]);
+    // A zero byte, pasted into either, is in no name and no file.
+    const pasted = await call(`${fs}/search?q=hel%00lo&glob=*.m%00d`, owner.cookie);
+    expect(pasted.status).toBe(200);
     const globbed = (await call(`${fs}/search?q=e&glob=*.md&ignore_case=true`, owner.cookie)) as {
       body: { matches: { path: string }[] };
     };

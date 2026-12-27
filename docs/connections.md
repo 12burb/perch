@@ -376,7 +376,12 @@ Beyond the obvious fields:
 | `headers:` | headers every call needs — Notion refuses a request without `Notion-Version` |
 | `oauth.authorize_params` | what a provider needs on its authorize URL beyond the standard parameters — Google's `access_type=offline`, Atlassian's `audience`, Notion's `owner`. The flow's own parameters (`state`, `redirect_uri`, `code_challenge`, …) are ignored here, so a manifest cannot redirect a person's code somewhere else |
 | `webhook.timestamp_prefix` | a provider whose timestamp rides inside the signature header — Stripe's `t=<ts>,v1=<hex>` |
-| `webhook.id_header` | absent when the provider puts the delivery id in the body rather than a header — Slack, Stripe |
+| `webhook.secret_from`, `webhook.secret_hint` | `provider` when the provider makes the signing secret itself, and where it shows it; `perch`, the default, when it takes one |
+| `webhook.secret_encoding: base64`, `webhook.secret_prefix` | a secret that is the key in base64, behind a prefix that is not part of it — Clerk's `whsec_` |
+| `webhook_signature: hmac_sha1` | a provider that still signs with SHA-1 — Vercel |
+| `webhook.id_header`, `webhook.event_header` | where a delivery's id and event are, when they are in headers |
+| `webhook.id_path`, `webhook.event_path` | the same in the body, as a dotted path or a list of them, best first — Stripe's `id` and `type` |
+| `webhook.challenge` | the event that asks for a value back before anything else is sent, and where the value is — Slack's `url_verification` |
 | `git_hosts` | where the provider's repositories are cloned from, as `host` or `host:port`: the only places a connection's token is given to git for. A forge of your own (GitLab, Gitea, Forgejo) needs it, `git_hosts: [gitlab.com]`; a provider without it is not one for git |
 | `db.read_only_params` | query parameters that put the provider's MCP server in a read-only mode of its own, for the [database panel](./shipping.md#database) — Supabase's `read_only: "true"` |
 | `account_field` | where the test call's answer says who the connection speaks as; a dotted path, for a provider that wraps it — Cloudflare's `result.id`, X's `data.username`, Vercel's `user.username` |
@@ -388,48 +393,46 @@ host of a connector that has none.
 
 ## Inbound webhooks
 
-A provider can tell Perch when something happens. Make an endpoint in **Settings → Connections**, or
-over REST:
+A provider can tell Perch when something happens. An admin makes an endpoint in **Settings → Incoming
+webhooks**, which also lists the ones there are and removes them, or over REST:
 
 ```
-POST /api/workspaces/{ws}/webhooks  {provider, name, channel_id, connection_id?}
+POST /api/workspaces/{ws}/webhooks  {provider, name, channel_id, connection_id?, key?}
 → {webhook: {…, url}, secret}
 ```
 
 A `connection_id` names a connection you may use in this workspace — a shared one, or your own
-personal one; anything else is `404` and nothing is made.
+personal one; anything else is `404` and nothing is made. The channel is one you can open that is not
+archived.
 
-The answer carries the URL to paste into the provider and a secret **shown exactly once** — paste it
-into the provider's own "secret" field. Perch verifies every delivery against it, with that
-provider's scheme, taken from its manifest (ADR-0119):
+The answer carries the URL to paste into the provider. Deliveries are checked against a secret, and who
+makes that secret is the provider's doing (ADR-0221):
 
-| Provider | Header | Signed |
-|---|---|---|
-| GitHub | `X-Hub-Signature-256: sha256=<hex>` | the raw body |
-| Vercel | `x-vercel-signature: <hex>` | the raw body |
-| Clerk (Svix) | `svix-signature: v1,<base64>` | `<id>.<timestamp>.<body>`, within five minutes |
-| Slack | `x-slack-signature: v0=<hex>` | `v0:<timestamp>:<body>`, within five minutes |
-| Stripe | `stripe-signature: t=<ts>,v1=<hex>` | `<timestamp>.<body>`, within five minutes |
-| Linear | `linear-signature: <hex>` | the raw body |
-| Sentry | `sentry-hook-signature: <hex>` | the raw body |
-| Jira | `x-hub-signature: sha256=<hex>` | the raw body |
-| HeyGen | `signature: <hex>` | the raw body |
-| X | `x-twitter-webhooks-signature: sha256=<base64>` | the raw body |
-| Netlify | `x-webhook-signature: <JWS>` | an HS256 JWT carrying the body's SHA-256 |
-| Discord | `x-signature-ed25519: <hex>` | `<timestamp><body>`, with Discord's own key, within five minutes |
+- **Perch does** for GitHub, Jira, Netlify, Cloudflare and Google: `secret` is it, **shown exactly
+  once**, to paste into the provider's own "secret" field. Sending a `key` for one of these is refused.
+- **The provider does** for the others, and has nowhere to paste one of Perch's: send its secret as
+  `key`, as the provider shows it. It is kept encrypted, and `secret` in the answer is null.
 
-**Discord is set up the other way round.** Ed25519 is asymmetric: Discord signs with a private key
-nobody else has and publishes the public half on the application's page. So there is no Perch secret
-to paste into Discord — you paste Discord's public key into Perch instead, and the answer has no
-secret in it:
+| Provider | Its secret | Header | Signed |
+|---|---|---|---|
+| GitHub | Perch's | `X-Hub-Signature-256: sha256=<hex>` | the raw body |
+| Jira | Perch's | `x-hub-signature: sha256=<hex>` | the raw body |
+| Netlify | Perch's | `x-webhook-signature: <JWS>` | an HS256 JWT carrying the body's SHA-256 |
+| Clerk (Svix) | the endpoint's Signing Secret, `whsec_…` | `svix-signature: v1,<base64>` | `<id>.<timestamp>.<body>`, within five minutes |
+| Stripe | the endpoint's Signing secret, `whsec_…` | `stripe-signature: t=<ts>,v1=<hex>` | `<timestamp>.<body>`, within five minutes |
+| Slack | the app's Signing Secret | `x-slack-signature: v0=<hex>` | `v0:<timestamp>:<body>`, within five minutes |
+| Vercel | shown once when the webhook is made | `x-vercel-signature: <hex>` | the raw body, with SHA-1 |
+| Linear | the webhook's Signing secret | `linear-signature: <hex>` | the raw body |
+| Sentry | the integration's Client Secret | `sentry-hook-signature: <hex>` | the raw body |
+| HeyGen | in the answer to adding the endpoint | `signature: <hex>` | the raw body |
+| Discord | the application's Public Key | `x-signature-ed25519: <hex>` | `<timestamp><body>`, within five minutes |
 
-```
-POST /api/workspaces/{ws}/webhooks  {provider: "discord", …, key: "<64 hex characters>"}
-→ {webhook: {…, url}, secret: null}
-```
+Slack asks a new Request URL to send a `challenge` back, and Perch does once the signature of the
+question checks out. X asks for something else first, a signature over a value of its choosing, which
+Perch does not answer: its manifest describes its signatures, but X will not register the URL.
 
-A key sent for a provider Perch generates a secret for is refused rather than ignored, and so is a
-missing one for Discord.
+An endpoint made for one of the providers with a secret of its own before Perch took it has never
+verified a delivery: remove it and make it again with the `key`.
 
 **Two providers send the secret back rather than signing.** Cloudflare puts it in `cf-webhook-auth`
 and Google's push notifications put it in `X-Goog-Channel-Token`. Perch checks it in constant time,
@@ -445,12 +448,20 @@ treat it like a password, and prefer a connector that signs where you have the c
 `POST /hooks/{provider}/{id}` is the only unauthenticated write in Perch: the signature is the
 authentication. A delivery that is unsigned, signed with something else, signed over a different
 body, or too old is a `403` and nothing is posted. An endpoint that is not there is a `404` whatever
-it was signed with, and the wrong provider on the right id is the same answer.
+it was signed with, and the wrong provider on the right id is the same answer. The body is read only for
+an endpoint that is there, and no further than a megabyte. A delivery for a channel that has been
+archived is a `409`, so the provider's own page shows that nobody takes them any more.
 
 A delivery that passes becomes a **card in the channel** the endpoint was wired to: what happened,
-who did it, and a link. The same delivery twice is one card — a provider that never heard the `200`
-sends again, and that is not news. A provider that sends no delivery id gets the same protection
-from a hash of what it sent.
+who did it, and a link. The event's name comes from a header or, for Stripe, Slack, Clerk, Vercel and
+others, from the body, as the manifest says. GitHub's form encoding is read as its JSON is. The same
+delivery twice is one card — a provider that never heard the `200` sends again, and that is not news. A
+provider that names no delivery id gets the same protection from a hash of what it sent. Perch
+remembers a delivery for thirty days.
+
+Endpoints made and removed, deliveries, and refusals are in the [audit log](audit.md). One endpoint's
+refusals are in it once every ten minutes at most, since anybody who has its address can cause them; the
+server's own log has each.
 
 And a bot can be waiting for it. A `webhook` trigger fires on a delivery in a channel the bot is in:
 
@@ -461,7 +472,12 @@ triggers:
     match: github          # only GitHub
   - on: webhook
     match: github:push     # only a push
+  - on: webhook
+    match: stripe:invoice.payment_failed
 ```
+
+What follows the first colon is the event as the provider calls it. Jira's own names begin with `jira:`, so
+`jira:issue_updated` is enough for those.
 
 The bot answers in the card's own thread, so what it says sits under what happened.
 
@@ -469,3 +485,48 @@ That trigger is the only thing about a card that sets a bot off. A card's words 
 and often somebody else's before that, such as a commit message from outside the team, so a handle or
 a keyword in them asks nothing of anybody: no bot is mentioned by a card, and no person is either.
 When a card is part of what a model is shown, it is marked as data somebody else wrote (ADR-0198).
+
+## Outbound webhooks
+
+The other way round, Perch posts a workspace's events to an address of yours (ADR-0221). An admin makes
+one over REST; there is no page for it.
+
+```
+GET    /api/workspaces/{ws}/webhooks/outbound
+POST   /api/workspaces/{ws}/webhooks/outbound        {url, events}  → {webhook, secret}
+PATCH  /api/workspaces/{ws}/webhooks/outbound/{id}   {enabled}
+DELETE /api/workspaces/{ws}/webhooks/outbound/{id}
+```
+
+`events` is any of `work_item.created|updated|state_changed|assigned`,
+`intake.received|accepted|declined`, `session.created|status`, `merge.landed|failed`, `race.decided`,
+`project.created|updated|deleted`, `member.added|removed|role_changed`, `connection.failed`,
+`budget.warning|exceeded` and `policy.violation`. They are the ones every member can hear on
+`/api/ws`: what is said in a channel is not among them, and a bot on the
+[Bot API](bot-api.md) hears that, in the channels it is in. A session that ended is `session.status`
+with `status` `ended` or `error`. `connection.failed` is one of the workspace's own connections that its
+provider refuses, or that ran out and cannot be renewed: it is sent once, when that is found out, and not
+for a provider that is only down. What becomes of somebody's own connection is that person's alone.
+
+```json
+{ "id": "…", "type": "work_item.state_changed", "ts": "…", "workspace_id": "…",
+  "data": { "workspaceId": "…", "projectId": "…", "workItemId": "…", "state": "done", "previousState": "in_review" } }
+```
+
+`data` is the event as `/api/ws` carries it: ids, and what became of them. Read the rest over REST.
+
+**Signed** the way [Standard Webhooks](https://www.standardwebhooks.com) says, so its libraries check
+it: `webhook-id`, `webhook-timestamp`, and `webhook-signature: v1,<base64>`, an HMAC-SHA256 over
+`<id>.<timestamp>.<body>` with the bytes behind `whsec_` in the secret, which is shown once.
+
+**Tried again** when the answer is not a 2xx within ten seconds, for about an hour, further and further
+apart. Every try has the same `webhook-id`, so that is what to know a repeat by; order is not promised. A
+redirect counts as a failure and is not followed. An endpoint is switched off when five events in a row
+could not be delivered, when a thousand are waiting for it, or when it answers `410`; `enabled` and
+`last_error` in the list say so, and `PATCH {enabled: true}` starts it again, with what happens from then on:
+what was waiting when it went off is dropped. One that cannot be reached at all is left alone for a minute at
+a time, so that it does not hold up the others. `webhook.delivered` and
+`webhook.failed` are in the audit log with the endpoint's origin, never its whole address.
+
+**Where to**: a public address over https. In laptop mode, or with `PERCH_OUTBOUND_ALLOW_PRIVATE=on`,
+one on your own network is allowed too.

@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { schema } from "@perch/db";
+import { identifiersIn } from "@perch/events/identifiers";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
-import { identifiersIn } from "../src/services/unfurl.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /**
@@ -205,5 +206,69 @@ describe("unfurls (task 2.3)", () => {
     const byName = await ask(wren.cookie, [`channel:${long}`]);
     expect(byName.status).toBe(200);
     expect(byName.body.cards.map((card) => card.title)).toEqual([`#${long}`]);
+  }, 30_000);
+
+  test("a part of a session's id is a card only when it can be no other session's", async () => {
+    const [project] = await booted.db.db.select().from(schema.projects);
+    if (!project) throw new Error("the project of the test above is not there");
+    // Two made in the same second: a UUIDv7 begins with the time.
+    const twins = [
+      { id: "01a2ac42-1111-7000-8000-0000000abc01", title: "Rotate the deploy key" },
+      { id: "01a2ac42-2222-7000-8000-0000000def02", title: "Dark mode toggle" },
+    ];
+    await booted.db.db.insert(schema.codingSessions).values(
+      twins.map((one) => ({
+        ...one,
+        workspaceId: ws,
+        projectId: project.id,
+        userId: wren.id,
+        engine: "fake",
+        modelProvider: "fake",
+        modelId: "fake",
+      })),
+    );
+    const titles = async (...identifiers: string[]) =>
+      (await ask(wren.cookie, identifiers)).body.cards.map((card) => card.title);
+    expect(await titles("session:01a2ac42", "session:0", "session:01a2", "session:____")).toEqual(
+      [],
+    );
+    expect(await titles(`session:${twins[1]?.id}`)).toEqual(["Dark mode toggle"]);
+    expect(await titles("session:01a2ac42-2")).toEqual(["Dark mode toggle"]);
+    // The end of it is random, so little of that is enough.
+    expect(await titles("session:abc01")).toEqual(["Rotate the deploy key"]);
+  }, 30_000);
+
+  test("a work item unfurls by its key and number, and a link only in the workspace it names", async () => {
+    const [project] = await booted.db.db.select().from(schema.projects);
+    const made = (await call(
+      `/api/workspaces/${ws}/projects/${project?.id}/work-items`,
+      wren.cookie,
+      { method: "POST", json: { title: "Teach the runner to wait" } },
+    )) as { status: number; body: { id: string; identifier: string } };
+    expect(made.status).toBe(201);
+    expect(made.body.identifier).toBe("NEST-1");
+    const card = {
+      kind: "item",
+      title: "Teach the runner to wait",
+      subtitle: "NEST-1 · backlog",
+      url: `/${slug}/work?project=${project?.id}&item=${made.body.id}`,
+    };
+    const asked = await ask(robin.cookie, ["can you look at NEST-1", "NEST-99", "UTF-8"]);
+    expect(asked.body.cards).toEqual([{ identifier: "item:NEST-1", ...card }]);
+    const link = `perch://ws/${slug}/item/NEST-1`;
+    expect((await ask(robin.cookie, [link])).body.cards).toEqual([{ identifier: link, ...card }]);
+    const elsewhere = `perch://ws/${slug}-2/item/NEST-1`;
+    expect((await ask(robin.cookie, [elsewhere])).body.cards).toEqual([]);
+
+    // In a workspace of Robin's own, the same number names nothing, and nor does the item's id.
+    const own = (await call("/api/workspaces", robin.cookie, {
+      method: "POST",
+      json: { name: "Robin Alone" },
+    })) as { body: { id: string } };
+    const there = await call(`/api/workspaces/${own.body.id}/unfurl`, robin.cookie, {
+      method: "POST",
+      json: { identifiers: ["NEST-1", `item:${made.body.id}`, link] },
+    });
+    expect(there.body).toEqual({ cards: [] });
   }, 30_000);
 });

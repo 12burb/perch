@@ -522,7 +522,8 @@ A turn's `attachments` are the ids of files uploaded to the workspace (`POST /ap
 its sender can read. Text goes in with the words, under the file's name, up to 256 KB each. PNG, JPEG, GIF
 and WebP go as pictures, up to 5 MB each, to engines that take them: `opencode`, and ACP agents that say so.
 8 MB in all. Anything else is a `422` that names the file, before the turn is stored. The composer in the app
-has no button for this yet.
+has no button for this yet. A file that no message has is removed after a week
+([`chat.md`](chat.md#files)); the agent has what it was sent by then.
 
 ## Persistence and replay
 
