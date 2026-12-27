@@ -102,7 +102,7 @@ The backup is the database and the files, not the projects' working copies
 shows up.
 
 To upgrade, replace the container and keep the volume. The database is brought up to date when the
-new one starts, and does not go back, so take a backup first:
+new one starts, and does not go back (an older image refuses to start on it), so take a backup first:
 
 ```sh
 docker pull ghcr.io/12burb/perch

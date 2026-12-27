@@ -69,9 +69,11 @@ One Perch runs on a data directory at a time: `perch dev`, `perch demo` and the 
 `~/.perch/perch.lock` while they run, and `perch backup`, `perch restore` and `perch doctor`'s database
 check refuse (doctor reports) rather than opening a database another process has open — PGlite lets a
 second process open the same files, and whichever closes last overwrites the other's work (ADR-0175).
-A lock left by a process that is gone is taken over. On Linux the kernel holds the lock, so it also
+A lock left by a process that is gone, or from before the machine was last started, is taken over. On macOS
+and Windows a crashed Perch's number can by now be another program's: the refusal then names the file to
+remove. On Linux the kernel holds the lock, so it also
 stands between two [containers](docker.md#your-data) on one volume, which cannot see each other's
-processes (ADR-0195). Between a container and a Perch on the Mac or PC around it there is no such lock:
+processes (ADR-0195). The directory is readable by your account and no other (0700). Between a container and a Perch on the Mac or PC around it there is no such lock:
 whichever comes second refuses, and says which file to remove if the first is gone.
 
 That directory holds both copies of the database: `pglite.tar.gz`, which is this data directory
@@ -111,6 +113,12 @@ migrated past an older backup's schema is refused with that explanation: drop it
 and restore into that. The rows go in with foreign keys switched off for the load — a backup is a
 set of rows that was already consistent, and some of them (a message that is its own thread root)
 cannot be inserted in any order at all with the keys on.
+
+In laptop mode, `perch restore --force` replaces what a data directory already holds: the database, the
+uploaded files, and `master.key` when the backup carries one. Everything is loaded and copied beside the
+old data first and put in place last, so a restore that fails (a damaged backup, a full disk) leaves the
+directory as it was. A key that made way for another one is kept as `master.key.old-<time>`, and the
+command says so, because the backups you made with it need it.
 
 A backup that carried the key (`master.key`) puts it in place in laptop mode. Otherwise the restore
 says whether the key it has matches the backup's fingerprint — and, for a laptop restore into a fresh

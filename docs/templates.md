@@ -101,7 +101,7 @@ perch demo
 ```
 
 That is `perch dev` with the wizard already done and the workspace already seeded. It prints the URL
-and the account it made:
+and the account it made, the account as soon as there is one:
 
 ```
 perch demo: http://127.0.0.1:3000
