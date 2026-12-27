@@ -26,6 +26,22 @@ const token = (name: string, more: Record<string, unknown> = {}) => ({
   ...more,
 });
 
+const scribe: BotRow = {
+  id: "b",
+  handle: "scribe",
+  name: "Scribe",
+  level: "spec",
+  orchestrator: false,
+  created_at: "2026-12-01T00:00:00.000Z",
+  spec: {},
+  owner_id: "u",
+  visibility: "workspace",
+  status: "paused",
+  source_error: "bots/scribe/bot.yaml is not in the repository any more",
+  budget: {},
+  channels: [],
+};
+
 test("a token that ended says why and what to do, and one that works says whose it is", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
   client.setQueryData(botTokensQuery("w", "b").queryKey, [
@@ -54,21 +70,7 @@ test("a bot its repository switched off says why, and deleting one is asked abou
   client.setQueryData(botTokensQuery("w", "b").queryKey, []);
   client.setQueryData(botRunsQuery("w", "b").queryKey, []);
   client.setQueryData(channelsQuery("w").queryKey, [] as never);
-  const bot: BotRow = {
-    id: "b",
-    handle: "scribe",
-    name: "Scribe",
-    level: "spec",
-    orchestrator: false,
-    created_at: "2026-12-01T00:00:00.000Z",
-    spec: {},
-    owner_id: "u",
-    visibility: "workspace",
-    status: "paused",
-    source_error: "bots/scribe/bot.yaml is not in the repository any more",
-    budget: {},
-    channels: [],
-  };
+  const bot = scribe;
   const gone = spyOn(api, "DELETE").mockImplementation((async () => ({
     response: new Response(null, { status: 204 }),
   })) as never);
@@ -89,5 +91,25 @@ test("a bot its repository switched off says why, and deleting one is asked abou
   } finally {
     await page.unmount();
     gone.mockRestore();
+  }
+});
+
+test("a bot that runs outside Perch has no test chat: nothing here could answer it", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
+  client.setQueryData(botTokensQuery("w", "b").queryKey, []);
+  client.setQueryData(botRunsQuery("w", "b").queryKey, []);
+  client.setQueryData(channelsQuery("w").queryKey, [] as never);
+  for (const [level, asks] of [
+    ["ui", true],
+    ["external", false],
+  ] as const) {
+    const page = await mount(
+      <QueryClientProvider client={client}>
+        <BotCard workspaceId="w" bot={{ ...scribe, level }} canAdmin canChange />
+      </QueryClientProvider>,
+    );
+    const buttons = page.all("button").map((one) => one.textContent);
+    await page.unmount();
+    expect(buttons.includes("Ask")).toBe(asks);
   }
 });

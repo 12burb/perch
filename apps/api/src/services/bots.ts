@@ -247,6 +247,8 @@ export const BOT_QUEUE = "bots";
 /** How long a bot waits for the bots it tagged, and how often it looks (spec §5.4 fan-out). */
 const WAIT_MS = 60_000;
 const WAIT_POLL_MS = 250;
+/** Every fact of the rails begins with this, and a bot's `thread_facts` writes none that does. */
+const RAILS = "chain.";
 const STOPPED = "chain.stopped";
 const BREAKER = "chain.breaker";
 /** What a person allowed this thread to spend when they let it carry on (spec §5.4 Continue). */
@@ -432,7 +434,7 @@ export class BotsService {
     for (const [index, trigger] of wanted.entries()) {
       const key = `bot:${bot.id}:${index}`;
       keys.push(key);
-      if (bot.status !== "active" || !trigger.cron) {
+      if (!runsHere(bot) || !trigger.cron) {
         await this.deps.queue.unschedule(key);
         continue;
       }
@@ -470,7 +472,7 @@ export class BotsService {
     const botId = typeof payload.botId === "string" ? payload.botId : "";
     const index = typeof payload.index === "number" ? payload.index : -1;
     const bot = botId ? await getBot(this.deps.db, botId) : null;
-    if (bot?.status !== "active") return;
+    if (!bot || !runsHere(bot)) return;
     const trigger = schedules(bot.spec)[index];
     if (!trigger) return;
     // A firing Perch was not up for (task 3.5). Running it late is right for a digest somebody
@@ -644,6 +646,8 @@ export class BotsService {
         : payload.authorType === "bot"
           ? (this.askers.get(message.id) ?? null)
           : null;
+    // Only as it is said: a reaction on the message is about it, and does not say it again.
+    if (await this.command(message, message.threadRootId ?? message.id)) return;
     await this.offer(channel, event, message, askedBy);
   }
 
@@ -1000,11 +1004,10 @@ export class BotsService {
     askedBy: string | null,
   ): Promise<void> {
     const threadRootId = message.threadRootId ?? message.id;
-    if (await this.command(message, threadRootId)) return;
     if (await this.stopped(threadRootId)) return;
     const installed = await botsInChannel(this.deps.db, channel.id);
     for (const { bot, install } of installed) {
-      if (bot.status !== "active") continue;
+      if (!runsHere(bot)) continue;
       if (!inScope(bot.spec, { id: channel.id, name: channel.name })) continue;
       const fired = firesOn({ id: bot.id, handle: bot.handle, spec: bot.spec }, event);
       if (!fired) continue;
@@ -1021,6 +1024,7 @@ export class BotsService {
         if (verdict.kind !== "self") await this.trip(channel, message, verdict.reason, bot);
         continue;
       }
+      const mode = this.modes.get(message.id) ?? "consult";
       const chain = await startHop(this.deps.db, {
         workspaceId: channel.workspaceId,
         rootMessageId: threadRootId,
@@ -1029,7 +1033,7 @@ export class BotsService {
         fromType: message.authorType,
         fromId: message.authorId,
         toBotId: bot.id,
-        mode: this.modes.get(message.id) ?? "consult",
+        mode,
         status: "running",
       });
       await this.deps.bus.publish(
@@ -1042,7 +1046,7 @@ export class BotsService {
           fromType: message.authorType === "system" ? "user" : message.authorType,
           fromId: message.authorId,
           toBotId: bot.id,
-          mode: "consult",
+          mode,
         },
         botActor(bot.id),
       );
@@ -1387,7 +1391,7 @@ export class BotsService {
     } as const;
     const text = withoutUntrusted(textOf(spokenBlocks(message)));
     const native =
-      bot.status === "active" &&
+      runsHere(bot) &&
       inScope(bot.spec, { id: channel.id, name: channel.name }) &&
       firesOn(
         { id: bot.id, handle: bot.handle, spec: bot.spec },
@@ -1640,7 +1644,7 @@ export class BotsService {
       { id: bot.id, handle: bot.handle, spec: bot.spec },
       { kind: "channel_join", channelId: channel.id, botId: bot.id },
     );
-    if (fired && bot.status === "active") {
+    if (fired && runsHere(bot)) {
       this.track(
         this.run({
           bot,
@@ -1742,6 +1746,9 @@ export class BotsService {
    * channel would get, with nowhere to post it: the answer comes back to whoever asked.
    */
   async test(bot: Bot, channel: Channel, prompt: string, by: ActorContext): Promise<RunOutcome> {
+    if (bot.level === "external") {
+      throw PerchError.conflict("this bot runs outside Perch, so ask it in a channel it is in");
+    }
     const askedBy = by.actor.type === "user" ? (by.actor.id ?? null) : null;
     return this.run({ bot, channel, trigger: "test", prompt, quiet: true, askedBy, by });
   }
@@ -1778,6 +1785,9 @@ export class BotsService {
       const said = "There is nothing here to open a session with.";
       if (!input.quiet) await this.say(bot, channel, input.message, said, input.askedBy);
       const ended = await finishRun(this.deps.db, run.id, { status: "error", error: said });
+      if (input.chain) {
+        await finishHop(this.deps.db, input.chain.id, { status: "error", breakerReason: said });
+      }
       return { run: ended ?? run, text: said };
     }
     try {
@@ -1957,6 +1967,12 @@ export class BotsService {
         status: "refused",
         error: verdict.reason,
       });
+      if (input.chain) {
+        await finishHop(this.deps.db, input.chain.id, {
+          status: "refused",
+          breakerReason: verdict.reason,
+        });
+      }
       // Only a refusal about money is a budget event; a rate limit is not one (spec §7.7).
       if (budget.dailyUsd !== undefined && state.spentTodayUsd >= budget.dailyUsd) {
         await this.deps.budgets?.capReached(
@@ -2433,6 +2449,9 @@ export class BotsService {
       },
       threadFacts: async ({ values }) => {
         if (!threadRootId) return {};
+        // What a chain is held to is in there too, for a bot to read. The server alone writes it.
+        const ruled = Object.keys(values ?? {}).find((key) => key.startsWith(RAILS));
+        if (ruled) throw PerchError.validation(`${ruled} is not a bot's to change`);
         if (values && Object.keys(values).length > 0) {
           await upsertThreadFacts(this.deps.db, threadRootId, values, {
             type: "bot",
@@ -2520,6 +2539,14 @@ export class BotsService {
       },
     };
   }
+}
+
+/**
+ * Whether Perch is the one that runs this bot. An external bot is answered by its own process and by
+ * nobody else (ADR-0124): its triggers may say what it does, and set nothing off here.
+ */
+function runsHere(bot: Bot): boolean {
+  return bot.status === "active" && bot.level !== "external";
 }
 
 /** Kept for the messages posted lately, the oldest forgotten first. */

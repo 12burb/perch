@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Booted } from "../src/boot.ts";
+import { threadFactsOf, upsertThreadFacts } from "../src/repos/threads.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { usageIfAsked } from "./fixtures/usage.ts";
@@ -23,6 +24,12 @@ let channel = "";
 let robin = { cookie: "", id: "" };
 /** What each bot says when it is asked, by handle. */
 const SAYS = new Map<string, string>();
+/** How long its model takes to begin, in ms. */
+const THINKS = new Map<string, number>();
+/** A bot whose model goes on for this many words, one every 20 ms. */
+const GOES_ON = new Map<string, number>();
+/** The bots whose tools the model calls first, one call to a turn. */
+const CALLS = new Map<string, { tool: string; args: unknown }[]>();
 
 beforeAll(async () => {
   model = Bun.serve({
@@ -35,25 +42,39 @@ beforeAll(async () => {
       const system = body.messages.find((one) => one.role === "system");
       const handle = /writing @([a-z0-9_-]+)/.exec(String(system?.content ?? ""))?.[1] ?? "";
       const reply = SAYS.get(handle) ?? "Nothing to add.";
+      const wanted = CALLS.get(handle)?.shift();
+      await Bun.sleep(THINKS.get(handle) ?? 0);
       const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          const send = (payload: unknown) =>
-            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`));
-          send({
-            id: "1",
-            object: "chat.completion.chunk",
-            created: 1,
-            model: "stub-1",
-            choices: [{ index: 0, delta: { content: reply }, finish_reason: null }],
-          });
-          send({
-            id: "1",
-            object: "chat.completion.chunk",
-            created: 1,
-            model: "stub-1",
-            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            ...usageIfAsked(body, 100, 10),
-          });
+        async start(controller) {
+          const send = (delta: unknown, finish: string | null, usage = {}) =>
+            controller.enqueue(
+              new TextEncoder().encode(
+                `data: ${JSON.stringify({
+                  id: "1",
+                  object: "chat.completion.chunk",
+                  created: 1,
+                  model: "stub-1",
+                  choices: [{ index: 0, delta, finish_reason: finish }],
+                  ...usage,
+                })}\n\n`,
+              ),
+            );
+          if (wanted) {
+            const { tool, args } = wanted;
+            const called = { name: tool, arguments: JSON.stringify(args) };
+            send(
+              { tool_calls: [{ index: 0, id: "c1", type: "function", function: called }] },
+              null,
+            );
+          } else {
+            const words = GOES_ON.get(handle) ?? 0;
+            for (let at = 0; at < words && !request.signal.aborted; at += 1) {
+              send({ content: "and " }, null);
+              await Bun.sleep(20);
+            }
+            send({ content: reply }, null);
+          }
+          send({}, wanted ? "tool_calls" : "stop", usageIfAsked(body, 100, 10));
           controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           controller.close();
         },
@@ -110,14 +131,21 @@ type MessageBody = {
   blocks: { type: string; text?: string; id?: string; action?: string }[];
 };
 type Chain = {
-  hops: { hop: number; from_type: string; to_name: string | null; mode: string }[];
+  hops: {
+    hop: number;
+    from_type: string;
+    from_name: string | null;
+    to_name: string | null;
+    mode: string;
+    status: string;
+  }[];
   cost_usd: number;
   stopped: boolean;
   breaker: string | null;
 };
 
-const say = (text: string, threadRootId?: string) =>
-  call(`/api/workspaces/${ws}/channels/${channel}/messages`, robin.cookie, {
+const say = (text: string, threadRootId?: string, where = channel) =>
+  call(`/api/workspaces/${ws}/channels/${where}/messages`, robin.cookie, {
     method: "POST",
     json: { text, ...(threadRootId ? { thread_root_id: threadRootId } : {}) },
   }) as Promise<{ status: number; body: MessageBody }>;
@@ -132,6 +160,19 @@ const thread = async (rootId: string) => {
 const chain = async (rootId: string) =>
   ((await call(`/api/workspaces/${ws}/messages/${rootId}/chain`, robin.cookie)) as { body: Chain })
     .body;
+
+/** What a bot said in a thread, in order. */
+const heard = async (rootId: string) =>
+  (await thread(rootId))
+    .filter((row) => row.author_type === "bot")
+    .map((row) => row.blocks[0]?.text ?? "");
+
+async function until(check: () => boolean | Promise<boolean>, ms = 10_000): Promise<void> {
+  for (const stop = Date.now() + ms; Date.now() < stop; await Bun.sleep(25)) {
+    if (await check()) return;
+  }
+  throw new Error("it never happened");
+}
 
 async function makeBot(handle: string, name: string, extra: Record<string, unknown> = {}) {
   const made = (await call(`/api/workspaces/${ws}/bots`, robin.cookie, {
@@ -153,7 +194,7 @@ async function makeBot(handle: string, name: string, extra: Record<string, unkno
   expect(made.status).toBe(201);
   const installed = await call(`/api/workspaces/${ws}/bots/${made.body.id}/install`, robin.cookie, {
     method: "POST",
-    json: { channel_id: channel },
+    json: { channel_id: extra.channel ?? channel },
   });
   expect(installed.status).toBe(200);
   return made.body.id;
@@ -403,5 +444,95 @@ describe("bots tagging bots (task 2.7)", () => {
     } finally {
       await policy("");
     }
+  }, 60_000);
+
+  test("two bots in one group each answer the person, and not each other", async () => {
+    const group = (await call(`/api/workspaces/${ws}/channels`, robin.cookie, {
+      method: "POST",
+      json: { type: "group" },
+    })) as { status: number; body: { id: string } };
+    expect(group.status).toBe(201);
+    const dm = { spec: { triggers: [{ on: "dm" }, { on: "mention" }] }, channel: group.body.id };
+    await makeBot("ash", "Ash", dm);
+    await makeBot("elm", "Elm", dm);
+    SAYS.set("ash", "Ash here.");
+    SAYS.set("elm", "Elm here.");
+    const asked = await say("hello everybody", undefined, group.body.id);
+    await booted.bots.settled();
+    expect((await heard(asked.body.id)).sort()).toEqual(["Ash here.", "Elm here."]);
+    const view = await chain(asked.body.id);
+    expect(view.hops).toHaveLength(2);
+    expect(view.stopped).toBe(false);
+  }, 60_000);
+
+  test("a bot reads what paused its thread, and cannot change it", async () => {
+    await makeBot("meddler", "Meddler", { spec: { tools: ["thread_facts"] } });
+    THINKS.set("meddler", 400);
+    CALLS.set("meddler", [
+      { tool: "thread_facts", args: { values: { "chain.stopped": "no", mood: "sunny" } } },
+    ]);
+    const asked = await say("<@meddler> make a note");
+    // Paused by the rails and not by a person, once the run is under way, so that it goes on.
+    await until(() => CALLS.get("meddler")?.length === 0);
+    await upsertThreadFacts(
+      booted.db.db,
+      asked.body.id,
+      { "chain.stopped": true, "chain.breaker": "a loop" },
+      { type: "user", id: robin.id },
+    );
+    await booted.bots.settled();
+    THINKS.delete("meddler");
+    const view = await chain(asked.body.id);
+    expect(view.stopped).toBe(true);
+    expect(view.breaker).toBe("a loop");
+    // All or nothing: a call that asked for both wrote neither.
+    expect(await threadFactsOf(booted.db.db, asked.body.id)).not.toHaveProperty("mood");
+  }, 60_000);
+
+  test("a reaction on an old /stop or /resume does not say it again", async () => {
+    const root = (await say("a thread")).body.id;
+    const stop = (await say("/stop", root)).body.id;
+    await until(async () => (await chain(root)).stopped);
+    const resume = (await say("/resume", root)).body.id;
+    await until(async () => !(await chain(root)).stopped);
+    const react = async (id: string) => {
+      const path = `/api/workspaces/${ws}/messages/${id}/reactions`;
+      const done = await call(path, robin.cookie, { method: "POST", json: { emoji: "+1" } });
+      expect(done.status).toBeLessThan(300);
+      await booted.bots.settled();
+    };
+    await react(stop);
+    expect((await chain(root)).stopped).toBe(false);
+    await say("/stop", root);
+    await until(async () => (await chain(root)).stopped);
+    await react(resume);
+    expect((await chain(root)).stopped).toBe(true);
+  }, 60_000);
+
+  test("a hop that was refused is over, and a hand-off says it is one", async () => {
+    await makeBot("shy", "Shy", { budget: { perHourRuns: 1 } });
+    SAYS.set("shy", "Once an hour.");
+    await say("<@shy> one");
+    await booted.bots.settled();
+    const second = await say("<@shy> two");
+    await booted.bots.settled();
+    expect((await chain(second.body.id)).hops.map((hop) => hop.status)).toEqual(["refused"]);
+
+    await makeBot("giver", "Giver", { spec: { tools: ["hand_off"] } });
+    CALLS.set("giver", [{ tool: "hand_off", args: { handle: "gamma", text: "yours now" } }]);
+    SAYS.set("giver", "Handed over.");
+    SAYS.set("gamma", "Got it.");
+    const modes: string[] = [];
+    const stop = booted.bus.subscribe("bot.chain_hop", (event) => {
+      modes.push(event.payload.mode);
+    });
+    const asked = await say("<@giver> pass this on");
+    await booted.bots.settled();
+    stop();
+    expect((await chain(asked.body.id)).hops.map((hop) => hop.mode)).toEqual([
+      "consult",
+      "handoff",
+    ]);
+    expect(modes).toEqual(["consult", "handoff"]);
   }, 60_000);
 });
