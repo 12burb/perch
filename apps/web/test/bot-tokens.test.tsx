@@ -1,8 +1,15 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BotTokens } from "../src/components/bots-section.tsx";
-import { botTokensQuery } from "../src/lib/queries.ts";
-import { mount } from "./mini-dom.ts";
+import { api } from "../src/lib/api.ts";
+import { type BotRow, botRunsQuery, botTokensQuery, channelsQuery } from "../src/lib/queries.ts";
+import { button, fire, mount, PlainDialog, settled } from "./mini-dom.ts";
+
+const ui = { ...(await import("@perch/ui")) };
+mock.module("@perch/ui", () => ({ ...ui, Dialog: PlainDialog }));
+const { BotCard, BotTokens } = await import("../src/components/bots-section.tsx");
+afterAll(() => {
+  mock.module("@perch/ui", () => ui);
+});
 
 /** A bot's tokens on its card: which of them work, whose they are, and why one does not (ADR-0199). */
 
@@ -40,4 +47,44 @@ test("a token that ended says why and what to do, and one that works says whose 
   expect(rows[2]).toContain("Ended: it expired on");
   expect(rows[3]).toContain("Ended: whoever made it left the workspace. Create a new one.");
   await page.unmount();
+});
+
+test("a bot its repository switched off says why, and deleting one is asked about first", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
+  client.setQueryData(botTokensQuery("w", "b").queryKey, []);
+  client.setQueryData(botRunsQuery("w", "b").queryKey, []);
+  client.setQueryData(channelsQuery("w").queryKey, [] as never);
+  const bot: BotRow = {
+    id: "b",
+    handle: "scribe",
+    name: "Scribe",
+    spec: {},
+    owner_id: "u",
+    visibility: "workspace",
+    status: "paused",
+    source_error: "bots/scribe/bot.yaml is not in the repository any more",
+    budget: {},
+    channels: [],
+  };
+  const gone = spyOn(api, "DELETE").mockImplementation((async () => ({
+    response: new Response(null, { status: 204 }),
+  })) as never);
+  const page = await mount(
+    <QueryClientProvider client={client}>
+      <BotCard workspaceId="w" bot={bot} />
+    </QueryClientProvider>,
+  );
+  try {
+    expect(page.text()).toContain("bots/scribe/bot.yaml is not in the repository any more");
+    await fire(button(page, "Delete"), "onClick");
+    expect(gone).not.toHaveBeenCalled();
+    expect(page.text()).toContain("Delete @scribe");
+    await fire(page.all("button").filter((one) => one.textContent === "Delete")[1], "onClick");
+    await settled(client);
+    expect(gone.mock.calls[0]?.[0] as string).toBe("/api/workspaces/{ws}/bots/{bot}");
+    expect(page.all("dialog")).toHaveLength(0);
+  } finally {
+    await page.unmount();
+    gone.mockRestore();
+  }
 });

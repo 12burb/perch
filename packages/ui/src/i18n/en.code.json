@@ -412,7 +412,7 @@
   "codebase.replaceBodyUnsaved": "This project has an {path} already. The draft replaces all of it, and your unsaved changes to it in the editor are lost as well.",
   "codebase.replaceConfirm": "Replace it",
   "git.reloadBots": "Reload bots",
-  "git.botsSynced": "Bots: {added} added, {updated} updated, {removed} removed",
+  "git.botsSynced": "Bots: {added} added, {updated} updated, {removed} switched off",
   "git.botsFailed": "{handle}: {error}",
   "markdown.task": "Task"
 }

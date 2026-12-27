@@ -9,7 +9,7 @@
  */
 import "@perch/ui/i18n/settings";
 import { BOT_TEMPLATES, type BotTemplate } from "@perch/bots/templates";
-import { Badge, BotBadge, Button, EmptyState, Field, Input, Textarea, t } from "@perch/ui";
+import { Badge, BotBadge, Button, Dialog, EmptyState, Field, Input, Textarea, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type FormEvent, useId, useState } from "react";
@@ -649,13 +649,14 @@ export function BotTokens(props: { workspaceId: string; botId: string }) {
   );
 }
 
-function BotCard(props: { workspaceId: string; bot: BotRow }) {
+export function BotCard(props: { workspaceId: string; bot: BotRow }) {
   const queryClient = useQueryClient();
   const channels = useQuery(channelsQuery(props.workspaceId));
   const runs = useQuery(botRunsQuery(props.workspaceId, props.bot.id));
   const [error, setError] = useState<string | null>(null);
   const [asked, setAsked] = useState("");
   const [reply, setReply] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: ["workspace", props.workspaceId, "bots"] });
 
@@ -718,6 +719,18 @@ function BotCard(props: { workspaceId: string; bot: BotRow }) {
     onError: (err: unknown) => setError(message(err)),
   });
 
+  const remove = useMutation({
+    mutationFn: async () => {
+      const result = await api.DELETE("/api/workspaces/{ws}/bots/{bot}", {
+        params: { path: { ws: props.workspaceId, bot: props.bot.id } },
+      });
+      if (result.error) unwrap(result as never);
+    },
+    onSuccess: refresh,
+    onError: (err: unknown) => setError(message(err)),
+    onSettled: () => setDeleting(false),
+  });
+
   const spent = (runs.data ?? []).reduce((total, run) => total + run.cost_usd, 0);
 
   return (
@@ -737,7 +750,35 @@ function BotCard(props: { workspaceId: string; bot: BotRow }) {
         <Button size="sm" variant="ghost" onClick={() => pause.mutate()}>
           {props.bot.status === "active" ? t("forge.pause") : t("forge.resume")}
         </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label={t("forge.deleteBot", { handle: props.bot.handle })}
+          onClick={() => setDeleting(true)}
+        >
+          {t("common.delete")}
+        </Button>
       </div>
+      {props.bot.source_error ? (
+        <p data-testid="bot-switched-off" className="break-words text-sm text-fg-muted">
+          {t("forge.switchedOff", { why: props.bot.source_error })}
+        </p>
+      ) : null}
+      <Dialog
+        open={deleting}
+        onOpenChange={setDeleting}
+        title={t("forge.deleteBot", { handle: props.bot.handle })}
+        description={t("forge.deleteBotBody")}
+      >
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="ghost" onClick={() => setDeleting(false)}>
+            {t("common.cancel")}
+          </Button>
+          <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate()}>
+            {t("common.delete")}
+          </Button>
+        </div>
+      </Dialog>
 
       <fieldset className="flex flex-col gap-1">
         <legend className="text-sm font-medium">{t("forge.inChannels")}</legend>

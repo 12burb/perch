@@ -453,6 +453,8 @@ export type BotRow = {
   owner_id: string;
   visibility: "private" | "workspace";
   status: "active" | "paused" | "disabled";
+  /** Why Perch switched off a bot that lives in a repository. */
+  source_error?: string | null;
   budget: Record<string, unknown>;
   channels: string[];
 };
