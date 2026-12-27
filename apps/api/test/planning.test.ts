@@ -313,6 +313,12 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
     const saved = await change({ ...mine, description_version: now.description_version });
     expect([saved.status, saved.body.description]).toEqual([200, "Mine."]);
 
+    // Written when the two could still disagree: what the agents were given is what people see.
+    const apart = { description: { text: "Newer.", doc } };
+    await booted.db.db.update(schema.workItems).set(apart).where(eq(schema.workItems.id, item.id));
+    const old = (await call(`/api/work-items/${item.id}`)).body as Described;
+    expect([old.description, old.description_doc]).toEqual(["Newer.", null]);
+
     // A document has a size, as the words do, and is a document.
     const huge = { type: "doc", content: [paragraph("x".repeat(2_000_000))] };
     expect((await change({ description_doc: huge })).status).toBe(422);

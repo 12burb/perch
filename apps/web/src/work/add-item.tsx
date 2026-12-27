@@ -70,19 +70,21 @@ export function AddItem(props: {
       ? failed.message
       : failed && t("common.error");
   return (
-    <form onSubmit={onSubmit} className="flex max-w-lg flex-wrap items-start gap-2">
-      <Field id="work-title" label={t("work.title")} hint={t("work.add.hint")} error={error}>
-        {(control) => (
-          <Input
-            {...control}
-            required
-            maxLength={300}
-            autoComplete="off"
-            value={line}
-            onChange={(event) => setLine(event.currentTarget.value)}
-          />
-        )}
-      </Field>
+    <form onSubmit={onSubmit} className="flex max-w-xl flex-wrap items-start gap-2">
+      <div className="min-w-0 flex-1">
+        <Field id="work-title" label={t("work.title")} hint={t("work.add.hint")} error={error}>
+          {(control) => (
+            <Input
+              {...control}
+              required
+              maxLength={300}
+              autoComplete="off"
+              value={line}
+              onChange={(event) => setLine(event.currentTarget.value)}
+            />
+          )}
+        </Field>
+      </div>
       <Button type="submit" variant="primary" className="mt-6" disabled={add.isPending}>
         {t("work.add")}
       </Button>

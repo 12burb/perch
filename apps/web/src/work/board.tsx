@@ -201,12 +201,14 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
       mobile ? { ...shell.state, mobileSheet: "panel" } : { ...shell.state, panelOpen: true },
     );
   // Opening an item shows the panel, once per item: the person can still fold it away with ⌘.
-  // and it stays away until they open one again (the same rule Code mode's sessions follow).
+  // and it stays away until they open one again (the same rule Code mode's sessions follow). Not
+  // before the item is there: a page that has just loaded puts its shell in order first.
   const shownFor = useRef<string | null>(null);
+  const here = search.item && !opened.isPending ? search.item : null;
   useEffect(() => {
-    if (shownFor.current === (search.item ?? null)) return;
-    shownFor.current = search.item ?? null;
-    if (search.item) show();
+    if (shownFor.current === here) return;
+    shownFor.current = here;
+    if (here) show();
   });
 
   if (projects.length === 0) {

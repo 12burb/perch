@@ -259,4 +259,10 @@ test("a line that says who, how urgent and which cycle, and two people on one de
   // An item that no agent has worked on has no branch, and says so when it is queued.
   await panel.getByRole("button", { name: "Queue its branch" }).click();
   await expect(panel.getByRole("alert")).toContainText("no branch");
+
+  // A link to an item opens it, whatever the board beside it is about.
+  await page.goto(`/${slug}/work?cycle=${cycle.id}&item=${item[0]?.id}`);
+  await expect(panel.getByLabel("Title")).toHaveValue("fix the login redirect");
+  await panel.getByRole("button", { name: "Race several engines" }).click();
+  await expect(panel.getByLabel("What they are all asked")).toHaveValue(/^fix the login redirect/);
 });

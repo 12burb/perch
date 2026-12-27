@@ -1,12 +1,5 @@
 /** races and race_entrants (spec §5.7; task 3.16). */
-import type {
-  Db,
-  EntrantState,
-  NewRace,
-  NewRaceEntrant,
-  Race,
-  RaceEntrant,
-} from "@perch/db";
+import type { Db, EntrantState, NewRace, NewRaceEntrant, Race, RaceEntrant } from "@perch/db";
 import { schema } from "@perch/db";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { storable } from "./storable.ts";

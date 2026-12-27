@@ -137,7 +137,8 @@ function described(
     if (JSON.stringify(doc).length > DESCRIPTION_DOC_CHARS) {
       throw PerchError.validation("that description is too long");
     }
-    return { text: text ?? wordsOf(doc).slice(0, DESCRIPTION_CHARS), doc };
+    if (text !== undefined) return { text, doc };
+    return { ...described(was, { description: wordsOf(doc) }), doc };
   }
   const words = text ?? was.text;
   const kept = doc === undefined && words === was.text ? was.doc : undefined;
@@ -913,13 +914,23 @@ export function viewWorkItemRow(item: WorkItemRow, projectKey: string) {
   };
 }
 
+const letters = (text: string) => text.replace(/\s+/g, "");
+
+/**
+ * §4's Tiptap document, when one has been written (task 3.26) and it says what the words say. Before
+ * ADR-0211 the words could be changed alone, and then the document that stayed was the older one.
+ */
+function documentOf({ text, doc }: WorkItem["description"]) {
+  if (!doc || letters(wordsOf(doc)) !== letters(text)) return null;
+  return doc as { type: "doc" };
+}
+
 /** Everything a caller is shown about one item. */
 export function viewWorkItem(item: WorkItem, projectKey: string) {
   return {
     ...viewWorkItemRow(item, projectKey),
     description: item.description.text,
-    /** §4's Tiptap document, when one has been written (task 3.26). */
-    description_doc: (item.description.doc as { type: "doc" } | undefined) ?? null,
+    description_doc: documentOf(item.description),
     description_version: versionOf(item),
   };
 }
