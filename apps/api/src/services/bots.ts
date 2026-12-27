@@ -1210,7 +1210,7 @@ export class BotsService {
       const fired = firesOn({ id: bot.id, handle: bot.handle, spec: bot.spec }, event);
       if (!fired) continue;
 
-      const chain = await this.takeHop(channel, message, bot, event.kind);
+      const chain = await this.takeHop(channel, message, bot, event);
       if (!chain) continue;
       // Not waited for before the next one is asked: two bots named in one message answer together,
       // and one that waits for the other would wait for nothing.
@@ -1275,21 +1275,23 @@ export class BotsService {
     channel: Channel,
     message: Message,
     bot: Bot,
-    kind: TriggerEvent["kind"],
+    event: TriggerEvent,
   ): Promise<BotChain | null> {
     const threadRootId = message.threadRootId ?? message.id;
     const from = { fromType: message.authorType, fromId: message.authorId, toBotId: bot.id };
     const tag = this.tags.get(message.id);
     return await this.inTurn(channel.workspaceId, async () => {
       const stopped = await this.stopped(threadRootId);
-      if (kind === "message" && tag?.open && tag.hop.toBotId === bot.id) {
+      if (event.kind === "message" && tag?.open && tag.hop.toBotId === bot.id) {
         if (stopped) return await this.dropTag(tag, "this thread has been stopped");
         tag.open = false;
         return tag.hop;
       }
       if (stopped) return null;
-      if (message.authorType === "bot") {
-        // One that a tool tagged was asked before the message was there; this is a handle in an answer.
+      // One that a tool tagged was asked before the message was there; this is a handle in an answer. A
+      // reaction to what a bot said tags nobody, and neither does a keyword in it.
+      const named = event.kind === "message" && event.mentions.includes(bot.handle.toLowerCase());
+      if (message.authorType === "bot" && named) {
         const rails = await this.mayTag(channel, message.authorId);
         if (!rails.allow) {
           await this.post(channel, threadRootId, bot, [{ type: "text", text: rails.reason }]);

@@ -492,6 +492,40 @@ describe("bots tagging bots (task 2.7)", () => {
     }
   }, 60_000);
 
+  test("where bots do not tag each other, a person's reaction to what one said is still a person's", async () => {
+    const policy = (yaml: string) =>
+      call(`/api/workspaces/${ws}/policy`, robin.cookie, { method: "PUT", json: { yaml } });
+    await makeBot("echo", "Echo", { spec: { triggers: [{ on: "mention" }, { on: "reaction" }] } });
+    const told: string[] = [];
+    const stop = booted.bus.subscribe("policy.violation", ({ payload }) => {
+      told.push(payload.rule);
+    });
+    SAYS.set("gamma", "Gamma is here.");
+    SAYS.set("echo", "Echo saw that.");
+    try {
+      expect((await policy("bots:\n  toBots: false\n")).status).toBe(200);
+      const react = async (id: string) => {
+        const path = `/api/workspaces/${ws}/messages/${id}/reactions`;
+        const done = await call(path, robin.cookie, { method: "POST", json: { emoji: "+1" } });
+        expect(done.status).toBeLessThan(300);
+        await booted.bots.settled();
+      };
+      const asked = (await say("<@gamma> hello")).body.id;
+      await booted.bots.settled();
+      const [, answer] = await thread(asked);
+      await react(answer?.id ?? "");
+      expect(await heard(asked)).toEqual(["Gamma is here.", "Echo saw that."]);
+      // On its own words it has nothing to add, and nobody is refused anything.
+      const own = (await thread(asked)).at(-1);
+      await react(own?.id ?? "");
+      expect(await heard(asked)).toHaveLength(2);
+      expect(told).toEqual([]);
+    } finally {
+      stop();
+      await policy("");
+    }
+  }, 60_000);
+
   test("two bots in one group each answer the person, and not each other", async () => {
     const members = await Promise.all(
       ["Wren", "Lark"].map(async (name) => {

@@ -64,7 +64,8 @@ what an agent may do and never loosen it (ADR-0070).
 A refusal is a `451` with the rule in its details, and a `policy.violation` on the bus, which is what
 puts it in the audit log. A bot refused in a channel says so in the channel, in the thread it was
 asked in, rather than answering. When it is a bot that may not tag another one, by its tools or by a handle
-in what it says, the one it named says why in the thread, and the violation is the first bot's.
+in what it says, the one it named says why in the thread, and the violation is the first bot's. A person's
+reaction to what a bot said, or a keyword in it, tags nobody and goes by the hops of the thread alone.
 
 Saving a policy is in the audit log as well, as `policy.updated` with the settings that changed.
 
