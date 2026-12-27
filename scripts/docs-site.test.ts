@@ -110,6 +110,18 @@ describe("links (task 4.7)", () => {
   });
 });
 
+test("every table row in the docs is in a table", () => {
+  // Rows after a paragraph have no header above them, and are printed as text with bars in it.
+  const loose = pages().flatMap((page) => {
+    const lines = page.markdown.replace(/^```[\s\S]*?^```/gm, "").split("\n");
+    return lines.flatMap((line, at) => {
+      const starts = line.startsWith("|") && !lines[at - 1]?.startsWith("|");
+      return starts && !/^\|[\s:|-]+$/.test(lines[at + 1] ?? "") ? [`${page.file}: ${line}`] : [];
+    });
+  });
+  expect(loose).toEqual([]);
+});
+
 describe("the sidebar (task 4.7)", () => {
   const all = pages();
 

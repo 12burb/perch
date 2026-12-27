@@ -102,6 +102,7 @@ only the packages it declares.
 | `openapi-fetch` | 0.17.0 | packages/api-client | the generated TypeScript SDK's runtime (ADR-0022) |
 | `openapi-typescript` | 7.13.0 | packages/api-client (dev) | generates the SDK types from `/api/openapi.json` |
 | `typescript` (5.x line) | 5.9.3 | packages/api-client (dev) | the compiler API `openapi-typescript` needs; scoped to this workspace by the isolated linker (ADR-0042) |
+| `openapi-python-client`, `build` (PyPI) | 0.30.0, 1.6.1 | `scripts/build-python-sdk.ts` | generate the Python SDK and make its wheel, in a virtual environment of their own (ADR-0022) |
 
 ## Deliberately not added
 
@@ -118,7 +119,8 @@ than reaching a root or sibling install by hoisting; and it declares nothing it 
 (ADR-0166). Renovate groups minor and patch updates weekly and opens majors one at a time behind the
 dependency dashboard. Its built-in managers read `package.json`, the Dockerfiles' `FROM` lines and the
 workflows; the regex managers in `renovate.json` cover the pins they cannot see: the agent CLIs in
-`deploy/agents.json` (npm), and the runner image's `BUN_VERSION`, `PLAYWRIGHT_VERSION` and
+`deploy/agents.json` together with the same packages' npx pins in `apps/runner/src/acp.ts` (npm), the Go
+modules of `deploy/Dockerfile.caddy`, the Python SDK's tools, and the runner image's `BUN_VERSION`, `PLAYWRIGHT_VERSION` and
 `HERMES_VERSION` build arguments (the last together with the same constant in
 `apps/runner/src/hermes.ts`). OpenCode's SDK and binary are one group, as are Playwright's test runner
 and the image's browser build, so each pair moves together.

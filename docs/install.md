@@ -83,9 +83,9 @@ cosign verify-blob SHA256SUMS \
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-`SHA256SUMS` covers one more file: `sbom-perch-<version>.spdx.json`, an SPDX bill of materials for
-the source tree the binaries were built from (task 4.9). It is under the same signature as the
-binaries, so a tampered SBOM fails the same check. The images carry their own, as cosign
+`SHA256SUMS` covers every other file of the release too, the [desktop apps](desktop.md) among them, and
+`sbom-perch-<version>.spdx.json`, an SPDX bill of materials for the source tree the binaries were built
+from (task 4.9). All of it is under the same signature, so a tampered SBOM fails the same check. The images carry their own, as cosign
 attestations — see [what a release says about itself](security.md).
 
 ## Package managers
@@ -104,7 +104,7 @@ release:
 | **Homebrew** | **yes**, with the tap spelled out | `brew tap 12burb/perch https://github.com/12burb/perch` then `brew install 12burb/perch/perch`. The formula lives in this repository, so the tap needs its URL; the one-word `brew install 12burb/perch/perch` will only work once there is a `12burb/homebrew-perch` repository |
 | **winget** | not yet | the release builds the manifests; they have not been submitted to `microsoft/winget-pkgs`, so `winget install Perch.Perch` finds nothing |
 | **AUR** | not yet | the release builds a `PKGBUILD`; no package has been pushed to the AUR, so `yay -S perch-bin` finds nothing |
-| **npm** | not yet | the release can publish `perch-dev` and `perch-bot-sdk`, but only when the repository has an `NPM_TOKEN` and the variable `NPM_PUBLISH=on`; until then `npx perch-dev@latest` is a 404 |
+| **npm** | not yet | the release can publish `perch-dev` and `perch-bot-sdk`, but only when the repository has an `NPM_TOKEN` and the variable `NPM_PUBLISH=on` (they need [Bun](https://bun.sh) on the machine); until then `npx perch-dev@latest` is a 404 |
 
 The docs you are reading are published the same way: [`docs.yml`](../.github/workflows/docs.yml)
 puts them on GitHub Pages once the repository has Pages turned on (see

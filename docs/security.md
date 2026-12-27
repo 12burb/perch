@@ -9,7 +9,8 @@ and the drill that keeps the reporting path from rusting (task 4.9).
 | When | What | Where |
 |---|---|---|
 | Every push | The repository's lockfiles (`bun.lock`, `docs/site/bun.lock`) | `ci.yml` → Trivy `fs` |
-| Every push | The api image, the runner image's agents layer, and the one-container image, which is that layer with Chromium, Hermes and the api | `ci.yml` → Trivy image |
+| Every push | The api image, the caddy image, the runner image's agents layer, and the one-container image, which is that layer with Chromium, Hermes and the api | `ci.yml` → Trivy image |
+| Every release | Each image it built, for each architecture, before it has a name | `release.yml` → Trivy image, by digest |
 | Every push | Perch's own code, on a pull request | Biome, `tsc`, the route-authorization invariant (`docs/audit.md`) |
 | Daily | The same lockfiles, and the images this commit builds | `security.yml` |
 | Weekly | Perch's own code, deeply | `codeql.yml` (CodeQL, `security-and-quality`) |
@@ -19,8 +20,8 @@ was fine when it was merged and has an advisory a week later. Nobody has to push
 something red. It builds the images from the current commit rather than pulling the published
 `:latest`: an advisory against the *last release's* image is real, but it is not something a change
 to `main` can answer, and a check that stays red between releases is a check people stop reading.
-The release's own images were scanned when they were built, and are re-scanned the next time one is
-cut.
+The release's own images were scanned when they were built, without a cached layer in them, and a release
+whose images do not pass is not published.
 
 Every scan is set to **`ignore-unfixed`, CRITICAL and HIGH**. An advisory with no fix available is
 not something a version bump can answer, and a check that cannot be made green is a check people
@@ -31,10 +32,11 @@ learn to ignore. Unfixed advisories are still visible in the run's output.
 Each release carries:
 
 - `perch-<platform>` binaries for macOS, Linux and Windows, and the desktop apps.
-- `SHA256SUMS`, and `SHA256SUMS.sig` + `SHA256SUMS.pem` — a **keyless Sigstore signature** made by
-  the release workflow's own GitHub OIDC identity. The installer and `perch upgrade` verify the
-  checksum always, and the signature wherever `cosign` is on the machine
-  (`PERCH_REQUIRE_SIGNATURE=1` / `--require-signature` makes the signature mandatory too).
+- `SHA256SUMS`, over every file of the release, and `SHA256SUMS.sig` + `SHA256SUMS.pem` — a **keyless
+  Sigstore signature** made by the release workflow's own GitHub OIDC identity. The installers and
+  `perch upgrade` verify the checksum always, and the signature wherever `cosign` is on the machine,
+  where a missing one stops them (`PERCH_REQUIRE_SIGNATURE=1` / `--require-signature` stops them without
+  cosign too). Up to v0.4.0 the desktop apps had checksum files of their own, which were not signed.
 - `SHA256SUMS.bundle` — the same signature as a Sigstore bundle, which is what newer `cosign`
   produces by default and what `cosign verify-blob --bundle` wants. The detached pair above is kept
   because that is what the installers already on people's machines verify with.
@@ -45,11 +47,14 @@ Each release carries:
   one-container image) — an SBOM per image, also attached to the image
   itself as a cosign attestation (`cosign verify-attestation --type spdxjson`).
 - The images, signed with cosign keyless at their digest.
+- `perch_api_client-<version>-py3-none-any.whl`, the Python SDK, and `openapi.json`, which it and the
+  TypeScript one are generated from.
 
 Verifying a download by hand:
 
 ```sh
 # The checksum (this is what the installer always does).
+# On a Mac: shasum -a 256 -c SHA256SUMS --ignore-missing
 sha256sum -c SHA256SUMS --ignore-missing
 
 # The signature: it must be this repository's release workflow, and nobody else's.
@@ -105,11 +110,11 @@ It asserts, in the order a real disclosure would need them:
 1. **Report** — `SECURITY.md` offers a private advisory and says not to open an issue; it commits to
    an acknowledgement window and a disclosure window; and this page records who last ran the drill.
 2. **Fix** — a dependency advisory fails something without anybody pushing (`security.yml`), every
-   image Perch publishes is scanned before it is published (`ci.yml`), and every finding Perch has
-   accepted says why and has a date it comes back (`.trivyignore.yaml`).
+   image Perch publishes is scanned, on every push (`ci.yml`) and by the release that publishes it
+   (`release.yml`), and every finding Perch has accepted says why and has a date it comes back (`.trivyignore.yaml`).
 3. **Release** — the release carries an SBOM per image and one for the binaries; `cosign` signs
-   `SHA256SUMS`, and that file covers the SBOM as well as the binaries; and there is a test that a
-   tampered download installs nothing — for both `install.sh` and `perch upgrade`.
+   `SHA256SUMS`, and that file covers everything the release attaches; and there is a test that a tampered
+   download installs nothing — for `install.sh`, `install.ps1` and `perch upgrade`.
 4. **Tell** — `SECURITY.md` says which versions get fixes, and `docs/install.md` tells an operator
    how to move to the fixed one.
 

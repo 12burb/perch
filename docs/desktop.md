@@ -13,6 +13,11 @@ The design is ADR-0063; the code is `apps/desktop`.
 | Windows (x64) | `perch-desktop-windows-x64.exe` | double-click. WebView2 ships with Windows 11 and Edge; SmartScreen may ask to confirm an unsigned app |
 | Linux (x64, arm64) | `perch-desktop-linux-<arch>` | `sudo apt install libwebkit2gtk-4.1-0 libxdo3` (Debian/Ubuntu; `webkit2gtk4.1 libxdo` on Fedora, `webkit2gtk-4.1 xdotool` on Arch), `chmod +x`, run |
 
+None of these is signed for its operating system yet. What says that a download is Perch's is the release's
+signed `SHA256SUMS`, which covers the desktop apps as it does everything else:
+[check it by hand](security.md#what-a-release-says-about-itself) (in v0.4.0 and older they had checksum files
+of their own, without a signature).
+
 Intel Macs: the desktop binary is not built for x64 macOS yet; `perch dev` (the CLI) works there in a
 browser. Everything the app stores lives under `~/.perch`, the same directory `perch dev` uses; the
 window's cookies, storage, and cache are in `~/.perch/desktop/webview`. Only one Perch runs on a data
@@ -55,8 +60,8 @@ bun scripts/build-desktop.ts --out dist/desktop --version 0.1.0
 ```
 
 Builds run on the target platform (the native addon is installed per platform); the release workflow
-has one job per platform and attaches `perch-desktop-<os>-<arch>`, the macOS `.app` zip, and checksums
-to the release. From source: `bun apps/desktop/src/index.ts`.
+has one job per platform and attaches `perch-desktop-<os>-<arch>` and the macOS `.app` zip to the release,
+under its signed checksums. From source: `bun apps/desktop/src/index.ts`.
 
 ## Tests
 

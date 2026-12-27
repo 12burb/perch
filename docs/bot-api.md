@@ -18,7 +18,7 @@ bun run build:bot-sdk -- --out ./perch-bot-sdk   # in a Perch checkout: one ESM 
 npm install ./perch-bot-sdk                       # in your bot's project (or bun add ./perch-bot-sdk)
 ```
 
-Each release run also keeps the same staged package as its `bot-sdk` workflow artifact. Once it is
+Each release run also keeps the package, as npm would get it, in its `npm` workflow artifact. Once it is
 published, this is one line:
 
 ```bash
