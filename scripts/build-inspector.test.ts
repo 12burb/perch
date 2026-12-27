@@ -28,7 +28,7 @@ beforeAll(() => {
   writeFileSync(join(project, "package.json"), '{ "name": "empty", "type": "module" }\n');
   const [packed = ""] = readdirSync(dir).filter((name) => name.endsWith(".tgz"));
   expect(packed).toBe("perch-inspector-9.9.9.tgz");
-  run(["bun", "add", join(dir, packed)], project);
+  run(["bun", "add", `../${packed}`], project);
 }, 120_000);
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -94,6 +94,9 @@ describe("the perch-inspector npm package", () => {
       `,
     );
     const flags = ["--ignoreConfig", "--noEmit", "--strict", "--module", "nodenext"];
-    run([join(root, "node_modules/.bin/tsc"), ...flags, "--types", "", "use.ts"], project);
+    run(
+      ["bun", join(root, "node_modules/typescript/bin/tsc"), ...flags, "--types", "", "use.ts"],
+      project,
+    );
   }, 60_000);
 });

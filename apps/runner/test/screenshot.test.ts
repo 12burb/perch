@@ -181,7 +181,8 @@ describe.skipIf(!browser)("visiting a page (task 3.21)", () => {
         ),
     });
     try {
-      const seen = await visit({ port: page.port ?? 0, path: "/" });
+      // Windows asks a closed port several times over before it calls it refused.
+      const seen = await visit({ port: page.port ?? 0, path: "/" }, { settleMs: 5_000 });
       expect(seen.failed).toEqual([{ url: `http://127.0.0.1:${nobody}/api`, status: 0 }]);
       const texts = seen.console.filter((one) => one.level === "error").map((one) => one.text);
       expect(texts[0]).toStartWith("Error: kaput\n");
