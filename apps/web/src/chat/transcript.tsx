@@ -748,12 +748,29 @@ function Flow(props: {
 
   /** What this flow was last scrolled to on purpose: its end when it opened, or a message. */
   const placed = useRef<string | null>(null);
+  /** Which row that message was. Null once the reader has gone on from it. */
+  const placedAt = useRef<number | null>(null);
+  useEffect(() => {
+    const el = parentRef.current;
+    if (!el) return;
+    const leave = () => {
+      placedAt.current = null;
+    };
+    const ways = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
+    for (const way of ways) el.addEventListener(way, leave, { passive: true });
+    return () => {
+      for (const way of ways) el.removeEventListener(way, leave);
+    };
+  }, []);
   useLayoutEffect(() => {
     if (items.length === 0) return;
     const index = target ? items.findIndex((item) => item.key === target) : -1;
     if (index >= 0) {
-      if (placed.current === target) return;
+      // Scrolling to a row takes some frames, and it is that row's number it goes to: what arrives above
+      // it meanwhile makes it another message's.
+      if (placed.current === target && (placedAt.current ?? index) === index) return;
       placed.current = target;
+      placedAt.current = index;
       virtualizer.scrollToIndex(index, { align: "center" });
       setTimeout(look, 0);
     } else if (placed.current === null) {
@@ -778,6 +795,7 @@ function Flow(props: {
   useEffect(() => {
     if (saidAt <= seenOut.current) return;
     seenOut.current = saidAt;
+    placedAt.current = null;
     virtualizer.scrollToEnd();
   }, [saidAt, virtualizer]);
   // A thread that opens or a composer that grows takes from this box's height, not from its end; and
@@ -882,8 +900,9 @@ function Flow(props: {
           size="compact"
           className="absolute inset-x-0 bottom-2 mx-auto w-fit shadow-sm"
           onClick={() => {
-            if (newer) props.onLatest();
-            else virtualizer.scrollToEnd();
+            placedAt.current = null;
+            if (newer || target) props.onLatest();
+            if (!newer) virtualizer.scrollToEnd();
             // The button goes with the scroll; the flow it belongs to is where the reader is.
             parentRef.current?.focus({ preventScroll: true });
           }}

@@ -322,6 +322,65 @@ test("a link opens its message, and another channel starts from nothing", async 
   await expect(page.getByLabel("Topic")).toHaveValue("");
 });
 
+test("a link stays on its message when older ones arrive above it on the way there", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await signUp(page, "Dunnock", uniqueEmail("dunnock"));
+  await createWorkspace(page, "Slow Nest");
+  const said = Array.from({ length: 160 }, (_, i) => ({ text: `entry ${i + 1};` }));
+  const { url, ids } = await channelWith(page, "general", said);
+
+  // A slow line: the page is read again, further back, and that arrives as the scrolling has begun and
+  // before the next frame of it is drawn.
+  await page.addInitScript(() => {
+    const { fetch: ask, requestAnimationFrame: draw } = window;
+    const again = Promise.withResolvers<void>();
+    const begun = Promise.withResolvers<void>();
+    const waiting: FrameRequestCallback[] = [];
+    let still = false;
+    window.requestAnimationFrame = (run) =>
+      draw((at) => (still ? void waiting.push(run) : run(at)));
+    const slow = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const answer = await ask(input, init);
+      const { searchParams } = new URL(input instanceof Request ? input.url : input, origin);
+      if (searchParams.has("ids")) await again.promise;
+      if (searchParams.get("limit") === "200") {
+        again.resolve();
+        await begun.promise;
+      }
+      return answer;
+    };
+    window.fetch = Object.assign(slow, ask);
+    const onFocus = (event: FocusEvent) => {
+      if (!(event.target as Element).matches("[data-message-id]")) return;
+      removeEventListener("focusin", onFocus);
+      still = true;
+      begun.resolve();
+      setTimeout(() => {
+        still = false;
+        for (const run of waiting.splice(0)) draw(run);
+        setTimeout(() => {
+          document.documentElement.dataset.settled = "1";
+        }, 300);
+      }, 700);
+    };
+    addEventListener("focusin", onFocus);
+  });
+  await page.goto(`${url}?message=${ids[98]}`);
+  const flow = page.getByRole("log", { name: "Messages in #general" });
+  await expect(page.locator("html")).toHaveAttribute("data-settled", "1", { timeout: 30_000 });
+  await expect(flow.getByText("entry 99;")).toBeInViewport({ timeout: 10_000 });
+  // Until the reader goes on by themselves, by the wheel here.
+  await flow.hover();
+  await page.mouse.wheel(0, -900);
+  await expect(flow.getByText("entry 99;")).not.toBeInViewport();
+  // All of it is here, down to the end, and the way there leaves the link as well.
+  await page.getByRole("button", { name: "Jump to the latest" }).click();
+  await expect(flow.getByText("entry 160;")).toBeInViewport({ timeout: 10_000 });
+  await expect(page).toHaveURL(new RegExp(`${url}$`));
+});
+
 test("what is said without a connection is shown, and arrives once and in order", async ({
   page,
 }) => {

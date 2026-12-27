@@ -16,3 +16,7 @@ else's.
 
 Stop ends what a round's tools left running also on a busy machine, where the runner hears of a tool after
 it has begun.
+
+A link to a message ends at that message on a slow connection too, where older messages could arrive while
+the page was on its way there and take it somewhere else. "Jump to the latest" always takes the link out of
+the address.
