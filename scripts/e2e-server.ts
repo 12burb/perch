@@ -16,7 +16,8 @@
  * loop clones, pushes to, and opens a pull request on — and a stand-in `opencode serve`, so the
  * spec can run through the OpenCode adapter on a machine with no key and no internet. For task 2.14
  * there is a stand-in MCP server with its own authorization server, so the connections spec can run
- * the discovery → registration → PKCE round-trip in a browser. Where each one is lands in
+ * the discovery → registration → PKCE round-trip in a browser, and a mail server for the link in a
+ * password reset. Where each one is lands in
  * E2E_MANIFEST as JSON, because the specs are other processes.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -26,6 +27,7 @@ import { chromium } from "@playwright/test";
 import { startStandInGitHub } from "../apps/api/test/fixtures/github.ts";
 import { startStandInMcp } from "../apps/api/test/fixtures/mcp-server.ts";
 import { startStandInSupabase, startStandInVercel } from "../apps/api/test/fixtures/paas.ts";
+import { decoded, fakeSmtp } from "../apps/api/test/fixtures/smtp.ts";
 import { startFakeOpenCode } from "../apps/runner/test/fixtures/opencode-server.ts";
 
 const root = resolve(import.meta.dir, "..");
@@ -392,6 +394,14 @@ const mcp = startStandInMcp();
 const vercel = startStandInVercel({ readyAfterMs: 1_500 });
 const supabase = startStandInSupabase();
 
+/** A mail server that keeps what it is sent, and a page to read it on: the reset link is only there. */
+const smtp = fakeSmtp();
+const mailbox = Bun.serve({
+  port: 0,
+  hostname: "127.0.0.1",
+  fetch: () => Response.json(smtp.messages.map(decoded)),
+});
+
 /** Where the specs (other processes) read all of this from. */
 const manifestPath = process.env.E2E_MANIFEST ?? join(tmpdir(), "perch-e2e-manifest.json");
 writeFileSync(
@@ -405,6 +415,7 @@ writeFileSync(
       vercel: { url: vercel.url, token: vercel.token },
       supabase: { url: supabase.url, mcpUrl: supabase.mcpUrl, token: supabase.token },
       vite: { port: vitePort, dir: viteDir },
+      mail: { url: `http://127.0.0.1:${mailbox.port}` },
     },
     null,
     2,
@@ -475,6 +486,7 @@ const api = Bun.spawn(
       // The OpenCode lane runs on the stand-in server rather than a binary this machine may not
       // have (task 1.10's `baseUrl` seam, named by the environment).
       PERCH_OPENCODE_URL: opencode.url,
+      PERCH_SMTP_URL: `smtp://127.0.0.1:${smtp.port}`,
       // Where the runner finds a headless browser for `preview.screenshot` (task 2.16).
       PERCH_CHROMIUM: chromiumPath(),
       // The demo workspace (task 4.8) seeds channels, bots and a project behind the wizard's
@@ -490,6 +502,8 @@ const stop = () => {
   mcp.stop();
   vercel.stop();
   supabase.stop();
+  mailbox.stop(true);
+  smtp.stop();
   vite.kill();
   opencode.close();
   for (const origin of origins) origin.stop();

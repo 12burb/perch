@@ -2,6 +2,7 @@ import { Button, Field, Input, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
+import { ChangePassword } from "../../../components/change-password.tsx";
 import { api, RequestFailed, unwrap } from "../../../lib/api.ts";
 import { passkeyAuth } from "../../../lib/passkeys.ts";
 import { useAppShell } from "../../../shell/app-shell.tsx";
@@ -30,6 +31,7 @@ function SecuritySettings() {
   return (
     <ModePage title={t("settings.security")} shell={shell}>
       <div className="flex flex-col gap-8 p-4">
+        <ChangePassword />
         <Passkeys />
         <Tokens />
         <ConnectAnAgent />

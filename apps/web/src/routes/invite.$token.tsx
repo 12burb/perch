@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { AuthLayout, Card } from "../components/card.tsx";
+import { RouteError } from "../components/route-error.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { authClient } from "../lib/auth-client.ts";
 import { rememberWorkspace } from "../lib/workspace.ts";
@@ -13,7 +14,7 @@ function InvitePage() {
   const { token } = Route.useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { data: session, isPending: sessionPending } = authClient.useSession();
+  const { data: session, isPending: sessionPending, error: sessionError } = authClient.useSession();
   const [error, setError] = useState<string | null>(null);
   const preview = useQuery({
     queryKey: ["invite", token],
@@ -41,6 +42,16 @@ function InvitePage() {
     return (
       <AuthLayout>
         <p>{t("common.loading")}</p>
+      </AuthLayout>
+    );
+  }
+  // Not being told is not "no such invite", nor "you are not signed in".
+  const status = preview.error instanceof RequestFailed ? preview.error.status : 0;
+  const noAnswer = preview.isError && (status < 400 || status === 429 || status >= 500);
+  if (noAnswer || (sessionError && !session)) {
+    return (
+      <AuthLayout>
+        <RouteError onRetry={() => window.location.reload()} />
       </AuthLayout>
     );
   }

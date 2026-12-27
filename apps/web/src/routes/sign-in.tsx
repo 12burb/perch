@@ -8,6 +8,7 @@ import { useInstance } from "../lib/instance.ts";
 import { passkeyAuth } from "../lib/passkeys.ts";
 import { instanceQuery } from "../lib/queries.ts";
 import { redirectSearch } from "../lib/redirect.ts";
+import { type Refusal, refused } from "../lib/refused.ts";
 
 export const Route = createFileRoute("/sign-in")({
   validateSearch: redirectSearch,
@@ -28,35 +29,41 @@ function SignIn() {
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    setBusy(true);
-    const result = await authClient.signIn.email({
-      email: String(form.get("email") ?? ""),
-      password: String(form.get("password") ?? ""),
-    });
-    setBusy(false);
-    if (result.error) {
-      setError(t("auth.invalidCredentials"));
-      return;
-    }
-    // A full load: nothing a previous person left in this tab's memory is shown to this one.
-    startFresh(destination);
+    await attempt(
+      () =>
+        authClient.signIn.email({
+          email: String(form.get("email") ?? ""),
+          password: String(form.get("password") ?? ""),
+        }),
+      () => t("auth.invalidCredentials"),
+    );
   }
 
-  async function withPasskey() {
+  /** One way of signing in, and in with it when Perch agrees. */
+  async function attempt(ask: Parameters<typeof refused>[0], say: (error: Refusal) => string) {
     setBusy(true);
-    const result = await passkeyAuth.signIn.passkey();
+    const problem = await refused(ask, say);
     setBusy(false);
-    if (result?.error) {
-      setError(t("auth.passkeyFailed"));
-      return;
-    }
+    setError(problem);
     // A full load: nothing a previous person left in this tab's memory is shown to this one.
-    startFresh(destination);
+    if (!problem) startFresh(destination);
   }
+
+  const withPasskey = () =>
+    attempt(
+      () => passkeyAuth.signIn.passkey(),
+      () => t("auth.passkeyFailed"),
+    );
 
   async function withOidc() {
-    // Generic OIDC providers ride the social sign-in route in better-auth 1.7 (ADR-0034).
-    await authClient.signIn.social({ provider: "oidc", callbackURL: destination });
+    // Generic OIDC providers ride the social sign-in route in better-auth 1.7 (ADR-0034), and it is
+    // the client that leaves for the provider's page.
+    setError(
+      await refused(
+        () => authClient.signIn.social({ provider: "oidc", callbackURL: destination }),
+        (refusal) => refusal.message ?? t("common.error"),
+      ),
+    );
   }
 
   return (
@@ -99,7 +106,12 @@ function SignIn() {
             </Button>
           ) : null}
         </div>
-        <p className="mt-4 text-sm text-fg-muted">
+        <p className="mt-4 text-sm">
+          <Link to="/forgot-password" className="underline">
+            {t("auth.forgot")}
+          </Link>
+        </p>
+        <p className="mt-2 text-sm text-fg-muted">
           {t("auth.noAccount")}{" "}
           <Link to="/sign-up" search={redirect ? { redirect } : {}} className="underline">
             {t("auth.signUp")}

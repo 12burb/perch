@@ -1,6 +1,8 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { connectOutcome } from "../lib/connect-outcome.ts";
+import { signedIn } from "../lib/enter.ts";
 import { workspacesQuery } from "../lib/queries.ts";
+import { signInFirst } from "../lib/redirect.ts";
 import { rememberedWorkspace } from "../lib/workspace.ts";
 
 /**
@@ -10,7 +12,8 @@ import { rememberedWorkspace } from "../lib/workspace.ts";
  */
 export const Route = createFileRoute("/connections")({
   validateSearch: connectOutcome,
-  beforeLoad: async ({ context, search }) => {
+  beforeLoad: async ({ context, search, location }) => {
+    if (!(await signedIn())) throw redirect(signInFirst(location));
     const workspaces = await context.queryClient.ensureQueryData(workspacesQuery);
     const remembered = rememberedWorkspace();
     const target = workspaces.find((ws) => ws.slug === remembered) ?? workspaces[0];
