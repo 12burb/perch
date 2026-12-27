@@ -583,6 +583,18 @@ describe("MCP attach for bots (task 3.6)", () => {
     await booted.bots.settled();
     expect(called).toEqual([{ name: "create_issue", args: { title: "again" } }]);
     expect(await waitingFor(casey)).toEqual([]);
+
+    // What cannot be kept is asked about, and sent, as what is kept.
+    called.length = 0;
+    script = [
+      { tool: "mcp__github__create_issue", args: { title: "GIF89a\u0000" } },
+      { text: "I have asked." },
+    ];
+    const third = await askedIn(await askedBy(casey, "<@scout> and one about the picture"));
+    expect(third.block.detail).toBe('{\n  "title": "GIF89a\ufffd"\n}');
+    expect((await press(third.at, casey, "approved")).status).toBe(200);
+    await booted.bots.settled();
+    expect(called).toEqual([{ name: "create_issue", args: { title: "GIF89a\ufffd" } }]);
   }, 60_000);
 
   test("a character that shows nothing is written out as JSON has it", () => {
