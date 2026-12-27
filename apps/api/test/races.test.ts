@@ -750,6 +750,12 @@ describe("race mode (task 3.16)", () => {
     expect(item.status, item.text).toBe(201);
     // The item was started before, so its own branch is there: git takes no branch below another.
     git(checkout(), "branch", `perch/${item.body.identifier.toLowerCase()}`);
+    // An open channel reads what an event names and nothing else (ADR-0208).
+    const said: { type: string; messageId: string }[] = [];
+    const quiet = booted.bus.subscribeTopic(`ws:${ws}`, (event) => {
+      if (event.type !== "message.created" && event.type !== "message.updated") return;
+      said.push({ type: event.type, ...(event.payload as { messageId: string }) });
+    });
     const started = (await call(`/api/workspaces/${ws}/projects/${project}/races`, {
       method: "POST",
       json: {
@@ -790,5 +796,12 @@ describe("race mode (task 3.16)", () => {
         .where(eq(schema.messages.channelId, channel.id))
     ).filter((one) => one.blocks[0]?.type === "race_card");
     expect(cards).toHaveLength(2);
+    quiet();
+    // Each card is announced once, and again every time it says something else.
+    for (const card of cards) {
+      const about = said.filter((one) => one.messageId === card.id).map((one) => one.type);
+      expect(about.filter((type) => type === "message.created")).toHaveLength(1);
+      expect(about.filter((type) => type === "message.updated").length).toBeGreaterThan(1);
+    }
   }, 120_000);
 });

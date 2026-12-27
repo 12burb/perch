@@ -16,7 +16,8 @@ import { apiBaseOf, type FetchLike } from "@perch/connect";
 import type { Channel, Connection, Db, Message, MessageBlock, Project } from "@perch/db";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
-import { getMessage, insertMessage, updateMessageBlocks } from "../repos/messages.ts";
+import { getMessage } from "../repos/messages.ts";
+import { postCard, redrawCard } from "./cards.ts";
 import type { ConnectionsService } from "./connections.ts";
 import { repoSlug } from "./pull-requests.ts";
 
@@ -184,21 +185,7 @@ export class DeployService {
       ...(fresh.url ? { url: fresh.url } : {}),
       ...(fresh.inspectorUrl ? { inspectorUrl: fresh.inspectorUrl } : {}),
     };
-    // A build moving is not an edit somebody made, so it keeps no edit history.
-    await updateMessageBlocks(this.deps.db.db, message, blocks, {
-      type: "system",
-      id: message.authorId,
-      history: false,
-    });
-    await this.deps.bus.publish(
-      "message.updated",
-      {
-        workspaceId: message.workspaceId,
-        channelId: message.channelId,
-        messageId: message.id,
-      },
-      input.by,
-    );
+    await redrawCard({ db: this.deps.db.db, bus: this.deps.bus }, message, blocks, input.by);
     return fresh;
   }
 
@@ -313,28 +300,19 @@ export class DeployService {
       projectName: input.project.name,
       branch: input.branch?.trim() || input.project.defaultBranch,
     });
-    const message = await insertMessage(this.deps.db.db, {
-      workspaceId: input.project.workspaceId,
-      channelId: input.channel.id,
-      threadRootId: input.threadRootId ?? null,
-      // The deploy is the person's, not a bot's: they pressed the button.
-      authorType: "user",
-      authorId: input.userId,
-      blocks: [block],
-    });
-    await this.deps.bus.publish(
-      "message.created",
+    return postCard(
+      { db: this.deps.db.db, bus: this.deps.bus },
       {
         workspaceId: input.project.workspaceId,
         channelId: input.channel.id,
-        messageId: message.id,
-        ...(input.threadRootId ? { threadRootId: input.threadRootId } : {}),
-        authorType: "user" as const,
+        threadRootId: input.threadRootId ?? null,
+        // The deploy is the person's, not a bot's: they pressed the button.
+        authorType: "user",
         authorId: input.userId,
+        blocks: [block],
       },
-      { ...input.by, topics: [`channel:${input.channel.id}`] },
+      input.by,
     );
-    return message;
   }
 }
 

@@ -8587,7 +8587,8 @@ Markdown in messages, and leaves how to the client.
 4. **Events are read for what they name.** They carry ids and not text, since everybody in a workspace
    listens to the same topic and not everybody may read every channel. So the client reads the messages
    by id, one request at a time and a burst in one; `GET …/messages` takes `ids` for that. Above a
-   hundred it reads what is on screen.
+   hundred it reads what is on screen. So whatever writes a message has to say so, Perch's own cards
+   included: `apps/api/src/services/cards.ts` is the one way to post or redraw one.
 5. **Read is seen**: the end of the conversation in view, in a visible tab (ADR-0092 point 9).
 6. **Messages go through the renderer that files do.** Images are links, headings are not headings of
    the page, and links are `http`, `https`, `mailto` or a path here.

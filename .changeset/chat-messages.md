@@ -20,6 +20,9 @@ Messages are drawn as Markdown, with links you can follow and "Open in IDE" on c
 the channel's project. A pasted image address is a link, not a picture. Every message says when it was
 said, with the day when that is not today.
 
+Cards change while you look at them: a race, the merge queue, a deploy and a preflight show up and move on
+for everybody who has the channel open, without a reload.
+
 A channel is marked read when you have seen its end: not in a background tab, and not while you are
 reading further up. Expect more unread counts than before if you leave channels open.
 
