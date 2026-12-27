@@ -68,8 +68,11 @@ export async function backupVolumes(
   // checked-out repository has and a naive copy quietly loses. Members own their files now
   // (ADR-0171) and one of them may have made a file private (mode 600): that file is left out and
   // said so, rather than the whole night's backup failing on it.
+  // The supervisor's container has GNU's tar, which has to be told to go on. A Mac's, where somebody
+  // works on Perch, goes on by itself and does not know the word.
+  const goOn = process.platform === "linux" ? ["--ignore-failed-read"] : [];
   const proc = Bun.spawn(
-    ["tar", "--ignore-failed-read", `--exclude=./${STAGING}`, "-czf", out, "-C", source, "."],
+    ["tar", ...goOn, `--exclude=./${STAGING}`, "-czf", out, "-C", source, "."],
     {
       stdout: "pipe",
       stderr: "pipe",

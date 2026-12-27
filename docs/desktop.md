@@ -59,8 +59,9 @@ terminal, it is printed there. On Linux without WebKitGTK there is no window, so
 - `--data-dir` and `--log-level` mirror `perch dev`. Like the `perch` binary, the app reads no `.env`
   and no `bunfig.toml` from the folder it is started in.
 - The server runs in a second process of the same binary (`perch-desktop --serve`), which stops when the
-  one with the window has gone, however it went (ADR-0063, ADR-0225). On Windows the window has the first
-  process's only thread as well. `PERCH_DESKTOP_SERVER=inprocess` runs both in one, on macOS and Linux; the
+  one with the window has gone, however it went (ADR-0063, ADR-0225). Ending the app from the Task Manager
+  on Windows ends both at once, as a crash would; quitting it stops the server in order. On Windows the
+  window has the first process's only thread as well. `PERCH_DESKTOP_SERVER=inprocess` runs both in one, on macOS and Linux; the
   tests cover both layouts.
 
 ## Build
