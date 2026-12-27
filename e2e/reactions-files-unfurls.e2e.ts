@@ -59,6 +59,14 @@ test("react, attach a file, and paste an identifier that unfurls", async ({ page
     mimeType: "image/png",
     buffer: PIXEL,
   });
+  // It waits beside what is being written, and goes out with it.
+  await expect(channel.getByTestId("attached")).toContainText(/a-pixel\.png.* B/);
+  await composer.fill("this one");
+  await composer.press("Enter");
+  await expect(flow.getByTestId("message").filter({ hasText: "this one" })).toContainText(
+    "a-pixel.png",
+    { timeout: 30_000 },
+  );
   const file = flow.getByTestId("file").first();
   await expect(file).toBeVisible({ timeout: 30_000 });
   await expect(file).toContainText("a-pixel.png");

@@ -41,8 +41,15 @@ test("a permission is approved from the inbox, and the queue clears", async ({ p
   await composer.press("Enter");
   await expect(pane.getByTestId("session-status")).toHaveText("Needs you", { timeout: 30_000 });
 
+  // It shows from anywhere: the tab counts what waits, whatever else is on screen.
+  await page.goto(`/${slug}/work`);
+  const tab = mobile
+    ? page.getByRole("navigation", { name: "Sections" }).getByRole("button", { name: /Inbox/ })
+    : page.getByRole("tab", { name: /Inbox/ });
+  await expect(tab).toContainText("1", { timeout: 30_000 });
+
   // The inbox, where what needs a person waits — on a phone, that is the launch tab.
-  await page.goto(`/${slug}/inbox`);
+  await tab.click();
   const inbox = page.getByTestId("inbox");
   const item = inbox.getByTestId("inbox-item").filter({ hasText: "Edit notes.txt" });
   await expect(item).toBeVisible({ timeout: 30_000 });
@@ -54,10 +61,20 @@ test("a permission is approved from the inbox, and the queue clears", async ({ p
     expect(scan.violations).toEqual([]);
   }
 
+  if (mobile) {
+    // An answer is sent at once and cannot be taken back, so a thumb finds the right one.
+    const yes = await item.getByRole("button", { name: "Approve", exact: true }).boundingBox();
+    const no = await item.getByRole("button", { name: "Deny", exact: true }).boundingBox();
+    expect(yes?.height).toBeGreaterThanOrEqual(44);
+    expect(no?.height).toBeGreaterThanOrEqual(44);
+    expect((no?.x ?? 0) - ((yes?.x ?? 0) + (yes?.width ?? 0))).toBeGreaterThanOrEqual(8);
+  }
+
   // Approved from here: the agent carries on, and the row leaves the queue.
   await item.getByRole("button", { name: "Approve", exact: true }).click();
   await expect(inbox.getByTestId("inbox-item")).toHaveCount(0, { timeout: 30_000 });
   await expect(page.getByTestId("inbox-count")).toContainText("0 waiting");
+  await expect(tab).not.toContainText("1");
 
   // The session it belonged to went on without anybody opening it.
   await expect
