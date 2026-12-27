@@ -56,6 +56,7 @@ const { default: NewMessage } = await import("../src/chat/new-message.tsx");
 const { default: Pins } = await import("../src/chat/pins.tsx");
 const { SearchMain } = await import("../src/chat/search.tsx");
 const { InboxMain } = await import("../src/inbox/inbox.tsx");
+const { Palette } = await import("../src/shell/palette.tsx");
 const { PushToasts } = await import("../src/shell/push-toasts.tsx");
 // A stand-in for a module is every later file's too, so the real ones go back at the end.
 afterAll(() => {
@@ -616,6 +617,30 @@ test("a push is said once, not over what is being read, and goes away by itself"
     if (before) Object.defineProperty(navigator, "serviceWorker", before);
     else Reflect.deleteProperty(navigator, "serviceWorker");
   }
+});
+
+test("a palette that does not come leaves the page alone, and is asked for again when it is wanted", async () => {
+  let asked = 0;
+  const load = async () => {
+    asked += 1;
+    if (asked === 1) throw new TypeError("Failed to fetch dynamically imported module");
+    return (props: { open: boolean }) => <p>{props.open ? "the palette" : "closed"}</p>;
+  };
+  const at = (open: boolean) => (
+    <>
+      <h1>Home</h1>
+      <Palette open={open} onOpenChange={() => {}} commands={[]} load={load} />
+    </>
+  );
+  const page = await mount(at(false));
+  await act(async () => Bun.sleep(5));
+  expect(page.text()).toBe("Home");
+  await page.render(at(true));
+  await act(async () => Bun.sleep(5));
+  expect(page.text()).toBe("Homethe palette");
+  await page.render(at(false));
+  expect([page.text(), asked]).toEqual(["Homeclosed", 2]);
+  await leave(page);
 });
 
 test("the Inbox's badge counts the queue the Inbox opens on", () => {
