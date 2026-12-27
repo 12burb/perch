@@ -897,6 +897,11 @@ describe("a connection's state is what the provider said", () => {
     await expect(
       service.repositoryToken(forge, "https://github.com/o/r.git"),
     ).rejects.toMatchObject({ status: 422 });
+    // Nor when nobody told the project where its repository is, and it is not one to pick for git.
+    await expect(service.gitCredential(forge, null, "r", "push")).rejects.toMatchObject({
+      status: 422,
+    });
+    expect(service.hostsRepositories(forge)).toBe(false);
     expect(sent.length).toBe(before);
     // The provider's own server with parameters on its address is still the provider's.
     const own = { ...metadata, mcpUrl: "https://mcp.vercel.com/?project=nest" };

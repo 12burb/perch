@@ -19,7 +19,7 @@ import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import { getBot } from "../repos/bots.ts";
 import { getChannel } from "../repos/channels.ts";
-import { listConnections } from "../repos/connections.ts";
+import { isUsable, listConnections } from "../repos/connections.ts";
 import { insertMessage } from "../repos/messages.ts";
 import { listProjects } from "../repos/projects.ts";
 import { getSession, sessionsInWorktree } from "../repos/sessions.ts";
@@ -421,7 +421,7 @@ export class AgentBotsService {
     const said = bot.spec.connection;
     const rows = (await listConnections(this.deps.db, project.workspaceId, userId)).filter(
       (row) =>
-        row.status === "active" &&
+        isUsable(row) &&
         (said ? row.id === said || row.provider === said : connections.hostsRepositories(row)),
     );
     const sameHost = rows.filter((row) => connections.isForRepository(row, repoUrl));

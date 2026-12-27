@@ -32,6 +32,7 @@ import {
   deleteEndedSessionGrants,
   deleteSessionGrants,
   findGrant,
+  isUsable,
   topicsOf,
   upsertGrant,
 } from "../repos/connections.ts";
@@ -263,8 +264,7 @@ export class McpGateway {
     let granted = 0;
     for (const row of rows) {
       if (row.ownerType !== "user" || row.ownerId !== input.userId) continue;
-      // One whose provider could not be reached a moment ago is as good as any (ADR-0222).
-      if (row.status !== "active" && row.status !== "unreachable") continue;
+      if (!isUsable(row)) continue;
       const manifest = this.deps.connections.providers().find((m) => m.id === row.provider);
       if (!manifest || !mcpUrlOf(manifest, row.metadata.mcpUrl)) continue;
       await upsertGrant(this.deps.db, {

@@ -1070,24 +1070,31 @@ export class ConnectionsService {
 
   private assertForApi(row: Connection): void {
     const manifest = this.manifest(row.provider);
-    const typed = this.mcpOverride(manifest, row.metadata.mcpUrl);
-    if (row.kind !== "mcp_oauth" || !typed) return;
-    const at = new URL(typed);
-    if (sameUrl(`${at.origin}${at.pathname}`, manifest.mcp_url)) return;
+    const elsewhere = this.signedInElsewhere(manifest, row);
+    if (!elsewhere) return;
     throw PerchError.validation(
-      `this connection was signed in to at ${at.host}, and its token is not sent to ${manifest.name} itself; connect ${manifest.name} for this`,
+      `this connection was signed in to at ${elsewhere}, and its token is not sent to ${manifest.name} itself; connect ${manifest.name} for this`,
       { reason: "signed_in_elsewhere" },
     );
+  }
+
+  /** The host of the server somebody typed that this sign-in is for, when it is not the provider's. */
+  private signedInElsewhere(manifest: Manifest, row: Connection): string | null {
+    const typed = this.mcpOverride(manifest, row.metadata.mcpUrl);
+    if (row.kind !== "mcp_oauth" || !typed) return null;
+    const at = new URL(typed);
+    return sameUrl(`${at.origin}${at.pathname}`, manifest.mcp_url) ? null : at.host;
   }
 
   /**
    * The origins this connection's repositories are on: its manifest's `git_hosts`, or the host of
    * its own `api_base` when it has one. From the connection alone, never from a project: a
-   * project's `repo_url` is any member's to change.
+   * project's `repo_url` is any member's to change. None for a sign-in at a server somebody typed,
+   * whose token is for nothing else.
    */
   private gitOrigins(row: Connection): RemoteOrigin[] {
     const manifest = this.manifests.get(row.provider);
-    if (!manifest) return [];
+    if (!manifest || this.signedInElsewhere(manifest, row)) return [];
     return gitOriginsOf(manifest, this.apiOverride(manifest, row.metadata.apiBase)).flatMap(
       (one) => remoteOrigin(one) ?? [],
     );
@@ -1335,7 +1342,8 @@ export class ConnectionsService {
     const before = await findGrant(this.deps.db, id, input.subjectType, input.subjectId);
     const kept = <T>(said: T | null | undefined, was: T | null | undefined) =>
       said === undefined ? (was ?? null) : said;
-    const obo = input.obo ?? before?.obo ?? personal;
+    // One from when the bot was its owner's alone is on their behalf now that others can ask it.
+    const obo = input.obo ?? ((personal && input.shared) || (before?.obo ?? personal));
     if (personal && input.shared && !obo) {
       throw PerchError.forbidden(
         "this connection is one person's; a shared bot may use it only on their behalf",

@@ -890,6 +890,10 @@ describe("MCP attach for bots (task 3.6)", () => {
       .set({ obo: false })
       .where(eq(schema.connectionGrants.id, lent.body.id));
     expect((await bot.ask(robin.cookie, [{ text: "No." }])).offered).toBe(false);
+    // And giving it again without a word about that is on their behalf, not a refusal.
+    const again = await grant(bo.cookie, own, { subject_id: bot.id });
+    expect(again.status, again.text).toBe(201);
+    expect(again.body.obo).toBe(true);
   }, 60_000);
 
   test("the tools a grant can be for are asked of the connection's own server", async () => {

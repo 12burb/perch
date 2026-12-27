@@ -27,6 +27,14 @@ export function topicsOf(row: Pick<Connection, "ownerType" | "ownerId" | "worksp
   return [row.ownerType === "user" ? `inbox:${row.ownerId}` : `ws:${row.workspaceId}`];
 }
 
+/**
+ * Whether there is a point in using it. One whose provider could not be reached a moment ago is as
+ * good as any (ADR-0222).
+ */
+export function isUsable(row: Pick<Connection, "status">): boolean {
+  return row.status === "active" || row.status === "unreachable";
+}
+
 export async function insertConnection(
   db: Db,
   values: {

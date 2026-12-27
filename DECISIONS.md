@@ -9067,7 +9067,8 @@ master key with what it is for.
   installation it is. A sign-in's MCP server is asked for its tools. Everything else goes to the manifest's
   `test_path`; without one nothing is called and the row is not `testable`.
 - **A token signed in for at a typed server is that server's alone** (RFC 8707). `apiToken` is the door for
-  the provider's REST API and refuses one, so a deploy, a push and a pull request do too. The provider's own
+  the provider's REST API and refuses one, so a deploy, a push and a pull request do too, and no bot picks
+  such a connection to push with. The provider's own
   server with parameters behind it is still the provider's: they ask the same server for less.
 - **`token_scheme` is about pasted tokens**, and has `bot` for Discord. What a sign-in gets goes behind
   `Bearer`, unless the manifest names a header of the provider's own. `ok_field` is for a provider that says
@@ -9086,13 +9087,13 @@ master key with what it is for.
   the same account is kept, and the whole grant with the last. An account that is not known counts as the same.
 - **Whose turn it is decides, not the flag alone.** Somebody's own connection is good in a bot for the
   person the run acts for (ADR-0198, handed on by a tag as there). `obo: false` is only for the owner's own
-  private bot, and adds its schedules and webhooks; it is asked at each use, so a bot that was shared since is out. A tool
+  private bot, and adds its schedules and webhooks; it is asked at each use, so a bot that was shared since is out until the grant is given again. A tool
   of such a connection that needs a yes takes it from the owner only.
 - **A grant given again keeps what it is not told about**; `null` takes a limit away. `connection.grant_added`
   has the limits that came of it. `channels` for anything but a bot is a 422. A bot's spec that names a
   provider means the first connection of it that the bot was granted.
 - **Perch does not start on a master key that opens nothing here.** Every ciphertext has its key's id, so one
-  query a table answers it. The laptop's new key is written after that look, not before. Some that open and
+  query a table answers it (a model key removed from under a brain leaves an empty one, which needs none). The laptop's new key is written after that look, not before. Some that open and
   some that do not is a mixture that an earlier version could make, and starts, with the others marked.
   `PERCH_MASTER_KEY_LOST=on` says the key is gone: its id is kept as given up, connections and model keys it
   sealed are marked, the deploy key and the push key are made again when next needed, and nothing is deleted.
