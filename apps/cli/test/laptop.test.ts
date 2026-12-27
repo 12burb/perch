@@ -275,6 +275,36 @@ describe("laptop mode (task 0.14)", () => {
     }
   }, 120_000);
 
+  test("perch demo says how to sign in before anything can go wrong, and stops when it is told", async () => {
+    const own = join(mkdtempSync(join(tmpdir(), "perch-demo-")), "demo");
+    const demo = (...args: string[]) =>
+      Bun.spawn(["bun", cli, "demo", "--port", "0", "--data-dir", own, ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, PERCH_PUBLIC_URL: "" },
+      });
+    try {
+      // A mistyped template is a mistake to correct, not an account to have been made with it.
+      const mistyped = demo("--template", "nope");
+      expect(await new Response(mistyped.stderr).text()).toContain("no such template: nope (have ");
+      expect(await mistyped.exited).toBe(2);
+      expect(existsSync(own)).toBe(false);
+
+      const proc = demo();
+      const { match } = await readUntil(proc.stdout, /sign in: (\S+) \/ (\S+)/, 60_000);
+      expect(match[1]).toBe("demo@perch.local");
+      expect(match[2]).toMatch(/^perch-/);
+      proc.kill("SIGTERM");
+      const exit = await proc.exited;
+      if (process.platform !== "win32") {
+        expect(exit).toBe(0);
+        expect(existsSync(lockFile(own))).toBe(false);
+      }
+    } finally {
+      rmSync(resolve(own, ".."), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 90_000);
+
   test("previews have a port of their own, and a second Perch finds itself another", async () => {
     const own = mkdtempSync(join(tmpdir(), "perch-previews-"));
     // Something of this machine's on the port previews would have had.
