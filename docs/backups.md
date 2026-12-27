@@ -133,6 +133,7 @@ projects come back into the data directory):
 ```sh
 perch restore ./perch-backup-today --data-dir ~/.perch-restored
 perch restore ./perch-backup-today --portable   # the logical dump, even when the exact copy is there
+perch restore ./perch-2026-09-16T03-00-00Z --without-projects   # a team's rows and files, not its projects
 ```
 
 `restore` runs before the api boots, so the migrations run up to the schema the backup was taken at,

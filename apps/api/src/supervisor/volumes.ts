@@ -18,7 +18,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { errorText } from "@perch/db";
 import type { Logger } from "pino";
 import { readManifest } from "../services/backups.ts";
@@ -126,11 +126,13 @@ export async function restoreVolumes(
   const archive = join(dir, projects.file);
   if (!existsSync(archive)) throw new Error(`${dir} has no ${projects.file}`);
   if (!existsSync(target)) throw new Error(`there is no projects volume at ${target}`);
-  const staging = join(target, STAGING);
+  const staging = resolve(target, STAGING);
   rmSync(staging, { recursive: true, force: true });
   mkdirSync(staging, { mode: 0o700 });
   try {
-    const proc = Bun.spawn(["tar", "--no-same-owner", "-xpzf", archive, "-C", staging], {
+    // The archive by its name alone: some tars take what is before the colon of `C:\…` for a host.
+    const proc = Bun.spawn(["tar", "--no-same-owner", "-xpzf", projects.file, "-C", staging], {
+      cwd: dir,
       stdout: "ignore",
       stderr: "pipe",
     });

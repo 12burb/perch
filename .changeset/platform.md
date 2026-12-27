@@ -12,7 +12,7 @@
 in laptop mode, the desktop app and the one-container image too, where they were accepted and ignored.
 Restoring a team backup brings the projects' files back: `docker compose run --rm supervisor
 restore-projects <backup>` does that part, and `restore` refuses and tells you so when a backup holds some,
-until you add `--without-projects`. `perch restore` puts a team's projects into the data directory. A
+until you add `--without-projects`. `perch restore` puts a team's projects into the data directory, unless you add the same flag. A
 restore works on a managed Postgres without a superuser. `restore --force`, which never worked, is gone;
 docs/backups.md has the steps for an instance you already set up. A backup that a restart cut off is no
 longer left on the disk for ever.

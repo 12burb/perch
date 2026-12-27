@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -462,6 +463,25 @@ describe("laptop mode (task 0.14)", () => {
       } finally {
         await home.close();
       }
+
+      // One that has lost a part of itself is refused, and leaves nothing `perch dev` would open.
+      const manifest = join(taken.path, "manifest.json");
+      const said = JSON.parse(readFileSync(manifest, "utf8"));
+      said.projects = { file: "projects.tar.gz", bytes: 9, projects: 1 };
+      writeFileSync(manifest, JSON.stringify(said));
+      writeFileSync(join(taken.path, "projects.tar.gz"), "no archive");
+      const fresh = join(back, "fresh");
+      const database = laptopLayout(fresh).pglite;
+      await expect(restoreBackup(taken.path, fresh)).rejects.toThrow(/tar .*--without-projects/s);
+      expect(existsSync(database)).toBe(false);
+      // Whoever wants the rest without the working copies says so.
+      const without = { withoutProjects: true };
+      renameSync(join(taken.path, "files"), join(taken.path, "elsewhere"));
+      await expect(restoreBackup(taken.path, fresh, without)).rejects.toThrow(/no files/);
+      expect(existsSync(database)).toBe(false);
+      renameSync(join(taken.path, "elsewhere"), join(taken.path, "files"));
+      const rest = await restoreBackup(taken.path, fresh, without);
+      expect(rest).toMatchObject({ projects: 0, projectsLeft: 1 });
     } finally {
       await team.close();
       for (const dir of [teamFiles, teamBackups, back, laptopBackup]) {

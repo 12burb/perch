@@ -160,7 +160,7 @@ type Source = {
   /** The portable dump, and the schema its rows were read at when the manifest says. */
   dump: string | null;
   migrations: number | null;
-  files: string | null;
+  files: { dir: string; count: number } | null;
   /** How many projects' files are in it: a team backup's archive, which a laptop has a place for. */
   projects: number;
   key: { included: boolean; fingerprint: string };
@@ -198,7 +198,7 @@ function readSource(backupDir: string): Source {
       pglite: old.pglite,
       dump: null,
       migrations: null,
-      files: fields.files === true ? "files" : null,
+      files: fields.files === true ? { dir: "files", count: 0 } : null,
       projects: 0,
       key: {
         included,
@@ -214,7 +214,7 @@ function readSource(backupDir: string): Source {
     pglite: manifest.pglite ?? null,
     dump: manifest.database.file,
     migrations: manifest.database.migrations ?? null,
-    files: manifest.files.dir,
+    files: manifest.files,
     projects: manifest.projects?.projects ?? 0,
     key: manifest.masterKey,
   };
@@ -226,6 +226,8 @@ export type RestoreOutcome = {
   from: "exact" | "portable";
   /** How many projects came back with their files. */
   projects: number;
+  /** How many are in the backup and were not asked for. */
+  projectsLeft: number;
   /** Whether the backup carried the vault key, which is now this data directory's key. */
   keyRestored: boolean;
   /**
@@ -238,7 +240,7 @@ export type RestoreOutcome = {
 export async function restoreBackup(
   backupDir: string,
   dataDir: string,
-  options: { force?: boolean; portable?: boolean } = {},
+  options: { force?: boolean; portable?: boolean; withoutProjects?: boolean } = {},
 ): Promise<RestoreOutcome> {
   const source = readSource(backupDir);
   const layout = laptopLayout(dataDir);
@@ -256,6 +258,13 @@ export async function restoreBackup(
     if (portable && !(dumpPath && existsSync(dumpPath))) {
       throw new Error(`${backupDir} has no portable database dump to restore`);
     }
+    const files = source.files ? join(backupDir, source.files.dir) : "";
+    if (source.files && source.files.count > 0 && !existsSync(files)) {
+      throw new Error(
+        `${backupDir} says it has ${source.files.count} files and has no ${source.files.dir} directory`,
+      );
+    }
+    const projects = options.withoutProjects ? 0 : source.projects;
     const current = embeddedMigrations().length;
     if (!portable && source.migrations !== null && source.migrations > current) {
       // The exact copy of a newer schema would open, and this build would then run against
@@ -293,9 +302,13 @@ export async function restoreBackup(
           await pglite.close();
         }
       }
-      if (source.projects > 0) {
+      if (projects > 0) {
         mkdirSync(layout.projects, { recursive: true });
-        await restoreVolumes(backupDir, { projects: layout.projects });
+        await restoreVolumes(backupDir, { projects: layout.projects }).catch((error: unknown) => {
+          throw new Error(
+            `${errorText(error)}\nNothing was restored. --without-projects restores the rest and leaves the projects' files out.`,
+          );
+        });
       }
     } catch (error) {
       // Whichever directory it was: where there was no database before, a half-loaded one left
@@ -308,8 +321,8 @@ export async function restoreBackup(
       rmSync(layout.pglite, { recursive: true, force: true });
       renameSync(target, layout.pglite);
     }
-    if (source.files && existsSync(join(backupDir, source.files))) {
-      cpSync(join(backupDir, source.files), layout.files, { recursive: true, force: true });
+    if (files && existsSync(files)) {
+      cpSync(files, layout.files, { recursive: true, force: true });
     }
     const keyFile = join(backupDir, "master.key");
     const keyRestored = source.key.included && existsSync(keyFile);
@@ -322,7 +335,8 @@ export async function restoreBackup(
     return {
       createdAt: source.createdAt,
       from: portable ? "portable" : "exact",
-      projects: source.projects,
+      projects,
+      projectsLeft: source.projects - projects,
       keyRestored,
       keyMatches,
     };
@@ -381,6 +395,7 @@ export async function runRestore(argv: string[]): Promise<number> {
       force: { type: "boolean" },
       /** Restore from the portable dump even when the exact copy is there. */
       portable: { type: "boolean" },
+      "without-projects": { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
     allowPositionals: true,
@@ -388,7 +403,7 @@ export async function runRestore(argv: string[]): Promise<number> {
   });
   if (values.help || !positionals[0]) {
     console.log(
-      "perch restore <backup-dir> [--data-dir <path>] [--force] [--portable]   (stop perch dev first)",
+      "perch restore <backup-dir> [--data-dir <path>] [--force] [--portable] [--without-projects]   (stop perch dev first)",
     );
     return values.help ? 0 : 2;
   }
@@ -397,6 +412,7 @@ export async function runRestore(argv: string[]): Promise<number> {
     const outcome = await restoreBackup(resolve(positionals[0]), dataDir, {
       force: values.force ?? false,
       portable: values.portable ?? false,
+      withoutProjects: values["without-projects"] ?? false,
     });
     console.log(
       `restored the backup from ${outcome.createdAt} into ${dataDir} (${outcome.from} copy)`,
@@ -404,7 +420,9 @@ export async function runRestore(argv: string[]): Promise<number> {
     console.log(
       outcome.projects > 0
         ? `  projects: the files of ${outcome.projects} are in ${laptopLayout(dataDir).projects}`
-        : "  projects: their files were not in this backup",
+        : outcome.projectsLeft > 0
+          ? `  projects: the files of ${outcome.projectsLeft} are in the backup and were left out`
+          : "  projects: their files were not in this backup",
     );
     if (outcome.keyMatches === false) {
       console.error(

@@ -8507,7 +8507,7 @@ answers away.
 `restore` refuses a backup with projects in it until it is told `--without-projects`, and names the other
 command. The files are the supervisor's own afterwards: the uids members had are in the homes volume,
 which no backup has, and a new runner would give them to other people. Laptop mode unpacks a team's
-projects into its data directory. A backup has its name when it is whole and `.partial` until then.
+projects into its data directory, or leaves them out for the same flag. A backup has its name when it is whole and `.partial` until then.
 
 *A restore needs no superuser.* Where the role may not set `session_replication_role`, the foreign keys are
 dropped and made again from `pg_get_constraintdef` in the load's own transaction.
