@@ -1,9 +1,10 @@
 /**
- * The jobs a bot's schedules are (spec §5.3 `schedule (cron)`; task 3.5). The queue owns these
- * rows; this only reads them, so a list of schedules can say when each one next fires.
+ * The jobs a bot's schedules are (spec §5.3 `schedule (cron)`; task 3.5), and the index passes a
+ * project is waiting for. The queue owns these rows; this only reads them, so a list of schedules
+ * can say when each one next fires.
  */
 import { type Db, schema } from "@perch/db";
-import { like } from "drizzle-orm";
+import { and, eq, isNull, like, lt, sql } from "drizzle-orm";
 
 const { jobs } = schema;
 
@@ -42,4 +43,24 @@ export async function scheduledJobsFor(db: Db, botId: string): Promise<Scheduled
     });
   }
   return out;
+}
+
+/**
+ * Whether a job of this queue about this project is waiting to run. One that is running does not
+ * count: it may have read a file before whoever asks now changed it.
+ */
+export async function isWaiting(db: Db, queue: string, projectId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: jobs.id })
+    .from(jobs)
+    .where(
+      and(
+        eq(jobs.queue, queue),
+        isNull(jobs.lockedAt),
+        lt(jobs.attempts, jobs.maxAttempts),
+        sql`${jobs.payload}->>'projectId' = ${projectId}`,
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
 }

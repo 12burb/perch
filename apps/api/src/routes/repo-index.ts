@@ -11,6 +11,7 @@ import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { isWaiting } from "../repos/jobs.ts";
 import { getProject, projectRunnerLink } from "../services/projects.ts";
 import { hitView, REPO_INDEX_QUEUE, requireIndexed } from "../services/repo-index.ts";
 import { projectDeps } from "./projects.ts";
@@ -202,10 +203,13 @@ export function registerRepoIndex(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const project = await target(ws, id);
     const user = currentUser(c);
     if (!body.wait) {
-      await deps.queue.enqueue({
-        queue: REPO_INDEX_QUEUE,
-        payload: { workspaceId: ws, projectId: project.id, userId: user.id },
-      });
+      // One that has not begun will read the project as it is by then: a second would only repeat it.
+      if (!(await isWaiting(deps.db.db, REPO_INDEX_QUEUE, project.id))) {
+        await deps.queue.enqueue({
+          queue: REPO_INDEX_QUEUE,
+          payload: { workspaceId: ws, projectId: project.id, userId: user.id },
+        });
+      }
       return c.json(
         {
           queued: true,

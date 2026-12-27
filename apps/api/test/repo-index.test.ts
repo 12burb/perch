@@ -8,6 +8,7 @@ import { createInProcessRunner } from "@perch/runner";
 import { and, eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { repoIndexJobHandlers } from "../src/jobs/repo-index.ts";
+import { startWorkers } from "../src/jobs/workers.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { REPO_INDEX_QUEUE } from "../src/services/repo-index.ts";
 import { bootTestApp, TEST_ADMIN } from "../src/testing.ts";
@@ -317,6 +318,53 @@ describe("repo intelligence (task 2.17)", () => {
       `/api/workspaces/${ws}/projects/${project}/codebase?q=WEBHOOK_TIMEOUT_MS`,
     )) as { body: { hits: Hit[] } };
     expect(found.body.hits[0]?.path).toBe("src/webhooks.ts");
+  }, 60_000);
+
+  test("asked for twice it runs once, and a bot's schedule does not wait for it", async () => {
+    const ask = () =>
+      call(`/api/workspaces/${ws}/projects/${project}/index`, { method: "POST", json: {} });
+    const waiting = async () =>
+      (await booted.db.db.select().from(schema.jobs).where(eq(schema.jobs.queue, REPO_INDEX_QUEUE)))
+        .length;
+    expect((await ask()).status).toBe(202);
+    expect((await ask()).status).toBe(202);
+    expect(await waiting()).toBe(1);
+
+    const did: string[] = [];
+    const pass = Promise.withResolvers<void>();
+    const stop = startWorkers(booted.queue, {
+      queues: ["bots"],
+      handlers: {
+        [REPO_INDEX_QUEUE]: async () => {
+          did.push("pass begins");
+          await pass.promise;
+          did.push("pass ends");
+        },
+        bots: () => {
+          did.push("bot");
+        },
+      },
+    });
+    const until = async (what: string) => {
+      const deadline = Date.now() + 10_000;
+      while (!did.includes(what)) {
+        if (Date.now() > deadline) throw new Error(`no "${what}" after ${did.join(", ")}`);
+        await Bun.sleep(20);
+      }
+    };
+    try {
+      await until("pass begins");
+      await booted.queue.enqueue({ queue: "bots" });
+      await until("bot");
+      expect(did).toEqual(["pass begins", "bot"]);
+      // The one that is running may have read a file before it was changed: this asks for another.
+      await ask();
+      expect(await waiting()).toBe(2);
+    } finally {
+      pass.resolve();
+      await stop();
+      await booted.db.db.delete(schema.jobs).where(eq(schema.jobs.queue, REPO_INDEX_QUEUE));
+    }
   }, 60_000);
 
   test("a project kept on other models is not sent to the embedding brain (ADR-0196)", async () => {
