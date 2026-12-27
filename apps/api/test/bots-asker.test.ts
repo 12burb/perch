@@ -617,6 +617,11 @@ describe("a bot acts for the person who asked it (ADR-0198)", () => {
     expect(await recalled("リリースはいつですか？")).toBe("リリースは金曜日です");
   }, 60_000);
 
+  test("a fact with a zero byte in it is kept, with that byte replaced", async () => {
+    await remember("The parrot\u0000 is called Polly");
+    expect(await recalled("parrot")).toBe("The parrot\ufffd is called Polly");
+  }, 60_000);
+
   test("with a brain for embedding it is found by what it means, and that is on the ledger", async () => {
     // One from before there was one is still found by its words.
     await remember("The bicycle shed has a password");

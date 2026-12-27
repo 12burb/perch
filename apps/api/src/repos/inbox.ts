@@ -21,6 +21,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import { storable } from "./storable.ts";
 
 const { botRuns, botToolCalls, inboxItems, memberships } = schema;
 
@@ -29,14 +30,16 @@ const { botRuns, botToolCalls, inboxItems, memberships } = schema;
  * resolved and happens again is open again, and at the top: the thing needs a person once more.
  */
 export async function addItem(db: Db, values: NewInboxItem): Promise<InboxItem> {
+  // An error it quotes can have any byte in it.
+  const payload = storable(values.payload ?? {});
   const [row] = await db
     .insert(inboxItems)
-    .values(values)
+    .values({ ...values, payload })
     .onConflictDoUpdate({
       target: [inboxItems.userId, inboxItems.kind, inboxItems.refType, inboxItems.refId],
       set: {
         status: "open",
-        payload: values.payload ?? {},
+        payload,
         snoozedUntil: null,
         resolvedAt: null,
         createdAt: new Date(),

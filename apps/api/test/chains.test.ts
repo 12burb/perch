@@ -581,6 +581,11 @@ describe("bots tagging bots (task 2.7)", () => {
     expect(view.breaker).toBe("a loop");
     // All or nothing: a call that asked for both wrote neither.
     expect(await threadFactsOf(booted.db.db, asked.body.id)).not.toHaveProperty("mood");
+    // A note is a model's writing, and a byte in it that Postgres takes in none is no reason to lose it.
+    CALLS.set("meddler", [{ tool: "thread_facts", args: { values: { mood: "sun\0ny" } } }]);
+    const again = (await say("<@meddler> make another note")).body.id;
+    await booted.bots.settled();
+    expect(await threadFactsOf(booted.db.db, again)).toMatchObject({ mood: "sun\ufffdny" });
   }, 60_000);
 
   test("a reaction on an old /stop or /resume does not say it again", async () => {

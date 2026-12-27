@@ -6,6 +6,7 @@
 import type { Db, ThreadFactValue } from "@perch/db";
 import { schema } from "@perch/db";
 import { asc, eq, sql } from "drizzle-orm";
+import { storable } from "./storable.ts";
 
 const { threadFacts } = schema;
 
@@ -45,7 +46,7 @@ export async function upsertThreadFacts(
   values: Record<string, ThreadFactValue>,
   by: { type: "user" | "bot"; id: string },
 ): Promise<void> {
-  const rows = Object.entries(values).map(([key, value]) => ({
+  const rows = Object.entries(storable(values)).map(([key, value]) => ({
     threadRootId,
     key,
     value,

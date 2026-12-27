@@ -506,7 +506,8 @@ describe("the inbox (task 2.10)", () => {
       tool: "vercel/deploy",
       requestedBy: bo.id,
     });
-    await booted.bus.publish("bot.run_failed", { ...about, runId: run.id, error: "no brain" });
+    // What went wrong is somebody else's words, and there may be a byte in them that Postgres takes in none.
+    await booted.bus.publish("bot.run_failed", { ...about, runId: run.id, error: "no\0brain" });
     await booted.bus.publish("budget.exceeded", {
       workspaceId: ws,
       subjectType: "bot",

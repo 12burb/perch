@@ -33,5 +33,6 @@ was answered keeps its words and its answer when the message is edited.
 A work item can only be assigned to somebody in the workspace, or to one of its bots. An agent that says
 `KEY-123` to a token for several workspaces is asked which one is meant when there is more than one. A zero
 byte in a text other than a message is refused with the name of the field; it was an "internal error" in a
-work item's title. What a project, a race or a session says went wrong no longer quotes the values of a
+work item's title. In what a bot keeps, notes or asks a permission for it is replaced; that was an error in the
+middle of its turn. What a project, a race or a session says went wrong no longer quotes the values of a
 failed database query.

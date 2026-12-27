@@ -517,6 +517,25 @@ describe("MCP attach for bots (task 3.6)", () => {
     return said.body.id;
   };
 
+  test("what a bot asks with a zero byte in it is asked, shown and sent with that byte replaced", async () => {
+    called.length = 0;
+    script = [
+      { tool: "mcp__github__create_issue", args: { title: "GIF89a\u0000" } },
+      { text: "Asked." },
+    ];
+    const root = await askedBy(robin, "<@scout> open an issue about the image");
+    const { block, at } = await askedIn(root);
+    expect(block.detail).toBe(exactly({ title: "GIF89a\ufffd" }));
+    const pressed = await call(
+      `/api/workspaces/${ws}/messages/${at.message}/interactions`,
+      robin.cookie,
+      { method: "POST", json: { block_id: at.block, values: { decision: "approved" } } },
+    );
+    expect(pressed.status).toBeLessThan(300);
+    await booted.bots.settled();
+    expect(called).toEqual([{ name: "create_issue", args: { title: "GIF89a\ufffd" } }]);
+  }, 60_000);
+
   test("whoever asked the bot is asked, and sees exactly what it would do", async () => {
     const casey = await member("Casey");
     called.length = 0;

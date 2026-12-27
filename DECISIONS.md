@@ -10057,7 +10057,8 @@ at one door and not at the others: how large one may be, and that an answer is P
 - **An answered question stays as it was.** An edit gets its own words for everything else. The answer was
   given to those words, so they stay with it; what an author can always do is take the block out.
 - **A zero byte is refused at the boundary**, by what every route's schema has read, with the name of the
-  field; it was a 500. What Perch writes itself is replaced (`storable`), since nobody is there to be told.
+  field; it was a 500. What Perch writes itself is replaced (`storable`), since nobody is there to be told,
+  and so is what a bot of its own keeps, notes in a thread or asks a permission for.
   Four things have a rule of their own: a message is said with the byte replaced, as it was before, since it
   is what somebody pasted or a bot's tool printed and one that waits in an outbox could never be sent; what
   somebody looks for has it taken out, a project's file may have it, an environment variable is refused by
