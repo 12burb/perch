@@ -8396,7 +8396,8 @@ of Work mode, and nothing in Work mode led to them.
   Each order ends in the item's number, so no two rows share a place. A board is one list per column. A
   finished item sorts after every open one, by the day it was finished. No list has descriptions.
 - **A description is one thing with two forms.** Words written alone remove the document, and a document alone
-  brings its words. `description_version` is a hash of what is stored; a patch that sends one is refused
+  brings its words; when both come and disagree, the document's words are kept. The app shows a document
+  it cannot draw, one with a table in it, as its words. `description_version` is a hash of what is stored; a patch that sends one is refused
   with 409 `description_changed` when it is another by then, compared in the update itself. Without one the
   last writer wins, as ADR-0145 had it: agents and scripts write as they did. In the panel ADR-0207's rule
   holds: what is typed is kept per item in the tab's memory, counts for the page's leave question, and
@@ -8425,6 +8426,8 @@ two people type in at once: a merge engine, for a field most items never fill.
 
 - Spec §5.7's other ways in, `/task`, a reaction, webhooks, issues and schedules, make no items, and intake
   puts nothing in the approval inbox. Its count is in Work's sidebar.
+- On a phone Work opens on the board, and spec §4 has it open on the list: a card is where an item is handed
+  to an agent, and a line of the list has no room for that yet. The single keys of §4 are not built.
 - Of spec §4's detail page, the activity tabs and comments on an item are not built, nor is an engine and a
   model as an assignee; and a list has no choice of columns or grouping in the app, only what a saved view
   was given over the API.

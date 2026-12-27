@@ -490,6 +490,10 @@ export function registerWork(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       if (!saved || saved.workspaceId !== ws) throw PerchError.notFound("view");
       if (!deps.planning.mayRead(saved, currentUser(c).id)) throw PerchError.notFound("view");
       within = optionsFrom(saved.filters, saved.display);
+      // Saved from the same box as `q`, so read the same way.
+      if (within.search) {
+        within = { ...within, search: undefined, ...searched(within.search, project.key) };
+      }
       view = saved;
     }
     const orderBy = query.order ?? within.orderBy;

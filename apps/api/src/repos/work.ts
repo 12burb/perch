@@ -243,7 +243,7 @@ function ordering(options: BoardOptions): Key[] {
 
 const cursorSchema = z.object({
   order: z.string(),
-  after: z.array(z.union([z.string(), z.number(), z.null()])),
+  after: z.array(z.union([z.string(), z.int32(), z.null()])),
 });
 
 /** Which order a cursor is a place in, so that it is not taken for a place in another. */
@@ -260,12 +260,12 @@ function after(keys: Key[], options: BoardOptions): SQL | undefined {
   } catch {}
   const place = cursorSchema.safeParse(read);
   const values = place.data?.after ?? [];
-  const isTime = (value: KeyValue) => value === null || !Number.isNaN(Date.parse(String(value)));
+  const isTime = z.iso.datetime().nullable();
   if (
     place.data?.order !== orderName(options) ||
     values.length !== keys.length ||
-    keys.some((key, at) => key.cast === INT && !Number.isInteger(values[at] ?? 0)) ||
-    keys.some((key, at) => key.cast === TIME && !isTime(values[at] ?? null))
+    keys.some((key, at) => key.cast === INT && typeof (values[at] ?? 0) !== "number") ||
+    keys.some((key, at) => key.cast === TIME && !isTime.safeParse(values[at]).success)
   ) {
     throw PerchError.validation("that cursor is not a place in this list", { field: "cursor" });
   }

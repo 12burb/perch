@@ -310,7 +310,7 @@ the URL, so a link carries it. Each reads a page at a time, like the board:
 | **Board** | one column per state; where the agents are |
 | **List** | one line per item, top to bottom, windowed so a long backlog stays fast |
 | **Calendar** | the due dates of one month, this one to begin with, and buttons to the others; items with no date are not in it |
-| **Timeline** | a bar per item from when it was made to when it is due |
+| **Timeline** | a bar per item from when it was made to when it is due, the latest due date first |
 | **Spreadsheet** | the rows with their properties beside them, columns chosen by the view |
 
 ## Cycles
@@ -399,7 +399,8 @@ other.
 An item's description is a document — headings, lists, bold — written in the panel and stored
 beside the plain text, so a bot reading `description` over the Bot API and a person reading it in
 Work mode see the same words. The two are one thing: a client that sends only words takes the older
-document away, and one that sends only `description_doc` gets its words as `description`. The words stop at
+document away, and one that sends only `description_doc` gets its words as `description`. Sent together and saying
+different things, Markdown beside a document for one, it is the document that counts. The words stop at
 100,000 characters and the document at a million. The editor is loaded when a panel is opened and never
 with the first paint (ADR-0145).
 

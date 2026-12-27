@@ -319,6 +319,18 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
     const old = (await call(`/api/work-items/${item.id}`)).body as Described;
     expect([old.description, old.description_doc]).toEqual(["Newer.", null]);
 
+    // Or when a document could be sent without its words: there is one, so it is shown.
+    const alone = { description: { text: "", doc } };
+    await booted.db.db.update(schema.workItems).set(alone).where(eq(schema.workItems.id, item.id));
+    expect(((await call(`/api/work-items/${item.id}`)).body as Described).description_doc).toEqual(
+      doc,
+    );
+
+    // A script that sends both, and the words another way: they are the document's, and it stays.
+    const both = await change({ description: "**Twigs**, then moss", description_doc: doc });
+    expect(both.body.description).toBe("Twigs,\n\nthen moss.");
+    expect(both.body.description_doc).toEqual(doc);
+
     // A document has a size, as the words do, and is a document.
     const huge = { type: "doc", content: [paragraph("x".repeat(2_000_000))] };
     expect((await change({ description_doc: huge })).status).toBe(422);
@@ -404,7 +416,16 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
       `${path}/work-items?order=title&cursor=${(await list("limit=5")).next_cursor}`,
     );
     expect(elsewhere.status).toBe(422);
-    expect((await call(`${path}/work-items?cursor=nonsense`)).status).toBe(422);
+    const cursor = (after: unknown[]) =>
+      Buffer.from(JSON.stringify({ order: "priority:", after })).toString("base64url");
+    for (const bad of [
+      "nonsense",
+      cursor([0, null, null, 1e12]),
+      cursor([0, null, "1", 7]),
+      cursor([0, "1", null, 7]),
+    ]) {
+      expect((await call(`${path}/work-items?cursor=${bad}`)).status).toBe(422);
+    }
 
     // A month of due dates is a question of its own.
     await call(`/api/work-items/${fresh.id}`, {
@@ -454,6 +475,11 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
       const early = await call(`/api/work-items/${raised.id}${path}`, { method, json });
       expect(early.status).toBe(409);
     }
+    const landed = await call(`/api/workspaces/${ws}/projects/${project}/merge-queue`, {
+      method: "POST",
+      json: { work_item_id: raised.id, branch: "bot/idea" },
+    });
+    expect(landed.status).toBe(409);
 
     // Accepting can convert it on the way in: a report becomes a bug.
     const accepted = await call(`/api/work-items/${raised.id}/intake/accept`, {
@@ -776,6 +802,16 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
     expect(await within("state=done")).toEqual([]);
     expect(await within("label=chores")).toEqual([]);
     expect(await within("q=roof")).toEqual(["Mend the roof"]);
+
+    // One item found by its name and saved as a view is still that item.
+    const named = await call(`/api/workspaces/${ws}/views`, {
+      method: "POST",
+      json: { name: "The hawk", project_id: project, filters: { search: urgent.identifier } },
+    });
+    const found = await call(
+      `/api/workspaces/${ws}/projects/${project}/work-items?view=${(named.body as Item).id}`,
+    );
+    expect((found.body as Items).items.map((one) => one.id)).toEqual([urgent.id]);
 
     // Changing the view changes what it is about, and nothing else.
     const changed = await call(`/api/views/${view.id}`, {

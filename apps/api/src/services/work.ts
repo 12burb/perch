@@ -119,6 +119,10 @@ function wordsOf(node: unknown): string {
 }
 type Node = { type?: string };
 
+const letters = (text: string) => text.replace(/\s+/g, "");
+/** The same words, however they are spaced. */
+const says = (one: string, other: string) => letters(one) === letters(other);
+
 /**
  * A description after a patch. The words and the document are one thing: a patch of both is what the
  * editor sends, a document alone brings its own words, and words alone, which is all that an agent
@@ -137,8 +141,11 @@ function described(
     if (JSON.stringify(doc).length > DESCRIPTION_DOC_CHARS) {
       throw PerchError.validation("that description is too long");
     }
-    if (text !== undefined) return { text, doc };
-    return { ...described(was, { description: wordsOf(doc) }), doc };
+    const words = wordsOf(doc);
+    // What the document says wins over words that say it some other way, as Markdown does. One that
+    // says nothing here leaves the words that came with it.
+    if (text !== undefined && (says(text, words) || !words.trim())) return { text, doc };
+    return { ...described(was, { description: words }), doc };
   }
   const words = text ?? was.text;
   const kept = doc === undefined && words === was.text ? was.doc : undefined;
@@ -914,14 +921,13 @@ export function viewWorkItemRow(item: WorkItemRow, projectKey: string) {
   };
 }
 
-const letters = (text: string) => text.replace(/\s+/g, "");
-
 /**
  * §4's Tiptap document, when one has been written (task 3.26) and it says what the words say. Before
- * ADR-0211 the words could be changed alone, and then the document that stayed was the older one.
+ * ADR-0211 the words could be changed alone, and then the document that stayed was the older one; or
+ * the document was sent alone, and there are no words to go by.
  */
 function documentOf({ text, doc }: WorkItem["description"]) {
-  if (!doc || letters(wordsOf(doc)) !== letters(text)) return null;
+  if (!doc || (text && !says(text, wordsOf(doc)))) return null;
   return doc as { type: "doc" };
 }
 
