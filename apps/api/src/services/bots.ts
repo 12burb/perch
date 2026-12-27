@@ -241,7 +241,7 @@ export type RunOutcome = { run: BotRun; text: string };
 type Going = {
   stopper: AbortController;
   bot: Bot;
-  /** The thread it is in; null for one that answers nowhere, a test. */
+  /** The thread it is in; null for one that answers nowhere, or that has not begun one (`begins`). */
   threadRootId: string | null;
   /** The hop it is of that thread's chain, when it is one. */
   chain: BotChain | null;
@@ -263,6 +263,15 @@ type DayCap = { limitUsd: number; since: Date; spentUsd: number };
 
 /** One run that may go on, as each of the three kinds of bot is handed it. */
 type Turn = { input: RunInput; run: BotRun; going: Going };
+
+/** A tag one bot made of another, whose hop was taken before anybody heard of it (`tag`). */
+type Tag = {
+  hop: BotChain;
+  /** What the thread had left when it was made, as an outside bot is told. */
+  leftUsd: number | null;
+  /** Its bot has not begun to answer it yet. */
+  open: boolean;
+};
 
 /** Why a run ended that was not let finish, as its row and its message say it. */
 const STOPPED_BY_PERSON = "stopped by a person";
@@ -473,10 +482,10 @@ export class BotsService {
   /** Set while Perch goes down: what is running may end, and nothing new begins. */
   private closing = false;
   /**
-   * How a tag was meant (spec §5.4 consult, handoff, fan-out). The mention travels as an ordinary
-   * message, so the mode is remembered beside it until the hop it causes is recorded.
+   * The tags bots made lately, by the message each is in (spec §5.4 consult, handoff, fan-out). A tag
+   * travels as an ordinary message, so what it was allowed and how it was meant are kept beside it.
    */
-  private readonly modes = new Map<string, ChainMode>();
+  private readonly tags = new Map<string, Tag>();
   /**
    * The person behind a message a bot posted (ADR-0198), kept the same way, so the bot it tags acts
    * for them and not for the bot. A message nobody is remembered for has nobody behind it, which is
@@ -1112,7 +1121,7 @@ export class BotsService {
       const fired = firesOn({ id: bot.id, handle: bot.handle, spec: bot.spec }, event);
       if (!fired) continue;
 
-      const chain = await this.takeHop(channel, message, bot);
+      const chain = await this.takeHop(channel, message, bot, event.kind);
       if (!chain) continue;
       // Not waited for before the next one is asked: two bots named in one message answer together,
       // and one that waits for the other would wait for nothing.
@@ -1130,6 +1139,9 @@ export class BotsService {
       this.track(run);
       runs.push(run);
     }
+    const tag = event.kind === "message" ? this.tags.get(message.id) : undefined;
+    // Whoever it was for was taken away between the tag and here, or Perch is closing.
+    if (tag?.open) await this.dropTag(tag, "it was not there to answer");
     await Promise.allSettled(runs);
   }
 
@@ -1170,11 +1182,23 @@ export class BotsService {
   }
 
   /** The hop a message is for this bot, when the thread's rails let it happen. */
-  private async takeHop(channel: Channel, message: Message, bot: Bot): Promise<BotChain | null> {
+  private async takeHop(
+    channel: Channel,
+    message: Message,
+    bot: Bot,
+    kind: TriggerEvent["kind"],
+  ): Promise<BotChain | null> {
     const threadRootId = message.threadRootId ?? message.id;
     const from = { fromType: message.authorType, fromId: message.authorId, toBotId: bot.id };
+    const tag = this.tags.get(message.id);
     return await this.inTurn(channel.workspaceId, async () => {
-      if (await this.stopped(threadRootId)) return null;
+      const stopped = await this.stopped(threadRootId);
+      if (kind === "message" && tag?.open && tag.hop.toBotId === bot.id) {
+        if (stopped) return await this.dropTag(tag, "this thread has been stopped");
+        tag.open = false;
+        return tag.hop;
+      }
+      if (stopped) return null;
       const state = await this.chainState(threadRootId, bot, channel);
       const verdict = mayHop(state, from);
       if (!verdict.ok) {
@@ -1186,17 +1210,195 @@ export class BotsService {
         }
         return null;
       }
-      const mode = this.modes.get(message.id) ?? "consult";
+      const mode = tag?.hop.mode ?? "consult";
       const hop = { ...from, hop: verdict.hop, mode, status: "running" as const };
       const chain = await this.recordHop(channel, threadRootId, hop);
-      const expected = await this.expected(bot, await this.budgetOf(bot));
-      const { leftUsd } = verdict;
-      this.aside.set(
-        chain.id,
-        Math.min(expected, leftUsd ?? expected, shareLeft(state, bot.id) ?? expected),
-      );
+      await this.setAsideFor(chain, bot, verdict.leftUsd, shareLeft(state, bot.id));
       return chain;
     });
+  }
+
+  /** What a hop is expected to cost its thread, or as much of that as it may. */
+  private async setAsideFor(chain: BotChain, bot: Bot, ...most: (number | null)[]): Promise<void> {
+    const expected = await this.expected(bot, await this.budgetOf(bot));
+    const caps = most.filter((one): one is number => one !== null);
+    this.aside.set(chain.id, Math.min(expected, ...caps));
+  }
+
+  /** The hop of a tag that nobody is going to answer. It takes nothing from the chain. */
+  private async dropTag(tag: Tag, why: string): Promise<null> {
+    tag.open = false;
+    this.aside.delete(tag.hop.id);
+    await finishHop(this.deps.db, tag.hop.id, { status: "refused", breakerReason: why });
+    return null;
+  }
+
+  /**
+   * Who each of these handles reaches when `bot` tags it here, or why nobody would answer. A bot that
+   * runs outside Perch is told of every mention, whatever its triggers say.
+   */
+  private async reached(
+    bot: Bot,
+    channel: Channel,
+    handles: string[],
+  ): Promise<(handle: string) => Bot | string> {
+    const known = await botsByHandles(this.deps.db, channel.workspaceId, handles);
+    const installed = await botsInChannel(this.deps.db, channel.id);
+    return (handle) => {
+      const tagged = installed.find((one) => one.bot.handle === handle)?.bot;
+      if (!tagged) {
+        return known.some((one) => one.handle === handle)
+          ? `@${handle} is not in this channel`
+          : `there is no @${handle} here`;
+      }
+      if (tagged.status !== "active") return `@${handle} is switched off`;
+      if (tagged.level === "external" || tagged.id === bot.id) return tagged;
+      if (!inScope(tagged.spec, { id: channel.id, name: channel.name })) {
+        return `@${handle} does not work in this channel`;
+      }
+      const answers = firesOn(tagged, {
+        kind: "message",
+        channelId: channel.id,
+        channelType: channel.type,
+        text: `<@${handle}>`,
+        mentions: [handle],
+        authorType: "bot",
+        authorId: bot.id,
+      });
+      return answers ? tagged : `@${handle} does not answer when it is tagged`;
+    };
+  }
+
+  /**
+   * A bot tags others in its thread (spec §5.4). Tagging is saying their name: the same path a
+   * person's mention takes. But the hop is taken here, before anybody hears of it, so that a bot told
+   * that it tagged somebody did, and tags made together cannot each have the last hop there was.
+   *
+   * `plan` is the card a fan-out goes under. With one, what is left of the thread's money is divided
+   * evenly among the ones actually tagged; uncapped stays uncapped.
+   */
+  private async tag(
+    turn: Pick<Turn, "input" | "going">,
+    tasks: { handle: string; text: string }[],
+    mode: ChainMode,
+    plan?: (going: { handle: string; text: string }[], share: number | null) => MessageBlock[],
+  ): Promise<{
+    tagged: { handle: string; text: string; hop: number }[];
+    refused: { handle: string; reason: string }[];
+    card: { message: Message; share: number | null } | null;
+  }> {
+    const { input, going } = turn;
+    const { bot, channel, askedBy } = input;
+    const wanted = tasks.map((task) => ({
+      ...task,
+      handle: task.handle.replace(/^@/, "").toLowerCase(),
+    }));
+    const none = (reason: string) => ({
+      tagged: [],
+      refused: wanted.map(({ handle }) => ({ handle, reason })),
+      card: null,
+    });
+    if (input.quiet) return none("there is no thread to tag anybody in");
+    // Whether bots talk to each other here at all is the workspace's to say (spec §5.7).
+    const rails = await this.deps.policy.evaluate(
+      { workspaceId: channel.workspaceId },
+      { kind: "bot.mention", ...(channel.name ? { channel: channel.name } : {}) },
+    );
+    if (!rails.allow) return none(rails.reason ?? "not here");
+    const reached = await this.reached(
+      bot,
+      channel,
+      wanted.map((one) => one.handle),
+    );
+
+    const written: Message[] = [];
+    const made = await this.inTurn(channel.workspaceId, async () => {
+      const began = going.threadRootId;
+      if (began && (await this.stopped(began))) return none("this thread has been stopped");
+      const state = await this.chainState(began, bot, channel);
+      // The one that brought this bot here is on no chain until there is a thread for it to be on.
+      if (!began) state.hops.push({ ...cameBy(bot), costUsd: 0, heldUsd: going.heldUsd });
+      const refused: { handle: string; reason: string }[] = [];
+      const accepted: { to: Bot; text: string; hop: number; leftUsd: number | null }[] = [];
+      for (const { handle, text } of wanted) {
+        const to = reached(handle);
+        if (typeof to === "string") {
+          refused.push({ handle, reason: to });
+          continue;
+        }
+        const next = { fromType: "bot" as const, fromId: bot.id, toBotId: to.id };
+        const verdict = mayHop(state, next);
+        if (!verdict.ok) {
+          refused.push({ handle, reason: verdict.reason });
+          continue;
+        }
+        // The next one is asked about with this one already on the chain.
+        state.hops.push({ ...next, mode, costUsd: 0 });
+        accepted.push({ to, text, hop: verdict.hop, leftUsd: verdict.leftUsd });
+      }
+      const [first] = accepted;
+      if (!first) return { tagged: [], refused, card: null };
+
+      const write = async (blocks: MessageBlock[]) => {
+        const message = await this.write(channel, going.threadRootId, bot, blocks, askedBy);
+        written.push(message);
+        const threadRootId = going.threadRootId ?? (await this.begins(turn, message));
+        return { message, threadRootId };
+      };
+      const tagged = accepted.map(({ to, text, hop }) => ({ handle: to.handle, text, hop }));
+      let share: number | null = null;
+      let card: Message | null = null;
+      if (plan) {
+        if (first.leftUsd !== null) {
+          share = Math.round((first.leftUsd / accepted.length) * 1e6) / 1e6;
+        }
+        const posted = await write(plan(tagged, share));
+        card = posted.message;
+        if (share !== null) {
+          const shares: Record<string, ThreadFactValue> = {};
+          for (const { to } of accepted) shares[to.id] = share;
+          const by = { type: "bot" as const, id: bot.id };
+          await upsertThreadFacts(this.deps.db, posted.threadRootId, { [SHARES]: shares }, by);
+        }
+      }
+      for (const { to, text, hop: at, leftUsd } of accepted) {
+        const { message, threadRootId } = await write([
+          { type: "text", text: `<@${to.handle}> ${text}` },
+        ]);
+        // What an outside bot spends, it spends outside: the hop is counted, its cost is not known.
+        const here = runsHere(to);
+        const hop = await this.recordHop(channel, threadRootId, {
+          hop: at,
+          fromType: "bot",
+          fromId: bot.id,
+          toBotId: to.id,
+          mode,
+          status: here ? "running" : "done",
+        });
+        if (here) await this.setAsideFor(hop, to, leftUsd, share ?? shareLeft(state, to.id));
+        keepFor(this.tags, message.id, { hop, leftUsd, open: here });
+      }
+      return { tagged, refused, card: card && { message: card, share } };
+    });
+    for (const message of written) await this.announce(channel, bot, message);
+    return made;
+  }
+
+  /**
+   * A run that no message set off begins a thread (spec §5.4 "human/webhook/cron/task starts a
+   * thread"), with its answer, or with its first tag when it is code. That message is the root, and the
+   * bot's own hop is the first, so the chain is held to its budget and its limits.
+   */
+  private async begins({ input, going }: Pick<Turn, "input" | "going">, root: Message) {
+    const { bot, channel } = input;
+    going.threadRootId = root.id;
+    going.chain = await this.recordHop(channel, root.id, {
+      hop: 1,
+      ...cameBy(bot),
+      status: "running",
+    });
+    this.aside.set(going.chain.id, going.heldUsd);
+    return root.id;
   }
 
   /** A hop, on the chain and on the bus. */
@@ -1364,7 +1566,10 @@ export class BotsService {
   ): Promise<BotReply[]> {
     if (!threadRootId) return [];
     const wanted = input.handles.map((one) => one.replace(/^@/, "").toLowerCase());
-    const who = await botsByHandles(this.deps.db, channel.workspaceId, wanted);
+    // Nobody waits for a bot that is not in the room to be asked.
+    const who = (await botsInChannel(this.deps.db, channel.id))
+      .map((one) => one.bot)
+      .filter((one) => wanted.includes(one.handle));
     if (who.length === 0) return [];
     const need =
       input.wait === "first"
@@ -1393,10 +1598,11 @@ export class BotsService {
         for (const handle of mentionsIn(textOf(row.blocks))) tags.set(handle, row);
       }
       for (const row of rows) {
-        if (row.authorType !== "bot") continue;
+        // Neither what it asked of others nor the card that says the thread is paused is its answer.
+        if (row.authorType !== "bot" || this.tags.has(row.id)) continue;
         const author = who.find((one) => one.id === row.authorId);
         const text = textOf(row.blocks).trim();
-        if (!author || text === "" || text === PLACEHOLDER) continue;
+        if (!author || text === "" || text === PLACEHOLDER || text.startsWith(PAUSED)) continue;
         if (answering.has(author.id)) continue;
         if (row.createdAt < (tags.get(author.handle)?.createdAt ?? started)) continue;
         seen.set(author.handle, { handle: author.handle, text, at: row.createdAt.toISOString() });
@@ -1439,9 +1645,7 @@ export class BotsService {
    * own grants (spec §5.4). A share is a ceiling, not a credential.
    */
   private async fanOut(
-    bot: Bot,
-    channel: Channel,
-    threadRootId: string | null,
+    turn: Pick<Turn, "input" | "going">,
     input: {
       tasks: { handle: string; text: string }[];
       wait: "all" | "first" | "quorum";
@@ -1449,11 +1653,8 @@ export class BotsService {
       timeoutMs?: number;
       signal?: AbortSignal | undefined;
     },
-    askedBy: string | null,
   ): Promise<{ replies: BotReply[]; refused: { handle: string; reason: string }[] }> {
-    if (!threadRootId) {
-      return { replies: [], refused: [{ handle: "", reason: "there is no thread to fan out in" }] };
-    }
+    const { bot, channel } = turn.input;
     // Fanning out is the orchestrator flag's whole job (spec §5.3 "orchestrator flag").
     if (!bot.orchestrator) {
       return {
@@ -1461,102 +1662,43 @@ export class BotsService {
         refused: [{ handle: "", reason: "only an orchestrator may split a job across bots" }],
       };
     }
-    const rails = await this.deps.policy.evaluate(
-      { workspaceId: channel.workspaceId },
-      { kind: "bot.mention", ...(channel.name ? { channel: channel.name } : {}) },
+    const planned = (
+      going: { handle: string; text: string }[],
+      share: number | null,
+      how: (handle: string) => { status: "waiting" | "done" | "failed"; note?: string },
+    ): MessageBlock[] => [
+      {
+        type: "plan_card",
+        text: `${bot.name} split this ${going.length} ways`,
+        steps: going.map(({ handle, text }) => ({
+          handle,
+          text,
+          ...(share === null ? {} : { budgetUsd: share }),
+          ...how(handle),
+        })),
+      },
+    ];
+    // The plan, before any of it has happened, and then the tags themselves.
+    const { tagged, refused, card } = await this.tag(turn, input.tasks, "fanout", (going, share) =>
+      planned(going, share, () => ({ status: "waiting" })),
     );
-    if (!rails.allow) {
-      return { replies: [], refused: [{ handle: "", reason: rails.reason ?? "not here" }] };
-    }
-
-    const wanted = input.tasks.map((task) => ({
-      ...task,
-      handle: task.handle.replace(/^@/, "").toLowerCase(),
-    }));
-    const known = await botsByHandles(
-      this.deps.db,
-      channel.workspaceId,
-      wanted.map((one) => one.handle),
-    );
-    const state = await this.chainState(threadRootId, bot, channel);
-    // What is left of the thread's money, divided evenly among the ones actually tagged. Uncapped
-    // stays uncapped: a thread with no budget does not gain one by being split.
-    const left = state.budgetUsd === null ? null : Math.max(state.budgetUsd - spent(state), 0);
-
-    const refused: { handle: string; reason: string }[] = [];
-    const going: { handle: string; text: string; botId: string }[] = [];
-    for (const task of wanted) {
-      const tagged = known.find((one) => one.handle === task.handle);
-      if (!tagged) {
-        refused.push({ handle: task.handle, reason: `there is no @${task.handle} here` });
-        continue;
-      }
-      const verdict = mayHop(state, { fromType: "bot", fromId: bot.id, toBotId: tagged.id });
-      if (!verdict.ok) {
-        refused.push({ handle: task.handle, reason: verdict.reason });
-        continue;
-      }
-      going.push({ handle: tagged.handle, text: task.text, botId: tagged.id });
-    }
-    if (going.length === 0) return { replies: [], refused };
-
-    const share = left === null ? null : Math.round((left / going.length) * 1e6) / 1e6;
-    if (share !== null) {
-      const shares: Record<string, ThreadFactValue> = {};
-      for (const one of going) shares[one.botId] = share;
-      await upsertThreadFacts(
-        this.deps.db,
-        threadRootId,
-        { [SHARES]: shares },
-        { type: "bot", id: bot.id },
-      );
-    }
-
-    // The plan, before any of it has happened.
-    const steps = going.map((one) => ({
-      handle: one.handle,
-      text: one.text,
-      status: "waiting" as const,
-      ...(share === null ? {} : { budgetUsd: share }),
-    }));
-    const card = await this.post(channel, threadRootId, bot, [
-      { type: "plan_card", text: `${bot.name} split this ${going.length} ways`, steps },
-    ]);
-
-    // Then the tags themselves, each the same path a person's mention takes.
-    for (const one of going) {
-      const posted = await this.post(
-        channel,
-        threadRootId,
-        bot,
-        [{ type: "text", text: `<@${one.handle}> ${one.text}` }],
-        askedBy,
-      );
-      this.rememberMode(posted.id, "fanout");
-    }
+    if (!card) return { replies: [], refused };
 
     // And the card again, with what came back, or with why nobody is waiting for it any more.
     const finish = async (replies: BotReply[], missing: string) => {
       const answered = new Map(replies.map((reply) => [reply.handle, reply]));
-      await this.rewriteBlocks(bot, channel, card, [
-        {
-          type: "plan_card",
-          text: `${bot.name} split this ${going.length} ways`,
-          steps: steps.map((step) => {
-            const said = answered.get(step.handle);
-            return {
-              ...step,
-              status: said ? ("done" as const) : ("failed" as const),
-              ...(said ? { note: said.text.slice(0, 500) } : { note: missing }),
-            };
-          }),
-        },
-      ]);
+      const blocks = planned(tagged, card.share, (handle) => {
+        const said = answered.get(handle);
+        return said
+          ? { status: "done", note: said.text.slice(0, 500) }
+          : { status: "failed", note: missing };
+      });
+      await this.rewriteBlocks(bot, channel, card.message, blocks);
     };
     let replies: BotReply[];
     try {
-      replies = await this.replies(bot, channel, threadRootId, {
-        handles: going.map((one) => one.handle),
+      replies = await this.replies(bot, channel, turn.going.threadRootId, {
+        handles: tagged.map((one) => one.handle),
         wait: input.wait,
         signal: input.signal,
         ...(input.quorum === undefined ? {} : { quorum: input.quorum }),
@@ -1568,14 +1710,6 @@ export class BotsService {
     }
     await finish(replies, "no answer in time");
     return { replies, refused };
-  }
-
-  /**
-   * How a bot meant a tag it made (spec §5.4). Read by every bot the message offers itself to — the
-   * native runtime and the Bot API alike — so it is kept rather than taken, and the oldest go first.
-   */
-  private rememberMode(messageId: string, mode: ChainMode): void {
-    keepFor(this.modes, messageId, mode);
   }
 
   /**
@@ -1616,6 +1750,12 @@ export class BotsService {
       if (await this.stopped(threadRootId)) {
         return { ok: false, reason: "this thread has been stopped" };
       }
+      const tag = this.tags.get(message.id);
+      if (tag?.hop.toBotId === bot.id) {
+        // Its hop was taken when the tag was made.
+        const { hop, mode } = tag.hop;
+        return { ok: true, hop, mode, budgetRemaining: tag.leftUsd };
+      }
       const state = await this.chainState(threadRootId, bot, channel);
       // Nothing it does is paid for here, so what others have set aside is not in its way.
       const hops = state.hops.map((hop) => ({ ...hop, heldUsd: 0 }));
@@ -1628,7 +1768,7 @@ export class BotsService {
         return { ok: false, reason: verdict.reason };
       }
       // A person's tag has no mode; a bot's is what it said it meant, and a consult otherwise.
-      const mode = message.authorType === "bot" ? (this.modes.get(message.id) ?? "consult") : null;
+      const mode = message.authorType === "bot" ? (tag?.hop.mode ?? "consult") : null;
       if (!native) {
         // What an outside bot spends, it spends outside: the hop is counted, its cost is not known.
         const hop = { ...from, hop: verdict.hop, mode: mode ?? "consult", status: "done" as const };
@@ -1639,22 +1779,23 @@ export class BotsService {
   }
 
   /**
-   * The thread as the rails see it. `bot` is the one that would begin it, for a thread that has no
-   * hop yet. A hop that was refused never happened, and is only on the record.
+   * The thread as the rails see it, or one that has yet to begin. `bot` is the one that would begin
+   * it, for a thread that has no hop yet. A hop that was refused never happened, and is only on the
+   * record.
    */
   private async chainState(
-    threadRootId: string,
+    threadRootId: string | null,
     bot: Bot | null,
     channel: Channel,
   ): Promise<ThreadState> {
-    const rows = await chainOf(this.deps.db, threadRootId);
+    const rows = threadRootId ? await chainOf(this.deps.db, threadRootId) : [];
     const happened = (row: BotChain) => row.status !== "refused";
     const hops = rows.filter(happened);
     const first = hops[0];
     const starter = (first ? await getBot(this.deps.db, first.toBotId) : null) ?? bot;
     const budget = starter?.budget ?? {};
     // A person who pressed Continue after the money ran out has said what the thread may spend.
-    const facts = await threadFactsOf(this.deps.db, threadRootId);
+    const facts = threadRootId ? await threadFactsOf(this.deps.db, threadRootId) : {};
     const allowed = typeof facts[ALLOWANCE] === "number" ? facts[ALLOWANCE] : null;
     const from = rows.findIndex((row) => row.id === facts[COUNTED_FROM]);
     // The workspace's rails narrow a bot's own, never widen them (spec §5.7; task 2.11).
@@ -2024,7 +2165,7 @@ export class BotsService {
     const { bot, channel } = input;
     const { signal } = going.stopper;
     const allowed = this.toolsAllowed(bot.spec, input.install ?? null);
-    const set = toolsFor(allowed, this.hostFor(bot, channel, input));
+    const set = toolsFor(allowed, this.hostFor(turn));
     const tools: CodeBotTools = {};
     for (const [name, one] of Object.entries(set)) {
       const shaped = one as {
@@ -2057,13 +2198,15 @@ export class BotsService {
     const result = await runCodeBot({ code: bot.code ?? "", event, tools, signal });
     // A handler that returns a string has said something; one that posted for itself has not.
     const said = typeof result.returned === "string" ? result.returned.trim() : "";
-    if (said && !input.quiet) await this.say(bot, channel, input.message, said, input.askedBy);
+    const say = async (text: string) =>
+      await this.post(channel, going.threadRootId, bot, [{ type: "text", text }], input.askedBy);
+    if (said && !input.quiet) await say(said);
     if (result.error && !input.quiet) {
       // A handler's error can quote whatever it had fetched.
       const why = signal.aborted
         ? result.error
         : `That did not run:\n${untrusted("code", result.error)}`;
-      await this.say(bot, channel, input.message, why, input.askedBy);
+      await say(why);
     }
     if (result.logs.length > 0) {
       this.deps.log.info({ botId: bot.id, runId: run.id, logs: result.logs }, "code bot");
@@ -2320,13 +2463,18 @@ export class BotsService {
       const allowed = this.toolsAllowed(bot.spec, input.install ?? null);
       // Native tools, plus anything an attached MCP server contributes (spec §5.3; task 3.6).
       const tools = {
-        ...toolsFor(allowed, this.hostFor(bot, channel, input)),
+        ...toolsFor(allowed, this.hostFor(turn)),
         // An upstream that does not answer would otherwise keep a stopped run waiting for its list.
         ...(await unlessStopped(signal, this.attachedTools(bot, channel, input, traced))),
       };
-      placeholder = input.quiet
-        ? null
-        : await this.say(bot, channel, input.message, PLACEHOLDER, input.askedBy);
+      if (!input.quiet) {
+        const root = await this.say(bot, channel, input.message, PLACEHOLDER, input.askedBy);
+        placeholder = root;
+        // Nothing asked for it, so what it says now is where its thread begins.
+        if (!going.threadRootId) {
+          await this.inTurn(channel.workspaceId, async () => await this.begins(turn, root));
+        }
+      }
 
       signal.throwIfAborted();
       const result = await spanUnder(
@@ -2542,6 +2690,19 @@ export class BotsService {
     blocks: MessageBlock[],
     askedBy: string | null = null,
   ): Promise<Message> {
+    const message = await this.write(channel, threadRootId, bot, blocks, askedBy);
+    await this.announce(channel, bot, message);
+    return message;
+  }
+
+  /** The first half of `post`: written down, and nobody has heard of it yet. */
+  private async write(
+    channel: Channel,
+    threadRootId: string | null,
+    bot: Bot,
+    blocks: MessageBlock[],
+    askedBy: string | null,
+  ): Promise<Message> {
     const message = await insertMessage(this.deps.db, {
       workspaceId: channel.workspaceId,
       channelId: channel.id,
@@ -2551,6 +2712,12 @@ export class BotsService {
       blocks,
     });
     if (askedBy) keepFor(this.askers, message.id, askedBy);
+    return message;
+  }
+
+  /** And the second. */
+  private async announce(channel: Channel, bot: Bot, message: Message): Promise<void> {
+    const { threadRootId } = message;
     await this.deps.bus.publish(
       "message.created",
       {
@@ -2563,7 +2730,6 @@ export class BotsService {
       },
       botActor(bot.id),
     );
-    return message;
   }
 
   /**
@@ -2628,9 +2794,9 @@ export class BotsService {
    * Everything a tool can reach: the room the run is in, what the person behind it could reach
    * themselves (`channelNamed`), and what this bot kept.
    */
-  private hostFor(bot: Bot, channel: Channel, input: RunInput): BotHost {
-    const threadRootId = input.message?.threadRootId ?? input.message?.id ?? null;
-    const { askedBy } = input;
+  private hostFor(turn: Turn): BotHost {
+    const { input, going } = turn;
+    const { bot, channel, askedBy } = input;
     return {
       postMessage: async ({ channel: where, text, threadRootId: root }) => {
         const target = await this.channelNamed(bot, channel, askedBy, where, "write");
@@ -2657,6 +2823,7 @@ export class BotsService {
         if (bot.spec.memory?.longTerm === false) {
           throw PerchError.validation("this bot keeps nothing");
         }
+        const { threadRootId } = going;
         // What it learned in a room not everybody can open stays in that room (ADR-0198).
         const where =
           scope === "thread" && threadRootId
@@ -2672,6 +2839,7 @@ export class BotsService {
         });
       },
       recall: async ({ query, limit }) => {
+        const { threadRootId } = going;
         const scopes = ["global", `channel:${channel.id}`];
         if (threadRootId) scopes.push(`thread:${threadRootId}`);
         const rows = await recallMemories(this.deps.db, {
@@ -2686,6 +2854,7 @@ export class BotsService {
         );
       },
       threadFacts: async ({ values }) => {
+        const { threadRootId } = going;
         if (!threadRootId) return {};
         // What a chain is held to is in there too, for a bot to read. The server alone writes it.
         const ruled = Object.keys(values ?? {}).find((key) => key.startsWith(RAILS));
@@ -2713,34 +2882,11 @@ export class BotsService {
           transport: this.deps.fetch,
         }),
       mention: async ({ handle, text, mode }) => {
-        if (!threadRootId) return { ok: false, reason: "there is no thread to tag anybody in" };
-        const [tagged] = await botsByHandles(this.deps.db, channel.workspaceId, [
-          handle.replace(/^@/, "").toLowerCase(),
-        ]);
-        if (!tagged) return { ok: false, reason: `there is no @${handle} here` };
-        // Whether bots talk to each other here at all is the workspace's to say (spec §5.7).
-        const rails = await this.deps.policy.evaluate(
-          { workspaceId: channel.workspaceId },
-          { kind: "bot.mention", ...(channel.name ? { channel: channel.name } : {}) },
-        );
-        if (!rails.allow) return { ok: false, reason: rails.reason };
-        const state = await this.chainState(threadRootId, bot, channel);
-        const verdict = mayHop(state, {
-          fromType: "bot",
-          fromId: bot.id,
-          toBotId: tagged.id,
-        });
-        if (!verdict.ok) return { ok: false, reason: verdict.reason };
-        // Tagging is saying their name: the same path a person's mention takes.
-        const posted = await this.post(
-          channel,
-          threadRootId,
-          bot,
-          [{ type: "text", text: `<@${tagged.handle}> ${text}` }],
-          askedBy,
-        );
-        this.rememberMode(posted.id, mode);
-        return { ok: true, hop: verdict.hop };
+        const { tagged, refused } = await this.tag(turn, [{ handle, text }], mode);
+        const [hop] = tagged;
+        return hop
+          ? { ok: true, hop: hop.hop }
+          : { ok: false, reason: refused[0]?.reason ?? "nobody was tagged" };
       },
       fanOut: async ({ tasks, wait, quorum, timeoutMs, signal }) => {
         const job = {
@@ -2750,10 +2896,10 @@ export class BotsService {
           ...(quorum === undefined ? {} : { quorum }),
           ...(timeoutMs === undefined ? {} : { timeoutMs }),
         };
-        return await this.fanOut(bot, channel, threadRootId, job, askedBy);
+        return await this.fanOut(turn, job);
       },
       waitForReplies: async ({ handles, wait, quorum, timeoutMs, signal }) =>
-        await this.replies(bot, channel, threadRootId, {
+        await this.replies(bot, channel, going.threadRootId, {
           handles,
           wait,
           signal,
@@ -2788,6 +2934,19 @@ export class BotsService {
  */
 function runsHere(bot: Bot): boolean {
   return bot.status === "active" && bot.level !== "external";
+}
+
+/**
+ * The hop of a run that nobody's message set off: a schedule, or the bot's own arrival. What it says
+ * is its owner's words (ADR-0198), so they are who it is from.
+ */
+function cameBy(bot: Bot) {
+  return {
+    fromType: "system" as const,
+    fromId: bot.ownerId ?? bot.id,
+    toBotId: bot.id,
+    mode: "consult" as const,
+  };
 }
 
 /** Kept for the messages posted lately, the oldest forgotten first. */

@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { schema } from "@perch/db";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -342,5 +344,177 @@ describe("orchestrators (task 3.10)", () => {
     );
     expect(said.some((row) => row.author_name === "Julius")).toBe(false);
     expect(said.some((row) => row.author_name === "Hopeful")).toBe(true);
+  }, 120_000);
+
+  type ChainBody = {
+    hops: { from_type: string; to_name: string; status: string }[];
+    stopped: boolean;
+  };
+  const chain = async (rootId: string) =>
+    (
+      (await call(`/api/workspaces/${ws}/messages/${rootId}/chain`, robin.cookie)) as {
+        body: ChainBody;
+      }
+    ).body;
+  const spec = async (id: string, json: Record<string, unknown>) =>
+    expect(
+      (await call(`/api/workspaces/${ws}/bots/${id}`, robin.cookie, { method: "PATCH", json }))
+        .status,
+    ).toBe(200);
+  /** What a bot's schedule, or its own words, put in the room rather than in a thread. */
+  const inTheRoom = async (name: string) => {
+    const page = (await call(
+      `/api/workspaces/${ws}/channels/${channel}/messages`,
+      robin.cookie,
+    )) as { body: { messages: MessageBody[] } };
+    return page.body.messages.filter((row) => row.author_name === name);
+  };
+
+  test("a job of nobody's is not split into tags that reach nobody", async () => {
+    await makeBot("asleep", "Asleep");
+    const silent = await makeBot("silent", "Silent");
+    await spec(silent, { spec: { triggers: [{ on: "dm" }] } });
+    const away = await makeBot("away", "Away");
+    await call(`/api/workspaces/${ws}/bots/${away}/install/${channel}`, robin.cookie, {
+      method: "DELETE",
+    });
+    const [asleep] = await booted.db.db
+      .update(schema.bots)
+      .set({ status: "paused" })
+      .where(eq(schema.bots.handle, "asleep"))
+      .returning();
+    expect(asleep).toBeDefined();
+    const handles = ["away", "silent", "asleep"];
+    MOVES.set("birbus", [
+      { tool: "fan_out", args: { tasks: handles.map((handle) => ({ handle, text: "go" })) } },
+      { text: "Nobody is here." },
+    ]);
+    asked.length = 0;
+    const at = performance.now();
+    const root = (await say("<@birbus> split this")).body.id;
+    await booted.bots.settled();
+    expect(performance.now() - at).toBeLessThan(5_000);
+    const told = asked.at(-1) ?? "";
+    expect(told).toContain("@away did not: @away is not in this channel");
+    expect(told).toContain("@silent did not: @silent does not answer when it is tagged");
+    expect(told).toContain("@asleep did not: @asleep is switched off");
+    expect((await thread(root)).map((row) => row.blocks[0]?.text)).toEqual([
+      "<@birbus> split this",
+      "Nobody is here.",
+    ]);
+
+    // The same for one at a time, and for waiting on somebody who is not here.
+    MOVES.set("wren", [
+      { tool: "mention", args: { handle: "away", text: "are you there?" } },
+      { tool: "wait_for_replies", args: { handles: ["away"] } },
+      { text: "Nobody." },
+    ]);
+    const again = performance.now();
+    await say("<@wren> find out");
+    await booted.bots.settled();
+    expect(performance.now() - again).toBeLessThan(5_000);
+    expect(asked.at(-1)).toContain("not tagged: @away is not in this channel");
+  }, 120_000);
+
+  test("a job in more pieces than the chain has hops is refused the rest, and nothing is paused", async () => {
+    const handles = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
+    for (const handle of handles) {
+      await makeBot(handle, handle);
+      MOVES.set(handle, [{ text: `${handle} did it.` }]);
+    }
+    MOVES.set("birbus", [
+      { tool: "fan_out", args: { tasks: handles.map((handle) => ({ handle, text: "go" })) } },
+      { text: "Six of eight." },
+    ]);
+    asked.length = 0;
+    const root = (await say("<@birbus> split this in eight")).body.id;
+    await booted.bots.settled();
+    const told = asked.find((one) => one.includes("@seven did not")) ?? "";
+    for (const handle of handles.slice(0, 6))
+      expect(told).toContain(`@${handle}: ${handle} did it.`);
+    expect(told).toContain("@seven did not: this chain has taken its 6 hops");
+    expect(told).toContain("@eight did not: this chain has taken its 6 hops");
+    const { hops, stopped } = await chain(root);
+    expect(stopped).toBe(false);
+    expect(hops.map((hop) => hop.status)).toEqual(Array.from({ length: 7 }, () => "done"));
+    const steps = (await thread(root))
+      .flatMap((row) => row.blocks)
+      .flatMap((one) => one.steps ?? []);
+    expect(steps.map((step) => step.status)).toEqual(Array.from({ length: 6 }, () => "done"));
+  }, 120_000);
+
+  test("what one tag took is not there for another made at the same moment", async () => {
+    const pair = await makeBot("pair", "Pair", { tools: ["mention"], budget: { maxHops: 1 } });
+    const code = `export default bot({
+      async onMessage(event, perch) {
+        const said = await Promise.all(
+          ["one", "two"].map((handle) => perch.mention({ handle, text: "go" })),
+        );
+        // Without the at signs: naming somebody in an answer is a tag of its own.
+        return said.join("; ").replaceAll("@", "");
+      },
+    });`;
+    await booted.db.db.update(schema.bots).set({ code }).where(eq(schema.bots.id, pair));
+    const root = (await say("<@pair> ask them both")).body.id;
+    await booted.bots.settled();
+    const said = (await thread(root)).map((row) => row.blocks[0]?.text ?? "");
+    expect(said).toContain("tagged one (hop 2); not tagged: this chain has taken its 1 hops");
+    // Whoever is told that it tagged somebody did.
+    expect(said).toContain("one did it.");
+    expect((await chain(root)).stopped).toBe(false);
+  }, 60_000);
+
+  test("a bot woken by its schedule can split the job, on its own budget", async () => {
+    const morning = [{ on: "schedule", cron: "0 9 * * *", prompt: "The morning report." }];
+    const herald = await makeBot("herald", "Herald", {
+      orchestrator: true,
+      budget: { perThreadUsd: 0.9 },
+    });
+    await spec(herald, {
+      spec: { brain: { profile: "Stub brain" }, triggers: morning, tools: ["fan_out"] },
+    });
+    const pieces = ["julius", "paige"].map((handle) => ({ handle, text: "your piece" }));
+    MOVES.set("herald", [
+      { tool: "fan_out", args: { tasks: pieces } },
+      { text: "The morning report: both pieces are in." },
+    ]);
+    MOVES.set("julius", [{ text: "Julius: two launches." }]);
+    MOVES.set("paige", [{ text: "Paige: an intro." }]);
+    await booted.bots.runScheduled({ botId: herald, index: 0 });
+    await booted.bots.settled();
+    const [root, ...others] = await inTheRoom("Herald");
+    expect(others).toEqual([]);
+    expect(root?.blocks[0]?.text).toBe("The morning report: both pieces are in.");
+    const under = await thread(root?.id ?? "");
+    const steps = under.flatMap((row) => row.blocks).flatMap((one) => one.steps ?? []);
+    expect(steps.map((step) => step.status)).toEqual(["done", "done"]);
+    // Half each of what is left of the Herald's own 0.90, whatever the other two may spend.
+    for (const step of steps) expect(step.budgetUsd).toBeCloseTo(0.4, 1);
+    expect(under.some((row) => row.blocks[0]?.text === "Julius: two launches.")).toBe(true);
+    const { hops } = await chain(root?.id ?? "");
+    expect(hops.map((hop) => [hop.from_type, hop.to_name])).toEqual([
+      ["system", "Herald"],
+      ["bot", "Julius"],
+      ["bot", "Paige"],
+    ]);
+
+    // One that is code has said nothing yet when it tags somebody: the tag is where its thread begins.
+    const clock = await makeBot("clock", "Clock", { tools: ["mention"] });
+    await spec(clock, { spec: { triggers: morning, tools: ["mention"] } });
+    const code = `export default bot({
+      async onSchedule(event, perch) {
+        await perch.mention({ handle: "julius", text: "good morning" });
+      },
+    });`;
+    await booted.db.db.update(schema.bots).set({ code }).where(eq(schema.bots.id, clock));
+    await booted.bots.runScheduled({ botId: clock, index: 0 });
+    await booted.bots.settled();
+    const [tag] = await inTheRoom("Clock");
+    expect(tag?.blocks[0]?.text).toBe("<@julius> good morning");
+    expect((await thread(tag?.id ?? "")).at(-1)?.blocks[0]?.text).toBe("Julius: two launches.");
+    expect((await chain(tag?.id ?? "")).hops.map((hop) => hop.to_name)).toEqual([
+      "Clock",
+      "Julius",
+    ]);
   }, 120_000);
 });
