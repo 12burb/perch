@@ -54,6 +54,15 @@ describe("what an attached tool takes", () => {
     });
   });
 
+  test("is told without what providers refuse at the top, and its server still holds the call to it", async () => {
+    const properties = { id: { type: "string" }, name: { type: "string" } };
+    const either = [{ required: ["id"] }, { required: ["name"] }];
+    for (const word of ["anyOf", "oneOf", "allOf"]) {
+      const told = await asSchema(server({ type: "object", properties, [word]: either })).jsonSchema;
+      expect(told, word).toEqual({ type: "object", properties } as never);
+    }
+  });
+
   test("is any object when that is not something a model can be told", async () => {
     for (const nothing of [undefined, null, "object", { type: "string" }]) {
       expect((await asSchema(server(nothing)).jsonSchema).type).toBe("object");

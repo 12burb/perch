@@ -52,13 +52,15 @@ const anything = z.record(z.string(), z.unknown());
 /**
  * What a tool takes, as its server published it: a model that is not told the names has to guess them.
  * It is a JSON Schema and not a Zod one, and the server is the one that holds the call to it. One that
- * published nothing a model can be told takes any object.
+ * published nothing a model can be told takes any object. Model providers refuse the whole request over
+ * a choice between schemas at the top of one, so that part is left to the server.
  */
 function takes(published: unknown) {
   const schema = anything.safeParse(published);
   if (schema.data?.type !== "object") return anything.optional();
+  const { anyOf: _any, oneOf: _one, allOf: _all, ...told } = schema.data;
   type JsonSchema = Parameters<typeof jsonSchema>[0];
-  return jsonSchema<Record<string, unknown>>({ properties: {}, ...schema.data } as JsonSchema, {
+  return jsonSchema<Record<string, unknown>>({ properties: {}, ...told } as JsonSchema, {
     validate: (value) => {
       const args = anything.safeParse(value);
       return args.success
