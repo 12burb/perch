@@ -48,13 +48,14 @@ export type GitOptions = {
   pushTimeoutMs?: number;
   /** Where fs.changed goes after a restore or an applied patch (task 1.13). */
   notify?: Notify;
-  /** How much an answer that may be cut holds: characters of a diff, and changed files (tests). */
+  /** How much an answer that may be cut holds: bytes of a diff, and changed files (tests). */
   shown?: { diff: number; files: number };
 };
 
 /**
- * How much of a change is shown: 4 MB of diff, which is in the answer twice, and as many files as
- * somebody might scroll through. Past that an answer comes near what one message can hold (ADR-0216).
+ * How much of a change is shown: 4 MB of diff as it is sent, which is in the answer twice, and as many
+ * files as somebody might scroll through. Past that an answer comes near what one message can hold
+ * (ADR-0216).
  */
 const SHOWN = { diff: 4 * 1024 * 1024, files: 10_000 };
 
@@ -69,7 +70,10 @@ export function fitting(
   let room = (options.shown ?? SHOWN).diff;
   const kept = patches.filter(({ patch }) => {
     if (patch.length > room) return false;
-    room -= patch.length;
+    // In bytes and escaped: a page of Chinese is three times its characters there.
+    const size = Buffer.byteLength(JSON.stringify(patch));
+    if (size > room) return false;
+    room -= size;
     return true;
   });
   return {

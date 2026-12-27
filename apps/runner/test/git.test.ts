@@ -248,6 +248,11 @@ describe("a change larger than one answer (ADR-0216)", () => {
       expect(whole.diff).toContain("1,2,3");
       expect(whole).not.toHaveProperty("truncated");
     }
+    // What counts is what is sent: a character may be three bytes there, or be written as six.
+    writeFileSync(join(dir, "data.csv"), "鳥".repeat(1_000));
+    writeFileSync(join(dir, "a.txt"), "\u001b".repeat(1_000));
+    const wide = await gitDiff(opts, { ...ctx, ref: "HEAD", cut: true });
+    expect(wide.patches.map((one) => one.path)).toEqual(["b.txt", "c.txt"]);
     const status = await gitStatus(opts, { ...ctx, cut: true });
     expect(status.files).toHaveLength(3);
     expect(status).toMatchObject({ clean: false, truncated: true });
