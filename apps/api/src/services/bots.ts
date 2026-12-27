@@ -19,6 +19,7 @@ import {
   type BotReply,
   BotRunFailed,
   type BotRunSpent,
+  type BreakerKind,
   budgetLeft,
   type ChainState,
   type ChatLine,
@@ -33,6 +34,7 @@ import {
   runBot,
   type SearchHit,
   schedules,
+  shareLeft,
   spent,
   summarize,
   type ToolSet,
@@ -106,6 +108,7 @@ import {
   startRun,
   uninstallBot,
   updateBot,
+  usualCost,
 } from "../repos/bots.ts";
 import { addMember, findBotDm, findMember, getChannel, insertChannel } from "../repos/channels.ts";
 import { getConnection, workspaceConnections } from "../repos/connections.ts";
@@ -161,7 +164,7 @@ export type BotsDeps = {
   /** What an agent bot opens a session with (spec §5.3 "Agent bots"; task 3.7). */
   agents?: AgentSessions | undefined;
   /** The workspace's ceilings, above this bot's own (task 4.2). */
-  budgets?: Pick<BudgetsService, "check" | "capReached"> | undefined;
+  budgets?: Pick<BudgetsService, "reserve" | "capReached"> | undefined;
   /** The ledger every model call is written to, so one query answers what a workspace spent. */
   usage?: Pick<ModelGatewayService, "record"> | undefined;
   /** What a bot's `http_fetch` may reach (ADR-0173); public addresses only when unset. */
@@ -237,9 +240,26 @@ export type RunOutcome = { run: BotRun; text: string };
 /** A run, from before its row is written until its last write: what `/stop` and Stop reach. */
 type Going = {
   stopper: AbortController;
+  bot: Bot;
   /** The thread it is in; null for one that answers nowhere, a test. */
   threadRootId: string | null;
+  /** The hop it is of that thread's chain, when it is one. */
+  chain: BotChain | null;
+  /** What is set aside for it out of its bot's day, and what lets go of the same elsewhere. */
+  heldUsd: number;
+  release: (() => void) | null;
 };
+
+/** The rails of a thread, and what a person's yes would do about its money. */
+type ThreadState = ChainState & {
+  /** What one more yes lets it spend: what the bot that began it may spend on a thread. */
+  grantUsd: number;
+  /** The workspace's own ceiling for a thread, which nobody in the thread can raise. */
+  ceilingUsd: number | null;
+};
+
+/** A bot's own cap for a day, once it has been spent. */
+type DayCap = { limitUsd: number; since: Date; spentUsd: number };
 
 /** One run that may go on, as each of the three kinds of bot is handed it. */
 type Turn = { input: RunInput; run: BotRun; going: Going };
@@ -253,6 +273,11 @@ export const INTERRUPTED = "interrupted by a restart";
 const RUN_LIMIT_MS = 10 * 60_000;
 /** How long a closing Perch lets runs finish, and again for those it then stops to write it down. */
 const CLOSE_GRACE_MS = 4_000;
+/**
+ * What is set aside for a run of a bot that has never finished one and does not say what a run may
+ * cost. Somewhere above an ordinary answer: too little lets them all in, too much lets in only one.
+ */
+const UNKNOWN_RUN_USD = 0.1;
 
 const DEFAULT_WINDOW = 20;
 /** Both lists, narrowed: the grant decides, and a bot's spec may only ask for less (task 3.6). */
@@ -280,8 +305,12 @@ const STOPPED = "chain.stopped";
 const BREAKER = "chain.breaker";
 /** What a person allowed this thread to spend when they let it carry on (spec §5.4 Continue). */
 const ALLOWANCE = "chain.allowance";
+/** The last hop there was when a person let the thread carry on: its limits are counted after it. */
+const COUNTED_FROM = "chain.counted_from";
 /** What a fan-out promised each specialist, by bot id (spec §5.4 "split across hops"; task 3.10). */
 const SHARES = "chain.shares";
+/** How the card that says a thread is paused begins. */
+const PAUSED = "The bots here have been paused";
 /** What the intervene card asks (spec §5.4 "Continue/Stop"). */
 const INTERVENE_ACTION = "chain.intervene";
 /** What the permission card asks (spec §3.5 "pending + inbox item, completes on approval"). */
@@ -437,6 +466,10 @@ export class BotsService {
    * a no-op rather than an error.
    */
   private readonly going = new Map<string, Going>();
+  /** What is set aside for the hops still running, by hop: what a thread has not got to spend. */
+  private readonly aside = new Map<string, number>();
+  /** The last thing to touch each workspace's rails and budgets (`inTurn`). */
+  private readonly turns = new Map<string, Promise<void>>();
   /** Set while Perch goes down: what is running may end, and nothing new begins. */
   private closing = false;
   /**
@@ -714,7 +747,7 @@ export class BotsService {
           ? (this.askers.get(message.id) ?? null)
           : null;
     // Only as it is said: a reaction on the message is about it, and does not say it again.
-    if (await this.command(message, message.threadRootId ?? message.id)) return;
+    if (await this.command(channel, message)) return;
     await this.offer(channel, event, message, askedBy);
   }
 
@@ -1070,55 +1103,17 @@ export class BotsService {
     message: Message,
     askedBy: string | null,
   ): Promise<void> {
-    const threadRootId = message.threadRootId ?? message.id;
     const installed = await botsInChannel(this.deps.db, channel.id);
     const runs: Promise<unknown>[] = [];
     for (const { bot, install } of installed) {
-      // Asked for each: the one before it may have tripped the breaker.
-      if (this.closing || (await this.stopped(threadRootId))) break;
+      if (this.closing) break;
       if (!runsHere(bot)) continue;
       if (!inScope(bot.spec, { id: channel.id, name: channel.name })) continue;
       const fired = firesOn({ id: bot.id, handle: bot.handle, spec: bot.spec }, event);
       if (!fired) continue;
 
-      const from = {
-        fromType: message.authorType,
-        fromId: message.authorId,
-        toBotId: bot.id,
-      } as const;
-      const state = await this.chainState(threadRootId, bot, channel);
-      const verdict = mayHop(state, from);
-      if (!verdict.ok) {
-        // A chain that has gone as far as it may stops for everybody, and says so once.
-        if (verdict.kind !== "self") await this.trip(channel, message, verdict.reason, bot);
-        continue;
-      }
-      const mode = this.modes.get(message.id) ?? "consult";
-      const chain = await startHop(this.deps.db, {
-        workspaceId: channel.workspaceId,
-        rootMessageId: threadRootId,
-        threadRootId,
-        hop: verdict.hop,
-        fromType: message.authorType,
-        fromId: message.authorId,
-        toBotId: bot.id,
-        mode,
-        status: "running",
-      });
-      await this.deps.bus.publish(
-        "bot.chain_hop",
-        {
-          workspaceId: channel.workspaceId,
-          chainId: chain.id,
-          threadRootId,
-          hop: verdict.hop,
-          fromType: message.authorType === "system" ? "user" : message.authorType,
-          fromId: message.authorId,
-          toBotId: bot.id,
-          mode,
-        },
-        botActor(bot.id),
-      );
+      const chain = await this.takeHop(channel, message, bot);
+      if (!chain) continue;
       // Not waited for before the next one is asked: two bots named in one message answer together,
       // and one that waits for the other would wait for nothing.
       const run = this.run({
@@ -1139,6 +1134,120 @@ export class BotsService {
   }
 
   /**
+   * One at a time in a workspace, whatever reads what a chain or a budget has left and then takes some
+   * of it: a hop, the start of a run and its end, a yes from a person. Two that looked at the same
+   * moment would both find it there (ADR-0214). Nothing in a turn waits for a model or for another
+   * turn. One process owns a database (ADR-0177), so a queue in memory is enough.
+   */
+  private async inTurn<T>(workspaceId: string, work: () => Promise<T>): Promise<T> {
+    const before = this.turns.get(workspaceId) ?? Promise.resolve();
+    const mine = before.then(work);
+    const over = mine.then(
+      () => {},
+      () => {},
+    );
+    this.turns.set(workspaceId, over);
+    try {
+      return await mine;
+    } finally {
+      if (this.turns.get(workspaceId) === over) this.turns.delete(workspaceId);
+    }
+  }
+
+  /**
+   * What a run of this bot is expected to cost: what its budget says one may, else what they usually
+   * come to. A session keeps its own ledger, and a bot that is code asks no model.
+   */
+  private async expected(bot: Bot, budget: Bot["budget"]): Promise<number> {
+    if (bot.code || bot.spec.engine) return 0;
+    return budget.perRunUsd ?? (await usualCost(this.deps.db, bot.id)) ?? UNKNOWN_RUN_USD;
+  }
+
+  /** A bot's own budget under the workspace's ceilings (spec §5.7; task 2.11). */
+  private async budgetOf(bot: Bot): Promise<Bot["budget"]> {
+    const policy = await this.deps.policy.policyFor({ workspaceId: bot.workspaceId });
+    return capped(bot.budget, policy.budgets);
+  }
+
+  /** The hop a message is for this bot, when the thread's rails let it happen. */
+  private async takeHop(channel: Channel, message: Message, bot: Bot): Promise<BotChain | null> {
+    const threadRootId = message.threadRootId ?? message.id;
+    const from = { fromType: message.authorType, fromId: message.authorId, toBotId: bot.id };
+    return await this.inTurn(channel.workspaceId, async () => {
+      if (await this.stopped(threadRootId)) return null;
+      const state = await this.chainState(threadRootId, bot, channel);
+      const verdict = mayHop(state, from);
+      if (!verdict.ok) {
+        if (verdict.kind === "held") {
+          await this.post(channel, threadRootId, bot, [{ type: "text", text: verdict.reason }]);
+        } else if (verdict.kind !== "self") {
+          // A chain that has gone as far as it may stops for everybody, and says so once.
+          await this.trip(channel, threadRootId, verdict, state, bot);
+        }
+        return null;
+      }
+      const mode = this.modes.get(message.id) ?? "consult";
+      const hop = { ...from, hop: verdict.hop, mode, status: "running" as const };
+      const chain = await this.recordHop(channel, threadRootId, hop);
+      const expected = await this.expected(bot, await this.budgetOf(bot));
+      const { leftUsd } = verdict;
+      this.aside.set(
+        chain.id,
+        Math.min(expected, leftUsd ?? expected, shareLeft(state, bot.id) ?? expected),
+      );
+      return chain;
+    });
+  }
+
+  /** A hop, on the chain and on the bus. */
+  private async recordHop(
+    channel: Channel,
+    threadRootId: string,
+    hop: Pick<BotChain, "hop" | "fromType" | "fromId" | "toBotId" | "mode" | "status">,
+  ): Promise<BotChain> {
+    const { workspaceId } = channel;
+    const chain = await startHop(this.deps.db, {
+      workspaceId,
+      rootMessageId: threadRootId,
+      threadRootId,
+      ...hop,
+    });
+    await this.deps.bus.publish(
+      "bot.chain_hop",
+      {
+        workspaceId,
+        chainId: chain.id,
+        threadRootId,
+        hop: hop.hop,
+        fromType: hop.fromType === "system" ? "user" : hop.fromType,
+        fromId: hop.fromId,
+        toBotId: hop.toBotId,
+        mode: hop.mode,
+      },
+      botActor(hop.toBotId),
+    );
+    return chain;
+  }
+
+  /**
+   * What a thread is held to, written by the server alone, and said on the bus so that its header
+   * follows.
+   */
+  private async setRails(
+    channel: Channel,
+    threadRootId: string,
+    values: Record<string, ThreadFactValue>,
+    by: { type: "user" | "bot"; id: string },
+  ): Promise<void> {
+    await upsertThreadFacts(this.deps.db, threadRootId, values, by);
+    await this.deps.bus.publish(
+      "thread.facts_updated",
+      { workspaceId: channel.workspaceId, threadRootId, key: STOPPED },
+      { actor: by, meta: {} },
+    );
+  }
+
+  /**
    * Somebody pressed Continue or Stop on the intervene card (spec §5.4). Continue lets the thread
    * carry on from where it stopped; Stop leaves it as it is, which is what it already was. As with
    * a tool call, only a bot's own card in the thread's own channel is the question.
@@ -1152,21 +1261,34 @@ export class BotsService {
       : "";
     if (!threadRootId || !authorBotId || payload.values.decision !== "approved") return;
     const root = await getMessage(this.deps.db, threadRootId);
-    if (root?.channelId !== payload.channel_id) return;
-    const facts = await threadFactsOf(this.deps.db, threadRootId);
-    const was = typeof facts[BREAKER] === "string" ? facts[BREAKER] : "";
-    const values: Record<string, ThreadFactValue> = { [STOPPED]: false, [BREAKER]: "" };
-    // Carrying on after the money ran out means another go at it, not the same refusal again.
-    if (was.includes("budget")) {
+    if (root?.channelId !== payload.channel_id || payload.user.type !== "user") return;
+    const channel = await getChannel(this.deps.db, root.channelId);
+    if (channel) await this.carryOn(channel, threadRootId, payload.user.id);
+  }
+
+  /**
+   * A person lets a thread go on, by the card or with `/resume`. That has to mean something for each
+   * reason it can be paused for: the hops and the pair are counted from here, what a fan-out shared
+   * out is everybody's again, and money that ran out means another go at it.
+   */
+  private async carryOn(channel: Channel, threadRootId: string, userId: string): Promise<void> {
+    await this.inTurn(channel.workspaceId, async () => {
+      const state = await this.chainState(threadRootId, null, channel);
       const hops = await chainOf(this.deps.db, threadRootId);
-      const starter = hops[0] ? await getBot(this.deps.db, hops[0].toBotId) : null;
-      const spentSoFar = hops.reduce((total, hop) => total + Number(hop.costUsd), 0);
-      values[ALLOWANCE] =
-        Math.round((spentSoFar + (starter?.budget.perThreadUsd ?? 0)) * 1e6) / 1e6;
-    }
-    await upsertThreadFacts(this.deps.db, threadRootId, values, {
-      type: "user",
-      id: root.authorId,
+      const used = spent(state);
+      const gone = state.budgetUsd !== null && used >= state.budgetUsd;
+      await this.setRails(
+        channel,
+        threadRootId,
+        {
+          [STOPPED]: false,
+          [BREAKER]: "",
+          [SHARES]: {},
+          [COUNTED_FROM]: hops.at(-1)?.id ?? "",
+          ...(gone ? { [ALLOWANCE]: Math.round((used + state.grantUsd) * 1e6) / 1e6 } : {}),
+        },
+        { type: "user", id: userId },
+      );
     });
   }
 
@@ -1174,24 +1296,23 @@ export class BotsService {
    * `/stop` halts every bot in a thread and `/resume` lets them go on (spec §5.4). A person says it
    * like anything else: the message stands as the record of who called it.
    */
-  private async command(message: Message, threadRootId: string): Promise<boolean> {
+  private async command(channel: Channel, message: Message): Promise<boolean> {
     if (message.authorType !== "user") return false;
+    const threadRootId = message.threadRootId ?? message.id;
     const said = textOf(message.blocks).trim().toLowerCase();
-    if (said !== "/stop" && said !== "/resume") return false;
-    await upsertThreadFacts(
-      this.deps.db,
-      threadRootId,
-      { [STOPPED]: said === "/stop", [BREAKER]: "" },
-      { type: "user", id: message.authorId },
-    );
-    if (said === "/stop") {
-      // The fact first: a run that begins in between finds it, and one that had begun is here.
-      for (const going of this.going.values()) {
-        if (going.threadRootId !== threadRootId) continue;
-        going.stopper.abort(new RunStopped(STOPPED_BY_PERSON));
-      }
-      await this.deps.agents?.stop({ threadRootId });
+    if (said === "/resume") {
+      await this.carryOn(channel, threadRootId, message.authorId);
+      return true;
     }
+    if (said !== "/stop") return false;
+    const by = { type: "user" as const, id: message.authorId };
+    await this.setRails(channel, threadRootId, { [STOPPED]: true, [BREAKER]: "" }, by);
+    // The fact first: a run that begins in between finds it, and one that had begun is here.
+    for (const going of this.going.values()) {
+      if (going.threadRootId !== threadRootId) continue;
+      going.stopper.abort(new RunStopped(STOPPED_BY_PERSON));
+    }
+    await this.deps.agents?.stop({ threadRootId });
     return true;
   }
 
@@ -1449,7 +1570,6 @@ export class BotsService {
     return { replies, refused };
   }
 
-  /** The thread as the rails see it: its hops, and what the bot that started it allowed. */
   /**
    * How a bot meant a tag it made (spec §5.4). Read by every bot the message offers itself to — the
    * native runtime and the Bot API alike — so it is kept rather than taken, and the oldest go first.
@@ -1475,14 +1595,7 @@ export class BotsService {
   }): Promise<MentionRails> {
     const { channel, message, bot } = input;
     const threadRootId = message.threadRootId ?? message.id;
-    if (await this.stopped(threadRootId)) {
-      return { ok: false, reason: "this thread has been stopped" };
-    }
-    const from = {
-      fromType: message.authorType,
-      fromId: message.authorId,
-      toBotId: bot.id,
-    } as const;
+    const from = { fromType: message.authorType, fromId: message.authorId, toBotId: bot.id };
     const text = withoutUntrusted(textOf(spokenBlocks(message)));
     const native =
       runsHere(bot) &&
@@ -1499,70 +1612,59 @@ export class BotsService {
           authorId: message.authorId,
         },
       ) !== null;
-    const state = await this.chainState(threadRootId, bot, channel);
-    const verdict = mayHop(state, from);
-    if (!verdict.ok) {
-      // The native path trips the breaker for its own bots; this one does for the rest.
-      if (!native && verdict.kind !== "self")
-        await this.trip(channel, message, verdict.reason, bot);
-      return { ok: false, reason: verdict.reason };
-    }
-    // A person's tag has no mode; a bot's is what it said it meant, and a consult otherwise.
-    const mode = message.authorType === "bot" ? (this.modes.get(message.id) ?? "consult") : null;
-    if (!native) {
-      const chain = await startHop(this.deps.db, {
-        workspaceId: channel.workspaceId,
-        rootMessageId: threadRootId,
-        threadRootId,
-        hop: verdict.hop,
-        fromType: message.authorType,
-        fromId: message.authorId,
-        toBotId: bot.id,
-        mode: mode ?? "consult",
-        status: "running",
-      });
-      // What an outside bot spends, it spends outside: the hop is counted, its cost is not known.
-      await finishHop(this.deps.db, chain.id, { status: "done", tokens: 0, costUsd: 0 });
-      await this.deps.bus.publish(
-        "bot.chain_hop",
-        {
-          workspaceId: channel.workspaceId,
-          chainId: chain.id,
-          threadRootId,
-          hop: verdict.hop,
-          fromType: message.authorType === "system" ? "user" : message.authorType,
-          fromId: message.authorId,
-          toBotId: bot.id,
-          mode: mode ?? "consult",
-        },
-        botActor(bot.id),
-      );
-    }
-    return { ok: true, hop: verdict.hop, mode, budgetRemaining: verdict.leftUsd };
+    return await this.inTurn(channel.workspaceId, async () => {
+      if (await this.stopped(threadRootId)) {
+        return { ok: false, reason: "this thread has been stopped" };
+      }
+      const state = await this.chainState(threadRootId, bot, channel);
+      // Nothing it does is paid for here, so what others have set aside is not in its way.
+      const hops = state.hops.map((hop) => ({ ...hop, heldUsd: 0 }));
+      const verdict = mayHop({ ...state, hops }, from);
+      if (!verdict.ok) {
+        // The native path trips the breaker for its own bots; this one does for the rest.
+        if (!native && verdict.kind !== "self") {
+          await this.trip(channel, threadRootId, verdict, state, bot);
+        }
+        return { ok: false, reason: verdict.reason };
+      }
+      // A person's tag has no mode; a bot's is what it said it meant, and a consult otherwise.
+      const mode = message.authorType === "bot" ? (this.modes.get(message.id) ?? "consult") : null;
+      if (!native) {
+        // What an outside bot spends, it spends outside: the hop is counted, its cost is not known.
+        const hop = { ...from, hop: verdict.hop, mode: mode ?? "consult", status: "done" as const };
+        await this.recordHop(channel, threadRootId, hop);
+      }
+      return { ok: true, hop: verdict.hop, mode, budgetRemaining: verdict.leftUsd };
+    });
   }
 
+  /**
+   * The thread as the rails see it. `bot` is the one that would begin it, for a thread that has no
+   * hop yet. A hop that was refused never happened, and is only on the record.
+   */
   private async chainState(
     threadRootId: string,
-    bot: Bot,
-    channel?: Channel | undefined,
-  ): Promise<ChainState> {
-    const hops = await chainOf(this.deps.db, threadRootId);
+    bot: Bot | null,
+    channel: Channel,
+  ): Promise<ThreadState> {
+    const rows = await chainOf(this.deps.db, threadRootId);
+    const happened = (row: BotChain) => row.status !== "refused";
+    const hops = rows.filter(happened);
     const first = hops[0];
-    const starter = first ? await getBot(this.deps.db, first.toBotId) : bot;
-    const budget = (starter ?? bot).budget;
+    const starter = (first ? await getBot(this.deps.db, first.toBotId) : null) ?? bot;
+    const budget = starter?.budget ?? {};
     // A person who pressed Continue after the money ran out has said what the thread may spend.
     const facts = await threadFactsOf(this.deps.db, threadRootId);
     const allowed = typeof facts[ALLOWANCE] === "number" ? facts[ALLOWANCE] : null;
+    const from = rows.findIndex((row) => row.id === facts[COUNTED_FROM]);
     // The workspace's rails narrow a bot's own, never widen them (spec §5.7; task 2.11).
-    const policy = channel
-      ? await this.deps.policy.policyFor({ workspaceId: channel.workspaceId })
-      : undefined;
-    const rails = [budget.maxHops ?? DEFAULT_MAX_HOPS, policy?.bots?.maxHops].filter(
+    const policy = await this.deps.policy.policyFor({ workspaceId: channel.workspaceId });
+    const rails = [budget.maxHops ?? DEFAULT_MAX_HOPS, policy.bots?.maxHops].filter(
       (one): one is number => typeof one === "number",
     );
     // What a fan-out promised each specialist, when one has happened here (task 3.10).
     const shares = shareTable(facts[SHARES]);
-    const ceiling = policy?.budgets?.perThreadUsd;
+    const ceiling = policy.budgets?.perThreadUsd;
     const thread = [allowed ?? budget.perThreadUsd, ceiling].filter(
       (one): one is number => typeof one === "number",
     );
@@ -1573,10 +1675,14 @@ export class BotsService {
         toBotId: hop.toBotId,
         mode: hop.mode,
         costUsd: Number(hop.costUsd),
+        heldUsd: this.aside.get(hop.id),
       })),
       budgetUsd: thread.length > 0 ? Math.min(...thread) : null,
       maxHops: Math.min(...rails),
+      countedFrom: rows.slice(0, from + 1).filter(happened).length,
       ...(shares ? { shares } : {}),
+      grantUsd: budget.perThreadUsd ?? 0,
+      ceilingUsd: ceiling ?? null,
     };
   }
 
@@ -1590,29 +1696,19 @@ export class BotsService {
    * The breaker (spec §5.4): the thread pauses, and a card asks somebody to decide. Continue clears
    * it; Stop leaves it stopped. It is said once — a second trip in a stopped thread is silent.
    */
-  private async trip(channel: Channel, message: Message, reason: string, bot: Bot): Promise<void> {
-    const threadRootId = message.threadRootId ?? message.id;
+  private async trip(
+    channel: Channel,
+    threadRootId: string,
+    broke: { kind: BreakerKind; reason: string },
+    state: ThreadState,
+    bot: Bot,
+  ): Promise<void> {
     if (await this.stopped(threadRootId)) return;
-    await upsertThreadFacts(
-      this.deps.db,
-      threadRootId,
-      { [STOPPED]: true, [BREAKER]: reason },
-      { type: "bot", id: bot.id },
-    );
+    const { reason } = broke;
+    const paused = { [STOPPED]: true, [BREAKER]: reason };
+    await this.setRails(channel, threadRootId, paused, { type: "bot", id: bot.id });
     const hops = await chainOf(this.deps.db, threadRootId);
-    const summary = summarize(
-      {
-        hops: hops.map((hop) => ({
-          fromType: hop.fromType,
-          fromId: hop.fromId,
-          toBotId: hop.toBotId,
-          mode: hop.mode,
-          costUsd: Number(hop.costUsd),
-        })),
-        budgetUsd: null,
-      },
-      reason,
-    );
+    const summary = summarize(state, reason);
     await this.deps.bus.publish(
       "bot.chain_breaker",
       {
@@ -1623,31 +1719,23 @@ export class BotsService {
       },
       botActor(bot.id),
     );
-    // The card is the ordinary interactive block (task 2.5), so it works everywhere already.
-    await this.card(channel, message, bot, reason, summary.hops, summary.costUsd);
-  }
-
-  private async card(
-    channel: Channel,
-    message: Message,
-    bot: Bot,
-    reason: string,
-    hops: number,
-    costUsd: number,
-  ): Promise<void> {
-    const threadRootId = message.threadRootId ?? message.id;
-    const spentSoFar = costUsd.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
+    const spentSoFar = summary.costUsd.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
+    const text = `${PAUSED}: ${reason}. ${summary.hops} hops so far, about $${spentSoFar}.`;
+    const stuck = noWayOn(broke.kind, state);
+    // The card is the ordinary interactive block (task 2.5), so it works everywhere already. It asks
+    // only what a person can answer: a button that would change nothing is not on it.
     await this.post(channel, threadRootId, bot, [
-      {
-        type: "text",
-        text: `The bots here have been paused: ${reason}. ${hops} hops so far, about $${spentSoFar}.`,
-      },
-      {
-        type: "approve_deny",
-        id: `${INTERVENE_ACTION}:${threadRootId}`,
-        text: "Let them carry on?",
-        action: INTERVENE_ACTION,
-      },
+      { type: "text", text: stuck ? `${text} ${stuck}` : text },
+      ...(stuck
+        ? []
+        : [
+            {
+              type: "approve_deny" as const,
+              id: `${INTERVENE_ACTION}:${threadRootId}`,
+              text: "Let them carry on?",
+              action: INTERVENE_ACTION,
+            },
+          ]),
     ]);
   }
 
@@ -1864,7 +1952,8 @@ export class BotsService {
    * thread gets its permissions and its diff as they arrive (the agent-bots subscriber). The run
    * is over as soon as the session is open — the session keeps its own ledger from there.
    */
-  private async runAgent({ input, run, going }: Turn): Promise<RunOutcome> {
+  private async runAgent(turn: Turn): Promise<RunOutcome> {
+    const { input, run, going } = turn;
     const { bot, channel } = input;
     const { signal } = going.stopper;
     const words = input.message ? withoutMentions(textOf(input.message.blocks)) : "";
@@ -1877,11 +1966,7 @@ export class BotsService {
     if (!this.deps.agents) {
       const said = "There is nothing here to open a session with.";
       if (!input.quiet) await this.say(bot, channel, input.message, said, input.askedBy);
-      const ended = await finishRun(this.deps.db, run.id, { status: "error", error: said });
-      if (input.chain) {
-        await finishHop(this.deps.db, input.chain.id, { status: "error", breakerReason: said });
-      }
-      return { run: ended ?? run, text: said };
+      return { run: await this.settle(turn, { status: "error", error: said }), text: said };
     }
     const { agents } = this.deps;
     try {
@@ -1915,11 +2000,7 @@ export class BotsService {
           },
         ]);
       }
-      const ended = await finishRun(this.deps.db, run.id, { status: "done" });
-      if (input.chain) {
-        await finishHop(this.deps.db, input.chain.id, { status: "done", tokens: 0, costUsd: 0 });
-      }
-      return { run: ended ?? run, text: said };
+      return { run: await this.settle(turn, { status: "done" }), text: said };
     } catch (error) {
       const said = signal.aborted
         ? whyStopped(signal)
@@ -1928,20 +2009,18 @@ export class BotsService {
           : "That session would not open.";
       if (!input.quiet) await this.say(bot, channel, input.message, said, input.askedBy);
       this.deps.log.warn({ err: error, botId: bot.id }, "an agent bot could not open a session");
-      const ended = await finishRun(this.deps.db, run.id, { status: "error", error: said });
-      if (input.chain) {
-        await finishHop(this.deps.db, input.chain.id, { status: "error", tokens: 0, costUsd: 0 });
-      }
+      const ended = await this.settle(turn, { status: "error", error: said });
       await this.deps.bus.publish(
         "bot.run_failed",
         { workspaceId: channel.workspaceId, botId: bot.id, runId: run.id, error: said },
         input.by,
       );
-      return { run: ended ?? run, text: said };
+      return { run: ended, text: said };
     }
   }
 
-  private async runCode({ input, run, going }: Turn): Promise<RunOutcome> {
+  private async runCode(turn: Turn): Promise<RunOutcome> {
+    const { input, run, going } = turn;
     const { bot, channel } = input;
     const { signal } = going.stopper;
     const allowed = this.toolsAllowed(bot.spec, input.install ?? null);
@@ -1989,17 +2068,10 @@ export class BotsService {
     if (result.logs.length > 0) {
       this.deps.log.info({ botId: bot.id, runId: run.id, logs: result.logs }, "code bot");
     }
-    const ended = await finishRun(this.deps.db, run.id, {
+    const ended = await this.settle(turn, {
       status: result.error ? "error" : "done",
       ...(result.error ? { error: result.error.slice(0, 1000) } : {}),
     });
-    if (input.chain) {
-      await finishHop(this.deps.db, input.chain.id, {
-        status: result.error ? "error" : "done",
-        tokens: 0,
-        costUsd: 0,
-      });
-    }
     await this.deps.bus.publish(
       result.error ? "bot.run_failed" : "bot.run_finished",
       result.error
@@ -2012,15 +2084,19 @@ export class BotsService {
         : { workspaceId: channel.workspaceId, botId: bot.id, runId: run.id, costUsd: 0 },
       input.by,
     );
-    return { run: ended ?? run, text: said || (result.error ?? "") };
+    return { run: ended, text: said || (result.error ?? "") };
   }
 
   async run(input: RunInput): Promise<RunOutcome> {
-    const { message } = input;
+    const { bot, message } = input;
     const id = newId();
     const going: Going = {
       stopper: new AbortController(),
+      bot,
       threadRootId: message ? (message.threadRootId ?? message.id) : null,
+      chain: input.chain ?? null,
+      heldUsd: 0,
+      release: null,
     };
     // Before its row is, so that whoever sees it running can stop it.
     this.going.set(id, going);
@@ -2032,89 +2108,155 @@ export class BotsService {
       return await this.goOn(id, input, going);
     } finally {
       clearTimeout(limit);
+      this.letGo(going);
       this.going.delete(id);
     }
   }
 
-  /** The run `run` has put on the books: whether it may, and then what it is. */
-  private async goOn(id: string, input: RunInput, going: Going): Promise<RunOutcome> {
+  /** What was set aside for a run is not any more: it has ended, or never began. */
+  private letGo(going: Going): void {
+    going.release?.();
+    going.release = null;
+    going.heldUsd = 0;
+    if (going.chain) this.aside.delete(going.chain.id);
+  }
+
+  /**
+   * Whether a run may start, and if so its row, with what it is expected to cost set aside in its
+   * bot's day and in every budget above it. Runs that begin together ask one after the other, so the
+   * second finds what the first took. It is asked for in turn (`inTurn`).
+   */
+  private async admit(
+    id: string,
+    input: RunInput,
+    going: Going,
+  ): Promise<{ run: BotRun; capUsd: number | null } | { reason: string; cap?: DayCap }> {
     const { bot, channel } = input;
     const now = new Date();
     const day = new Date(now);
     day.setUTCHours(0, 0, 0, 0);
     const hour = new Date(now.getTime() - 60 * 60 * 1000);
-    const state = await spending(this.deps.db, bot.id, { day, hour });
-    // A workspace's ceilings narrow a bot's own budget and never widen it (spec §5.7; task 2.11).
-    const ceilings = (await this.deps.policy.policyFor({ workspaceId: channel.workspaceId }))
-      .budgets;
-    const budget = capped(bot.budget, ceilings);
-    let verdict = withinBudget(budget, state);
+    let heldUsd = 0;
+    for (const other of this.going.values()) if (other.bot.id === bot.id) heldUsd += other.heldUsd;
+    const state = { ...(await spending(this.deps.db, bot.id, { day, hour })), heldUsd };
+    const budget = await this.budgetOf(bot);
+    const verdict = withinBudget(budget, state);
+    if (!verdict.ok) {
+      const { dailyUsd } = budget;
+      const spentUsd = state.spentTodayUsd;
+      // Only a refusal about money is a budget event; a rate limit is not one (spec §7.7).
+      const over = dailyUsd !== undefined && spentUsd >= dailyUsd;
+      return {
+        reason: verdict.reason,
+        ...(over ? { cap: { limitUsd: dailyUsd, since: day, spentUsd } } : {}),
+      };
+    }
+    const expected = await this.expected(bot, budget);
     // And the workspace's own ceilings, counted from the ledger rather than from this bot's runs
     // (task 4.2): a bot inside its own budget is still inside the workspace's.
-    if (verdict.ok && this.deps.budgets) {
-      const ledger = await this.deps.budgets.check(
-        channel.workspaceId,
-        [
-          { type: "workspace" },
-          { type: "bot", id: bot.id },
-          ...(bot.ownerId ? [{ type: "user" as const, id: bot.ownerId }] : []),
-        ],
-        input.by,
-      );
-      if (!ledger.ok) verdict = { ok: false, reason: ledger.reason };
-    }
-
-    const run = await startRun(this.deps.db, {
-      id,
-      workspaceId: channel.workspaceId,
-      botId: bot.id,
-      trigger: input.trigger,
-      ...(input.triggerRef ? { triggerRef: input.triggerRef } : {}),
-      status: "running",
-      engine: "native",
-    });
-
-    await this.deps.bus.publish(
-      "bot.run_started",
-      {
-        workspaceId: channel.workspaceId,
-        botId: bot.id,
-        runId: run.id,
-        trigger: input.trigger,
-      },
+    const ledger = await this.deps.budgets?.reserve(
+      channel.workspaceId,
+      [
+        { type: "workspace" },
+        { type: "bot", id: bot.id },
+        ...(bot.ownerId ? [{ type: "user" as const, id: bot.ownerId }] : []),
+      ],
+      expected,
       input.by,
     );
+    if (ledger?.ok === false) return { reason: ledger.reason };
+    going.heldUsd = expected;
+    going.release = ledger?.release ?? null;
+    const run = await startRun(this.deps.db, { ...rowFor(id, input), status: "running" });
+    return { run, capUsd: budgetLeft(budget, state) };
+  }
 
-    if (!verdict.ok) {
-      // A bot that cannot answer says so where it was asked: silence looks like a broken bot.
-      if (!input.quiet) {
-        await this.say(bot, channel, input.message, verdict.reason, input.askedBy);
-      }
+  /**
+   * The end of a run that began: its row, its hop and the ledger get what it came to in the same turn
+   * as what was set aside for it is let go of, so nobody finds both there, or neither.
+   */
+  private async settle(
+    turn: Turn,
+    end: {
+      status: "done" | "error";
+      error?: string;
+      used?: BotRunSpent | null;
+      profile?: ModelProfile | null;
+    },
+  ): Promise<BotRun> {
+    const { input, run, going } = turn;
+    const { status, error } = end;
+    const spending = end.used && end.profile ? { used: end.used, profile: end.profile } : null;
+    return await this.inTurn(run.workspaceId, async () => {
+      if (spending) await this.pay(input.bot, run, spending.profile, spending.used, input.by);
       const ended = await finishRun(this.deps.db, run.id, {
-        status: "refused",
-        error: verdict.reason,
+        status,
+        ...(error === undefined ? {} : { error }),
+        ...(spending
+          ? {
+              inputTokens: spending.used.inputTokens,
+              outputTokens: spending.used.outputTokens,
+              costUsd: spending.used.costUsd,
+              modelId: spending.profile.modelId,
+            }
+          : {}),
       });
-      if (input.chain) {
-        await finishHop(this.deps.db, input.chain.id, {
-          status: "refused",
-          breakerReason: verdict.reason,
+      if (going.chain) {
+        await finishHop(this.deps.db, going.chain.id, {
+          status,
+          ...(error === undefined ? {} : { breakerReason: error }),
+          ...(spending
+            ? {
+                tokens: spending.used.inputTokens + spending.used.outputTokens,
+                costUsd: spending.used.costUsd,
+              }
+            : {}),
         });
       }
-      // Only a refusal about money is a budget event; a rate limit is not one (spec §7.7).
-      if (budget.dailyUsd !== undefined && state.spentTodayUsd >= budget.dailyUsd) {
+      this.letGo(going);
+      return ended ?? run;
+    });
+  }
+
+  /** The run `run` has put on the books: whether it may, and then what it is. */
+  private async goOn(id: string, input: RunInput, going: Going): Promise<RunOutcome> {
+    const { bot, channel } = input;
+    const { workspaceId } = channel;
+    const admitted = await this.inTurn(workspaceId, () => this.admit(id, input, going));
+    const refused = "reason" in admitted ? admitted : null;
+    // A bot that cannot answer says so where it was asked: silence looks like a broken bot.
+    if (refused && !input.quiet) {
+      await this.say(bot, channel, input.message, refused.reason, input.askedBy);
+    }
+    const run =
+      "run" in admitted
+        ? admitted.run
+        : await startRun(this.deps.db, {
+            ...rowFor(id, input),
+            status: "refused",
+            error: admitted.reason,
+            endedAt: new Date(),
+          });
+    await this.deps.bus.publish(
+      "bot.run_started",
+      { workspaceId, botId: bot.id, runId: run.id, trigger: input.trigger },
+      input.by,
+    );
+    if (!("run" in admitted)) {
+      const { reason, cap } = admitted;
+      if (going.chain) {
+        const refusal = { status: "refused" as const, breakerReason: reason };
+        await finishHop(this.deps.db, going.chain.id, refusal);
+      }
+      if (cap) {
+        const { spentUsd, ...ceiling } = cap;
         await this.deps.budgets?.capReached(
-          {
-            workspaceId: channel.workspaceId,
-            subjectType: "bot",
-            subjectId: bot.id,
-            limitUsd: budget.dailyUsd,
-            since: day,
-          },
-          state.spentTodayUsd,
+          { workspaceId, subjectType: "bot", subjectId: bot.id, ...ceiling },
+          spentUsd,
           input.by,
         );
       }
-      return { run: ended ?? run, text: verdict.reason };
+      return { run, text: reason };
     }
 
     // Stopped since it was offered this: `/stop` finds a run that is on the books, and a run that
@@ -2135,7 +2277,7 @@ export class BotsService {
       },
       async (traced) => {
         try {
-          return await this.answered(turn, budgetLeft(budget, state), traced);
+          return await this.answered(turn, admitted.capUsd, traced);
         } finally {
           traced.end();
         }
@@ -2220,8 +2362,6 @@ export class BotsService {
           }),
       );
 
-      await this.pay(bot, run, profile, result, input.by);
-
       // The answer is already in the message; only a note about an overrun needs another write.
       const said = withNote(result.text, result.stopped);
       if (placeholder && result.stopped) {
@@ -2233,20 +2373,7 @@ export class BotsService {
         "perch.cost_usd": result.costUsd,
         "perch.model_id": profile.modelId,
       });
-      const ended = await finishRun(this.deps.db, run.id, {
-        status: "done",
-        inputTokens: result.inputTokens,
-        outputTokens: result.outputTokens,
-        costUsd: result.costUsd,
-        modelId: profile.modelId,
-      });
-      if (input.chain) {
-        await finishHop(this.deps.db, input.chain.id, {
-          status: "done",
-          tokens: result.inputTokens + result.outputTokens,
-          costUsd: result.costUsd,
-        });
-      }
+      const ended = await this.settle(turn, { status: "done", used: result, profile });
       await this.deps.bus.publish(
         "bot.run_finished",
         {
@@ -2260,7 +2387,7 @@ export class BotsService {
       // A reply arrives by editing the placeholder, so the bus never carries its words. What one
       // bot says to another is offered here instead — once, when it is finished (spec §5.4).
       if (placeholder) await this.offerReply(channel, placeholder, bot, said, input.askedBy);
-      return { run: ended ?? run, text: said };
+      return { run: ended, text: said };
     } catch (failed) {
       const used = failed instanceof BotRunFailed ? failed.spent : null;
       const error = failed instanceof BotRunFailed ? failed.cause : failed;
@@ -2272,37 +2399,18 @@ export class BotsService {
           ? error.message
           : "this bot could not answer";
       this.deps.log.error({ err: error, botId: bot.id }, "bot run failed");
-      if (used && ranOn) await this.pay(bot, run, ranOn, used, input.by);
       // What it had written was already being read: it stays, and says that it is not the whole.
       const partial = failed instanceof BotRunFailed ? failed.text : "";
       const said = partial ? withNote(partial, stopped ? why : "this answer was cut off") : why;
       if (placeholder) await this.rewrite(bot, channel, placeholder, said);
       else if (!input.quiet) await this.say(bot, channel, input.message, said, input.askedBy);
-      const ended = await finishRun(this.deps.db, run.id, {
-        status: "error",
-        error: why,
-        ...(used && ranOn
-          ? {
-              inputTokens: used.inputTokens,
-              outputTokens: used.outputTokens,
-              costUsd: used.costUsd,
-              modelId: ranOn.modelId,
-            }
-          : {}),
-      });
-      if (input.chain) {
-        await finishHop(this.deps.db, input.chain.id, {
-          status: "error",
-          breakerReason: why,
-          ...(used ? { tokens: used.inputTokens + used.outputTokens, costUsd: used.costUsd } : {}),
-        });
-      }
+      const ended = await this.settle(turn, { status: "error", error: why, used, profile: ranOn });
       await this.deps.bus.publish(
         "bot.run_failed",
         { workspaceId: channel.workspaceId, botId: bot.id, runId: run.id, error: why },
         input.by,
       );
-      return { run: ended ?? run, text: why };
+      return { run: ended, text: why };
     }
   }
 
@@ -2738,6 +2846,34 @@ export function normalizeHandle(raw: string): string {
 /** Every event a bot causes says which bot caused it (spec §7.7 actor). */
 function botActor(botId: string): ActorContext {
   return { actor: { type: "bot", id: botId }, meta: {} };
+}
+
+/** The row a run begins with, whether or not it may. */
+function rowFor(id: string, input: RunInput) {
+  return {
+    id,
+    workspaceId: input.channel.workspaceId,
+    botId: input.bot.id,
+    trigger: input.trigger,
+    ...(input.triggerRef ? { triggerRef: input.triggerRef } : {}),
+    engine: "native",
+  };
+}
+
+/** Why a yes would change nothing about a paused thread, and what would, or null when it would. */
+function noWayOn(kind: BreakerKind, state: ThreadState): string | null {
+  if (kind === "hops" && state.maxHops !== undefined && state.maxHops <= 0) {
+    return "No bot may tag another one here. Somebody can write /resume to go on without that.";
+  }
+  if (kind !== "budget") return null;
+  const used = spent(state);
+  if (state.ceilingUsd !== null && used >= state.ceilingUsd) {
+    return "It is as much as this workspace's policy lets one thread spend, so this one stays paused. Ask in a new thread, or write /resume here once an admin has raised it.";
+  }
+  if (state.budgetUsd !== null && used >= state.budgetUsd && state.grantUsd <= 0) {
+    return "The bot that began it may spend nothing on a thread, so this one stays paused. Write /resume here once its owner has raised that.";
+  }
+  return null;
 }
 
 /** Why a run was stopped, from the signal that stopped it. */
