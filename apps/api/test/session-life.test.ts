@@ -6,6 +6,7 @@ import type { CodingSession } from "@perch/db";
 import {
   type CreateSessionParams,
   type Engine,
+  EngineError,
   type EngineSession,
   type EngineTurn,
   echoScript,
@@ -14,7 +15,7 @@ import {
 import type { EngineEvent, SessionEvent } from "@perch/events";
 import { connectRunner, type RunnerClient } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
-import { findProject } from "../src/repos/projects.ts";
+import { findProject, updateProject } from "../src/repos/projects.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { createRunner, mintRunnerToken } from "../src/services/runners.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -48,15 +49,20 @@ class Stubborn implements Engine {
   /** How long it takes to open a session, and whether it can be told to stop. */
   startMs = 0;
   reachable = true;
+  /** Whether it can be started at all, and the sessions it has lost and not said so yet. */
+  startable = true;
+  readonly lost = new Set<string>();
   private readonly told = new Map<string, () => void>();
 
   async createSession(params: CreateSessionParams): Promise<EngineSession> {
     if (this.startMs > 0) await Bun.sleep(this.startMs);
+    if (!this.startable) throw new Error("it could not be started");
     this.opened.push(params);
     return { id: params.sessionId, engineSessionId: `stubborn-${params.sessionId}` };
   }
 
   async *send(sessionId: string, turn: EngineTurn): AsyncIterable<EngineEvent> {
+    if (this.lost.delete(sessionId)) throw new EngineError("unknown session", "unknown_session");
     this.sent.push(turn.text);
     const stopped = new Promise<void>((resolve) => this.told.set(sessionId, resolve));
     const word = turn.text.startsWith("Perch inline edit")
@@ -388,6 +394,59 @@ describe("Stop ends in stopped, whatever the engine does about it", () => {
     }
   }, 60_000);
 
+  test("while its agent is started again for a turn it had not got", async () => {
+    const id = await open("stubborn");
+    expect(await turn(id, "go")).toBe("at it");
+    stubborn.lost.add(id);
+    stubborn.startMs = 1_000;
+    try {
+      expect((await send(id, "nor this one")).status).toBe(202);
+      await until(() => !stubborn.lost.has(id), "the loss");
+      expect(await stop(id)).toEqual({ cancelled: true });
+      await untilStatus(id, "stopped", STOPS_WITHIN_MS);
+      await Bun.sleep(1_200);
+      expect(stubborn.sent).not.toContain("nor this one");
+    } finally {
+      stubborn.startMs = 0;
+    }
+    expect(await turn(id, "go")).toBe("at it");
+  }, 60_000);
+
+  test("in the moment between the turn being taken and its being sent", async () => {
+    const id = await open("stubborn");
+    const session = await booted.sessions.get(id);
+    if (!session) throw new Error("no session");
+    let pressed: { cancelled: boolean } | undefined;
+    const off = booted.bus.subscribe("session.status", async (event) => {
+      if (event.payload.sessionId !== id || event.payload.status !== "running") return;
+      pressed ??= await booted.sessions.cancel(session);
+    });
+    try {
+      await send(id, "not this either");
+      await untilStatus(id, "stopped", STOPS_WITHIN_MS);
+    } finally {
+      off();
+    }
+    expect(pressed).toEqual({ cancelled: true });
+    expect(stubborn.sent).not.toContain("not this either");
+    expect(await turn(id, "go")).toBe("at it");
+  }, 60_000);
+
+  test("one that fails after that has failed, and was not stopped", async () => {
+    const id = await open("stubborn", { prompt: "hang" });
+    await untilStatus(id, "running");
+    await stop(id);
+    await untilStatus(id, "stopped", STOPS_WITHIN_MS);
+    stubborn.startable = false;
+    try {
+      expect((await send(id, "go")).status).toBeGreaterThanOrEqual(400);
+    } finally {
+      stubborn.startable = true;
+    }
+    const now = await booted.sessions.get(id);
+    expect([now?.status, now?.stoppedAt]).toEqual(["error", null]);
+  }, 60_000);
+
   test("one nobody watches ends, and what it was is still known", async () => {
     const id = await unattended("stubborn", "ask");
     await untilStatus(id, "needs_you");
@@ -496,6 +555,27 @@ describe("a runner that goes away in the middle of a round", () => {
       await isBack();
     }
     expect(await turn(asking, "pid?")).toMatch(/^pid /);
+  }, 60_000);
+
+  test("and one that was made again in its place: its sessions go on there", async () => {
+    const id = await open("acp");
+    const before = await turn(id, "pid?");
+    const next = await createRunner(booted.db.db, {
+      workspaceId: ws,
+      kind: "local",
+      name: "laptop, set up again",
+      ownerUserId: userId,
+    });
+    await client.close();
+    await until(() => booted.runners.get(runnerId) === undefined, "the end of the old one");
+    runnerId = next.id;
+    token = (await mintRunnerToken(booted.db.db, next.id)).token;
+    client = machine();
+    await client.registered();
+    await isBack();
+    await updateProject(booted.db.db, project, { runnerId });
+    expect(await turn(id, "pid?")).not.toBe(before);
+    expect(await kinds(id)).not.toContain("error");
   }, 60_000);
 });
 

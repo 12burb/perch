@@ -350,6 +350,11 @@ function isStopped(round: Round): boolean {
   return round.ending?.kind === "stopped";
 }
 
+/** The same of whatever else may have ended it: its engine is not to be sent anything more. */
+function isCalledOff(round: Round): boolean {
+  return round.over || round.ending !== null;
+}
+
 /** No timer of a round's goes off any more. */
 function quiet(round: Round): void {
   for (const timer of [round.timer, round.giveUp, round.away]) if (timer) clearTimeout(timer);
@@ -1070,14 +1075,15 @@ export class SessionService {
    * stopping an agent gives nobody anything of its owner's.
    */
   async cancel(session: CodingSession): Promise<{ cancelled: boolean }> {
-    const claim = this.claims.get(session.id);
-    if (claim?.what === "turn") {
-      claim.stop.abort();
+    // The round first: once there is one, nobody asks the claim it was made under any more.
+    const round = this.rounds.get(session.id);
+    if (round) {
+      await this.interrupt(session, round, { kind: "stopped" });
       return { cancelled: true };
     }
-    const round = this.rounds.get(session.id);
-    if (!round) return { cancelled: false };
-    await this.interrupt(session, round, { kind: "stopped" });
+    const claim = this.claims.get(session.id);
+    if (claim?.what !== "turn") return { cancelled: false };
+    claim.stop.abort();
     return { cancelled: true };
   }
 
@@ -1938,6 +1944,10 @@ export class SessionService {
     } catch (error) {
       throw engineFailure(error);
     }
+    // Open on another connection, that did not hand it on: the project's runner was set up again as
+    // a new one, and what the session had is on a machine nobody asks any more.
+    const held = this.known.get(session.id);
+    if (held && held.engine !== engine) await this.letGoOf(session.id);
     // The credential goes into the engine's environment and nowhere else (AGENTS.md §1.6) — and
     // so it is on the list of what the transcript may not carry, before the engine can say a word.
     const injected = await this.engineEnv(session, as);
@@ -2138,7 +2148,8 @@ export class SessionService {
   /**
    * One round on the engine: its events. When the engine turns out not to have the session — its
    * agent died or was closed for being idle, or its runner was started again — the session is opened
-   * once more and the turn sent to that, so what somebody typed after lunch is not lost.
+   * once more and the turn sent to that, so what somebody typed after lunch is not lost. A round that
+   * was ended before its turn had gone is sent nothing: its engine had nothing to stop.
    */
   private async *play(
     session: CodingSession,
@@ -2146,12 +2157,13 @@ export class SessionService {
     turn: EngineTurn,
     options: SendOptions,
   ): AsyncGenerator<EngineEvent> {
-    for (let again = false; ; again = true) {
+    for (let again = false; !isCalledOff(round); again = true) {
       if (this.forgotten.delete(session.id) && session.kind !== "inline") {
         const id = `note-${crypto.randomUUID()}`;
         yield { type: "tool_call", id, name: "note", args: FORGOTTEN };
         yield { type: "tool_result", id, output: FORGOTTEN };
       }
+      if (isCalledOff(round)) return;
       let said = false;
       try {
         const sent = { ...options, ...this.newServers(session.id) };

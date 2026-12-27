@@ -145,7 +145,8 @@ export function moved(move: SessionMove, message: string | null) {
   return {
     status,
     statusMessage: message,
-    ...(move === "turn" ? { stoppedAt: null } : {}),
+    // A turn that could not begin has failed: it is not the one before it, which was stopped.
+    ...(move === "turn" || move === "failed" ? { stoppedAt: null } : {}),
     ...(move === "stopped" ? { stoppedAt: new Date() } : {}),
     ...(move === "ended" ? { endedAt: new Date() } : {}),
   };
