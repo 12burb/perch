@@ -8,7 +8,8 @@ ADR-0082).
 ## Where it lives
 
 Workspace settings → **Connections**. Each row shows the service, the account it speaks as, who may
-use it, and whether it still works. **Test** asks the provider; **Disconnect** removes it.
+use it, and what its last use said of it ([below](#whether-it-still-works)). **Test** asks the
+provider; **Remove** disconnects it.
 
 ## The lanes
 
@@ -24,7 +25,9 @@ comes from that service's manifest, so a new connector needs no new code.
 
 A pasted token is checked against the provider before it is kept, so a wrong paste is caught here
 rather than at the first clone. A paste from the wrong field — an OpenAI key into GitHub, say — is
-refused on its shape before Perch asks anyone anything.
+refused on its shape before Perch asks anyone anything, and so is one that brought a line break or an
+invisible character with it from the page it was copied off. Linear and Railway have no call that
+proves a token, so theirs are kept unchecked and the row says "Checked when it is used".
 
 **API base** is where the service lives, for anyone running it themselves: a GitHub Enterprise
 Server, a GitLab of your own. An empty box means the public one. It is stored with the connection,
@@ -123,7 +126,17 @@ the connection was made on and nothing else. The connection's MCP server is the 
 names, or the one you typed — never whatever a metadata document called itself.
 
 **MCP server** is the same escape hatch **API base** is: leave it empty for the provider's public
-server, fill it in for one you host yourself.
+server, fill it in for one you host yourself, or for an address the provider gives you for less.
+Supabase has one for a single project that only reads, and it is the one to use for anything a bot is to
+have on the workspace's behalf:
+
+```
+https://mcp.supabase.com/mcp?project_ref=<project>&read_only=true
+```
+
+Left empty, a Supabase connection can do in every project what the person who signed in can; Perch does
+not narrow it by itself. The parameters stay on every call. When you paste a token instead, the same
+box takes the same address.
 
 ### Finishing a sign-in
 
@@ -137,6 +150,9 @@ since they pressed Connect. A flow started from the SDK or the
 CLI is finished the same way, in a browser signed in as you. The connection is recorded as made by
 whoever started it.
 
+A sign-in that comes to nothing says why on the page you come back to, in the provider's own word for it
+(`invalid_client` is a client secret that is not right), and the instance's log has it too.
+
 ### Using your own app
 
 **Use my own app** appears on both sign-in lanes. Register an OAuth app with the provider, give it
@@ -144,6 +160,11 @@ the callback URL shown in the card, and paste the client id — and the secret, 
 one, which is sealed in the vault like any other credential. Perch prefers that app over registering
 one itself, which is what you want when the provider's dashboard is where your organisation's
 audit trail lives.
+
+The card shows the app that is registered and whether Perch holds a secret for it. Saving the same client
+id again with the secret left empty keeps that secret; another client id starts without one. An admin
+can remove the app: sign-ins made through it work until their token runs out, and are then made again.
+Over REST: `GET`, `POST` and `DELETE …/oauth-clients`.
 
 On the MCP lane the registered app is used only with **the provider's own MCP server** — the one
 its manifest names. An MCP server somebody types in is somewhere the app was never registered, and
@@ -154,24 +175,32 @@ client metadata document or a client that server registers, never the workspace'
 ## Who may use a connection
 
 Every row has **Who may use it**. A connection reaches nothing on its own; something has to be
-granted it — a bot today, an automation later.
+granted it — a bot today, an automation later. **Limits** says what it may do there: which of the
+provider's tools, which of them it asks a person about each time, and in which channels. They are listed
+under each bot that has the connection, and changed in the same place.
 
 One rule governs the interesting case. A connection that belongs to **you** may be granted to a bot
-**the whole workspace can talk to** only *on your behalf*: the grant carries that flag, and the
-gateway refuses the call when the person who set the bot running is not you. Anything else is
-refused outright, with a 403 that says so. A bot that is yours alone, or a connection the workspace
-owns, has no such restriction — this is the rule that stops "ask the shared bot to do it" from
-becoming a way to borrow somebody's login (spec §3.5, AGENTS.md §1.6).
+**the whole workspace can talk to**, or to anybody else's, only *on your behalf*: the grant carries that
+flag, and the bot has the connection when you are the one who set it running. Anything else is
+refused outright, with a 403 that says so. With a private bot of your own you may leave the flag off, and
+then it has the connection on its schedules and webhooks too, but still not when somebody else in its channel asks
+it. A connection the workspace owns has no such restriction — this is the rule that stops "ask the shared
+bot to do it" from becoming a way to borrow somebody's login (spec §3.5, AGENTS.md §1.6).
 
 A grant can also mark some of its tools **requires_permission** (spec §3.5). Those stay in the
 bot's toolbox, but calling one parks the call and asks a person — a card in the thread and an item
 in their inbox — and it runs only once somebody says yes. See
-[Tools from an MCP server](bots.md#tools-from-an-mcp-server). A bot outside Perch calling over the
+[Tools from an MCP server](bots.md#tools-from-an-mcp-server). When the connection is somebody's own,
+only that person can say yes. A bot outside Perch calling over the
 Bot API has nobody to ask, so such a tool is refused to it outright.
 
 A grant can also name the **channels** it is for (`channels`, each a name or an id). The bot has
 those tools when it is asked in one of them and nowhere else; the Bot API's `tools.call` names no
-channel, so a grant limited to some does not cover it.
+channel, so a grant limited to some does not cover it. Nothing but a bot is asked in a channel, so on any
+other grant `channels` is a `422`.
+
+Over REST, granting again changes what the body names and keeps the rest: a limit goes when it is sent
+as `null`, not when it is left out. `GET …/connections/{id}/tools` has the names a grant can use.
 
 Granting a connection the **workspace** owns, or taking such a grant away, is an admin's call
 (`connections.admin`), like disconnecting it; a member grants only their own connections. Revoking
@@ -181,8 +210,10 @@ Taking a grant away takes effect on the next call: nothing is cached past the re
 
 ## Scope
 
-A connection is personal by default: it is invisible to everyone else in the workspace, and no
-session but yours can use it. An admin can connect on the workspace's behalf instead, which is what
+A connection is personal by default: it is invisible to everyone else in the workspace, what is done
+with it included, and no session but yours can use it. The audit log, which admins read, has it. When
+you leave the workspace your own connections are removed from it and handed back to their providers, as
+if you had disconnected each; the workspace's stay, whoever added them. An admin can connect on the workspace's behalf instead, which is what
 a shared bot or an automation runs on (spec §3.5: anything shared runs on a service identity, never
 on someone's personal login).
 
@@ -215,6 +246,19 @@ because a self-hosted instance has none a provider could have issued it.
 | Register an app with a provider | ✅ | ✅ | ❌ |
 | Grant a connection you may use to a bot | ✅ | ✅ | ✅ |
 
+## Whether it still works
+
+| On the row | What it means | What to do |
+|---|---|---|
+| nothing | it worked the last time it was used | |
+| **Not accepted** | the provider refused the credential | connect it again. A new session goes without it |
+| **Has run out** | the sign-in expired, and there is nothing to renew it with | connect it again |
+| **Could not be reached** | the provider was down, slow, or asked too often | nothing: it goes on being used |
+
+A test, a tool call or a renewed token that works clears all of them. **Test** asks the place the credential is for: GitHub for an app's
+installation, a sign-in's own MCP server for its tools, and otherwise the provider's API, in the way
+that provider wants.
+
 ## Tokens that expire
 
 A connection made through the **Sign in** lane usually comes with an access token that runs out in
@@ -227,7 +271,9 @@ The refresh goes out on the same app the connection was made with: your own regi
 there is one, else the client the provider issued through dynamic registration. If the provider
 refuses — a refresh token revoked, an app deleted — the connection is marked **Not accepted** and
 the call fails with that, rather than with whatever the provider says a moment later to a token it
-has already rejected.
+has already rejected. If it cannot be asked, the old token is used for as long as it has left. A refresh
+token is kept whenever the provider sends one, also by a provider that is not known to: GitHub sends one
+to a GitHub App's client and none to an OAuth app's.
 
 A connection made through **Sign in through its MCP server** refreshes the same way, at the token
 endpoint discovery found when it was made, as the client it was made with — with the secret that
@@ -241,13 +287,14 @@ its fresh token is used and the connection stays **Active**.
 
 ## Disconnecting
 
-**Disconnect** hands the tokens back to the provider before Perch forgets them (spec §3.5 "revoke
+**Remove** hands the tokens back to the provider before Perch forgets them (spec §3.5 "revoke
 on disconnect"; ADR-0173):
 
 - a connection made through **Sign in through its MCP server** is revoked at the RFC 7009 endpoint
   its authorization server names — the refresh token, which ends the whole grant;
 - a GitHub connection made through **Sign in** deletes its grant through GitHub's API
-  (`DELETE /applications/{client_id}/grant`), as the app you registered;
+  (`DELETE /applications/{client_id}/grant`), as the app you registered. That ends every token you gave
+  the app, so while another sign-in to the same account is kept here, only this one's token is deleted;
 - other providers' manifests name no revocation endpoint, and a pasted token or an app installation
   is yours to revoke where you made it.
 
@@ -284,7 +331,10 @@ Seventeen ship today — the whole §5.5 seed list:
 
 Two of them have no Test connection: Linear and Railway are GraphQL over POST, so there is no call
 that proves a token without making a request that does something. Their manifests say so by having
-no `test_path`, and `perch connectors check` says it out loud.
+no `test_path`, nothing is called, and `perch connectors check` says it out loud.
+
+What the manifests say follows the providers' documentation. No sign-in or token has been tried against
+the real Jira, Notion, Discord, Slack or Linear from here, so tell us when one of them wants it otherwise.
 
 ### Adding one
 
@@ -318,16 +368,18 @@ Beyond the obvious fields:
 
 | Field | For |
 |---|---|
-| `token_scheme: raw` | a provider that wants the token by itself rather than behind `Bearer` — Linear |
+| `token_scheme` | how a pasted token goes out, when it is not `Bearer <token>`: `raw` for the token by itself (a Linear API key), `bot` for `Bot <token>` (Discord). What a sign-in gets is always a bearer |
+| `test_path` | the call that proves a token works. Left out, nothing is called and the row has no Test |
+| `ok_field` | the field of that call's answer that has to be `true`, for a provider that says no with a 200 — Slack's `ok` |
 | `token_header` | a provider that wants it somewhere else entirely — HeyGen's `X-Api-Key` |
 | `mcp_token_header`, `mcp_token_scheme` | an `mcp_url` whose server takes the token some other way than `Authorization: Bearer`, which is what MCP says and what it is sent otherwise. The two fields above are for the REST API alone: providers that want a bare key there often want a bearer here — Linear |
 | `headers:` | headers every call needs — Notion refuses a request without `Notion-Version` |
-| `oauth.authorize_params` | what a provider needs on its authorize URL beyond the standard parameters — Google's `access_type=offline`, Atlassian's `audience`. The flow's own parameters (`state`, `redirect_uri`, `code_challenge`, …) are ignored here, so a manifest cannot redirect a person's code somewhere else |
+| `oauth.authorize_params` | what a provider needs on its authorize URL beyond the standard parameters — Google's `access_type=offline`, Atlassian's `audience`, Notion's `owner`. The flow's own parameters (`state`, `redirect_uri`, `code_challenge`, …) are ignored here, so a manifest cannot redirect a person's code somewhere else |
 | `webhook.timestamp_prefix` | a provider whose timestamp rides inside the signature header — Stripe's `t=<ts>,v1=<hex>` |
 | `webhook.id_header` | absent when the provider puts the delivery id in the body rather than a header — Slack, Stripe |
 | `git_hosts` | where the provider's repositories are cloned from, as `host` or `host:port`: the only places a connection's token is given to git for. A forge of your own (GitLab, Gitea, Forgejo) needs it, `git_hosts: [gitlab.com]`; a provider without it is not one for git |
 | `db.read_only_params` | query parameters that put the provider's MCP server in a read-only mode of its own, for the [database panel](./shipping.md#database) — Supabase's `read_only: "true"` |
-| `account_field` | where the test call's answer says who the connection speaks as; a dotted path, for a provider that wraps it — Cloudflare's `result.id`, X's `data.username` |
+| `account_field` | where the test call's answer says who the connection speaks as; a dotted path, for a provider that wraps it — Cloudflare's `result.id`, X's `data.username`, Vercel's `user.username` |
 
 `api_base` and `mcp_url` can be overridden per connection, which is how a self-hosted Sentry or
 GitLab uses the same manifest as the hosted one. For a connector that has `git_hosts`, an `api_base` of a

@@ -50,11 +50,17 @@ const connectionSchema = z
     owner_type: z.enum(["user", "workspace"]),
     owner_id: z.uuid(),
     scopes: z.array(z.string()),
+    /**
+     * What the last use of it said: `active`, `invalid` (the provider refused it), `expired` (it ran
+     * out and cannot be renewed) or `unreachable` (the provider could not be asked).
+     */
     status: z.string(),
     /** Who the provider says this connection speaks as. */
     account: z.string().nullable(),
     /** The first two and last four characters of a pasted token, never the token. */
     hint: z.string().nullable(),
+    /** Whether Test has anything to ask: some providers have no call that proves a pasted token. */
+    testable: z.boolean(),
     expires_at: z.string().nullable(),
     created_at: z.string(),
   })
@@ -162,6 +168,10 @@ const grantBody = z
   .object({
     subject_type: z.enum(GRANT_SUBJECTS),
     subject_id: z.uuid(),
+    /**
+     * The limits. One that is left out stays as the grant had it, and `null` takes it away: every
+     * tool, none that a person is asked about, every channel. Only a bot's can name channels.
+     */
     allowed_tools: z.array(z.string().min(1).max(200)).max(200).nullable().optional(),
     requires_permission: z.array(z.string().min(1).max(200)).max(200).nullable().optional(),
     channels: z.array(z.string().min(1).max(200)).max(200).nullable().optional(),
@@ -228,7 +238,7 @@ const testRoute = createRoute({
         },
       },
     },
-    ...errorResponses(403, 404, 502),
+    ...errorResponses(403, 404, 422, 502),
   },
 });
 
@@ -372,6 +382,71 @@ const oauthClientRoute = createRoute({
       },
     },
     ...errorResponses(403, 404, 422),
+  },
+});
+
+const oauthClientSchema = z
+  .object({
+    provider: z.string(),
+    client_id: z.string(),
+    redirect_uri: z.string(),
+    /** Whether a secret is held for it. The secret itself is never read back. */
+    has_secret: z.boolean(),
+    /** Registered for the whole instance rather than here, so not this workspace's to change. */
+    instance: z.boolean(),
+  })
+  .openapi("RegisteredOauthClient");
+
+const oauthClientsRoute = createRoute({
+  method: "get",
+  path: "/api/workspaces/{ws}/oauth-clients",
+  tags: ["connections"],
+  summary: "The apps registered with providers for signing in here",
+  middleware: [requireUser] as const,
+  security: SESSION_OR_BEARER,
+  request: { params: wsParam },
+  responses: {
+    200: {
+      description: "Each app, never its secret",
+      content: {
+        "application/json": { schema: z.object({ clients: z.array(oauthClientSchema) }) },
+      },
+    },
+    ...errorResponses(403, 404),
+  },
+});
+
+const removeOauthClientRoute = createRoute({
+  method: "delete",
+  path: "/api/workspaces/{ws}/oauth-clients/{provider}",
+  tags: ["connections"],
+  summary: "Forget the workspace's app with a provider; sign-ins made through it cannot be renewed",
+  middleware: [requireUser] as const,
+  security: SESSION_OR_BEARER,
+  request: { params: wsParam.extend({ provider: z.string().min(1).max(64) }) },
+  responses: { 204: { description: "Gone" }, ...errorResponses(403, 404) },
+});
+
+const toolsRoute = createRoute({
+  method: "get",
+  path: "/api/workspaces/{ws}/connections/{id}/tools",
+  tags: ["connections"],
+  summary: "The tools this connection's MCP server has, which is what a grant can be limited to",
+  middleware: [requireUser] as const,
+  security: SESSION_OR_BEARER,
+  request: { params: wsIdParam },
+  responses: {
+    200: {
+      description: "Every tool by name, asked of the provider just now",
+      content: {
+        "application/json": {
+          schema: z.object({
+            tools: z.array(z.object({ name: z.string(), description: z.string().nullable() })),
+          }),
+        },
+      },
+    },
+    ...errorResponses(403, 404, 422, 502, 504),
   },
 });
 
@@ -554,8 +629,9 @@ export function registerConnections(app: OpenAPIHono<AppEnv>, deps: Deps): void 
       });
       return back("connected", row.provider);
     } catch (error) {
-      const reason = error instanceof PerchError ? error.message : `could not connect ${provider}`;
-      return back("error", reason);
+      if (error instanceof PerchError) return back("error", error.message);
+      c.get("log").warn({ err: error, provider }, "a sign-in could not be finished");
+      return back("error", `could not connect ${provider}`);
     }
   });
 
@@ -569,6 +645,7 @@ export function registerConnections(app: OpenAPIHono<AppEnv>, deps: Deps): void 
       provider: body.provider,
       clientId: body.client_id,
       ...(body.client_secret ? { clientSecret: body.client_secret } : {}),
+      by: actorOf(c),
     });
     return c.json(
       {
@@ -578,6 +655,39 @@ export function registerConnections(app: OpenAPIHono<AppEnv>, deps: Deps): void 
       },
       201,
     );
+  });
+
+  app.openapi(oauthClientsRoute, async (c) => {
+    const { ws } = c.req.valid("param");
+    await authorize(c, deps, "connections.read", { type: "workspace", id: ws });
+    const clients = (await connections.apps(ws)).map((row) => ({
+      provider: row.provider,
+      client_id: row.clientId,
+      redirect_uri: row.redirectUri,
+      has_secret: row.ciphertextSecret !== null,
+      instance: row.workspaceId === null,
+    }));
+    return c.json({ clients }, 200);
+  });
+
+  app.openapi(removeOauthClientRoute, async (c) => {
+    const { ws, provider } = c.req.valid("param");
+    await authorize(c, deps, "connections.admin", { type: "workspace", id: ws });
+    if (!(await connections.forgetApp(ws, provider, actorOf(c)))) {
+      throw PerchError.notFound("app");
+    }
+    return c.body(null, 204);
+  });
+
+  app.openapi(toolsRoute, async (c) => {
+    const { ws, id } = c.req.valid("param");
+    await authorize(c, deps, "connections.read", { type: "workspace", id: ws });
+    const row = await connections.connectionFor(ws, currentUser(c).id, id);
+    if (!row) throw PerchError.notFound("connection");
+    const tools = (await deps.mcp.tools(row, null))
+      .map(({ name, description }) => ({ name, description: description ?? null }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return c.json({ tools }, 200);
   });
 
   app.openapi(pullRequestRoute, async (c) => {
@@ -634,11 +744,11 @@ export function registerConnections(app: OpenAPIHono<AppEnv>, deps: Deps): void 
     if (row.ownerType === "workspace") {
       await authorize(c, deps, "connections.admin", { type: "workspace", id: ws });
     }
-    // A bot the whole workspace can talk to is what the on-behalf-of rule is about (spec §3.5).
-    const shared =
-      body.subject_type === "bot"
-        ? (await botFor(deps.db.db, ws, body.subject_id)).visibility === "workspace"
-        : body.subject_type === "automation";
+    // A bot somebody else can talk to is what the on-behalf-of rule is about (spec §3.5).
+    const bot = body.subject_type === "bot" ? await botFor(deps.db.db, ws, body.subject_id) : null;
+    const shared = bot
+      ? bot.visibility === "workspace" || bot.ownerId !== row.ownerId
+      : body.subject_type === "automation";
     const grant = await connections.grant({
       connection: row,
       subjectType: body.subject_type,
@@ -703,6 +813,7 @@ function toConnection(view: ReturnType<Deps["connections"]["view"]>) {
     status: view.status,
     account: view.account,
     hint: view.hint,
+    testable: view.testable,
     expires_at: view.expiresAt,
     created_at: view.createdAt,
   };

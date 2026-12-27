@@ -15,7 +15,7 @@ import { startAuditSubscriber } from "./audit/subscriber.ts";
 import { createAuth } from "./auth/auth.ts";
 import { CredentialWatch } from "./auth/credential.ts";
 import { API_VERSION, type Deps, type VersionInfo } from "./context.ts";
-import { type Env, loadEnv, previewOriginOf } from "./env.ts";
+import { type Env, keepMasterKey, loadEnv, previewOriginOf } from "./env.ts";
 import { createFlags } from "./flags.ts";
 import { startInboxSubscriber } from "./inbox/subscriber.ts";
 import { createLogger, type Logger } from "./logging.ts";
@@ -61,6 +61,7 @@ import { PullRequestsService } from "./services/pull-requests.ts";
 import { RaceService } from "./services/races.ts";
 import { startRemovals } from "./services/removals.ts";
 import { RepoIndexService } from "./services/repo-index.ts";
+import { requireKey } from "./services/sealed.ts";
 import { SessionService, type SessionServiceOptions } from "./services/sessions.ts";
 import { LeaversShells } from "./services/shells.ts";
 import { ship } from "./services/ship.ts";
@@ -167,6 +168,15 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       log.error({ err: error, type: event.type, botId: event.botId }, "bot event handler failed"),
   });
   const vault = createVault({ masterKey: env.masterKey });
+  // A backup is made and the supervisor works without opening anything; the api does not start on a
+  // key that opens none of what is here.
+  if (options.recover !== false) {
+    await requireKey({ db: db.db, vault, env, log }).catch(async (error: unknown) => {
+      await db.close();
+      throw error;
+    });
+    keepMasterKey(env);
+  }
   const queue = createQueue({
     db: db.db,
     onError: (error, job) => log.error({ err: error, queue: job.queue, job: job.id }, "job failed"),
@@ -494,6 +504,8 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   // What a session was granted goes with it, and whoever listens at the gateway hears of a change.
   const stopMcp = mcp.start();
   const stopMcpListeners = mcpListeners.start();
+  // And what somebody connected as themselves goes when they leave.
+  const stopConnections = connections.start();
   // A bot hears what is said through the bus like everything else (task 2.6). Shutting down
   // unsubscribes so no new run starts; a run already in flight is abandoned rather than waited for,
   // because one extra tick inside `close` wakes a spin in the teardown that predates bots (ADR-0096).
@@ -527,6 +539,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   if (recover) {
     await settleInterrupted({ db: db.db, bus, log });
     await mcp.forgetEndedSessions();
+    await connections.forgetLeavers();
     stopMergeQueue = mergeQueue.start();
     stopRecovering = races.recover();
   }
@@ -560,6 +573,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       stopAudit();
       stopMcp();
       stopMcpListeners();
+      stopConnections();
       stopPush();
       stopInbox();
       stopAgentBots();
@@ -577,7 +591,8 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       await runners.closeAll();
       // What a bot was in the middle of saying finishes, or says that it was interrupted, so its
       // `bot_runs` row is not left `running` for ever (ADR-0096, ADR-0109, ADR-0214).
-      await bots.close();
+      // Beside it, a leaver's logins are handed back, which a provider has ten seconds for.
+      await Promise.all([bots.close(), connections.settled()]);
       // A push already under way finishes its bookkeeping before the database goes (ADR-0173).
       await stopPush.settled();
       await db.close();

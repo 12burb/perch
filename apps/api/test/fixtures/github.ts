@@ -308,8 +308,21 @@ export async function startStandInGitHub(
           { status: 201 },
         );
       }
+      if (/^\/app\/installations\/[^/]+$/.test(url.pathname)) {
+        if (!auth?.startsWith("Bearer ey")) {
+          return Response.json({ message: "no jwt" }, { status: 401 });
+        }
+        return Response.json({ id: 77, account: { login } });
+      }
+      // An installation token speaks as no user, so GitHub has no user to answer with.
+      if (url.pathname === "/user" && auth === `Bearer ${installationToken}`) {
+        return Response.json(
+          { message: "Resource not accessible by integration" },
+          { status: 403 },
+        );
+      }
       if (url.pathname === "/user") {
-        if (auth !== `Bearer ${token}` && auth !== `Bearer ${installationToken}`) {
+        if (auth !== `Bearer ${token}`) {
           return Response.json({ message: "Bad credentials" }, { status: 401 });
         }
         return new Response(JSON.stringify({ login }), {

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { JSON_RPC_ERRORS, RunnerRpcError } from "@perch/events";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
+import { setConnectionStatus } from "../src/repos/connections.ts";
 import { insertMessage } from "../src/repos/messages.ts";
 import { findProject } from "../src/repos/projects.ts";
 import { type RunningServer, serve } from "../src/server.ts";
@@ -201,6 +202,8 @@ describe("agent bots (task 3.7)", () => {
     })) as { status: number; text: string; body: { id: string } };
     expect(connection.status, connection.text).toBe(201);
     connectionId = connection.body.id;
+    // GitHub did not answer a moment ago, which is no reason for the bot not to push with it.
+    await setConnectionStatus(booted.db.db, connectionId, "unreachable");
 
     const project = (await call(`/api/workspaces/${ws}/projects/clone`, owner.cookie, {
       method: "POST",

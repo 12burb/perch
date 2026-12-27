@@ -109,7 +109,7 @@ test("an app registered for one service is not another's, and its secret leaves 
   const queries = client();
   const show = (id: string) => (
     <QueryClientProvider client={queries}>
-      <ByoApp workspaceId="w" provider={provider(id)} />
+      <ByoApp workspaceId="w" canAdmin provider={provider(id)} />
     </QueryClientProvider>
   );
   const page = await mount(show("notion"));

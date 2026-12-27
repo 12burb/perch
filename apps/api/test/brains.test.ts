@@ -314,6 +314,20 @@ describe("brains (task 1.15)", () => {
       (await call(`/api/invites/${token}/accept`, member.cookie, { method: "POST" })).status,
     ).toBe(200);
 
+    // A key with a character of no width in it, copied off a page, is said to be one and not kept.
+    const damaged = await call(`/api/workspaces/${ws}/credentials`, owner.cookie, {
+      method: "POST",
+      json: {
+        provider: "openai",
+        kind: "api_key",
+        scope: "workspace",
+        label: "Copied off a page",
+        secret: "sk-live-\u200bsecret",
+      },
+    });
+    expect(damaged.status).toBe(422);
+    expect(JSON.stringify(damaged.body)).not.toContain("sk-live");
+
     // A key the provider refuses: the row says invalid, and the message does not repeat the key.
     const bad = (await call(`/api/workspaces/${ws}/credentials`, owner.cookie, {
       method: "POST",
@@ -338,11 +352,19 @@ describe("brains (task 1.15)", () => {
     expect(after.body.credentials.find((c) => c.id === bad.body.id)?.status).toBe("invalid");
 
     // A member may add their own key, but not one the whole workspace runs on, and no profiles.
-    const mine = await call(`/api/workspaces/${ws}/credentials`, member.cookie, {
+    const told: string[][] = [];
+    const stop = booted.bus.subscribe("connection.created", (event) => {
+      told.push(event.topics);
+    });
+    const mine = (await call(`/api/workspaces/${ws}/credentials`, member.cookie, {
       method: "POST",
       json: { provider: "openai", kind: "api_key", scope: "user", label: "Mine", secret: KEY },
-    });
+    })) as { status: number; body: Credential };
+    stop();
     expect(mine.status).toBe(201);
+    // And nobody else hears of it.
+    const { body: me } = (await call("/api/me", member.cookie)) as { body: { id: string } };
+    expect(told).toEqual([[`inbox:${me.id}`]]);
     expect(
       (
         await call(`/api/workspaces/${ws}/credentials`, member.cookie, {

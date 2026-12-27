@@ -1,5 +1,5 @@
 {
-  "id": "9f9c4148-b21b-412c-9606-4691726cc4ed",
+  "id": "d8900dfa-274d-4635-b738-303c72a2f01e",
   "prevId": "333ee9b6-93aa-4c04-b941-de1abf9d2e00",
   "version": "7",
   "dialect": "postgresql",
@@ -4295,7 +4295,7 @@
         },
         "connections_status_check": {
           "name": "connections_status_check",
-          "value": "\"connections\".\"status\" in ('active', 'invalid', 'expired', 'revoked')"
+          "value": "\"connections\".\"status\" in ('active', 'invalid', 'expired', 'revoked', 'unreachable')"
         }
       },
       "isRLSEnabled": false

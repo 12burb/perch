@@ -8,7 +8,12 @@ import type { Bus } from "@perch/bus";
 import type { Db, DeployKey } from "@perch/db";
 import type { Vault } from "@perch/vault";
 import type { ActorContext } from "../auth/authorize.ts";
-import { findDeployKey, upsertDeployKey } from "../repos/deploy-keys.ts";
+import {
+  deleteDeployKey,
+  findDeployKey,
+  insertDeployKey,
+  upsertDeployKey,
+} from "../repos/deploy-keys.ts";
 import { generateDeployKey } from "./ssh-keys.ts";
 
 export type DeployKeyDeps = { db: Db; vault: Vault; bus: Bus };
@@ -33,14 +38,14 @@ function view(row: DeployKey): DeployKeyView {
   };
 }
 
-async function mint(deps: DeployKeyDeps, workspaceId: string): Promise<DeployKey> {
+async function mint(deps: DeployKeyDeps, workspaceId: string) {
   const pair = generateDeployKey(`perch-${workspaceId}`);
-  return upsertDeployKey(deps.db, {
+  return {
     workspaceId,
     publicKey: pair.publicKey,
     fingerprint: pair.fingerprint,
     privateKeyCiphertext: await deps.vault.encrypt(pair.privateKey, aad(workspaceId)),
-  });
+  };
 }
 
 export async function getOrCreateDeployKey(
@@ -48,7 +53,11 @@ export async function getOrCreateDeployKey(
   workspaceId: string,
 ): Promise<DeployKeyView> {
   const existing = await findDeployKey(deps.db, workspaceId);
-  return view(existing ?? (await mint(deps, workspaceId)));
+  if (existing && deps.vault.owns(existing.privateKeyCiphertext)) return view(existing);
+  // Nobody can clone with one whose private half was sealed with a master key that is lost
+  // (ADR-0222), so it makes way. Of two people who are the first to look, both see the one kept.
+  if (existing) await deleteDeployKey(deps.db, existing);
+  return view(await insertDeployKey(deps.db, await mint(deps, workspaceId)));
 }
 
 export async function rotateDeployKey(
@@ -56,7 +65,7 @@ export async function rotateDeployKey(
   workspaceId: string,
   by: ActorContext,
 ): Promise<DeployKeyView> {
-  const row = await mint(deps, workspaceId);
+  const row = await upsertDeployKey(deps.db, await mint(deps, workspaceId));
   await deps.bus.publish("workspace.updated", { workspaceId, changes: ["deploy_key"] }, by);
   return view(row);
 }

@@ -1,19 +1,25 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Db, schema } from "@perch/db";
-import { generateMasterKey } from "@perch/vault";
+import { createVault, generateMasterKey, type Vault } from "@perch/vault";
 import { and, eq } from "drizzle-orm";
 import { type Booted, boot } from "../src/boot.ts";
 import { loadEnv } from "../src/env.ts";
 import { silentLogger } from "../src/logging.ts";
 import { startRun } from "../src/repos/bots.ts";
+import { getConnection, insertConnection } from "../src/repos/connections.ts";
 import { enqueue, getEntry, updateEntry } from "../src/repos/merge.ts";
 import { getEntrant, getRace, insertEntrant, insertRace } from "../src/repos/races.ts";
 import { getSession, insertSession, listEvents } from "../src/repos/sessions.ts";
 import { getWorkItem, insertWorkItem } from "../src/repos/work.ts";
 import { INTERRUPTED } from "../src/services/bots.ts";
+import { decryptDeployKey, getOrCreateDeployKey } from "../src/services/deploy-keys.ts";
+import { publicKey } from "../src/services/push.ts";
+import { lookAtKey } from "../src/services/sealed.ts";
+import { completeSetup } from "../src/services/setup.ts";
+import { whyNotStarted } from "../src/startup.ts";
 import { bootTestApp, sessionIs, TEST_ADMIN } from "../src/testing.ts";
 
 /**
@@ -335,3 +341,138 @@ describe("a restart (ADR-0165, ADR-0177)", () => {
     }
   }, 120_000);
 });
+
+/**
+ * A master key that is not the one the credentials here were sealed with (ADR-0222). Laptop mode's is
+ * a file beside the database, so it is the one that gets left behind when a directory is moved.
+ */
+describe("a master key that opens nothing", () => {
+  const dataDir = join(dir, "laptop");
+  const keyFile = join(dataDir, "master.key");
+  const start = (more: Record<string, string> = {}) =>
+    boot({
+      env: loadEnv({
+        DATABASE_URL: `pglite://${join(dir, "laptop-db")}`,
+        PERCH_DATA_DIR: dataDir,
+        PERCH_LOG_LEVEL: "silent",
+        ...more,
+      }),
+      log: silentLogger(),
+    });
+
+  test("Perch does not start, writes no other key, and says which one is missing", async () => {
+    const first = await start();
+    const { db } = first.db;
+    await completeSetup(
+      { db, bus: first.bus, auth: first.auth, publicUrl: first.env.publicUrl },
+      {
+        admin: TEST_ADMIN,
+        workspace: { name: "Keys" },
+        publicUrl: first.env.publicUrl,
+        telemetry: false,
+      },
+    );
+    const [owner] = await db.select().from(schema.users);
+    const [ws] = await db.select().from(schema.workspaces);
+    if (!owner || !ws) throw new Error("nobody to hold a key");
+    const keep = { db, vault: first.vault, bus: first.bus };
+    const deployKey = await getOrCreateDeployKey(keep, ws.id);
+    const connection = await insertConnection(db, {
+      workspaceId: ws.id,
+      ownerType: "workspace",
+      ownerId: owner.id,
+      provider: "github",
+      kind: "token",
+      ciphertext: await first.vault.encrypt("github_pat_1", `connection:${ws.id}`),
+      scopes: [],
+      expiresAt: null,
+      metadata: {},
+    });
+    const push = await publicKey(first);
+    await first.close();
+    const key = readFileSync(keyFile, "utf8");
+
+    rmSync(keyFile);
+    const refused = await start().catch((error: unknown) => error);
+    expect(whyNotStarted(refused)).toContain(first.vault.keyId);
+    expect(whyNotStarted(refused)).toContain(keyFile);
+    expect(existsSync(keyFile)).toBe(false);
+    // One that was put in its place by hand opens as little.
+    const other = generateMasterKey();
+    await expect(start({ PERCH_MASTER_KEY: other })).rejects.toThrow(/PERCH_MASTER_KEY_LOST/);
+
+    // With the right one back, everything is as it was.
+    writeFileSync(keyFile, key);
+    const back = await start();
+    expect((await getConnection(back.db.db, connection.id))?.status).toBe("active");
+    await back.close();
+
+    // Lost for good, and said to be: Perch starts, and nothing pretends to work any more.
+    rmSync(keyFile);
+    const anew = await start({ PERCH_MASTER_KEY_LOST: "on" });
+    expect(existsSync(keyFile)).toBe(true);
+    expect((await getConnection(anew.db.db, connection.id))?.status).toBe("invalid");
+    const fresh = await getOrCreateDeployKey({ ...keep, db: anew.db.db, vault: anew.vault }, ws.id);
+    expect(fresh.fingerprint).not.toBe(deployKey.fingerprint);
+    expect(await decryptDeployKey({ db: anew.db.db, vault: anew.vault }, ws.id)).toContain("KEY");
+    const newPush = await publicKey(anew);
+    expect(newPush).not.toBe(push);
+    expect(await publicKey(anew)).toBe(newPush);
+    await anew.close();
+    // It is said once.
+    await (await start()).close();
+  }, 120_000);
+
+  test("a Perch with nothing sealed in it takes a new key without a word", async () => {
+    const empty = {
+      DATABASE_URL: `pglite://${join(dir, "empty-db")}`,
+      PERCH_DATA_DIR: join(dir, "empty"),
+    };
+    await (await start(empty)).close();
+    rmSync(join(dir, "empty", "master.key"));
+    await (await start(empty)).close();
+    expect(existsSync(join(dir, "empty", "master.key"))).toBe(true);
+  }, 60_000);
+});
+
+test("a model key that was removed from under a brain is not one that needs another key", async () => {
+  const booted = await bootTestApp();
+  const { db } = booted.db;
+  const [ws] = await db.select().from(schema.workspaces).limit(1);
+  const [owner] = await db.select().from(schema.users).limit(1);
+  // What `removeCredential` leaves of one: its name, with nothing sealed in it.
+  await db.insert(schema.providerCredentials).values({
+    workspaceId: ws?.id ?? "",
+    scope: "workspace",
+    ownerId: owner?.id ?? "",
+    provider: "openai",
+    ciphertext: new Uint8Array(0),
+    status: "revoked",
+    label: "Gone",
+  });
+  const env = { mode: "laptop", dataDir: dir } as const;
+  const said = await lookAtKey({ db, vault: booted.vault, env });
+  expect(said).toEqual({ others: [], missing: [], reason: null });
+  await booted.close();
+}, 30_000);
+
+test("two people who open the deploy key at once are shown the same one", async () => {
+  const booted = await bootTestApp();
+  const { db } = booted.db;
+  const [ws] = await db.select().from(schema.workspaces).limit(1);
+  const id = ws?.id ?? "";
+  const shown = async (vault: Vault) => {
+    const deps = { db, vault, bus: booted.bus };
+    const both = await Promise.all([
+      getOrCreateDeployKey(deps, id),
+      getOrCreateDeployKey(deps, id),
+    ]);
+    const kept = (await getOrCreateDeployKey(deps, id)).fingerprint;
+    expect(both.map((one) => one.fingerprint)).toEqual([kept, kept]);
+    return kept;
+  };
+  const first = await shown(booted.vault);
+  // And the one that takes its place when the master key it was sealed with is lost.
+  expect(await shown(createVault({ masterKey: generateMasterKey() }))).not.toBe(first);
+  await booted.close();
+}, 30_000);

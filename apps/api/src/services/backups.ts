@@ -486,7 +486,7 @@ export class BackupsService {
     if (keyMatches === false) {
       this.deps.log.warn(
         { backup: manifest.createdAt },
-        "restored rows were encrypted with a different master key; credentials will not decrypt",
+        "restored rows were encrypted with a different master key; the api does not start on it",
       );
     }
     this.deps.log.info(
@@ -538,7 +538,7 @@ export async function restoreEntrypoint(argv: string[]): Promise<number> {
     }
     if (result.keyMatches === false) {
       console.error(
-        "warning: this instance's PERCH_MASTER_KEY is not the one these rows were encrypted with; credentials will not decrypt",
+        "warning: this instance's PERCH_MASTER_KEY is not the one these rows were encrypted with; the api starts only with that key, or once with PERCH_MASTER_KEY_LOST=on",
       );
     } else if (result.keyMatches === null) {
       console.error(

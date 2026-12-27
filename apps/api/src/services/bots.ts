@@ -113,7 +113,7 @@ import {
   usualCost,
 } from "../repos/bots.ts";
 import { addMember, findBotDm, findMember, getChannel, insertChannel } from "../repos/channels.ts";
-import { getConnection, workspaceConnections } from "../repos/connections.ts";
+import { connectionsForBot, getConnection } from "../repos/connections.ts";
 import { listMcpServers } from "../repos/mcp-servers.ts";
 import {
   getMessage,
@@ -124,7 +124,7 @@ import {
   updateMessageBlocks,
 } from "../repos/messages.ts";
 import { threadFactsOf, upsertThreadFacts } from "../repos/threads.ts";
-import { handleTaken } from "../repos/users.ts";
+import { findUserById, handleTaken } from "../repos/users.ts";
 import { ids, spanUnder, tracer } from "../telemetry/tracing.ts";
 import type { BrainsService } from "./brains.ts";
 import type { BudgetsService } from "./budgets.ts";
@@ -806,13 +806,11 @@ export class BotsService {
   ): Promise<ToolSet> {
     const wanted = bot.spec.mcp ?? [];
     if (wanted.length === 0 || !this.deps.connections || !this.deps.mcp) return {};
-    const rows = await workspaceConnections(this.deps.db, bot.workspaceId);
+    const rows = await connectionsForBot(this.deps.db, bot.workspaceId, bot.id);
     const names = await this.deps.connections.serverNames(bot.workspaceId);
     const servers: AttachedServer[] = [];
     // The runner-local ones, which a spec names by id like anything else (task 3.24).
     const local = this.deps.localMcp ? await listMcpServers(this.deps.db, bot.workspaceId) : [];
-    // Whose turn this is: an `obo` grant is only good for the person the connection belongs to.
-    const invokedBy = input.by.actor.type === "user" ? (input.by.actor.id ?? null) : null;
     for (const entry of wanted) {
       const hosted = local.find(
         (row) => row.id === entry.connection || row.name === entry.connection,
@@ -858,25 +856,13 @@ export class BotsService {
         });
         continue;
       }
-      const connection =
-        rows.find((row) => row.id === entry.connection) ??
-        rows.find((row) => names.get(row.id) === entry.connection) ??
-        rows.find((row) => row.provider === entry.connection);
-      if (!connection) continue;
-      const may = await this.deps.connections.mayUse({
-        connection,
-        subjectType: "bot",
-        subjectId: bot.id,
-        invokedBy,
+      const found = await this.connectionNamed(entry.connection, rows, names, {
+        bot,
         channel,
+        input,
       });
-      if (!may.ok) {
-        this.deps.log.info(
-          { botId: bot.id, connectionId: connection.id, reason: may.reason },
-          "a bot's attached connection is not its to use",
-        );
-        continue;
-      }
+      if (!found) continue;
+      const { connection, may } = found;
       // The grant decides; the spec may ask for less and never for more.
       const allowList = narrowTools(may.allowedTools, entry.tools ?? null);
       const needs = new Set(may.requiresPermission ?? []);
@@ -921,6 +907,52 @@ export class BotsService {
   }
 
   /**
+   * The connection a spec means, of those this bot may use for whoever is asking: the one with that
+   * id, else one that goes by that name, else one of that provider. A name or a provider can be
+   * several connections' and the grant is what says which, so the first it has is taken.
+   */
+  private async connectionNamed(
+    wanted: string,
+    rows: Connection[],
+    names: Map<string, string>,
+    run: { bot: Bot; channel: Channel; input: RunInput },
+  ): Promise<{
+    connection: Connection;
+    may: { allowedTools: string[] | null; requiresPermission: string[] | null };
+  } | null> {
+    const { bot, channel, input } = run;
+    const byId = rows.filter((row) => row.id === wanted);
+    const meant =
+      byId.length > 0
+        ? byId
+        : [
+            ...rows.filter((row) => names.get(row.id) === wanted),
+            ...rows.filter((row) => row.provider === wanted && names.get(row.id) !== wanted),
+          ];
+    let reason = "there is no such connection, or it was not granted to it";
+    for (const connection of meant) {
+      // A bot outside Perch that tags this one is nobody, and not the hour its owner set either.
+      const tagged = input.askedBy === null && input.message?.authorType === "bot";
+      if (connection.ownerType === "user" && tagged) continue;
+      const may = await this.deps.connections?.mayUse({
+        connection,
+        subjectType: "bot",
+        subjectId: bot.id,
+        // Whose turn this is: a person's own connection is good for that person's (ADR-0198).
+        invokedBy: input.askedBy,
+        channel,
+      });
+      if (may?.ok) return { connection, may };
+      if (may) reason = may.reason;
+    }
+    this.deps.log.info(
+      { botId: bot.id, connection: wanted, reason },
+      "a connection a bot's spec names is not its to use",
+    );
+    return null;
+  }
+
+  /**
    * A tool a person has to say yes to (spec §3.5 "returns pending + inbox item, completes on
    * approval"). The turn does not wait: the call is written down, the person finds it in their
    * inbox, and the answer arrives in the thread when they have decided.
@@ -934,7 +966,10 @@ export class BotsService {
     args: Record<string, unknown>,
   ): Promise<string> {
     const threadRootId = input.message?.threadRootId ?? input.message?.id ?? null;
-    const requestedBy = input.by.actor.type === "user" ? (input.by.actor.id ?? null) : null;
+    const requestedBy = input.askedBy;
+    // What is asked of somebody's own account is theirs alone to say yes to.
+    const owner =
+      connection.ownerType === "user" ? await findUserById(this.deps.db, connection.ownerId) : null;
     const row = await insertBotToolCall(this.deps.db, {
       workspaceId: bot.workspaceId,
       botId: bot.id,
@@ -953,6 +988,7 @@ export class BotsService {
         id: `${TOOL_CALL_ACTION}:${row.id}`,
         action: TOOL_CALL_ACTION,
         text: `${bot.name} wants to call ${connection.provider}/${name}`,
+        ...(owner ? { only: { id: owner.id, name: owner.name } } : {}),
       },
     ]);
     await this.deps.bus.publish(
@@ -987,6 +1023,16 @@ export class BotsService {
     const call = await getBotToolCall(this.deps.db, input.callId);
     if (!call) throw PerchError.notFound("tool call");
     if (call.status !== "pending") throw PerchError.conflict("somebody has already answered that");
+    const connection = await getConnection(this.deps.db, call.connectionId);
+    if (
+      input.decision === "approved" &&
+      connection?.ownerType === "user" &&
+      connection.ownerId !== input.userId
+    ) {
+      throw PerchError.forbidden("that connection is somebody's own, and only they can say yes", {
+        rule: "connection.personal",
+      });
+    }
     const claimed = await decideBotToolCall(this.deps.db, call.id, {
       status: input.decision === "denied" ? "denied" : "done",
       decidedBy: input.userId,
@@ -1011,7 +1057,6 @@ export class BotsService {
         ? claimed
         : ((await markBotToolCall(this.deps.db, call.id, { status: outcome, error })) ?? claimed);
     };
-    const connection = await getConnection(this.deps.db, call.connectionId);
     if (input.decision === "denied" || !connection) {
       return await answered(
         input.decision === "denied"

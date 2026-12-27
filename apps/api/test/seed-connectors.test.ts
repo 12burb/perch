@@ -31,14 +31,14 @@ const seeds: Seed[] = Object.entries(MANIFESTS)
   .map(([id, source]) => ({ id, manifest: parseManifest(source) }))
   // Linear and Railway are GraphQL over POST: there is no GET that proves a token, and their
   // manifests say so by having no `test_path` at all (the harness warns about it out loud).
-  .filter((seed) => seed.manifest.test_path !== "/");
+  .filter((seed) => seed.manifest.test_path !== undefined);
 
 /** An answer shaped the way this manifest says to read it: `result.id` needs a `result`. */
 function accountBody(manifest: Manifest, account: string): Record<string, unknown> {
   const path = manifest.account_field;
   if (!path) return { ok: true };
   const steps = path.split(".");
-  let body: Record<string, unknown> = {};
+  let body: Record<string, unknown> = manifest.ok_field ? { [manifest.ok_field]: true } : {};
   const top = body;
   for (const [at, step] of steps.entries()) {
     if (at === steps.length - 1) body[step] = account;
@@ -91,7 +91,7 @@ beforeAll(async () => {
       sawHeaders = request.headers;
       const url = new URL(request.url);
       // A `test_path` may carry a query string of its own — Clerk's asks for one user.
-      if (url.pathname !== seed.manifest.test_path.split("?")[0]) {
+      if (url.pathname !== seed.manifest.test_path?.split("?")[0]) {
         return new Response(JSON.stringify({ error: "no such endpoint" }), { status: 404 });
       }
       // What this provider would accept, worked out from its own manifest.

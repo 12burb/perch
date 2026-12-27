@@ -86,7 +86,8 @@ export async function vapidKeys(deps: PushDeps): Promise<VapidKeys> {
       .values({ key: PUBLIC_KEY, value: fresh.publicKey })
       .onConflictDoNothing()
       .returning({ key: instanceSettings.key });
-    if (!first && (await getSetting(tx, PRIVATE_KEY))) return false;
+    const there = first ? null : await sealedPushKey(tx);
+    if (there && deps.vault.owns(there)) return false;
     await setSetting(tx, PUBLIC_KEY, fresh.publicKey);
     await setSetting(tx, PRIVATE_KEY, sealed);
     return true;
@@ -96,12 +97,16 @@ export async function vapidKeys(deps: PushDeps): Promise<VapidKeys> {
 
 async function keptKeys(deps: PushDeps): Promise<VapidKeys | null> {
   const publicKey = await getSetting<string>(deps.db.db, PUBLIC_KEY);
-  const sealed = await getSetting<string>(deps.db.db, PRIVATE_KEY);
-  if (publicKey && sealed) {
-    const privateKey = await deps.vault.decryptString(base64UrlDecode(sealed), VAULT_AAD);
-    return { publicKey, privateKey };
-  }
-  return null;
+  const sealed = await sealedPushKey(deps.db.db);
+  // One that was sealed with a master key that is lost is as good as none (ADR-0222).
+  if (!publicKey || !sealed || !deps.vault.owns(sealed)) return null;
+  return { publicKey, privateKey: await deps.vault.decryptString(sealed, VAULT_AAD) };
+}
+
+/** The private half as it is kept, or null when none was made yet. */
+export async function sealedPushKey(db: Db): Promise<Uint8Array | null> {
+  const sealed = await getSetting<string>(db, PRIVATE_KEY);
+  return sealed ? base64UrlDecode(sealed) : null;
 }
 
 /** The key a browser needs before it can subscribe at all. */

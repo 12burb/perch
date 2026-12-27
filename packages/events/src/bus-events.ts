@@ -247,6 +247,11 @@ export const busEventPayloads = {
     grantId: uuid,
     subjectType: z.enum(["bot", "automation", "session"]),
     subjectId: uuid,
+    /** What came of it, limits it had already included. Null is every tool, none to ask for, everywhere. */
+    allowedTools: z.array(z.string()).nullable().optional(),
+    requiresPermission: z.array(z.string()).nullable().optional(),
+    channels: z.array(z.string()).nullable().optional(),
+    obo: z.boolean().optional(),
   }),
   "connection.grant_removed": z.object({ ...ws, connectionId: uuid, grantId: uuid }),
   /** A deploy asked for from the IDE (spec §5.5; task 2.15); the card in the thread is its record. */

@@ -7,6 +7,7 @@ CREATE TABLE "thread_reads" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+ALTER TABLE "connections" DROP CONSTRAINT "connections_status_check";--> statement-breakpoint
 ALTER TABLE "inbox_items" DROP CONSTRAINT "inbox_items_kind_check";--> statement-breakpoint
 DROP INDEX "messages_channel_id_idx";--> statement-breakpoint
 ALTER TABLE "bot_runs" ADD COLUMN "message_id" uuid;--> statement-breakpoint
@@ -22,4 +23,5 @@ ALTER TABLE "thread_reads" ADD CONSTRAINT "thread_reads_last_read_message_id_mes
 CREATE UNIQUE INDEX "thread_reads_user_thread_idx" ON "thread_reads" USING btree ("user_id","thread_root_id");--> statement-breakpoint
 ALTER TABLE "coding_sessions" ADD CONSTRAINT "coding_sessions_review_connection_id_connections_id_fk" FOREIGN KEY ("review_connection_id") REFERENCES "public"."connections"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "messages_channel_id_idx" ON "messages" USING btree ("channel_id","id") WHERE "messages"."thread_root_id" is null or "messages"."in_channel";--> statement-breakpoint
+ALTER TABLE "connections" ADD CONSTRAINT "connections_status_check" CHECK ("connections"."status" in ('active', 'invalid', 'expired', 'revoked', 'unreachable'));--> statement-breakpoint
 ALTER TABLE "inbox_items" ADD CONSTRAINT "inbox_items_kind_check" CHECK ("inbox_items"."kind" in ('permission', 'preflight', 'pr', 'budget', 'bot_failure', 'chain', 'intake', 'mention', 'reply'));

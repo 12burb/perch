@@ -9,6 +9,19 @@
  * knowing about them (spec §3.6 lane A).
  */
 
+/**
+ * Whether a header can carry this key: visible ASCII and nothing else. One copied off a page can
+ * bring a character of no width with it, and the error a request made with it fails with quotes the
+ * whole header (AGENTS.md §1.6), so it is asked before there is a request.
+ */
+export function sendableKey(key: string): boolean {
+  return /^[\x21-\x7e]+$/.test(key);
+}
+
+/** What is said of one that cannot be sent. Never the key. */
+export const UNSENDABLE_KEY =
+  "this key has a space, a line break or an invisible character in it that no request can carry; copy it again";
+
 export type ProviderKind = "api_key" | "endpoint";
 
 export type ProviderInfo = {

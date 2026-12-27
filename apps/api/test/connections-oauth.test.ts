@@ -2,14 +2,18 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Writable } from "node:stream";
+import type { ConnectionMetadata } from "@perch/db";
 import type { BusEvent } from "@perch/events";
 import type { Booted } from "../src/boot.ts";
-import { silentLogger } from "../src/logging.ts";
-import { getConnection } from "../src/repos/connections.ts";
+import { createLogger, silentLogger } from "../src/logging.ts";
+import { getConnection, insertConnection } from "../src/repos/connections.ts";
 import { insertMembership } from "../src/repos/workspaces.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { ConnectionsService } from "../src/services/connections.ts";
+import { removeMember } from "../src/services/workspaces.ts";
 import { bootTestApp } from "../src/testing.ts";
+import { generateAppKey } from "./fixtures/github.ts";
 
 /**
  * The OAuth lanes, hardened (ADR-0173; spec §3.5):
@@ -39,6 +43,8 @@ type Knobs = {
   prmResource?: string | undefined;
   issuer?: string | undefined;
   tokenEndpoint?: string | undefined;
+  /** A server that registers nobody and takes no metadata document. */
+  closed?: boolean | undefined;
   revokeStatus: number;
 };
 
@@ -97,7 +103,7 @@ function standIn(): Provider {
           issuer: knobs.issuer ?? origin,
           authorization_endpoint: `${origin}/authorize`,
           token_endpoint: knobs.tokenEndpoint ?? `${origin}/token`,
-          registration_endpoint: `${origin}/register`,
+          ...(knobs.closed ? {} : { registration_endpoint: `${origin}/register` }),
           revocation_endpoint: `${origin}/revoke`,
           code_challenge_methods_supported: ["S256"],
         });
@@ -515,6 +521,32 @@ describe("OAuth hardening (ADR-0173)", () => {
     elsewhere.knobs.tokenEndpoint = undefined;
   }, 60_000);
 
+  test("an address with parameters is signed in to, and is what is called afterwards", async () => {
+    const typed = `${elsewhere.origin}/mcp?project_ref=nest&read_only=true`;
+    const cy = await signUp("Cy", `cy-narrow-${Date.now()}@perch.test`);
+    await insertMembership(booted.db.db, { workspaceId: ws, userId: cy.id, role: "member" });
+    const started = await start(cy, { provider: "acme-mcp", lane: "mcp", mcp_url: typed });
+    expect(started.status).toBe(200);
+    // The token is asked for as the server's own document spells it.
+    expect(new URL(started.body.url).searchParams.get("resource")).toBe(`${elsewhere.origin}/mcp`);
+    const back = await call(
+      `/api/connect/callback/acme-mcp?code=c&state=${encodeURIComponent(started.body.state)}`,
+      cy.cookie,
+    );
+    expect(back.location).toContain("connected=acme-mcp");
+    const [row] = await mine(cy, "acme-mcp");
+    expect((await getConnection(booted.db.db, row?.id ?? ""))?.metadata.mcpUrl).toBe(typed);
+  }, 60_000);
+
+  test("a server that lets nobody in says what to do about it", async () => {
+    elsewhere.knobs.closed = true;
+    const typed = `${elsewhere.origin}/mcp`;
+    const refused = await start(bo, { provider: "acme-mcp", lane: "mcp", mcp_url: typed });
+    expect(refused.status).toBe(422);
+    expect(JSON.stringify(refused.body)).toContain("register an app or paste a token");
+    elsewhere.knobs.closed = undefined;
+  }, 60_000);
+
   test("disconnecting hands the refresh token back to the provider", async () => {
     const stored = await getConnection(booted.db.db, adaConnection);
     if (!stored) throw new Error("the connection went missing");
@@ -567,4 +599,500 @@ describe("OAuth hardening (ADR-0173)", () => {
     expect(deleted[0]?.authorization).toBe(basic("gh-app", "gh-secret"));
     expect(JSON.parse(deleted[0]?.body ?? "{}")).toEqual({ access_token: "gh-access" });
   }, 60_000);
+});
+
+/**
+ * What a connection's state says (ADR-0222): refused when the provider refused, not reached when it
+ * could not be asked, active again when it works. The connectors are the ones that ship and every
+ * request goes to a stand-in in here, so what is asserted is the request each provider would get.
+ */
+describe("a connection's state is what the provider said", () => {
+  type Sent = { method: string; url: URL; authorization: string | null; body: string };
+  type Answer = (sent: Sent) => Response | Promise<Response>;
+  const appKey = generateAppKey();
+  let userId = "";
+  let una = "";
+  let ws = "";
+
+  beforeAll(async () => {
+    const who = await signUp("Una", `una-state-${Date.now()}@perch.test`);
+    userId = who.id;
+    una = who.cookie;
+    ws = (
+      (await call("/api/workspaces", who.cookie, {
+        method: "POST",
+        json: { name: "State Nest" },
+      })) as { body: { id: string } }
+    ).body.id;
+  }, 60_000);
+
+  /** Perch's connections, with `answer` in place of every provider, and the log it writes. */
+  function perch(answer: Answer) {
+    const sent: Sent[] = [];
+    const lines: string[] = [];
+    const destination = new Writable({
+      write(chunk, _encoding, done) {
+        lines.push(String(chunk));
+        done();
+      },
+    });
+    const service = new ConnectionsService({
+      db: booted.db.db,
+      bus: booted.bus,
+      vault: booted.vault,
+      log: createLogger({ level: "warn", destination }),
+      publicUrl: "https://perch.example.test",
+      outbound: { allowPrivate: true },
+      fetch: async (input, init) => {
+        const request = new Request(input, init as RequestInit);
+        const one = {
+          method: request.method,
+          url: new URL(request.url),
+          authorization: request.headers.get("authorization"),
+          body: await request.text(),
+        };
+        sent.push(one);
+        return await answer(one);
+      },
+    });
+    return { service, sent, log: () => lines.join("") };
+  }
+
+  const by = { actor: { type: "user" as const, id: "" }, meta: {} };
+  const paste = (service: ConnectionsService, provider: string, token: string) =>
+    service.addToken({ workspaceId: ws, userId, provider, token, ownerType: "user", by });
+  const read = async (id: string) => {
+    const row = await getConnection(booted.db.db, id);
+    if (!row) throw new Error("the connection went missing");
+    return row;
+  };
+  const count = async () => (await booted.connections.connections(ws, userId)).length;
+
+  /** A row as a sign-in left it, a while ago. */
+  async function signedIn(values: {
+    provider: string;
+    kind: "oauth2" | "mcp_oauth";
+    pair: Record<string, string>;
+    expiresInMs?: number;
+    metadata?: ConnectionMetadata;
+  }) {
+    return await insertConnection(booted.db.db, {
+      workspaceId: ws,
+      ownerType: "user",
+      ownerId: userId,
+      provider: values.provider,
+      kind: values.kind,
+      ciphertext: await booted.vault.encrypt(JSON.stringify(values.pair), `connection:${ws}`),
+      scopes: [],
+      expiresAt:
+        values.expiresInMs === undefined ? null : new Date(Date.now() + values.expiresInMs),
+      metadata: values.metadata ?? {},
+    });
+  }
+
+  test("a token with a character no request can carry is refused before there is one", async () => {
+    const before = await count();
+    for (const token of ["github_pat_11AAAA_sec\nret", "github_pat_11AAAA_sec\u200bret"]) {
+      const { service, sent, log } = perch(() => Response.json({ login: "ada" }));
+      const refused = await paste(service, "github", token).catch((error: unknown) => error);
+      expect(refused).toMatchObject({ status: 422 });
+      expect(String(refused)).not.toContain("11AAAA");
+      expect(log()).not.toContain("11AAAA");
+      expect(sent).toEqual([]);
+    }
+    expect(await count()).toBe(before);
+  }, 30_000);
+
+  test("Slack's no comes with a 200, and is a no", async () => {
+    const before = await count();
+    const { service, sent } = perch(() => Response.json({ ok: false, error: "invalid_auth" }));
+    await expect(paste(service, "slack", "xoxb-revoked-last-week")).rejects.toThrow(/invalid_auth/);
+    expect(await count()).toBe(before);
+    expect(sent.map((one) => one.url.href)).toEqual(["https://slack.com/api/auth.test"]);
+
+    let answer: Record<string, unknown> = { ok: true, user: "perchbot" };
+    const working = perch(() => Response.json(answer));
+    const row = await paste(working.service, "slack", "xoxb-good");
+    expect(row.metadata.account).toBe("perchbot");
+    // Slack being unwell is not Slack refusing the token, and does not take a refusal back.
+    const unwell = async () => {
+      answer = { ok: false, error: "internal_error" };
+      await expect(working.service.test(await read(row.id))).rejects.toThrow();
+      return (await read(row.id)).status;
+    };
+    expect(await unwell()).toBe("unreachable");
+    answer = { ok: false, error: "token_revoked" };
+    await expect(working.service.test(await read(row.id))).rejects.toThrow(/token_revoked/);
+    expect((await read(row.id)).status).toBe("invalid");
+    expect(await unwell()).toBe("invalid");
+    answer = { ok: true, user: "perchbot" };
+    await working.service.test(await read(row.id));
+    expect((await read(row.id)).status).toBe("active");
+  }, 30_000);
+
+  test("a Discord bot token goes out behind Bot", async () => {
+    const { service } = perch((one) =>
+      one.authorization === "Bot MTk4.bot-token"
+        ? Response.json({ username: "perch-bot" })
+        : Response.json({ message: "401: Unauthorized" }, { status: 401 }),
+    );
+    const row = await paste(service, "discord", "MTk4.bot-token");
+    expect(row.metadata.account).toBe("perch-bot");
+  }, 30_000);
+
+  test("a provider with no test call is asked nothing, and is said to have none", async () => {
+    const { service, sent } = perch(() => {
+      throw new Error("nobody was to be called");
+    });
+    const row = await paste(service, "linear", "lin_api_1234567890");
+    expect(sent).toEqual([]);
+    expect(row.status).toBe("active");
+    expect(service.view(row).testable).toBe(false);
+    await expect(service.test(row)).rejects.toMatchObject({ status: 422 });
+    expect(service.view({ ...row, provider: "github" }).testable).toBe(true);
+  }, 30_000);
+
+  /** An app installed on an organization, as `POST .../connections` makes one. */
+  const install = async (service: ConnectionsService) =>
+    await service.addGitHubApp({
+      workspaceId: ws,
+      userId,
+      provider: "github",
+      appId: "424242",
+      privateKey: await appKey,
+      installationId: "77",
+      ownerType: "user",
+      by,
+    });
+  /** GitHub as an app sees it: no user behind an installation token, and `mint` for the rest. */
+  const github = (mint: () => Response): Answer =>
+    function answer({ url, method }) {
+      if (url.pathname.endsWith("/access_tokens")) return mint();
+      if (method === "GET" && url.pathname === "/app/installations/77") {
+        return Response.json({ account: { login: "acme-org" } });
+      }
+      return Response.json({ message: "Resource not accessible by integration" }, { status: 403 });
+    };
+  const minted = () => Response.json({ token: "ghs_minted", expires_at: null }, { status: 201 });
+
+  test("an app connection that can mint works, and is its installation's", async () => {
+    const { service } = perch(github(minted));
+    const row = await install(service);
+    expect(row.metadata.account).toBe("acme-org");
+    expect(await service.test(row)).toEqual({ account: "acme-org", scopes: [] });
+    expect((await read(row.id)).status).toBe("active");
+  }, 30_000);
+
+  test("an app is refused by a no, not by a line that dropped, and works again when it does", async () => {
+    let mint: () => Response = minted;
+    const { service } = perch(github(() => mint()));
+    const row = await install(service);
+    const state = async (now: () => Response) => {
+      mint = now;
+      await service.tokenFor(await read(row.id)).catch(() => undefined);
+      return (await read(row.id)).status;
+    };
+    const dropped = () => {
+      throw new Error("ECONNRESET");
+    };
+    expect(await state(dropped)).toBe("unreachable");
+    expect(await state(minted)).toBe("active");
+    const tooMany = () =>
+      Response.json({ message: "slow down" }, { status: 403, headers: { "retry-after": "60" } });
+    expect(await state(tooMany)).toBe("unreachable");
+    expect(await state(() => new Response("gone", { status: 404 }))).toBe("invalid");
+    expect(await state(dropped)).toBe("invalid");
+    expect(await state(minted)).toBe("active");
+  }, 30_000);
+
+  test("a token endpoint that is down is not a refusal, and a session gets the connection anyway", async () => {
+    let answer: () => Response = () => new Response("down", { status: 503 });
+    const { service } = perch(() => answer());
+    const due = (expiresInMs: number) =>
+      signedIn({
+        provider: "supabase",
+        kind: "mcp_oauth",
+        pair: { access: "old", refresh: "refresh-1" },
+        expiresInMs,
+        metadata: { clientId: "c", lane: "cimd", tokenEndpoint: "https://auth.example.test/token" },
+      });
+    const row = await due(-1_000);
+    await expect(service.tokenFor(row)).rejects.toThrow(/503/);
+    expect((await read(row.id)).status).toBe("unreachable");
+    // A token with some life left in it is used for as long as it has.
+    expect(await service.tokenFor(await due(30_000))).toBe("old");
+
+    const sessionId = crypto.randomUUID();
+    await booted.mcp.grantSession({ workspaceId: ws, userId, sessionId });
+    expect((await service.grants(row.id)).map((one) => one.subjectId)).toEqual([sessionId]);
+
+    answer = () => Response.json({ access_token: "new", expires_in: 3600 });
+    expect(await service.tokenFor(await read(row.id))).toBe("new");
+    expect((await read(row.id)).status).toBe("active");
+
+    // Atlassian and GitHub each say no their own way.
+    for (const no of [
+      () => Response.json({ error: "invalid_grant" }, { status: 403 }),
+      () => Response.json({ error: "bad_refresh_token" }),
+    ]) {
+      answer = no;
+      const refused = await due(-1_000);
+      await expect(service.tokenFor(refused)).rejects.toThrow(/invalid_grant|bad_refresh_token/);
+      expect((await read(refused.id)).status).toBe("invalid");
+    }
+  }, 30_000);
+
+  test("a sign-in that ran out with nothing to renew it is said to have", async () => {
+    const { service, sent } = perch(() => Response.json({}));
+    const row = await signedIn({
+      provider: "netlify",
+      kind: "oauth2",
+      pair: { access: "yesterday" },
+      expiresInMs: -1_000,
+    });
+    await expect(service.tokenFor(row)).rejects.toThrow(/run out/);
+    expect((await read(row.id)).status).toBe("expired");
+    expect(sent).toEqual([]);
+  }, 30_000);
+
+  /** An MCP server that takes one token, and a REST API that takes none of its tokens. */
+  function server(token: string, host: string): Answer {
+    return ({ url, method, authorization, body }) => {
+      if (url.host !== host) return Response.json({ message: "who?" }, { status: 401 });
+      if (authorization !== `Bearer ${token}`) return new Response("no", { status: 401 });
+      if (method !== "POST") return new Response(null, { status: 405 });
+      const asked = JSON.parse(body) as { id?: number; method: string };
+      if (asked.id === undefined) return new Response(null, { status: 202 });
+      const result =
+        asked.method === "initialize"
+          ? {
+              protocolVersion: "2025-06-18",
+              capabilities: { tools: {} },
+              serverInfo: { name: "stand-in", version: "1" },
+            }
+          : { tools: [{ name: "list_projects", inputSchema: { type: "object" } }] };
+      return Response.json({ jsonrpc: "2.0", id: asked.id, result });
+    };
+  }
+
+  test("a sign-in at an MCP server is tested there, and its token goes nowhere else", async () => {
+    const metadata = { clientId: "c", lane: "dcr", mcpUrl: "https://mcp.example.test/mcp" };
+    const pair = { access: "mcp-only-token" };
+    const { service, sent } = perch(server("mcp-only-token", "mcp.example.test"));
+    const row = await signedIn({ provider: "supabase", kind: "mcp_oauth", pair, metadata });
+    await service.test(row);
+    expect((await read(row.id)).status).toBe("active");
+    expect(new Set(sent.map((one) => one.url.host))).toEqual(new Set(["mcp.example.test"]));
+
+    // The server itself saying no is a no.
+    const other = perch(server("another-token", "mcp.example.test"));
+    await expect(other.service.test(row)).rejects.toMatchObject({ status: 502 });
+    expect((await read(row.id)).status).toBe("invalid");
+
+    // Nor does anything else that needs the provider's own API get it: a deploy, a push.
+    const before = sent.length;
+    const elsewhere = await signedIn({ provider: "vercel", kind: "mcp_oauth", pair, metadata });
+    await expect(service.apiToken(elsewhere)).rejects.toMatchObject({ status: 422 });
+    const forge = await signedIn({ provider: "github", kind: "mcp_oauth", pair, metadata });
+    await expect(
+      service.repositoryToken(forge, "https://github.com/o/r.git"),
+    ).rejects.toMatchObject({ status: 422 });
+    // Nor when nobody told the project where its repository is, and it is not one to pick for git.
+    await expect(service.gitCredential(forge, null, "r", "push")).rejects.toMatchObject({
+      status: 422,
+    });
+    expect(service.hostsRepositories(forge)).toBe(false);
+    expect(sent.length).toBe(before);
+    // The provider's own server with parameters on its address is still the provider's.
+    const own = { ...metadata, mcpUrl: "https://mcp.vercel.com/?project=nest" };
+    const narrowed = await signedIn({ provider: "vercel", kind: "mcp_oauth", pair, metadata: own });
+    expect(await service.apiToken(narrowed)).toBe("mcp-only-token");
+  }, 30_000);
+
+  /** A GitHub that keeps one grant per person and app, with every token of it, as the real one does. */
+  function grants() {
+    const live = new Set<string>();
+    let n = 0;
+    const answer: Answer = ({ method, url, authorization, body }) => {
+      if (url.pathname === "/login/oauth/access_token") {
+        n += 1;
+        live.add(`gho_${n}`);
+        return Response.json({ access_token: `gho_${n}`, scope: "repo,read:org" });
+      }
+      if (method === "DELETE") {
+        const { access_token } = JSON.parse(body) as { access_token: string };
+        if (url.pathname.endsWith("/grant")) live.clear();
+        else live.delete(access_token);
+        return new Response(null, { status: 204 });
+      }
+      return live.has((authorization ?? "").replace("Bearer ", ""))
+        ? Response.json({ login: "una" })
+        : Response.json({ message: "Bad credentials" }, { status: 401 });
+    };
+    return answer;
+  }
+
+  /** Signs in the way the browser does, and hands back the row. */
+  async function signIn(service: ConnectionsService, ownerType: "user" | "workspace") {
+    const who = { workspaceId: ws, userId };
+    const { state } = await service.startOAuth({ ...who, provider: "github", ownerType });
+    return await service.finishOAuth({ state, code: "c", provider: "github", userId, meta: {} });
+  }
+
+  test("a registered app is listed without its secret, keeps it, and can be removed", async () => {
+    const at = `/api/workspaces/${ws}/oauth-clients`;
+    const save = async (json: Record<string, unknown>) =>
+      (await call(at, una, { method: "POST", json: { provider: "jira", ...json } })).status;
+    const listed = async () => {
+      const { text, body } = await call(at, una);
+      expect(text).not.toContain("jira-secret");
+      const { clients } = body as { clients: { provider: string }[] };
+      return clients.filter((one) => one.provider === "jira");
+    };
+    const told: unknown[] = [];
+    const stop = booted.bus.subscribe("workspace.updated", (event) => {
+      told.push(event.payload.changes);
+    });
+    expect(await listed()).toEqual([]);
+    expect(await save({ client_id: "app-1", client_secret: "jira-secret" })).toBe(201);
+    const app = { provider: "jira", client_id: "app-1", has_secret: true, instance: false };
+    expect(await listed()).toMatchObject([app]);
+    // An empty box means that nobody typed the secret, not that there is none any more.
+    expect(await save({ client_id: "app-1" })).toBe(201);
+    expect(await listed()).toMatchObject([app]);
+    // Another app has a secret of its own, or none.
+    expect(await save({ client_id: "app-2" })).toBe(201);
+    expect(await listed()).toMatchObject([{ client_id: "app-2", has_secret: false }]);
+    expect(await save({ client_id: "app-2", client_secret: "sec\u200bret" })).toBe(422);
+    const remove = async () => (await call(`${at}/jira`, una, { method: "DELETE" })).status;
+    expect(await remove()).toBe(204);
+    expect(await listed()).toEqual([]);
+    expect(await remove()).toBe(404);
+    expect(told).toEqual(Array.from({ length: 4 }, () => ["oauth_clients"]));
+    stop();
+  }, 30_000);
+
+  test("removing one sign-in leaves the others alive at the provider", async () => {
+    const { service, sent } = perch(grants());
+    await service.registerApp({
+      workspaceId: ws,
+      provider: "github",
+      clientId: "gh-app",
+      clientSecret: "gh-secret",
+      by,
+    });
+    const shared = await signIn(service, "workspace");
+    const own = await signIn(service, "user");
+    expect(own.scopes).toEqual(["repo", "read:org"]);
+    const handedBack = () =>
+      sent.filter((one) => one.method === "DELETE").map((one) => one.url.pathname);
+    await service.remove(own, by);
+    expect(handedBack()).toEqual(["/applications/gh-app/token"]);
+    await service.test(shared);
+    // With the last one goes what the person allowed the app at GitHub.
+    await service.remove(shared, by);
+    expect(handedBack().at(-1)).toBe("/applications/gh-app/grant");
+  }, 30_000);
+
+  test("a sign-in that fails says why, to the person and in the log", async () => {
+    const { service, log } = perch(() =>
+      Response.json({ error: "invalid_client" }, { status: 401 }),
+    );
+    const failed = await signIn(service, "user").catch((error: unknown) => error);
+    expect(failed).toMatchObject({ status: 422 });
+    expect(String(failed)).toContain("invalid_client");
+    const lines = log().trim().split("\n");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("invalid_client");
+    expect(lines[0]).not.toContain("gh-secret");
+  }, 30_000);
+
+  test("somebody who leaves takes their own logins with them, at the provider as well", async () => {
+    const { service, sent } = perch(() => new Response(null, { status: 200 }));
+    const stop = service.start();
+    const leaver = await signUp("Lee", `lee-state-${Date.now()}@perch.test`);
+    const db = booted.db.db;
+    const theirs = async (ownerType: "user" | "workspace", refresh: string) =>
+      await insertConnection(db, {
+        workspaceId: ws,
+        ownerType,
+        ownerId: leaver.id,
+        provider: "supabase",
+        kind: "mcp_oauth",
+        ciphertext: await booted.vault.encrypt(
+          JSON.stringify({ access: "a", refresh }),
+          `connection:${ws}`,
+        ),
+        scopes: [],
+        expiresAt: null,
+        metadata: { clientId: "c", revocationEndpoint: "https://auth.example.test/revoke" },
+      });
+    await insertMembership(db, { workspaceId: ws, userId: leaver.id, role: "admin" });
+    const own = await theirs("user", "lees-own");
+    const team = await theirs("workspace", "the-teams");
+    expect(await service.connectionFor(ws, leaver.id, own.id)).not.toBeNull();
+    await removeMember(db, booted.bus, { workspaceId: ws, userId: leaver.id, by });
+    await service.settled();
+    expect(await getConnection(db, own.id)).toBeNull();
+    expect((await getConnection(db, team.id))?.status).toBe("active");
+    const returned = () => sent.map((one) => new URLSearchParams(one.body).get("token"));
+    expect(returned()).toEqual(["lees-own"]);
+    stop();
+
+    // One that was there from before, or that nobody heard the removal of: of no use meanwhile, and
+    // gone with the next start.
+    const missed = await theirs("user", "missed");
+    expect(await service.connectionFor(ws, leaver.id, missed.id)).toBeNull();
+    await service.forgetLeavers();
+    await service.settled();
+    expect(await getConnection(db, missed.id)).toBeNull();
+    expect(returned()).toEqual(["lees-own", "missed"]);
+    expect(await count()).toBeGreaterThan(0);
+  }, 30_000);
+
+  test("what becomes of somebody's own connection is told to them and to nobody else", async () => {
+    const heard: { topics: string[]; type: string }[] = [];
+    const stop = booted.bus.subscribe("*", (event) => {
+      if (/^(connection|tools)\./.test(event.type)) heard.push(event);
+    });
+    const { service } = perch(server("sbp_token", "mcp.example.test"));
+    const make = async (ownerType: "user" | "workspace") =>
+      await insertConnection(booted.db.db, {
+        workspaceId: ws,
+        ownerType,
+        ownerId: userId,
+        provider: "linear",
+        kind: "token",
+        ciphertext: await booted.vault.encrypt("lin_api_1", `connection:${ws}`),
+        scopes: [],
+        expiresAt: null,
+        metadata: {},
+      });
+    const everything = async (ownerType: "user" | "workspace") => {
+      heard.length = 0;
+      const token = "lin_api_1234567890";
+      const who = { workspaceId: ws, userId };
+      await service.addToken({ ...who, provider: "linear", token, ownerType, by });
+      const row = await make(ownerType);
+      const session = { subjectType: "session" as const, subjectId: crypto.randomUUID() };
+      const given = { connection: row, ...session, grantedBy: userId, shared: false, by };
+      const grant = await service.grant(given);
+      await service.revoke(row, grant.id, by);
+      await booted.mcp
+        .call({ connection: row, allowList: [], tool: "t", args: {}, by, callerId: userId })
+        .catch(() => undefined);
+      await service.remove(row, by);
+      expect(heard.map((one) => one.type)).toEqual([
+        "connection.created",
+        "connection.grant_added",
+        "connection.grant_removed",
+        "tools.called",
+        "connection.revoked",
+      ]);
+      return [...new Set(heard.flatMap((one) => one.topics))];
+    };
+    expect(await everything("user")).toEqual([`inbox:${userId}`]);
+    expect(await everything("workspace")).toEqual([`ws:${ws}`]);
+    stop();
+  }, 30_000);
 });

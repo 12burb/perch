@@ -110,7 +110,7 @@ beforeAll(async () => {
         if (auth !== `Bearer ${PAT}`) return Response.json({ message: "no" }, { status: 401 });
         return Response.json({ login: "octocat" });
       }
-      if (url.pathname === "/v2/user") return Response.json({ user: accountName });
+      if (url.pathname === "/v2/user") return Response.json({ user: { username: accountName } });
       if (url.pathname !== "/mcp") return Response.json({ message: "no" }, { status: 404 });
       if (upstreamStatus !== 200) return new Response("not now", { status: upstreamStatus });
       seenBodies.push(await request.clone().text());

@@ -9319,6 +9319,89 @@ none of its own to remove.
 `apps/web/test/connection-grants.test.tsx`. By hand, a tool that took 320
 seconds against a stand-in over HTTP, which came back with its result.
 
+## ADR-0222: A connection's state is what the provider said, its owner's is theirs alone, and a key that opens nothing starts nothing
+
+**Status:** accepted; amends ADR-0009, ADR-0082, ADR-0105, ADR-0127, ADR-0150 and ADR-0173, extends ADR-0198 and ADR-0199 · **Task:** code review, connections and vault · **Spec:** §1.6, §3.5, §5.3, §5.5, §6 (`connections`), §7.1, §7.7, §8
+
+**Context.** A connection had two states that matter, and any trouble at all led to the second: a provider
+that was down for a minute, a test that asked the wrong server, a GitHub App whose tokens speak as no user.
+New sessions leave a refused connection out, so a wrong word there took tools away. In the same way the
+parts of the on-behalf-of rule had each been built, and no path led through them. And nothing compared the
+master key with what it is for.
+
+**Decision.**
+
+- **The state is the provider's last word.** `invalid` only for a no to the credential: 400, 401 or 403
+  from a token endpoint or a test call (a 403 that says "too often" is not one), 401, 403 or 404 when an
+  installation token is asked for, and 401 from the MCP server a sign-in was made at. `unreachable`, a new
+  value of `connections.status`, is everything else that is not an answer; it never replaces a refusal, and
+  such a connection is used and granted to sessions as before. `expired` is a sign-in that ran out with
+  nothing to renew it: Perch says so instead of sending a dead token. What works makes it `active`.
+- **Test asks whoever the credential is for.** An app is asked for a token, and GitHub, as the app, whose
+  installation it is. A sign-in's MCP server is asked for its tools. Everything else goes to the manifest's
+  `test_path`; without one nothing is called and the row is not `testable`.
+- **A token signed in for at a typed server is that server's alone** (RFC 8707). `apiToken` is the door for
+  the provider's REST API and refuses one, so a deploy, a push and a pull request do too, and no bot picks
+  such a connection to push with. The provider's own
+  server with parameters behind it is still the provider's: they ask the same server for less.
+- **`token_scheme` is about pasted tokens**, and has `bot` for Discord. What a sign-in gets goes behind
+  `Bearer`, unless the manifest names a header of the provider's own. `ok_field` is for a provider that says
+  no with a 200. `oauth.refresh` is for the reader: a refresh token that is sent is kept.
+- **A token is looked at before there is a request.** Visible ASCII, or it is a 422 that does not repeat it.
+  Bun's error for a header it cannot send quotes the header, so no such request is made; one stored before is
+  refused with a fixed sentence. Of a token endpoint's refusal only the protocol's error code is repeated.
+- **What is done with somebody's own connection is told on `inbox:<owner>`**, which is that person's topic
+  already, and not on the workspace's: `connection.*`, `tools.called`, and the two events of somebody's own
+  model key. A topic of its own kind would have been the same people. The page that shows the inbox passes
+  over them.
+- **It goes when its owner does.** `member.removed` takes the rows at once; handing the tokens back to the
+  provider follows and nobody waits for it. At start Perch looks for any that are left, which is also how
+  those of people who left before this version go. `connectionFor` asks for the membership in between.
+- **Removing a GitHub sign-in ends its own token** (`DELETE /applications/{id}/token`) while another one to
+  the same account is kept, and the whole grant with the last. An account that is not known counts as the same.
+- **Whose turn it is decides, not the flag alone.** Somebody's own connection is good in a bot for the
+  person the run acts for (ADR-0198, handed on by a tag as there). `obo: false` is only for the owner's own
+  private bot, and adds its schedules and webhooks; it is asked at each use, so a bot that was shared since is out until the grant is given again. A tool
+  of such a connection that needs a yes takes it from the owner only.
+- **A grant given again keeps what it is not told about**; `null` takes a limit away. `connection.grant_added`
+  has the limits that came of it. `channels` for anything but a bot is a 422. A bot's spec that names a
+  provider means the first connection of it that the bot was granted.
+- **Perch does not start on a master key that opens nothing here.** Every ciphertext has its key's id, so one
+  query a table answers it (a model key removed from under a brain leaves an empty one, which needs none). The laptop's new key is written after that look, not before. Some that open and
+  some that do not is a mixture that an earlier version could make, and starts, with the others marked.
+  `PERCH_MASTER_KEY_LOST=on` says the key is gone: its id is kept as given up, connections and model keys it
+  sealed are marked, the deploy key and the push key are made again when next needed, and nothing is deleted.
+- **Additive to §7.1:** `GET` and `DELETE …/oauth-clients`, `GET …/connections/{id}/tools`, and `testable` on
+  a connection. An app saved again without its secret keeps it while the client id is the same. That the apps
+  changed is `workspace.updated {changes: ["oauth_clients"]}`, as the deploy key's change is.
+
+**Rejected.** Keeping the state to the four values and an "unreachable since" beside it: every reader would
+have to know that both count. Marking a pasted token invalid when an MCP server refuses it: the provider's
+REST API may go on taking it. Treating an answer without an account as a refusal: Notion's bots may have no
+name. Deleting what a lost key sealed: keys are found again.
+
+**Not built.**
+
+- Spec §3.5 wants shared bots' Supabase connections to be one project, read only, by default. The address for
+  it can be signed in to now, and docs/connections.md gives it; Perch neither asks for the project nor adds
+  the parameters by itself.
+- Lending a workspace connection to a person's session has no button. It is a REST call, as docs/mcp-gateway.md
+  says.
+- A change of state publishes no event yet (`connection.failed`), so an open page shows it when it asks again.
+- Nobody's own model keys are removed when they leave: they cannot be used from then on.
+
+**Where the providers' rules are from.** Their documentation sites could not be opened from where this was
+written. GitHub's (what a grant deletion takes with it, `/token` beside it, that an installation is asked for
+as the app) and Notion's (`refresh_token`) are from their own published packages, `owner=user` is from arctic;
+Atlassian's `read:me`, Linear's day-long tokens and their bearer, and Supabase's parameters are from search
+results that quote the documentation. Slack's 200 with `ok: false`, Discord's `Bot`, GitHub's 403 at `/user`
+for an installation and Vercel's `user.username` are from knowledge. None was tried against the provider.
+
+**Evidence.** `apps/api/test/connections-oauth.test.ts`, `bots-mcp.test.ts`, `restart.test.ts`,
+`seed-connectors.test.ts`, `brains.test.ts`; `packages/connect/test/connect.test.ts`, `manifests.test.ts`,
+`discovery.test.ts`; `packages/gateway/test/catalog.test.ts`, `embeddings.test.ts`;
+`apps/web/test/connection-grants.test.tsx`; `apps/cli/test/laptop.test.ts`; `e2e/connections.e2e.ts`.
+
 ## ADR-0224: What the settings promise is done in every mode, a restore is whole or not at all, and one list says which names are Perch's
 
 **Status:** accepted · **Task:** code review, platform · **Spec:** §1.6, §3.1, §6, §7.1, §8, §9.1 · **Amends:** ADR-0057, ADR-0067, ADR-0093, ADR-0150, ADR-0172, ADR-0175, ADR-0177

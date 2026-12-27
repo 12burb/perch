@@ -10,6 +10,23 @@
  */
 import { createHash } from "node:crypto";
 
+/** Just enough of MCP for a client to connect and ask what there is: no session and no stream. */
+async function answer(request: Request): Promise<Response> {
+  if (request.method !== "POST") return new Response(null, { status: 405 });
+  const asked = (await request.json()) as { id?: number; method: string };
+  if (asked.id === undefined) return new Response(null, { status: 202 });
+  const tool = (name: string) => ({ name, inputSchema: { type: "object" } });
+  const result =
+    asked.method === "initialize"
+      ? {
+          protocolVersion: "2025-06-18",
+          capabilities: { tools: {} },
+          serverInfo: { name: "stand-in", version: "1" },
+        }
+      : { tools: [tool("list_tables"), tool("execute_sql")] };
+  return Response.json({ jsonrpc: "2.0", id: asked.id, result });
+}
+
 export type StandInMcp = {
   /** The MCP endpoint itself: the resource a token is minted for. */
   mcpUrl: string;
@@ -175,7 +192,7 @@ export function startStandInMcp(options: StandInMcpOptions = {}): StandInMcp {
       if (url.pathname === "/mcp") {
         const bearer = request.headers.get("authorization");
         if (bearer === `Bearer ${accessToken}`) {
-          return Response.json({ ok: true }, { headers: OK });
+          return await answer(request);
         }
         return new Response("unauthorized", {
           status: 401,

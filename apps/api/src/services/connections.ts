@@ -21,20 +21,29 @@ import {
   callbackUrl,
   chooseClient,
   clientMetadata,
+  DiscoveryError,
   deleteGitHubGrant,
   exchangeCode,
   exchangeCodeAt,
   type FetchLike,
   GitHubAppError,
   gitOriginsOf,
+  installationAccount,
   installationToken,
+  listUpstreamTools,
   type Manifest,
+  McpError,
+  mcpTokenHeaders,
   mcpUrlOf,
+  OAuthError,
+  openUpstream,
   parseManifest,
   protectedResource,
   type RegistrationLane,
   refreshTokens,
+  refusalStatus,
   revokeToken,
+  sendable,
   startAuthorization,
   startAuthorizationAt,
   tokenHeaders,
@@ -72,19 +81,26 @@ import {
   requireReachable,
   sameUrl,
 } from "../net/outbound.ts";
+import { getBot } from "../repos/bots.ts";
 import {
   allConnections,
   deleteConnection,
   deleteGrant,
+  deleteOauthClient,
   findGrant,
   findOauthClient,
   getConnection,
+  hasSiblingSignIn,
   insertConnection,
+  leaversConnections,
   listConnections,
   listGrants,
+  listOauthClients,
   markRefreshed,
   nameConnectionServer,
+  personalConnections,
   setConnectionStatus,
+  topicsOf,
   updateConnectionSecret,
   upsertGrant,
   upsertOauthClient,
@@ -92,6 +108,7 @@ import {
 import { findRunnerByLink } from "../repos/runners.ts";
 import { findMembership } from "../repos/workspaces.ts";
 import { decryptDeployKey } from "./deploy-keys.ts";
+import { toolFailure } from "./mcp.ts";
 
 export type ConnectionsDeps = {
   db: Db;
@@ -155,6 +172,8 @@ export type ConnectionView = {
   account: string | null;
   /** The last few characters of a pasted token, so two are tellable apart. Never the whole thing. */
   hint: string | null;
+  /** Whether Test has anything to ask: some providers have no call that proves a pasted token. */
+  testable: boolean;
   expiresAt: string | null;
   createdAt: string;
 };
@@ -185,17 +204,47 @@ const tokenPairSchema = z.object({
 });
 type TokenPair = z.infer<typeof tokenPairSchema>;
 
+function hasRunOut(row: Connection): boolean {
+  return row.expiresAt !== null && row.expiresAt.getTime() <= Date.now();
+}
+
 /** Whether a token is close enough to expiry to be swapped before it is used. */
 function dueForRefresh(row: Connection): boolean {
   const expires = row.expiresAt?.getTime();
   return expires !== undefined && expires - Date.now() <= REFRESH_SKEW_MS;
 }
 
+/** How long Test waits for a provider. */
+const TEST_MS = 15_000;
+
+/** What is said of a token that no header can carry. Never the token. */
+const UNSENDABLE =
+  "this token has a space, a line break or an invisible character in it that no request can carry; copy it again";
+
+/**
+ * Whether an error is the provider's no to the credential. Anything else says nothing about it: the
+ * provider was down, or slow, or had been asked too often.
+ */
+function isRefusal(error: unknown): boolean {
+  if (error instanceof PerchError) return error.details?.reason === "refused";
+  const status = (...refused: number[]) =>
+    refused.includes((error as { status?: number }).status ?? 0);
+  // An installation that was taken away is not there any more, and that is as final as a no.
+  if (error instanceof GitHubAppError) return status(401, 403, 404);
+  if (error instanceof OAuthError) return status(400, 401, 403);
+  return error instanceof McpError && status(401);
+}
+
+/** What Slack calls its own trouble, where any other `error` is about the token or its owner. */
+const UNWELL = /internal|unavailable|timeout|ratelimited|fatal/;
+
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
   return true;
 }
+
+const SYSTEM: ActorContext = { actor: { type: "system" }, meta: {} };
 
 /** What git is given of a connection, for one clone or one push. */
 export type GitCredential = {
@@ -220,6 +269,8 @@ export class ConnectionsService {
   private readonly pending = new Map<string, Pending>();
   /** Refreshes in flight, by connection id: one at a time per connection (ADR-0173). */
   private readonly refreshing = new Map<string, Promise<string | null>>();
+  /** What is being handed back to its provider after the row is gone. */
+  private readonly handingBack = new Set<Promise<void>>();
 
   constructor(private readonly deps: ConnectionsDeps) {
     // The ones this build ships, then any this instance was given a directory of. A manifest that
@@ -233,6 +284,42 @@ export class ConnectionsService {
         deps.log.error({ err: error, connector: id }, "a connector manifest could not be read");
       }
     }
+  }
+
+  /**
+   * What somebody connected as themselves goes when they do (ADR-0199). Returns the way to stop.
+   */
+  start(): () => void {
+    return this.deps.bus.subscribe("member.removed", async ({ payload, actor, meta }) => {
+      const { workspaceId, userId } = payload;
+      const by = { actor: actor ?? SYSTEM.actor, meta: meta ?? {} };
+      await this.forget(await personalConnections(this.deps.db, workspaceId, userId), by);
+    });
+  }
+
+  /** The same for a removal that nobody was there to hear. */
+  async forgetLeavers(): Promise<void> {
+    const rows = await leaversConnections(this.deps.db);
+    if (rows.length === 0) return;
+    await this.forget(rows, SYSTEM);
+    this.deps.log.info({ connections: rows.length }, "connections of people who left removed");
+  }
+
+  /**
+   * Gone here at once, and handed back to the provider without anybody waiting for that: whoever
+   * removed the person has no use for how long somebody else's servers take.
+   */
+  private async forget(rows: Connection[], by: ActorContext): Promise<void> {
+    for (const row of rows) await this.drop(row, by);
+    for (const row of rows) {
+      const work = this.handBack(row).finally(() => this.handingBack.delete(work));
+      this.handingBack.add(work);
+    }
+  }
+
+  /** Resolves when nothing is being handed back any more. */
+  async settled(): Promise<void> {
+    await Promise.all(this.handingBack);
   }
 
   /** Every provider this instance can connect to. */
@@ -272,6 +359,7 @@ export class ConnectionsService {
       status: row.status,
       account: row.metadata.account ?? null,
       hint: row.metadata.hint ?? null,
+      testable: this.testable(row),
       expiresAt: row.expiresAt?.toISOString() ?? null,
       createdAt: row.createdAt.toISOString(),
     };
@@ -280,7 +368,7 @@ export class ConnectionsService {
   /**
    * The paste lane (spec §3.5, "always available"): a personal access token or an API key. It is
    * checked against the provider before it is kept, so a typo is caught here rather than at the
-   * first clone.
+   * first clone. A provider with nothing to check it against (`testable`) is asked nothing.
    */
   async addToken(input: {
     workspaceId: string;
@@ -295,6 +383,7 @@ export class ConnectionsService {
     const manifest = this.manifest(input.provider);
     const token = input.token.trim();
     if (!token) throw PerchError.validation("a token connection needs a token");
+    if (!sendable(token)) throw PerchError.validation(UNSENDABLE, { field: "token" });
     if (
       manifest.token_prefix.length > 0 &&
       !manifest.token_prefix.some((prefix: string) => token.startsWith(prefix))
@@ -305,7 +394,7 @@ export class ConnectionsService {
       });
     }
     await this.checkOverrides(manifest, input);
-    const checked = await this.check(manifest, token, input.apiBase);
+    const checked = await this.check(manifest, token, "pasted", input.apiBase);
     return this.store({
       ...input,
       kind: "token",
@@ -346,9 +435,8 @@ export class ConnectionsService {
     if (!secret.appId) throw PerchError.validation("an app connection needs the app id");
     await this.checkOverrides(manifest, input);
     // Minting once proves the key, the app id, and the installation all line up before it is kept.
-    let minted: { token: string; expiresAt: Date };
     try {
-      minted = await installationToken({
+      await installationToken({
         appId: secret.appId,
         privateKeyPem: secret.privateKey,
         installationId: input.installationId,
@@ -358,19 +446,22 @@ export class ConnectionsService {
     } catch (error) {
       throw this.upstream(error, manifest);
     }
-    const checked = await this.check(manifest, minted.token, input.apiBase).catch(() => ({
-      account: null,
-      scopes: [] as string[],
-    }));
+    const account = await installationAccount({
+      appId: secret.appId,
+      privateKeyPem: secret.privateKey,
+      installationId: input.installationId,
+      apiBase: apiBaseOf(manifest, input.apiBase),
+      fetch: this.restFetch(manifest, input.apiBase),
+    }).catch(() => null);
     return this.store({
       ...input,
       kind: "github_app",
       secret: JSON.stringify(secret),
-      scopes: checked.scopes,
+      scopes: [],
       expiresAt: null,
       metadata: {
         installationId: input.installationId,
-        ...(checked.account ? { account: checked.account } : {}),
+        ...(account ? { account } : {}),
         ...(input.apiBase ? { apiBase: input.apiBase } : {}),
         ...(input.mcpUrl ? { mcpUrl: input.mcpUrl } : {}),
       },
@@ -480,8 +571,11 @@ export class ConnectionsService {
       redirectUri: this.callback(pending.provider),
       code: input.code,
       codeVerifier: pending.codeVerifier,
+      fetcher: this.direct(),
+    }).catch((error: unknown) => {
+      throw this.refusedCode(manifest, error);
     });
-    const checked = await this.check(manifest, tokens.accessToken).catch(() => ({
+    const checked = await this.check(manifest, tokens.accessToken, "signed_in").catch(() => ({
       account: null,
       scopes: [] as string[],
     }));
@@ -501,6 +595,17 @@ export class ConnectionsService {
       metadata: checked.account ? { account: checked.account } : {},
       by,
     });
+  }
+
+  /**
+   * Why a sign-in came to nothing at the last step. The person is told on the page they come back
+   * to, and whoever runs this in the log: a client secret with a typo in it is theirs to put right.
+   */
+  private refusedCode(manifest: Manifest, error: unknown): PerchError {
+    this.deps.log.warn({ err: error, provider: manifest.id }, "a sign-in could not be finished");
+    return PerchError.validation(
+      `${manifest.name} did not finish the sign-in: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 
   /**
@@ -524,9 +629,7 @@ export class ConnectionsService {
       resource: mcp.resource,
       fetcher: mcp.override ? this.guarded() : this.direct(),
     }).catch((error: unknown) => {
-      throw PerchError.validation(
-        `${manifest.name} refused the code: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      throw this.refusedCode(manifest, error);
     });
     return this.store({
       workspaceId: pending.workspaceId,
@@ -621,6 +724,9 @@ export class ConnectionsService {
         }),
       ),
       fetcher,
+    }).catch((error: unknown) => {
+      if (error instanceof DiscoveryError) throw PerchError.validation(error.message);
+      throw error;
     });
     // The resource the token is asked for: the document's own spelling of it, which RFC 9728 has
     // already checked names the server asked about.
@@ -654,23 +760,65 @@ export class ConnectionsService {
     return { url: started.url, state: started.state, lane: choice.lane };
   }
 
-  /** The pre-registered lane (spec §3.5): an app this workspace registered with a provider. */
+  /**
+   * The pre-registered lane (spec §3.5): an app this workspace registered with a provider. Saving
+   * the same app again without its secret keeps the one it has, since every refresh needs it.
+   */
   async registerApp(input: {
     workspaceId: string;
     provider: string;
     clientId: string;
     clientSecret?: string;
+    by: ActorContext;
   }): Promise<OauthClient> {
     this.manifest(input.provider);
-    return upsertOauthClient(this.deps.db, {
-      workspaceId: input.workspaceId,
-      provider: input.provider,
-      clientId: input.clientId.trim(),
-      ciphertextSecret: input.clientSecret
-        ? await this.deps.vault.encrypt(input.clientSecret, AAD(input.workspaceId))
-        : null,
-      redirectUri: this.callback(input.provider),
+    const { workspaceId, provider } = input;
+    const clientId = input.clientId.trim();
+    const secret = input.clientSecret?.trim();
+    for (const [field, value] of [
+      ["client_id", clientId],
+      ["client_secret", secret],
+    ] as const) {
+      if (value !== undefined && !sendable(value)) {
+        throw PerchError.validation(
+          `the ${field} is empty, or has a space or an invisible character in it; copy it again`,
+          { field },
+        );
+      }
+    }
+    const before = (await this.apps(workspaceId)).find(
+      (one) => one.provider === provider && one.workspaceId === workspaceId,
+    );
+    const kept = before?.clientId === clientId ? before.ciphertextSecret : null;
+    const row = await upsertOauthClient(this.deps.db, {
+      workspaceId,
+      provider,
+      clientId,
+      ciphertextSecret: secret ? await this.deps.vault.encrypt(secret, AAD(workspaceId)) : kept,
+      redirectUri: this.callback(provider),
     });
+    await this.appsChanged(workspaceId, input.by);
+    return row;
+  }
+
+  /** The apps a sign-in here can use: the workspace's own, and the instance's behind them. */
+  apps(workspaceId: string): Promise<OauthClient[]> {
+    return listOauthClients(this.deps.db, workspaceId);
+  }
+
+  /** Forgets the workspace's app. What was signed in to through it can no longer be renewed. */
+  async forgetApp(workspaceId: string, provider: string, by: ActorContext): Promise<boolean> {
+    const gone = await deleteOauthClient(this.deps.db, workspaceId, provider);
+    if (gone) await this.appsChanged(workspaceId, by);
+    return gone;
+  }
+
+  private async appsChanged(workspaceId: string, by: ActorContext): Promise<void> {
+    await this.deps.bus.publish(
+      "workspace.updated",
+      { workspaceId, changes: ["oauth_clients"] },
+      by,
+    );
   }
 
   /** Forgets authorizations nobody came back from, so the map cannot grow without bound. */
@@ -685,8 +833,10 @@ export class ConnectionsService {
   async connectionFor(workspaceId: string, userId: string, id: string): Promise<Connection | null> {
     const row = await getConnection(this.deps.db, id);
     if (!row || row.workspaceId !== workspaceId) return null;
-    if (row.ownerType === "user" && row.ownerId !== userId) return null;
-    return row;
+    if (row.ownerType === "workspace") return row;
+    // Theirs while they are here: what leaves with them may still be on its way out.
+    if (row.ownerId !== userId) return null;
+    return (await findMembership(this.deps.db, workspaceId, userId)) ? row : null;
   }
 
   /**
@@ -694,9 +844,10 @@ export class ConnectionsService {
    * Postgres queue"; task 3.11). Null when nothing needed doing, which is the usual answer.
    *
    * It happens on use rather than on a timer: a connection nobody is using does not need a live
-   * token, and one that is being used gets a fresh one at the moment it matters. A refresh that
-   * fails marks the connection invalid and says so rather than handing back a token that will be
-   * refused by the provider a moment later.
+   * token, and one that is being used gets a fresh one at the moment it matters. A refresh the
+   * provider refuses marks the connection invalid and says so, rather than handing back a token that
+   * will be refused a moment later. One that got no answer marks it unreachable, and what is left of
+   * the old token's life is used.
    *
    * One refresh at a time per connection (ADR-0173): callers that arrive while one is running wait
    * for its answer instead of spending the same refresh token a second time — a provider that
@@ -753,7 +904,7 @@ export class ConnectionsService {
       await this.deps.bus.publish(
         "connection.refreshed",
         { workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider },
-        { actor: { type: "system" }, meta: {} },
+        { ...SYSTEM, topics: topicsOf(row) },
       );
       return tokens.accessToken;
     } catch (error) {
@@ -763,13 +914,14 @@ export class ConnectionsService {
       if (latest && !sameBytes(latest.ciphertext, row.ciphertext)) {
         return (await this.pairOf(latest)).access;
       }
-      // The provider said no: the connection needs somebody to sign in again, and a card that says
-      // "invalid" is more use than a call that fails a second later for a reason nobody sees.
-      await setConnectionStatus(this.deps.db, row.id, "invalid");
+      // When the provider said no, somebody has to sign in again, and a card that says so is more
+      // use than a call that fails a second later for a reason nobody sees.
+      await this.failed(row, error);
       this.deps.log.warn(
         { err: error, connectionId: row.id, provider: row.provider },
         "a connection could not be refreshed",
       );
+      if (!isRefusal(error) && !hasRunOut(row)) return pair.access;
       throw this.upstream(error, manifest);
     }
   }
@@ -809,7 +961,7 @@ export class ConnectionsService {
         fetcher: override ? this.guarded() : this.direct(),
       };
     }
-    if (row.kind === "oauth2" && manifest.oauth?.refresh) {
+    if (row.kind === "oauth2" && manifest.oauth) {
       const client = await findOauthClient(this.deps.db, row.workspaceId, row.provider);
       if (!client) return null;
       return {
@@ -841,48 +993,108 @@ export class ConnectionsService {
    * the vault, and it is never returned to a caller — only handed to the code making the request.
    */
   async tokenFor(row: Connection): Promise<string> {
+    const token = await this.currentToken(row);
+    // One kept from before that was asked when it was added.
+    if (!sendable(token)) throw PerchError.upstream(UNSENDABLE);
+    return token;
+  }
+
+  private async currentToken(row: Connection): Promise<string> {
     const manifest = this.manifest(row.provider);
     // Both OAuth kinds store the pair (`{ access, refresh }`); only the access token ever leaves.
     if (row.kind === "oauth2" || row.kind === "mcp_oauth") {
       const pair = await this.pairOf(row);
       const fresher = await this.refreshed(manifest, row, pair);
-      return fresher ?? pair.access;
+      if (fresher !== null || !hasRunOut(row)) return fresher ?? pair.access;
+      // Nothing to renew it with, or nobody to renew it as: the provider would only say no to it.
+      if (row.status !== "expired") await setConnectionStatus(this.deps.db, row.id, "expired");
+      throw PerchError.upstream(
+        `this ${manifest.name} sign-in has run out and cannot be renewed; connect it again in Settings, Connections`,
+        { reason: "expired" },
+      );
     }
     const secret = await this.secret(row);
     if (row.kind !== "github_app") return secret;
+    const app = this.installation(manifest, row, secret);
+    try {
+      const minted = await installationToken(app);
+      await this.worked(row);
+      return minted.token;
+    } catch (error) {
+      await this.failed(row, error);
+      throw this.upstream(error, manifest);
+    }
+  }
+
+  /** How GitHub is asked about an app connection's installation, as the app. */
+  private installation(manifest: Manifest, row: Connection, secret: string) {
     let app: AppSecret;
     try {
       app = JSON.parse(secret) as AppSecret;
     } catch {
       throw new PerchError("upstream_failed", "this connection could not be read", undefined, 502);
     }
-    const installation = row.metadata.installationId;
-    if (!installation) {
+    const installationId = row.metadata.installationId;
+    if (!installationId) {
       throw PerchError.validation("this app connection has no installation");
     }
-    try {
-      const minted = await installationToken({
-        appId: app.appId,
-        privateKeyPem: app.privateKey,
-        installationId: installation,
-        apiBase: apiBaseOf(manifest, row.metadata.apiBase),
-        fetch: this.restFetch(manifest, row.metadata.apiBase),
-      });
-      return minted.token;
-    } catch (error) {
-      await setConnectionStatus(this.deps.db, row.id, "invalid");
-      throw this.upstream(error, manifest);
-    }
+    return {
+      appId: app.appId,
+      privateKeyPem: app.privateKey,
+      installationId,
+      apiBase: apiBaseOf(manifest, row.metadata.apiBase),
+      fetch: this.restFetch(manifest, row.metadata.apiBase),
+    };
+  }
+
+  /** The provider took the credential just now, whatever it was thought to be worth before. */
+  async worked(row: Connection, account?: string | null): Promise<void> {
+    const named = account && account !== row.metadata.account ? account : undefined;
+    if (row.status === "active" && !named) return;
+    await setConnectionStatus(this.deps.db, row.id, "active", named);
+  }
+
+  /** It did not work, and the state says which of the two it was: a no, or no answer. */
+  async failed(row: Connection, error: unknown): Promise<void> {
+    await setConnectionStatus(this.deps.db, row.id, isRefusal(error) ? "invalid" : "unreachable");
+  }
+
+  /**
+   * The token for the provider's REST API. One that was signed in for at a server somebody typed is
+   * that server's alone (RFC 8707), and the provider in the manifest has no business seeing it.
+   */
+  async apiToken(row: Connection): Promise<string> {
+    this.assertForApi(row);
+    return this.tokenFor(row);
+  }
+
+  private assertForApi(row: Connection): void {
+    const manifest = this.manifest(row.provider);
+    const elsewhere = this.signedInElsewhere(manifest, row);
+    if (!elsewhere) return;
+    throw PerchError.validation(
+      `this connection was signed in to at ${elsewhere}, and its token is not sent to ${manifest.name} itself; connect ${manifest.name} for this`,
+      { reason: "signed_in_elsewhere" },
+    );
+  }
+
+  /** The host of the server somebody typed that this sign-in is for, when it is not the provider's. */
+  private signedInElsewhere(manifest: Manifest, row: Connection): string | null {
+    const typed = this.mcpOverride(manifest, row.metadata.mcpUrl);
+    if (row.kind !== "mcp_oauth" || !typed) return null;
+    const at = new URL(typed);
+    return sameUrl(`${at.origin}${at.pathname}`, manifest.mcp_url) ? null : at.host;
   }
 
   /**
    * The origins this connection's repositories are on: its manifest's `git_hosts`, or the host of
    * its own `api_base` when it has one. From the connection alone, never from a project: a
-   * project's `repo_url` is any member's to change.
+   * project's `repo_url` is any member's to change. None for a sign-in at a server somebody typed,
+   * whose token is for nothing else.
    */
   private gitOrigins(row: Connection): RemoteOrigin[] {
     const manifest = this.manifests.get(row.provider);
-    if (!manifest) return [];
+    if (!manifest || this.signedInElsewhere(manifest, row)) return [];
     return gitOriginsOf(manifest, this.apiOverride(manifest, row.metadata.apiBase)).flatMap(
       (one) => remoteOrigin(one) ?? [],
     );
@@ -909,6 +1121,7 @@ export class ConnectionsService {
     repoUrl: string,
     same: (a: RemoteOrigin, b: RemoteOrigin) => boolean,
   ): RemoteOrigin {
+    this.assertForApi(row);
     const { name } = this.manifest(row.provider);
     const origins = this.gitOrigins(row);
     if (origins.length === 0) {
@@ -1020,23 +1233,77 @@ export class ConnectionsService {
    */
   async repositoryToken(row: Connection, repoUrl: string): Promise<string> {
     this.repositoryAt(row, repoUrl, sameHost);
-    return this.tokenFor(row);
+    return this.apiToken(row);
   }
 
-  /** Does it still work? The manifest's test call, which is also what the card's Test button runs. */
+  /**
+   * Whether Test has anything to ask. An app is asked for a token and a sign-in's MCP server for its
+   * tools; a token that is only for the REST API needs a call there that proves one.
+   */
+  private testable(row: Connection): boolean {
+    if (row.kind === "github_app" || row.kind === "mcp_oauth") return true;
+    return this.manifests.get(row.provider)?.test_path !== undefined;
+  }
+
+  /**
+   * Does it still work? Asked of whoever the credential is for, the way that provider wants it, and
+   * what it says is what the connection's state says from then on. This is the card's Test button.
+   */
   async test(row: Connection): Promise<{ account: string | null; scopes: string[] }> {
     const manifest = this.manifest(row.provider);
-    const token = await this.tokenFor(row);
-    try {
-      const checked = await this.check(manifest, token, row.metadata.apiBase);
-      if (row.status !== "active") await setConnectionStatus(this.deps.db, row.id, "active");
-      return checked;
-    } catch (error) {
-      if (error instanceof PerchError && error.status === 502) {
-        await setConnectionStatus(this.deps.db, row.id, "invalid");
-      }
-      throw error;
+    if (!this.testable(row)) {
+      throw PerchError.validation(
+        `${manifest.name} has no call that proves a token, so there is nothing to test; it is checked the first time it is used`,
+      );
     }
+    const token = await this.tokenFor(row);
+    const known = row.metadata.account ?? null;
+    if (row.kind === "github_app") {
+      // Minting was the test, and says itself what came of it. Whose it is, is only asked.
+      const app = this.installation(manifest, row, await this.secret(row));
+      const account = await installationAccount(app).catch(() => null);
+      if (account && account !== known) await this.worked(row, account);
+      return { account: account ?? known, scopes: row.scopes };
+    }
+    try {
+      const signedIn = row.kind === "oauth2" ? "signed_in" : "pasted";
+      const checked =
+        row.kind === "mcp_oauth"
+          ? await this.checkServer(manifest, row, token)
+          : await this.check(manifest, token, signedIn, row.metadata.apiBase);
+      await this.worked(row, checked.account);
+      return { account: checked.account ?? known, scopes: checked.scopes };
+    } catch (error) {
+      await this.failed(row, error);
+      if (error instanceof PerchError) throw error;
+      throw toolFailure(error, { server: `${manifest.name}'s MCP server`, limitMs: TEST_MS });
+    }
+  }
+
+  /** Asks a connection's own MCP server for its tools, which is what its token is for. */
+  private async checkServer(
+    manifest: Manifest,
+    row: Connection,
+    token: string,
+  ): Promise<{ account: null; scopes: string[] }> {
+    const url = mcpUrlOf(manifest, row.metadata.mcpUrl);
+    if (!url) throw PerchError.validation(`${manifest.name} publishes no MCP server`);
+    const typed = this.mcpOverride(manifest, row.metadata.mcpUrl) !== null;
+    const client = await openUpstream({
+      url,
+      headers: mcpTokenHeaders(manifest, token),
+      fetch: outboundFetch({
+        policy: typed ? this.policy() : { allowPrivate: true },
+        transport: this.deps.fetch,
+        timeoutMs: TEST_MS,
+      }),
+    });
+    try {
+      await listUpstreamTools(client);
+    } finally {
+      void client.close().catch(() => undefined);
+    }
+    return { account: null, scopes: row.scopes };
   }
 
   /**
@@ -1047,6 +1314,9 @@ export class ConnectionsService {
    * spending somebody else's access without either of them saying so. Such a bot may use it only
    * on that person's behalf (`obo`), and only when they are the one who invoked it; anything shared
    * that wants more runs on a workspace connection, which is what admins grant explicitly.
+   *
+   * Granting again changes what is named and keeps the rest: a limit somebody set is taken away by
+   * saying so (`null`), never by somebody who did not know it was there.
    */
   async grant(input: {
     connection: Connection;
@@ -1058,12 +1328,22 @@ export class ConnectionsService {
     channels?: string[] | null;
     obo?: boolean;
     grantedBy: string;
-    /** Whether the subject is something more than one person can reach (a workspace-visible bot). */
+    /** Whether the subject is anything but the connection's owner's own private bot. */
     shared: boolean;
     by: ActorContext;
   }): Promise<ConnectionGrant> {
     const personal = input.connection.ownerType === "user";
-    const obo = input.obo ?? personal;
+    if (input.channels && input.subjectType !== "bot") {
+      throw PerchError.validation("only a bot's grant can be for some channels", {
+        field: "channels",
+      });
+    }
+    const { id } = input.connection;
+    const before = await findGrant(this.deps.db, id, input.subjectType, input.subjectId);
+    const kept = <T>(said: T | null | undefined, was: T | null | undefined) =>
+      said === undefined ? (was ?? null) : said;
+    // One from when the bot was its owner's alone is on their behalf now that others can ask it.
+    const obo = input.obo ?? ((personal && input.shared) || (before?.obo ?? personal));
     if (personal && input.shared && !obo) {
       throw PerchError.forbidden(
         "this connection is one person's; a shared bot may use it only on their behalf",
@@ -1080,9 +1360,9 @@ export class ConnectionsService {
       connectionId: input.connection.id,
       subjectType: input.subjectType,
       subjectId: input.subjectId,
-      allowedTools: input.allowedTools ?? null,
-      requiresPermission: input.requiresPermission ?? null,
-      channels: input.channels ?? null,
+      allowedTools: kept(input.allowedTools, before?.allowedTools),
+      requiresPermission: kept(input.requiresPermission, before?.requiresPermission),
+      channels: kept(input.channels, before?.channels),
       obo,
       grantedBy: input.grantedBy,
     });
@@ -1094,8 +1374,12 @@ export class ConnectionsService {
         grantId: row.id,
         subjectType: input.subjectType,
         subjectId: input.subjectId,
+        allowedTools: row.allowedTools ?? null,
+        requiresPermission: row.requiresPermission ?? null,
+        channels: row.channels ?? null,
+        obo: row.obo,
       },
-      input.by,
+      { ...input.by, topics: topicsOf(input.connection) },
     );
     return row;
   }
@@ -1114,16 +1398,18 @@ export class ConnectionsService {
           connectionId: connection.id,
           grantId,
         },
-        by,
+        { ...by, topics: topicsOf(connection) },
       );
     }
     return gone;
   }
 
   /**
-   * Whether this subject may use this connection right now (task 2.14). An `obo` grant is only good
-   * for the person the connection belongs to: a shared bot invoked by somebody else is refused,
-   * which is the rule §3.5 asks for, checked where it is used rather than only where it is given.
+   * Whether this subject may use this connection right now (task 2.14). Somebody's own connection is
+   * good for that person's turn: a bot invoked by anybody else is refused, which is the rule §3.5
+   * asks for, checked where it is used rather than only where it is given. The one exception is their
+   * own private bot when nobody invoked it (its schedule), if that is what they granted; a bot that
+   * has been shared since is not that any more, whatever the grant says.
    */
   async mayUse(input: {
     connection: Connection;
@@ -1151,7 +1437,7 @@ export class ConnectionsService {
       input.subjectId,
     );
     if (!granted) return { ok: false, reason: "this connection has not been granted to it" };
-    if (granted.obo && input.connection.ownerId !== input.invokedBy) {
+    if (input.connection.ownerType === "user" && !(await this.isTheirs(granted, input))) {
       return {
         ok: false,
         reason: "this connection is one person's, and they are not the one asking",
@@ -1167,30 +1453,50 @@ export class ConnectionsService {
     };
   }
 
+  /** Whether the use of somebody's own connection is their own. */
+  private async isTheirs(
+    granted: ConnectionGrant,
+    use: { connection: Connection; subjectId: string; invokedBy: string | null },
+  ): Promise<boolean> {
+    const { ownerId } = use.connection;
+    if (use.invokedBy !== null || granted.obo) return use.invokedBy === ownerId;
+    const bot = granted.subjectType === "bot" ? await getBot(this.deps.db, use.subjectId) : null;
+    return bot?.visibility === "private" && bot.ownerId === ownerId;
+  }
+
   /**
    * Disconnects: the tokens are handed back to the provider first (spec §3.5 "revoke on
    * disconnect"; ADR-0173), then forgotten here. Handing back is best effort — a provider that is
    * down, or names nowhere to revoke at, is logged — and the connection goes either way.
    */
   async remove(row: Connection, by: ActorContext): Promise<void> {
+    await this.handBack(row);
+    await this.drop(row, by);
+  }
+
+  private async drop(row: Connection, by: ActorContext): Promise<void> {
+    await deleteConnection(this.deps.db, row.id);
+    await this.deps.bus.publish(
+      "connection.revoked",
+      { workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider },
+      { ...by, topics: topicsOf(row) },
+    );
+  }
+
+  private async handBack(row: Connection): Promise<void> {
     await this.revokeUpstream(row).catch((error: unknown) => {
       this.deps.log.warn(
         { err: error, connectionId: row.id, provider: row.provider },
         "a connection's tokens could not be revoked at the provider",
       );
     });
-    await deleteConnection(this.deps.db, row.id);
-    await this.deps.bus.publish(
-      "connection.revoked",
-      { workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider },
-      { ...by, topics: [`ws:${row.workspaceId}`] },
-    );
   }
 
   /**
    * The provider's side of a disconnect. An MCP-lane connection revokes at the RFC 7009 endpoint
    * its authorization server named (discovered again for a connection made before it was kept); a
-   * GitHub OAuth-app connection deletes its grant through GitHub's API, as the registered app.
+   * GitHub OAuth-app connection deletes its grant through GitHub's API, as the registered app, or
+   * only its token while another connection is on the same grant.
    * Other OAuth providers' manifests name no revocation endpoint, so there is nothing to call.
    */
   private async revokeUpstream(row: Connection): Promise<void> {
@@ -1230,6 +1536,7 @@ export class ConnectionsService {
       clientId: registered.clientId,
       clientSecret: secret,
       accessToken: pair.access,
+      what: (await hasSiblingSignIn(this.deps.db, row)) ? "token" : "grant",
       fetcher: this.restFetch(manifest, row.metadata.apiBase),
     });
   }
@@ -1343,14 +1650,21 @@ export class ConnectionsService {
     return parsed.data;
   }
 
-  /** The manifest's test call. The token goes out in one header and appears nowhere else. */
+  /**
+   * The manifest's test call, when it has one. The token goes out in one header and appears nowhere
+   * else. What it throws says whether that was a refusal (`isRefusal`).
+   */
   private async check(
     manifest: Manifest,
     token: string,
+    how: "pasted" | "signed_in",
     apiBase?: string | null,
   ): Promise<{ account: string | null; scopes: string[] }> {
+    if (manifest.test_path === undefined) return { account: null, scopes: [] };
     const base = apiBaseOf(manifest, apiBase);
     const call = this.restFetch(manifest, apiBase);
+    const no = (reason: "refused" | "unreachable", said: string) =>
+      PerchError.upstream(said, { reason });
     let response: Response;
     try {
       response = await call(`${base}${manifest.test_path}`, {
@@ -1358,27 +1672,29 @@ export class ConnectionsService {
           accept: "application/json",
           "user-agent": "perch",
           // Which header, and behind which word, is the manifest's to say (task 3.11, task 3.25).
-          ...tokenHeaders(manifest, token),
+          ...tokenHeaders(manifest, token, how),
         },
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(TEST_MS),
       });
     } catch (error) {
-      throw new PerchError(
-        "upstream_failed",
-        `could not reach ${base}: ${error instanceof Error ? error.message : String(error)}`,
-        undefined,
-        502,
-      );
+      const why = error instanceof Error ? error.message : String(error);
+      throw no("unreachable", `could not reach ${base}: ${why}`);
     }
     if (!response.ok) {
-      throw new PerchError(
-        "upstream_failed",
+      // Cloudflare says a token is wrong with a 400. An address with nothing at it is no answer.
+      const refused = [400, 401, 403].includes(refusalStatus(response));
+      throw no(
+        refused ? "refused" : "unreachable",
         `${base} answered ${response.status} ${response.statusText}`.trim(),
-        undefined,
-        502,
       );
     }
-    const body = (await response.json().catch(() => null)) as unknown;
+    const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    if (manifest.ok_field && body?.[manifest.ok_field] !== true) {
+      const said = typeof body?.error === "string" ? body.error : "";
+      const why = /^[a-z_]{3,64}$/.test(said) ? `no: ${said}` : "something other than yes";
+      const unwell = body === null || UNWELL.test(said);
+      throw no(unwell ? "unreachable" : "refused", `${base} answered ${why}`);
+    }
     const account = accountFrom(manifest, body);
     // GitHub reports a token's scopes in a header; providers that do not simply have none to show.
     const scopes = (response.headers.get("x-oauth-scopes") ?? "")
@@ -1414,7 +1730,7 @@ export class ConnectionsService {
     await this.deps.bus.publish(
       "connection.created",
       { workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider },
-      { ...input.by, topics: [`ws:${row.workspaceId}`] },
+      { ...input.by, topics: topicsOf(row) },
     );
     return row;
   }

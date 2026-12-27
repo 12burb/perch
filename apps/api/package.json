@@ -14,6 +14,7 @@
     "./logging": "./src/logging.ts",
     "./jobs": "./src/jobs/workers.ts",
     "./services/backups": "./src/services/backups.ts",
+    "./services/sealed": "./src/services/sealed.ts",
     "./services/demo": "./src/services/demo.ts",
     "./services/swap": "./src/services/swap.ts",
     "./supervisor/volumes": "./src/supervisor/volumes.ts",

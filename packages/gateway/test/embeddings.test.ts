@@ -224,3 +224,11 @@ describe("embed", () => {
     await expect(failed).rejects.toThrow("that provider answered no embeddings");
   });
 });
+
+test("a key no request can carry is refused without quoting it", async () => {
+  const said = await failure(
+    embed({ provider: "openai", model: "m", input: ["hello"], apiKey: "sk-live-\u200bsecret" }),
+  );
+  expect(said.message).toMatch(/no request can carry/);
+  expect(said.message).not.toContain("secret");
+});

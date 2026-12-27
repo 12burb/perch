@@ -29,6 +29,7 @@ export type ModelProfileRow = components["schemas"]["ModelProfile"];
 export type CatalogModel = components["schemas"]["CatalogModel"];
 export type ProviderRow = components["schemas"]["Provider"];
 export type ConnectionRow = components["schemas"]["Connection"];
+export type ConnectionGrantRow = components["schemas"]["ConnectionGrant"];
 export type ConnectionProviderRow = components["schemas"]["ConnectionProvider"];
 export type ChannelRow = components["schemas"]["Channel"];
 export type ChannelMemberRow = components["schemas"]["ChannelMember"];
@@ -651,6 +652,36 @@ export function projectEnvQuery(workspaceId: string, projectId: string) {
         }),
       ).vars,
     enabled: workspaceId !== "" && projectId !== "",
+  });
+}
+
+/** The tools a connection's MCP server has, asked of the provider: what a grant can be limited to. */
+export function connectionToolsQuery(workspaceId: string, connectionId: string) {
+  return queryOptions({
+    queryKey: ["workspace", workspaceId, "connections", connectionId, "tools"],
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/api/workspaces/{ws}/connections/{id}/tools", {
+          params: { path: { ws: workspaceId, id: connectionId } },
+        }),
+      ).tools,
+    // One that has none, or cannot be reached, is not asked again and again behind a form.
+    retry: false,
+    staleTime: 60_000,
+  });
+}
+
+/** The apps registered with providers for signing in here, never their secrets. */
+export function oauthClientsQuery(workspaceId: string) {
+  return queryOptions({
+    queryKey: ["workspace", workspaceId, "oauth-clients"],
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/api/workspaces/{ws}/oauth-clients", {
+          params: { path: { ws: workspaceId } },
+        }),
+      ).clients,
+    enabled: workspaceId !== "",
   });
 }
 

@@ -10,7 +10,7 @@
  * and folded where it does not (ADR-0110). What matters for search is that every vector in a
  * column was made the same way, which `fit` guarantees.
  */
-import { baseUrlFor } from "./providers.ts";
+import { baseUrlFor, sendableKey, UNSENDABLE_KEY } from "./providers.ts";
 import { type CallUsage, NO_USAGE, settle, tokensIn } from "./usage.ts";
 
 /** Just enough of fetch to make a request; the global is assignable, and so is a test's stub. */
@@ -120,6 +120,7 @@ export async function embedCounted(
     accept: "application/json",
     "content-type": "application/json",
   };
+  if (request.apiKey && !sendableKey(request.apiKey)) throw new EmbeddingError(UNSENDABLE_KEY);
   if (request.apiKey) headers.authorization = `Bearer ${request.apiKey}`;
   let response: Response;
   try {

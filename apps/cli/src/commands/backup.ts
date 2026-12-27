@@ -63,7 +63,7 @@ function flagOn(value: string | undefined): boolean {
 }
 
 /** The key this data directory's instance runs with: PERCH_MASTER_KEY, or the generated file. */
-function instanceKey(layout: ReturnType<typeof laptopLayout>): string | null {
+export function instanceKey(layout: ReturnType<typeof laptopLayout>): string | null {
   const fromEnv = process.env.PERCH_MASTER_KEY?.trim();
   if (fromEnv) return fromEnv;
   return existsSync(layout.masterKey) ? readFileSync(layout.masterKey, "utf8").trim() : null;
@@ -464,11 +464,11 @@ export async function runRestore(argv: string[]): Promise<number> {
     );
     if (outcome.keyMatches === false) {
       console.error(
-        `warning: ${laptopLayout(dataDir).masterKey} is not the key this backup's credentials were sealed with; they will not decrypt until the original key is put back`,
+        `warning: ${laptopLayout(dataDir).masterKey} is not the key this backup's credentials were sealed with; perch dev starts only with the original key put back, or once with PERCH_MASTER_KEY_LOST=on`,
       );
     } else if (outcome.keyMatches === null && !outcome.keyRestored) {
       console.error(
-        `note: this backup does not carry its vault key; put the original master.key in ${dataDir} before perch dev, or credentials will not decrypt`,
+        `note: this backup does not carry its vault key; put the original master.key in ${dataDir} before perch dev, which does not start on credentials it cannot open (PERCH_MASTER_KEY_LOST=on starts it without them)`,
       );
     }
     return 0;

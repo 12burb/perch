@@ -110,18 +110,32 @@ export function sameResource(a: string, b: string): boolean {
   }
 }
 
+/** An address without the parameters behind it. */
+function bare(value: string): string {
+  try {
+    const url = new URL(value);
+    url.search = "";
+    return url.href;
+  } catch {
+    return value;
+  }
+}
+
 /**
  * RFC 9728 §3.3: a protected-resource document is for the resource it names, and one that names a
  * different resource than the one asked about must not be used — otherwise a document reached
  * through any pointer could send the token somewhere else.
+ *
+ * The parameters somebody typed do not make it another server: they ask the same one for less
+ * (Supabase's `project_ref` and `read_only`), and the document has none because the well-known
+ * address it is asked for at has none. A document that names parameters is held to all of them.
  */
 function resourceFor(body: unknown, mcpUrl: string): ProtectedResource | null {
   const parsed = resourceSchema.safeParse(body);
   if (!parsed.success || parsed.data.authorization_servers.length === 0) return null;
-  if (parsed.data.resource !== undefined && !sameResource(parsed.data.resource, mcpUrl)) {
-    return null;
-  }
-  return parsed.data;
+  const named = parsed.data.resource;
+  if (named === undefined || sameResource(named, mcpUrl)) return parsed.data;
+  return !named.includes("?") && sameResource(named, bare(mcpUrl)) ? parsed.data : null;
 }
 
 /** This machine, by name or by number: the one place a plain-http OAuth endpoint is acceptable. */

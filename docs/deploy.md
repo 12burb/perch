@@ -117,7 +117,8 @@ the others for that address, and an invite never gives more than its sender coul
   answers `503` with `Retry-After`), gives the ones already running up to five seconds to finish and be
   answered, then stops its jobs worker and closes. Bots that are
   answering get four seconds to finish, and then their messages say they were interrupted, so a provider
-  that has gone quiet does not hold it up (ADR-0214). The api that starts next settles what the restart
+  that has gone quiet does not hold it up (ADR-0214). Beside that, the sign-ins of somebody who was removed
+  a moment ago are handed back to their providers, which have ten seconds for it. The api that starts next settles what the restart
   cut off: a project setup is failed, a coding session or bot reply that was mid-flight is marked as an
   error ("interrupted by a restart") and stopped on its runner, half an answer says so under itself, and
   the merge queue picks up where it was within a minute (ADR-0165, ADR-0177, ADR-0205). Only the

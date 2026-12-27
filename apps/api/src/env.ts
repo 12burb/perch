@@ -33,6 +33,8 @@ const rawEnvSchema = z.object({
    */
   PERCH_PLAYWRIGHT_MCP: z.string().min(1).optional(),
   PERCH_MASTER_KEY: z.string().min(1).optional(),
+  /** Start although the stored credentials need another key, which is gone for good (ADR-0222). */
+  PERCH_MASTER_KEY_LOST: onOff.default(false),
   DATABASE_URL: z.string().min(1).default("pglite://~/.perch/data"),
   PERCH_RUNNER_MODE: z.enum(["docker", "shared", "inprocess"]).optional(),
   PERCH_RUNNER_IMAGE: z.string().min(1).optional(),
@@ -163,6 +165,10 @@ export type Env = {
   /** The command that gives an agent eyes on a preview (task 3.21); unset means off. */
   playwrightMcp: string | undefined;
   masterKey: string;
+  /** Where a key that was made just now goes, once this Perch has started with it (laptop mode). */
+  masterKeyFile?: string;
+  /** Start although the stored credentials were sealed with another key, which is gone (ADR-0222). */
+  masterKeyLost: boolean;
   sessionSecret: string;
   databaseUrl: string;
   dataDir: string;
@@ -250,26 +256,36 @@ function expandHome(p: string): string {
 
 /**
  * In laptop mode the master key is generated on first run and kept at <dataDir>/master.key (spec §8:
- * "generated in laptop mode; required in team mode").
+ * "generated in laptop mode; required in team mode"). It is written once the database has been
+ * looked at (`keepMasterKey`): one that has credentials in it already needs the key they were sealed
+ * with, and a new file in its place would only hide that (ADR-0222).
  */
-function resolveMasterKey(mode: PerchMode, provided: string | undefined, dataDir: string): string {
+function resolveMasterKey(
+  mode: PerchMode,
+  provided: string | undefined,
+  dataDir: string,
+): { masterKey: string; masterKeyFile?: string } {
   if (provided) {
     try {
       parseMasterKey(provided);
     } catch (error) {
       throw new EnvError(`PERCH_MASTER_KEY: ${error instanceof Error ? error.message : error}`);
     }
-    return provided;
+    return { masterKey: provided };
   }
   if (mode === "team") {
     throw new EnvError("PERCH_MASTER_KEY is required in team mode (openssl rand -base64 32)");
   }
   const keyPath = join(dataDir, "master.key");
-  if (existsSync(keyPath)) return readFileSync(keyPath, "utf8").trim();
-  const key = generateMasterKey();
-  mkdirSync(dirname(keyPath), { recursive: true });
-  writeFileSync(keyPath, `${key}\n`, { mode: 0o600 });
-  return key;
+  if (existsSync(keyPath)) return { masterKey: readFileSync(keyPath, "utf8").trim() };
+  return { masterKey: generateMasterKey(), masterKeyFile: keyPath };
+}
+
+/** Writes down the key that was made for this start, when one was. */
+export function keepMasterKey(env: Pick<Env, "masterKey" | "masterKeyFile">): void {
+  if (!env.masterKeyFile) return;
+  mkdirSync(dirname(env.masterKeyFile), { recursive: true });
+  writeFileSync(env.masterKeyFile, `${env.masterKey}\n`, { mode: 0o600 });
 }
 
 /** better-auth's secret is derived from the master key when PERCH_SESSION_SECRET is unset (spec §8). */
@@ -384,7 +400,7 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
   if (mode === "team" && !raw.PERCH_PUBLIC_URL) {
     throw new EnvError("PERCH_PUBLIC_URL is required in team mode");
   }
-  const masterKey = resolveMasterKey(mode, raw.PERCH_MASTER_KEY, dataDir);
+  const { masterKey, masterKeyFile } = resolveMasterKey(mode, raw.PERCH_MASTER_KEY, dataDir);
   const publicUrl = (raw.PERCH_PUBLIC_URL ?? `http://localhost:${raw.PORT}`).replace(/\/$/, "");
   if (mode === "laptop" && raw.PERCH_PREVIEW_PORT === WEB_DEV_PORT) refuseWebDevPort();
   const oidc =
@@ -405,6 +421,8 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     previewUrl: parsePreviewUrl(raw.PERCH_PREVIEW_URL, publicUrl, mode),
     playwrightMcp: raw.PERCH_PLAYWRIGHT_MCP,
     masterKey,
+    ...(masterKeyFile ? { masterKeyFile } : {}),
+    masterKeyLost: raw.PERCH_MASTER_KEY_LOST,
     sessionSecret: raw.PERCH_SESSION_SECRET ?? deriveSessionSecret(masterKey),
     databaseUrl: raw.DATABASE_URL,
     dataDir,

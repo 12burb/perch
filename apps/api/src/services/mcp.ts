@@ -32,6 +32,8 @@ import {
   deleteEndedSessionGrants,
   deleteSessionGrants,
   findGrant,
+  isUsable,
+  topicsOf,
   upsertGrant,
 } from "../repos/connections.ts";
 import { getSession } from "../repos/sessions.ts";
@@ -262,7 +264,7 @@ export class McpGateway {
     let granted = 0;
     for (const row of rows) {
       if (row.ownerType !== "user" || row.ownerId !== input.userId) continue;
-      if (row.status !== "active") continue;
+      if (!isUsable(row)) continue;
       const manifest = this.deps.connections.providers().find((m) => m.id === row.provider);
       if (!manifest || !mcpUrlOf(manifest, row.metadata.mcpUrl)) continue;
       await upsertGrant(this.deps.db, {
@@ -339,8 +341,11 @@ export class McpGateway {
     let client: Client | undefined;
     try {
       client = await this.upstream(connection);
-      return allowed(await listUpstreamTools(client), allowList);
+      const tools = allowed(await listUpstreamTools(client), allowList);
+      await this.deps.connections.worked(connection);
+      return tools;
     } catch (error) {
+      await this.refused(connection, error);
       throw toolFailure(error, this.what(connection));
     } finally {
       this.close(client);
@@ -378,7 +383,7 @@ export class McpGateway {
           argsHash: hash,
           outcome,
         },
-        { ...input.by, topics: [`ws:${input.connection.workspaceId}`] },
+        { ...input.by, topics: topicsOf(input.connection) },
       );
     if (!permits(input.allowList, input.tool)) {
       await audit("denied");
@@ -404,13 +409,24 @@ export class McpGateway {
         timeoutMs: this.callMs,
       });
     } catch (error) {
+      await this.refused(input.connection, error);
       await audit(toolOutcome(error));
       throw toolFailure(error, { ...this.what(input.connection), tool: input.tool });
     } finally {
       this.close(client);
     }
+    await this.deps.connections.worked(input.connection);
     await audit(answerOutcome(result));
     return result;
+  }
+
+  /**
+   * A server that no longer takes the sign-in it gave has said what the connection is worth. Of a
+   * pasted token it says less: the provider's REST API may go on taking one its MCP server does not.
+   */
+  private async refused(connection: Connection, error: unknown): Promise<void> {
+    if (connection.kind !== "mcp_oauth" || mcpFailure(error).status !== 401) return;
+    await this.deps.connections.failed(connection, error);
   }
 
   private what(connection: Connection): { server: string; limitMs: number } {

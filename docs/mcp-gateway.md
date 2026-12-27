@@ -24,7 +24,8 @@ acting for you is on-behalf-of by definition. Perch mints a token for that sessi
 runner a list of `{name, url, token}`, which the runner gives the agent as MCP server configuration. A
 workspace connection is not granted automatically: spec §3.5 wants a shared identity granted
 explicitly. A bot is granted one under **Settings → Connections**, on the connection's card, and the
-sessions it opens have what it has.
+sessions it opens have what it has. For a session a person opened there is no button for that: an admin
+lends it one with `POST …/connections/{id}/grants` and `{"subject_type": "session", "subject_id": …}`.
 
 **The token ends with the session**, or after twelve hours, whichever is first; a session that is
 worked in for longer is handed a new one. What the session was granted goes with it too. Settings shows
@@ -86,7 +87,8 @@ Rows from before there were as many say `error` for a call that failed, and `ok`
 an error of its own.
 
 The *hash* of the arguments, never the arguments: a tool call can
-carry anything, and an audit log the whole workspace can read is the wrong place for it.
+carry anything, and a log the workspace's admins read is the wrong place for it. While it happens, a
+call on somebody's own connection is told to that person's open pages and to no other member's.
 
 Workspace settings → Audit, or `GET /api/workspaces/{ws}/audit?action=tools.called`.
 
@@ -94,7 +96,8 @@ Workspace settings → Audit, or `GET /api/workspaces/{ws}/audit?action=tools.ca
 
 A connector's manifest names the public MCP server for its provider. An enterprise or self-hosted
 install runs its own, so a connection can override it with `mcp_url` when it is created, the same
-way `api_base` overrides where REST calls go.
+way `api_base` overrides where REST calls go. A token you signed in for at a server of your own goes to
+that server and nowhere else: not to the public provider's REST API, for a deploy or a push either.
 
 ## Perch itself, at `/mcp/perch`
 
