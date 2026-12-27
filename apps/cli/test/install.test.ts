@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -357,7 +358,8 @@ describe.skipIf(process.platform === "win32")("install.sh (task 4.3)", () => {
 describe.skipIf(process.platform !== "win32")("install.ps1 (task 4.3)", () => {
   const asset = "perch-windows-x64.exe";
   const powershell = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass"];
-  const work = mkdtempSync(join(tmpdir(), "perch-install-ps1-"));
+  // The long name: Windows PowerShell makes one of the RUNNER~1 a temporary directory may be under.
+  const work = realpathSync.native(mkdtempSync(join(tmpdir(), "perch-install-ps1-")));
   const environment = (does: string, env: Record<string, string> = {}): string => {
     const open = "$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')";
     const proc = Bun.spawnSync([...powershell, "-Command", `${open}; ${does}`], {

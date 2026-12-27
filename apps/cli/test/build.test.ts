@@ -107,7 +107,7 @@ describe.skipIf(!hasWebBuild)("perch binary (task 0.15)", () => {
         mkdirSync(theirs, { recursive: true });
         writeFileSync(join(theirs, "index.html"), "their own page");
         const checks = tryPerch(["bun", join(at, "perch.js")], "0.0.0-test");
-        expect(checks).toContain(join(at, "web"));
+        expect(checks).toContain(join("node_modules", "perch-dev", "web"));
       });
 
       // A folder somebody else filled, a cloned repository say. Bun runs a bunfig.toml's preload and
