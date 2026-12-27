@@ -89,6 +89,19 @@ export async function isLeftTo(db: Db, channelId: string, userId: string): Promi
   return row !== undefined;
 }
 
+/** The private channels of a workspace that are there for somebody because nobody is left in them. */
+export async function channelsLeftTo(
+  db: Db,
+  workspaceId: string,
+  userId: string,
+): Promise<string[]> {
+  const rows = await db
+    .select({ id: channels.id })
+    .from(channels)
+    .where(and(eq(channels.workspaceId, workspaceId), leftToNobody(db, userId)));
+  return rows.map((row) => row.id);
+}
+
 /** The channel ids a member belongs to, in one query. */
 export async function memberChannelIds(db: Db, userId: string): Promise<string[]> {
   const rows = await db

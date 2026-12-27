@@ -426,9 +426,21 @@ describe("channels (task 2.1)", () => {
       json: { type: "private", name: "ops" },
     })) as { body: ChannelBody };
     const path = `/api/workspaces/${ws}/channels/${room.body.id}`;
+    const form = new FormData();
+    form.set("file", new File(["turn it off and on"], "runbook.txt", { type: "text/plain" }));
+    const uploaded = await fetch(`${base}/api/workspaces/${ws}/files`, {
+      method: "POST",
+      headers: { cookie: lone.cookie, origin: base },
+      body: form,
+    });
+    const file = `/api/files/${((await uploaded.json()) as { id: string }).id}`;
+    const blocks = [
+      { type: "text", text: "the runbook is here" },
+      { type: "file", fileId: file.split("/").at(-1) },
+    ];
     const said = (await call(`${path}/messages`, lone.cookie, {
       method: "POST",
-      json: { text: "the runbook is here" },
+      json: { blocks },
     })) as { status: number };
     expect(said.status).toBe(201);
     const names = async (cookie: string) =>
@@ -438,6 +450,7 @@ describe("channels (task 2.1)", () => {
     // While somebody is in it, it is theirs: an owner is not told that it exists.
     expect((await call(path, owner.cookie)).status).toBe(404);
     expect(await names(owner.cookie)).not.toContain("ops");
+    expect((await call(file, owner.cookie)).status).toBe(404);
 
     const heard: string[][] = [];
     const off = booted.bus.subscribe("channel.updated", (event) => {
@@ -460,6 +473,10 @@ describe("channels (task 2.1)", () => {
     expect(await names(owner.cookie)).toContain("ops");
     expect((await call(path, owner.cookie)).body).toMatchObject({ member: false, member_count: 0 });
     expect((await call(`${path}/messages`, owner.cookie)).text).toContain("the runbook is here");
+    // What was attached is a part of what was said.
+    const bytes = await fetch(`${base}${file}`, { headers: { cookie: owner.cookie } });
+    expect([bytes.status, await bytes.text()]).toEqual([200, "turn it off and on"]);
+    expect((await call(file, ops.cookie)).status).toBe(404);
     // Looking is not being in it: nothing is said there, or sent there, from outside.
     const from = await call(`${path}/messages`, owner.cookie, {
       method: "POST",
