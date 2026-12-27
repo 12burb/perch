@@ -57,6 +57,9 @@ function decorate(
   }));
 }
 
+/** The largest page a route gives. One row more can be read, which is how a page knows there is more. */
+export const MAX_PAGE = 200;
+
 /**
  * A page of a channel, oldest first. Without `threadRootId` this is the channel itself: replies
  * live in their thread and are not repeated in the main flow (spec §5.2).
@@ -67,7 +70,7 @@ export async function listMessages(
   userId: string,
   options: ListOptions = {},
 ): Promise<MessageRow[]> {
-  const limit = Math.min(Math.max(options.limit ?? 50, options.ids?.length ?? 1), 200);
+  const limit = Math.min(Math.max(options.limit ?? 50, options.ids?.length ?? 1), MAX_PAGE + 1);
   const where = [eq(messages.channelId, channelId)];
   if (options.ids) where.push(inArray(messages.id, options.ids));
   else if (options.threadRootId) where.push(eq(messages.threadRootId, options.threadRootId));

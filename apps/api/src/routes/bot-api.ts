@@ -58,6 +58,13 @@ const blocksBody = z
   .max(50)
   .optional();
 
+/** A page of messages, and whether there is more where it came from. */
+const pageSchema = z.object({
+  ok: z.literal(true),
+  messages: z.array(historyMessageSchema),
+  has_more: z.boolean(),
+});
+
 const postMessageRoute = createRoute({
   method: "post",
   path: "/api/bot/chat.postMessage",
@@ -170,7 +177,7 @@ const historyRoute = createRoute({
       description: "Messages, oldest first",
       content: {
         "application/json": {
-          schema: z.object({ ok: z.literal(true), messages: z.array(historyMessageSchema) }),
+          schema: pageSchema,
         },
       },
     },
@@ -182,11 +189,13 @@ const repliesRoute = createRoute({
   method: "get",
   path: "/api/bot/conversations.replies",
   tags: ["bot-api"],
-  summary: "A thread, root first",
+  summary: "A thread: its root, then a page of its replies",
   security: BOT_BEARER,
   request: {
     query: z.object({
       ts: z.uuid(),
+      oldest: z.uuid().optional(),
+      latest: z.uuid().optional(),
       limit: z.coerce.number().int().min(1).max(200).optional(),
     }),
   },
@@ -195,7 +204,7 @@ const repliesRoute = createRoute({
       description: "The thread",
       content: {
         "application/json": {
-          schema: z.object({ ok: z.literal(true), messages: z.array(historyMessageSchema) }),
+          schema: pageSchema,
         },
       },
     },
@@ -490,23 +499,31 @@ export function registerBotApi(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   app.openapi(historyRoute, async (c) => {
     const caller = enter(c, "chat:read");
     const query = c.req.valid("query");
-    const messages = await deps.botApi.history(caller, {
+    const { messages, hasMore } = await deps.botApi.history(caller, {
       channelId: query.channel,
       ...(query.limit ? { limit: query.limit } : {}),
       ...(query.oldest ? { oldest: query.oldest } : {}),
       ...(query.latest ? { latest: query.latest } : {}),
     });
-    return c.json({ ok: true as const, messages: messages.map(historyBody) }, 200);
+    return c.json(
+      { ok: true as const, messages: messages.map(historyBody), has_more: hasMore },
+      200,
+    );
   });
 
   app.openapi(repliesRoute, async (c) => {
     const caller = enter(c, "chat:read");
     const query = c.req.valid("query");
-    const messages = await deps.botApi.replies(caller, {
+    const { messages, hasMore } = await deps.botApi.replies(caller, {
       ts: query.ts,
       ...(query.limit ? { limit: query.limit } : {}),
+      ...(query.oldest ? { oldest: query.oldest } : {}),
+      ...(query.latest ? { latest: query.latest } : {}),
     });
-    return c.json({ ok: true as const, messages: messages.map(historyBody) }, 200);
+    return c.json(
+      { ok: true as const, messages: messages.map(historyBody), has_more: hasMore },
+      200,
+    );
   });
 
   app.openapi(userInfoRoute, async (c) => {

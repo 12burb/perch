@@ -98,6 +98,9 @@ export type BotApiDeps = {
 /** Who is calling: the bot, the token it used, and what that token may do. */
 export type BotCaller = { bot: Bot; token: BotToken; scopes: BotScope[] };
 
+/** Which page of a channel or a thread: up to 200 messages, between two of them. */
+export type PageOf = { limit?: number; oldest?: string; latest?: string };
+
 export function botTokenValue(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   return `${BOT_TOKEN_PREFIX}${Buffer.from(bytes).toString("base64url")}`;
@@ -311,26 +314,49 @@ export class BotApiService {
 
   async history(
     caller: BotCaller,
-    input: { channelId: string; limit?: number; oldest?: string; latest?: string },
-  ): Promise<Message[]> {
+    input: { channelId: string } & PageOf,
+  ): Promise<{ messages: Message[]; hasMore: boolean }> {
     const channel = await this.channelFor(caller, input.channelId);
-    const rows = await listMessages(this.deps.db, channel.id, caller.bot.id, {
-      ...(input.limit ? { limit: input.limit } : {}),
+    return this.page(caller, channel.id, input);
+  }
+
+  /**
+   * A page, oldest first, and whether there is more in the direction it was read: backwards from the
+   * newest or from `latest`, or forwards from `oldest` when only that is given.
+   */
+  private async page(
+    caller: BotCaller,
+    channelId: string,
+    input: PageOf & { threadRootId?: string },
+  ): Promise<{ messages: Message[]; hasMore: boolean }> {
+    const limit = input.limit ?? 50;
+    const rows = await listMessages(this.deps.db, channelId, caller.bot.id, {
+      limit: limit + 1,
+      ...(input.threadRootId ? { threadRootId: input.threadRootId } : {}),
       ...(input.oldest ? { after: input.oldest } : {}),
       ...(input.latest ? { before: input.latest } : {}),
     });
-    return rows;
+    if (rows.length <= limit) return { messages: rows, hasMore: false };
+    const forwards = Boolean(input.oldest) && !input.latest;
+    return { messages: forwards ? rows.slice(0, limit) : rows.slice(-limit), hasMore: true };
   }
 
-  async replies(caller: BotCaller, input: { ts: string; limit?: number }): Promise<Message[]> {
-    const root = await getMessage(this.deps.db, input.ts);
+  /** A thread: the message that began it, then a page of its replies. */
+  async replies(
+    caller: BotCaller,
+    input: { ts: string } & PageOf,
+  ): Promise<{ messages: Message[]; hasMore: boolean }> {
+    const said = await getMessage(this.deps.db, input.ts);
+    if (!said) throw PerchError.notFound("message");
+    const channel = await this.channelFor(caller, said.channelId);
+    // A thread is one deep, so a reply's own thread is its root's.
+    const root = said.threadRootId ? await getMessage(this.deps.db, said.threadRootId) : said;
     if (!root) throw PerchError.notFound("message");
-    const channel = await this.channelFor(caller, root.channelId);
-    const rows = await listMessages(this.deps.db, channel.id, caller.bot.id, {
-      threadRootId: root.threadRootId ?? root.id,
-      ...(input.limit ? { limit: input.limit } : {}),
+    const { messages, hasMore } = await this.page(caller, channel.id, {
+      ...input,
+      threadRootId: root.id,
     });
-    return [root, ...rows.filter((one) => one.id !== root.id)];
+    return { messages: [root, ...messages], hasMore };
   }
 
   /**

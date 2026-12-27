@@ -35,7 +35,7 @@ there is nothing else to install.
 | | |
 |---|---|
 | `bot.chat` | `postMessage`, `update`, `delete` |
-| `bot.conversations` | `list`, `history`, `replies` |
+| `bot.conversations` | `list`, `history`, `replies`, `thread` |
 | `bot.files` | `upload` |
 | `bot.users` | `info` |
 | `bot.tools` | `call` — a connection's tools, through the MCP gateway, never its credential |
