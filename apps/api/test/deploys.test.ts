@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
 import { jobs, projects } from "@perch/db";
 import type { JobPayload } from "@perch/jobs";
@@ -266,6 +266,12 @@ describe("deploys and the database panel (task 2.15)", () => {
     vercel.away = true;
     expect(await later()).not.toBeNull();
     vercel.away = false;
+    // Nor does a database that is away for a moment end it: the job itself is tried again.
+    const refresh = spyOn(booted.deploys, "refresh").mockRejectedValueOnce(
+      new Error("no database"),
+    );
+    expect(await later()).not.toBeNull();
+    refresh.mockRestore();
 
     vercel.finish(deploy.id, "nest-followed.vercel.app");
     expect(await later()).not.toBeNull();

@@ -190,7 +190,8 @@ export class DeployService {
   /**
    * One look at a build on its way, and the next one put down when it is still going. It is asked on
    * the connection of whoever deployed, for as long as that is theirs to use; a card that was deleted
-   * has nobody to tell. A provider that does not answer is asked again like a build that is not done.
+   * has nobody to tell. A provider that does not answer is asked again like a build that is not done;
+   * what goes wrong on Perch's own side is the queue's to try again.
    */
   async follow(payload: JobPayload): Promise<void> {
     const about: Followed = {
@@ -212,7 +213,8 @@ export class DeployService {
       });
       if (DONE.has(state)) return;
     } catch (error) {
-      if (!(error instanceof PerchError) || error.code !== "upstream_failed") {
+      if (!(error instanceof PerchError)) throw error;
+      if (error.code !== "upstream_failed") {
         this.deps.log.warn({ err: error, messageId }, "a deploy is not followed any more");
         return;
       }
