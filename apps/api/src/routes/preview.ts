@@ -17,37 +17,41 @@
 import type { Workspace } from "@perch/db";
 import { inspectorClient } from "@perch/inspector";
 import {
+  framableBy,
   INSPECTOR_PATH,
+  PreviewFailed,
   type PreviewTarget,
   type PreviewTicket,
   PreviewUnreachable,
   type ProxyTarget,
+  type PublicAddress,
   parsePreviewHost,
   parsePreviewPath,
   proxyRequest,
   SHARE_COOKIE,
   SHARE_QUERY,
+  socketHeaders,
   TICKET_COOKIE,
   TICKET_PATH,
   TICKET_QUERY,
+  upstreamHeaders,
   upstreamWebSocketUrl,
   verifyPreviewTicket,
   withInspector,
+  withoutPerchQuery,
 } from "@perch/preview";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 import type { WSContext } from "hono/ws";
+import { askedAddressOf, trustedOrigins } from "../auth/edge.ts";
 import { authenticate } from "../auth/middleware.ts";
 import { tokenAllows } from "../auth/token-gate.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { mayStayQuiet } from "../idle.ts";
+import { Outflow } from "../outflow.ts";
 import { findMembership } from "../repos/workspaces.ts";
-import {
-  type TunnelSocket,
-  type TunnelTarget,
-  tunnelRequest,
-  tunnelSocket,
-} from "../services/preview-tunnel.ts";
+import { type TunnelTarget, tunnelRequest, tunnelSocket } from "../services/preview-tunnel.ts";
 import { credentialOf, type OpenedBy, previewsOff } from "../services/previews.ts";
 import type { WsServer } from "../ws/server.ts";
 
@@ -74,6 +78,8 @@ type Resolved = {
   port: number;
   path: string;
   prefix?: string;
+  /** Where the browser has it, which behind a proxy is not what the api was asked for. */
+  address: PublicAddress;
   /** Whose right this was opened with, for what stays open after the answer. */
   by: OpenedBy;
   /**
@@ -101,11 +107,12 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
   const upgrade = wsServer?.upgradeWebSocket((c: Context<AppEnv>) => {
     const found = resolved.get(c.req.raw);
     const log = c.get("log");
-    let upstream: WebSocket | null = null;
-    let tunnelled: TunnelSocket | null = null;
+    /** What the browser said before the dev server's socket was open; it goes first, and in order. */
+    const waiting: SocketFrame[] = [];
+    let say: ((frame: SocketFrame) => void) | null = null;
+    let hangUp = () => {};
     let left = false;
     let letGo = () => {};
-    const backlog: (string | ArrayBuffer)[] = [];
     return {
       onOpen(_evt, ws: WSContext<unknown>) {
         if (!found) {
@@ -115,103 +122,103 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
         letGo = deps.previews.hold(found.by, () =>
           ws.close(1008, "this preview is no longer yours to open"),
         );
+        const hear = (frame: SocketFrame) => {
+          if (ws.readyState === 1) ws.send(frame as string);
+        };
+        const over = (code: number, reason: string) => {
+          if (ws.readyState === 1) ws.close(closeCode(code), reason || undefined);
+        };
+        const failed = (error?: unknown) => {
+          log.debug({ err: error, port: found.port }, "preview socket failed");
+          if (ws.readyState === 1) ws.close(1011, "the dev server's socket failed");
+        };
+        const opened = (send: (frame: SocketFrame) => void) => {
+          for (const frame of waiting.splice(0)) send(frame);
+          say = send;
+        };
         if (found.tunnel) {
           // A laptop's port is reached back through the socket it opened (task 1.19).
-          const target = found.tunnel;
-          tunnelSocket(target, c.req.raw, found.path)
+          tunnelSocket(found.tunnel, c.req.raw, found.path, { message: hear, close: over })
             .then(async (socket) => {
+              hangUp = () => socket.close();
               // The browser may have gone while the runner was opening it.
               if (left) {
                 socket.ready.catch(() => {});
-                socket.close();
-                return;
+                return socket.close();
               }
-              tunnelled = socket;
               await socket.ready;
-              socket.onMessage((frame) => {
-                if (ws.readyState === 1) ws.send(frame as string);
-              });
-              socket.onClose((code, reason) => {
-                if (ws.readyState === 1) ws.close(closeCode(code), reason || undefined);
-              });
-              for (const frame of backlog.splice(0)) socket.send(frame as string);
+              opened((frame) => socket.send(frame));
             })
-            .catch((error: unknown) => {
-              log.debug({ err: error, port: target.port }, "preview tunnel socket failed");
-              if (ws.readyState === 1) ws.close(1011, "the dev server's socket failed");
-            });
+            .catch(failed);
           return;
         }
-        const direct = found.target as ProxyTarget;
+        const target = found.target as ProxyTarget;
         // Sec-WebSocket-Protocol matters to Vite: its HMR client asks for "vite-hmr".
         const protocols = c.req.header("sec-websocket-protocol");
-        const url = upstreamWebSocketUrl(direct, found.path);
-        const socket = protocols
-          ? new WebSocket(
-              url,
-              protocols.split(",").map((p) => p.trim()),
-            )
-          : new WebSocket(url);
+        const { port, address } = found;
+        const socket = new HeaderedWebSocket(upstreamWebSocketUrl(target, found.path), {
+          headers: socketHeaders(upstreamHeaders(c.req.raw, { port, address })),
+          ...(protocols ? { protocols: protocols.split(",").map((p) => p.trim()) } : {}),
+        });
         socket.binaryType = "arraybuffer";
-        upstream = socket;
-        socket.addEventListener("open", () => {
-          for (const frame of backlog.splice(0)) socket.send(frame);
-        });
-        socket.addEventListener("message", (event: MessageEvent) => {
-          if (ws.readyState !== 1) return;
-          ws.send(event.data as string | ArrayBuffer);
-        });
-        socket.addEventListener("close", (event: CloseEvent) => {
-          if (ws.readyState === 1) ws.close(closeCode(event.code), event.reason || undefined);
-        });
-        socket.addEventListener("error", () => {
-          log.debug({ port: direct.port }, "preview socket failed");
-          if (ws.readyState === 1) ws.close(1011, "the dev server's socket failed");
-        });
+        hangUp = () => socket.close();
+        socket.addEventListener("open", () => opened((frame) => socket.send(frame)));
+        socket.addEventListener("message", (event: MessageEvent) => hear(frameOf(event.data)));
+        socket.addEventListener("close", (event: CloseEvent) => over(event.code, event.reason));
+        socket.addEventListener("error", () => failed());
       },
       onMessage(evt) {
-        const frame = evt.data as string | ArrayBuffer;
-        if (found?.tunnel) {
-          if (tunnelled) tunnelled.send(frame as string);
-          else backlog.push(frame);
-          return;
-        }
-        if (!upstream || upstream.readyState === WebSocket.CONNECTING) {
-          backlog.push(frame);
-          return;
-        }
-        if (upstream.readyState === WebSocket.OPEN) upstream.send(frame);
+        const frame = frameOf(evt.data);
+        if (say) say(frame);
+        else waiting.push(frame);
       },
       onClose() {
         left = true;
         letGo();
-        upstream?.close();
-        tunnelled?.close();
+        hangUp();
       },
     };
   });
 
   /**
    * Resolves the workspace and checks the caller. Shared by both doors, because the only difference
-   * between them is how the URL spells the workspace and the port.
+   * between them is how the URL spells the workspace and the port. Somebody who is not let in is told
+   * the same whether there is such a workspace or not.
    */
   async function enter(
     c: Context<AppEnv>,
     target: PreviewTarget,
-  ): Promise<{ workspace: Workspace; admission: Admission }> {
+  ): Promise<{ workspace: Workspace; admission: Admission | { signIn: string } }> {
     const workspace = await deps.previews.workspaceOf(target.workspace);
-    if (!workspace) throw PerchError.notFound("preview");
-    const admission = await admitted(c, deps, workspace, target.port);
-    if (!admission) {
-      throw PerchError.forbidden("this preview is not yours to open", { port: target.port });
-    }
+    const admission = workspace && (await admitted(c, deps, workspace, target.port));
+    if (!workspace || !admission) throw PerchError.notFound("preview");
     return { workspace, admission };
   }
 
+  /**
+   * The address the browser has. A proxy in front has ended its TLS, so the api hears http and takes
+   * the proxy's word for the rest when it is one it trusts. Perch gives these addresses out as well,
+   * and one it gives out as https is.
+   */
+  function addressOf(c: Context<AppEnv>, prefix: string | undefined): PublicAddress {
+    const asked = askedAddressOf(c);
+    const given = (prefix ? deps.previews.origin : undefined) ?? deps.env.publicUrl;
+    const https = asked.proto === "https" || isHttps(c.req.url) || isHttps(given);
+    return { proto: https ? "https" : "http", host: asked.host ?? new URL(c.req.url).host };
+  }
+
   /** Finds the port for somebody who is let in. */
-  function resolve(target: PreviewTarget, workspace: Workspace, admission: Admission): Resolved {
+  function resolve(
+    c: Context<AppEnv>,
+    target: PreviewTarget,
+    workspace: Workspace,
+    admission: Admission,
+  ): Resolved {
     const { by } = admission;
-    const reach = deps.previews.reach(workspace.id, target.port);
+    const prefix = prefixOf(target);
+    const address = addressOf(c, prefix);
+    const projectId = by.share?.projectId;
+    const reach = deps.previews.reach(workspace.id, target.port, by.userId, projectId);
     const out: Resolved = {
       workspace,
       ...(reach.kind === "direct"
@@ -222,46 +229,72 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
               port: reach.port,
               workspaceId: workspace.id,
               userId: by.userId,
+              ...(projectId ? { projectId } : {}),
+              address,
             },
           }),
       port: reach.port,
-      path: target.path,
+      // What let the browser in is Perch's, and the dev server writes down what it is asked for.
+      path: withoutPerchQuery(target.path),
+      address,
       by,
       inspectable: admission.member,
     };
-    const prefix = prefixOf(target);
     if (prefix) out.prefix = prefix;
     if (admission.keepShare) out.keepShare = admission.keepShare;
     return out;
   }
 
   /**
-   * An answer that may go on for as long as the page is open, an event stream say, is as open a door
-   * as a socket. One whose length the dev server stated ends by itself.
+   * Hands an answer out as fast as its browser takes it. One that may go on for as long as the page is
+   * open, an event stream say, is as open a door as a socket, and is held like one; one whose length
+   * the dev server stated ends by itself.
    */
-  function held(answer: Response, method: string, by: OpenedBy): Response {
-    if (!answer.body || method === "HEAD" || answer.headers.has("content-length")) return answer;
+  async function handedOut(
+    c: Context<AppEnv>,
+    answer: Response,
+    by: OpenedBy | null,
+  ): Promise<Response> {
+    if (!answer.body || c.req.method === "HEAD") return answer;
+    // Most of what a page is made of is small, and goes in one piece, its length with it: Bun leaves
+    // that out for a stream, and a video player asks for two bytes to see whether it is there.
+    if (Number(answer.headers.get("content-length") ?? Number.NaN) <= SMALL) {
+      const whole = await answer.arrayBuffer().catch((error: unknown) => {
+        throw new PreviewFailed(error instanceof Error ? error.message : String(error));
+      });
+      return new Response(whole, answer);
+    }
     const reader = answer.body.getReader();
-    const letGo = deps.previews.hold(by, () => {
-      reader.cancel().catch(() => {});
-    });
-    const body = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        try {
-          const { done, value } = await reader.read();
-          if (!done) return controller.enqueue(value);
+    const flow = Outflow.of(c);
+    const letGo = by
+      ? deps.previews.hold(by, () => {
+          reader.cancel().catch(() => {});
+        })
+      : () => {};
+    const body = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          try {
+            await flow.room();
+            const { done, value } = await reader.read();
+            if (!done) {
+              flow.gave(value.byteLength);
+              return controller.enqueue(value);
+            }
+            letGo();
+            controller.close();
+          } catch (error) {
+            letGo();
+            controller.error(error);
+          }
+        },
+        cancel(reason) {
           letGo();
-          controller.close();
-        } catch (error) {
-          letGo();
-          controller.error(error);
-        }
+          return reader.cancel(reason);
+        },
       },
-      cancel(reason) {
-        letGo();
-        return reader.cancel(reason);
-      },
-    });
+      { highWaterMark: 0 },
+    );
     return new Response(body, {
       status: answer.status,
       statusText: answer.statusText,
@@ -271,16 +304,12 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
 
   /** How far a preview's cookie goes, and whether it has to survive a frame on another site. */
   function cookieReach(c: Context<AppEnv>, prefix: string | undefined): CookieReach {
+    const secure = addressOf(c, prefix).proto === "https";
     // On a preview hostname the whole host is one preview.
-    if (!prefix) {
-      const secure = isHttps(c.req.url);
-      return { path: "/", secure, crossSite: secure, partitioned: false };
-    }
-    // In path mode the scheme is the one browsers use, which a proxy in front has already ended. On
-    // Perch's own host the frame is same-site whatever the port; on another it may not be, since two
-    // names under a tunnel provider's domain are two sites.
+    if (!prefix) return { path: "/", secure, crossSite: secure, partitioned: false };
+    // On Perch's own host the frame is same-site whatever the port; on another it may not be, since
+    // two names under a tunnel provider's domain are two sites.
     const origin = deps.previews.origin ?? c.req.url;
-    const secure = isHttps(origin);
     const crossSite = secure && new URL(origin).hostname !== new URL(deps.env.publicUrl).hostname;
     return { path: prefix, secure, crossSite, partitioned: crossSite };
   }
@@ -302,6 +331,10 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
   /** One preview request: a socket upgrade, or a proxied round trip. */
   return async (c, next, target) => {
     const { workspace, admission } = await enter(c, target);
+    if ("signIn" in admission) {
+      c.header("cache-control", "no-store");
+      return c.redirect(admission.signIn, 302);
+    }
     const asked = target.path.split("?")[0];
     // A Preview tab that is still open, with a newer ticket (ADR-0197). Whether the runner is there
     // just now has nothing to do with it.
@@ -310,7 +343,7 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
       remember(answer, c, admission.keepShare, prefixOf(target));
       return answer;
     }
-    const found = resolve(target, workspace, admission);
+    const found = resolve(c, target, workspace, admission);
     // The inspector's own script, on the preview's origin so nothing about it is cross-origin. It
     // is served from here rather than from the dev server, which has never heard of it.
     if (asked === INSPECTOR_PATH) {
@@ -325,23 +358,29 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
       resolved.set(c.req.raw, found);
       return upgrade(c, next) as Promise<Response | undefined>;
     }
+    // The dev server answers when it is ready, and an event stream when it has something to say.
+    mayStayQuiet(c);
     try {
+      const prefix = found.prefix ? { prefix: found.prefix } : {};
       const proxied = found.tunnel
-        ? await tunnelRequest(found.tunnel, c.req.raw, found.path, found.prefix)
+        ? await tunnelRequest(found.tunnel, c.req.raw, found.path, prefix)
         : await proxyRequest({
             target: found.target as ProxyTarget,
             path: found.path,
             request: c.req.raw,
-            ...(found.prefix ? { prefix: found.prefix } : {}),
+            address: found.address,
+            ...prefix,
           });
-      const live = held(proxied, c.req.method, found.by);
+      const endless = !proxied.headers.has("content-length");
+      if (found.inspectable) framableBy(proxied.headers, trustedOrigins(deps.env));
       // §5.6: injected only for an authenticated preview-pane request, and never into a share.
-      const answer = found.inspectable
-        ? await withInspector(live, {
+      const page = found.inspectable
+        ? await withInspector(proxied, {
             nonce: crypto.randomUUID(),
             scriptUrl: `${found.prefix ?? ""}${INSPECTOR_PATH}`,
           })
-        : live;
+        : proxied;
+      const answer = await handedOut(c, page, endless ? found.by : null);
       remember(answer, c, found.keepShare, found.prefix);
       return answer;
     } catch (error) {
@@ -350,35 +389,39 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
           port: found.port,
         });
       }
+      if (error instanceof PreviewFailed) {
+        throw PerchError.upstream(error.message, { port: found.port });
+      }
       throw error;
     }
   };
 }
 
 /**
- * Previews on Perch's own listener: those with a hostname each, and for the rest only the way to
- * where they are.
+ * Previews with a hostname each, on Perch's own listener. That is decided on the Host header, so it
+ * runs before any route of Perch's, sign-in and the runners' included: a preview hostname's "/" is the
+ * dev server's "/", and so is its "/api/auth".
  */
-export function registerPreview(app: Hono<AppEnv>, deps: Deps, wsServer?: WsServer): void {
-  // Wildcard mode is decided on the Host header, so it has to run before any path routing: a
-  // preview hostname's "/" is the dev server's "/", not Perch's.
-  if (deps.env.previewDomain) {
-    const handle = previewDoor(deps, wsServer);
-    const byHost: MiddlewareHandler<AppEnv> = async (c, next) => {
-      const url = new URL(c.req.url);
-      const target = parsePreviewHost(
-        c.req.header("host"),
-        deps.env.previewDomain,
-        url.pathname,
-        url.search,
-      );
-      if (!target) return next();
-      await authenticate(deps)(c, async () => {});
-      return handle(c, next, target);
-    };
-    app.use("*", byHost);
-  }
+export function registerHostPreviews(app: Hono<AppEnv>, deps: Deps, wsServer?: WsServer): void {
+  if (!deps.env.previewDomain) return;
+  const handle = previewDoor(deps, wsServer);
+  const byHost: MiddlewareHandler<AppEnv> = async (c, next) => {
+    const url = new URL(c.req.url);
+    const target = parsePreviewHost(
+      c.req.header("host"),
+      deps.env.previewDomain,
+      url.pathname,
+      url.search,
+    );
+    if (!target) return next();
+    await authenticate(deps, { appBearer: true })(c, async () => {});
+    return handle(c, next, target);
+  };
+  app.use("*", byHost);
+}
 
+/** For the rest, Perch's own listener has only the way to where they are. */
+export function registerMovedPreviews(app: Hono<AppEnv>, deps: Deps): void {
   // Path mode was here once, and links to it are still about (ADR-0197). Somebody opening one is
   // sent on. A page fetching one is refused: whatever it got would be on Perch's own origin.
   app.all("/p/*", async (c) => {
@@ -422,7 +465,7 @@ export function registerPathPreviews(app: Hono<AppEnv>, deps: Deps, wsServer?: W
     }
     // Perch's session cookie does reach another port of its host. It says that a member is looking,
     // and that is all it does here: this listener has nothing else to do as them.
-    await authenticate(deps)(c, async () => {});
+    await authenticate(deps, { appBearer: true })(c, async () => {});
     return handle(c, next, target);
   };
   app.all("/p/:ws/:port", byPath);
@@ -467,14 +510,15 @@ type Admission = {
 /**
  * Whether this caller may open this port: a member of the workspace, or the holder of a live share
  * for that port. A share arrives on the query string once and becomes a cookie, so the dev server's
- * own links keep working without the token trailing through every URL.
+ * own links keep working without the token trailing through every URL. One that is for members sends a
+ * browser that is not known to be one's to sign in, which is on Perch's own address.
  */
 async function admitted(
   c: Context<AppEnv>,
   deps: Deps,
   workspace: Workspace,
   port: number,
-): Promise<Admission | null> {
+): Promise<Admission | { signIn: string } | null> {
   const user = c.get("user");
   const credential = c.get("credential");
   // An api token gets in as its owner only with the read scope and, if bound, in its own workspace.
@@ -518,8 +562,20 @@ async function admitted(
 
   const fromQuery = url.searchParams.get(SHARE_QUERY) ?? "";
   const token = fromQuery || getCookie(c, SHARE_COOKIE) || "";
-  const share = await deps.previews.shareFor(token, { workspaceId: workspace.id, port });
-  if (!share) return null;
+  const known = await deps.previews.shareFor(token, { workspaceId: workspace.id, port });
+  if (!known) return null;
+  // Whoever has a link of this workspace's knows that there is one, and may know what became of it.
+  if (!known.opens) {
+    throw PerchError.forbidden("this link does not open this preview, or no longer does", { port });
+  }
+  const { share } = known;
+  if (!share.public) {
+    if (!isNavigation(c)) {
+      throw PerchError.forbidden("this link is for members of its workspace", { port });
+    }
+    const { origin } = new URL(deps.env.publicUrl);
+    return { signIn: `${origin}/api/preview-shares/${share.id}/open` };
+  }
   return {
     // A shared preview acts for whoever shared it: that is whose runner it is.
     by: { workspaceId: workspace.id, userId: share.createdBy, share },
@@ -555,6 +611,22 @@ function previewCookie(keep: KeepShare, reach: CookieReach): string {
     ...(reach.partitioned ? ["Partitioned"] : []),
   ].join("; ");
 }
+
+/** What is not worth a stream. */
+const SMALL = 64 * 1024;
+
+type SocketFrame = string | Uint8Array;
+
+/** Hono and Bun both have a binary frame as a buffer, and text as text. */
+function frameOf(data: unknown): SocketFrame {
+  return typeof data === "string" ? data : new Uint8Array(data as ArrayBuffer);
+}
+
+/** Bun's client takes the headers of the handshake, which the standard's constructor does not. */
+const HeaderedWebSocket = WebSocket as unknown as new (
+  url: string,
+  options: { headers: Record<string, string>; protocols?: string[] },
+) => WebSocket;
 
 /** 1005 and 1006 are "no code was given" and may not be sent back on the wire. */
 function closeCode(code: number): number {

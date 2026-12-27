@@ -37,6 +37,7 @@ import {
 import type { Context } from "hono";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { mayStayQuiet } from "../idle.ts";
 import { getBot } from "../repos/bots.ts";
 import type { Subject } from "../services/budgets.ts";
 import type { Chosen, ResolvedKey } from "../services/model-gateway.ts";
@@ -117,6 +118,8 @@ export function registerV1(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         "invalid_api_key",
       );
     }
+    // A model answers when it has thought, and a streamed answer can fall silent in the middle.
+    mayStayQuiet(c);
     return key;
   };
 

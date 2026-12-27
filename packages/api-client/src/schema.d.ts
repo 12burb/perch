@@ -7104,6 +7104,60 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/preview-shares/{id}/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Open a share link that is for the workspace's members, in a browser */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description To the preview, or to sign in first */
+                302: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/preview-shares/{id}": {
         parameters: {
             query?: never;
@@ -16310,7 +16364,10 @@ export type components = {
         };
         PreviewShareCreate: {
             path?: string;
-            /** @default false */
+            /**
+             * @description A link anyone who has it may open. Left out, it is one for the workspace's members, who are asked to sign in first.
+             * @default false
+             */
             public: boolean;
             expires_in_hours?: number;
         };

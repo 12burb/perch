@@ -16,7 +16,6 @@ import type {
   Project,
   SessionCheckpoint,
   SessionReasoning,
-  Workspace,
 } from "@perch/db";
 import { type Engine, EngineError, type EngineRegistry } from "@perch/engines";
 import {
@@ -64,7 +63,6 @@ import {
   updateSession,
   upsertCheckpoint,
 } from "../repos/sessions.ts";
-import { findWorkspaceById } from "../repos/workspaces.ts";
 import { isInProcess, type RunnerRegistry } from "../runners/registry.ts";
 import { ids, tracer } from "../telemetry/tracing.ts";
 import type { BrainsService } from "./brains.ts";
@@ -95,7 +93,7 @@ export type SessionDeps = {
    * command that does the looking. Both absent means an agent works blind, as it did before.
    */
   previews?: {
-    ports: (workspace: Workspace, project: Project) => { runnerId: string; configured: boolean }[];
+    servingPort: (project: Project, userId: string) => number | undefined;
   };
   playwrightMcp?: string | undefined;
   log: Logger;
@@ -1356,15 +1354,10 @@ export class SessionService {
   private async eyes(session: CodingSession): Promise<SessionMcpServer[]> {
     const command = this.deps.playwrightMcp?.trim();
     if (!command || !this.deps.previews) return [];
-    const workspace = await findWorkspaceById(this.deps.db, session.workspaceId);
     const project = await getProject(this.deps.db, session.workspaceId, session.projectId);
-    if (!workspace || !project) return [];
-    // A configured port that nothing is serving yet has no runner on it: that is the Start button,
-    // not a page.
-    const up = this.deps.previews
-      .ports(workspace, project)
-      .some((one) => one.configured && one.runnerId !== "");
-    if (!up) return [];
+    if (!project) return [];
+    // A configured port that nothing is serving yet is the Start button, and not a page.
+    if (this.deps.previews.servingPort(project, session.userId) === undefined) return [];
     const [head, ...args] = command.split(/\s+/).filter(Boolean);
     if (!head) return [];
     return [{ name: "playwright", command: head, ...(args.length > 0 ? { args } : {}) }];

@@ -488,9 +488,18 @@ export class Isolation {
    * synchronous — the credentials are this thread's for exactly as long as it runs.
    */
   fsAs<T>(who: RunAs, fn: () => T): T {
+    return this.withFs(this.account(who), fn);
+  }
+
+  /** The same as whichever member, or nobody in particular, has this uid; as root for any other. */
+  fsAsUid<T>(uid: number, fn: () => T): T {
+    const ours = uid === SHARED_UID || (uid >= FIRST_MEMBER_UID && uid <= LAST_MEMBER_UID);
+    return ours ? this.withFs({ uid, gid: PERCH_GID }, fn) : fn();
+  }
+
+  private withFs<T>(account: Pick<Account, "uid" | "gid">, fn: () => T): T {
     const lib = libc();
     if (!lib) throw new Error("isolation needs setfsuid, and this runner has no libc to call");
-    const account = this.account(who);
     const previousGid = lib.setfsgid(account.gid);
     const previousUid = lib.setfsuid(account.uid);
     try {
@@ -722,6 +731,15 @@ export function asUserGit(
 /** `fn`, with `who`'s filesystem credentials where isolation is on; synchronous only. */
 export function asUserFs<T>(who: RunAs, fn: () => T): T {
   return active ? active.fsAs(who, fn) : fn();
+}
+
+/**
+ * Runs `fn`, which looks at `/proc/<pid>`, with the filesystem credentials of whoever that process
+ * runs as. Which directory it is in and what it has open is between a process and its own account:
+ * root in a container may not look (Docker gives it no CAP_SYS_PTRACE).
+ */
+export function asProcessFs<T>(pid: number | string, fn: () => T): T {
+  return active ? active.fsAsUid(lstatSync(`/proc/${pid}`).uid, fn) : fn();
 }
 
 /**

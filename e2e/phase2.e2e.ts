@@ -4,6 +4,7 @@ import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 import { createWorkspace, PASSWORD, secondBrowser, signUp, uniqueEmail } from "./helpers.ts";
+import { serveVite, stopVite } from "./vite.ts";
 
 /**
  * Phase 2's exit criterion, as one spec (task 2.21; spec §2 "Phase 2 … Exit"):
@@ -50,6 +51,8 @@ models:
     local-only:
       allow: ["ollama/*"]
 `;
+
+test.afterEach(stopVite);
 
 test("a team of three uses Perch for an afternoon", async ({ page, browser }) => {
   test.setTimeout(600_000);
@@ -317,6 +320,7 @@ test("a team of three uses Perch for an afternoon", async ({ page, browser }) =>
   }, ids.workspaceId);
   expect(seeded).toBe(200);
 
+  await serveVite(linus, slug, "site");
   await linus.goto(`/${slug}/code/site?view=preview&port=${VITE_PORT}`);
   const preview = linus.getByRole("region", { name: "Preview", exact: true });
   await expect(preview).toBeVisible({ timeout: 60_000 });

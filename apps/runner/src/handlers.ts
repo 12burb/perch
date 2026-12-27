@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import type { ApiToRunnerMethod, RunnerRequestParams } from "@perch/events";
+import { type ApiToRunnerMethod, dialAddress, type RunnerRequestParams } from "@perch/events";
 import { checkpoint, gitApply, restore } from "./checkpoints.ts";
 import { exec } from "./exec.ts";
 import { fsList, fsRead, fsSearch, fsStat, fsWrite } from "./fs.ts";
@@ -21,7 +21,7 @@ import { isolation } from "./identity.ts";
 import { McpHost } from "./mcp.ts";
 import type { Notify } from "./notify.ts";
 import { type RunnerPolicy, runnerPolicy } from "./policy.ts";
-import { listPorts } from "./ports.ts";
+import { PortTable } from "./ports.ts";
 import { PreviewManager, type PreviewOptions } from "./preview.ts";
 import {
   type ProjectsOptions,
@@ -77,6 +77,8 @@ export type RunnerServices = {
   previews: PreviewManager;
   /** `ports`: how many something in this runner is listening on, whoever started it. */
   activity(ports: number): RunnerActivity;
+  /** What is listening here, and whose it is (ADR-0209). */
+  ports: PortTable;
   close(): void;
 };
 
@@ -119,7 +121,14 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     ...(options.notify ? { notify: options.notify } : {}),
     ...options.sessions,
   });
+  const previews = new PreviewManager({ root: projects.root, policy, ...options.previews });
+  const ports = new PortTable({
+    root: projects.root,
+    started: () => previews.started(),
+    engines: () => sessions.enginePorts(),
+  });
   const tunnel = new HttpTunnel({
+    port: (params) => ports.forPreview(params),
     ...(options.streams ? { streams: options.streams } : {}),
   });
   const mcp = new McpHost({
@@ -127,9 +136,15 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     policy,
     ...(options.streams ? { streams: options.streams } : {}),
   });
-  const previews = new PreviewManager({ root: projects.root, policy, ...options.previews });
   const handlers: RunnerHandlers = {
-    "ports.list": async () => ({ ports: await listPorts() }),
+    "ports.list": async ({ owners }) => {
+      const found = await ports.look();
+      return {
+        ports: owners
+          ? found
+          : found.map(({ port, pid }) => ({ port, ...(pid === undefined ? {} : { pid }) })),
+      };
+    },
     "http.open": (params) => tunnel.open(params),
     // An MCP server inside the runner (task 3.24): the api opens the stream it answers with and
     // speaks MCP down it, the same protocol it speaks to a URL.
@@ -140,10 +155,11 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     "preview.start": (params) => previews.start(params),
     "preview.stop": (params) => previews.stop(params),
     "preview.status": (params) => previews.status(params),
-    "preview.screenshot": (params) =>
+    "preview.screenshot": async (params) =>
       visit({
         port: params.port,
         path: params.path,
+        host: dialAddress((await ports.forPreview(params))?.address),
         ...(params.width === undefined ? {} : { width: params.width }),
         ...(params.height === undefined ? {} : { height: params.height }),
       }),
@@ -197,6 +213,7 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
       servers: Math.max(ports, previews.size),
       calls: mcp.size,
     }),
+    ports,
     close: () => {
       ptys.closeAll();
       tunnel.close();

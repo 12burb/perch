@@ -260,7 +260,10 @@ export async function listRunnersForWorkspace(
       connected: live !== undefined,
       load: live?.load ?? {},
       sessions: live?.sessions.length ?? 0,
-      ports: live?.ports ?? [],
+      ports: (live?.ports ?? []).map(({ port, pid }) => ({
+        port,
+        ...(pid === undefined ? {} : { pid }),
+      })),
     };
   });
 }

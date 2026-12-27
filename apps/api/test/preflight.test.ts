@@ -173,6 +173,23 @@ describe("preflight before push (task 3.21)", () => {
     expect(ran.body.passed).toBe(false);
   }, 180_000);
 
+  test("checks that take a while are waited for, with nothing said meanwhile", async () => {
+    writeFileSync(join(checkout(), "slow.sh"), "#!/bin/sh\nsleep 15\n");
+    await configure({ run: { lint: "sh slow.sh" } });
+    // With no body at all, which is how the web app asks.
+    const ran = await fetch(`${base}/api/workspaces/${ws}/projects/${project}/preflight`, {
+      method: "POST",
+      headers: { cookie, origin: base },
+    });
+    expect(ran.status).toBe(200);
+    expect(((await ran.json()) as { passed: boolean }).passed).toBe(true);
+    rmSync(join(checkout(), "slow.sh"));
+    await configure({
+      run: { lint: "sh lint.sh", test: "sh test.sh" },
+      preview: { port: dev?.port ?? 0, routes: ["/"], preflight: "block" },
+    });
+  }, 60_000);
+
   // Skipped where there is no browser, and CI says there must be one (PERCH_REQUIRE_BROWSER, set
   // by the job that installs it), so the acceptance cannot go quietly missing from every run.
   test.skipIf(!process.env.PERCH_REQUIRE_BROWSER)("the browser CI installed is found", () => {

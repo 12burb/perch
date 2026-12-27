@@ -146,7 +146,9 @@ the others for that address, and an invite never gives more than its sender coul
 - **Proxies.** The api believes `X-Forwarded-For` only from the proxies `PERCH_TRUSTED_PROXIES`
   names (IPs, CIDR ranges or hostnames; loopback always). The compose file names `caddy`, so a
   runner container that reaches `api:3000` directly is recorded, and rate-limited, as itself. Behind
-  another proxy (nginx, Traefik, a load balancer), set its address.
+  another proxy (nginx, Traefik, a load balancer), set its address. The same proxies are believed about
+  `X-Forwarded-Proto` and `X-Forwarded-Host`, which is how an app under preview learns that its browser is
+  on https.
 - **Host names.** A request whose `Host` is not the public URL's, the preview domain or a name under
   it, `localhost`, an IP address, or one listed in `PERCH_ALLOWED_HOSTS` is refused with 403. The
   preview listener keeps the same rule, and answers to `PERCH_PREVIEW_URL`'s name as well; Perch's own

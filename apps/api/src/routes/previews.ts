@@ -13,6 +13,7 @@ import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { mayStayQuiet } from "../idle.ts";
 import { insertMessage } from "../repos/messages.ts";
 import { getShare } from "../repos/previews.ts";
 import { findWorkspaceById } from "../repos/workspaces.ts";
@@ -108,8 +109,10 @@ const listRoute = createRoute({
 const shareBody = z
   .object({
     path: z.string().max(2048).optional(),
-    /** A link anyone with it may open, rather than one only signed-in members may. */
-    public: z.boolean().default(false),
+    public: z.boolean().default(false).openapi({
+      description:
+        "A link anyone who has it may open. Left out, it is one for the workspace's members, who are asked to sign in first.",
+    }),
     expires_in_hours: z.number().int().min(1).max(720).optional(),
   })
   .openapi("PreviewShareCreate");
@@ -184,6 +187,22 @@ const createShareRoute = createRoute({
       content: { "application/json": { schema: createdShareSchema } },
     },
     ...errorResponses(403, 404, 409),
+  },
+});
+
+/**
+ * Where a link for members only sends a browser that is not known to be one: Perch's own address,
+ * where the session is, and from there back to the preview with a ticket (ADR-0209).
+ */
+const openShareRoute = createRoute({
+  method: "get",
+  path: "/api/preview-shares/{id}/open",
+  tags: ["previews"],
+  summary: "Open a share link that is for the workspace's members, in a browser",
+  request: { params: shareParam },
+  responses: {
+    302: { description: "To the preview, or to sign in first" },
+    ...errorResponses(404, 409),
   },
 });
 
@@ -376,16 +395,14 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const user = currentUser(c);
     const project = await getProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
+    // Each of the project's own commands has ten minutes.
+    mayStayQuiet(c);
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
-    const port = project.config.preview?.port;
-    const up = port
-      ? deps.runners.forWorkspace(ws).some((one) => one.ports.some((each) => each.port === port))
-      : false;
     const result = await deps.preflight.run({
       project,
       link,
       userId: user.id,
-      ...(up && port ? { port } : {}),
+      port: deps.previews.servingPort(project, user.id),
     });
 
     // A picture belongs in a file, not in a JSON body: the row points at it.
@@ -503,9 +520,12 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const project = await getProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
+    // A picture shows what the tab would: this project's page, and nothing else on the machine.
+    deps.previews.reach(ws, body.port, user.id, project.id);
     const raw = await runnerCall(link, "preview.screenshot", {
       workspace_id: ws,
       user_id: user.id,
+      project: project.id,
       port: body.port,
       path: body.path,
       ...(body.width === undefined ? {} : { width: body.width }),
@@ -571,9 +591,9 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const workspace = await findWorkspaceById(deps.db.db, ws);
     const project = workspace ? await getProject(deps.db.db, ws, projectId) : null;
     if (!workspace || !project) throw PerchError.notFound("project");
-    const ports = deps.previews.ports(workspace, project);
-    const shares = await deps.previews.shares(workspace, project);
     const userId = currentUser(c).id;
+    const ports = deps.previews.ports(workspace, project, userId);
+    const shares = await deps.previews.shares(workspace, project);
     const credential = c.get("credential");
     if (!credential) throw PerchError.forbidden("authentication required");
     const withTickets = await Promise.all(
@@ -636,6 +656,22 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       by: actorOf(c),
     });
     return c.json({ ...toShare(created.share), url: created.url }, 201);
+  });
+
+  app.openapi(openShareRoute, async (c) => {
+    const { id } = c.req.valid("param");
+    c.header("cache-control", "no-store");
+    const credential = c.get("credential");
+    if (!credential) {
+      const back = encodeURIComponent(`/api/preview-shares/${id}/open`);
+      return c.redirect(`${new URL(deps.env.publicUrl).origin}/sign-in?redirect=${back}`, 302);
+    }
+    const share = await getShare(deps.db.db, id);
+    if (!share) throw PerchError.notFound("preview share");
+    await authorize(c, deps, "previews.read", { type: "workspace", id: share.workspaceId });
+    const address = await deps.previews.openShare(share, currentUser(c).id, credential);
+    if (!address) throw PerchError.notFound("preview share");
+    return c.redirect(address, 302);
   });
 
   app.openapi(revokeRoute, async (c) => {

@@ -3997,7 +3997,8 @@
           },
           "public": {
             "type": "boolean",
-            "default": false
+            "default": false,
+            "description": "A link anyone who has it may open. Left out, it is one for the workspace's members, who are asked to sign in first."
           },
           "expires_in_hours": {
             "type": "integer",
@@ -19162,6 +19163,50 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/preview-shares/{id}/open": {
+      "get": {
+        "tags": [
+          "previews"
+        ],
+        "summary": "Open a share link that is for the workspace's members, in a browser",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "To the preview, or to sign in first"
           },
           "404": {
             "description": "Not found",

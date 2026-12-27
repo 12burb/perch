@@ -276,7 +276,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   );
   // The project's own lint, test and build, and a look at each of its routes, in front of every push
   // Perch makes (task 3.21).
-  const preflight = new PreflightService({ log, registry: runners });
+  const preflight = new PreflightService({ log, previews });
   // A mention that opens a coding session (spec §5.3 "Agent bots"; task 3.7). It is its own
   // service because it belongs to neither side: the bots service asks it for a session, the
   // session's own events come back on the bus, and the thread hears about both.

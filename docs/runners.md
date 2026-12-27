@@ -244,7 +244,7 @@ each one resolves paths inside the project directory and goes through the policy
 | `worktree.status` | `{project, branch, diff?}` | `{path, own, branch, files, changed, tree?, diff?}`: where the branch is checked out, what is checked out there now and what is not committed; `own` is the directory `worktree.create` gives it. With `diff`, and only for that directory, the tree a commit of all of it would have and its diff against `HEAD`; refused over 4 MB, with merge conflicts, or with a repository inside it that is the only copy of something |
 | `worktree.commit` | `{project, branch, tree, message, author?}` | `{commit, branch}`; commits everything in the branch's own worktree, if it still is that `tree` |
 | `worktree.remove` | `{project, branch, discard?}` | `{removed}`; refused while something in it is uncommitted, committed on no branch, or in a repository inside it and nowhere else, unless `discard` |
-| `ports.list` | | `{ports: [{port, pid?}]}` (Linux: /proc/net/tcp; macOS: lsof; Windows: netstat) |
+| `ports.list` | `{owners?}` | `{ports: [{port, pid?}]}` (Linux: /proc/net/tcp; macOS: lsof; Windows: netstat); with `owners`, also each port's `address` and `owner`, below |
 | `exec` | `{command, cwd, timeout}` | `{exitCode, stdout, stderr, timedOut, durationMs}` (1 MiB caps; the process tree is killed at the budget) |
 
 A UTF-8 byte-order mark is left out of what `fs.read` answers and put back by an `fs.write` of text to
@@ -261,6 +261,13 @@ The watcher behind `ports.changed` polls every 2 s and reports the whole list on
 on every change; the api keeps it per runner (the Environments list shows it), answers
 `GET /api/workspaces/{ws}/runners/{runner}/ports` live, and announces new ports on a workspace's
 runner as `preview.port_detected` (spec §5.6).
+
+Each entry also says where the port is bound (`address`) and whose it is (`owner`): the project
+(`{workspace_id, project}`) whose dev server Perch started there or whose directory the process runs in,
+`null` for anything else on the machine, and nothing where the runner cannot tell — on Windows, for a
+process it may not look at, and for a container's port, which its engine holds (Docker's proxy, say).
+Previews go by it, and so does the runner itself in `http.open` and `preview.screenshot`: a port that is no
+project's of the workspace is refused (ADR-0209).
 
 ## Shells and stream sockets (task 1.7)
 

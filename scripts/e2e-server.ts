@@ -7,9 +7,9 @@
  * It also stands up a fake OpenAI-compatible provider on E2E_PROVIDER_PORT (3998) so the brains
  * spec (task 1.15) can add a key and an endpoint that really answer `GET /v1/models` without
  * reaching the internet; for task 2.6 a streaming `POST /v1/chat/completions` so a bot in a channel
- * really answers; and for task 2.17 a `POST /v1/embeddings` so a codebase index has vectors. A real
- * Vite dev server runs on E2E_VITE_PORT (3997) so the preview spec (task 1.18) proves HMR through
- * the proxy against the thing itself, not a stand-in. Path-mode previews have their own listener on
+ * really answers; and for task 2.17 a `POST /v1/embeddings` so a codebase index has vectors. It writes
+ * the app a real Vite dev server serves on E2E_VITE_PORT (3997), so the preview spec (task 1.18) proves
+ * HMR through the proxy against the thing itself, not a stand-in. Path-mode previews have their own listener on
  * E2E_PREVIEW_PORT (3996, ADR-0197).
  *
  * For the Phase 1 exit criterion (task 1.22) it also starts a stand-in GitHub — the repository the
@@ -261,8 +261,8 @@ writeFileSync(
 writeFileSync(join(viteDir, "src", "message.js"), 'export const message = "version one";\n');
 writeFileSync(
   join(viteDir, "vite.config.mjs"),
-  // allowedHosts: a preview hostname is not one Vite knows about, and it is right to ask.
-  `export default { server: { host: "127.0.0.1", port: ${vitePort}, strictPort: true, allowedHosts: true } };\n`,
+  // No allowedHosts: Perch asks a dev server by the name it has on its own machine (ADR-0209).
+  `export default { server: { host: "127.0.0.1", port: ${vitePort}, strictPort: true } };\n`,
 );
 writeFileSync(join(viteDir, "package.json"), '{ "name": "perch-e2e-preview", "type": "module" }\n');
 /**
@@ -274,13 +274,8 @@ writeFileSync(
   join(viteDir, "boom.html"),
   "<!doctype html><html><body><h1>shipping</h1><script>brokenOnLoad();</script></body></html>\n",
 );
-const viteBin = resolve(root, "apps/web/node_modules/.bin/vite");
-const vite = Bun.spawn(["bun", viteBin], {
-  cwd: viteDir,
-  stdout: "inherit",
-  stderr: "inherit",
-  env: { ...process.env, VITE_CONFIG_NATIVE_IGNORE_WARNING: "true" },
-});
+// The specs run it themselves, in the directory of the project that is previewed (e2e/vite.ts): a
+// preview shows what runs there and nothing else on the machine (ADR-0209).
 
 /**
  * A stand-in `opencode serve` (apps/runner/test/fixtures): the endpoints the adapter uses, with the
@@ -392,6 +387,8 @@ const mcp = startStandInMcp();
 const vercel = startStandInVercel({ readyAfterMs: 1_500 });
 const supabase = startStandInSupabase();
 
+const dataDir = mkdtempSync(join(tmpdir(), "perch-e2e-"));
+
 /** Where the specs (other processes) read all of this from. */
 const manifestPath = process.env.E2E_MANIFEST ?? join(tmpdir(), "perch-e2e-manifest.json");
 writeFileSync(
@@ -405,6 +402,7 @@ writeFileSync(
       vercel: { url: vercel.url, token: vercel.token },
       supabase: { url: supabase.url, mcpUrl: supabase.mcpUrl, token: supabase.token },
       vite: { port: vitePort, dir: viteDir },
+      projects: join(dataDir, "projects"),
     },
     null,
     2,
@@ -425,7 +423,6 @@ function chromiumPath(): string | undefined {
   }
 }
 
-const dataDir = mkdtempSync(join(tmpdir(), "perch-e2e-"));
 const api = Bun.spawn(
   [
     "bun",
@@ -490,7 +487,6 @@ const stop = () => {
   mcp.stop();
   vercel.stop();
   supabase.stop();
-  vite.kill();
   opencode.close();
   for (const origin of origins) origin.stop();
   api.kill();

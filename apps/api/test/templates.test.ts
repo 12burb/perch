@@ -178,6 +178,44 @@ describe("starter stacks (task 4.8)", () => {
     await expect(fetch("http://127.0.0.1:3000/health")).rejects.toThrow();
   }, 180_000);
 
+  test("a second one from the same stack is on a port of its own, and both run", async () => {
+    const one = async (name: string) => {
+      const created = (await call(`/api/workspaces/${ws}/projects/template`, {
+        method: "POST",
+        json: { name, template: "static-site" },
+      })) as { body: ProjectBody };
+      const project = await ready(created.body.id);
+      const started = (await call(`/api/workspaces/${ws}/projects/${project.id}/previews/start`, {
+        method: "POST",
+      })) as { status: number; body: { serving: boolean; port: number; log: string } };
+      expect(started.status).toBe(200);
+      expect(started.body.serving, started.body.log).toBe(true);
+      expect(started.body.port).toBe(project.config.preview?.port ?? 0);
+      return { id: project.id, port: started.body.port };
+    };
+    // As if Perch itself listened on the port the stack names, which `perch demo` does for its own.
+    const { port: named = 0 } = STACKS.find((stack) => stack.id === "static-site") ?? {};
+    booted.runners.listening(named);
+    const first = await one("Leaflet");
+    const second = await one("Brochure");
+    expect(first.port).toBeGreaterThan(named);
+    expect(second.port).toBeGreaterThan(first.port);
+    for (const [{ id, port }, other] of [
+      [first, second],
+      [second, first],
+    ] as const) {
+      expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(200);
+      // Neither shows the other's port as its own.
+      const listed = (await call(`/api/workspaces/${ws}/projects/${id}/previews`)) as {
+        body: { ports: { port: number }[] };
+      };
+      const ports = listed.body.ports.map((each) => each.port);
+      expect(ports).toContain(port);
+      expect(ports).not.toContain(other.port);
+      await call(`/api/workspaces/${ws}/projects/${id}/previews/stop`, { method: "POST" });
+    }
+  }, 180_000);
+
   test("a template nobody has is refused before a row is written", async () => {
     const res = await call(`/api/workspaces/${ws}/projects/template`, {
       method: "POST",

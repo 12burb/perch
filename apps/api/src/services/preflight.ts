@@ -23,7 +23,7 @@ import {
 } from "@perch/events";
 import type { Logger } from "pino";
 import { PerchError } from "../errors.ts";
-import type { RunnerRegistry } from "../runners/registry.ts";
+import type { PreviewService } from "./previews.ts";
 import { runnerCall } from "./runners.ts";
 
 export type PreflightVerdict = "off" | "warn" | "block";
@@ -45,8 +45,8 @@ export type PreflightResult = {
 
 export type PreflightDeps = {
   log: Logger;
-  /** Which ports are serving, which is how the project's preview is found. */
-  registry: Pick<RunnerRegistry, "forWorkspace">;
+  /** Where the project's own preview is, while something is serving it. */
+  previews: Pick<PreviewService, "servingPort">;
   /** How long each of the project's own commands gets. */
   commandTimeoutMs?: number;
 };
@@ -103,7 +103,8 @@ export class PreflightService {
    */
   async gate(input: Omit<Run, "port"> & { branch: string }): Promise<PreflightResult | null> {
     if (preflightVerdict(input.project) === "off") return null;
-    const result = await this.run({ ...input, port: this.portOf(input.project) });
+    const port = this.deps.previews.servingPort(input.project, input.userId);
+    const result = await this.run({ ...input, port });
     if (result.passed || result.verdict !== "block") return result;
     // Not a new error code: §7.8's set is the set, and a push the project's own state refuses is a
     // conflict with that state.
@@ -113,15 +114,6 @@ export class PreflightService {
       { preflight: result.rows.map(bareRow) },
       409,
     );
-  }
-
-  /** The port this project's preview is on, when something is serving it. */
-  private portOf(project: Project): number | undefined {
-    const configured = project.config.preview?.port;
-    const up = this.deps.registry
-      .forWorkspace(project.workspaceId)
-      .some((runner) => runner.ports.some((one) => one.port === configured));
-    return up ? configured : undefined;
   }
 
   /**

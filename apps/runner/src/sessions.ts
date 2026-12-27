@@ -143,6 +143,11 @@ export class SessionManager {
       .map(([id]) => id);
   }
 
+  /** The ports the engines' own servers listen on. */
+  enginePorts(): number[] {
+    return this.opencode.ports();
+  }
+
   /**
    * The engines this runner hosts: acp always, opencode when its binary (or server) is there,
    * cli-harness on local runners (behind the api's feature flag).

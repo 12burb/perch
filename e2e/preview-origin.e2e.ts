@@ -146,6 +146,7 @@ const report = {
   socket: await socket(),
   parent: await attempt(async () => parent.document.title),
   storage: await attempt(async () => { localStorage.setItem("mine", "kept"); return localStorage.getItem("mine"); }),
+  signedIn: await attempt(async () => (await fetch(import.meta.env.BASE_URL + "cookies")).text()),
 };
 document.getElementById("report").textContent = JSON.stringify(report);
 `;
@@ -154,9 +155,10 @@ document.getElementById("report").textContent = JSON.stringify(report);
  * A Vite project set up for path mode, as docs/previews.md says: \`base\` is the preview's prefix,
  * and since Perch takes the prefix off again on the way in, a few lines put it back.
  */
-async function startVite(prefix: string): Promise<string> {
+async function startVite(prefix: string, project: string): Promise<string> {
   await stop("vite");
-  const dir = mkdtempSync(join(home, "site-"));
+  // In the project's own directory: what runs anywhere else is no preview of it (ADR-0209).
+  const dir = mkdtempSync(join(project, "site-"));
   mkdirSync(join(dir, "src"));
   writeFileSync(
     join(dir, "index.html"),
@@ -188,8 +190,24 @@ const prefixed = (request) => {
 };
 export default {
   base,
-  server: { host: "127.0.0.1", port: ${vitePort}, strictPort: true },
+  server: {
+    host: "127.0.0.1", port: ${vitePort}, strictPort: true,
+    // What Rails, Django and Helmet send unless they are told otherwise.
+    headers: { "x-frame-options": "DENY" },
+  },
   plugins: [{
+    // An app that signs its people in, with a cookie for all of it, and says what comes back.
+    name: "signs-in",
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        if (!request.url.endsWith("/cookies")) {
+          response.setHeader("set-cookie", "sid=mine; Path=/; HttpOnly");
+          return next();
+        }
+        response.end(request.headers.cookie ?? "none");
+      });
+    },
+  }, {
     // A worker's script at every address, as a page after its neighbours would have it.
     name: "worker-everywhere",
     configureServer(server) {
@@ -225,14 +243,18 @@ async function openPreview(page: Page): Promise<{ slug: string; prefix: string; 
   await page.getByRole("button", { name: "Create project" }).click();
   const row = page.getByTestId("project-row").filter({ hasText: "Site" });
   await expect(row.getByTestId("project-status")).toHaveText("Ready", { timeout: 90_000 });
-  const ws = await page.evaluate(async () => {
+  const [ws = "", project = ""] = await page.evaluate(async () => {
     const mine = (await (await fetch("/api/workspaces")).json()) as {
       workspaces: { id: string }[];
     };
-    return mine.workspaces[0]?.id ?? "";
+    const at = mine.workspaces[0]?.id ?? "";
+    const list = (await (await fetch(`/api/workspaces/${at}/projects`)).json()) as {
+      projects: { id: string }[];
+    };
+    return [at, list.projects[0]?.id ?? ""];
   });
   const prefix = `/p/${ws}/${vitePort}`;
-  const dir = await startVite(prefix);
+  const dir = await startVite(prefix, join(home, "perch", "projects", ws, project));
   await page.goto(`/${slug}/code/site?view=preview&port=${vitePort}`);
   return { slug, prefix, dir };
 }
@@ -272,6 +294,8 @@ test("a previewed page has an origin of its own, and the viewer's Perch is out o
     socket: "refused",
     parent: "blocked: SecurityError",
     storage: "kept",
+    // The app's own cookie comes back to it, and what let the viewer in does not (ADR-0209).
+    signedIn: "sid=mine",
   });
   // A write the page could not read the answer to might still have been made: it was not.
   const mine = await page.evaluate(async () => {

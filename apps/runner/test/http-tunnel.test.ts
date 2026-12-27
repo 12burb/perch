@@ -1,6 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { decodeTunnelFrame, encodeTunnelFrame, type TunnelFrame } from "@perch/events";
+import { networkInterfaces } from "node:os";
+import {
+  decodeTunnelFrame,
+  encodeTunnelFrame,
+  TUNNEL_WINDOW,
+  type TunnelFrame,
+} from "@perch/events";
 import { HttpTunnel } from "../src/http-tunnel.ts";
+import { PortTable } from "../src/ports.ts";
 import { createStreamPair, streamOverSocket } from "../src/streams.ts";
 
 /**
@@ -134,8 +141,12 @@ describe("the runner's tunnel over a real socket (task 1.19)", () => {
 });
 
 describe("what the dev server answered, and for how long it is read", () => {
-  const ask = async (port: number, path: string) => {
-    const tunnel = new HttpTunnel();
+  const ask = async (
+    port: number,
+    path: string,
+    more: Partial<Parameters<HttpTunnel["open"]>[0]> = {},
+    tunnel = new HttpTunnel(),
+  ) => {
     const { stream_token } = await tunnel.open({
       workspace_id: crypto.randomUUID(),
       user_id: crypto.randomUUID(),
@@ -144,6 +155,7 @@ describe("what the dev server answered, and for how long it is read", () => {
       path,
       method: "GET",
       headers: [["accept-encoding", "gzip"]],
+      ...more,
     });
     const { a, b } = createStreamPair();
     const frames: TunnelFrame[] = [];
@@ -210,6 +222,106 @@ describe("what the dev server answered, and for how long it is read", () => {
       expect(reading).toBe(1);
       stream.close();
       await until(() => reading === 0);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("no more is read from the dev server than the api has room for", async () => {
+    let made = 0;
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              made += 65_536;
+              controller.enqueue(new Uint8Array(65_536));
+              if (made >= 8 * TUNNEL_WINDOW) controller.close();
+            },
+          }),
+        ),
+    });
+    try {
+      const { api: stream, frames } = await ask(server.port ?? 0, "/", { window: TUNNEL_WINDOW });
+      const arrived = () =>
+        frames.reduce((sum, one) => sum + (one.kind === "bytes" ? one.data.byteLength : 0), 0);
+      await until(() => arrived() >= TUNNEL_WINDOW);
+      await Bun.sleep(100);
+      expect(arrived()).toBe(TUNNEL_WINDOW);
+      for (let taken = 0; taken < 8 * TUNNEL_WINDOW; taken = arrived()) {
+        stream.send(encodeTunnelFrame({ kind: "ack", bytes: arrived() - taken }));
+        await Bun.sleep(5);
+        if (frames.some((one) => one.kind === "end")) break;
+        stream.send(encodeTunnelFrame({ kind: "ack", bytes: TUNNEL_WINDOW }));
+      }
+      await until(() => frames.some((one) => one.kind === "end"));
+      expect(arrived()).toBe(8 * TUNNEL_WINDOW);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("it is dialled where it is bound, which is not always 127.0.0.1", async () => {
+    const six = Object.values(networkInterfaces()).some((all) =>
+      all?.some((one) => one.address === "::1"),
+    );
+    // Linux answers on all of 127.0.0.0/8; on a Mac it is `::1` that `localhost` may mean.
+    const address = six ? "::1" : "127.0.0.2";
+    if (!six && process.platform !== "linux") return;
+    const server = Bun.serve({ port: 0, hostname: address, fetch: () => new Response("here") });
+    const port = server.port ?? 0;
+    try {
+      const table = new PortTable({ root: "/nowhere" });
+      const tunnel = new HttpTunnel({ port: ({ port }) => table.find(port) });
+      const { frames } = await ask(port, "/", {}, tunnel);
+      await until(() => frames.some((one) => one.kind === "end" || one.kind === "error"));
+      expect(frames.map((one) => one.kind)).toEqual(["head", "bytes", "end"]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("a socket has the app's headers, and what is said before it opens waits its turn", async () => {
+    const heard: string[] = [];
+    let asked = new Headers();
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request, self) {
+        asked = request.headers;
+        await Bun.sleep(100);
+        return self.upgrade(request) ? undefined : new Response("no", { status: 400 });
+      },
+      websocket: {
+        message(_socket, message) {
+          heard.push(typeof message === "string" ? message : `bytes ${[...message]}`);
+        },
+      },
+    });
+    try {
+      const { api: stream } = await ask(server.port ?? 0, "/ws", {
+        upgrade: true,
+        headers: [
+          ["host", "127.0.0.1:5173"],
+          ["cookie", "sid=abc"],
+          ["origin", "https://preview.perch.test"],
+          ["sec-websocket-key", "the browser's own"],
+        ],
+      });
+      for (let i = 0; i < 5; i += 1) {
+        stream.send(encodeTunnelFrame({ kind: "text", text: `m${i}` }));
+        await Bun.sleep(1);
+      }
+      stream.send(encodeTunnelFrame({ kind: "bytes", data: new Uint8Array([1, 2, 255]) }));
+      await until(() => heard.length === 6);
+      expect(heard).toEqual(["m0", "m1", "m2", "m3", "m4", "bytes 1,2,255"]);
+      expect(asked.get("cookie")).toBe("sid=abc");
+      expect(asked.get("host")).toBe("127.0.0.1:5173");
+      expect(asked.get("origin")).toBeNull();
+      expect(asked.get("sec-websocket-key")).not.toBe("the browser's own");
+      stream.close();
     } finally {
       server.stop(true);
     }
