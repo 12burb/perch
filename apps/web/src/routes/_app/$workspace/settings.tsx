@@ -49,6 +49,7 @@ function WorkspaceSettings() {
           workspaceId={workspace.id}
           workspaceSlug={workspace.slug}
           canAdmin={canAdmin}
+          myId={me.id}
         />
         <ConnectionsSection workspaceId={workspace.id} canAdmin={canAdmin} />
         <PolicySection workspaceId={workspace.id} canAdmin={canAdmin} />

@@ -445,18 +445,7 @@ export function catalogQuery(workspaceId: string, credentialId: string) {
 
 /** The channels this member can see, with what is unread in each (task 2.1). */
 /** The bots of a workspace (task 2.8). */
-export type BotRow = {
-  id: string;
-  handle: string;
-  name: string;
-  /** The parts of the spec the client reads by name; the rest is the api's business. */
-  spec: { brain?: { profile?: string; pick?: boolean } } & Record<string, unknown>;
-  owner_id: string;
-  visibility: "private" | "workspace";
-  status: "active" | "paused" | "disabled";
-  budget: Record<string, unknown>;
-  channels: string[];
-};
+export type BotRow = components["schemas"]["Bot"];
 
 export function botsQuery(workspaceId: string) {
   return queryOptions({

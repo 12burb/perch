@@ -109,3 +109,75 @@ test("a template becomes a bot, is tried in the Forge, and answers in a channel"
   await expect(answer).toBeVisible({ timeout: 60_000 });
   await expect(answer.getByText("Grok Newsroom")).toBeVisible();
 });
+
+test("a bot is found in Bots mode, and changed and deleted on its card", async ({ page }, info) => {
+  await signUp(page, "Ada Bots", uniqueEmail("bots"));
+  const slug = await createWorkspace(page, "Bots Nest");
+  await page.evaluate(async () => {
+    const mine = (await (await fetch("/api/workspaces")).json()) as {
+      workspaces: { id: string }[];
+    };
+    for (const handle of ["alpha", "desk"]) {
+      await fetch(`/api/workspaces/${mine.workspaces[0]?.id}/bots`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          handle,
+          name: handle === "desk" ? "News Desc" : "Alpha",
+          budget: { dailyUsd: 5 },
+          spec: { persona: "You ansewr.", tools: ["chat_read"], triggers: [{ on: "mention" }] },
+        }),
+      });
+    }
+  });
+
+  await page.goto(`/${slug}/bots`);
+  await expect(page.getByRole("list", { name: "Bots" }).getByRole("listitem")).toHaveCount(2);
+  await expect(page.getByText("No bots yet")).toHaveCount(0);
+  if (!isMobile(info.project.name)) {
+    // The sidebar has the same bots, and says where the rest of the mode is.
+    const sidebar = page.getByRole("complementary", { name: "Bots" });
+    await expect(sidebar.getByRole("link", { name: "@desk" })).toBeVisible();
+    await expect(sidebar.getByRole("link", { name: "In the Hub" })).toHaveCount(2);
+    await sidebar.getByRole("link", { name: "In the settings" }).click();
+    await expect(page.getByRole("heading", { name: "Connections" })).toBeInViewport({
+      timeout: 30_000,
+    });
+    await page.goto(`/${slug}/bots`);
+  }
+  await page.getByRole("link", { name: "Settings of News Desc" }).click();
+  const card = page.getByTestId("bot").filter({ hasText: "@desk" });
+  await expect(card).toBeInViewport({ timeout: 30_000 });
+  await expect(card).toContainText("at most $5.00 a day");
+
+  // A budget nobody can read changes nothing, and says so; one with a comma is that amount.
+  await card.getByRole("button", { name: "Edit News Desc" }).click();
+  const form = card.getByRole("form", { name: "Edit News Desc" });
+  await expect(form.getByLabel("Name", { exact: true })).toBeFocused();
+  await form.getByLabel("Name", { exact: true }).fill("News Desk");
+  await form.getByLabel("What it is").fill("You answer.");
+  await form.getByLabel("Daily budget").fill("five");
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(form.getByRole("alert")).toContainText("Write an amount above zero");
+  await form.getByLabel("Daily budget").fill("2,5");
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(card).toContainText("News Desk");
+  await expect(card).toContainText("at most $2.50 a day");
+  await expect(form).toHaveCount(0);
+  await card.getByRole("button", { name: "Edit News Desk" }).click();
+  const again = card.getByRole("form", { name: "Edit News Desk" });
+  await expect(again.getByLabel("What it is")).toHaveValue("You answer.");
+  await card.getByRole("button", { name: "Cancel" }).click();
+
+  // Deleting asks first.
+  await card.getByRole("button", { name: "Delete News Desk" }).click();
+  const dialog = page.getByRole("dialog", { name: "Delete News Desk?" });
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(card).toBeVisible();
+  await card.getByRole("button", { name: "Delete News Desk" }).click();
+  await dialog.getByRole("button", { name: "Delete the bot" }).click();
+  await expect(card).toHaveCount(0);
+  await expect(page.getByTestId("bot").filter({ hasText: "@alpha" })).toBeVisible();
+  await page.goto(`/${slug}/bots`);
+  await expect(page.getByRole("list", { name: "Bots" }).getByRole("listitem")).toHaveCount(1);
+});

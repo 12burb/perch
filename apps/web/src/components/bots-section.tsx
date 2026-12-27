@@ -9,10 +9,11 @@
  */
 import "@perch/ui/i18n/settings";
 import { BOT_TEMPLATES, type BotTemplate } from "@perch/bots/templates";
-import { Badge, BotBadge, Button, EmptyState, Field, Input, Textarea, t } from "@perch/ui";
+import { Badge, BotBadge, Button, Dialog, EmptyState, Field, Input, Textarea, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useCallback, useId, useState } from "react";
+import { readAmount } from "../lib/amount.ts";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import {
   type BotRow,
@@ -47,7 +48,7 @@ type Tool = (typeof TOOLS)[number];
 function toolsOf(names: readonly string[]): Tool[] {
   return TOOLS.filter((tool) => names.includes(tool));
 }
-type Trigger = { on: "mention" | "dm" | "keyword"; match?: string };
+type Trigger = NonNullable<BotRow["spec"]["triggers"]>[number];
 
 type Draft = {
   handle: string;
@@ -63,7 +64,7 @@ type Draft = {
   skills: BotTemplate["skills"];
 };
 
-const EMPTY: Draft = {
+export const EMPTY: Draft = {
   handle: "",
   name: "",
   persona: "",
@@ -93,22 +94,61 @@ function fromTemplate(template: BotTemplate): Draft {
   };
 }
 
-/** The draft as the api takes it (spec §7.1 `.../bots`). */
-function bodyOf(draft: Draft) {
-  const triggers: Trigger[] = [];
-  if (draft.mention) triggers.push({ on: "mention" });
-  if (draft.dm) triggers.push({ on: "dm" });
-  if (draft.keyword.trim()) triggers.push({ on: "keyword", match: draft.keyword.trim() });
-  const daily = Number(draft.dailyUsd);
+/** A bot that exists, in the form that changes it. */
+export function draftOf(bot: BotRow): Draft {
+  const { spec } = bot;
+  const triggers = spec.triggers ?? [];
   return {
-    handle: draft.handle.trim().toLowerCase(),
+    handle: bot.handle,
+    name: bot.name,
+    persona: spec.persona ?? "",
+    profile: spec.brain?.profile ?? "",
+    tools: toolsOf(spec.tools ?? []),
+    mention: triggers.some((one) => one.on === "mention"),
+    dm: triggers.some((one) => one.on === "dm"),
+    keyword: triggers.find((one) => one.on === "keyword")?.match ?? "",
+    dailyUsd: bot.budget.dailyUsd === undefined ? "" : String(bot.budget.dailyUsd),
+    visibility: bot.visibility,
+    skills: spec.skills,
+  };
+}
+
+/** The daily budget: null for none, undefined for one that is not an amount above zero. */
+function dailyOf(draft: Draft): number | null | undefined {
+  const daily = readAmount(draft.dailyUsd);
+  return daily === 0 ? undefined : daily;
+}
+
+/**
+ * The draft as the api takes it (spec §7.1 `.../bots`), for a new bot or for one that exists. The
+ * api stores a spec whole, and a bot can have more in it than this form shows (schedules, MCP
+ * servers, further keywords): that goes back as it came.
+ */
+export function bodyOf(draft: Draft, was?: BotRow) {
+  const before = was?.spec.triggers ?? [];
+  const keyword = before.find((one) => one.on === "keyword");
+  const typed = draft.keyword.trim();
+  const triggers: Trigger[] = [
+    ...(draft.mention ? [{ on: "mention" as const }] : []),
+    ...(draft.dm ? [{ on: "dm" as const }] : []),
+    ...(typed ? [{ ...keyword, on: "keyword" as const, match: typed }] : []),
+    ...before.filter((one) => one !== keyword && one.on !== "mention" && one.on !== "dm"),
+  ];
+  const daily = dailyOf(draft);
+  const { persona: _persona, brain, tools, skills: _skills, ...rest } = was?.spec ?? {};
+  const { dailyUsd: _daily, ...limits } = was?.budget ?? {};
+  const { profile: _profile, ...asks } = brain ?? {};
+  const chosen = { ...asks, ...(draft.profile ? { profile: draft.profile } : {}) };
+  const shown = new Set<string>(TOOLS);
+  return {
     name: draft.name.trim(),
-    visibility: draft.visibility,
-    budget: Number.isFinite(daily) && daily > 0 ? { dailyUsd: daily } : {},
+    ...(was?.visibility === draft.visibility ? {} : { visibility: draft.visibility }),
+    budget: { ...limits, ...(daily ? { dailyUsd: daily } : {}) },
     spec: {
+      ...rest,
       ...(draft.persona.trim() ? { persona: draft.persona.trim() } : {}),
-      ...(draft.profile ? { brain: { profile: draft.profile } } : {}),
-      tools: draft.tools,
+      ...(Object.keys(chosen).length > 0 ? { brain: chosen } : {}),
+      tools: [...draft.tools, ...(tools ?? []).filter((one) => !shown.has(one))],
       triggers,
       ...(draft.skills && draft.skills.length > 0 ? { skills: draft.skills } : {}),
     },
@@ -119,6 +159,7 @@ export function BotsSection(props: {
   workspaceId: string;
   workspaceSlug: string;
   canAdmin: boolean;
+  myId: string;
 }) {
   const bots = useQuery(botsQuery(props.workspaceId));
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -135,7 +176,12 @@ export function BotsSection(props: {
         <ul className="flex flex-col gap-2">
           {bots.data.map((bot) => (
             <li key={bot.id}>
-              <BotCard workspaceId={props.workspaceId} bot={bot as BotRow} />
+              <BotCard
+                workspaceId={props.workspaceId}
+                bot={bot}
+                canAdmin={props.canAdmin}
+                canChange={props.canAdmin || bot.owner_id === props.myId}
+              />
             </li>
           ))}
         </ul>
@@ -153,6 +199,7 @@ export function BotsSection(props: {
         canAdmin={props.canAdmin}
         draft={draft ?? EMPTY}
         onDraft={setDraft}
+        onDone={() => setDraft(EMPTY)}
       />
     </section>
   );
@@ -278,30 +325,43 @@ function Templates(props: { onPick: (template: BotTemplate) => void; workspaceSl
   );
 }
 
-function BotForm(props: {
+/** Makes a bot, or changes `bot` when there is one. */
+export function BotForm(props: {
   workspaceId: string;
   canAdmin: boolean;
   draft: Draft;
   onDraft: (draft: Draft) => void;
+  /** It is stored, or there is nothing to store after all. */
+  onDone: () => void;
+  bot?: BotRow;
 }) {
   const id = useId();
   const queryClient = useQueryClient();
   const profiles = useQuery(modelProfilesQuery(props.workspaceId));
   const [error, setError] = useState<string | null>(null);
-  const draft = props.draft;
+  const [unread, setUnread] = useState<string | null>(null);
+  const { bot, draft } = props;
+  const title = bot ? t("forge.editBot", { name: bot.name }) : t("forge.newBot");
   const set = (patch: Partial<Draft>) => props.onDraft({ ...draft, ...patch });
 
-  const create = useMutation({
+  const save = useMutation({
     mutationFn: async () =>
-      unwrap(
-        await api.POST("/api/workspaces/{ws}/bots", {
-          params: { path: { ws: props.workspaceId } },
-          body: bodyOf(draft),
-        }),
-      ),
+      bot
+        ? unwrap(
+            await api.PATCH("/api/workspaces/{ws}/bots/{bot}", {
+              params: { path: { ws: props.workspaceId, bot: bot.id } },
+              body: bodyOf(draft, bot),
+            }),
+          )
+        : unwrap(
+            await api.POST("/api/workspaces/{ws}/bots", {
+              params: { path: { ws: props.workspaceId } },
+              body: { ...bodyOf(draft), handle: draft.handle.trim().toLowerCase() },
+            }),
+          ),
     onSuccess: async () => {
       setError(null);
-      props.onDraft(EMPTY);
+      props.onDone();
       await queryClient.invalidateQueries({ queryKey: ["workspace", props.workspaceId, "bots"] });
     },
     onError: (err: unknown) => setError(message(err)),
@@ -309,14 +369,17 @@ function BotForm(props: {
 
   return (
     <form
-      aria-label={t("forge.newBot")}
+      aria-label={title}
       className="flex flex-col gap-3 rounded border border-border bg-raised p-3"
       onSubmit={(event: FormEvent) => {
         event.preventDefault();
-        create.mutate();
+        // A ceiling nobody could read is not "no ceiling", which is what an empty box means.
+        const daily = dailyOf(draft);
+        setUnread(daily === undefined ? t("forge.dailyUnread") : null);
+        if (daily !== undefined) save.mutate();
       }}
     >
-      <h3 className="text-sm font-semibold">{t("forge.newBot")}</h3>
+      <h3 className="text-sm font-semibold">{title}</h3>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field id={`${id}-name`} label={t("forge.name")}>
           {(control) => (
@@ -324,6 +387,8 @@ function BotForm(props: {
               {...control}
               value={draft.name}
               required
+              // Opening the form is asking to type in it.
+              autoFocus={bot !== undefined}
               onChange={(event) => set({ name: event.target.value })}
             />
           )}
@@ -334,6 +399,7 @@ function BotForm(props: {
               {...control}
               value={draft.handle}
               required
+              disabled={bot !== undefined}
               onChange={(event) => set({ handle: event.target.value })}
             />
           )}
@@ -368,7 +434,12 @@ function BotForm(props: {
             ))}
           </select>
         </div>
-        <Field id={`${id}-budget`} label={t("forge.daily")} hint={t("forge.dailyHint")}>
+        <Field
+          id={`${id}-budget`}
+          label={t("forge.daily")}
+          hint={t("forge.dailyHint")}
+          error={unread}
+        >
           {(control) => (
             <Input
               {...control}
@@ -445,9 +516,14 @@ function BotForm(props: {
           />
           {t("forge.shared")}
         </label>
-        <Button type="submit" variant="primary" disabled={create.isPending}>
-          {create.isPending ? t("forge.creating") : t("forge.create")}
+        <Button type="submit" variant="primary" disabled={save.isPending}>
+          {bot ? t("common.save") : save.isPending ? t("forge.creating") : t("forge.create")}
         </Button>
+        {bot ? (
+          <Button variant="ghost" onClick={props.onDone}>
+            {t("common.cancel")}
+          </Button>
+        ) : null}
         {error ? (
           <p role="alert" className="text-sm text-danger">
             {error}
@@ -649,13 +725,84 @@ export function BotTokens(props: { workspaceId: string; botId: string }) {
   );
 }
 
-function BotCard(props: { workspaceId: string; bot: BotRow }) {
+/** The form over a bot that exists, with a draft of its own. */
+function EditBot(props: {
+  workspaceId: string;
+  canAdmin: boolean;
+  bot: BotRow;
+  onDone: () => void;
+}) {
+  const [draft, setDraft] = useState(() => draftOf(props.bot));
+  return <BotForm {...props} draft={draft} onDraft={setDraft} />;
+}
+
+/** Deleting a bot asks first: nothing brings it back. */
+function DeleteBot(props: { workspaceId: string; bot: BotRow; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const [error, setError] = useState<string | null>(null);
+  const remove = useMutation({
+    mutationFn: async () => {
+      const result = await api.DELETE("/api/workspaces/{ws}/bots/{bot}", {
+        params: { path: { ws: props.workspaceId, bot: props.bot.id } },
+      });
+      if (result.error) throw new RequestFailed(result.response.status, result.error);
+    },
+    onSuccess: async () => {
+      props.onClose();
+      await queryClient.invalidateQueries({ queryKey: ["workspace", props.workspaceId] });
+    },
+    onError: (err: unknown) => setError(message(err)),
+  });
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+      title={t("forge.deleteTitle", { name: props.bot.name })}
+      description={t(inRepository(props.bot) ? "forge.deleteSpec" : "forge.deleteBody")}
+    >
+      {error ? (
+        <p role="alert" className="pb-3 text-sm text-danger">
+          {error}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="ghost" onClick={props.onClose}>
+          {t("common.cancel")}
+        </Button>
+        <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate()}>
+          {t("forge.deleteConfirm")}
+        </Button>
+      </div>
+    </Dialog>
+  );
+}
+
+/** A bot whose files are in a project's repository: a reload there writes over what is set here. */
+const inRepository = (bot: BotRow) => bot.level === "spec" || bot.level === "code";
+
+function BotCard(props: {
+  workspaceId: string;
+  bot: BotRow;
+  canAdmin: boolean;
+  canChange: boolean;
+}) {
   const queryClient = useQueryClient();
   const channels = useQuery(channelsQuery(props.workspaceId));
   const runs = useQuery(botRunsQuery(props.workspaceId, props.bot.id));
   const [error, setError] = useState<string | null>(null);
   const [asked, setAsked] = useState("");
   const [reply, setReply] = useState<string | null>(null);
+  const [open, setOpen] = useState<"edit" | "delete" | null>(null);
+  // The Bots tab links to one bot's card, which is there only once the list has loaded.
+  const anchor = `bot-${props.bot.id}`;
+  const arrived = useCallback(
+    (card: HTMLElement | null) => {
+      if (card && window.location.hash === `#${anchor}`) card.scrollIntoView();
+    },
+    [anchor],
+  );
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: ["workspace", props.workspaceId, "bots"] });
 
@@ -718,10 +865,13 @@ function BotCard(props: { workspaceId: string; bot: BotRow }) {
     onError: (err: unknown) => setError(message(err)),
   });
 
+  const daily = props.bot.budget.dailyUsd;
   const spent = (runs.data ?? []).reduce((total, run) => total + run.cost_usd, 0);
 
   return (
     <article
+      id={anchor}
+      ref={arrived}
       data-testid="bot"
       className="flex flex-col gap-2 rounded border border-border bg-raised p-3"
     >
@@ -732,12 +882,50 @@ function BotCard(props: { workspaceId: string; bot: BotRow }) {
         {props.bot.visibility === "workspace" ? <Badge>{t("forge.shared")}</Badge> : null}
         {props.bot.status !== "active" ? <Badge tone="warning">{t("forge.paused")}</Badge> : null}
         <span className="ml-auto text-sm text-fg-muted">
-          {t("forge.spent", { amount: spent.toFixed(2) })}
+          {t("forge.spent", { amount: spent.toFixed(2) })} ·{" "}
+          {daily === undefined
+            ? t("forge.noCap")
+            : t("forge.cap", { amount: daily < 0.01 ? String(daily) : daily.toFixed(2) })}
         </span>
         <Button size="sm" variant="ghost" onClick={() => pause.mutate()}>
           {props.bot.status === "active" ? t("forge.pause") : t("forge.resume")}
         </Button>
+        {props.canChange && !inRepository(props.bot) ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-expanded={open === "edit"}
+            aria-label={t("forge.editBot", { name: props.bot.name })}
+            onClick={() => setOpen(open === "edit" ? null : "edit")}
+          >
+            {t("forge.edit")}
+          </Button>
+        ) : null}
+        {props.canChange ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={t("forge.deleteBot", { name: props.bot.name })}
+            onClick={() => setOpen("delete")}
+          >
+            {t("common.delete")}
+          </Button>
+        ) : null}
       </div>
+      {inRepository(props.bot) ? (
+        <p className="text-sm text-fg-muted">{t("forge.inRepository")}</p>
+      ) : null}
+      {open === "edit" ? (
+        <EditBot
+          workspaceId={props.workspaceId}
+          canAdmin={props.canAdmin}
+          bot={props.bot}
+          onDone={() => setOpen(null)}
+        />
+      ) : null}
+      {open === "delete" ? (
+        <DeleteBot workspaceId={props.workspaceId} bot={props.bot} onClose={() => setOpen(null)} />
+      ) : null}
 
       <fieldset className="flex flex-col gap-1">
         <legend className="text-sm font-medium">{t("forge.inChannels")}</legend>
