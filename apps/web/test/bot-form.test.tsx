@@ -27,6 +27,7 @@ const DESK: BotRow = {
   visibility: "workspace",
   orchestrator: false,
   status: "active",
+  source_error: null,
   channels: [],
   created_at: "2026-12-01T00:00:00.000Z",
   budget: { dailyUsd: 2.5, perHourRuns: 10 },

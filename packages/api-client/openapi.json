@@ -1779,12 +1779,62 @@
               "passed",
               "rows"
             ]
+          },
+          "bots": {
+            "$ref": "#/components/schemas/SpecBotSync"
           }
         },
         "required": [
           "pushed",
           "remote",
           "branch"
+        ]
+      },
+      "SpecBotSync": {
+        "type": "object",
+        "properties": {
+          "added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "updated": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "handle": {
+                  "type": "string"
+                },
+                "error": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "handle",
+                "error"
+              ]
+            }
+          }
+        },
+        "required": [
+          "added",
+          "updated",
+          "removed",
+          "failed"
         ]
       },
       "GitPushRequest": {
@@ -4776,6 +4826,13 @@
               "disabled"
             ]
           },
+          "source_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why Perch switched off a bot that lives in a repository; null otherwise"
+          },
           "channels": {
             "type": "array",
             "items": {
@@ -4799,6 +4856,7 @@
           "orchestrator",
           "budget",
           "status",
+          "source_error",
           "channels",
           "created_at"
         ]
@@ -9514,6 +9572,21 @@
               "string",
               "null"
             ]
+          },
+          "truncated": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "unread": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -9521,7 +9594,9 @@
           "chunks",
           "files",
           "embedded",
-          "embedding_skipped"
+          "embedding_skipped",
+          "truncated",
+          "unread"
         ]
       },
       "Reindex": {
@@ -9606,53 +9681,6 @@
             "default": false
           }
         }
-      },
-      "SpecBotSync": {
-        "type": "object",
-        "properties": {
-          "added": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "updated": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "removed": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "failed": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "handle": {
-                  "type": "string"
-                },
-                "error": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "handle",
-                "error"
-              ]
-            }
-          }
-        },
-        "required": [
-          "added",
-          "updated",
-          "removed",
-          "failed"
-        ]
       },
       "Webhook": {
         "type": "object",
@@ -29007,6 +29035,16 @@
                 }
               }
             }
+          },
+          "502": {
+            "description": "Upstream failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -29223,6 +29261,16 @@
                 }
               }
             }
+          },
+          "502": {
+            "description": "Upstream failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -29294,6 +29342,16 @@
           },
           "409": {
             "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream failed",
             "content": {
               "application/json": {
                 "schema": {

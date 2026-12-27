@@ -121,7 +121,7 @@ Everything the panel does is a route, so a script can do it too:
 | `POST .../git/commit` | `{message, paths?}` — the commit, as you |
 | `POST .../git/message` | `{paths?}` — a drafted message |
 | `GET/POST .../git/branches` | list, switch, create |
-| `POST .../git/push` | `{branch?, connection_id?}` |
+| `POST .../git/push` | `{branch?, connection_id?}`; for the default branch the answer has [`bots`](bots.md#a-bot-that-lives-in-a-repository) |
 | `POST .../pull-request` | `{connection_id, title, body?, head?, base?}` |
 
 Both of the last two answer `422` for a repository on another host than the connection's, `409` when

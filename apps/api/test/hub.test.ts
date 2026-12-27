@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { schema } from "@perch/db";
 import { catalog, hubCounts } from "@perch/hub";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -252,6 +254,112 @@ describe("the Hub (task 4.12)", () => {
       body: { bots: { handle: string }[] };
     };
     expect(bots.body.bots.filter((one) => one.handle === "grok").length).toBe(1);
+  });
+
+  type BotBody = {
+    id: string;
+    handle: string;
+    channels: string[];
+    spec: { brain?: { profile?: string } };
+  };
+  const botCalled = async (handle: string): Promise<BotBody | undefined> =>
+    (
+      (await call(`/api/workspaces/${ws}/bots`, robin.cookie)) as { body: { bots: BotBody[] } }
+    ).body.bots.find((one) => one.handle === handle);
+
+  test("an install that cannot be finished leaves nothing, and one that is asked again goes on", async () => {
+    const missing = await install({ kind: "bot", id: "12birb-editor", channel: ws });
+    expect(missing.status).toBe(404);
+    expect(await botCalled("editor")).toBeUndefined();
+    const room = (
+      (await call(`/api/workspaces/${ws}/channels`, robin.cookie, {
+        method: "POST",
+        json: { type: "public", name: "closed" },
+      })) as { body: { id: string } }
+    ).body.id;
+    await booted.db.db
+      .update(schema.channels)
+      .set({ archivedAt: new Date() })
+      .where(eq(schema.channels.id, room));
+    expect((await install({ kind: "bot", id: "12birb-editor", channel: room })).status).toBe(409);
+    expect(await botCalled("editor")).toBeUndefined();
+
+    // Here already, in no channel: the one that is named now is what there is to do.
+    expect((await install({ kind: "bot", id: "12birb-editor" })).body.installed).toBe(true);
+    expect((await botCalled("editor"))?.channels).toEqual([]);
+    const joined = await install({ kind: "bot", id: "12birb-editor", channel });
+    expect(joined.body.installed).toBe(true);
+    expect(joined.body.detail).toContain("#newsroom");
+    expect((await botCalled("editor"))?.channels).toEqual([channel]);
+    const again = await install({ kind: "bot", id: "12birb-editor", channel });
+    expect(again.body).toMatchObject({ installed: false });
+  });
+
+  test("a bot is on the provider its template names, or says which brain it is on", async () => {
+    // Helpdesk is written for OpenAI and does as well on another: it says what it got.
+    const helpdesk = await install({ kind: "bot", id: "gpt-helpdesk" });
+    expect(helpdesk.body.detail).toContain("Stub brain (custom)");
+    expect((await botCalled("helpdesk"))?.spec.brain).toBeUndefined();
+
+    // Nor does an installer's own key pay for a bot that everybody talks to, unless they say so.
+    const own = (await call(`/api/workspaces/${ws}/credentials`, robin.cookie, {
+      method: "POST",
+      json: {
+        provider: "anthropic",
+        kind: "api_key",
+        scope: "user",
+        label: "Mine",
+        secret: "sk-x",
+      },
+    })) as { status: number; body: { id: string } };
+    expect(own.status).toBe(201);
+    const mine = await call(`/api/workspaces/${ws}/model-profiles`, robin.cookie, {
+      method: "POST",
+      json: {
+        name: "My Claude",
+        provider: "anthropic",
+        model_id: "claude-test",
+        credential_id: own.body.id,
+      },
+    });
+    expect(mine.status).toBe(201);
+    const reviewer = await install({ kind: "bot", id: "claude-reviewer" });
+    expect(reviewer.body.detail).toContain("Stub brain (custom)");
+
+    // What Local Llama says of itself is only true on a local model.
+    const refused = await install({ kind: "bot", id: "local-llama" });
+    expect(refused.status).toBe(409);
+    expect(JSON.stringify(refused.body)).toContain("ollama");
+    expect(await botCalled("llama")).toBeUndefined();
+    const brain = (json: object) =>
+      call(`/api/workspaces/${ws}/model-profiles`, robin.cookie, {
+        method: "POST",
+        json: { provider: "ollama", ...json },
+      });
+    // One that embeds does not chat.
+    await brain({ name: "Embedder", model_id: "embed-test", default_for: "embedding" });
+    expect((await install({ kind: "bot", id: "local-llama" })).status).toBe(409);
+    expect((await brain({ name: "Own machine", model_id: "llama-test" })).status).toBe(201);
+    const made = await install({ kind: "bot", id: "local-llama" });
+    expect(made.status).toBe(200);
+    expect(made.body.detail).toContain("Own machine (ollama)");
+    const llama = await botCalled("llama");
+    expect(llama?.spec.brain).toEqual({ profile: "Own machine" });
+
+    // Nor does the Hub put one in a channel that has come to run on another brain.
+    const { brain: _own, ...rest } = llama?.spec ?? {};
+    const patched = (spec: object) =>
+      call(`/api/workspaces/${ws}/bots/${llama?.id}`, robin.cookie, {
+        method: "PATCH",
+        json: { spec },
+      });
+    expect((await patched(rest)).status).toBe(200);
+    const elsewhere = await install({ kind: "bot", id: "local-llama", channel });
+    expect(elsewhere.status).toBe(409);
+    expect(JSON.stringify(elsewhere.body)).toContain("Stub brain (custom)");
+    expect((await botCalled("llama"))?.channels).toEqual([]);
+    expect((await patched(llama?.spec ?? {})).status).toBe(200);
+    expect((await install({ kind: "bot", id: "local-llama", channel })).body.installed).toBe(true);
   });
 
   test("a skill goes onto a bot that already exists, and it keeps what it had", async () => {

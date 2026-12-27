@@ -1,5 +1,5 @@
 {
-  "id": "89f9e6f1-1c42-40dd-925d-806816fadd62",
+  "id": "92fb888e-57d2-4b4c-bd20-908928f6d17a",
   "prevId": "5085f772-6da2-41b9-b19f-3923522be9b4",
   "version": "7",
   "dialect": "postgresql",
@@ -1716,6 +1716,12 @@
         "source_error": {
           "name": "source_error",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "own_brain": {
+          "name": "own_brain",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },

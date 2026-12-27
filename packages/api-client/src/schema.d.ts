@@ -14646,6 +14646,15 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Upstream failed */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
             };
         };
         delete?: never;
@@ -14805,6 +14814,15 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Upstream failed */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
             };
         };
         delete?: never;
@@ -14864,6 +14882,15 @@ export type paths = {
                 };
                 /** @description Conflict */
                 409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Upstream failed */
+                502: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -15736,6 +15763,16 @@ export type components = {
                     detail?: string;
                 }[];
             };
+            bots?: components["schemas"]["SpecBotSync"];
+        };
+        SpecBotSync: {
+            added: string[];
+            updated: string[];
+            removed: string[];
+            failed: {
+                handle: string;
+                error: string;
+            }[];
         };
         GitPushRequest: {
             branch?: string;
@@ -16474,6 +16511,8 @@ export type components = {
             };
             /** @enum {string} */
             status: "active" | "paused" | "disabled";
+            /** @description Why Perch switched off a bot that lives in a repository; null otherwise */
+            source_error: string | null;
             /** @description Where it has been installed, of the channels you can open */
             channels: string[];
             created_at: string;
@@ -17585,6 +17624,8 @@ export type components = {
             files: number | null;
             embedded: number | null;
             embedding_skipped: string | null;
+            truncated: boolean | null;
+            unread: string[] | null;
         };
         Reindex: {
             /** @default false */
@@ -17609,15 +17650,6 @@ export type components = {
             save: boolean;
             /** @default false */
             replace: boolean;
-        };
-        SpecBotSync: {
-            added: string[];
-            updated: string[];
-            removed: string[];
-            failed: {
-                handle: string;
-                error: string;
-            }[];
         };
         Webhook: {
             /** Format: uuid */

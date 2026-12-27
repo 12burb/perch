@@ -206,7 +206,7 @@ test("a line that says who, how urgent and which cycle, and two people on one de
           headers: { "content-type": "application/json" },
           ...(input.json ? { body: JSON.stringify(input.json) } : {}),
         });
-        return (await res.json()) as Record<string, never>;
+        return (await res.json()) as Record<string, unknown>;
       },
       { method, path, json },
     );

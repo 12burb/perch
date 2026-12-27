@@ -94,7 +94,7 @@ describe("the Git panel", async () => {
   });
 
   /** The panel with these files changed, and the bodies it sent to the api. */
-  async function shown(paths: string[]) {
+  async function shown(paths: string[], pushed: object = {}) {
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
     let changed = paths;
     const status = () => ({
@@ -114,7 +114,7 @@ describe("the Git panel", async () => {
     ) => {
       sent.push({ route: route.slice(route.lastIndexOf("/") + 1), body });
       return {
-        data: { commit: "abcdef0123", message: "drafted" },
+        data: route.endsWith("/push") ? pushed : { commit: "abcdef0123", message: "drafted" },
         response: new Response(null, { status: 200 }),
       };
     }) as never);
@@ -177,6 +177,22 @@ describe("the Git panel", async () => {
     expect(at.sent).toEqual([
       { route: "commit", body: { message: "fix the port", paths: ["b.ts"] } },
     ]);
+    await at.done();
+  });
+
+  test("a push says what became of the bots in the repository", async () => {
+    const at = await shown(["a.ts"], {
+      remote: "origin",
+      bots: {
+        added: [],
+        updated: ["scribe"],
+        removed: ["tally"],
+        failed: [{ handle: "dawn", error: "bots/dawn/bot.yaml:3: `nonsense` is not" }],
+      },
+    });
+    await at.press("Push");
+    expect(at.page.text()).toContain("Pushed to origin. Bots: 0 added, 1 updated, 1 switched off");
+    expect(at.page.text()).toContain("dawn: bots/dawn/bot.yaml:3: `nonsense` is not");
     await at.done();
   });
 

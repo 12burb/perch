@@ -10,8 +10,8 @@ import { join } from "node:path";
 import { type Booted, boot } from "@perch/api/boot";
 import { loadEnv } from "@perch/api/env";
 import { repoIndexJobHandlers } from "@perch/api/jobs";
+import { startWorkers } from "@perch/api/jobs/workers";
 import { serve } from "@perch/api/server";
-import { REPO_INDEX_QUEUE } from "@perch/api/services/repo-index";
 import { createInProcessRunner } from "@perch/runner";
 import { lockDataDir } from "./data-lock.ts";
 import { dataDirFrom, laptopLayout, webDistDir } from "./paths.ts";
@@ -153,11 +153,10 @@ async function bootLaptop(
       "random port: PERCH_PUBLIC_URL does not match; use --port for real work",
     );
   }
-  const worker = booted.queue.worker({
-    queues: ["system", "bots", REPO_INDEX_QUEUE],
+  const stopWorkers = startWorkers(booted.queue, {
+    queues: ["system", "bots"],
     handlers: { ...booted.bots.jobHandlers(), ...repoIndexJobHandlers(booted) },
   });
-  worker.start();
   let stopping: Promise<void> | null = null;
   return {
     url,
@@ -168,7 +167,7 @@ async function bootLaptop(
     stop() {
       stopping ??= (async () => {
         try {
-          await worker.stop();
+          await stopWorkers();
           // The server's stop closes the instance (Booted.close, ADR-0109): sessions, runners and
           // their ptys, previews and agents, a bot's run settled, then the database — and only
           // then may another Perch open the directory.

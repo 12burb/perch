@@ -3898,7 +3898,8 @@ problem. The guard is PGlite's because the bug is.
 
 ## ADR-0110: An index nobody has to pay for, and context that rides beside the turn
 
-- Status: accepted; amended by ADR-0206 (embedding is in the ledger and stops with a budget)
+- Status: accepted; amended by ADR-0206 (embedding is in the ledger and stops with a budget) and
+  ADR-0212 (a pass that could not read something keeps what the index had of it)
 - Date: 2026-09-15
 - Task: 2.17
 
@@ -4270,7 +4271,7 @@ which is a change to `apps/web/src/lib/ws.ts` and a task of its own, not a fix o
 
 ## ADR-0116: A bot in a repository is the repository's, and `model:` names a profile
 
-- Status: accepted
+- Status: accepted; amended by ADR-0212 (a bot that is gone from the repository is switched off, not deleted)
 - Date: 2026-09-16
 - Task: 3.1
 
@@ -8586,3 +8587,70 @@ description any more; `work_item_id` on the list of races.
 **Evidence.** `apps/api/test/planning.test.ts`, `apps/api/test/bot-api.test.ts`, `apps/api/test/races.test.ts`,
 `apps/web/test/item-panel.test.tsx`, `apps/web/test/work-project.test.ts`, `apps/web/test/unsaved.test.ts`, and
 `e2e/work.e2e.ts` at both widths. The paging and the guarded updates were also run on Postgres 16.
+
+## ADR-0212: What a sync or an index pass has not read, it does not change, and what people gave a bot stays theirs
+
+**Status:** accepted · **Task:** code review, repository bots and the index · **Spec:** §5.3, §5.7, §6 (`bots`), §7.1 · **Amends:** ADR-0110, ADR-0116, ADR-0158, ADR-0175, ADR-0176
+
+**Context.** ADR-0116 made the repository the source of truth for the bots in it: a directory that is gone
+takes its bot with it. What stood in for "gone" was any answer that was not a file: a runner that had
+dropped, a branch from before the bot, a folder with a new name. Each deleted the bot, and with it what
+is nowhere in the repository: its channels, tokens, memories and runs. The index had the same fault with less to lose. And
+a sync wrote every column, so a bot somebody had switched off answered again after the next push.
+
+**Decision.** *A read that failed is not an answer.* What is there is what a directory's listing says. A
+listed file that cannot be read is an error, and an error never becomes a smaller result:
+
+- A sync reads everything before it writes anything. Without the list of directories it fails; a directory
+  that could not be read leaves its bot alone and is in `failed`, and while there is one, no other bot is
+  switched off for being gone, since it may be that bot under a new name.
+- An index pass asks about whatever it could not read. Deleted meanwhile, it is gone; there and unreadable,
+  its rows stay and the answer names it; and when the runner cannot say, the pass fails with the index as it
+  was. More than a hundred such files is a failing runner and not a hundred odd files.
+
+*Only the default branch says that a bot is gone.* A push of another branch syncs nothing, since nobody
+asked for it. Reload bots is somebody asking, and also how a bot is tried before it is merged, so on
+another branch it makes and changes what is there, and names in `failed` what is not there and was left.
+The branch is looked at before the read and after.
+
+*A bot is its directory, or its handle where the directory is gone.* Without a `handle:` in the file a
+renamed folder is another handle, and so another bot; the old one is there, switched off.
+
+*A repository switches a bot off, and only a person deletes one.* The card says why it is off and has a
+Delete button, which the page did not have.
+
+*What people decided here outlives a push*: that a bot is off, which rooms it is in, which brain it is on.
+`source_error` is how a sync knows its own switch: it turns on only what it turned off, and a status set
+by a person clears it. A brain that differs from the file's is kept in `own_brain` (nullable, migration
+0043) until it is taken out of the spec. The rest of the spec stays the file's: a second place to edit a
+persona would leave nobody knowing which one is true.
+
+*A file is honoured or refused.* An unknown key, a value of the wrong kind and two answers to one question
+are errors with their line, and pause the bot like any other error. That is stricter than before, so a
+file with a leftover key pauses its bot at the first sync after an upgrade, and says so.
+
+*A template's provider is where its bot starts*, when the workspace has a brain on it that the installer
+may use. One on the installer's own key is passed over, because everybody talks to the bot: that is theirs
+to choose, by hand. Local Llama is only made on Ollama, and an old one on another brain is not put in a
+channel, because its own words are a promise about where a conversation goes. The other templates are made
+on the default brain, and the card says which that is. An installation looks up everything that can refuse
+before it makes anything.
+
+*Index passes have a worker of their own*, in the same process: a job runs to its end before the worker
+takes the next one, and a pass takes minutes. One waits for each person who asked about a project, since a
+pass runs as them; one that is running does not count.
+
+**Rejected.** Reading the default branch from git's objects whatever is checked out: the runner has no call
+for it, and Reload bots is also how somebody tries an edit before it is committed. Refusing Reload bots on
+another branch: that is where a new bot is written. Telling "no such file" from other errors by the
+runner's message: the listing says it without one. Keeping a bot whose folder and handle both changed by
+comparing what is in the files: a guess, with somebody's tokens on it.
+
+**What is left.** Two requests for a pass in the same instant can still queue two. An index that is over
+the limit of files is its first 3,000, whichever were in it before. Whether an Ollama endpoint is on the
+team's own hardware is for whoever adds the brain to know. The Forge's own form offers Local Llama with
+the brain the person picks, the default included.
+
+**Evidence.** `apps/api/test/spec-bots.test.ts`, `apps/api/test/repo-index.test.ts`,
+`apps/api/test/hub.test.ts`, `packages/bots/test/spec.test.ts`, `packages/repo/test/chunk.test.ts`,
+`apps/web/test/bot-tokens.test.tsx` and `apps/web/test/git-refresh.test.ts`.

@@ -58,6 +58,9 @@ const botSchema = z
     orchestrator: z.boolean(),
     budget: budgetSchema,
     status: z.enum(["active", "paused", "disabled"]),
+    source_error: z.string().nullable().openapi({
+      description: "Why Perch switched off a bot that lives in a repository; null otherwise",
+    }),
     channels: z.array(z.uuid()).openapi({
       description: "Where it has been installed, of the channels you can open",
     }),
@@ -679,6 +682,7 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     orchestrator: bot.orchestrator,
     budget: bot.budget,
     status: bot.status,
+    source_error: bot.sourceError,
     channels: (await deps.bots.installsOf(bot.id))
       .map((install) => install.channelId)
       .filter((id) => rooms.has(id)),

@@ -17,6 +17,8 @@ export type BotTemplate = {
   persona: string;
   /** The provider its brain wants, when it is particular about one (spec §3.6 lanes). */
   provider?: string;
+  /** What it says of itself is only true on that provider, so nothing installs it on another. */
+  onlyOnProvider?: true;
   tools: string[];
   triggers: { on: string; match?: string; cron?: string; prompt?: string; channel?: string }[];
   budget: { dailyUsd?: number; perThreadUsd?: number };
@@ -96,6 +98,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = [
       "Keep answers short. You have no web access, so do not pretend to have looked anything up.",
     ].join("\n"),
     provider: "ollama",
+    onlyOnProvider: true,
     tools: ["chat_read", "remember", "recall"],
     triggers: [{ on: "mention" }, { on: "dm" }],
     budget: {},

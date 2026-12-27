@@ -1,12 +1,14 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { schema } from "@perch/db";
+import type { RunnerLink } from "@perch/events";
 import { createInProcessRunner } from "@perch/runner";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { repoIndexJobHandlers } from "../src/jobs/repo-index.ts";
+import { startWorkers } from "../src/jobs/workers.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { REPO_INDEX_QUEUE } from "../src/services/repo-index.ts";
 import { bootTestApp, TEST_ADMIN } from "../src/testing.ts";
@@ -31,6 +33,8 @@ let embedCalls = 0;
 let ws = "";
 let project = "";
 let cookie = "";
+/** What the next runner calls fail on, by method and path: a runner that drops in the middle. */
+let dropped: ((method: string, path: string) => boolean) | null = null;
 const fixture = join(import.meta.dir, "..", "..", "runner", "test", "fixtures", "acp-agent.ts");
 
 const RETRY = `/**
@@ -97,16 +101,20 @@ beforeAll(async () => {
 
   booted = await bootTestApp({}, { sessions: { silenceMs: 60_000 } });
   projectsDir = mkdtempSync(join(tmpdir(), "perch-index-"));
-  booted.runners.attach(
-    createInProcessRunner({
-      projectsDir,
-      portsIntervalMs: 0,
-      sessions: {
-        agents: { fake: { name: "Fake Agent", command: process.execPath, args: [fixture] } },
-        defaultAgent: "fake",
-      },
-    }),
-  );
+  const runner: RunnerLink = createInProcessRunner({
+    projectsDir,
+    portsIntervalMs: 0,
+    sessions: {
+      agents: { fake: { name: "Fake Agent", command: process.execPath, args: [fixture] } },
+      defaultAgent: "fake",
+    },
+  });
+  const call = runner.call.bind(runner);
+  runner.call = (method, params, options) =>
+    dropped?.(method, (params as { path?: string }).path ?? "")
+      ? Promise.reject(new Error("the runner went away"))
+      : call(method, params, options);
+  booted.runners.attach(runner);
   running = serve(booted, { port: 0, hostname: "127.0.0.1" });
   base = running.url;
 }, 60_000);
@@ -149,6 +157,8 @@ type Indexed = {
   files: number;
   embedded: number;
   embedding_skipped: string | null;
+  truncated: boolean | null;
+  unread: string[] | null;
 };
 type SessionBody = { id: string; status: string };
 type EventsBody = {
@@ -308,6 +318,62 @@ describe("repo intelligence (task 2.17)", () => {
       `/api/workspaces/${ws}/projects/${project}/codebase?q=WEBHOOK_TIMEOUT_MS`,
     )) as { body: { hits: Hit[] } };
     expect(found.body.hits[0]?.path).toBe("src/webhooks.ts");
+  }, 60_000);
+
+  test("asked for twice it runs once, and a bot's schedule does not wait for it", async () => {
+    const ask = () =>
+      call(`/api/workspaces/${ws}/projects/${project}/index`, { method: "POST", json: {} });
+    const waiting = async () =>
+      (await booted.db.db.select().from(schema.jobs).where(eq(schema.jobs.queue, REPO_INDEX_QUEUE)))
+        .length;
+    expect((await ask()).status).toBe(202);
+    expect((await ask()).status).toBe(202);
+    expect(await waiting()).toBe(1);
+    // Somebody else's is not this person's: it runs as them, on what they may reach.
+    await booted.db.db.update(schema.jobs).set({
+      payload: sql`${schema.jobs.payload} || '{"userId":"somebody else"}'::jsonb`,
+    });
+    await ask();
+    expect(await waiting()).toBe(2);
+    await booted.db.db
+      .delete(schema.jobs)
+      .where(sql`${schema.jobs.payload}->>'userId' = 'somebody else'`);
+
+    const did: string[] = [];
+    const pass = Promise.withResolvers<void>();
+    const stop = startWorkers(booted.queue, {
+      queues: ["bots"],
+      handlers: {
+        [REPO_INDEX_QUEUE]: async () => {
+          did.push("pass begins");
+          await pass.promise;
+          did.push("pass ends");
+        },
+        bots: () => {
+          did.push("bot");
+        },
+      },
+    });
+    const until = async (what: string) => {
+      const deadline = Date.now() + 10_000;
+      while (!did.includes(what)) {
+        if (Date.now() > deadline) throw new Error(`no "${what}" after ${did.join(", ")}`);
+        await Bun.sleep(20);
+      }
+    };
+    try {
+      await until("pass begins");
+      await booted.queue.enqueue({ queue: "bots" });
+      await until("bot");
+      expect(did).toEqual(["pass begins", "bot"]);
+      // The one that is running may have read a file before it was changed: this asks for another.
+      await ask();
+      expect(await waiting()).toBe(2);
+    } finally {
+      pass.resolve();
+      await stop();
+      await booted.db.db.delete(schema.jobs).where(eq(schema.jobs.queue, REPO_INDEX_QUEUE));
+    }
   }, 60_000);
 
   test("a project kept on other models is not sent to the embedding brain (ADR-0196)", async () => {
@@ -498,6 +564,61 @@ describe("repo intelligence (task 2.17)", () => {
     expect(gone.body.hits.map((one) => one.path)).not.toContain("src/webhooks.ts");
   }, 60_000);
 
+  test("a pass that cannot read the project leaves the index it had, and says so", async () => {
+    const path = `/api/workspaces/${ws}/projects/${project}/index`;
+    const status = async () => (await call(path)).body as { chunks: number; embedded: number };
+    const reindex = async () =>
+      (await call(path, { method: "POST", json: { wait: true } })) as {
+        status: number;
+        body: Indexed;
+      };
+    const hits = async (q: string) =>
+      (
+        (await call(`/api/workspaces/${ws}/projects/${project}/codebase?q=${q}`)) as {
+          body: { hits: Hit[] };
+        }
+      ).body.hits.map((one) => one.path);
+    const before = await status();
+    expect(before.embedded).toBeGreaterThan(0);
+    try {
+      // The runner is away from the start, or from the third file on: the pass fails.
+      dropped = (method) => method.startsWith("fs.");
+      expect((await reindex()).status).toBe(502);
+      expect(await status()).toEqual(before);
+      let reads = 0;
+      dropped = (method) => method === "fs.stat" || (method === "fs.read" && ++reads > 2);
+      expect((await reindex()).status).toBe(502);
+      expect(await status()).toEqual(before);
+
+      // A job that failed is one the queue tries again.
+      await call(path, { method: "POST", json: {} });
+      const worker = booted.queue.worker({
+        queues: [REPO_INDEX_QUEUE],
+        handlers: repoIndexJobHandlers(booted),
+        onError: () => {},
+      });
+      const job = await worker.tick();
+      await worker.stop();
+      expect((await booted.queue.get(job?.id ?? ""))?.lastError).toContain("the runner went away");
+      await booted.db.db.delete(schema.jobs).where(eq(schema.jobs.id, job?.id ?? ""));
+
+      // One file, or one directory, that is there and cannot be read is still what it was.
+      dropped = (method, on) => method === "fs.read" && on === "src/retry.ts";
+      const without = await reindex();
+      expect(without.status).toBe(202);
+      expect(without.body).toMatchObject({ unread: ["src/retry.ts"], truncated: false });
+      expect(await hits("retry budget")).toContain("src/retry.ts");
+      expect(await status()).toMatchObject({ chunks: before.chunks, embedded: before.embedded });
+      dropped = (method, on) => method === "fs.list" && on === "src";
+      expect((await reindex()).body.unread).toEqual(["src"]);
+      expect(await hits("retry budget")).toContain("src/retry.ts");
+      expect(await hits("isOnline")).toContain("src/presence.ts");
+    } finally {
+      dropped = null;
+    }
+    expect((await reindex()).body).toMatchObject({ unread: [], chunks: before.chunks });
+  }, 60_000);
+
   test("an @codebase question cites the right file, and the transcript keeps the person's words", async () => {
     const created = (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, {
       method: "POST",
@@ -630,6 +751,28 @@ describe("repo intelligence (task 2.17)", () => {
     // Said like any other write, so that an open tab follows.
     expect(events).toEqual(["files"]);
   }, 60_000);
+
+  test("a pass reads 3,000 files at most, also when they are all in one directory", async () => {
+    const dir = join(projectsDir, ws, project, "fixtures");
+    mkdirSync(dir);
+    for (let i = 0; i < 3_100; i++) writeFileSync(join(dir, `${i}.json`), `{ "n": ${i} }\n`);
+    const [profile] = await booted.db.db
+      .select()
+      .from(schema.modelProfiles)
+      .where(eq(schema.modelProfiles.workspaceId, ws));
+    const mine = eq(schema.modelProfiles.id, profile?.id ?? "");
+    await booted.db.db.update(schema.modelProfiles).set({ defaultFor: null }).where(mine);
+    try {
+      const res = (await call(`/api/workspaces/${ws}/projects/${project}/index`, {
+        method: "POST",
+        json: { wait: true },
+      })) as { body: Indexed };
+      expect(res.body).toMatchObject({ files: 3_000, truncated: true });
+    } finally {
+      rmSync(dir, { recursive: true });
+      await booted.db.db.update(schema.modelProfiles).set({ defaultFor: "embedding" }).where(mine);
+    }
+  }, 120_000);
 
   test("a stranger cannot see another workspace's index at all", async () => {
     const mine = cookie;

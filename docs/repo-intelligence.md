@@ -26,7 +26,9 @@ POST /api/workspaces/{ws}/projects/{project}/index
 ```
 
 Without `wait` the pass is queued and `project.updated` says when it landed — which is what you want
-for anything larger than a toy, because reading a repository takes longer than a request should.
+for anything larger than a toy, because reading a repository takes longer than a request should. Asking
+again before yours has begun adds no second one. Passes run one after the other on a worker of their own, so
+nothing else that Perch does on a schedule waits for them.
 With `wait: true` the pass runs inline and the reply says what it indexed; that is what the panel's
 button uses, and what a script should use.
 
@@ -49,7 +51,8 @@ A file is indexed when its extension is one Perch knows (source, config, or pros
 a directory that belongs to a tool. `node_modules`, `.git`, `dist`, `build`, `out`, `coverage`,
 `target`, `vendor`, `.next`, `.turbo`, `.venv` and `__pycache__` are never walked; lockfiles are
 never read. A file over 400 KB is skipped — a generated bundle is not what `@codebase` is for — and
-one pass reads at most 3,000 files, shallowest first.
+one pass reads at most 3,000 files, shallowest first. Where there are more, the answer says so
+(`truncated`), and so does the panel.
 
 ### How a file is cut
 
@@ -61,13 +64,18 @@ one pass reads at most 3,000 files, shallowest first.
 - A **doc** chunk is a section of Markdown, split at its headings, because that is where its meaning
   already is.
 
+A piece holds 4,000 characters. What is longer goes on in the next one, with the same name and its own
+lines, so the last method of a long class is found like the first.
+
 There is no parser. A declaration Perch's patterns miss is still inside a line window, so it is
 still findable — one level less precisely. (ADR-0107 makes the same trade for the inspector.)
 
 ### Rebuilding
 
-A pass writes every chunk for the current commit before dropping the rows of any other commit, so a
-search *during* a reindex finds the old answer rather than none. Perch does not watch the filesystem:
+A pass replaces the project's rows in one step at its end, so a search *during* a reindex finds the old
+answer rather than none, and a file that was deleted is gone from the index afterwards. A pass that loses
+its runner changes nothing: with `wait` the call fails, and from the queue it is tried again. A file or a
+directory that is there and cannot be read keeps the rows it had, and `unread` names it. Perch does not watch the filesystem:
 an index you press is one you can reason about, and the panel says how many files and when, so a
 stale answer is diagnosable rather than mysterious.
 

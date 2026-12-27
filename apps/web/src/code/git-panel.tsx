@@ -43,6 +43,15 @@ function statusLabel(file: { index: string; working_tree: string }): string {
   return t(`git.status.${key}` as "git.status.M");
 }
 
+/** What a sync did to the bots this repository defines, in one line. */
+function botsNote(synced: { added: string[]; updated: string[]; removed: string[] }): string {
+  return t("git.botsSynced", {
+    added: synced.added.length,
+    updated: synced.updated.length,
+    removed: synced.removed.length,
+  });
+}
+
 export function GitPanel(props: { workspaceId: string; projectId: string }) {
   const queryClient = useQueryClient();
   const status = useQuery(gitStatusQuery(props.workspaceId, props.projectId));
@@ -126,7 +135,14 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
         }),
       ),
     onSuccess: async (pushed) => {
-      setNote(t("git.pushed", { remote: pushed.remote }));
+      const { bots } = pushed;
+      const synced = bots && bots.added.length + bots.updated.length + bots.removed.length > 0;
+      setNote(
+        [t("git.pushed", { remote: pushed.remote }), ...(synced ? [botsNote(bots)] : [])].join(
+          ". ",
+        ),
+      );
+      setBotErrors(bots?.failed ?? []);
       setError(null);
       await refresh();
     },
@@ -134,7 +150,8 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
   });
 
   /**
-   * A push hot-reloads this project's spec bots on its own (spec §5.3; task 3.1). This is for when
+   * A push of the default branch reloads this project's spec bots on its own (spec §5.3; task 3.1),
+   * and says above what came of it. This is for when
    * the files changed without one — a pull, an edit in the editor — and for seeing what went wrong
    * with a bot the repository defines.
    */
@@ -147,13 +164,7 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
       ),
     onSuccess: (synced) => {
       setError(null);
-      setNote(
-        t("git.botsSynced", {
-          added: synced.added.length,
-          updated: synced.updated.length,
-          removed: synced.removed.length,
-        }),
-      );
+      setNote(botsNote(synced));
       setBotErrors(synced.failed);
     },
     onError: (err: unknown) => setError(message(err)),
@@ -375,7 +386,11 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
         {botErrors.length > 0 ? (
           <ul aria-label={t("git.reloadBots")} className="flex flex-col gap-1">
             {botErrors.map((one) => (
-              <li key={one.handle} data-testid="bot-sync-error" className="text-sm text-danger">
+              <li
+                key={`${one.handle} ${one.error}`}
+                data-testid="bot-sync-error"
+                className="text-sm text-danger"
+              >
                 {t("git.botsFailed", { handle: one.handle, error: one.error })}
               </li>
             ))}

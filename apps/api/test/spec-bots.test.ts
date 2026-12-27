@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { schema } from "@perch/db";
+import type { RunnerLink } from "@perch/events";
 import { createInProcessRunner } from "@perch/runner";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -27,6 +30,8 @@ let ws = "";
 let cookie = "";
 let channel = "";
 let project = "";
+/** What the next runner calls fail on, by method and path: a runner that drops in the middle. */
+let dropped: ((method: string, path: string) => boolean) | null = null;
 
 const PERSONA = "You are Scribe. You take notes.";
 
@@ -87,7 +92,13 @@ beforeAll(async () => {
   });
   booted = await bootTestApp({});
   projectsDir = mkdtempSync(join(tmpdir(), "perch-spec-bots-"));
-  booted.runners.attach(createInProcessRunner({ projectsDir, portsIntervalMs: 0 }));
+  const runner: RunnerLink = createInProcessRunner({ projectsDir, portsIntervalMs: 0 });
+  const call = runner.call.bind(runner);
+  runner.call = (method, params, options) =>
+    dropped?.(method, (params as { path?: string }).path ?? "")
+      ? Promise.reject(new Error("the runner went away"))
+      : call(method, params, options);
+  booted.runners.attach(runner);
   running = serve(booted, { port: 0, hostname: "127.0.0.1" });
   base = running.url;
 }, 60_000);
@@ -129,7 +140,9 @@ type BotRow = {
   name: string;
   level: string;
   status: string;
-  spec: { persona?: string; skills?: { name: string }[] };
+  source_error: string | null;
+  channels: string[];
+  spec: { persona?: string; brain?: object; skills?: { name: string }[] };
 };
 type MessageRow = { id: string; author_type: string; blocks: { type: string; text?: string }[] };
 
@@ -353,12 +366,218 @@ describe("bots that live in a repository (task 3.1)", () => {
     expect(stopped).toContain("interrupt");
   }, 120_000);
 
-  test("a bot whose directory is gone is gone", async () => {
+  test("a bot whose directory is gone is switched off, and is itself again when it is back", async () => {
+    const before = (await botsNow()).find((one) => one.handle === "scribe");
+    expect(before?.channels).toEqual([channel]);
     // Perch has no route that deletes a directory, so this is a person on the machine doing what
     // `git rm -r bots/scribe && git pull` would do to the checkout.
-    rmSync(join(projectsDir, ws, project, "bots", "scribe"), { recursive: true, force: true });
+    const dir = join(projectsDir, ws, project, "bots", "scribe");
+    renameSync(dir, `${projectsDir}/kept`);
     expect(await reload()).toMatchObject({ added: [], updated: [], removed: ["scribe"] });
-    expect((await botsNow()).find((one) => one.handle === "scribe")).toBeUndefined();
+    const off = (await botsNow()).find((one) => one.handle === "scribe");
+    expect(off).toMatchObject({ id: before?.id, status: "paused", channels: [channel] });
+    expect(off?.source_error).toContain("bots/scribe/bot.yaml is not in the repository");
+    // Said once: a second sync finds nothing left to do.
+    expect(await reload()).toEqual({ added: [], updated: [], removed: [], failed: [] });
+
+    renameSync(`${projectsDir}/kept`, dir);
+    expect(await reload()).toMatchObject({ added: [], updated: ["scribe"], removed: [] });
+    expect((await botsNow()).find((one) => one.handle === "scribe")).toMatchObject({
+      id: before?.id,
+      status: "active",
+      source_error: null,
+      channels: [channel],
+    });
+  }, 120_000);
+});
+
+/** ADR-0212: a sync changes what it has seen, and nothing that somebody here decided. */
+describe("what a sync leaves alone", () => {
+  const scribe = async (): Promise<BotRow> => {
+    const row = (await botsNow()).find((one) => one.handle === "scribe");
+    if (!row) throw new Error("@scribe is gone");
+    return row;
+  };
+  const patch = async (json: object) => {
+    const { id } = await scribe();
+    expect((await call(`/api/workspaces/${ws}/bots/${id}`, { method: "PATCH", json })).status).toBe(
+      200,
+    );
+  };
+  const at = (...path: string[]) => join(projectsDir, ws, project, ...path);
+  const git = (...args: string[]) => {
+    const ran = Bun.spawnSync(
+      ["git", "-c", "user.name=Ada", "-c", "user.email=ada@perch.test", ...args],
+      { cwd: at() },
+    );
+    if (ran.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${ran.stderr}`);
+  };
+
+  test("a runner that fails in the middle changes nothing, and the report says so", async () => {
+    const before = await scribe();
+    const path = `/api/workspaces/${ws}/projects/${project}/bots/reload`;
+    try {
+      // Which directories there are is not known, so nothing is.
+      dropped = (method, on) => method === "fs.list" && on === "bots";
+      const failed = await call(path, { method: "POST" });
+      expect(failed.status).toBe(502);
+      expect(await scribe()).toEqual(before);
+
+      // One bot's files are not known: that one is left, and the others sync.
+      dropped = (method, on) => method === "fs.read" && on === "bots/scribe/bot.yaml";
+      const synced = await reload();
+      expect(synced).toMatchObject({ added: [], updated: [], removed: [] });
+      expect(synced.failed).toHaveLength(1);
+      expect(synced.failed[0]).toMatchObject({ handle: "scribe" });
+      expect(synced.failed[0]?.error).toContain("the runner went away");
+      expect(await scribe()).toEqual(before);
+
+      // Nor is a persona that could not be read a bot without one.
+      dropped = (method, on) => method === "fs.read" && on === "bots/scribe/SYSTEM.md";
+      expect((await reload()).failed).toHaveLength(1);
+      expect(await scribe()).toEqual(before);
+    } finally {
+      dropped = null;
+    }
+    expect(await reload()).toEqual({ added: [], updated: [], removed: [], failed: [] });
+  }, 120_000);
+
+  test("a renamed directory is the same bot, also when it could not be read at first", async () => {
+    const before = await scribe();
+    renameSync(at("bots", "scribe"), at("bots", "writer"));
+    try {
+      dropped = (method, on) => method === "fs.read" && on === "bots/writer/bot.yaml";
+      const blind = await reload();
+      expect(blind.removed).toEqual([]);
+      expect(blind.failed.map((one) => one.handle).sort()).toEqual(["scribe", "writer"]);
+      expect(await scribe()).toEqual(before);
+    } finally {
+      dropped = null;
+    }
+    expect(await reload()).toEqual({ added: [], updated: ["scribe"], removed: [], failed: [] });
+    expect(await scribe()).toEqual(before);
+    renameSync(at("bots", "writer"), at("bots", "scribe"));
+    expect(await reload()).toMatchObject({ updated: ["scribe"], failed: [] });
+  }, 120_000);
+
+  test("a handle that somebody has is refused, and the directories after it still sync", async () => {
+    const me = (await call("/api/me")) as { body: { handle: string } };
+    const named = (handle: string) => `handle: ${handle}\nname: Aaron\n`;
+    expect((await write("bots/aaron/bot.yaml", named(me.body.handle))).status).toBe(200);
+    expect((await write("bots/zoe/bot.yaml", "name: Zoe\n")).status).toBe(200);
+    const first = await reload();
+    expect(first.added).toEqual(["zoe"]);
+    expect(first.failed.map((one) => one.handle)).toEqual([me.body.handle]);
+    expect(first.failed[0]?.error).toContain("somebody's handle");
+
+    await write("bots/aaron/bot.yaml", named("aaron"));
+    expect((await reload()).added).toEqual(["aaron"]);
+    // The same two rules when a bot that exists is given another handle.
+    for (const handle of ["scribe", me.body.handle]) {
+      await write("bots/aaron/bot.yaml", named(handle));
+      await write("bots/zoe/bot.yaml", `name: Zoe the ${handle}\n`);
+      const again = await reload();
+      expect(again.updated).toEqual(["zoe"]);
+      expect(again.failed.map((one) => one.handle)).toEqual([handle]);
+    }
+    expect((await botsNow()).map((one) => one.handle)).toContain("aaron");
+    for (const name of ["aaron", "zoe"]) rmSync(at("bots", name), { recursive: true });
+    expect((await reload()).removed.sort()).toEqual(["aaron", "zoe"]);
+  }, 120_000);
+
+  test("a bot somebody switched off stays off, whatever happens to its files", async () => {
+    for (const status of ["disabled", "paused"]) {
+      await patch({ status });
+      expect(await reload()).toEqual({ added: [], updated: [], removed: [], failed: [] });
+      await write("bots/scribe/SYSTEM.md", `You are Scribe. You were ${status}.\n`);
+      expect(await reload()).toMatchObject({ updated: ["scribe"] });
+      // Broken and mended: the sync did not switch it off, so it does not switch it on.
+      await write("bots/scribe/bot.yaml", "tools: [rm_rf]\n");
+      expect((await reload()).failed).toHaveLength(1);
+      await write("bots/scribe/bot.yaml", BOT_YAML);
+      await reload();
+      expect(await scribe()).toMatchObject({ status, source_error: null });
+    }
+    // A bot the sync paused is the person's as well once they have said so.
+    await patch({ status: "active" });
+    await write("bots/scribe/bot.yaml", "tools: [rm_rf]\n");
+    await reload();
+    expect((await scribe()).source_error).toContain("bots/scribe/bot.yaml");
+    await patch({ status: "disabled" });
+    await write("bots/scribe/bot.yaml", BOT_YAML);
+    await reload();
+    expect((await scribe()).status).toBe("disabled");
+    await patch({ status: "active" });
+  }, 120_000);
+
+  test("a brain somebody gave it here is kept, and the file's is back when they take it out", async () => {
+    const { spec } = await scribe();
+    expect(spec.brain).toEqual({ profile: "Nest brain" });
+    await patch({ spec: { ...spec, brain: { profile: "Another brain" } } });
+    await write("bots/scribe/SYSTEM.md", "You are Scribe. You were given a brain.\n");
+    expect(await reload()).toMatchObject({ updated: ["scribe"] });
+    const kept = await scribe();
+    expect(kept.spec.brain).toEqual({ profile: "Another brain" });
+    expect(kept.spec.persona).toContain("given a brain");
+
+    const { brain: _theirs, ...rest } = kept.spec;
+    await patch({ spec: rest });
+    await reload();
+    expect((await scribe()).spec.brain).toEqual({ profile: "Nest brain" });
+  }, 120_000);
+
+  test("only the default branch switches a bot off, and only its push syncs by itself", async () => {
+    const before = await scribe();
+    const remote = mkdtempSync(join(tmpdir(), "perch-spec-bots-remote-"));
+    Bun.spawnSync(["git", "init", "--bare", "-q", remote]);
+    git("remote", "add", "origin", remote);
+    git("add", "src");
+    git("commit", "-qm", "before there were bots");
+    git("branch", "old");
+    git("add", "-A");
+    git("commit", "-qm", "a bot");
+    const push = async () => {
+      const res = await call(`/api/workspaces/${ws}/projects/${project}/git/push`, {
+        method: "POST",
+        json: {},
+      });
+      expect(res.status).toBe(200);
+      return res.body as { branch: string; bots?: Sync };
+    };
+    git("checkout", "-q", "old");
+    const pushed = await push();
+    expect(pushed).toMatchObject({ branch: "old" });
+    expect(pushed.bots).toBeUndefined();
+    expect(await scribe()).toEqual(before);
+    // By hand a branch can be tried: what it has is synced, and what it has not is left alone.
+    await write("bots/trial/bot.yaml", "name: Trial\n");
+    const tried = await reload();
+    expect(tried).toMatchObject({ added: ["trial"], updated: [], removed: [] });
+    expect(tried.failed.map((one) => one.handle).sort()).toEqual(["scribe", "tally"]);
+    expect(tried.failed.map((one) => one.error).join()).toContain(
+      "bots/scribe/bot.yaml is not on old",
+    );
+    expect(await scribe()).toEqual(before);
+    rmSync(at("bots", "trial"), { recursive: true });
+
+    // The default branch does sync, and says what came of it.
+    git("checkout", "-q", "main");
+    writeFileSync(at("bots", "scribe", "SYSTEM.md"), "You are Scribe. You were pushed.\n");
+    mkdirSync(at("bots", "broken"));
+    writeFileSync(at("bots", "broken", "bot.yaml"), "nonsense: 1\n");
+    const main = await push();
+    expect(main.bots).toMatchObject({ added: [], updated: ["scribe"], removed: ["trial"] });
+    expect(main.bots?.failed[0]?.error).toContain("bots/broken/bot.yaml:1: `nonsense`");
+    try {
+      // A push that went through is not failed by a runner that dropped after it.
+      dropped = (method) => method === "fs.list";
+      expect((await push()).bots?.failed[0]?.error).toContain("the runner went away");
+    } finally {
+      dropped = null;
+      rmSync(at("bots", "broken"), { recursive: true });
+      rmSync(remote, { recursive: true, force: true });
+    }
+    expect((await scribe()).spec.persona).toContain("You were pushed.");
   }, 120_000);
 });
 
@@ -448,8 +667,19 @@ describe("a repository's bots answer to whoever syncs them", () => {
     expect(removed.removed).toEqual([]);
     expect((await botsNow()).find((one) => one.handle === "tally")).toBeDefined();
 
+    expect((await botsNow()).find((one) => one.handle === "tally")?.status).toBe("active");
+
     // The admin's sync does both.
     const byAdmin = await reload();
     expect(byAdmin.removed).toContain("tally");
+    // Gone from the repository is not gone: that takes somebody who asks for it.
+    const [tally] = await booted.db.db
+      .select()
+      .from(schema.bots)
+      .where(eq(schema.bots.handle, "tally"));
+    expect(tally?.status).toBe("paused");
+    const asked = await call(`/api/workspaces/${ws}/bots/${tally?.id}`, { method: "DELETE" });
+    expect(asked.status).toBe(204);
+    expect((await botsNow()).find((one) => one.handle === "tally")).toBeUndefined();
   }, 120_000);
 });

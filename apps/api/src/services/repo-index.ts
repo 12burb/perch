@@ -57,6 +57,8 @@ export const REPO_INDEX_QUEUE = "repo-index";
 const MAX_FILE_BYTES = 400_000;
 /** How many files one index pass reads. A repository larger than this indexes its first slice. */
 const MAX_FILES = 3_000;
+/** How much that is there may be unreadable before a pass gives up: a runner is failing, not a file. */
+const MAX_UNREAD = 100;
 /** How many chunks go to the embedding provider in one request. */
 const EMBED_BATCH = 64;
 
@@ -79,26 +81,32 @@ export type IndexResult = {
   embedded: number;
   /** Why nothing was embedded, when nothing was: no brain, or the provider refused. */
   embeddingSkipped?: string;
+  /** There is more in this project than one pass reads. */
+  truncated: boolean;
+  /** Files and directories that are there and could not be read: the index has what it had of them. */
+  unread: string[];
 };
 
-type FsEntry = { path: string; size: number };
+/** A project on its runner, and whose reads these are. */
+type Reader = { link: RunnerLink; workspaceId: string; userId: string; projectId: string };
+
+/** What a walk found, and what it could not look at. */
+type Walked = { files: string[]; truncated: boolean; unread: string[] };
 
 /** `fs.list` answers with names inside a directory (§7.6); the path is the walk's to keep. */
 type Listed = { name: string; type: "file" | "dir" | "symlink" | "other"; size: number };
 
-async function listDir(
-  link: RunnerLink,
-  input: { workspaceId: string; userId: string; projectId: string },
-  at: string,
-): Promise<Listed[]> {
-  const raw = fsListResultSchema.parse(
-    await runnerCall(link, "fs.list", {
-      workspace_id: input.workspaceId,
-      user_id: input.userId,
-      project: input.projectId,
-      path: at,
-    }),
-  );
+function asked(from: Reader, path: string) {
+  return {
+    workspace_id: from.workspaceId,
+    user_id: from.userId,
+    project: from.projectId,
+    path,
+  };
+}
+
+async function listDir(from: Reader, at: string): Promise<Listed[]> {
+  const raw = fsListResultSchema.parse(await runnerCall(from.link, "fs.list", asked(from, at)));
   const out: Listed[] = [];
   for (const entry of raw.entries) {
     if (!entry.name) continue;
@@ -108,18 +116,41 @@ async function listDir(
 }
 
 /**
+ * What to do about a read that failed. Something deleted in the meantime is not there any more;
+ * something that is there and cannot be read goes on the list of what this pass did not see. A
+ * runner that cannot tell the two apart is not answering, and that error ends the pass: a file that
+ * was not read is never taken for one that is gone (ADR-0212).
+ */
+async function setAside(from: Reader, path: string, unread: string[]): Promise<void> {
+  const raw = await runnerCall(from.link, "fs.stat", asked(from, path));
+  if (!fsStatResultSchema.parse(raw).exists) return;
+  unread.push(path);
+  if (unread.length > MAX_UNREAD) {
+    throw new PerchError(
+      "upstream_failed",
+      `over ${MAX_UNREAD} files of this project could not be read, so its index was left as it is`,
+    );
+  }
+}
+
+/**
  * Every file in the project, flat. Breadth-first so a repository past `MAX_FILES` indexes its
  * shallowest files — the ones an answer is most often about — rather than one deep branch of it.
  */
-async function walk(
-  link: RunnerLink,
-  input: { workspaceId: string; userId: string; projectId: string },
-): Promise<FsEntry[]> {
-  const found: FsEntry[] = [];
-  const queue: string[] = ["."];
-  while (queue.length > 0 && found.length < MAX_FILES) {
-    const at = queue.shift() ?? ".";
-    const entries = await listDir(link, input, at).catch(() => [] as Listed[]);
+async function walk(from: Reader, signal?: AbortSignal): Promise<Walked> {
+  const files: string[] = [];
+  const unread: string[] = [];
+  const queue: string[] = [];
+  let at: string | undefined = ".";
+  while (at !== undefined) {
+    signal?.throwIfAborted();
+    let entries: Listed[] = [];
+    try {
+      entries = await listDir(from, at);
+    } catch (error) {
+      if (at === ".") throw error;
+      await setAside(from, at, unread);
+    }
     for (const entry of entries) {
       const path = at === "." ? entry.name : `${at}/${entry.name}`;
       if (entry.type === "dir") {
@@ -130,10 +161,12 @@ async function walk(
       // A symlink is followed by whatever it points at, which is already in this walk or outside it.
       if (entry.type !== "file") continue;
       if (!indexable(path) || entry.size > MAX_FILE_BYTES) continue;
-      found.push({ path, size: entry.size });
+      if (files.length >= MAX_FILES) return { files, truncated: true, unread };
+      files.push(path);
     }
+    at = queue.shift();
   }
-  return found;
+  return { files, truncated: false, unread };
 }
 
 export class RepoIndexService {
@@ -152,41 +185,46 @@ export class RepoIndexService {
   /**
    * One pass over a project. The pass's rows replace the project's in one transaction, so a search
    * during a reindex finds the old answer rather than none, and a file deleted since the last pass
-   * is gone from the index after this one.
+   * is gone from the index after this one. What is there and could not be read keeps the rows it had,
+   * and a pass that lost its runner changes nothing.
    */
   async index(input: {
     project: Project;
     link: RunnerLink;
     userId: string;
     by: ActorContext;
+    /** Whoever runs this is stopping: the pass ends where it is, with the index as it was. */
+    signal?: AbortSignal;
   }): Promise<IndexResult> {
     const { project } = input;
     const commitSha = project.head ?? "working";
-    const files = await walk(input.link, {
+    const from: Reader = {
+      link: input.link,
       workspaceId: project.workspaceId,
       userId: input.userId,
       projectId: project.id,
-    });
+    };
+    const { files, truncated, unread } = await walk(from, input.signal);
 
     const chunks: IndexedChunk[] = [];
-    for (const file of files) {
-      const read = (await runnerCall(input.link, "fs.read", {
-        workspace_id: project.workspaceId,
-        user_id: input.userId,
-        project: project.id,
-        path: file.path,
-      }).catch(() => null)) as {
-        content?: unknown;
-        encoding?: unknown;
-        truncated?: unknown;
-      } | null;
-      if (!read || typeof read.content !== "string" || read.encoding === "base64") continue;
+    let readFiles = 0;
+    for (const path of files) {
+      input.signal?.throwIfAborted();
+      let read: ReturnType<typeof fsReadResultSchema.parse>;
+      try {
+        read = fsReadResultSchema.parse(await runnerCall(input.link, "fs.read", asked(from, path)));
+      } catch {
+        await setAside(from, path, unread);
+        continue;
+      }
+      readFiles += 1;
+      if (read.encoding === "base64") continue;
       let chunkNo = 0;
-      for (const piece of chunkFile(file.path, read.content)) {
+      for (const piece of chunkFile(path, read.content)) {
         chunks.push({
           projectId: project.id,
           commitSha,
-          path: file.path,
+          path,
           chunkNo: chunkNo++,
           kind: piece.kind,
           symbol: piece.symbol ?? null,
@@ -197,15 +235,17 @@ export class RepoIndexService {
       }
     }
 
-    const embedded = await this.addEmbeddings(project, input.userId, chunks, input.by);
-    await replaceProjectIndex(this.deps.db, project.id, chunks);
+    const embedded = await this.addEmbeddings(project, input.userId, chunks, input);
+    await replaceProjectIndex(this.deps.db, project.id, chunks, unread);
 
     const result: IndexResult = {
       commitSha,
-      files: files.length,
+      files: readFiles,
       chunks: chunks.length,
       embedded: embedded.count,
       ...(embedded.skipped ? { embeddingSkipped: embedded.skipped } : {}),
+      truncated,
+      unread,
     };
     await this.deps.bus.publish(
       "project.updated",
@@ -332,7 +372,7 @@ export class RepoIndexService {
     project: Project,
     userId: string,
     chunks: IndexedChunk[],
-    by: ActorContext,
+    { by, signal }: { by: ActorContext; signal?: AbortSignal },
   ): Promise<{ count: number; skipped?: string }> {
     const { workspaceId } = project;
     if (chunks.length === 0) return { count: 0 };
@@ -351,6 +391,7 @@ export class RepoIndexService {
     }
     let count = 0;
     for (let at = 0; at < chunks.length; at += EMBED_BATCH) {
+      signal?.throwIfAborted();
       const slice = chunks.slice(at, at + EMBED_BATCH);
       const refused = await this.overBudget(workspaceId, userId, by);
       if (refused) return { count, skipped: refused };
@@ -440,11 +481,13 @@ export class RepoIndexService {
     userId: string;
   }): Promise<string> {
     const { project } = input;
-    const entries = await listDir(
-      input.link,
-      { workspaceId: project.workspaceId, userId: input.userId, projectId: project.id },
-      ".",
-    );
+    const from: Reader = {
+      link: input.link,
+      workspaceId: project.workspaceId,
+      userId: input.userId,
+      projectId: project.id,
+    };
+    const entries = await listDir(from, ".");
     const rootFiles: string[] = [];
     const directories: string[] = [];
     for (const entry of entries) {
@@ -457,17 +500,9 @@ export class RepoIndexService {
       }
     }
 
-    const read = async (path: string): Promise<string | null> => {
-      const answer = await runnerCall(input.link, "fs.read", {
-        workspace_id: project.workspaceId,
-        user_id: input.userId,
-        project: project.id,
-        path,
-      })
-        .then((raw) => fsReadResultSchema.parse(raw))
-        .catch(() => null);
-      return answer?.content ?? null;
-    };
+    // Listed a moment ago, so one that cannot be read is an error and not a project without it.
+    const read = async (path: string): Promise<string> =>
+      fsReadResultSchema.parse(await runnerCall(input.link, "fs.read", asked(from, path))).content;
 
     const facts: RepoFacts = {
       name: project.name,
@@ -490,7 +525,7 @@ export class RepoIndexService {
     const readmePath = rootFiles.find((one) => /^readme(\.md)?$/i.test(one));
     if (readmePath) {
       const readme = await read(readmePath);
-      const paragraph = (readme ?? "")
+      const paragraph = readme
         .split("\n")
         .filter((line) => !line.startsWith("#"))
         .join("\n")

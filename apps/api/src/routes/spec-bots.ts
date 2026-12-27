@@ -14,12 +14,13 @@ import { getProject, projectRunnerLink } from "../services/projects.ts";
 import { projectDeps } from "./projects.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 
-const syncSchema = z
+export const specBotSyncSchema = z
   .object({
     added: z.array(z.string()),
     updated: z.array(z.string()),
+    /** Switched off, because their directory is gone; what they had is kept until one is deleted. */
     removed: z.array(z.string()),
-    /** A directory Perch could not read, and why. The rest of the repository still synced. */
+    /** What could not be read or done, and why. The rest of the repository still synced. */
     failed: z.array(z.object({ handle: z.string(), error: z.string() })),
   })
   .openapi("SpecBotSync");
@@ -35,9 +36,9 @@ const reloadRoute = createRoute({
   responses: {
     200: {
       description: "What the sync did",
-      content: { "application/json": { schema: syncSchema } },
+      content: { "application/json": { schema: specBotSyncSchema } },
     },
-    ...errorResponses(403, 404, 409),
+    ...errorResponses(403, 404, 409, 502),
   },
 });
 

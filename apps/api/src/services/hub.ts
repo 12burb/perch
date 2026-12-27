@@ -11,21 +11,28 @@
  * token, neither of which a server can do on somebody's behalf. Its install returns where to go
  * (ADR-0158) instead of pretending to have done something.
  */
-import { templateById } from "@perch/bots/templates";
-import type { Bot } from "@perch/db";
+import { type BotTemplate, templateById } from "@perch/bots/templates";
+import type { Bot, Channel, ModelProfile } from "@perch/db";
 import { botSpecSchema } from "@perch/db";
 import { type HubItem, hubItem } from "@perch/hub";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
-import { botByHandle } from "../repos/bots.ts";
+import { botByHandle, findInstall } from "../repos/bots.ts";
 import type { BotsService } from "./bots.ts";
+import type { BrainsService } from "./brains.ts";
 import { channelFor } from "./channels.ts";
 import { createProject, type ProjectDeps } from "./projects.ts";
 
-export type HubDeps = ProjectDeps & { bots: BotsService };
+export type HubDeps = ProjectDeps & {
+  bots: BotsService;
+  brains: Pick<BrainsService, "profiles" | "credentialFor" | "namedBy">;
+};
 
-export function hubDepsFrom(projects: ProjectDeps, bots: BotsService): HubDeps {
-  return { ...projects, bots };
+export function hubDepsFrom(
+  projects: ProjectDeps,
+  rest: Pick<HubDeps, "bots" | "brains">,
+): HubDeps {
+  return { ...projects, bots: rest.bots, brains: rest.brains };
 }
 
 export type HubInstallInput = {
@@ -93,16 +100,23 @@ async function installBot(
 ): Promise<HubInstallResult> {
   const template = templateById(item.id);
   if (!template) throw PerchError.notFound("hub item");
+  // Everything that can refuse comes before anything is made.
+  const channel = await channelToPutIn(deps, input);
   const existing = await botByHandle(deps.db, input.workspaceId, template.handle);
   if (existing) {
+    const joined = channel ? await join(deps, input, existing, channel, template) : false;
+    const here = `@${template.handle} is already in this workspace`;
     return {
       item,
-      installed: false,
-      detail: `@${template.handle} is already in this workspace.`,
-      href: `/${workspaceSlug}/bots`,
+      installed: joined,
+      detail: channel
+        ? `${here}, and ${joined ? "now" : "already"} in ${called(channel)}.`
+        : `${here}.`,
+      href: channel ? `/${workspaceSlug}/home/${channel.id}` : `/${workspaceSlug}/bots`,
       botId: existing.id,
     };
   }
+  const brain = await brainFor(deps, input, template);
   const bot = await deps.bots.create({
     workspaceId: input.workspaceId,
     ownerId: input.userId,
@@ -111,6 +125,7 @@ async function installBot(
     visibility: "workspace",
     spec: botSpecSchema.parse({
       persona: template.persona,
+      ...(brain.named ? { brain: { profile: brain.named.name } } : {}),
       tools: template.tools,
       triggers: template.triggers,
       ...(template.skills ? { skills: template.skills } : {}),
@@ -118,16 +133,79 @@ async function installBot(
     ...(template.budget.dailyUsd ? { budget: { dailyUsd: template.budget.dailyUsd } } : {}),
     by: input.by,
   });
-  const where = await putInChannel(deps, input, bot);
+  if (channel) {
+    try {
+      await deps.bots.install(bot, channel, input.by);
+    } catch (error) {
+      await deps.bots.remove(bot, input.by);
+      throw error;
+    }
+  }
   return {
     item,
     installed: true,
-    detail: where
-      ? `@${template.handle} is in ${where.name ? `#${where.name}` : "that channel"}. Say its name and it answers.`
-      : `@${template.handle} is here. Put it in a channel and say its name.`,
-    href: where ? `/${workspaceSlug}/home/${where.id}` : `/${workspaceSlug}/bots`,
+    detail: `${
+      channel
+        ? `@${template.handle} is in ${called(channel)}. Say its name and it answers.`
+        : `@${template.handle} is here. Put it in a channel and say its name.`
+    } ${brain.detail}`,
+    href: channel ? `/${workspaceSlug}/home/${channel.id}` : `/${workspaceSlug}/bots`,
     botId: bot.id,
   };
+}
+
+/**
+ * The brain a template's bot starts on: one of this workspace's on the provider the template is
+ * written for, which its installer may use. The bot is everybody's, so one on somebody's own key is
+ * not chosen for them. Without one it is on the workspace's default, and the card says so, except
+ * where the template's own words would then be untrue (ADR-0212).
+ */
+async function brainFor(
+  deps: HubDeps,
+  input: HubInstallInput,
+  template: BotTemplate,
+): Promise<{ named?: ModelProfile; detail: string }> {
+  const { profiles, fallback } = await chatBrains(deps, input.workspaceId);
+  const { provider } = template;
+  const fitting = profiles.filter((one) => one.provider === provider);
+  // The workspace's own choice first, when it is on that provider already.
+  for (const one of fitting.sort((a, b) => Number(b === fallback) - Number(a === fallback))) {
+    if (one.credentialId) {
+      const key = await deps.brains.credentialFor(
+        input.workspaceId,
+        input.userId,
+        one.credentialId,
+      );
+      if (!key || (key.scope === "user" && !template.onlyOnProvider)) continue;
+    }
+    return { named: one, detail: `It runs on ${one.name} (${one.provider}).` };
+  }
+  if (provider && template.onlyOnProvider) {
+    throw PerchError.conflict(
+      `${template.name} runs on ${provider} and nothing else, and this workspace has no brain on it that you can use: add one in Settings, under Brains, and install it again`,
+      { reason: "no_brain", provider },
+    );
+  }
+  return {
+    detail: fallback
+      ? `It runs on ${fallback.name} (${fallback.provider}), the brain bots here run on when they name none.`
+      : "This workspace has no brain yet: it answers once an admin adds one in Settings, under Brains.",
+  };
+}
+
+/** The brains a bot can talk on, and the one it is on when its spec names none. */
+async function chatBrains(
+  deps: HubDeps,
+  workspaceId: string,
+): Promise<{ profiles: ModelProfile[]; fallback: ModelProfile | undefined }> {
+  const profiles = (await deps.brains.profiles(workspaceId)).filter(
+    (one) => one.defaultFor !== "embedding",
+  );
+  return { profiles, fallback: profiles.find((one) => one.defaultFor === "chat") ?? profiles[0] };
+}
+
+function called(channel: Channel): string {
+  return channel.name ? `#${channel.name}` : "that channel";
 }
 
 /**
@@ -135,11 +213,7 @@ async function installBot(
  * is putting it in a channel you are in yourself, so a private channel the installer is not in is
  * not there — the same answer the Forge's install gives.
  */
-async function putInChannel(
-  deps: HubDeps,
-  input: HubInstallInput,
-  bot: Bot,
-): Promise<{ id: string; name: string | null } | null> {
+async function channelToPutIn(deps: HubDeps, input: HubInstallInput): Promise<Channel | null> {
   if (!input.channel) return null;
   const channel = await channelFor(
     { db: { db: deps.db }, bus: deps.bus },
@@ -147,8 +221,33 @@ async function putInChannel(
     input.channel,
     input.userId,
   );
+  if (channel.archivedAt) throw PerchError.conflict("this channel is archived");
+  return channel;
+}
+
+/** Puts a bot that is here in a channel as well; false when it is in it, with whatever was set there. */
+async function join(
+  deps: HubDeps,
+  input: HubInstallInput,
+  bot: Bot,
+  channel: Channel,
+  template: BotTemplate,
+): Promise<boolean> {
+  mayChange(input, bot);
+  if (await findInstall(deps.db, bot.id, channel.id)) return false;
+  // It may have been made elsewhere, or been given another brain since: the Hub promises it as new.
+  if (template.onlyOnProvider) {
+    const brain =
+      (await deps.brains.namedBy(bot)) ?? (await chatBrains(deps, input.workspaceId)).fallback;
+    if (brain && brain.provider !== template.provider) {
+      throw PerchError.conflict(
+        `@${bot.handle} is already in this workspace, on ${brain.name} (${brain.provider}), and ${template.name} runs on ${template.provider} and nothing else: give it a brain there, or delete it in Settings, under Bots, and install it again`,
+        { reason: "other_brain", provider: template.provider },
+      );
+    }
+  }
   await deps.bots.install(bot, channel, input.by);
-  return { id: channel.id, name: channel.name };
+  return true;
 }
 
 /** Whether the bot a Hub install would change is the caller's to change. */

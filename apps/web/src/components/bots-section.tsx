@@ -790,7 +790,7 @@ function DeleteBot(props: { workspaceId: string; bot: BotRow; onClose: () => voi
 /** A bot whose files are in a project's repository: a reload there writes over what is set here. */
 const inRepository = (bot: BotRow) => bot.level === "spec" || bot.level === "code";
 
-function BotCard(props: {
+export function BotCard(props: {
   workspaceId: string;
   bot: BotRow;
   canAdmin: boolean;
@@ -924,6 +924,11 @@ function BotCard(props: {
       </div>
       {inRepository(props.bot) ? (
         <p className="text-sm text-fg-muted">{t("forge.inRepository")}</p>
+      ) : null}
+      {props.bot.source_error && props.bot.status !== "active" ? (
+        <p data-testid="bot-switched-off" className="break-words text-sm text-fg-muted">
+          {t("forge.switchedOff", { why: props.bot.source_error })}
+        </p>
       ) : null}
       {open === "edit" ? (
         <EditBot

@@ -1,1 +1,0 @@
-ALTER TABLE "cycles" ADD COLUMN "closing" jsonb;
