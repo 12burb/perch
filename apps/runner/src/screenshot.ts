@@ -11,6 +11,7 @@ import { existsSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { childEnv } from "./env.ts";
+import { killTree } from "./exec.ts";
 import { asUser, asUserFs, userTempDir } from "./identity.ts";
 
 export class NoBrowser extends Error {
@@ -139,7 +140,7 @@ export type ScreenshotInput = {
 
 /** One console line the page wrote, with the level the page meant. */
 export type PageConsoleLine = { level: string; text: string };
-/** A request the page made that did not come back. */
+/** A request the page made that did not come back: how it was answered, or 0 when it was not. */
 export type PageFailedRequest = { url: string; status: number };
 
 export type VisitResult = {
@@ -208,6 +209,7 @@ export async function visit(
 
     const lines: PageConsoleLine[] = [];
     const failed: PageFailedRequest[] = [];
+    const asked = new Map<string, string>();
     const pending = new Map<number, Pending>();
     let id = 0;
     socket.onmessage = (event) => {
@@ -221,7 +223,7 @@ export async function visit(
         pending.delete(message.id);
         return;
       }
-      collect(message, lines, failed);
+      collect(message, lines, failed, asked);
     };
     const send = (method: string, params: Record<string, unknown> = {}) =>
       new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -242,7 +244,10 @@ export async function visit(
     await send("Page.enable");
     await send("Log.enable");
     await send("Network.enable");
-    await send("Page.navigate", { url });
+    const gone = (await send("Page.navigate", { url })) as { result?: { errorText?: string } };
+    // The browser has a page of its own for this, and a picture of that is not a picture of anything.
+    const why = gone.result?.errorText;
+    if (why) throw new Error(`${input.path} did not open: ${why}`);
     // The page is given a moment to finish being a page: a framework that renders on the client
     // has nothing on screen at load, and a picture of nothing is not a smoke test.
     await Bun.sleep(options.settleMs ?? 1_500);
@@ -254,9 +259,36 @@ export async function visit(
     return { png, width, height, console: lines, failed };
   } finally {
     socket?.close();
-    proc.kill();
-    // Removed as whose it is: the browser could have left anything in it (ADR-0171).
-    asUserFs(null, () => rmSync(dir, { recursive: true, force: true }));
+    await ended(proc);
+    await removed(dir);
+  }
+}
+
+/** How long a browser has to put itself away, and again once it is made to. */
+const LEAVE_MS = 2_000;
+
+/** Ends the browser and waits until it has: until then it is still writing to its profile. */
+async function ended(proc: Bun.Subprocess): Promise<void> {
+  const left = () => Promise.race([proc.exited.then(() => true), Bun.sleep(LEAVE_MS)]);
+  proc.kill();
+  if (await left()) return;
+  killTree(proc, false);
+  await left();
+}
+
+/**
+ * The browser's profile, with whatever the page left in it. What is in the way is some process of the
+ * browser's that has a moment to go, and it is not worth the picture that was taken.
+ */
+async function removed(dir: string): Promise<void> {
+  for (let tries = 0; tries < 5; tries += 1) {
+    try {
+      // As whose it is: the browser could have left anything in it (ADR-0171).
+      asUserFs(null, () => rmSync(dir, { recursive: true, force: true }));
+      return;
+    } catch {
+      await Bun.sleep(100);
+    }
   }
 }
 
@@ -269,17 +301,39 @@ export async function screenshot(
   return { png, width, height };
 }
 
-/** What the page said, out of the events that say it. */
+/** One thing a page logged, as the browser describes it: only the simplest have a value. */
+type Logged = {
+  type?: string;
+  subtype?: string;
+  value?: unknown;
+  unserializableValue?: string;
+  description?: string;
+  preview?: { properties?: { name: string; value?: string }[] };
+};
+
+function said(one: Logged): string {
+  if (one.value !== undefined) return String(one.value);
+  const inside = one.preview?.properties;
+  // An error's description is its stack; an object's is "Object".
+  if (!inside || one.subtype === "error")
+    return one.description ?? one.unserializableValue ?? one.type ?? "";
+  return one.subtype === "array"
+    ? `[${inside.map(({ value }) => value).join(", ")}]`
+    : `{${inside.map(({ name, value }) => `${name}: ${value}`).join(", ")}}`;
+}
+
+/** What the page said, out of the events that say it. `asked` is what it has asked for so far. */
 export function collect(
   message: { method?: string; params?: Record<string, unknown> },
   lines: PageConsoleLine[],
   failed: PageFailedRequest[],
+  asked: Map<string, string> = new Map(),
 ): void {
   if (message.method === "Runtime.consoleAPICalled") {
-    const params = message.params as { type?: string; args?: { value?: unknown }[] } | undefined;
+    const params = message.params as { type?: string; args?: Logged[] } | undefined;
     lines.push({
       level: params?.type ?? "log",
-      text: (params?.args ?? []).map((one) => String(one.value ?? "")).join(" "),
+      text: (params?.args ?? []).map(said).join(" "),
     });
     return;
   }
@@ -295,10 +349,27 @@ export function collect(
     });
     return;
   }
-  if (message.method === "Network.responseReceived") {
-    const params = message.params as { response?: { url?: string; status?: number } } | undefined;
-    const status = params?.response?.status ?? 0;
-    if (status >= 400) failed.push({ url: params?.response?.url ?? "", status });
+  const request = message.params as
+    | {
+        requestId?: string;
+        request?: { url?: string };
+        response?: { url?: string; status?: number };
+        canceled?: boolean;
+      }
+    | undefined;
+  const id = request?.requestId ?? "";
+  if (message.method === "Network.requestWillBeSent") {
+    asked.set(id, request?.request?.url ?? "");
+  } else if (message.method === "Network.responseReceived") {
+    const status = request?.response?.status ?? 0;
+    if (status < 400) return;
+    failed.push({ url: request?.response?.url ?? "", status });
+    // Some of these fail as well, and once is enough.
+    asked.delete(id);
+  } else if (message.method === "Network.loadingFailed") {
+    // One that the page called off did not fail.
+    const url = asked.get(id);
+    if (url && !request?.canceled) failed.push({ url, status: 0 });
   }
 }
 

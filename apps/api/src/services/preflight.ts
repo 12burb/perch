@@ -250,7 +250,8 @@ export class PreflightService {
         const failed = (seen.failed ?? []).filter((one) => !UNASKED.test(one.url));
         const why = [
           ...errors.map((one) => one.text),
-          ...failed.map((one) => `${one.status} ${one.url}`),
+          // 0 is one that was never answered.
+          ...failed.map((one) => `${one.status || "failed"} ${one.url}`),
         ];
         rows.push({
           name: route,
