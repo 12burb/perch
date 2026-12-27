@@ -87,6 +87,14 @@ test("a session that cannot be opened is said, and nothing waits for another one
   expect(at.sessions?.error?.message).toBe("no agent is set up on this machine");
   expect(useActionQueue.getState().queued.p).toBeUndefined();
   await page.unmount();
+
+  // One that waits for the round of the session that is open is not dropped with a failed ⌘L.
+  const busy = await screen({ session: "s" });
+  await busy.press("act");
+  await busy.press("fresh");
+  expect(busy.at.sessions?.error).not.toBeNull();
+  expect(useActionQueue.getState().queued.p).toBe("fix-lint");
+  await busy.page.unmount();
 });
 
 test("one key folds the agent away and back, or opens the newest; the other starts a new one", async () => {

@@ -276,6 +276,25 @@ test("a queued action asks for a session of one's own, once, and stays queued fo
   useActionQueue.getState().take("p");
 });
 
+test("a session of one's own that could not be had is asked for again by the next action", async () => {
+  let asked = 0;
+  const page = await pane({
+    me: "bob",
+    onNeedOwnSession: () => {
+      asked += 1;
+    },
+  });
+  const run = () => act(async () => useActionQueue.getState().run("p", "lint"));
+  await run();
+  expect(asked).toBe(1);
+  // The screen says why there is none, and takes the action back.
+  await act(async () => void useActionQueue.getState().take("p"));
+  await run();
+  expect(asked).toBe(2);
+  useActionQueue.setState({ queued: {} });
+  await page.unmount();
+});
+
 /** A tab of a.ts with typing nobody saved, and what the pane sent while it was open. */
 async function withTyping(
   options: { worktree?: string },

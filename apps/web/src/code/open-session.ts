@@ -63,14 +63,14 @@ export function useOpenSession(input: {
         open(made.id);
       } catch (failure) {
         // There is nobody to take what was queued for it, and whoever opens a session later did not
-        // ask for that.
-        useActionQueue.getState().take(projectId);
+        // ask for that. One that waits for the session that is open goes on waiting.
+        if (!anew || !sessionId) useActionQueue.getState().take(projectId);
         setError(failure instanceof Error ? failure : new Error(String(failure)));
       } finally {
         busy.current = false;
       }
     },
-    [workspaceId, projectId, queryClient, open],
+    [workspaceId, projectId, sessionId, queryClient, open],
   );
 
   return useMemo(

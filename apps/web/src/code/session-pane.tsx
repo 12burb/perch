@@ -380,12 +380,15 @@ export function SessionPane(props: SessionPaneProps) {
   // on the queue and runs when that round ends.
   const waitingAction = useActionQueue((store) => store.queued[projectId] ?? null);
   const dispatching = useRef(false);
+  const asked = useRef(false);
   useEffect(() => {
+    // Nothing waits: it went to a session of one's own, or none could be had and the next one asks again.
+    if (!waitingAction) asked.current = false;
     if (!waitingAction || dispatching.current || !session.data) return;
     if (!mine) {
       // Once: the session it opens takes this pane's place, and the action with it.
-      dispatching.current = true;
-      props.onNeedOwnSession?.();
+      if (!asked.current) props.onNeedOwnSession?.();
+      asked.current = true;
       return;
     }
     if (running) return;
