@@ -15,7 +15,7 @@ import {
   RunnerRpcError,
   splitPatches,
 } from "@perch/events";
-import { type GitOptions, worktreeAt } from "./git.ts";
+import { fitting, type GitOptions, worktreeAt } from "./git.ts";
 import { asUserFs, type RunAs, userTempDir } from "./identity.ts";
 import { enforce } from "./policy.ts";
 import { cloneEnv, projectDir, runGit } from "./projects.ts";
@@ -254,7 +254,7 @@ export async function restore(
  * ignores honored): the unified text, a per-file summary, and one FileDiff per file.
  */
 export async function diffRange(
-  options: Pick<GitOptions, "root">,
+  options: Pick<GitOptions, "root" | "shown">,
   params: {
     workspace_id: string;
     user_id: string;
@@ -265,11 +265,14 @@ export async function diffRange(
     /** From where the two parted rather than from the tip of `from`. */
     mergeBase?: boolean;
     maxBytes?: number;
+    /** Whether the files that do not fit in one answer may be left out of it. */
+    cut?: boolean;
   },
 ): Promise<{
   diff: string;
   files: { path: string; additions: number; deletions: number; binary: boolean }[];
   patches: FileDiff[];
+  truncated?: boolean;
 }> {
   // A worktree goes back when its work is over (task 3.14) and its branch stays: what is left to
   // compare with then is the branch, read from the project's repository.
@@ -313,6 +316,7 @@ export async function diffRange(
       binary: /\nBinary files .* differ\n?$/.test(patch.patch),
     })),
     patches,
+    ...(params.cut ? fitting(patches, options) : {}),
   };
 }
 

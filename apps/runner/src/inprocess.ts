@@ -41,6 +41,8 @@ export type InProcessRunnerOptions = {
   versions?: Record<string, string>;
   /** Where projects live (laptop mode: <data dir>/projects). */
   projectsDir?: string;
+  /** How often to look whether a file Perch reads has changed; 0 disables the watcher (tests). */
+  watchIntervalMs?: number;
   /** The policy hook (default: the built-in rules). */
   policy?: HandlerOptions["policy"];
   /** ports.changed polling period; 0 disables the watcher (tests). */
@@ -65,7 +67,12 @@ export function createInProcessRunner(options: InProcessRunnerOptions = {}): InP
   // Streams never leave the process: the runner side gets one end of a pair, the api the other.
   const streams = new Map<string, RunnerStream>();
   const services = createServices({
-    ...(options.projectsDir ? { projects: { root: options.projectsDir } } : {}),
+    projects: {
+      ...(options.projectsDir ? { root: options.projectsDir } : {}),
+      ...(options.watchIntervalMs === undefined
+        ? {}
+        : { watchIntervalMs: options.watchIntervalMs }),
+    },
     ...(options.policy ? { policy: options.policy } : {}),
     ...(options.pty ? { pty: options.pty } : {}),
     // Laptop mode runs on the person's own machine: the cli-harness lane is allowed.

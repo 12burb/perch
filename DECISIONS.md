@@ -1739,7 +1739,7 @@ written, carries the two methods and the `encoding` field.
 
 ## ADR-0070: Runner fs, git, ports, and exec: one policy hook, ripgrep search, direct git for pushes
 
-- Status: accepted
+- Status: accepted; amended by ADR-0216 (large answers are cut, or an error)
 - Date: 2026-09-14
 - Task: 1.5
 
@@ -1872,7 +1872,7 @@ manifest ships inside `dist` (and the binary's embedded assets); it is a few KB.
 
 ## ADR-0073: The terminal: stream sockets, reattachable shells, tmux, and a clean environment
 
-- Status: accepted; amended by ADR-0199 (a terminal ends with the credential, and its shell with the membership)
+- Status: accepted; amended by ADR-0199 (a terminal ends with the credential, and its shell with the membership) and ADR-0216 (when a shell has ended, and several tabs on one)
 - Date: 2026-09-14
 - Task: 1.7
 
@@ -3983,7 +3983,7 @@ answer diagnosable rather than mysterious.
 
 ## ADR-0111: A project decides its own buttons, and how hard its agent thinks
 
-- Status: accepted
+- Status: accepted; amended by ADR-0216 (the file is read when it changes, and what widens it waits for a person)
 - Date: 2026-09-16
 - Task: 2.18
 
@@ -6474,7 +6474,7 @@ one place the check cannot be forgotten.
 
 ## ADR-0163: A runner call waits as long as its work, and a reconnect keeps the newer registration
 
-**Status:** accepted · **Task:** code audit (lifecycle lens) · **Spec:** §3.2, §7.6; ADR-0066, ADR-0069, ADR-0131
+**Status:** accepted; amended by ADR-0216 (an answer after a reconnect) · **Task:** code audit (lifecycle lens) · **Spec:** §3.2, §7.6; ADR-0066, ADR-0069, ADR-0131
 
 Two things the audit found in the runner channel, both of the kind that only show on a real
 socket, which is why the in-process runner of laptop mode and of most tests never met them.
@@ -6740,7 +6740,7 @@ commit that cannot change under us.
 
 ## ADR-0171: A hosted runner keeps workspaces, members, and the runner itself apart
 
-**Status:** accepted; amended by ADR-0200 (the api names the hosts a token is for; paths a member can swap) · **Task:** code review, runner isolation · **Spec:** §1.6, §3.1, §3.2, §7.6, ADR-0067, ADR-0160
+**Status:** accepted; amended by ADR-0200 (the api names the hosts a token is for; paths a member can swap) and ADR-0216 (what a clone with a credential brings is the member's) · **Task:** code review, runner isolation · **Spec:** §1.6, §3.1, §3.2, §7.6, ADR-0067, ADR-0160
 
 **Context.** A review confirmed that "one container per workspace" did not keep anything apart. The
 supervisor gave every workspace's container the whole homes volume and the whole projects volume, so
@@ -8882,6 +8882,70 @@ the brain the person picks, the default included.
 **Evidence.** `apps/api/test/spec-bots.test.ts`, `apps/api/test/repo-index.test.ts`,
 `apps/api/test/hub.test.ts`, `packages/bots/test/spec.test.ts`, `packages/repo/test/chunk.test.ts`,
 `apps/web/test/bot-tokens.test.tsx` and `apps/web/test/git-refresh.test.ts`.
+
+## ADR-0216: What goes wrong on a runner is one call's, and what Perch knows about a runner is asked for again
+
+**Status:** accepted; amends ADR-0070, ADR-0073, ADR-0111, ADR-0163 and ADR-0171 · **Task:** code review, runner agent · **Spec:** §1.6, §5.1, §7.6
+
+**Context.** Everybody who works on a runner shares its one control socket. One answer over the 16 MB that
+a message may have closed it, and every other call and session failed with that one. Calls were numbered
+from 1 on every connection, so what was asked before a reconnect could be answered to somebody else after
+it. A terminal said that its shell had ended whenever a connection had, a second tab took the shell from
+the first, and the api did not hear of ports that were open before it came back. `.perch/project.json` was
+read once, at setup; what a private clone brought was not the member's; and a deleted project left what ran
+in it running.
+
+**Decision.**
+
+- **Every message is measured before it is sent.** An answer over 15 MB is an error (`-32413`) for the call
+  that asked; an engine's event over it goes without its content, so that the round goes on.
+- **What is large as a matter of course is cut, for whoever asks for that.** `fs.list`, `git.status` and
+  `git.diff` take `cut` and answer with `truncated`, and the screens say so. A caller that does not ask gets
+  all of it or the error: the change that is read for secrets before a commit is never a part of one. Of a
+  long line a search answers with the 500 characters around the match, and a pattern that cannot be read is
+  an error, not an empty list.
+- **An answer belongs to the call of the connection it was asked on.** Ids are unique across connections,
+  and the runner answers on the socket a request came on or not at all.
+- **A shell has ended when the runner says so**, by closing its stream with 1000. Any other end is a lost
+  connection: the browser's socket closes with 1012 and Reconnect finds the shell. Several streams may be
+  attached to one shell; only the last of them is shown what a program asks the terminal itself, or it
+  would be answered twice. A shell that none ever reached is let go after the usual ten minutes.
+- **A registration is a new beginning.** The ports are reported again, as the sessions are, and so are the
+  files below.
+- **The files Perch reads in a project are read again when they change, whoever changed them.** What a
+  person writes through the api is read before the request is answered. For the rest the runner looks at
+  these three files every two seconds, in the projects it has been asked about, and says `fs.changed`.
+- **What runs with nobody asked is widened by a person.** An agent can write `.perch/project.json`, and a
+  tool it adds to `background.unattended` would be one it no longer has to ask for. Names that are new
+  there, and a `testLoop` that was not on, wait until somebody saves the file through the api or has it read
+  again. `config_error` names them, the project's page shows it with a button, and the rest of the file, and
+  whatever makes the list shorter, holds at once.
+- **An uploaded project's `postCreateCommand` runs after the upload that brings the devcontainer.** Its
+  setup runs before there is a file in it. Which request of several is the last, the api cannot know, so
+  Code mode sends that file in it.
+- **What a clone with a credential brings is the member's.** Git that holds a credential keeps an account of
+  its own (ADR-0171), in a directory that is closed to everybody else until it is done. Then root gives the
+  files to the member who asked and opens the directory.
+- **Deleting a project ends what runs in it**: its dev server, everybody's shells there with their tmux
+  sessions, its agents and its MCP servers. On Linux any other process in the directory goes too, on a
+  hosted runner as the member it belongs to, on somebody's own machine only what the runner started.
+
+**Rejected.** Raising the limit of a message: there is always a larger diff, and it is everybody's memory.
+Compression, for the same reason. Cutting for every caller: a part that looks like the whole is worse than
+an error. A file watcher from the system in place of looking: three files do not need one, and it differs
+on each platform and for each kind of volume. Asking about the whole `background` block: most of it is
+harmless, and a question nobody needs is one people learn to wave through.
+
+**What is left.** A clone made before this keeps its files' owner until it is cloned again. On macOS and Windows a command that Perch itself runs in a
+project (its checks) ends with its own time limit when the project is deleted, not at once. A runner from
+before this version does not say when a file changes, and what is saved or uploaded through the api is
+still read.
+
+**Evidence.** `apps/api/test/runner-channel.test.ts`, `terminal.test.ts`, `project-config.test.ts`,
+`git-panel.test.ts` and `project-fs.test.ts`; `apps/runner/test/client.test.ts`, `pty.test.ts`,
+`fs.test.ts`, `git.test.ts`, `identity.test.ts`, `projects.test.ts` and `project-watch.test.ts`;
+`apps/web/test/terminal.test.tsx`, `file-tree.test.tsx`, `session-pane.test.tsx` and
+`config-notice.test.tsx`.
 
 ## ADR-0217: A parser finds the elements, the pane holds what was typed, and the plugin is a package nobody has published
 

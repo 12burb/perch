@@ -227,6 +227,48 @@ describe("git methods (task 1.5)", () => {
   }, 30_000);
 });
 
+describe("a change larger than one answer (ADR-0216)", () => {
+  test("is shown without the files that do not fit, and says so to whoever asked for that", async () => {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy(), shown: { diff: 2_000, files: 3 } };
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    writeFileSync(join(dir, "data.csv"), "0\n");
+    await gitCommit(opts, { ...ctx, message: "first", author });
+    writeFileSync(join(dir, "a.txt"), "two\n");
+    writeFileSync(join(dir, "data.csv"), "1,2,3\n".repeat(1_000));
+    for (const name of ["b.txt", "c.txt"]) writeFileSync(join(dir, name), "new\n");
+
+    for (const ref of [{}, { ref: "HEAD" }]) {
+      const cut = await gitDiff(opts, { ...ctx, ...ref, cut: true });
+      expect(cut.truncated).toBe(true);
+      expect(cut.diff).toContain("+two");
+      expect(cut.diff).not.toContain("1,2,3");
+      expect(cut.patches.map((one) => one.path)).not.toContain("data.csv");
+      expect(cut.files).toContainEqual({
+        path: "data.csv",
+        additions: 1_000,
+        deletions: 1,
+        binary: false,
+      });
+      // All of it, or an error: a part of a change is not what is read before a commit.
+      const whole = await gitDiff(opts, { ...ctx, ...ref });
+      expect(whole.diff).toContain("1,2,3");
+      expect(whole).not.toHaveProperty("truncated");
+    }
+    // What counts is what is sent: a character may be three bytes there, or be written as six.
+    writeFileSync(join(dir, "data.csv"), "鳥".repeat(1_000));
+    writeFileSync(join(dir, "a.txt"), "\u001b".repeat(1_000));
+    const wide = await gitDiff(opts, { ...ctx, ref: "HEAD", cut: true });
+    expect(wide.patches.map((one) => one.path)).toEqual(["b.txt", "c.txt"]);
+    const status = await gitStatus(opts, { ...ctx, cut: true });
+    expect(status.files).toHaveLength(3);
+    expect(status).toMatchObject({ clean: false, truncated: true });
+    const all = await gitStatus(opts, ctx);
+    expect(all.files).toHaveLength(4);
+    expect(all).not.toHaveProperty("truncated");
+  }, 30_000);
+});
+
 describe("what a session left in its worktree (ADR-0203)", () => {
   /** A project with a commit, a file of somebody's own beside it, and a branch in a worktree. */
   async function working() {

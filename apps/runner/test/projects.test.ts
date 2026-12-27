@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { simpleGit } from "simple-git";
-import { defaultHandlers, implementedMethods } from "../src/handlers.ts";
+import { createServices, defaultHandlers, implementedMethods } from "../src/handlers.ts";
 import {
   cloneEnv,
   gitAuth,
@@ -26,6 +26,7 @@ import {
   worktreesDir,
   writeProjectFile,
 } from "../src/projects.ts";
+import { createStreamPair } from "../src/streams.ts";
 
 /**
  * Task 1.4: a project on a runner is a directory created empty, from a clone, or from uploads;
@@ -394,6 +395,86 @@ describe("projects on a runner", () => {
     },
     30_000,
   );
+
+  test.skipIf(process.platform === "win32")(
+    "removing a project ends what runs in it, and nothing of its neighbour's",
+    async () => {
+      const root = tmp("perch-ending-");
+      const services = createServices({ projects: { root }, pty: { graceMs: 60_000 } });
+      const neighbour = "0190f2d0-0000-7000-8000-0000000000ee";
+      const { handlers } = services;
+      /** Goes on by itself, outside the project's directory, until somebody ends it. */
+      const beat = (file: string) =>
+        `while [ -d '${root}' ]; do date +%s%N >> '${root}/${file}'; sleep 0.05; done`;
+      const size = (file: string) => Bun.file(join(root, file)).size;
+      const until = async (done: () => boolean) => {
+        const deadline = Date.now() + 15_000;
+        while (!done() && Date.now() < deadline) await Bun.sleep(25);
+        expect(done()).toBe(true);
+      };
+      const terminal = async (project: string, file: string) => {
+        const opened = (await handlers["pty.open"]?.({
+          ...ctx,
+          user: ctx.user_id,
+          cols: 80,
+          rows: 24,
+          cwd: join(WS, project),
+        })) as { stream_token: string; pty_id: string };
+        const pair = createStreamPair();
+        services.ptys.attachToken(opened.stream_token, pair.b);
+        await new Promise<void>((resolve) => pair.a.onMessage(() => resolve()));
+        // What is typed before the shell has drawn itself can be lost.
+        for (let turn = 0; size(file) === 0 && turn < 10; turn++) {
+          pair.a.send(`(${beat(file)}) &\r`);
+          await Bun.sleep(1_000);
+        }
+        return pair.a;
+      };
+      try {
+        for (const project of [PROJECT, neighbour]) {
+          await setupProject({ root }, { ...ctx, project, source: { kind: "empty" } });
+        }
+        const stream = await terminal(PROJECT, "terminal");
+        const theirs = await terminal(neighbour, "neighbour");
+        await handlers["preview.start"]?.({ ...ctx, command: beat("preview") });
+        const checks = handlers.exec?.({ ...ctx, command: beat("exec"), timeout: 60_000 });
+        await handlers["mcp.spawn"]?.({ ...ctx, command: "sh", args: ["-c", beat("mcp")] });
+        const files = ["terminal", "preview", "exec", "mcp"];
+        await until(() => files.every((file) => size(file) > 0));
+
+        expect(await handlers["project.remove"]?.(ctx)).toEqual({ removed: true });
+        await until(() => stream.closed);
+        expect(theirs.closed).toBe(false);
+        if (process.platform === "linux") await checks;
+        const now = files.map(size);
+        const others = size("neighbour");
+        await Bun.sleep(400);
+        // Which process an `exec` is, only Linux says; elsewhere it ends with its own budget.
+        const told = files.filter((one) => one !== "exec" || process.platform === "linux");
+        for (const one of told)
+          expect([one, size(one)]).toEqual([one, now[files.indexOf(one)] ?? 0]);
+        expect(size("neighbour")).toBeGreaterThan(others);
+        expect(await handlers["preview.status"]?.(ctx)).toMatchObject({ running: false });
+      } finally {
+        await handlers["project.remove"]?.({ ...ctx, project: neighbour });
+        services.close();
+      }
+    },
+    60_000,
+  );
+
+  test("a project is removed though something in it would not end", async () => {
+    const root = tmp("perch-stubborn-");
+    const services = createServices({ projects: { root } });
+    try {
+      const { path } = await setupProject({ root }, { ...ctx, source: { kind: "empty" } });
+      services.sessions.endProject = () => Promise.reject(new Error("it will not"));
+      expect(await services.handlers["project.remove"]?.(ctx)).toEqual({ removed: true });
+      expect(existsSync(path)).toBe(false);
+    } finally {
+      services.close();
+    }
+  }, 30_000);
 
   test("removing a project removes its worktrees too", async () => {
     const root = tmp("perch-projects-");

@@ -135,6 +135,55 @@ describe("shells on a runner (task 1.7)", () => {
     }
   }, 60_000);
 
+  test("two tabs on one shell both see it and both type in it, and it waits for the last to go", async () => {
+    const manager = new PtyManager({
+      root,
+      tmux: false,
+      graceMs: 300,
+      ...(win ? {} : { shell: "/bin/sh" }),
+    });
+    // Typed in a way that only the shell's own answer reads `from-1`.
+    const say = (n: number) => (win ? `echo from-^${n}\r` : `echo from-$((${n}))\r`);
+    const at = { ...ctx, cols: 80, rows: 24, cwd: ".", user: USER };
+    const attached = async (pty_id?: string) => {
+      const opened = await manager.open({ ...at, ...(pty_id ? { pty_id } : {}) });
+      const pair = createStreamPair();
+      const out = tap(pair.a);
+      expect(manager.attachToken(opened.stream_token, pair.b)).toBe(true);
+      return { pty_id: opened.pty_id, stream: pair.a, out };
+    };
+    try {
+      const first = await attached();
+      const second = await attached(first.pty_id);
+      expect(second.pty_id).toBe(first.pty_id);
+      expect(first.stream.closed).toBe(false);
+      first.stream.send(say(1));
+      second.stream.send(say(2));
+      for (const { out } of [first, second]) {
+        await out.waitFor("from-1");
+        await out.waitFor("from-2");
+      }
+      // What a program asks the terminal gets one answer: a second is typed into whatever runs next.
+      // (Windows' own console answers it, and no terminal ever hears of it.)
+      if (!win) {
+        first.stream.send("printf 'asked\\033[6n-%s' $((3))\r");
+        for (const { out } of [first, second]) await out.waitFor("-3");
+        expect(first.out.output).toContain("asked-3");
+        expect(second.out.output).toContain("asked\u001b[6n-3");
+      }
+      second.stream.close();
+      await Bun.sleep(500);
+      expect(manager.has(first.pty_id)).toBe(true);
+      first.stream.send("exit\r");
+      const deadline = Date.now() + 10_000;
+      while (!first.stream.closed && Date.now() < deadline) await Bun.sleep(20);
+      // Closed by the shell's end, which is what tells it from a connection that was cut.
+      expect([first.stream.closed, first.stream.ended]).toEqual([true, true]);
+    } finally {
+      manager.closeAll();
+    }
+  }, 30_000);
+
   test("a shell whose stream never arrives ends with the grace period, and is not held for good", async () => {
     // The api went away between asking for the shell and pairing the socket for it.
     const manager = new PtyManager({
@@ -475,6 +524,9 @@ describe("shells on a runner (task 1.7)", () => {
         await again.waitFor("\u001b[?1049h");
         b.a.send("echo $PERCH_TMUX_TEST-check\r");
         await again.waitFor("alive-check");
+        // The runner stops, and what is in tmux does not: nobody is told that it ended.
+        manager.closeAll();
+        expect([b.a.closed, b.a.ended]).toEqual([true, false]);
         manager.close(second.pty_id);
       } finally {
         manager.closeAll();

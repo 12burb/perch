@@ -82,6 +82,17 @@ async function runTurn(
     await say(`feat(${scope}): update ${touched}\n\nWritten by the fake agent from the diff.`);
     return;
   }
+  // A file larger than one message to the api can be, written whole (ADR-0216).
+  if (text.startsWith("Write a very large file")) {
+    const call = { toolCallId: "call_large" };
+    notify({ sessionUpdate: "tool_call", ...call, title: "Write big.json", kind: "edit" });
+    const newText = `${"x".repeat(16 * 1024 * 1024)}\n`;
+    const path = `${session.cwd}/big.json`;
+    const content = [{ type: "diff" as const, path, oldText: null, newText }];
+    notify({ sessionUpdate: "tool_call_update", ...call, status: "completed", content });
+    await say("Written.");
+    return;
+  }
   // Task 1.14: the api's ⌘K prompt asks for a replacement and nothing else.
   if (text.startsWith("Perch inline edit")) {
     const fenced = /```[^\n]*\n([\s\S]*?)\n?```/.exec(text);

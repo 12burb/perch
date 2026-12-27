@@ -375,6 +375,13 @@ export class Isolation {
     return uid;
   }
 
+  /** Whose a uid is, for those this runner starts processes as; undefined for any other. */
+  whoIs(uid: number): RunAs | undefined {
+    if (uid === SHARED_UID) return null;
+    if (uid === GIT_UID) return CREDENTIALED_GIT;
+    return Object.entries(this.map.users).find(([, one]) => one === uid)?.[0];
+  }
+
   /** Everyone the map knows, for the runner's start. */
   knownMembers(): string[] {
     return Object.keys(this.map.users);
@@ -545,6 +552,39 @@ export class Isolation {
    */
   prepareProjectDir(dir: string): void {
     makeNewDir(dir);
+    chownSync(dir, 0, PERCH_GID);
+    setDirMode(dir, 0o2775);
+  }
+
+  /**
+   * A project's directory while credentialed git fills it: that account's, and closed to everybody
+   * else. Nobody can change what is in it, or put a link there, before `openProjectDir`.
+   */
+  closeProjectDir(dir: string): void {
+    chownSync(dir, GIT_UID, PERCH_GID);
+    setDirMode(dir, 0o2700);
+  }
+
+  /**
+   * What credentialed git left in it becomes `who`'s, as it is after a clone of their own, and then
+   * the directory is the workspace's again. Only a file's owner may change its mode or its time,
+   * which setup scripts and builds do. Links are changed and not followed, and the rest of the runner
+   * has its turn on the way: a repository can be a few hundred thousand files.
+   */
+  async openProjectDir(dir: string, who: RunAs): Promise<void> {
+    const { uid } = this.account(who);
+    const left = [dir];
+    let turn = performance.now();
+    for (let at = left.pop(); at !== undefined; at = left.pop()) {
+      for (const entry of readdirSync(at, { withFileTypes: true })) {
+        const path = join(at, entry.name);
+        lchownSync(path, uid, PERCH_GID);
+        if (entry.isDirectory()) left.push(path);
+      }
+      if (performance.now() - turn < 20) continue;
+      await new Promise((resolve) => setImmediate(resolve));
+      turn = performance.now();
+    }
     chownSync(dir, 0, PERCH_GID);
     setDirMode(dir, 0o2775);
   }
@@ -775,6 +815,16 @@ export function prepareWorkspaceDir(dir: string): void {
 export function prepareProjectDir(dir: string): void {
   if (active) active.prepareProjectDir(dir);
   else makeNewDir(dir);
+}
+
+/** The same directory, for as long as credentialed git fills it: nobody else's. */
+export function closeProjectDir(dir: string): void {
+  active?.closeProjectDir(dir);
+}
+
+/** And the workspace's again, with what is in it `who`'s. */
+export async function openProjectDir(dir: string, who: RunAs): Promise<void> {
+  await active?.openProjectDir(dir, who);
 }
 
 /** Where a project's worktrees go, made (and made shared) before git is asked to put one there. */

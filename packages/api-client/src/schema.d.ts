@@ -2712,7 +2712,10 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** List a directory of the project (the root when path is empty) */
+        /**
+         * List a directory of the project (the root when path is empty)
+         * @description Directories first, then files. A directory with more than 10,000 entries is answered with the first of them and `truncated`.
+         */
         get: {
             parameters: {
                 query?: {
@@ -2741,6 +2744,7 @@ export type paths = {
                                 size: number;
                                 mtime: string;
                             }[];
+                            truncated?: boolean;
                         };
                     };
                 };
@@ -3125,7 +3129,10 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** Search the project's files (literal and smart-case unless told otherwise) */
+        /**
+         * Search the project's files (literal and smart-case unless told otherwise)
+         * @description Of a line longer than 500 characters, `text` is the part around the match, with `…` where it was cut; `line` and `column` are the match's place in the file. A regular expression or a glob that cannot be read is a 422.
+         */
         get: {
             parameters: {
                 query: {
@@ -15863,6 +15870,7 @@ export type components = {
                 index: string;
                 working_tree: string;
             }[];
+            truncated?: boolean;
         };
         GitDiff: {
             diff: string;
@@ -15872,6 +15880,7 @@ export type components = {
                 deletions: number;
                 binary: boolean;
             }[];
+            truncated?: boolean;
         };
         GitCommit: {
             commit: string;
@@ -16043,6 +16052,7 @@ export type components = {
                 /** @enum {string} */
                 status?: "added" | "modified" | "deleted" | "renamed";
             }[];
+            truncated: boolean;
         };
         ApplyDiff: {
             turn?: number;

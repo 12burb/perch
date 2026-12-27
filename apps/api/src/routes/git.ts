@@ -42,6 +42,8 @@ const statusSchema = z
     behind: z.number().int(),
     clean: z.boolean(),
     files: z.array(z.object({ path: z.string(), index: z.string(), working_tree: z.string() })),
+    /** Whether more has changed than `files`, which holds the first 10,000 (ADR-0216). */
+    truncated: z.boolean().optional(),
   })
   .openapi("GitStatus");
 
@@ -56,6 +58,8 @@ const diffSchema = z
         binary: z.boolean(),
       }),
     ),
+    /** Whether some of `files` were too much to show, 4 MB in all, and are not in `diff` (ADR-0216). */
+    truncated: z.boolean().optional(),
   })
   .openapi("GitDiff");
 
@@ -287,6 +291,7 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       workspace_id: ws,
       user_id: user.id,
       project: project.id,
+      cut: true,
     });
     const status = gitStatusResultSchema.parse(raw);
     return c.json(
@@ -301,6 +306,7 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
           index: file.index,
           working_tree: file.workingTree,
         })),
+        ...(status.truncated === undefined ? {} : { truncated: status.truncated }),
       },
       200,
     );
@@ -319,6 +325,7 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       project: project.id,
       ...(query.ref ? { ref: query.ref } : {}),
       ...(query.to ? { to: query.to } : {}),
+      cut: true,
     });
     return c.json(gitDiffResultSchema.parse(raw), 200);
   });
@@ -435,6 +442,12 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       name: body.name,
       ...(body.create ? { create: true } : {}),
     });
+    // The checkout is everybody's, and it has other files in it now.
+    await deps.bus.publish(
+      "project.updated",
+      { workspaceId: ws, projectId: project.id, changes: ["files"] },
+      actorOf(c),
+    );
     return c.json(gitBranchResultSchema.parse(raw), 200);
   });
 
@@ -453,18 +466,26 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       user_id: user.id,
       project: project.id,
       ref: "HEAD",
+      cut: true,
     }).catch(() =>
       runnerCall(link, "git.diff", {
         workspace_id: ws,
         user_id: user.id,
         project: project.id,
         ref: EMPTY_TREE,
+        cut: true,
       }),
     );
-    const { diff, files } = gitDiffResultSchema.parse(raw);
+    const { diff, files, truncated } = gitDiffResultSchema.parse(raw);
     const wanted = body.paths?.length ? new Set(body.paths) : null;
     const scoped = wanted ? onlyPaths(diff, files, wanted) : diff;
-    if (!scoped.trim()) throw PerchError.conflict("there is nothing to describe");
+    if (!scoped.trim()) {
+      throw PerchError.conflict(
+        truncated && files.some((file) => !wanted || wanted.has(file.path))
+          ? "what has changed is too large to describe"
+          : "there is nothing to describe",
+      );
+    }
     const drafted = await deps.sessions.commitMessage({
       project,
       userId: user.id,

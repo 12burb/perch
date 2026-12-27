@@ -36,7 +36,12 @@ let mo: Person;
 beforeAll(async () => {
   booted = await bootTestApp({}, { sessions: { silenceMs: 60_000 } });
   projectsDir = mkdtempSync(join(tmpdir(), "perch-reserved-"));
-  const runner = createInProcessRunner({ projectsDir, portsIntervalMs: 0 });
+  const runner = createInProcessRunner({
+    projectsDir,
+    portsIntervalMs: 0,
+    // A project here has no file: what it is given below is to stay.
+    watchIntervalMs: 0,
+  });
   booted.runners.attach({
     ...runner,
     call: async (method, params, options) => {

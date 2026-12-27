@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { type ApiToRunnerMethod, dialAddress, type RunnerRequestParams } from "@perch/events";
 import { checkpoint, gitApply, restore } from "./checkpoints.ts";
+import { endProject } from "./end-project.ts";
 import { exec } from "./exec.ts";
 import { fsList, fsRead, fsSearch, fsStat, fsWrite } from "./fs.ts";
 import {
@@ -23,6 +24,7 @@ import type { Notify } from "./notify.ts";
 import { type RunnerPolicy, runnerPolicy } from "./policy.ts";
 import { PortTable } from "./ports.ts";
 import { PreviewManager, type PreviewOptions } from "./preview.ts";
+import { ProjectWatch } from "./project-watch.ts";
 import {
   type ProjectsOptions,
   projectConfig,
@@ -79,6 +81,8 @@ export type RunnerServices = {
   activity(ports: number): RunnerActivity;
   /** What is listening here, and whose it is (ADR-0209). */
   ports: PortTable;
+  /** Says when a file Perch reads has changed in a project (ADR-0216). */
+  watch: ProjectWatch;
   close(): void;
 };
 
@@ -136,6 +140,11 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     policy,
     ...(options.streams ? { streams: options.streams } : {}),
   });
+  const watch = new ProjectWatch({
+    root: projects.root,
+    ...(options.notify ? { notify: options.notify } : {}),
+    ...(projects.watchIntervalMs === undefined ? {} : { intervalMs: projects.watchIntervalMs }),
+  });
   const handlers: RunnerHandlers = {
     "ports.list": async ({ owners }) => {
       const found = await ports.look();
@@ -177,7 +186,11 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     "pty.close": async (params) => ({ closed: ptys.close(params.pty_id) }),
     "pty.end": (params) => ptys.end(params),
     "project.setup": (params) => setupProject(projects, params),
-    "project.remove": (params) => removeProject(projects, params),
+    "project.remove": async (params) => {
+      watch.forget(params.project);
+      await endProject(projects.root, { ptys, sessions, previews, mcp }, params);
+      return removeProject(projects, params);
+    },
     "project.config": (params) => projectConfig(projects, params),
     "fs.list": (params) => fsList(fs, params),
     "fs.read": (params) => fsRead(fs, params),
@@ -199,7 +212,7 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     exec: (params) => exec(git, params),
   };
   return {
-    handlers,
+    handlers: watching(watch, handlers),
     ptys,
     sessions,
     tunnel,
@@ -214,7 +227,9 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
       calls: mcp.size,
     }),
     ports,
+    watch,
     close: () => {
+      watch.close();
       ptys.closeAll();
       tunnel.close();
       void mcp.closeAll();
@@ -222,6 +237,24 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
       void sessions.closeAll();
     },
   };
+}
+
+/** The same handlers, with every project they are called for looked after from then on. */
+function watching(watch: ProjectWatch, handlers: RunnerHandlers): RunnerHandlers {
+  const used = <M extends ApiToRunnerMethod>(method: M, handler: RunnerHandler<M>) => {
+    const answer: RunnerHandler<M> = (params) => {
+      const { project } = params as { project?: string };
+      if (project && method !== "project.remove") watch.use(params.workspace_id, project);
+      return handler(params);
+    };
+    return answer;
+  };
+  return Object.fromEntries(
+    implementedMethods(handlers).map((method) => {
+      const handler = handlers[method] as RunnerHandler<typeof method>;
+      return [method, used(method, handler)];
+    }),
+  );
 }
 
 export function implementedMethods(handlers: RunnerHandlers): ApiToRunnerMethod[] {

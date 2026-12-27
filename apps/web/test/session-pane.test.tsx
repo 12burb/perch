@@ -26,6 +26,8 @@ afterAll(() => {
 /** What the transcript's code block holds. */
 const APPLIED = { code: "applied", path: "a.ts" };
 let block = APPLIED;
+/** Whether the session changed more than its diff shows. */
+let truncated = false;
 mock.module("@perch/ui/composer", () => ({ Composer: () => <textarea aria-label="composer" /> }));
 mock.module("@perch/ui", () => ({ ...ui, Dialog: PlainDialog }));
 mock.module("@perch/ui/diff", () => ({
@@ -83,7 +85,7 @@ beforeEach(() => {
       last_seq: 0,
       checkpoints: [],
       ...(route.endsWith("/diff")
-        ? { files: [{ path: "a.ts", additions: 1, deletions: 1, patch }] }
+        ? { files: [{ path: "a.ts", additions: 1, deletions: 1, patch }], truncated }
         : {}),
     },
     response: new Response(null, { status: 200 }),
@@ -333,6 +335,16 @@ test("a session in a worktree of its own leaves the tabs, and asks nothing about
     expect(sent).toEqual(["/diff/apply"]);
     expect(tab()).toMatchObject({ content: "after, and a paragraph", loaded: true });
   });
+});
+
+test("a diff that leaves out what is too large says so (ADR-0216)", async () => {
+  for (truncated of [true, false]) {
+    const page = await pane({ me: "ann" });
+    await fire(button(page, "Changes"), "onClick");
+    await settled(client);
+    expect(page.text().includes("Not every change is shown")).toBe(truncated);
+    await leave(page);
+  }
 });
 
 test("Open in the diff is the screen's to do, which is where the file can be seen", async () => {

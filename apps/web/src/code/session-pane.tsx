@@ -712,6 +712,11 @@ export function SessionPane(props: SessionPaneProps) {
               ))}
             </select>
             {diff.isError ? <span className="text-danger">{t("session.diffError")}</span> : null}
+            {diff.data?.truncated ? (
+              <span role="status" className="text-warning">
+                {t("session.diffCut")}
+              </span>
+            ) : null}
           </div>
           <DiffView
             files={files}

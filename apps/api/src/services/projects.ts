@@ -141,7 +141,7 @@ export function projectKeyFrom(name: string): string {
   return PROJECT_KEY.test(slug) ? slug : "project";
 }
 
-function scrub(text: string): string {
+export function scrub(text: string): string {
   return text.replace(/(\w+:\/\/)[^/@\s]+@/g, "$1***@");
 }
 
@@ -386,42 +386,6 @@ async function runnerSource(
   }
 }
 
-/** What a finished setup writes back: validated config, defaults applied, the checkout facts. */
-/**
- * Re-read `.perch/project.json` where the project already is (task 2.18, ADR-0111). The file is
- * the project's own document — it changes with a pull, an edit, or an agent — and before this the
- * only way Perch noticed was to set the project up again, which means re-cloning it.
- */
-export async function reloadProjectConfig(
-  deps: ProjectDeps,
-  project: Project,
-  userId: string,
-): Promise<Project> {
-  const link = await projectRunnerLink(deps, project, userId);
-  const raw = await runnerCall(link, "project.config", {
-    workspace_id: project.workspaceId,
-    user_id: userId,
-    project: project.id,
-  });
-  const result = projectConfigResultSchema.parse(raw);
-  const { config, configError, devcontainer, devcontainerError } = readConfigFiles(project, result);
-  const notes = devcontainerError ? scrub(devcontainerError).slice(0, 1000) : null;
-  const updated =
-    (await updateProject(deps.db, project.id, {
-      config,
-      configError,
-      devcontainer,
-      defaultEngine: config.engine ?? project.defaultEngine,
-      statusMessage: notes,
-    })) ?? project;
-  await deps.bus.publish(
-    "project.updated",
-    { workspaceId: project.workspaceId, projectId: project.id, changes: ["config"] },
-    { actor: { type: "user", id: userId }, meta: {} },
-  );
-  return updated;
-}
-
 /** What Perch does something with in a devcontainer.json; anything else in one is not looked at. */
 const devcontainerSchema = z.object({
   name: z.string().max(200).optional().catch(undefined),
@@ -442,13 +406,11 @@ export function devcontainerOf(value: unknown): Record<string, unknown> | null {
   return Object.fromEntries(Object.entries(parsed.data).filter(([, one]) => one !== undefined));
 }
 
-/** The two checked-in files as columns: what setup and reload both do with them. */
-function readConfigFiles(
-  project: Project,
+/** The two checked-in files as columns: what setup and every later reading both do with them. */
+export function readConfigFiles(
   result: Pick<ProjectSetupResult, "config" | "configError" | "devcontainer" | "devcontainerError">,
 ) {
   const parsed = projectConfigSchema.safeParse(result.config ?? {});
-  const config = parsed.success ? parsed.data : {};
   const configError = result.configError
     ? result.configError
     : parsed.success
@@ -456,33 +418,25 @@ function readConfigFiles(
       : `.perch/project.json: ${parsed.error.issues
           .map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`)
           .join("; ")}`;
-  const devcontainer = devcontainerOf(result.devcontainer);
-  void project;
   return {
-    config,
+    config: parsed.success ? parsed.data : {},
     configError,
-    devcontainer,
-    ...(result.devcontainerError ? { devcontainerError: result.devcontainerError } : {}),
+    devcontainer: devcontainerOf(result.devcontainer),
+    devcontainerError: result.devcontainerError ?? null,
   };
 }
 
+/** What is said of a postCreateCommand that failed, and nothing of one that did not. */
+export function postCreateNote(ran: ProjectSetupResult["postCreate"]): string | null {
+  if (!ran || ran.exitCode === 0) return null;
+  const tail = ran.output.trim().split("\n").slice(-3).join(" ");
+  return `postCreateCommand exited ${ran.exitCode}${tail ? `: ${tail}` : ""}`;
+}
+
+/** What a finished setup writes back: validated config, defaults applied, the checkout facts. */
 export function applySetupResult(project: Project, result: ProjectSetupResult) {
-  const parsed = projectConfigSchema.safeParse(result.config ?? {});
-  const config = parsed.success ? parsed.data : {};
-  const configError = result.configError
-    ? result.configError
-    : parsed.success
-      ? null
-      : `.perch/project.json: ${parsed.error.issues
-          .map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`)
-          .join("; ")}`;
-  const devcontainer = devcontainerOf(result.devcontainer);
-  const notes: string[] = [];
-  if (result.devcontainerError) notes.push(result.devcontainerError);
-  if (result.postCreate && result.postCreate.exitCode !== 0) {
-    const tail = result.postCreate.output.trim().split("\n").slice(-3).join(" ");
-    notes.push(`postCreateCommand exited ${result.postCreate.exitCode}${tail ? `: ${tail}` : ""}`);
-  }
+  const { config, configError, devcontainer, devcontainerError } = readConfigFiles(result);
+  const notes = [devcontainerError, postCreateNote(result.postCreate)].filter(Boolean);
   return {
     status: "ready" as const,
     statusMessage: notes.length ? scrub(notes.join(" · ")).slice(0, 1000) : null,

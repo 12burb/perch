@@ -368,6 +368,8 @@ const diffSchema = z
     from_turn: z.number().int().nonnegative(),
     to_turn: z.number().int().positive().nullable(),
     files: z.array(fileDiffSchema),
+    /** Whether other files changed too, which are too large to be shown with these (ADR-0216). */
+    truncated: z.boolean(),
   })
   .openapi("SessionDiff");
 
@@ -710,7 +712,13 @@ export function registerSessions(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { turn } = c.req.valid("query");
     const diff = await sessions.diff(session, currentUser(c).id, turn ?? null);
     return c.json(
-      { turn: diff.turn, from_turn: diff.fromTurn, to_turn: diff.toTurn, files: diff.files },
+      {
+        turn: diff.turn,
+        from_turn: diff.fromTurn,
+        to_turn: diff.toTurn,
+        files: diff.files,
+        truncated: diff.truncated,
+      },
       200,
     );
   });

@@ -62,5 +62,9 @@ test("a large folder goes up in more than one request, each file once and in its
     ["d"],
   ]);
   expect(sizes([one("a", 1), one("b", 0)])).toEqual([["a", "b"]]);
+  // But the devcontainer after all of them: its command runs when it arrives.
+  expect(
+    sizes([one(".devcontainer/devcontainer.json", 1), one("a", 32 * MB), one("b", 1)]),
+  ).toEqual([["a"], ["b", ".devcontainer/devcontainer.json"]]);
   expect(sizes([])).toEqual([]);
 });

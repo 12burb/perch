@@ -22,8 +22,8 @@ const P = "project";
 
 function seeded(): QueryClient {
   const client = new QueryClient();
-  client.setQueryData(fsListQuery(WS, P, "").queryKey, []);
-  client.setQueryData(fsListQuery(WS, P, "src").queryKey, []);
+  client.setQueryData(fsListQuery(WS, P, "").queryKey, { entries: [] });
+  client.setQueryData(fsListQuery(WS, P, "src").queryKey, { entries: [] });
   client.setQueryData(fsSearchQuery(WS, P, "todo").queryKey, {
     matches: [],
     truncated: false,
@@ -33,7 +33,7 @@ function seeded(): QueryClient {
   } as never);
   client.setQueryData(gitStatusQuery(WS, P).queryKey, { branch: "main", files: [] } as never);
   // Another project's tree is none of this refresh's business.
-  client.setQueryData(fsListQuery(WS, "other", "").queryKey, []);
+  client.setQueryData(fsListQuery(WS, "other", "").queryKey, { entries: [] });
   return client;
 }
 

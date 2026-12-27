@@ -9,6 +9,7 @@ import { copyFileSync, existsSync, lstatSync, rmSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import {
   BRANCH_NAME,
+  type FileDiff,
   type GitMergeResult,
   JSON_RPC_ERRORS,
   type RunnerRequestParams,
@@ -47,7 +48,40 @@ export type GitOptions = {
   pushTimeoutMs?: number;
   /** Where fs.changed goes after a restore or an applied patch (task 1.13). */
   notify?: Notify;
+  /** How much an answer that may be cut holds: bytes of a diff, and changed files (tests). */
+  shown?: { diff: number; files: number };
 };
+
+/**
+ * How much of a change is shown: 4 MB of diff as it is sent, which is in the answer twice, and as many
+ * files as somebody might scroll through. Past that an answer comes near what one message can hold
+ * (ADR-0216).
+ */
+const SHOWN = { diff: 4 * 1024 * 1024, files: 10_000 };
+
+/**
+ * A diff without the files that do not fit in one answer; those are still named in the summary beside
+ * it. A file is there whole or not at all: half a patch neither reads nor applies.
+ */
+export function fitting(
+  patches: FileDiff[],
+  options: Pick<GitOptions, "shown">,
+): { diff: string; patches: FileDiff[]; truncated: boolean } {
+  let room = (options.shown ?? SHOWN).diff;
+  const kept = patches.filter(({ patch }) => {
+    if (patch.length > room) return false;
+    // In bytes and escaped: a page of Chinese is three times its characters there.
+    const size = Buffer.byteLength(JSON.stringify(patch));
+    if (size > room) return false;
+    room -= size;
+    return true;
+  });
+  return {
+    diff: kept.map((one) => one.patch).join(""),
+    patches: kept,
+    truncated: kept.length < patches.length,
+  };
+}
 
 function dirOf(options: GitOptions, params: { workspace_id: string; project: string }): string {
   const dir = projectDir(options.root, params.workspace_id, params.project);
@@ -83,17 +117,19 @@ function identity(author?: { name: string; email: string }): Record<string, stri
 export async function gitStatus(options: GitOptions, params: RunnerRequestParams<"git.status">) {
   const dir = params.worktree ? repoDir(options.root, params) : dirOf(options, params);
   const status = await gitAt(dir, params.user_id).status();
+  const limit = params.cut ? (options.shown ?? SHOWN).files : undefined;
   return {
     branch: status.current,
     tracking: status.tracking,
     ahead: status.ahead,
     behind: status.behind,
     clean: status.isClean(),
-    files: status.files.map((file) => ({
+    files: status.files.slice(0, limit).map((file) => ({
       path: file.path,
       index: file.index,
       workingTree: file.working_dir,
     })),
+    ...(limit === undefined ? {} : { truncated: status.files.length > limit }),
   };
 }
 
@@ -113,6 +149,7 @@ export async function gitDiff(options: GitOptions, params: RunnerRequestParams<"
       ...(params.worktree ? { worktree: params.worktree } : {}),
       ...(params.merge_base ? { mergeBase: true } : {}),
       ...(params.max_bytes ? { maxBytes: params.max_bytes } : {}),
+      ...(params.cut ? { cut: true } : {}),
     });
   }
   const git = gitAt(dirOf(options, params), params.user_id);
@@ -137,7 +174,8 @@ export async function gitDiff(options: GitOptions, params: RunnerRequestParams<"
       binary: file.binary,
     }));
   }
-  return { diff, files, patches: splitPatches(diff) };
+  const patches = splitPatches(diff);
+  return { diff, files, patches, ...(params.cut ? fitting(patches, options) : {}) };
 }
 
 /** The protocol's rule for a branch name (ADR-0164), applied again where argv is built. */

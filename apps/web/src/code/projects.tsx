@@ -2,8 +2,9 @@ import "@perch/ui/i18n/code";
 import { Badge, Button, EmptyState, Field, Input, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type ChangeEvent, type FormEvent, useEffect, useId, useState } from "react";
+import { type ChangeEvent, type FormEvent, useId, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
+import { useLiveProjects } from "../lib/live-projects.ts";
 import { useLiveRunners } from "../lib/live-runners.ts";
 import { shownRows } from "../lib/paged.ts";
 import {
@@ -16,7 +17,6 @@ import {
   runnersQuery,
   templatesQuery,
 } from "../lib/queries.ts";
-import { getSocket } from "../lib/ws.ts";
 
 /**
  * Projects in Code mode (spec §5.1, task 1.4): the workspace's projects with their live setup status,
@@ -26,20 +26,6 @@ import { getSocket } from "../lib/ws.ts";
 
 function message(err: unknown): string {
   return err instanceof RequestFailed ? err.message : t("common.error");
-}
-
-/** Refetches the list whenever a project.* event arrives on the workspace topic. */
-function useLiveProjects(workspaceId: string) {
-  const queryClient = useQueryClient();
-  useEffect(() => {
-    const socket = getSocket();
-    socket.subscribe(`ws:${workspaceId}`);
-    return socket.onEvent((envelope) => {
-      if (envelope.topic === `ws:${workspaceId}` && envelope.type.startsWith("project.")) {
-        void queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId, "projects"] });
-      }
-    });
-  }, [queryClient, workspaceId]);
 }
 
 const STATUS_TONE: Record<ProjectRow["status"], "neutral" | "success" | "danger" | "warning"> = {
@@ -309,10 +295,13 @@ export function folderUploads(files: readonly File[]): Upload[] {
 /** What one request holds before the next begins: the api takes 128 MB, and a folder can be more. */
 const UPLOAD_BYTES = 32 * 1024 * 1024;
 
+/** The devcontainer goes in the last one: its command runs once it is there, and needs the others. */
 export function uploadBatches(uploads: readonly Upload[]): Upload[][] {
   const batches: Upload[][] = [];
   let size = Number.POSITIVE_INFINITY;
-  for (const upload of uploads) {
+  const isLast = ({ path }: Upload) => /^\.devcontainer(\/devcontainer)?\.json$/.test(path);
+  const ordered = [...uploads.filter((one) => !isLast(one)), ...uploads.filter(isLast)];
+  for (const upload of ordered) {
     if (size + upload.file.size > UPLOAD_BYTES) {
       batches.push([]);
       size = 0;

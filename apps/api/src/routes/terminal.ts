@@ -4,7 +4,8 @@
  * the api asks the project's runner for pty.open (reattaching to `pty_id` when the browser has one),
  * opens the runner's stream for the token, and forwards frames both ways. Browser → api frames:
  * {t:"i", d} input, {t:"r", cols, rows} resize. Api → browser: {t:"open", pty_id, reattached},
- * {t:"o", d} output, {t:"x"} the shell ended, {t:"e", message} a failure.
+ * {t:"o", d} output, {t:"x"} the shell ended, {t:"e", message} a failure. A connection to the runner
+ * that drops closes the socket without an x: the shell is there to come back to (ADR-0216).
  *
  * It lasts as long as what let it in (ADR-0199). The socket closes with 1008 when its session or api
  * token ends, and the shell waits out its grace period as after any dropped connection: the person is
@@ -195,8 +196,11 @@ export function registerTerminal(app: OpenAPIHono<AppEnv>, deps: Deps, wsServer:
           send(ws, { t: "open", pty_id: result.pty_id, reattached: result.reattached });
           s.onMessage((data) => send(ws, { t: "o", d: data }));
           s.onClose(() => {
-            send(ws, { t: "x" });
-            if (ws.readyState === 1) ws.close(1000, "shell ended");
+            if (s.ended) send(ws, { t: "x" });
+            if (ws.readyState !== 1) return;
+            if (s.ended) ws.close(1000, "shell ended");
+            // "Try again later"; Bun's server sends a 1001 as a 1000.
+            else ws.close(1012, "the connection to the runner was lost");
           });
         })()
           .catch((error: unknown) => {

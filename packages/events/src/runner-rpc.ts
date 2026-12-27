@@ -159,6 +159,12 @@ const branchName = z.string().min(1).max(200).regex(BRANCH_NAME, "not a branch n
  * about. Absent means the project's own directory.
  */
 const inWorktree = { worktree: branchName.optional() };
+/**
+ * Additive (ADR-0216): what is too much for one answer is cut, and the answer says `truncated`. Only
+ * for whoever asks: the answers' schemas are strict, and a part of something is no use to a caller
+ * who takes it for all of it. Everybody else gets all of it, or `tooLarge`.
+ */
+const mayCut = { cut: z.boolean().optional() };
 
 export const apiToRunnerParams = {
   "session.create": z.object({
@@ -252,7 +258,7 @@ export const apiToRunnerParams = {
    * this is for somebody who will not be coming back.
    */
   "pty.end": z.object({ ...ctx }),
-  "fs.list": z.object({ ...ctx, project: z.uuid(), path: z.string() }),
+  "fs.list": z.object({ ...ctx, project: z.uuid(), path: z.string(), ...mayCut }),
   "fs.read": z.object({
     ...ctx,
     project: z.uuid(),
@@ -288,7 +294,7 @@ export const apiToRunnerParams = {
     regex: z.boolean().optional(),
     ignoreCase: z.boolean().optional(),
   }),
-  "git.status": z.object({ ...ctx, project: z.uuid(), ...inWorktree }),
+  "git.status": z.object({ ...ctx, project: z.uuid(), ...inWorktree, ...mayCut }),
   /**
    * `ref` alone: the working tree (untracked files included, ignores honored) against the ref;
    * with `to`: one ref against another (ADR-0079). Neither: the working tree against HEAD, tracked
@@ -304,6 +310,7 @@ export const apiToRunnerParams = {
     /** Additive (ADR-0203): a longer diff is refused, rather than sent or cut short. */
     max_bytes: z.number().int().positive().optional(),
     ...inWorktree,
+    ...mayCut,
   }),
   /** Additive (ADR-0079): a unified patch applied to the working tree, forward or in reverse. */
   "git.apply": z.object({
@@ -415,7 +422,12 @@ export const apiToRunnerParams = {
    * `.perch/project.json` is the project's own document: it changes with a pull or an edit, and
    * before this the only way Perch noticed was to set the project up again.
    */
-  "project.config": z.object({ ...ctx, project: z.uuid() }),
+  "project.config": z.object({
+    ...ctx,
+    project: z.uuid(),
+    /** Additive (ADR-0216): then the devcontainer's postCreateCommand is run, as setup runs it. */
+    postCreate: z.boolean().optional(),
+  }),
   "worktree.create": z.object({
     ...ctx,
     project: z.uuid(),
@@ -552,6 +564,13 @@ export type RunnerRegisterResult = z.infer<typeof runnerRegisterResultSchema>;
  */
 export const RUNNER_REPLACED_CLOSE = 4409;
 
+/**
+ * The largest message a runner sends on its control socket. The api's end closes on one of 16 MB, and
+ * with it goes what everybody else has under way there, so an answer that is larger is an error for
+ * the call that asked and for no other (ADR-0216).
+ */
+export const RUNNER_MESSAGE_LIMIT = 15 * 1024 * 1024;
+
 /** Heartbeat period the api asks for; three missed heartbeats close the connection. */
 export const RUNNER_HEARTBEAT_MS = 15_000;
 /** A runner must register this soon after the socket opens. */
@@ -624,6 +643,7 @@ export const projectConfigResultSchema = projectSetupResultSchema.pick({
   configError: true,
   devcontainer: true,
   devcontainerError: true,
+  postCreate: true,
 });
 export type ProjectConfigResult = z.infer<typeof projectConfigResultSchema>;
 
@@ -634,7 +654,13 @@ export const fsEntrySchema = z.object({
   size: z.number().int().nonnegative(),
   mtime: z.string(),
 });
-export const fsListResultSchema = z.object({ entries: z.array(fsEntrySchema) }).strict();
+export const fsListResultSchema = z
+  .object({
+    entries: z.array(fsEntrySchema),
+    /** There is more in the directory than these (ADR-0216). */
+    truncated: z.boolean().optional(),
+  })
+  .strict();
 export const fsReadResultSchema = z
   .object({
     content: z.string(),
@@ -681,6 +707,8 @@ export const gitStatusResultSchema = z
     behind: z.number().int().nonnegative(),
     clean: z.boolean(),
     files: z.array(z.object({ path: z.string(), index: z.string(), workingTree: z.string() })),
+    /** More has changed than these (ADR-0216). */
+    truncated: z.boolean().optional(),
   })
   .strict();
 export const gitDiffResultSchema = z
@@ -696,6 +724,8 @@ export const gitDiffResultSchema = z
     ),
     /** Additive (ADR-0079): the same diff as one FileDiff per file, hunks intact. */
     patches: z.array(fileDiffSchema),
+    /** Some of `files` were too much to show, and are in neither the diff nor the patches (ADR-0216). */
+    truncated: z.boolean().optional(),
   })
   .strict();
 export const gitApplyResultSchema = z.object({ files: z.array(z.string()) }).strict();
@@ -859,6 +889,17 @@ export type JsonRpcNotification = z.infer<typeof jsonRpcNotificationSchema>;
 export type JsonRpcResponse = z.infer<typeof jsonRpcResponseSchema>;
 export type JsonRpcMessage = z.infer<typeof jsonRpcMessageSchema>;
 
+/**
+ * The files of a project that Perch itself reads (`project.setup`, `project.config`). A runner that
+ * sees one of them change says so with `fs.changed`, whoever changed it (ADR-0216).
+ */
+export const DEVCONTAINER_FILES = [
+  ".devcontainer/devcontainer.json",
+  ".devcontainer.json",
+] as const;
+export const PROJECT_CONFIG_FILE = ".perch/project.json";
+export const PROJECT_FILES: readonly string[] = [PROJECT_CONFIG_FILE, ...DEVCONTAINER_FILES];
+
 export const JSON_RPC_ERRORS = {
   parse: -32700,
   invalidRequest: -32600,
@@ -871,6 +912,8 @@ export const JSON_RPC_ERRORS = {
   forbidden: -32003,
   /** Perch: a write was based on a file that has changed since (ADR-0207). */
   conflict: -32409,
+  /** Perch: the answer is more than one message can hold (ADR-0216). */
+  tooLarge: -32413,
   /** Perch: policy engine denied the request (exec, git push, …). */
   policyViolation: -32451,
 } as const;

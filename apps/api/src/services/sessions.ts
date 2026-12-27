@@ -138,6 +138,8 @@ export type SessionDiff = {
   fromTurn: number;
   toTurn: number | null;
   files: FileDiff[];
+  /** Whether other files changed too, which are too large to be shown with these (ADR-0216). */
+  truncated: boolean;
 };
 
 export type CreateSessionInput = {
@@ -898,7 +900,8 @@ export class SessionService {
     const checkpoints = await listCheckpoints(this.deps.db, session.id);
     const base = turn === null ? checkpoints[0] : checkpoints.find((c) => c.turn === turn);
     if (!base) {
-      if (turn === null) return { turn: null, fromTurn: 0, toTurn: null, files: [] };
+      if (turn === null)
+        return { turn: null, fromTurn: 0, toTurn: null, files: [], truncated: false };
       throw PerchError.notFound("checkpoint", { turn });
     }
     const next = turn === null ? undefined : checkpoints.find((c) => c.turn > turn);
@@ -910,9 +913,16 @@ export class SessionService {
       ref: base.gitRef,
       ...(next ? { to: next.gitRef } : {}),
       ...inWorktree(session),
+      cut: true,
     });
     const result = gitDiffResultSchema.parse(raw);
-    return { turn, fromTurn: base.turn, toTurn: next?.turn ?? null, files: result.patches };
+    return {
+      turn,
+      fromTurn: base.turn,
+      toTurn: next?.turn ?? null,
+      files: result.patches,
+      truncated: result.truncated ?? false,
+    };
   }
 
   /**

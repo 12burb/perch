@@ -282,6 +282,49 @@ describe("the git panel's routes (task 1.20)", () => {
     rmSync(join(dir, "keys"), { recursive: true });
   }, 60_000);
 
+  test("more than one answer can hold is cut where it is shown, and never where it is committed", async () => {
+    const at = `/api/workspaces/${ws}/projects/${project}`;
+    const dir = join(projectsDir, ws, project);
+    const many = join(dir, "many");
+    mkdirSync(many);
+    writeFileSync(join(dir, "data.csv"), "1,2,3\n".repeat(800_000));
+    writeFileSync(join(dir, "small.md"), "short\n");
+    try {
+      const diff = (await call(`${at}/git/diff?ref=HEAD`)) as {
+        status: number;
+        body: { diff: string; files: { path: string }[]; truncated: boolean };
+      };
+      expect(diff.body.truncated).toBe(true);
+      expect(diff.body.diff).toContain("+short");
+      expect(diff.body.diff).not.toContain("+1,2,3");
+      expect(diff.body.files.map((one) => one.path)).toContain("data.csv");
+      const described = (paths: string[]) =>
+        call(`${at}/git/message`, { method: "POST", json: { paths } });
+      expect(await described(["data.csv"])).toMatchObject({
+        status: 409,
+        body: { error: { message: "what has changed is too large to describe" } },
+      });
+      expect((await described(["small.md"])).status).toBe(200);
+
+      for (let i = 0; i <= 10_000; i++) writeFileSync(join(many, `${i}.txt`), "");
+      const listed = (await call(`${at}/fs/list?path=many`)) as {
+        body: { entries: unknown[]; truncated: boolean };
+      };
+      expect(listed.body.entries).toHaveLength(10_000);
+      expect(listed.body.truncated).toBe(true);
+      Bun.spawnSync(["git", "add", "many"], { cwd: dir });
+      const status = (await call(`${at}/git/status`)) as {
+        body: Status & { truncated: boolean };
+      };
+      expect(status.body.files).toHaveLength(10_000);
+      expect(status.body.truncated).toBe(true);
+    } finally {
+      Bun.spawnSync(["git", "reset", "-q"], { cwd: dir });
+      rmSync(many, { recursive: true });
+      for (const name of ["data.csv", "small.md"]) rmSync(join(dir, name));
+    }
+  }, 60_000);
+
   test("what is staged before the first commit is read as well", async () => {
     const made = (await call(`/api/workspaces/${ws}/projects`, {
       method: "POST",

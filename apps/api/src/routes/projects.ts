@@ -16,6 +16,7 @@ import {
   getOrCreateDeployKey,
   rotateDeployKey,
 } from "../services/deploy-keys.ts";
+import { afterWriting, reloadProjectConfig } from "../services/project-config.ts";
 import {
   type CloneAuth,
   type ConnectionClone,
@@ -26,8 +27,8 @@ import {
   listProjects,
   type ProjectDeps,
   projectActions,
-  reloadProjectConfig,
   uploadProjectFiles,
+  validateProjectPath,
   validateRepoUrl,
 } from "../services/projects.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
@@ -526,7 +527,10 @@ export function registerProjects(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const project = await getProject(deps.db.db, ws, id);
     if (!project) throw PerchError.notFound("project");
     const user = currentUser(c);
-    const reloaded = await reloadProjectConfig(projectDeps(deps), project, user.id);
+    const reloaded = await reloadProjectConfig(services, project, user.id, {
+      by: actorOf(c),
+      asked: true,
+    });
     return c.json(projectBody(reloaded), 200);
   });
 
@@ -579,13 +583,11 @@ export function registerProjects(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         content: new Uint8Array(await file.arrayBuffer()),
       })),
     );
-    const result = await uploadProjectFiles(
-      services,
-      project,
-      contents,
-      currentUser(c).id,
-      actorOf(c),
-    );
+    const userId = currentUser(c).id;
+    const by = actorOf(c);
+    const result = await uploadProjectFiles(services, project, contents, userId, by);
+    const paths = contents.map((file) => validateProjectPath(file.path));
+    await afterWriting(services, project, { paths, upload: true, userId, by });
     return c.json(result, 200);
   });
 

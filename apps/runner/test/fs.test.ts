@@ -177,6 +177,53 @@ describe("fs methods (task 1.5)", () => {
     expect(await fsSearch(options(), { ...ctx, query: "" })).toMatchObject({ matches: [] });
   });
 
+  test("a match is shown with what is around it, however long its line is", async () => {
+    const long = `${"é".repeat(500_000)}needle${"b".repeat(500_000)}`;
+    writeFileSync(join(dir, "app.min.js"), `first\n${long}\n`);
+    const query = { ...ctx, query: "needle", glob: "*.js" };
+    const found = await fsSearch(options(), query);
+    expect(found.matches).toHaveLength(1);
+    const [match] = found.matches;
+    expect(match).toMatchObject({ path: "app.min.js", line: 2, column: 500_001 });
+    expect(match?.text).toMatch(/^…é+needleb+…$/);
+    expect(match?.text.length).toBeLessThanOrEqual(502);
+    expect(searchBuiltin(dir, query, 500).matches).toEqual(found.matches);
+    rmSync(join(dir, "app.min.js"));
+  });
+
+  test("a pattern that cannot be searched for is an error, not an empty answer", async () => {
+    const code = (wrong: Promise<unknown>) => wrong.catch((e: { code?: number }) => e.code);
+    const asked = { ...ctx, query: "foo(", regex: true };
+    expect(await code(fsSearch(options(), asked))).toBe(JSON_RPC_ERRORS.invalidParams);
+    expect(await code((async () => searchBuiltin(dir, asked, 500))())).toBe(
+      JSON_RPC_ERRORS.invalidParams,
+    );
+    if (!ripgrep()) return;
+    await expect(fsSearch(options(), asked)).rejects.toThrow(/unclosed group/);
+    const glob = { ...ctx, query: "hello", glob: "{a" };
+    expect(await code(fsSearch(options(), glob))).toBe(JSON_RPC_ERRORS.invalidParams);
+  });
+
+  test("a folder with more in it than one answer holds is cut, for whoever takes one that is", async () => {
+    const many = join(dir, "many");
+    mkdirSync(many);
+    for (let i = 0; i < 30; i++) writeFileSync(join(many, `${i}`.padStart(2, "0")), "");
+    const limited = { ...options(), listLimit: 20 };
+    const cut = await fsList(limited, { ...ctx, path: "many", cut: true });
+    expect(cut.truncated).toBe(true);
+    expect(cut.entries.map((one) => one.name)).toEqual(
+      Array.from({ length: 20 }, (_, i) => `${i}`.padStart(2, "0")),
+    );
+    // Whoever has not said that they look at `truncated` gets all of it, or an error.
+    const all = await fsList(limited, { ...ctx, path: "many" });
+    expect(all.entries).toHaveLength(30);
+    expect(all).not.toHaveProperty("truncated");
+    expect(await fsList(limited, { ...ctx, path: "", cut: true })).toMatchObject({
+      truncated: false,
+    });
+    rmSync(many, { recursive: true });
+  });
+
   test("a query beginning with a dash is text to search for, not an option (ADR-0164)", async () => {
     writeFileSync(join(dir, "options.txt"), "run it with --version first\n");
     const literal = await fsSearch(options(), { ...ctx, query: "--version" });

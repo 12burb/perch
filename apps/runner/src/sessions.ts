@@ -510,6 +510,13 @@ export class SessionManager {
     return true;
   }
 
+  /** Every session in a project, and the servers that were started in it for them. */
+  async endProject(project: string, dir: string): Promise<void> {
+    const theirs = [...this.sessions].filter(([, live]) => live.params.project === project);
+    await Promise.all(theirs.map(([id]) => this.close(id)));
+    await this.opencode.endIn(dir);
+  }
+
   async closeAll(): Promise<void> {
     clearInterval(this.reaper);
     // First, and before anything is waited for: a runner that is stopping does not wait for this.

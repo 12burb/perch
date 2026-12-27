@@ -16,7 +16,7 @@ import {
   RunnerRpcError,
 } from "@perch/events";
 import { childEnv } from "./env.ts";
-import { asProcessFs, asUser } from "./identity.ts";
+import { asProcessFs, asUser, isolation } from "./identity.ts";
 import { realish } from "./paths.ts";
 
 export type { ListeningPort } from "@perch/events";
@@ -276,6 +276,31 @@ function lineage(pid: number, parent: (pid: number) => number | undefined): numb
 }
 
 /**
+ * The processes in one of these directories or below. On a machine that is somebody's own only those
+ * this runner started: an editor of theirs that is open there is not Perch's to end. Linux only; what
+ * the others would say takes a look at every process there is.
+ */
+export function processesIn(dirs: readonly string[]): number[] {
+  if (platform() !== "linux") return [];
+  const roots = dirs.map(realish);
+  const { cwd, parent } = linuxProcesses;
+  const startedHere = (pid: number) => {
+    for (let at = parent(pid), seen = 0; at && at > 1 && seen < 1_000; at = parent(at), seen++) {
+      if (at === process.pid) return true;
+    }
+    return false;
+  };
+  return readdirSync("/proc")
+    .filter((name) => /^\d+$/.test(name))
+    .map(Number)
+    .filter((pid) => {
+      const at = pid === process.pid ? undefined : cwd(pid);
+      const inside = roots.some((root) => at === root || at?.startsWith(`${root}/`));
+      return inside && (isolation() !== null || startedHere(pid));
+    });
+}
+
+/**
  * What listens on a machine for a dev server in a container: Docker's and Podman's proxies, and what
  * runs the containers on a Mac. Such a port is the engine's whichever project the container is of.
  */
@@ -418,6 +443,7 @@ export function watchPorts(
     if (stopped) return;
     try {
       const ports = await list();
+      if (stopped) return;
       const now = key(ports);
       if (now !== last) emit({ method: "ports.changed", params: { ports } });
       last = now;

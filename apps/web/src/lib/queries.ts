@@ -398,6 +398,8 @@ export type FsFile = {
   /** Which bytes these are; a save sends it back, and is refused when the file is others by then. */
   version?: string;
 };
+/** What is in a directory; `truncated` when there is more in it than can be shown (ADR-0216). */
+export type FsListing = { entries: FsEntry[]; truncated?: boolean };
 export type FsMatch = { path: string; line: number; column: number; text: string };
 
 export function fsKey(workspaceId: string, projectId: string) {
@@ -407,12 +409,12 @@ export function fsKey(workspaceId: string, projectId: string) {
 export function fsListQuery(workspaceId: string, projectId: string, path: string) {
   return queryOptions({
     queryKey: [...fsKey(workspaceId, projectId), "list", path],
-    queryFn: async (): Promise<FsEntry[]> =>
+    queryFn: async (): Promise<FsListing> =>
       unwrap(
         await api.GET("/api/workspaces/{ws}/projects/{project}/fs/list", {
           params: { path: { ws: workspaceId, project: projectId }, query: { path } },
         }),
-      ).entries,
+      ),
   });
 }
 
