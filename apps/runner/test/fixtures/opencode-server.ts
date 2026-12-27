@@ -406,6 +406,9 @@ export function startFakeOpenCode(): FakeOpenCode {
           // Of one message. The session as a whole has none to give.
           return Response.json(session.diffs.get(url.searchParams.get("messageID") ?? "") ?? []);
         }
+        if (request.method === "GET" && segments.length === 2) {
+          return Response.json({ id: session.id, projectID: "proj", directory, title: "" });
+        }
         if (request.method === "DELETE" && segments.length === 2) {
           sessions.delete(session.id);
           return Response.json(true);

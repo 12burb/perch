@@ -7,12 +7,14 @@
  * run with their own approval policies; there are no Perch permission prompts on this lane.
  */
 import { type ChildProcess, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import type { EngineEvent, FileDiff, SessionMcpServer, SessionMode } from "@perch/events";
 import type { Endpoint } from "./brain.ts";
 import { unifiedDiff } from "./diff.ts";
 import { asUser, type RunAs } from "./identity.ts";
 import { note } from "./note.ts";
 import { projectRelative } from "./paths.ts";
+import { AGENT_SPAWN, endAgent, endPrograms, marked } from "./programs.ts";
 
 export type CliHarnessSpec = {
   name: string;
@@ -364,6 +366,8 @@ export type CliHarnessSessionOptions = {
   endpoint?: Endpoint;
   /** What the session would have elsewhere. It is not handed over here, and the transcript says so. */
   mcpServers?: SessionMcpServer[];
+  /** The CLI's own id of the conversation to go on with, when this session had one. */
+  resume?: string;
   spec: CliHarnessSpec;
   emit: (event: EngineEvent) => void;
   log?: (line: string) => void;
@@ -414,6 +418,8 @@ export function finished(proc: Ending, graceMs = DRAIN_MS): Promise<Ended> {
 /** One process and its stream: a turn is over when the stream said done or error, even if the process lingers. */
 interface Turn {
   proc: ChildProcess;
+  /** What this turn's process and all it started carry (programs.ts). */
+  mark: string;
   ended: boolean;
   cancelled: boolean;
 }
@@ -430,8 +436,11 @@ export class CliHarnessSession {
   /** The tools this session goes without, not yet said. */
   private without: string[] = [];
   private closed = false;
+  private turns = 0;
+  private readonly mark = randomUUID();
 
   constructor(private readonly options: CliHarnessSessionOptions) {
+    this.cliSessionId = options.resume ?? null;
     this.setMcpServers(options.mcpServers ?? []);
   }
 
@@ -471,12 +480,14 @@ export class CliHarnessSession {
     });
     const run = asUser(this.options.user, [spec.command, ...args], this.options.env, cwd);
     const [file = spec.command, ...rest] = run.argv;
+    const mark = `${this.mark}.${++this.turns}.`;
     const proc = spawn(file, rest, {
       cwd,
-      env: run.env,
+      env: { ...run.env, ...marked(mark) },
       stdio: ["ignore", "pipe", "pipe"],
+      ...AGENT_SPAWN,
     });
-    const turn: Turn = { proc, ended: false, cancelled: false };
+    const turn: Turn = { proc, mark, ended: false, cancelled: false };
     this.current = turn;
     const ctx: ParseContext = {
       cwd,
@@ -559,19 +570,16 @@ export class CliHarnessSession {
     return true;
   }
 
-  /** Ends the session: whatever process is still around is ended, cancelled or lingering. */
-  async close(): Promise<void> {
+  /** Ends the session: whatever its turns started and is still around is ended. */
+  async close(now = false): Promise<void> {
     this.closed = true;
     const turn = this.current;
-    if (turn && turn.proc.exitCode === null) stop(turn);
+    if (turn) await endAgent(turn.mark, turn.proc, now);
+    endPrograms(this.mark, null);
   }
 }
 
 function stop(turn: Turn): void {
   turn.cancelled = true;
-  turn.proc.kill("SIGTERM");
-  const timer = setTimeout(() => {
-    if (turn.proc.exitCode === null) turn.proc.kill("SIGKILL");
-  }, 2_000);
-  timer.unref?.();
+  void endAgent(turn.mark, turn.proc);
 }

@@ -107,7 +107,12 @@ export const runnerToApiParams = {
       .optional(),
   }),
   "ports.changed": z.object({ ports: z.array(listeningPortSchema) }),
-  "session.event": z.object({ session_id: z.uuid(), event: engineEventSchema }),
+  /** `n` counts the round's events from 1, so that one lost with a socket is missed (ADR-0213). */
+  "session.event": z.object({
+    session_id: z.uuid(),
+    event: engineEventSchema,
+    n: z.number().int().positive().optional(),
+  }),
   "pty.data": z.object({ pty_id: z.string(), data: z.string() }),
   "pty.exit": z.object({ pty_id: z.string(), code: z.number().int() }),
   "fs.changed": z.object({
@@ -144,6 +149,18 @@ export const sessionMcpServerSchema = z.union([
   }),
 ]);
 export type SessionMcpServer = z.infer<typeof sessionMcpServerSchema>;
+
+/** The kinds of attachment a turn may carry: what is written in it, or a picture. */
+export const SESSION_FILE_KINDS = ["text", "image"] as const;
+export type SessionFileKind = (typeof SESSION_FILE_KINDS)[number];
+/** One attachment of a turn as an engine gets it: `data` is its text, or a picture's bytes in base64. */
+export const sessionFileSchema = z.object({
+  name: z.string().min(1),
+  kind: z.enum(SESSION_FILE_KINDS),
+  mime: z.string().min(1),
+  data: z.string(),
+});
+export type SessionFile = z.infer<typeof sessionFileSchema>;
 
 /** Api → runner. */
 /**
@@ -182,11 +199,21 @@ export const apiToRunnerParams = {
      * runner (AGENTS.md §1.6). Additive to §7.6 (ADR-0083).
      */
     mcp_servers: z.array(sessionMcpServerSchema).optional(),
+    /**
+     * The engine's own id of the conversation this session had, to go on with it where the engine
+     * can. The answer's `resumed` says whether it did. Additive to §7.6 (ADR-0213).
+     */
+    resume: z.string().min(1).optional(),
   }),
   "session.send": z.object({
     ...ctx,
     session_id: z.uuid(),
-    turn: z.object({ text: z.string(), attachments: z.array(z.string()).optional() }),
+    turn: z.object({
+      text: z.string(),
+      attachments: z.array(z.string()).optional(),
+      /** What the attachments hold: additive, for a runner whose session `takes` them (ADR-0213). */
+      files: z.array(sessionFileSchema).max(32).optional(),
+    }),
     mode: sessionModeSchema.optional(),
     /** How hard to think (task 2.18, ADR-0111): additive, and an engine that cannot say so ignores it. */
     reasoning: reasoningLevelSchema.optional(),
@@ -204,6 +231,20 @@ export const apiToRunnerParams = {
     answer: z.enum(["allow", "always", "deny"]),
   }),
   "session.cancel": z.object({ ...ctx, session_id: z.uuid() }),
+  /**
+   * Additive (ADR-0213): the session is over, or its round was given up on. Its agent ends, and with
+   * it everything the agent started.
+   */
+  "session.close": z.object({ ...ctx, session_id: z.uuid() }),
+  /**
+   * Additive (ADR-0213): the running round's events after the `after`th, for an api whose socket to
+   * this runner was gone while they were said.
+   */
+  "session.events": z.object({
+    ...ctx,
+    session_id: z.uuid(),
+    after: z.number().int().nonnegative(),
+  }),
   /** `project` is additive (ADR-0079): the runner snapshots the project even when the session is not open here. */
   "session.checkpoint": z.object({
     ...ctx,
@@ -526,7 +567,11 @@ export const apiToRunnerParams = {
     cwd: z.string().optional(),
     project: z.uuid().optional(),
     timeout: z.number().int().positive(),
+    /** Additive (ADR-0213): a name for this run, for `exec.cancel` to end it by. */
+    id: z.uuid().optional(),
   }),
+  /** Additive (ADR-0213): ends a command that is running, with everything it started. */
+  "exec.cancel": z.object({ ...ctx, id: z.uuid() }),
 } as const;
 
 /**
@@ -796,6 +841,10 @@ export const sessionCreateResultSchema = z
         available: z.array(z.object({ id: z.string(), name: z.string() })),
       })
       .optional(),
+    /** Whether the engine has what was said in this session before (ADR-0213). */
+    resumed: z.boolean().optional(),
+    /** Which attachments a turn may have here; a runner that does not say takes none (ADR-0213). */
+    takes: z.array(z.enum(SESSION_FILE_KINDS)).optional(),
   })
   .strict();
 export type SessionCreateResult = z.infer<typeof sessionCreateResultSchema>;
@@ -803,6 +852,12 @@ export type SessionCreateResult = z.infer<typeof sessionCreateResultSchema>;
 export const sessionSendResultSchema = z.object({ started: z.boolean() }).strict();
 export const sessionPermissionResultSchema = z.object({ answered: z.boolean() }).strict();
 export const sessionCancelResultSchema = z.object({ cancelled: z.boolean() }).strict();
+/** What of a round is still known, oldest first: what is missing before the first was let go of. */
+export const sessionEventsResultSchema = z
+  .object({
+    events: z.array(z.object({ n: z.number().int().positive(), event: engineEventSchema })),
+  })
+  .strict();
 
 /** Methods whose result is a stream token for a data socket at /api/runner/stream/{token}. */
 export const STREAM_TOKEN_METHODS = ["pty.open", "http.open", "mcp.spawn"] as const;
@@ -871,6 +926,8 @@ export const JSON_RPC_ERRORS = {
   forbidden: -32003,
   /** Perch: a write was based on a file that has changed since (ADR-0207). */
   conflict: -32409,
+  /** Perch: the runner has no such session open, so the api is to open it again (ADR-0213). */
+  unknownSession: -32404,
   /** Perch: policy engine denied the request (exec, git push, …). */
   policyViolation: -32451,
 } as const;

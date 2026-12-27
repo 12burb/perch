@@ -51,6 +51,23 @@ describe("exec (task 1.5)", () => {
     expect(relative.stdout.trim()).toBe("rel");
   });
 
+  test("a command that has a name can be ended by it, with everything it started", async () => {
+    const running = new Map<string, () => void>();
+    const id = crypto.randomUUID();
+    const command = win ? "ping -n 60 127.0.0.1 >NUL" : "sleep 60 & sleep 60";
+    const run = exec(
+      { root, policy: runnerPolicy(), running },
+      { ...ctx, id, command, cwd: dir, timeout: 60_000 },
+    );
+    while (!running.has(id)) await Bun.sleep(10);
+    running.get(id)?.();
+    const ended = await run;
+    expect(ended.timedOut).toBe(false);
+    expect(ended.exitCode).not.toBe(0);
+    expect(ended.durationMs).toBeLessThan(30_000);
+    expect(running.size).toBe(0);
+  });
+
   test("the runner's own secrets never reach a command (AGENTS.md §1.6)", async () => {
     const before = process.env.PERCH_RUNNER_TOKEN;
     process.env.PERCH_RUNNER_TOKEN = "prt_leaked";

@@ -165,7 +165,7 @@ export const busEventPayloads = {
     userId: uuid,
     preview: z.string().max(200),
   }),
-  /** The session's status changed (idle, running, needs_you, error, ended). */
+  /** The session's status changed (idle, running, needs_you, stopped, error, ended). */
   "session.status": z.object({ ...ws, sessionId: uuid, status: z.string() }),
   "session.delta": z.object({ ...ws, sessionId: uuid, seq: z.number().int(), delta: z.string() }),
   "session.tool_call": z.object({
@@ -204,7 +204,13 @@ export const busEventPayloads = {
     outputTokens: z.number().int().nonnegative(),
     costUsd: z.number().nonnegative(),
   }),
-  "session.done": z.object({ ...ws, sessionId: uuid, seq: z.number().int() }),
+  /** With `stopped`, because somebody ended the round and not because the agent was done (ADR-0213). */
+  "session.done": z.object({
+    ...ws,
+    sessionId: uuid,
+    seq: z.number().int(),
+    stopped: z.literal(true).optional(),
+  }),
   "session.error": z.object({ ...ws, sessionId: uuid, seq: z.number().int(), message: z.string() }),
   "diff.applied": z.object({
     ...ws,
