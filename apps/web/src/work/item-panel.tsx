@@ -1,113 +1,251 @@
 import "@perch/ui/i18n/work";
+import type { components } from "@perch/api-client";
 import { Badge, Button, Field, Input, type MessageKey, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, lazy, Suspense, useState } from "react";
+import {
+  type FormEvent,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
-import { type CycleRow, type ModuleRow, relationsQuery, type WorkItemRow } from "../lib/queries.ts";
+import {
+  cyclesQuery,
+  itemNamed,
+  modulesQuery,
+  relationsQuery,
+  type WorkItemFull,
+  workItemQuery,
+} from "../lib/queries.ts";
+import { type Draft, draftSaved } from "./drafts.ts";
+import { refreshWork } from "./live.ts";
+import { assigneeName, usePeople } from "./people.ts";
 import { Uncommitted } from "./uncommitted.tsx";
 
 /**
  * One work item, in the panel (spec §4 "panel work item properties + activity"; task 3.26).
  *
- * Properties are the row's own columns — state, priority, cycle, module, estimate, due — and each
- * one is a `PATCH` on its own, because a panel that only saves when you press a button loses what
- * you typed when a session moves the item under you.
+ * Properties are the row's own columns — what it is called and what kind of thing it is, state,
+ * priority, who it is for, labels, parent, cycle, module, estimate, due — and each one is a `PATCH` on
+ * its own, because a panel that only saves when you press a button loses what you typed when a
+ * session moves the item under you.
  *
  * The description is the exception: it is a document, it is large, and it is loaded on demand.
  */
 
 const Description = lazy(async () => await import("./description.tsx"));
+const Agents = lazy(async () => ({ default: (await import("./agents.tsx")).Agents }));
 
 const KINDS = ["blocks", "blocked_by", "relates", "duplicates"] as const;
 type Kind = (typeof KINDS)[number];
+const TYPES = ["task", "bug", "feature", "epic"] as const;
+const PRIORITIES = [1, 2, 3, 4, 0] as const;
+
+type Patch = components["schemas"]["PatchWorkItem"];
 
 function message(err: unknown): string {
   return err instanceof RequestFailed ? err.message : t("common.error");
 }
 
-function dayValue(value: string | null): string {
-  return value ? value.slice(0, 10) : "";
+const CONTROL = "min-h-touch rounded border border-border bg-surface px-2 py-1";
+
+function Row(props: { id: string; label: string; children: ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-2 text-sm">
+      <label htmlFor={props.id} className="shrink-0">
+        {props.label}
+      </label>
+      {props.children}
+    </div>
+  );
+}
+
+function Pick(props: {
+  label: string;
+  value: string;
+  disabled?: boolean;
+  onPick: (value: string) => void;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <Row id={id} label={props.label}>
+      <select
+        id={id}
+        className={`${CONTROL} min-w-0`}
+        value={props.value}
+        disabled={props.disabled}
+        onChange={(event) => props.onPick(event.currentTarget.value)}
+      >
+        {props.children}
+      </select>
+    </Row>
+  );
+}
+
+/**
+ * A field that shows what the item has, so that a change by somebody else is seen, until something is
+ * typed in it. What was typed is sent when the field is left, by the keyboard or with the panel, and
+ * passing through it sends nothing.
+ */
+function Typed(props: {
+  label: string;
+  value: string;
+  onCommit: (value: string) => Promise<unknown>;
+  type?: "number" | "date";
+  className?: string;
+  maxLength?: number;
+  placeholder?: string;
+}) {
+  const id = useId();
+  const [typed, setTyped] = useState<string | null>(null);
+  const commit = async () => {
+    if (typed === null) return;
+    // Kept when it is refused: the reason is on the page, and this is what it is about.
+    if (typed.trim() !== props.value) await props.onCommit(typed.trim());
+    setTyped((now) => (now === typed ? null : now));
+  };
+  const leave = useRef(commit);
+  leave.current = commit;
+  useEffect(() => () => void leave.current().catch(() => {}), []);
+  return (
+    <Row id={id} label={props.label}>
+      <input
+        id={id}
+        type={props.type ?? "text"}
+        {...(props.type === "number" ? { min: 0, max: 1000, step: "any" } : {})}
+        className={`${CONTROL} min-w-0 ${props.className ?? "flex-1"}`}
+        maxLength={props.maxLength}
+        placeholder={props.placeholder}
+        autoComplete="off"
+        value={typed ?? props.value}
+        onChange={(event) => setTyped(event.currentTarget.value)}
+        onBlur={() => void commit().catch(() => {})}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") void commit().catch(() => {});
+          if (event.key === "Escape" && typed !== null) {
+            event.stopPropagation();
+            setTyped(null);
+          }
+        }}
+      />
+    </Row>
+  );
 }
 
 type ItemPanelProps = {
-  item: WorkItemRow;
+  item: WorkItemFull;
   workspaceId: string;
-  projectId: string;
-  cycles: CycleRow[];
-  modules: ModuleRow[];
   states: readonly string[];
-  /** `KEY-123` to the item it names, out of the rows this project has loaded. */
-  resolve: (identifier: string) => WorkItemRow | undefined;
   onClose: () => void;
-  onOpen: (item: WorkItemRow) => void;
+  onOpen: (item: { id: string }) => void;
 };
 
 /**
- * Keyed by the item: the description's editor, the estimate and the date hold what they were
- * mounted with, so a panel reused for another item would show the last one's, and Save would
- * write the last one's description over this one's.
+ * Keyed by the item: the description's editor and a field somebody is typing in hold what they were
+ * given, so a panel reused for another item would show the last one's, and write it over this one's.
  */
 export function ItemPanel(props: ItemPanelProps) {
   return <OneItem key={props.item.id} {...props} />;
 }
 
 function OneItem(props: ItemPanelProps) {
+  const { item, workspaceId } = props;
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-  const related = useQuery(relationsQuery(props.item.id));
-
-  const refresh = () => {
-    void queryClient.invalidateQueries({
-      queryKey: ["workspace", props.workspaceId, "work", props.projectId],
-    });
-    void queryClient.invalidateQueries({ queryKey: ["work-item", props.item.id, "relations"] });
+  const related = useQuery(relationsQuery(item.id));
+  // The item's own project, which is not always the one on the board.
+  const cycles = useQuery(cyclesQuery(workspaceId, item.project_id)).data?.cycles ?? [];
+  const modules = useQuery(modulesQuery(workspaceId, item.project_id)).data?.modules ?? [];
+  const parent = useQuery(workItemQuery(item.parent_id ?? "")).data;
+  const people = usePeople(workspaceId);
+  const refresh = () => refreshWork(queryClient, workspaceId, item);
+  const outcome = {
+    onSuccess: () => {
+      setError(null);
+      refresh();
+    },
+    onError: (err: unknown) => setError(message(err)),
   };
 
   const patch = useMutation({
-    mutationFn: async (body: Record<string, unknown>) =>
-      unwrap(
-        await api.PATCH("/api/work-items/{id}", {
-          params: { path: { id: props.item.id } },
-          body: body as never,
-        }),
-      ),
-    onSuccess: () => {
+    mutationFn: async (body: Patch) =>
+      unwrap(await api.PATCH("/api/work-items/{id}", { params: { path: { id: item.id } }, body })),
+    onSuccess: (now) => {
       setError(null);
-      setSaved(true);
+      queryClient.setQueryData(workItemQuery(item.id).queryKey, now);
       refresh();
     },
-    onError: (err) => setError(message(err)),
+    onError: outcome.onError,
+  });
+
+  const describe = useMutation({
+    mutationFn: async (draft: Draft) =>
+      unwrap(
+        await api.PATCH("/api/work-items/{id}", {
+          params: { path: { id: item.id } },
+          body: {
+            description: draft.text,
+            description_doc: draft.doc as NonNullable<Patch["description_doc"]>,
+            description_version: draft.version,
+          },
+        }),
+      ),
+    onSuccess: (now, draft) => {
+      setError(null);
+      queryClient.setQueryData(workItemQuery(item.id).queryKey, now);
+      draftSaved(item.id, draft, now.description_version);
+      refresh();
+    },
+    onError: (err) => {
+      // Somebody was there first: with theirs on the page, the description asks which one stays.
+      if (err instanceof RequestFailed && err.details?.reason === "description_changed") refresh();
+      else setError(message(err));
+    },
   });
 
   const relate = useMutation({
-    mutationFn: async (input: { related_id: string; kind: Kind }) =>
+    mutationFn: async (input: { typed: string; kind: Kind }) =>
       unwrap(
         await api.POST("/api/work-items/{id}/relations", {
-          params: { path: { id: props.item.id } },
-          body: input,
+          params: { path: { id: item.id } },
+          body: { related_id: (await named(input.typed)).id, kind: input.kind },
         }),
       ),
-    onSuccess: () => {
-      setError(null);
-      refresh();
-    },
-    onError: (err) => setError(message(err)),
+    ...outcome,
   });
 
   const unrelate = useMutation({
     mutationFn: async (input: { related: string; kind: Kind }) =>
       unwrap(
         await api.DELETE("/api/work-items/{id}/relations/{kind}/{related}", {
-          params: { path: { id: props.item.id, kind: input.kind, related: input.related } },
+          params: { path: { id: item.id, kind: input.kind, related: input.related } },
         }),
       ),
-    onSuccess: () => {
-      setError(null);
-      refresh();
-    },
-    onError: (err) => setError(message(err)),
+    ...outcome,
   });
+
+  /** People say `KEY-123`, not a uuid. */
+  async function named(identifier: string) {
+    const found = await itemNamed(workspaceId, item.project_id, identifier);
+    if (found) return found;
+    const unknown = t("work.relation.unknown", { identifier });
+    throw new RequestFailed(404, { error: { code: "not_found", message: unknown } });
+  }
+
+  async function putUnder(typed: string) {
+    try {
+      const parent_id = typed ? (await named(typed)).id : null;
+      await patch.mutateAsync({ parent_id });
+    } catch (err) {
+      setError(message(err));
+      throw err;
+    }
+  }
 
   function onRelate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -115,17 +253,11 @@ function OneItem(props: ItemPanelProps) {
     const data = new FormData(form);
     const typed = String(data.get("related") ?? "").trim();
     const kind = String(data.get("kind") ?? "relates") as Kind;
-    if (!typed) return;
-    // People say `KEY-123`, not a uuid. What this project has loaded is what can be named here.
-    const other = props.resolve(typed);
-    if (!other) {
-      setError(t("work.relation.unknown", { identifier: typed }));
-      return;
-    }
-    relate.mutate({ related_id: other.id, kind }, { onSuccess: () => form.reset() });
+    if (typed) relate.mutate({ typed, kind }, { onSuccess: () => form.reset() });
   }
 
-  const item = props.item;
+  const pending = item.intake_status === "pending";
+  const assignee = item.assignee_id ? `${item.assignee_type}:${item.assignee_id}` : "";
   return (
     <section
       aria-label={t("work.item")}
@@ -142,85 +274,142 @@ function OneItem(props: ItemPanelProps) {
       </header>
 
       <Uncommitted item={item} />
+      {pending ? <p className="text-sm text-fg-muted">{t("work.intake.pending")}</p> : null}
+
+      {error ? (
+        <p role="alert" className="text-sm text-danger">
+          {error}
+        </p>
+      ) : null}
 
       <section aria-label={t("work.properties")} className="flex flex-col gap-2">
         <h3 className="text-sm font-medium">{t("work.properties")}</h3>
-
-        <label className="flex items-center justify-between gap-2 text-sm">
-          <span>{t("work.column.state")}</span>
-          <select
-            className="min-h-touch rounded border border-border bg-surface px-2 py-1"
-            value={item.state}
-            onChange={(event) => patch.mutate({ state: event.currentTarget.value })}
+        <Typed
+          label={t("work.column.title")}
+          value={item.title}
+          maxLength={300}
+          onCommit={(title) => patch.mutateAsync({ title })}
+        />
+        <Pick
+          label={t("work.type")}
+          value={item.type}
+          onPick={(type) => patch.mutate({ type: type as WorkItemFull["type"] })}
+        >
+          {TYPES.map((type) => (
+            <option key={type} value={type}>
+              {t(`work.type.${type}`)}
+            </option>
+          ))}
+        </Pick>
+        <Pick
+          label={t("work.column.state")}
+          value={item.state}
+          disabled={pending}
+          onPick={(state) => patch.mutate({ state: state as WorkItemFull["state"] })}
+        >
+          {props.states.map((state) => (
+            <option key={state} value={state}>
+              {t(`work.state.${state}` as MessageKey)}
+            </option>
+          ))}
+        </Pick>
+        <Pick
+          label={t("work.column.priority")}
+          value={String(item.priority)}
+          onPick={(priority) => patch.mutate({ priority: Number(priority) })}
+        >
+          {PRIORITIES.map((priority) => (
+            <option key={priority} value={priority}>
+              {t(`work.priority.${priority}`)}
+            </option>
+          ))}
+        </Pick>
+        <Pick
+          label={t("work.assignee")}
+          value={assignee}
+          onPick={(who) => {
+            const [type, id] = who.split(":");
+            patch.mutate({ assignee: id ? { type: type as "user" | "bot", id } : null });
+          }}
+        >
+          <option value="">{t("work.assignee.none")}</option>
+          {assignee && !assigneeName(people, item) ? (
+            <option value={assignee}>{t("work.assignee.gone")}</option>
+          ) : null}
+          {(["user", "bot"] as const).map((type) => (
+            <optgroup key={type} label={t(`work.assignee.${type}`)}>
+              {people
+                .filter((one) => one.type === type)
+                .map((one) => (
+                  <option key={one.id} value={`${type}:${one.id}`}>
+                    {one.name}
+                  </option>
+                ))}
+            </optgroup>
+          ))}
+        </Pick>
+        <Typed
+          label={t("work.labels")}
+          value={item.labels.join(", ")}
+          placeholder={t("work.labels.hint")}
+          onCommit={(typed) => {
+            const labels = typed.split(",").map((one) => one.trim());
+            return patch.mutateAsync({ labels: [...new Set(labels.filter(Boolean))] });
+          }}
+        />
+        <Typed
+          label={t("work.parent")}
+          value={item.parent_id ? (parent?.identifier ?? "…") : ""}
+          placeholder={t("work.parent.hint")}
+          onCommit={putUnder}
+        />
+        {parent && item.parent_id ? (
+          <button
+            type="button"
+            className="self-end font-mono text-sm text-fg-muted underline"
+            onClick={() => props.onOpen(parent)}
           >
-            {props.states.map((state) => (
-              <option key={state} value={state}>
-                {t(`work.state.${state}` as MessageKey)}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="flex items-center justify-between gap-2 text-sm">
-          <span>{t("work.cycle")}</span>
-          <select
-            className="min-h-touch rounded border border-border bg-surface px-2 py-1"
-            value={item.cycle_id ?? ""}
-            onChange={(event) => patch.mutate({ cycle_id: event.currentTarget.value || null })}
-          >
-            <option value="">{t("work.cycle.none")}</option>
-            {props.cycles.map((cycle) => (
-              <option key={cycle.id} value={cycle.id}>
-                {cycle.name}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="flex items-center justify-between gap-2 text-sm">
-          <span>{t("work.module")}</span>
-          <select
-            className="min-h-touch rounded border border-border bg-surface px-2 py-1"
-            value={item.module_id ?? ""}
-            onChange={(event) => patch.mutate({ module_id: event.currentTarget.value || null })}
-          >
-            <option value="">{t("work.module.none")}</option>
-            {props.modules.map((one) => (
-              <option key={one.id} value={one.id}>
-                {one.name}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="flex items-center justify-between gap-2 text-sm">
-          <span>{t("work.estimate")}</span>
-          <input
-            type="number"
-            min={0}
-            max={1000}
-            step={1}
-            className="min-h-touch w-24 rounded border border-border bg-surface px-2 py-1"
-            defaultValue={item.estimate ?? ""}
-            onBlur={(event) => {
-              const raw = event.currentTarget.value.trim();
-              patch.mutate({ estimate: raw === "" ? null : Number(raw) });
-            }}
-          />
-        </label>
-
-        <label className="flex items-center justify-between gap-2 text-sm">
-          <span>{t("work.due")}</span>
-          <input
-            type="date"
-            className="min-h-touch rounded border border-border bg-surface px-2 py-1"
-            defaultValue={dayValue(item.due_at)}
-            onChange={(event) => {
-              const raw = event.currentTarget.value;
-              patch.mutate({ due_at: raw ? new Date(`${raw}T12:00:00Z`).toISOString() : null });
-            }}
-          />
-        </label>
+            {t("work.select", { identifier: parent.identifier })}
+          </button>
+        ) : null}
+        <Pick
+          label={t("work.cycle")}
+          value={item.cycle_id ?? ""}
+          onPick={(cycle) => patch.mutate({ cycle_id: cycle || null })}
+        >
+          <option value="">{t("work.cycle.none")}</option>
+          {cycles.map((cycle) => (
+            <option key={cycle.id} value={cycle.id}>
+              {cycle.name}
+            </option>
+          ))}
+        </Pick>
+        <Pick
+          label={t("work.module")}
+          value={item.module_id ?? ""}
+          onPick={(module) => patch.mutate({ module_id: module || null })}
+        >
+          <option value="">{t("work.module.none")}</option>
+          {modules.map((one) => (
+            <option key={one.id} value={one.id}>
+              {one.name}
+            </option>
+          ))}
+        </Pick>
+        <Typed
+          label={t("work.estimate")}
+          type="number"
+          className="w-24"
+          value={String(item.estimate ?? "")}
+          onCommit={(typed) => patch.mutateAsync({ estimate: typed ? Number(typed) : null })}
+        />
+        <Typed
+          label={t("work.due")}
+          type="date"
+          className=""
+          value={item.due_at?.slice(0, 10) ?? ""}
+          onCommit={(day) => patch.mutateAsync({ due_at: day ? `${day}T12:00:00Z` : null })}
+        />
       </section>
 
       <Suspense
@@ -231,13 +420,17 @@ function OneItem(props: ItemPanelProps) {
         }
       >
         <Description
-          doc={item.description_doc}
-          text={item.description}
-          saving={patch.isPending}
-          saved={saved}
-          onSave={(next) => patch.mutate({ description: next.text, description_doc: next.doc })}
+          item={item}
+          saving={describe.isPending}
+          onSave={(draft) => describe.mutate(draft)}
         />
       </Suspense>
+
+      {pending || item.state === "cancelled" ? null : (
+        <Suspense fallback={null}>
+          <Agents workspaceId={workspaceId} item={item} />
+        </Suspense>
+      )}
 
       <section aria-label={t("work.subItems")} className="flex flex-col gap-2">
         <h3 className="text-sm font-medium">{t("work.subItems")}</h3>
@@ -317,12 +510,6 @@ function OneItem(props: ItemPanelProps) {
           </Button>
         </form>
       </section>
-
-      {error ? (
-        <p role="alert" className="text-sm text-danger">
-          {error}
-        </p>
-      ) : null}
     </section>
   );
 }

@@ -248,7 +248,18 @@ export const LIST_SURFACES = [
   {
     file: "apps/web/src/work/board.tsx",
     list: "a project's work items, one scrolling column per state",
-    how: { capped: 200, in: "apps/web/src/lib/queries.ts", proof: "limit: 200" },
+    // A page, and another each time somebody asks for it.
+    how: { capped: 50, in: "apps/web/src/lib/queries.ts", proof: "WORK_PAGE = 50" },
+  },
+  {
+    file: "apps/web/src/work/agents.tsx",
+    list: "the races run on one item",
+    how: { capped: 50, in: "apps/api/src/repos/races.ts", proof: "limit(50)" },
+  },
+  {
+    file: "apps/web/src/work/description.tsx",
+    list: "one item's description, and somebody else's version of it",
+    how: { bounded: "one text, which the api limits to 100,000 characters" },
   },
   {
     file: "apps/web/src/work/layouts.tsx",

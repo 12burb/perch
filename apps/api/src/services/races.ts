@@ -202,8 +202,8 @@ export class RaceService {
     return listEntrants(this.db, raceId);
   }
 
-  races(projectId: string) {
-    return listRaces(this.db, projectId);
+  races(projectId: string, workItemId?: string) {
+    return listRaces(this.db, projectId, workItemId);
   }
 
   /**

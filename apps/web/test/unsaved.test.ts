@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { editorFor, useEditorStore } from "../src/code/editor-store.ts";
 import { useUnsavedGuard } from "../src/code/unsaved.ts";
 import { api } from "../src/lib/api.ts";
+import { draftOf, draftSaved, keepDraft } from "../src/work/drafts.ts";
 import { button, fire, mount, PlainDialog, settled, typeInto } from "./mini-dom.ts";
 
 /**
@@ -63,6 +64,18 @@ test("the page asks before it goes, exactly while a file holds unsaved changes",
   store.edit("p", "a.ts", "saved, and more");
   expect(asks()).toBe(true);
   store.markSaved("p", "a.ts", "saved, and more");
+  expect(asks()).toBe(false);
+
+  // Nor while the description of a work item does, whether or not its panel is there.
+  const sent = { doc: {}, text: "Twigs", version: "1" };
+  keepDraft("item", sent);
+  expect(asks()).toBe(true);
+  // What was typed while the save was on its way is not in it, and is made from what it stored.
+  keepDraft("item", { ...sent, text: "Twigs, then moss" });
+  draftSaved("item", sent, "2");
+  expect(draftOf("item")).toEqual({ doc: {}, text: "Twigs, then moss", version: "2" });
+  expect(asks()).toBe(true);
+  draftSaved("item", draftOf("item") ?? sent, "3");
   expect(asks()).toBe(false);
 
   await page.unmount();

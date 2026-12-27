@@ -4,7 +4,7 @@
  */
 
 import type { components, paths } from "@perch/api-client";
-import { queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { UNSETTLED_POLL_MS, unsettled } from "../code/project-status.ts";
 import { api, unwrap } from "./api.ts";
 
@@ -13,7 +13,9 @@ export type Me = components["schemas"]["Me"];
 export type Member = components["schemas"]["Member"];
 export type AuditRow = components["schemas"]["AuditRow"];
 /** Work mode's rows (task 3.26), named once so every layout agrees on what an item is. */
-export type WorkItemRow = components["schemas"]["WorkItem"];
+export type WorkItemRow = components["schemas"]["WorkItemRow"];
+/** One item with its description, which no list has. */
+export type WorkItemFull = components["schemas"]["WorkItem"];
 export type CycleRow = components["schemas"]["Cycle"];
 export type ModuleRow = components["schemas"]["Module"];
 export type SavedViewRow = components["schemas"]["SavedView"];
@@ -141,7 +143,6 @@ export function projectsQuery(workspaceId: string) {
   });
 }
 
-/** A project's board (spec §4 "Work (Plane)"; task 3.13). */
 /**
  * What a finished item cost (task 3.22). Nothing is stored, so this is asked for per item and only
  * where it is shown — a board of two hundred cards does not roll up two hundred sessions.
@@ -154,23 +155,115 @@ export function workItemCostQuery(workItemId: string) {
   });
 }
 
-export function workItemsQuery(workspaceId: string, projectId: string, viewId?: string) {
+/** What a list of work items is narrowed by, and how it is ordered: the api does both. */
+export type WorkFilter = Omit<
+  NonNullable<
+    paths["/api/workspaces/{ws}/projects/{project}/work-items"]["get"]["parameters"]["query"]
+  >,
+  "cursor"
+>;
+
+/** One page of a column or a list; the next one comes when somebody asks for it. */
+const WORK_PAGE = 50;
+
+/**
+ * A list of a project's items, a page at a time (spec §4 "Work (Plane)"; task 3.13). A board is one of
+ * these for each of its columns, so no column can crowd another one out.
+ */
+export function workItemsQuery(workspaceId: string, projectId: string, filter: WorkFilter = {}) {
+  return infiniteQueryOptions({
+    queryKey: ["workspace", workspaceId, "work", projectId, filter],
+    queryFn: async ({ pageParam }) =>
+      unwrap(
+        await api.GET("/api/workspaces/{ws}/projects/{project}/work-items", {
+          params: {
+            path: { ws: workspaceId, project: projectId },
+            query: { limit: WORK_PAGE, ...filter, ...(pageParam ? { cursor: pageParam } : {}) },
+          },
+        }),
+      ),
+    initialPageParam: "",
+    getNextPageParam: (last) => last.next_cursor,
+    enabled: Boolean(projectId),
+  });
+}
+
+/**
+ * What a board is before any of its items: its columns, the view it is of, and how much there is. A view
+ * is part of the key: two views of one project are two lists, and switching between them should not show
+ * the other's for a frame (task 3.26).
+ */
+export function workBoardQuery(workspaceId: string, projectId: string, filter: WorkFilter) {
   return queryOptions({
-    // A view is part of the key: two views of one project are two lists, and switching between
-    // them should not show the other's rows for a frame (task 3.26).
-    queryKey: ["workspace", workspaceId, "work", projectId, viewId ?? ""],
+    queryKey: ["workspace", workspaceId, "work", projectId, "board", filter],
     queryFn: async () =>
       unwrap(
         await api.GET("/api/workspaces/{ws}/projects/{project}/work-items", {
-          // A board shows what is in front of you, urgent and oldest first. Past 200 the answer
-          // is a filter, not more cards, so the columns stay a size a browser can draw.
           params: {
             path: { ws: workspaceId, project: projectId },
-            query: { limit: 200, ...(viewId ? { view: viewId } : {}) },
+            query: { ...filter, limit: 1 },
           },
         }),
       ),
     enabled: Boolean(projectId),
+    retry: false,
+  });
+}
+
+/** The item called `KEY-123` in this project, wherever in its lists it is. */
+export async function itemNamed(
+  workspaceId: string,
+  projectId: string,
+  identifier: string,
+): Promise<WorkItemRow | null> {
+  const { items } = unwrap(
+    await api.GET("/api/workspaces/{ws}/projects/{project}/work-items", {
+      params: {
+        path: { ws: workspaceId, project: projectId },
+        query: { q: identifier, limit: 1 },
+      },
+    }),
+  );
+  const [found] = items;
+  return found?.identifier.toUpperCase() === identifier.toUpperCase() ? found : null;
+}
+
+export function workItemQuery(itemId: string) {
+  return queryOptions({
+    queryKey: ["work-item", itemId],
+    queryFn: async () =>
+      unwrap(await api.GET("/api/work-items/{id}", { params: { path: { id: itemId } } })),
+    enabled: Boolean(itemId),
+    retry: false,
+  });
+}
+
+/** The branches waiting to land on a project, and the ones that lately did or did not (ADR-0202). */
+export function mergeQueueQuery(workspaceId: string, projectId: string) {
+  return queryOptions({
+    queryKey: ["workspace", workspaceId, "merge-queue", projectId],
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/api/workspaces/{ws}/projects/{project}/merge-queue", {
+          params: { path: { ws: workspaceId, project: projectId } },
+        }),
+      ).entries,
+  });
+}
+
+/** The races run on one item, newest first. */
+export function itemRacesQuery(workspaceId: string, projectId: string, itemId: string) {
+  return queryOptions({
+    queryKey: ["workspace", workspaceId, "races", projectId, itemId],
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/api/workspaces/{ws}/projects/{project}/races", {
+          params: {
+            path: { ws: workspaceId, project: projectId },
+            query: { work_item_id: itemId },
+          },
+        }),
+      ).races,
   });
 }
 
@@ -217,21 +310,27 @@ export function viewsQuery(workspaceId: string, projectId: string) {
 }
 
 export function intakeQuery(workspaceId: string, projectId: string) {
-  return queryOptions({
+  return infiniteQueryOptions({
     queryKey: ["workspace", workspaceId, "intake", projectId],
-    queryFn: async () =>
+    queryFn: async ({ pageParam }) =>
       unwrap(
         await api.GET("/api/workspaces/{ws}/projects/{project}/intake", {
-          params: { path: { ws: workspaceId, project: projectId } },
+          params: {
+            path: { ws: workspaceId, project: projectId },
+            query: { limit: WORK_PAGE, ...(pageParam ? { cursor: pageParam } : {}) },
+          },
         }),
       ),
+    initialPageParam: "",
+    getNextPageParam: (last) => last.next_cursor,
     enabled: Boolean(projectId),
   });
 }
 
+/** Not under the item's own key: what an item's sub-items are changes when one of them does. */
 export function relationsQuery(itemId: string) {
   return queryOptions({
-    queryKey: ["work-item", itemId, "relations"],
+    queryKey: ["work-relations", itemId],
     queryFn: async () =>
       unwrap(await api.GET("/api/work-items/{id}/relations", { params: { path: { id: itemId } } })),
     enabled: Boolean(itemId),

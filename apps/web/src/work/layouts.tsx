@@ -1,7 +1,17 @@
 import "@perch/ui/i18n/work";
-import { Badge, Button, t } from "@perch/ui";
+import { Badge, Button, getLocale, t } from "@perch/ui";
 import { VirtualList } from "@perch/ui/virtual-list";
-import type { CycleRow, ModuleRow, WorkItemRow } from "../lib/queries.ts";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import type { CSSProperties } from "react";
+import { RequestFailed } from "../lib/api.ts";
+import {
+  type CycleRow,
+  type ModuleRow,
+  type WorkFilter,
+  type WorkItemRow,
+  workItemsQuery,
+} from "../lib/queries.ts";
+import { assigneeName, type Person } from "./people.ts";
 
 /**
  * The four layouts beside the board (spec §4 "main list/board/calendar/timeline/spreadsheet";
@@ -11,6 +21,7 @@ import type { CycleRow, ModuleRow, WorkItemRow } from "../lib/queries.ts";
  * view says, drawn as a line, a month, a bar or a table. The list and the spreadsheet render a
  * window (ADR-0113) because a backlog has no ceiling; the calendar and the timeline are bounded by
  * what they are about — a month has thirty-one days, and a timeline draws the items with dates.
+ * The api gives them a page at a time, of what the layout is about: the calendar asks for its month.
  *
  * Everything here works at 390 px: the table scrolls sideways inside its own box rather than
  * stretching the page, and the calendar falls to one column per week.
@@ -31,6 +42,124 @@ function priorityOf(item: WorkItemRow): string | null {
 
 function dayOf(value: string | null): string | null {
   return value ? value.slice(0, 10) : null;
+}
+
+/** What the pages of a list hold, each item once: one that has moved can be on two of them. */
+export function rowsOf(data: { pages: { items: WorkItemRow[] }[] } | undefined): WorkItemRow[] {
+  const rows = new Map(data?.pages.flatMap((page) => page.items.map((item) => [item.id, item])));
+  return [...rows.values()];
+}
+
+/** The next page, for as long as there is one. */
+export function ShowMore(props: {
+  query: {
+    data: { pages: { items: WorkItemRow[]; total: number }[] } | undefined;
+    hasNextPage: boolean;
+    isFetchingNextPage: boolean;
+    fetchNextPage: () => unknown;
+  };
+}) {
+  const { data, hasNextPage, isFetchingNextPage, fetchNextPage } = props.query;
+  if (!data || !hasNextPage) return null;
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      className="self-start"
+      disabled={isFetchingNextPage}
+      onClick={() => void fetchNextPage()}
+    >
+      {t("work.more", { shown: rowsOf(data).length, total: data.pages.at(-1)?.total ?? 0 })}
+    </Button>
+  );
+}
+
+const twoDigits = (n: number) => String(n).padStart(2, "0");
+
+/** Today as somebody's own calendar has it: a due date is a day, and not a moment. */
+function todayHere(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${twoDigits(now.getMonth() + 1)}-${twoDigits(now.getDate())}`;
+}
+
+/** The first moment of a month, `YYYY-MM`, or of the one some months from it. */
+function monthStart(month: string, from = 0): Date {
+  const [year = 1970, of = 1] = month.split("-").map(Number);
+  return new Date(Date.UTC(year, of - 1 + from, 1));
+}
+
+/** The four layouts beside the board, over the items the layout is about. */
+export function ItemsView(props: {
+  layout: "list" | "calendar" | "timeline" | "spreadsheet";
+  workspaceId: string;
+  projectId: string;
+  filter: WorkFilter;
+  properties?: readonly string[] | undefined;
+  cycles: CycleRow[];
+  modules: ModuleRow[];
+  people: Person[];
+  /** The month of the calendar, out of the URL; this one when it says none. */
+  month?: string | undefined;
+  onMonth: (month: string | undefined) => void;
+  onOpen: ItemAction;
+}) {
+  const { layout, onOpen } = props;
+  const thisMonth = todayHere().slice(0, 7);
+  const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(props.month ?? "")
+    ? (props.month as string)
+    : thisMonth;
+  const byDate = { order: "due", direction: "asc", limit: 200 } as const;
+  const about: WorkFilter =
+    layout === "calendar"
+      ? {
+          ...byDate,
+          due_from: monthStart(month).toISOString(),
+          due_to: monthStart(month, 1).toISOString(),
+        }
+      : layout === "timeline"
+        ? { ...byDate, due_from: new Date(0).toISOString() }
+        : {};
+  const query = useInfiniteQuery(
+    workItemsQuery(props.workspaceId, props.projectId, { ...props.filter, ...about }),
+  );
+  if (query.error) {
+    return (
+      <p role="alert" className="text-sm text-danger">
+        {query.error instanceof RequestFailed ? query.error.message : t("common.error")}
+      </p>
+    );
+  }
+  const items = rowsOf(query.data);
+  // Nothing is said about there being nothing until the api has.
+  if (!query.data && layout !== "calendar") return null;
+  return (
+    <>
+      {layout === "list" ? <ListView items={items} onOpen={onOpen} /> : null}
+      {layout === "calendar" ? (
+        <CalendarView
+          items={items}
+          month={month}
+          onMonth={(by) => {
+            const next = by === 0 ? thisMonth : monthStart(month, by).toISOString().slice(0, 7);
+            props.onMonth(next === thisMonth ? undefined : next);
+          }}
+          onOpen={onOpen}
+        />
+      ) : null}
+      {layout === "timeline" ? <TimelineView items={items} onOpen={onOpen} /> : null}
+      {layout === "spreadsheet" ? (
+        <SpreadsheetView
+          items={items}
+          properties={props.properties}
+          cycles={props.cycles}
+          modules={props.modules}
+          people={props.people}
+          onOpen={onOpen}
+        />
+      ) : null}
+      <ShowMore query={query} />
+    </>
+  );
 }
 
 /** A row's identifier, as a button: every layout opens the same panel. */
@@ -87,6 +216,7 @@ export function SpreadsheetView(props: {
   properties?: readonly string[] | undefined;
   cycles: CycleRow[];
   modules: ModuleRow[];
+  people: Person[];
   onOpen: ItemAction;
 }) {
   const shown = COLUMNS.filter(
@@ -103,7 +233,9 @@ export function SpreadsheetView(props: {
       case "priority":
         return priorityOf(item) ?? "—";
       case "assignee":
-        return item.assignee_id ? (item.assignee_type ?? "—") : "—";
+        return item.assignee_id
+          ? (assigneeName(props.people, item) ?? t("work.assignee.gone"))
+          : "—";
       case "cycle":
         return cycleName(item.cycle_id);
       case "module":
@@ -134,7 +266,7 @@ export function SpreadsheetView(props: {
           </tr>
         </thead>
         <tbody>
-          {/* Capped by the query at 200 rows: past that the answer is a filter, not more rows. */}
+          {/* A page at a time (ground rule 7): what is here is what somebody has asked to see. */}
           {props.items.map((item) => (
             <tr key={item.id} data-testid="work-cell-row" className="border-border border-b">
               <td className="p-2">
@@ -156,65 +288,86 @@ export function SpreadsheetView(props: {
   );
 }
 
-/** The days of the month a date falls in, starting on the first. */
-function monthDays(anchor: Date): string[] {
-  const first = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth(), 1));
-  const days: string[] = [];
-  for (let at = 0; at < 31; at += 1) {
-    const day = new Date(first.getTime() + at * 86_400_000);
-    if (day.getUTCMonth() !== first.getUTCMonth()) break;
-    days.push(day.toISOString().slice(0, 10));
-  }
-  return days;
+/** The days of a month, starting on the first. */
+function monthDays(month: string): string[] {
+  const days = monthStart(month, 1).getTime() - monthStart(month).getTime();
+  return Array.from({ length: days / 86_400_000 }, (_, at) => `${month}-${twoDigits(at + 1)}`);
 }
 
 /**
- * The calendar: a month of due dates. Items without one are not here — a calendar is a question
- * about when, and "no date" is not an answer to it.
+ * The calendar: a month of due dates, which says which one it is and goes to the others. Items without
+ * a date are not here — a calendar is a question about when, and "no date" is not an answer to it.
  */
-export function CalendarView(props: { items: WorkItemRow[]; onOpen: ItemAction }) {
-  const dated = props.items.filter((item) => item.due_at);
-  if (dated.length === 0) {
-    return (
-      <p role="status" className="text-sm text-fg-subtle">
-        {t("work.calendar.none")}
-      </p>
-    );
-  }
-  const anchor = new Date(dated[0]?.due_at ?? new Date().toISOString());
-  const byDay = new Map<string, WorkItemRow[]>();
-  for (const item of dated) {
-    const day = dayOf(item.due_at);
-    if (!day) continue;
-    byDay.set(day, [...(byDay.get(day) ?? []), item]);
-  }
+export function CalendarView(props: {
+  items: WorkItemRow[];
+  month: string;
+  /** To the month before (-1), the one after (1), or the one that it is now (0). */
+  onMonth: (by: -1 | 0 | 1) => void;
+  onOpen: ItemAction;
+}) {
+  const say = (day: string, how: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat(getLocale(), { timeZone: "UTC", ...how }).format(new Date(day));
+  const today = todayHere();
+  // Weeks run from Monday, so the first is under its own weekday.
+  const offset = (monthStart(props.month).getUTCDay() + 6) % 7;
   return (
-    // One column on a phone, a week's worth on a desk: a month is bounded, so no window is needed.
-    <ul
-      aria-label={t("work.layout.calendar")}
-      className="grid grid-cols-1 gap-2 sm:grid-cols-7"
-      data-testid="work-calendar"
-    >
-      {monthDays(anchor).map((day) => (
-        <li key={day} className="min-h-16 rounded border border-border p-2">
-          <p className="text-sm text-fg-muted">{day.slice(8)}</p>
-          <ul className="flex flex-col gap-1">
-            {(byDay.get(day) ?? []).map((item) => (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  className="w-full truncate text-left text-sm underline"
-                  onClick={() => props.onOpen(item)}
-                  aria-label={t("work.select", { identifier: item.identifier })}
-                >
-                  {item.title}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </li>
-      ))}
-    </ul>
+    <section aria-labelledby="work-month" className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 id="work-month" aria-live="polite" className="text-sm font-medium">
+          {say(`${props.month}-01`, { month: "long", year: "numeric" })}
+        </h3>
+        <Button size="sm" onClick={() => props.onMonth(-1)}>
+          {t("work.calendar.previous")}
+        </Button>
+        <Button size="sm" onClick={() => props.onMonth(0)}>
+          {t("work.calendar.today")}
+        </Button>
+        <Button size="sm" onClick={() => props.onMonth(1)}>
+          {t("work.calendar.next")}
+        </Button>
+      </div>
+      {props.items.length === 0 ? (
+        <p role="status" className="text-sm text-fg-subtle">
+          {t("work.calendar.none")}
+        </p>
+      ) : null}
+      {/* One column on a phone, of the days that have something in them; a week to a row on a desk. */}
+      <ul
+        aria-label={t("work.layout.calendar")}
+        className="grid grid-cols-1 gap-2 sm:grid-cols-7"
+        data-testid="work-calendar"
+      >
+        {monthDays(props.month).map((day, at) => {
+          const due = props.items.filter((item) => dayOf(item.due_at) === day);
+          return (
+            <li
+              key={day}
+              {...(day === today ? { "aria-current": "date" as const } : {})}
+              {...(at === 0 ? { style: { "--first": offset + 1 } as CSSProperties } : {})}
+              className={`min-h-16 min-w-0 rounded border p-2 ${day === today ? "border-accent" : "border-border"} ${due.length === 0 && day !== today ? "max-sm:hidden" : ""} ${at === 0 ? "sm:[grid-column-start:var(--first)]" : ""}`}
+            >
+              <p className="text-sm text-fg-muted">
+                {say(day, { weekday: "short", day: "numeric" })}
+              </p>
+              <ul className="flex flex-col gap-1">
+                {due.map((item) => (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      className="w-full truncate text-left text-sm underline"
+                      onClick={() => props.onOpen(item)}
+                      aria-label={t("work.select", { identifier: item.identifier })}
+                    >
+                      {item.title}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
@@ -284,7 +437,6 @@ export function IntakeQueue(props: {
     );
   }
   return (
-    // Capped by the API at 200: a triage queue longer than that is a conversation, not a list.
     <ul aria-label={t("work.intake")} className="flex flex-col gap-2" data-testid="work-intake">
       {props.items.map((item) => (
         <li

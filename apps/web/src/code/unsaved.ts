@@ -1,15 +1,22 @@
 import { useEffect } from "react";
+import { useDrafts } from "../work/drafts.ts";
 import { useEditorStore } from "./editor-store.ts";
 
-/** Whether any open file, in any project, holds changes that are not on disk. */
+/**
+ * Whether anything typed in this tab is not stored: an open file, in any project, or the description
+ * of a work item.
+ */
 export function hasUnsaved(): boolean {
-  return Object.values(useEditorStore.getState().byProject).some((editor) =>
-    editor.files.some((file) => file.content !== file.original),
+  return (
+    Object.keys(useDrafts.getState().byItem).length > 0 ||
+    Object.values(useEditorStore.getState().byProject).some((editor) =>
+      editor.files.some((file) => file.content !== file.original),
+    )
   );
 }
 
 /**
- * Has the browser ask before a page with unsaved files goes away. The buffers live in this tab's
+ * Has the browser ask before a page with unsaved typing goes away. The buffers live in this tab's
  * memory only, and more than closing the tab ends them: a reload does, and so does every link that
  * loads a page afresh, which the sidebar's are.
  */

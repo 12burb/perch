@@ -10,8 +10,7 @@ import { type FormEvent, useEffect, useId, useState } from "react";
 import { api, unwrap } from "../lib/api.ts";
 import { meQuery, modelProfilesQuery, sessionsQuery } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
-
-const ENGINES = ["acp", "opencode", "cli-harness"] as const;
+import { ENGINES } from "./engines.ts";
 
 /** Refetches the list as its sessions start, wait on somebody and stop, whoever runs them. */
 export function useLiveSessions(workspaceId: string, projectId: string): void {

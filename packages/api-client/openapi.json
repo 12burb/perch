@@ -27036,7 +27036,7 @@
         "tags": [
           "work"
         ],
-        "summary": "This project's races, newest first",
+        "summary": "This project's races, newest first; or the ones run on one work item",
         "security": [
           {
             "session": []
@@ -27063,6 +27063,15 @@
             "required": true,
             "name": "project",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "work_item_id",
+            "in": "query"
           }
         ],
         "responses": {

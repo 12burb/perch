@@ -1,26 +1,40 @@
 import "@perch/ui/i18n/work";
-import type { WsServerEnvelope } from "@perch/events";
 import { Badge, Button, EmptyState, Field, Input, t, useIsMobile } from "@perch/ui";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { SquareKanban } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type FormEvent,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import {
   cyclesQuery,
   intakeQuery,
+  meQuery,
   modulesQuery,
   projectsQuery,
+  type SavedViewRow,
   sessionQuery,
   viewsQuery,
+  type WorkFilter,
   type WorkItemRow,
+  workBoardQuery,
   workItemCostQuery,
+  workItemQuery,
   workItemsQuery,
 } from "../lib/queries.ts";
-import { getSocket } from "../lib/ws.ts";
 import { useAppShell } from "../shell/app-shell.tsx";
-import { ItemPanel } from "./item-panel.tsx";
-import { CalendarView, IntakeQueue, ListView, SpreadsheetView, TimelineView } from "./layouts.tsx";
+import { AddItem } from "./add-item.tsx";
+import { IntakeQueue, ItemsView, rowsOf, ShowMore } from "./layouts.tsx";
+import { refreshWork, useLiveBoard } from "./live.ts";
+import { assigneeName, type Person, usePeople } from "./people.ts";
 import { Burndown, toProject, useWorkSearch } from "./planning.tsx";
 import { Uncommitted } from "./uncommitted.tsx";
 
@@ -29,24 +43,26 @@ import { Uncommitted } from "./uncommitted.tsx";
  * and a card per item.
  *
  * Two of the columns are not opinions. `Running` and `Needs you` are where the agent doing the
- * item is, moved by the session rather than by anybody dragging a card — which is why this list
- * listens on the workspace topic and refetches when a `work_item.*` event arrives: the board
+ * item is, moved by the session rather than by anybody dragging a card — which is why this
+ * listens on the workspace topic and reads again when a `work_item.*` event arrives: the board
  * changes while you are looking at it.
+ *
+ * Every column is a list of its own, a page at a time, and what narrows them (a view, a cycle, a
+ * module, words) is asked of the api: a project has more items than a page can hold, and what is
+ * not loaded is still there (ADR-0211).
  *
  * Moving a card by hand is a `<select>` rather than a drag, because a drag is a mouse and this
  * has to work on a phone (spec §4: every flow at 390 px).
  */
 
-type Board = ReturnType<typeof useBoard>["data"];
-type Item = NonNullable<Board>["items"][number];
+const ItemPanel = lazy(async () => ({ default: (await import("./item-panel.tsx")).ItemPanel }));
+const QueueBranch = lazy(async () => ({ default: (await import("./agents.tsx")).QueueBranch }));
+
+type Item = WorkItemRow;
 type State = Item["state"];
 
 function message(err: unknown): string {
   return err instanceof RequestFailed ? err.message : t("common.error");
-}
-
-function useBoard(workspaceId: string, projectId: string, viewId?: string) {
-  return useQuery(workItemsQuery(workspaceId, projectId, viewId));
 }
 
 /** The five layouts of §4, in the order the switcher offers them. */
@@ -55,36 +71,6 @@ type Layout = (typeof LAYOUTS)[number];
 
 function layoutOf(value: string | undefined): Layout {
   return LAYOUTS.includes(value as Layout) ? (value as Layout) : "board";
-}
-
-/**
- * What an event leaves out of date on a board: the items, or what a card knows of its session. An
- * agent that was asking and then failed leaves its item where it was, so no event names the item.
- */
-export function staleOnBoard(
-  envelope: Pick<WsServerEnvelope, "topic" | "type" | "payload">,
-  workspaceId: string,
-  projectId: string,
-): string[] | null {
-  if (envelope.topic !== `ws:${workspaceId}`) return null;
-  if (envelope.type.startsWith("work_item.")) return ["workspace", workspaceId, "work", projectId];
-  if (envelope.type !== "session.status") return null;
-  const { sessionId } = envelope.payload as { sessionId?: string };
-  return sessionId ? ["session", sessionId] : null;
-}
-
-/** The board changes while you are looking at it, because the sessions doing its items do. */
-function useLiveBoard(workspaceId: string, projectId: string) {
-  const queryClient = useQueryClient();
-  useEffect(() => {
-    if (!projectId) return;
-    const socket = getSocket();
-    socket.subscribe(`ws:${workspaceId}`);
-    return socket.onEvent((envelope) => {
-      const queryKey = staleOnBoard(envelope, workspaceId, projectId);
-      if (queryKey) void queryClient.invalidateQueries({ queryKey });
-    });
-  }, [queryClient, workspaceId, projectId]);
 }
 
 /** 1 urgent … 4 low; 0 has no badge at all (spec §4's quick-add writes these as `p1`). */
@@ -112,15 +98,25 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
   const chosen = search.project || projects[0]?.id || "";
   const layout = layoutOf(search.layout);
   useLiveBoard(props.workspaceId, chosen);
-  const board = useBoard(props.workspaceId, chosen, search.view);
-  // `?? []` inside a render makes a new array every time, and the panel below is memoised on
-  // these: an unstable identity there is a render loop.
-  const cyclesData = useQuery(cyclesQuery(props.workspaceId, chosen)).data?.cycles;
-  const modulesData = useQuery(modulesQuery(props.workspaceId, chosen)).data?.modules;
-  const cycles = useMemo(() => cyclesData ?? [], [cyclesData]);
-  const modules = useMemo(() => modulesData ?? [], [modulesData]);
+  const { view, cycle: cycleId, module: moduleId, q } = search;
+  // The sidebar narrows the board without changing what it is: a cycle and a module are filters
+  // on top of whatever view is open (task 3.26), and so are words.
+  const filter = useMemo<WorkFilter>(
+    () => ({
+      ...(view ? { view } : {}),
+      ...(cycleId ? { cycle: cycleId } : {}),
+      ...(moduleId ? { module: moduleId } : {}),
+      ...(q ? { q } : {}),
+    }),
+    [view, cycleId, moduleId, q],
+  );
+  const board = useQuery(workBoardQuery(props.workspaceId, chosen, filter));
+  const cycles = useQuery(cyclesQuery(props.workspaceId, chosen)).data?.cycles ?? [];
+  const modules = useQuery(modulesQuery(props.workspaceId, chosen)).data?.modules ?? [];
   const views = useQuery(viewsQuery(props.workspaceId, chosen)).data?.views ?? [];
-  const intake = useQuery(intakeQuery(props.workspaceId, chosen)).data?.items ?? [];
+  const intake = useInfiniteQuery(intakeQuery(props.workspaceId, chosen));
+  const me = useQuery(meQuery).data;
+  const people = usePeople(props.workspaceId);
   const queryClient = useQueryClient();
 
   // Stable while the URL is: the panel below is memoised on it, and a new closure every render
@@ -135,20 +131,9 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
     [navigate, search, props.workspaceSlug],
   );
 
-  // The sidebar narrows the board without changing what it is: a cycle and a module are filters
-  // on top of whatever view is open (task 3.26).
-  const rows = board.data?.items;
-  const all = useMemo(() => rows ?? [], [rows]);
-  const items = useMemo(
-    () =>
-      all.filter(
-        (item) =>
-          (!search.cycle || item.cycle_id === search.cycle) &&
-          (!search.module || item.module_id === search.module),
-      ),
-    [all, search.cycle, search.module],
-  );
-  const open = items.find((item) => item.id === search.item) ?? null;
+  // Read by its own id, not looked for among the rows: a sub-item, a relation or a link can be to an
+  // item that no list on this page holds.
+  const opened = useQuery(workItemQuery(search.item ?? ""));
   const stateList = board.data?.states;
   const states = useMemo(() => stateList ?? [], [stateList]);
 
@@ -164,64 +149,65 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
               params: { path: { id: input.id } },
             }),
       ),
+    onSuccess: (item) => refreshWork(queryClient, props.workspaceId, item),
+  });
+  const forget = useMutation({
+    mutationFn: async (id: string) =>
+      unwrap(await api.DELETE("/api/views/{id}", { params: { path: { id } } })),
     onSuccess: () => {
+      go({ view: undefined });
       void queryClient.invalidateQueries({
-        queryKey: ["workspace", props.workspaceId, "intake", chosen],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["workspace", props.workspaceId, "work", chosen],
+        queryKey: viewsQuery(props.workspaceId, chosen).queryKey,
       });
     },
   });
 
   // The item somebody opened goes in the shell's panel, which is where §4 puts it. Memoised on
   // what it draws, so the effect below runs when the item changes and not on every render.
-  const panel = useMemo(
-    () =>
-      open
-        ? {
-            title: open.identifier,
-            content: (
-              <ItemPanel
-                item={open}
-                workspaceId={props.workspaceId}
-                projectId={chosen}
-                cycles={cycles}
-                modules={modules}
-                states={states}
-                resolve={(identifier) =>
-                  all.find((one) => one.identifier.toUpperCase() === identifier.toUpperCase())
-                }
-                onOpen={(item) => go({ item: item.id })}
-                onClose={() => go({ item: undefined })}
-              />
-            ),
-          }
-        : null,
-    [open, chosen, cycles, modules, states, all, go, props.workspaceId],
-  );
+  const { data: item, error: missing } = opened;
+  const panel = useMemo(() => {
+    if (!search.item) return null;
+    const waiting = (
+      <p role="status" className="p-4 text-sm text-fg-muted">
+        {missing ? message(missing) : t("common.loading")}
+      </p>
+    );
+    return {
+      title: item?.identifier ?? t("work.item"),
+      content: item ? (
+        <Suspense fallback={waiting}>
+          <ItemPanel
+            item={item}
+            workspaceId={props.workspaceId}
+            states={states}
+            onOpen={(other) => go({ item: other.id })}
+            onClose={() => go({ item: undefined })}
+          />
+        </Suspense>
+      ) : (
+        waiting
+      ),
+    };
+  }, [search.item, item, missing, states, go, props.workspaceId]);
 
   useEffect(() => {
     setPanel(panel);
     return () => setPanel(null);
   }, [panel, setPanel]);
 
-  // Opening an item shows the panel, once per item: the person can still fold it away with ⌘.
-  // and it stays away until they open another one (the same rule Code mode's sessions follow).
-  const shownFor = useRef<string | null>(null);
-  useEffect(() => {
-    const id = open?.id ?? null;
-    if (!id) {
-      shownFor.current = null;
-      return;
-    }
-    if (shownFor.current === id) return;
-    shownFor.current = id;
+  const show = () =>
     // On a phone the panel is a sheet over the page, the way Code mode's session pane is.
     shell.onStateChange(
       mobile ? { ...shell.state, mobileSheet: "panel" } : { ...shell.state, panelOpen: true },
     );
-  }, [open, mobile, shell]);
+  // Opening an item shows the panel, once per item: the person can still fold it away with ⌘.
+  // and it stays away until they open one again (the same rule Code mode's sessions follow).
+  const shownFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (shownFor.current === (search.item ?? null)) return;
+    shownFor.current = search.item ?? null;
+    if (search.item) show();
+  });
 
   if (projects.length === 0) {
     return (
@@ -233,7 +219,8 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
     );
   }
 
-  const onOpen = (item: WorkItemRow) => go({ item: item.id });
+  // The one the URL has already is only folded away.
+  const onOpen = (one: { id: string }) => (one.id === search.item ? show() : go({ item: one.id }));
   const cycle = cycles.find((one) => one.id === search.cycle) ?? null;
 
   return (
@@ -291,47 +278,74 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
             }}
           >
             <option value="">{t("work.view.none")}</option>
-            {views.map((view) => (
-              <option key={view.id} value={view.id}>
-                {view.name}
+            {views.map((one) => (
+              <option key={one.id} value={one.id}>
+                {one.name}
               </option>
             ))}
           </select>
         </label>
+        {views.some((one) => one.id === view && one.owner_id === me?.id) ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={forget.isPending}
+            onClick={() => view && forget.mutate(view)}
+          >
+            {t("work.view.delete")}
+          </Button>
+        ) : null}
+
+        <Find key={q ?? ""} q={q ?? ""} onFind={(words) => go({ q: words || undefined })} />
 
         <SaveView
           workspaceId={props.workspaceId}
           projectId={chosen}
           layout={layout}
-          {...(search.cycle ? { cycleId: search.cycle } : {})}
-          {...(search.module ? { moduleId: search.module } : {})}
+          of={board.data?.view}
+          filter={filter}
         />
       </div>
 
-      <AddItem workspaceId={props.workspaceId} projectId={chosen} />
+      <AddItem
+        key={chosen}
+        workspaceId={props.workspaceId}
+        projectId={chosen}
+        cycleId={cycle && cycle.status !== "closed" ? cycle.id : undefined}
+        moduleId={moduleId}
+        onOpen={onOpen}
+      />
 
-      {cycle ? (
-        <Burndown workspaceId={props.workspaceId} cycleId={cycle.id} cycleName={cycle.name} />
-      ) : null}
+      {cycle ? <Burndown key={cycle.id} workspaceId={props.workspaceId} cycle={cycle} /> : null}
 
       {search.intake === "1" ? (
         <section aria-label={t("work.intake")} className="flex flex-col gap-2">
           <h3 className="text-sm font-medium">
-            {t("work.intake")} · {t("work.intake.waiting", { count: intake.length })}
+            {t("work.intake")} ·{" "}
+            {t("work.intake.waiting", { count: intake.data?.pages.at(-1)?.total ?? 0 })}
           </h3>
           <IntakeQueue
-            items={intake}
+            items={rowsOf(intake.data)}
             busy={triage.isPending}
             onAccept={(item) => triage.mutate({ id: item.id, decision: "accept" })}
             onDecline={(item) => triage.mutate({ id: item.id, decision: "decline" })}
             onOpen={onOpen}
           />
+          <ShowMore query={intake} />
+          {triage.error ? (
+            <p role="alert" className="text-sm text-danger">
+              {message(triage.error)}
+            </p>
+          ) : null}
         </section>
       ) : null}
 
-      {board.data && items.length === 0 ? (
-        <p className="text-sm text-fg-muted">{t("work.empty")}</p>
+      {board.error ? (
+        <p role="alert" className="text-sm text-danger">
+          {message(board.error)}
+        </p>
       ) : null}
+      {board.data?.total === 0 ? <p className="text-sm text-fg-muted">{t("work.empty")}</p> : null}
 
       {layout === "board" ? (
         // Columns scroll sideways on a phone and sit side by side on a desk.
@@ -344,8 +358,9 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
             <Column
               key={state}
               state={state}
-              items={items.filter((item) => item.state === state)}
+              filter={filter}
               states={states}
+              people={people}
               workspaceId={props.workspaceId}
               workspaceSlug={props.workspaceSlug}
               projectId={chosen}
@@ -353,36 +368,69 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
             />
           ))}
         </div>
-      ) : null}
-      {layout === "list" ? <ListView items={items} onOpen={onOpen} /> : null}
-      {layout === "calendar" ? <CalendarView items={items} onOpen={onOpen} /> : null}
-      {layout === "timeline" ? <TimelineView items={items} onOpen={onOpen} /> : null}
-      {layout === "spreadsheet" ? (
-        <SpreadsheetView
-          items={items}
-          {...(board.data?.view?.display.properties
-            ? { properties: board.data.view.display.properties }
-            : {})}
+      ) : (
+        <ItemsView
+          key={layout}
+          layout={layout}
+          workspaceId={props.workspaceId}
+          projectId={chosen}
+          filter={filter}
+          properties={board.data?.view?.display.properties}
           cycles={cycles}
           modules={modules}
+          people={people}
+          month={search.month}
+          onMonth={(month) => go({ month })}
           onOpen={onOpen}
         />
-      ) : null}
+      )}
     </section>
+  );
+}
+
+/** Words that narrow what is on screen, or the `KEY-123` of one item. */
+function Find(props: { q: string; onFind: (words: string) => void }) {
+  return (
+    <search>
+      <form
+        className="flex items-end gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          props.onFind(String(new FormData(event.currentTarget).get("q") ?? "").trim());
+        }}
+      >
+        <Input
+          type="search"
+          name="q"
+          aria-label={t("work.find")}
+          placeholder={t("work.find.hint")}
+          defaultValue={props.q}
+          maxLength={200}
+          // Emptied, by hand or with its own cross, there is nothing left to look for.
+          onChange={(event) => {
+            if (!event.currentTarget.value && props.q) props.onFind("");
+          }}
+        />
+        <Button type="submit" size="sm">
+          {t("work.find")}
+        </Button>
+      </form>
+    </search>
   );
 }
 
 /**
  * Saving what you are looking at (spec §4 "saved views with filters and display properties"): the
- * layout, and whatever the sidebar has narrowed the board to. Shared by default is wrong — a view
+ * layout, and whatever the board is narrowed to. Shared by default is wrong — a view
  * is somebody's way of looking at the work before it is the team's.
  */
 function SaveView(props: {
   workspaceId: string;
   projectId: string;
   layout: Layout;
-  cycleId?: string;
-  moduleId?: string;
+  /** The view that is open, which what is on screen is already narrowed by. */
+  of?: SavedViewRow | undefined;
+  filter: WorkFilter;
 }) {
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
@@ -397,10 +445,12 @@ function SaveView(props: {
             project_id: props.projectId,
             layout: props.layout,
             filters: {
-              ...(props.cycleId ? { cycleId: props.cycleId } : {}),
-              ...(props.moduleId ? { moduleId: props.moduleId } : {}),
+              ...props.of?.filters,
+              ...(props.filter.cycle ? { cycleId: props.filter.cycle } : {}),
+              ...(props.filter.module ? { moduleId: props.filter.module } : {}),
+              ...(props.filter.q ? { search: props.filter.q } : {}),
             },
-            display: {},
+            display: props.of?.display ?? {},
             shared: input.shared,
           },
         }),
@@ -447,32 +497,34 @@ function SaveView(props: {
 
 function Column(props: {
   state: State;
-  items: Item[];
+  filter: WorkFilter;
   states: State[];
+  people: Person[];
   workspaceId: string;
   workspaceSlug: string;
   projectId: string;
   onOpen: (item: Item) => void;
 }) {
+  const filter = { ...props.filter, state: props.state };
+  const query = useInfiniteQuery(workItemsQuery(props.workspaceId, props.projectId, filter));
+  const count = query.data?.pages.at(-1)?.total ?? 0;
   return (
     <section
-      aria-label={t("work.column", {
-        state: t(`work.state.${props.state}`),
-        count: props.items.length,
-      })}
+      aria-label={t("work.column", { state: t(`work.state.${props.state}`), count })}
       className="flex w-64 shrink-0 flex-col gap-2"
     >
       <h3 className="flex items-center gap-2 text-sm font-medium">
         {t(`work.state.${props.state}`)}
-        <span className="text-fg-muted">{props.items.length}</span>
+        <span className="text-fg-muted">{count}</span>
       </h3>
       {/* A column scrolls on its own, so a long backlog does not stretch the page. */}
       <ul className="flex max-h-[70vh] flex-col gap-2 overflow-y-auto">
-        {props.items.map((item) => (
+        {rowsOf(query.data).map((item) => (
           <li key={item.id}>
             <Card
               item={item}
               states={props.states}
+              who={assigneeName(props.people, item)}
               workspaceId={props.workspaceId}
               workspaceSlug={props.workspaceSlug}
               projectId={props.projectId}
@@ -481,6 +533,7 @@ function Column(props: {
           </li>
         ))}
       </ul>
+      <ShowMore query={query} />
     </section>
   );
 }
@@ -525,6 +578,8 @@ function Cost(props: { item: Item }) {
 export function Card(props: {
   item: Item;
   states: State[];
+  /** The name of whoever it is for. */
+  who?: string | undefined;
   workspaceId: string;
   workspaceSlug: string;
   projectId: string;
@@ -532,10 +587,7 @@ export function Card(props: {
 }) {
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
-  const refresh = () =>
-    queryClient.invalidateQueries({
-      queryKey: ["workspace", props.workspaceId, "work", props.projectId],
-    });
+  const refresh = () => refreshWork(queryClient, props.workspaceId, props.item);
 
   const move = useMutation({
     mutationFn: async (state: State) =>
@@ -547,7 +599,7 @@ export function Card(props: {
       ),
     onSuccess: () => {
       setError(null);
-      void refresh();
+      refresh();
     },
     onError: (err) => setError(message(err)),
   });
@@ -562,7 +614,7 @@ export function Card(props: {
       ),
     onSuccess: () => {
       setError(null);
-      void refresh();
+      refresh();
     },
     onError: (err) => setError(message(err)),
   });
@@ -598,6 +650,14 @@ export function Card(props: {
         ) : null}
       </div>
       <p className="text-sm">{props.item.title}</p>
+      {props.who || props.item.labels.length > 0 ? (
+        <p className="flex flex-wrap items-center gap-2 text-sm text-fg-muted">
+          {props.who ? <span>{props.who}</span> : null}
+          {props.item.labels.map((label) => (
+            <Badge key={label}>{label}</Badge>
+          ))}
+        </p>
+      ) : null}
       <Uncommitted item={props.item} />
 
       {props.item.session_id ? (
@@ -646,49 +706,12 @@ export function Card(props: {
           {hand.isPending ? t("work.handing") : t("work.hand")}
         </Button>
       )}
+      {props.item.state === "in_review" ? (
+        <Suspense fallback={null}>
+          <QueueBranch workspaceId={props.workspaceId} item={props.item} />
+        </Suspense>
+      ) : null}
       {error ? <p className="text-sm text-danger">{error}</p> : null}
     </article>
-  );
-}
-
-function AddItem(props: { workspaceId: string; projectId: string }) {
-  const queryClient = useQueryClient();
-  const [error, setError] = useState<string | null>(null);
-  const add = useMutation({
-    mutationFn: async (title: string) =>
-      unwrap(
-        await api.POST("/api/workspaces/{ws}/projects/{project}/work-items", {
-          params: { path: { ws: props.workspaceId, project: props.projectId } },
-          body: { title },
-        }),
-      ),
-    onSuccess: () => {
-      setError(null);
-      void queryClient.invalidateQueries({
-        queryKey: ["workspace", props.workspaceId, "work", props.projectId],
-      });
-    },
-    onError: (err) => setError(message(err)),
-  });
-
-  function onSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const title = String(new FormData(form).get("title") ?? "").trim();
-    if (!title || !props.projectId) return;
-    add.mutate(title, { onSuccess: () => form.reset() });
-  }
-
-  return (
-    <form onSubmit={onSubmit} className="flex max-w-lg items-end gap-2">
-      <Field id="work-title" label={t("work.title")} error={error}>
-        {(control) => (
-          <Input {...control} name="title" required maxLength={300} autoComplete="off" />
-        )}
-      </Field>
-      <Button type="submit" variant="primary" disabled={add.isPending}>
-        {t("work.add")}
-      </Button>
-    </form>
   );
 }

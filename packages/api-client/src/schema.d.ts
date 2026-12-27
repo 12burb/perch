@@ -13103,10 +13103,12 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** This project's races, newest first */
+        /** This project's races, newest first; or the ones run on one work item */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    work_item_id?: string;
+                };
                 header?: never;
                 path: {
                     ws: string;
