@@ -78,6 +78,12 @@ const rawEnvSchema = z.object({
   PERCH_OIDC_ISSUER: z.url().optional(),
   PERCH_OIDC_CLIENT_ID: z.string().optional(),
   PERCH_OIDC_CLIENT_SECRET: z.string().optional(),
+  /**
+   * Whether somebody who signs in through the provider joins the account that has their address
+   * already (ADR-0224). Only where the provider alone says who has which address; off, the owner of
+   * the account connects the two from Settings, Security.
+   */
+  PERCH_OIDC_LINK_BY_EMAIL: onOff.default(false),
   PERCH_ALLOW_LOOPBACK_REDIRECTS: onOff.optional(),
   /**
    * Whether a URL a member supplies (a connection's API base or MCP server, a brain's base URL, a
@@ -193,7 +199,9 @@ export type Env = {
   logPretty: boolean;
   /** Whether pages on WEB_DEV_PORT are Perch's own: only when Perch itself is being developed. */
   webDev: boolean;
-  oidc: { issuer: string; clientId: string; clientSecret: string } | undefined;
+  oidc:
+    | { issuer: string; clientId: string; clientSecret: string; linkByEmail: boolean }
+    | undefined;
   allowLoopbackRedirects: boolean;
   /** Member-supplied URLs may reach private addresses (ADR-0173). */
   outboundAllowPrivate: boolean;
@@ -329,6 +337,7 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
           issuer: raw.PERCH_OIDC_ISSUER,
           clientId: raw.PERCH_OIDC_CLIENT_ID,
           clientSecret: raw.PERCH_OIDC_CLIENT_SECRET,
+          linkByEmail: raw.PERCH_OIDC_LINK_BY_EMAIL,
         }
       : undefined;
   return {

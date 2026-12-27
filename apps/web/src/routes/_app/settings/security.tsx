@@ -2,12 +2,17 @@ import { Button, Field, Input, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
+import { SingleSignOn } from "../../../components/single-sign-on.tsx";
 import { api, RequestFailed, unwrap } from "../../../lib/api.ts";
 import { passkeyAuth } from "../../../lib/passkeys.ts";
+import { ssoSearch } from "../../../lib/sign-in-errors.ts";
 import { useAppShell } from "../../../shell/app-shell.tsx";
 import { ModePage } from "../../../shell/mode-page.tsx";
 
-export const Route = createFileRoute("/_app/settings/security")({ component: SecuritySettings });
+export const Route = createFileRoute("/_app/settings/security")({
+  validateSearch: ssoSearch,
+  component: SecuritySettings,
+});
 
 /**
  * Every scope an api token can carry (spec §7.1). The narrow ones are what an agent on the MCP
@@ -27,10 +32,12 @@ type Scope = (typeof SCOPES)[number];
 
 function SecuritySettings() {
   const { shell } = useAppShell();
+  const search = Route.useSearch();
   return (
     <ModePage title={t("settings.security")} shell={shell}>
       <div className="flex flex-col gap-8 p-4">
         <Passkeys />
+        <SingleSignOn {...search} />
         <Tokens />
         <ConnectAnAgent />
       </div>

@@ -49,6 +49,56 @@ async function signUp(name: string, email: string, password = "correct horse bat
   return cookiesFrom(res);
 }
 
+type Person = { sub: string; email: string; email_verified: boolean; name: string };
+const kimi: Person = {
+  sub: "oidc-user-1",
+  email: "kimi@example.test",
+  email_verified: true,
+  name: "Kimi",
+};
+
+/**
+ * Single sign-on from the button to the provider and back, and its last answer: a session, or a
+ * redirect that says why not. Signed in with `cookie`, it connects the provider to that account.
+ */
+async function throughProvider(
+  person: Person,
+  options: { cookie?: string; app?: Booted } = {},
+): Promise<Response> {
+  const app = options.app ?? booted;
+  const ask = (path: string, init: RequestInit & { headers: Record<string, string> }) =>
+    app.app.request(`${BASE}${path}`, init);
+  // Both tokens it signs, the access token and then the id token: a provider says the same person
+  // in its id token and its userinfo, and better-auth refuses one that does not.
+  const sign = (token: MutableToken) => Object.assign(token.payload, person);
+  oidc.service.once(Events.BeforeTokenSigning, (token: MutableToken) => {
+    sign(token);
+    oidc.service.once(Events.BeforeTokenSigning, sign);
+  });
+  oidc.service.once(Events.BeforeUserinfo, (userInfo) => {
+    userInfo.body = { ...person };
+  });
+  const start = await ask(options.cookie ? "/api/auth/link-social" : "/api/auth/sign-in/social", {
+    method: "POST",
+    headers: {
+      origin: BASE,
+      "content-type": "application/json",
+      ...(options.cookie ? { cookie: options.cookie } : {}),
+    },
+    body: JSON.stringify({
+      provider: "oidc",
+      callbackURL: "/",
+      errorCallbackURL: options.cookie ? "/settings/security" : "/sign-in",
+    }),
+  });
+  expect(start.status).toBe(200);
+  const { url } = (await start.json()) as { url: string };
+  const authorize = await fetch(url, { redirect: "manual" });
+  const location = new URL(authorize.headers.get("location") ?? "");
+  const cookie = [cookiesFrom(start), options.cookie].filter(Boolean).join("; ");
+  return ask(`${location.pathname}${location.search}`, { headers: { cookie } });
+}
+
 beforeAll(async () => {
   oidc = new OAuth2Server();
   await oidc.issuer.keys.generate("RS256");
@@ -251,36 +301,7 @@ describe("auth (task 0.8)", () => {
   });
 
   test("generic OIDC (PERCH_OIDC_*): discovery → PKCE → callback → session with a profile row", async () => {
-    // Both tokens it signs, the access token and then the id token: a provider says the same person
-    // in its id token and its userinfo, and better-auth refuses one that does not.
-    const asKimi = (token: MutableToken) => {
-      token.payload.sub = "oidc-user-1";
-      token.payload.email = "kimi@example.test";
-      token.payload.email_verified = true;
-      token.payload.name = "Kimi";
-    };
-    oidc.service.once(Events.BeforeTokenSigning, (token: MutableToken) => {
-      asKimi(token);
-      oidc.service.once(Events.BeforeTokenSigning, asKimi);
-    });
-    oidc.service.once(Events.BeforeUserinfo, (userInfo) => {
-      userInfo.body = {
-        sub: "oidc-user-1",
-        email: "kimi@example.test",
-        email_verified: true,
-        name: "Kimi",
-      };
-    });
-    const start = await call("/api/auth/sign-in/social", {
-      method: "POST",
-      json: { provider: "oidc", callbackURL: "/" },
-    });
-    expect(start.status).toBe(200);
-    const { url } = (await start.json()) as { url: string };
-    const stateCookie = cookiesFrom(start);
-    const authorize = await fetch(url, { redirect: "manual" });
-    const location = new URL(authorize.headers.get("location") ?? "");
-    const callback = await call(`${location.pathname}${location.search}`, { cookie: stateCookie });
+    const callback = await throughProvider(kimi);
     expect(callback.status).toBe(302);
     const me = await call("/api/me", { cookie: cookiesFrom(callback) });
     expect(me.status).toBe(200);
@@ -289,6 +310,90 @@ describe("auth (task 0.8)", () => {
     expect(body.handle).toBe("kimi");
     expect(body.name).toBe("Kimi");
   });
+});
+
+describe("single sign-on and an account that is there already", () => {
+  const admin: Person = {
+    sub: "oidc-admin",
+    email: TEST_ADMIN.email,
+    email_verified: true,
+    name: "Instance Admin",
+  };
+
+  async function meOf(cookie: string, app: Booted = booted) {
+    const me = await app.app.request(`${BASE}/api/me`, { headers: { cookie } });
+    return (await me.json()) as { id: string };
+  }
+
+  async function signIn(app: Booted): Promise<string> {
+    const res = await app.app.request(`${BASE}/api/auth/sign-in/email`, {
+      method: "POST",
+      headers: { origin: BASE, "content-type": "application/json" },
+      body: JSON.stringify({ email: TEST_ADMIN.email, password: TEST_ADMIN.password }),
+    });
+    expect(res.status).toBe(200);
+    return cookiesFrom(res);
+  }
+
+  const oidcEnv = () => ({
+    PERCH_OIDC_ISSUER: oidc.issuer.url ?? "",
+    PERCH_OIDC_CLIENT_ID: "perch",
+    PERCH_OIDC_CLIENT_SECRET: "perch-secret",
+  });
+
+  test("is refused with a reason on Perch's own page, until its owner connects the two", async () => {
+    const refused = await throughProvider(admin);
+    expect(refused.headers.get("location")).toBe("/sign-in?error=account_not_linked");
+    expect(cookiesFrom(refused)).not.toContain("session_token");
+
+    const password = await signIn(booted);
+    const linked = await throughProvider(admin, { cookie: password });
+    expect(linked.headers.get("location")).toBe("/");
+
+    const signedIn = await throughProvider(admin);
+    expect(signedIn.headers.get("location")).toBe("/");
+    expect((await meOf(cookiesFrom(signedIn))).id).toBe((await meOf(password)).id);
+  });
+
+  test("somebody else's address cannot be connected", async () => {
+    const other = { ...admin, sub: "oidc-other", email: "other@example.test" };
+    const refused = await throughProvider(other, { cookie: await signIn(booted) });
+    expect(refused.headers.get("location")).toContain("/settings/security?error=");
+  });
+
+  test("an instance that trusts its provider joins them by an address the provider vouches for", async () => {
+    const app = await bootTestApp({ ...oidcEnv(), PERCH_OIDC_LINK_BY_EMAIL: "on" });
+    try {
+      const unverified = await throughProvider({ ...admin, email_verified: false }, { app });
+      expect(unverified.headers.get("location")).toBe("/sign-in?error=account_not_linked");
+      const joined = await throughProvider(admin, { app });
+      expect(joined.headers.get("location")).toBe("/");
+      const mine = await meOf(cookiesFrom(joined), app);
+      expect(mine.id).toBe((await meOf(await signIn(app), app)).id);
+    } finally {
+      await app.close();
+    }
+  }, 60_000);
+
+  test("before setup nobody comes in through the provider either", async () => {
+    const app = await bootTestApp(oidcEnv(), { setup: false });
+    try {
+      const start = await app.app.request(`${BASE}/api/auth/sign-in/social`, {
+        method: "POST",
+        headers: { origin: BASE, "content-type": "application/json" },
+        body: JSON.stringify({ provider: "oidc", callbackURL: "/" }),
+      });
+      expect(start.status).toBe(403);
+      const callback = await app.app.request(`${BASE}/api/auth/callback/oidc?code=x&state=y`);
+      expect(callback.status).toBe(403);
+      for (const res of [start, callback]) {
+        const body = errorResponseSchema.parse(await res.json());
+        expect(body.error.details?.reason).toBe("setup_required");
+      }
+    } finally {
+      await app.close();
+    }
+  }, 60_000);
 });
 
 describe("a database that went away takes no token to the log (spec §1.6)", () => {

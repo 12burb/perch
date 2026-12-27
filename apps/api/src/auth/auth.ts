@@ -12,7 +12,7 @@ import type { Logger } from "pino";
 import type { Env } from "../env.ts";
 import { MAIL, mailerFor } from "../mail.ts";
 import { ensureProfile } from "../services/users.ts";
-import { trustedOrigins } from "./edge.ts";
+import { ownOriginOf, trustedOrigins } from "./edge.ts";
 
 export type CreateAuthOptions = {
   env: Env;
@@ -25,6 +25,10 @@ export type CreateAuthOptions = {
   onSessionEnded?: (id: string) => void;
 };
 
+function viewOf(request: Request) {
+  return { header: (name: string) => request.headers.get(name) ?? undefined, url: request.url };
+}
+
 export function createAuth(options: CreateAuthOptions) {
   const { env, db, log } = options;
   const origin = new URL(env.publicUrl);
@@ -36,7 +40,12 @@ export function createAuth(options: CreateAuthOptions) {
     basePath: "/api/auth",
     secret: env.sessionSecret,
     database: drizzleAdapter(db.db, { provider: "pg", schema: authSchema }),
-    trustedOrigins: [...trustedOrigins(env)],
+    // The same answer the edge gives for writes and sockets: a name Perch is reached by can be
+    // signed in to. (Without a request, better-auth asks for the ones that never change.)
+    trustedOrigins: (request) => {
+      const own = request && ownOriginOf(viewOf(request), env);
+      return own ? [...trustedOrigins(env), own] : [...trustedOrigins(env)];
+    },
     logger: {
       disabled: env.logLevel === "silent",
       disableColors: true,
@@ -46,6 +55,8 @@ export function createAuth(options: CreateAuthOptions) {
         log[level](fields, `[better-auth] ${message}`);
       },
     },
+    // On in the tests too, which better-auth would otherwise leave it out of.
+    advanced: { disableOriginCheck: false },
     // What it did not expect is thrown on to Perch's own error handler, which logs it like any other;
     // left to itself its router prints the error as it came, beside the log and its redaction.
     onAPIError: { throw: true },
@@ -61,6 +72,14 @@ export function createAuth(options: CreateAuthOptions) {
     },
     session: {
       cookieCache: { enabled: true, maxAge: 5 * 60 },
+    },
+    account: {
+      accountLinking: {
+        // Signing in through the provider joins an account that is there already when the provider
+        // says the address is verified and this instance takes its word for it. The provider is no
+        // `trustedProviders` entry: that would join on an address it does not vouch for.
+        requireLocalEmailVerified: !env.oidc?.linkByEmail,
+      },
     },
     ...(env.authRateLimit ? { rateLimit: { enabled: true } } : {}),
     databaseHooks: {

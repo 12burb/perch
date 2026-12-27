@@ -8,9 +8,10 @@ import { useInstance } from "../lib/instance.ts";
 import { passkeyAuth } from "../lib/passkeys.ts";
 import { instanceQuery } from "../lib/queries.ts";
 import { redirectSearch } from "../lib/redirect.ts";
+import { signInFailure, ssoFailure, ssoSearch } from "../lib/sign-in-errors.ts";
 
 export const Route = createFileRoute("/sign-in")({
-  validateSearch: redirectSearch,
+  validateSearch: (search) => ({ ...redirectSearch(search), ...ssoSearch(search) }),
   beforeLoad: async ({ context }) => {
     const instance = await context.queryClient.ensureQueryData(instanceQuery);
     if (!instance.setup_complete) throw redirect({ to: "/setup" });
@@ -19,9 +20,10 @@ export const Route = createFileRoute("/sign-in")({
 });
 
 function SignIn() {
-  const { redirect } = Route.useSearch();
+  const { redirect, error: ssoError } = Route.useSearch();
   const instance = useInstance();
   const [error, setError] = useState<string | null>(null);
+  const [ssoFailed, setSsoFailed] = useState(ssoError ? ssoFailure(ssoError) : null);
   const [busy, setBusy] = useState(false);
   const destination = redirect ?? "/";
 
@@ -35,7 +37,7 @@ function SignIn() {
     });
     setBusy(false);
     if (result.error) {
-      setError(t("auth.invalidCredentials"));
+      setError(signInFailure(result.error.status, instance.data?.public_url));
       return;
     }
     // A full load: nothing a previous person left in this tab's memory is shown to this one.
@@ -56,7 +58,13 @@ function SignIn() {
 
   async function withOidc() {
     // Generic OIDC providers ride the social sign-in route in better-auth 1.7 (ADR-0034).
-    await authClient.signIn.social({ provider: "oidc", callbackURL: destination });
+    const back = new URLSearchParams(redirect ? { redirect } : {});
+    const result = await authClient.signIn.social({
+      provider: "oidc",
+      callbackURL: destination,
+      errorCallbackURL: redirect ? `/sign-in?${back}` : "/sign-in",
+    });
+    if (result.error) setSsoFailed(ssoFailure(""));
   }
 
   return (
@@ -97,6 +105,11 @@ function SignIn() {
             <Button variant="secondary" size="lg" onClick={withOidc} disabled={busy}>
               {t("auth.withOidc")}
             </Button>
+          ) : null}
+          {ssoFailed ? (
+            <p role="alert" className="text-sm text-danger">
+              {ssoFailed}
+            </p>
           ) : null}
         </div>
         <p className="mt-4 text-sm text-fg-muted">

@@ -120,13 +120,18 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
     return c.json(error.toBody(c.get("requestId") ?? "unknown"), 404);
   });
 
-  // Nobody signs up before the setup wizard has created the admin (ADR-0057).
-  app.post("/api/auth/sign-up/*", async (_c, next) => {
-    if (!(await isSetupComplete(deps.db.db))) {
-      throw PerchError.forbidden("complete setup before signing up", { reason: "setup_required" });
-    }
-    await next();
-  });
+  // Nobody has an account before the setup wizard has created the admin (ADR-0057), by whichever
+  // road: signing in through the provider makes one as signing up does.
+  for (const road of ["sign-up", "sign-in", "callback"]) {
+    app.on(["GET", "POST"], `/api/auth/${road}/*`, async (_c, next) => {
+      if (!(await isSetupComplete(deps.db.db))) {
+        throw PerchError.forbidden("complete setup before signing up", {
+          reason: "setup_required",
+        });
+      }
+      await next();
+    });
+  }
   // better-auth owns /api/auth/* (spec §7.1); everything else resolves the caller first.
   // Its per-address limits see the address resolved at the edge, not a header a caller wrote.
   app.on(["GET", "POST"], "/api/auth/*", (c) => deps.auth.handler(withResolvedClient(c)));

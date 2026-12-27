@@ -153,9 +153,22 @@ the others for that address, and an invite never gives more than its sender coul
   listener does not, and the preview listener refuses Perch's own address. That
   keeps a DNS-rebinding page away from an instance on a private network; add any other name the
   instance is really reached by to `PERCH_ALLOWED_HOSTS`.
-- **Origins.** A state-changing request or a WebSocket upgrade that the session cookie
-  authenticates must come from the public URL's origin (under `bun run dev`, also Perch's own Vite dev
-  server's). Scripts and SDKs use an api token as `Authorization: Bearer`, which this does not affect.
+- **Origins.** Signing in, a state-changing request and a WebSocket upgrade that the session cookie
+  authenticates must come from Perch's own pages: those at the public URL, and those at the very name and
+  port the request was addressed to when that is `localhost`, an IP address or a listed name (under
+  `bun run dev`, also Perch's own Vite dev server's). The preview domain is never one of them. Scripts and
+  SDKs use an api token as `Authorization: Bearer`, which this does not affect.
+- **What a second name can do.** People sign in there with their password and have a session of its own.
+  With an `https://` public URL the session cookie is only kept on https, so the second name needs TLS
+  as well. Passkeys, single sign-on and the links in mail belong to the public URL.
+- **Single sign-on.** Set `PERCH_OIDC_ISSUER`, `PERCH_OIDC_CLIENT_ID` and `PERCH_OIDC_CLIENT_SECRET`,
+  with `<public URL>/api/auth/callback/oidc` as the redirect address at the provider. Nobody comes in
+  that way before the setup wizard has run. Somebody new gets an account. Somebody whose address has an
+  account already, the admin first of all, signs in to it with its password once and connects the two
+  under **Settings → Security**. `PERCH_OIDC_LINK_BY_EMAIL=on` does that by itself when the provider says
+  the address is verified. Turn it on only when your provider alone decides who has which address, and
+  look at who is there first: anybody can sign up with a password under an address that is not theirs, and
+  an account made that way would then be shared with the person the address belongs to.
 
 ## Laptop mode: the same product, no Docker
 
