@@ -469,7 +469,9 @@ it: `webhook-id`, `webhook-timestamp`, and `webhook-signature: v1,<base64>`, an 
 apart. Every try has the same `webhook-id`, so that is what to know a repeat by; order is not promised. A
 redirect counts as a failure and is not followed. An endpoint is switched off when five events in a row
 could not be delivered, when a thousand are waiting for it, or when it answers `410`; `enabled` and
-`last_error` in the list say so, and `PATCH {enabled: true}` starts it again. `webhook.delivered` and
+`last_error` in the list say so, and `PATCH {enabled: true}` starts it again, with what happens from then on:
+what was waiting when it went off is dropped. One that cannot be reached at all is left alone for a minute at
+a time, so that it does not hold up the others. `webhook.delivered` and
 `webhook.failed` are in the audit log with the endpoint's origin, never its whole address.
 
 **Where to**: a public address over https. In laptop mode, or with `PERCH_OUTBOUND_ALLOW_PRIVATE=on`,

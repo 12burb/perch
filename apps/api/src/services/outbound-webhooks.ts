@@ -23,6 +23,7 @@ import {
 } from "../net/outbound.ts";
 import {
   deleteOutboundWebhook,
+  dropDeliveries,
   getOutboundWebhook,
   insertOutboundWebhook,
   listOutboundWebhooks,
@@ -69,6 +70,11 @@ export const OUTBOUND_GIVE_UPS = 5;
 export const OUTBOUND_WAITING = 1_000;
 
 const TIMEOUT_MS = 10_000;
+/**
+ * How long an endpoint that could not be reached is left alone. There is one worker for all of them,
+ * and one that never answers would have ten seconds of it for every event that is waiting.
+ */
+const REST_MS = 60_000;
 /** Nobody reads the answer; only its status counts. */
 const MAX_ANSWER_BYTES = 64 * 1024;
 const SECRET_PREFIX = "whsec_";
@@ -88,6 +94,9 @@ export type OutboundWebhooksDeps = {
 type Waiting = { webhookId: string; event: Pick<BusEvent, "id" | "type" | "ts" | "payload"> };
 
 export class OutboundWebhooksService {
+  /** Until when, by endpoint. */
+  private readonly resting = new Map<string, number>();
+
   constructor(private readonly deps: OutboundWebhooksDeps) {}
 
   /** Makes an endpoint and hands back its signing secret exactly once. */
@@ -141,6 +150,8 @@ export class OutboundWebhooksService {
       ...(enabled ? { failures: 0, lastError: null } : {}),
     });
     if (row) {
+      this.resting.delete(id);
+      if (!enabled) await dropDeliveries(this.deps.db, OUTBOUND_QUEUE, id);
       await this.deps.bus.publish("webhook.updated", { workspaceId, webhookId: id, enabled }, by);
     }
     return row;
@@ -148,6 +159,8 @@ export class OutboundWebhooksService {
 
   async remove(workspaceId: string, id: string, by: ActorContext): Promise<boolean> {
     if (!(await deleteOutboundWebhook(this.deps.db, workspaceId, id))) return false;
+    this.resting.delete(id);
+    await dropDeliveries(this.deps.db, OUTBOUND_QUEUE, id);
     await this.deps.bus.publish(
       "webhook.deleted",
       { workspaceId, webhookId: id, direction: "outbound" },
@@ -190,6 +203,11 @@ export class OutboundWebhooksService {
     const webhook = await getOutboundWebhook(this.deps.db, webhookId);
     // Taken away or switched off since: nobody is waiting for it.
     if (!webhook?.enabled) return;
+    const last = job.attempts >= job.maxAttempts;
+    // Not before the last try, which is a real one: nothing is given up on without asking.
+    if (!last && (this.resting.get(webhookId) ?? 0) > Date.now()) {
+      throw new Error(`a webhook to ${originOf(webhook.url)} waits: it could not be reached`);
+    }
     const body = JSON.stringify({
       id: event.id,
       type: event.type,
@@ -221,6 +239,7 @@ export class OutboundWebhooksService {
         redirect: "manual",
       });
       await res.body?.cancel().catch(() => {});
+      this.resting.delete(webhookId);
       if (res.ok) {
         await this.delivered(webhook);
         return;
@@ -232,8 +251,9 @@ export class OutboundWebhooksService {
       const refused = error instanceof OutboundRefused ? error : null;
       problem = refused ? refused.message : "it could not be reached";
       if (refused?.kind === "refused") return await this.failed(webhook, problem, true);
+      this.resting.set(webhookId, Date.now() + REST_MS);
     }
-    if (job.attempts >= job.maxAttempts) return await this.failed(webhook, problem, false);
+    if (last) return await this.failed(webhook, problem, false);
     await this.update(webhook, { lastError: problem });
     throw new Error(`a webhook to ${originOf(webhook.url)} was not delivered: ${problem}`);
   }
@@ -256,6 +276,8 @@ export class OutboundWebhooksService {
     const failures = webhook.failures + 1;
     const enabled = !off && failures < OUTBOUND_GIVE_UPS;
     await this.update(webhook, { failures, lastError: error, enabled });
+    // Left where they are, they would count as waiting for it the moment it is on again.
+    if (!enabled) await dropDeliveries(this.deps.db, OUTBOUND_QUEUE, webhook.id);
     const url = originOf(webhook.url);
     this.deps.log.warn(
       { webhookId: webhook.id, url, error, enabled },

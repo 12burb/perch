@@ -71,11 +71,19 @@ export async function deleteOutboundWebhook(
   return rows.length > 0;
 }
 
-/** How many deliveries are waiting for one of them. */
+/** The deliveries that wait for one of them. */
+function waitingFor(queue: string, webhookId: string) {
+  return and(eq(jobs.queue, queue), sql`${jobs.payload} ->> 'webhookId' = ${webhookId}::text`);
+}
+
 export async function waitingDeliveries(db: Db, queue: string, webhookId: string): Promise<number> {
   const [row] = await db
     .select({ waiting: count() })
     .from(jobs)
-    .where(and(eq(jobs.queue, queue), sql`${jobs.payload} ->> 'webhookId' = ${webhookId}::text`));
+    .where(waitingFor(queue, webhookId));
   return row?.waiting ?? 0;
+}
+
+export async function dropDeliveries(db: Db, queue: string, webhookId: string): Promise<void> {
+  await db.delete(jobs).where(waitingFor(queue, webhookId));
 }

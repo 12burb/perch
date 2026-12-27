@@ -1108,14 +1108,62 @@ describe("outbound webhooks", () => {
     expect(failed).toHaveLength(OUTBOUND_GIVE_UPS);
     expect(failed.at(-1)?.error).toContain("switched off");
     expect(await one(webhook.id)).toMatchObject({ enabled: false, last_error: "it answered 307" });
+    // And nothing waits for it, so that it does not start again with a queue nobody took.
     await addItem("Nor this one");
-    expect((await waiting()).length).toBe(1);
+    expect(await waiting()).toEqual([]);
 
     // On again when an admin says so, with a clean record.
     const on = await call(`${path}/${webhook.id}`, { method: "PATCH", json: { enabled: true } });
     expect(on.body).toMatchObject({ enabled: true, last_error: null });
     await call(`${path}/${webhook.id}`, { method: "DELETE" });
     answer = 200;
+  }, 60_000);
+
+  test("one that cannot be reached is left alone for a while, and the others have the worker", async () => {
+    const by = { actor: { type: "system" as const }, meta: {} };
+    let tries = 0;
+    let up = false;
+    const service = new OutboundWebhooksService({
+      db: booted.db.db,
+      bus: booted.bus,
+      vault: booted.vault,
+      queue: booted.queue,
+      log: booted.log,
+      outbound: {
+        policy: { allowPrivate: true },
+        transport: async () => {
+          tries += 1;
+          if (!up) throw new Error("connection refused");
+          return new Response(null, { status: 204 });
+        },
+      },
+    });
+    const { webhook } = await service.create({
+      workspaceId: ws,
+      url: "https://down.example/hook",
+      events: ["work_item.created"],
+      createdBy: ((await call("/api/me")).body as Id).id,
+      by,
+    });
+    const send = (attempts: number) =>
+      service
+        .deliver({
+          payload: {
+            webhookId: webhook.id,
+            event: { id: crypto.randomUUID(), type: "work_item.created", ts: "", payload: {} },
+          },
+          attempts,
+          maxAttempts: 12,
+        })
+        .then(() => "done")
+        .catch(() => "later");
+    expect([await send(1), await send(1), await send(2)]).toEqual(["later", "later", "later"]);
+    expect(tries).toBe(1);
+    // Nothing is given up on without asking, and an answer is the end of the wait.
+    up = true;
+    expect([await send(12), await send(1)]).toEqual(["done", "done"]);
+    expect(tries).toBe(3);
+    await service.remove(ws, webhook.id, by);
   }, 60_000);
 
   test("it is an admin's to make, for events everybody may see, at an address Perch may reach", async () => {
