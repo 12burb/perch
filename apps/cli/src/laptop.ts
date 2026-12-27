@@ -8,7 +8,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { type Booted, boot } from "@perch/api/boot";
-import { loadEnv } from "@perch/api/env";
+import { loadEnv, urlHost } from "@perch/api/env";
 import { repoIndexJobHandlers } from "@perch/api/jobs";
 import { serve } from "@perch/api/server";
 import { REPO_INDEX_QUEUE } from "@perch/api/services/repo-index";
@@ -94,8 +94,7 @@ async function bootLaptop(
   const host = options.host ?? "127.0.0.1";
   // Port 0 asks the OS for a free port; the env needs a real number, so PERCH_PUBLIC_URL is set after.
   const envPort = requestedPort === 0 ? 3000 : requestedPort;
-  const publicUrl =
-    options.publicUrl ?? `http://${host === "0.0.0.0" ? "localhost" : host}:${envPort}`;
+  const publicUrl = options.publicUrl ?? `http://${urlHost(host)}:${envPort}`;
   const env = loadEnv({
     ...process.env,
     DATABASE_URL: layout.databaseUrl,

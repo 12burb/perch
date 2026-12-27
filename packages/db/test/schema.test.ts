@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import type { DbHandle } from "../src/client.ts";
+import { MIGRATIONS_TABLE, NewerDatabase } from "../src/migrate.ts";
 import * as schema from "../src/schema/index.ts";
 import { messageBlocksSchema, projectConfigSchema } from "../src/shapes/index.ts";
 import { createPostgresTestDb, createTestDb } from "../src/testing.ts";
@@ -51,6 +52,27 @@ function schemaSuite(name: string, open: () => Promise<DbHandle | null>) {
       const again = await handle.migrate();
       expect(again.applied).toBe(0);
       expect(again.total).toBeGreaterThanOrEqual(2);
+    });
+
+    test("a database a newer Perch has migrated is refused, and left as it was", async () => {
+      if (skipped) return;
+      if (!handle) throw new Error("no database");
+      const table = sql.raw(`drizzle."${MIGRATIONS_TABLE}"`);
+      const rows = async () =>
+        JSON.stringify(await db().execute(sql`select * from ${table} order by id`));
+      await db().execute(
+        sql`insert into ${table} (hash, created_at) values ('from-tomorrow', ${Date.now() + 1e10})`,
+      );
+      try {
+        const before = await rows();
+        await expect(handle.migrate()).rejects.toBeInstanceOf(NewerDatabase);
+        await expect(handle.migrate()).rejects.toThrow("newer Perch");
+        expect(await rows()).toBe(before);
+      } finally {
+        await db().execute(sql`delete from ${table} where hash = 'from-tomorrow'`);
+      }
+      // The refusal let go of the lock, and the database is this one's again.
+      expect((await handle.migrate()).applied).toBe(0);
     });
 
     test("ids are uuid v7 and timestamps default", async () => {

@@ -24,15 +24,24 @@ import { type RunningServer, serve } from "./server.ts";
 import { AUDIT_QUEUE } from "./services/audit.ts";
 import { BACKUPS_QUEUE, restoreEntrypoint } from "./services/backups.ts";
 import { REPO_INDEX_QUEUE } from "./services/repo-index.ts";
+import { whyNotStarted } from "./startup.ts";
 import { dockerodeClient } from "./supervisor/docker.ts";
 import { createSupervisor, supervisorConfigFromEnv } from "./supervisor/supervisor.ts";
 
 const entrypoint = process.argv[2] ?? "api";
 
+/** What the operator reads in `docker compose logs`: the reason, when there is one in words. */
+function notStarted(error: unknown): never {
+  const why = whyNotStarted(error);
+  if (!why) throw error;
+  console.error(`perch ${entrypoint}: ${why}`);
+  process.exit(1);
+}
+
 if (entrypoint === "restore") {
   // Before boot, whose migrations would take an empty database past the schema an older backup's
   // rows were written at; the restore migrates it itself, to that schema and then forward (ADR-0175).
-  process.exit(await restoreEntrypoint(process.argv.slice(3)));
+  process.exit(await restoreEntrypoint(process.argv.slice(3)).catch(notStarted));
 }
 
 const booted = await boot({
@@ -41,7 +50,7 @@ const booted = await boot({
   // the supervisor, a separate worker, backup and restore boot beside a running api, and settling
   // its in-flight work from there would fail it under its feet (ADR-0177).
   recover: entrypoint === "api",
-});
+}).catch(notStarted);
 
 /** The HTTP server, once the api serves: stopped first on the way down (A-co-17). */
 let server: RunningServer | null = null;
@@ -110,5 +119,9 @@ if (entrypoint === "backup") {
 }
 
 if (entrypoint === "api") {
-  server = serve(booted);
+  try {
+    server = serve(booted);
+  } catch (error) {
+    notStarted(error);
+  }
 }

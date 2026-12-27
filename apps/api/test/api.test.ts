@@ -5,7 +5,9 @@ import { createPerchClient } from "@perch/api-client";
 import { errorResponseSchema } from "@perch/events";
 import type { Booted } from "../src/boot.ts";
 import { API_VERSION } from "../src/context.ts";
-import { loadEnv } from "../src/env.ts";
+import { loadEnv, urlHost } from "../src/env.ts";
+import { serve } from "../src/server.ts";
+import { whyNotStarted } from "../src/startup.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 let booted: Booted;
@@ -108,6 +110,58 @@ describe("apps/api skeleton (task 0.7)", () => {
     expect(team.runner.mode).toBe("docker");
     expect(team.telemetry).toBe(true);
     expect(team.allowLoopbackRedirects).toBe(false);
+  });
+
+  test("a setting that is there and empty is one that nobody made", () => {
+    const made = { DATABASE_URL: "pglite://memory", PERCH_MASTER_KEY: booted.env.masterKey };
+    const empty = {
+      PERCH_SESSION_SECRET: "",
+      PERCH_BACKUP_KEEP: "",
+      PERCH_TELEMETRY: "",
+      PORT: "",
+    };
+    expect(loadEnv({ ...made, ...empty })).toEqual(loadEnv(made));
+    // And a team instance is told what it lacks, by name.
+    expect(() =>
+      loadEnv({ DATABASE_URL: "postgres://x/y", PERCH_PUBLIC_URL: "", PERCH_MASTER_KEY: "" }),
+    ).toThrow("PERCH_PUBLIC_URL is required");
+  });
+
+  test("an address is written with the brackets an IPv6 one has", () => {
+    expect(["127.0.0.1", "::1", "0.0.0.0", "::", "perch.lan"].map(urlHost)).toEqual([
+      "127.0.0.1",
+      "[::1]",
+      "localhost",
+      "localhost",
+      "perch.lan",
+    ]);
+  });
+
+  test("what stops a start is said in words, and a fault of the code is not", async () => {
+    const reason = (start: () => unknown) => {
+      try {
+        start();
+      } catch (error) {
+        return whyNotStarted(error);
+      }
+      return "started";
+    };
+    expect(reason(() => loadEnv({ PERCH_MASTER_KEY: "short" }))).toContain("PERCH_MASTER_KEY");
+    expect(reason(() => loadEnv({ PERCH_BACKUP_KEEP: "seven" }))).toContain("PERCH_BACKUP_KEEP");
+    const taken = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
+    try {
+      const at = { port: taken.port as number, hostname: "127.0.0.1" };
+      expect(reason(() => serve(booted, at))).toBe(
+        `port ${taken.port} is in use by another program`,
+      );
+    } finally {
+      taken.stop(true);
+    }
+    const refused = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+    expect(whyNotStarted(new Error("Failed query: select 1", { cause: refused }))).toBe(
+      "connect ECONNREFUSED",
+    );
+    expect(whyNotStarted(new TypeError("x is not a function"))).toBeNull();
   });
 });
 
