@@ -68,6 +68,16 @@ const fake = new FakeEngine({
   ],
 });
 
+/** Two questions, one after the other, and then it falls over. */
+const curious = new FakeEngine({
+  id: "curious",
+  script: () => [
+    { type: "permission", id: "q1", tool: "Run the tests", args: {} },
+    { type: "permission", id: "q2", tool: "Push the branch", args: {} },
+    { type: "error", message: "the model is down" },
+  ],
+});
+
 beforeAll(async () => {
   pushService = Bun.serve({
     port: 0,
@@ -77,7 +87,7 @@ beforeAll(async () => {
       return new Response(null, { status: 201 });
     },
   });
-  booted = await bootTestApp({}, { engines: [fake], sessions: { silenceMs: 60_000 } });
+  booted = await bootTestApp({}, { engines: [fake, curious], sessions: { silenceMs: 60_000 } });
   projectsDir = mkdtempSync(join(tmpdir(), "perch-background-"));
   booted.runners.attach(createInProcessRunner({ projectsDir, portsIntervalMs: 0 }));
   running = serve(booted, { port: 0, hostname: "127.0.0.1" });
@@ -251,6 +261,54 @@ describe("background sessions (task 3.17)", () => {
     const session = (await call(`/api/sessions/${sessionId}`)) as { body: { status: string } };
     expect(session.body.status).toBe("ended");
   }, 300_000);
+
+  test("each thing it waits for is news, and a run that was stopped is not called done", async () => {
+    sent.length = 0;
+    const start = async () => {
+      const started = (await call(`/api/workspaces/${ws}/projects/${project}/sessions/background`, {
+        method: "POST",
+        json: { prompt: "ask me twice", engine: "curious", channel_id: channel },
+      })) as { status: number; text: string; body: { id: string; card_message_id: string } };
+      expect(started.status, started.text).toBe(201);
+      const itsCard = async () =>
+        (await messages()).find((one) => one.id === started.body.card_message_id)?.blocks[0];
+      return { id: started.body.id, itsCard };
+    };
+    const pushed = async (n: number) => {
+      await until(() => sent.length >= n);
+      const body = await decryptPush(sent[n - 1]?.body ?? new Uint8Array(), ua);
+      return (JSON.parse(body) as { body: string }).body;
+    };
+    const { id, itsCard } = await start();
+    expect(await pushed(1)).toContain("Run the tests");
+    const allow = (permission: string) =>
+      call(`/api/sessions/${id}/permissions/${permission}`, {
+        method: "POST",
+        json: { answer: "allow" },
+      });
+    expect((await allow("q1")).status).toBe(200);
+    expect(await pushed(2)).toContain("Push the branch");
+    // The first question's card is still about the first question.
+    expect((await allow("q1")).status).toBe(404);
+    expect((await allow("q2")).status).toBe(200);
+    expect(await pushed(3)).toContain("the model is down");
+    await until(async () => (await itsCard())?.state === "failed");
+    expect(sent).toHaveLength(3);
+
+    const other = await start();
+    await until(async () => (await other.itsCard())?.state === "needs_you");
+    await pushed(4);
+    await call(`/api/sessions/${other.id}/cancel`, { method: "POST" });
+    await until(async () => (await other.itsCard())?.state === "stopped");
+    // Whoever stopped it knows.
+    await Bun.sleep(300);
+    expect(sent).toHaveLength(4);
+    for (const one of [id, other.id]) {
+      const row = (await messages()).find((message) => message.blocks[0]?.sessionId === one);
+      await call(`/api/workspaces/${ws}/messages/${row?.id}`, { method: "DELETE" });
+    }
+    sent.length = 0;
+  }, 120_000);
 
   test("a run whose owner has left the workspace wakes nobody (ADR-0199)", async () => {
     sent.length = 0;

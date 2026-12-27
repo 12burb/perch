@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
-import type { Booted } from "../src/boot.ts";
+import { generateMasterKey } from "@perch/vault";
+import { type Booted, boot } from "../src/boot.ts";
+import { loadEnv } from "../src/env.ts";
+import { silentLogger } from "../src/logging.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp, sessionIs } from "../src/testing.ts";
 import { generateAppKey, type StandInGitHub, startStandInGitHub } from "./fixtures/github.ts";
@@ -24,6 +27,8 @@ let booted: Booted;
 let running: RunningServer;
 let base = "";
 let projectsDir = "";
+let dataDir = "";
+let overrides: Record<string, string> = {};
 let github: StandInGitHub;
 let appKeyPem = "";
 let cookie = "";
@@ -72,9 +77,26 @@ const holder = new FakeEngine({
   },
 });
 
+/** Its first round never ends by itself; told to go on, it writes the answer. */
+const relapser = new FakeEngine({
+  id: "relapser",
+  script: (turn, context) => {
+    if (!turn.text.startsWith("go on")) {
+      return [{ type: "permission", id: "hold", tool: "fs.write", args: {} }, { type: "done" }];
+    }
+    writeFileSync(join(worktree(context.params.worktree ?? ""), "answer.txt"), "46\n");
+    return [{ type: "done" }];
+  },
+});
+
 function checkout(): string {
   return join(projectsDir, ws, project);
 }
+
+const options = {
+  engines: [fixer, holder, relapser],
+  sessions: { silenceMs: SILENCE_MS },
+};
 
 function worktree(branch: string): string {
   return join(`${checkout()}.worktrees`, branch.replace(/\//g, "-"));
@@ -97,17 +119,30 @@ function git(cwd: string, ...args: string[]): string {
 beforeAll(async () => {
   github = await startStandInGitHub({ files: { "answer.txt": "?\n", "README.md": "# it\n" } });
   appKeyPem = await generateAppKey();
-  booted = await bootTestApp({}, { engines: [fixer, holder], sessions: { silenceMs: SILENCE_MS } });
   projectsDir = mkdtempSync(join(tmpdir(), "perch-prs-"));
+  dataDir = mkdtempSync(join(tmpdir(), "perch-prs-data-"));
+  overrides = {
+    DATABASE_URL: `pglite://${join(dataDir, "db")}`,
+    PERCH_MASTER_KEY: generateMasterKey(),
+    PERCH_LOG_LEVEL: "silent",
+    PERCH_DATA_DIR: join(dataDir, "data"),
+  };
+  begin(await bootTestApp(overrides, options));
+}, 120_000);
+
+/** The api, on the runner that has the projects. */
+function begin(app: Booted): void {
+  booted = app;
   booted.runners.attach(createInProcessRunner({ projectsDir, portsIntervalMs: 0 }));
   running = serve(booted, { port: 0, hostname: "127.0.0.1" });
   base = running.url;
-}, 120_000);
+}
 
 afterAll(async () => {
   await running.stop();
   github.stop();
   rmSync(projectsDir, { recursive: true, force: true });
+  rmSync(dataDir, { recursive: true, force: true });
 });
 
 function cookiesFrom(res: Response): string {
@@ -465,6 +500,25 @@ describe("the Pull Requests page (task 3.20)", () => {
     // What it had written is where it wrote it, for whoever asks next.
     expect(git(worktree(BRANCH), "status", "--porcelain").trim()).toBe("M answer.txt");
     expect(git(github.bare, "show", `${BRANCH}:answer.txt`).trim()).toBe("44");
+  }, 120_000);
+
+  test("an answer that an api restart cut short is pushed by the round that ends it", async () => {
+    const asked = await address(7, "relapser");
+    expect(asked.status, asked.text).toBe(201);
+    const id = asked.body.session_id;
+    await until(async () => (await sessionOf(id)).status === "needs_you");
+    await running.stop();
+    const log = silentLogger();
+    begin(await boot({ env: loadEnv(overrides), log, ...options }));
+    expect(await untilOver(id)).toMatchObject({ status: "error" });
+    const sent = await call(`/api/sessions/${id}/turns`, {
+      method: "POST",
+      json: { text: "go on" },
+    });
+    expect(sent.status, sent.text).toBe(202);
+    await until(async () => (await sessionOf(id)).status === "ended");
+    expect((await sessionOf(id)).status_message).toBe(`Pushed to ${BRANCH}.`);
+    expect(git(github.bare, "show", `${BRANCH}:answer.txt`).trim()).toBe("46");
   }, 120_000);
 
   test("a pull request from a fork is refused, whatever its branch is called", async () => {

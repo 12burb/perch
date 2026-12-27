@@ -91,6 +91,19 @@ beforeAll(async () => {
       engines: [
         engine("fixer", (round) => (round <= 1 ? "41" : "42")),
         engine("stubborn", () => "41"),
+        // It has written the wrong answer, and is still at it when somebody stops it.
+        new FakeEngine({
+          id: "asks",
+          script: () => {
+            writeFileSync(join(where, "answer.txt"), "41\n");
+            const diff = { path: "answer.txt", patch: "+41\n", additions: 1, deletions: 0 };
+            return [
+              { type: "tool_result", id: "w", output: "", diff: [{ ...diff, status: "modified" }] },
+              { type: "permission", id: "p", tool: "fs.write", args: {} },
+              { type: "done" },
+            ];
+          },
+        }),
       ],
       sessions: { silenceMs: 60_000 },
     },
@@ -333,6 +346,24 @@ describe("the testing loop (task 3.18)", () => {
       const row = await booted.sessions.get(session);
       return row?.statusMessage?.startsWith("running the project's tests") ?? false;
     });
+
+  test("a round that was stopped is not sent back to work", async () => {
+    const id = await project("stopped-at-work", 2, "echo ran >> tests.log; sh test.sh");
+    const opened = (await call(`/api/workspaces/${ws}/projects/${id}/sessions`, {
+      method: "POST",
+      json: { engine: "asks", prompt: "set the answer" },
+    })) as { body: { id: string } };
+    const session = opened.body.id;
+    await until(async () => (await status(session)) === "needs_you");
+    expect((await call(`/api/sessions/${session}/cancel`, { method: "POST" })).body).toEqual({
+      cancelled: true,
+    });
+    await until(async () => (await status(session)) === "stopped");
+    await Bun.sleep(500);
+    expect(await turnsOf(session)).toHaveLength(1);
+    expect(await status(session)).toBe("stopped");
+    expect(existsSync(join(where, "tests.log"))).toBe(false);
+  }, 120_000);
 
   test("while the tests run the session says so, and Stop ends them and all that would follow", async () => {
     const id = await project("stopped-under-test", 2, "sleep 4713; sh test.sh");
