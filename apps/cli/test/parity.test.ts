@@ -270,7 +270,12 @@ describe("laptop mode runs all of Phase 1 (task 1.21)", () => {
 
     // The agent asks before it writes; laptop mode answers the same way team mode does.
     await untilSession(session, "needs_you");
-    const answered = await call(`/api/sessions/${session}/permissions/p1`, {
+    const asked = (await call(`/api/sessions/${session}/events`)) as {
+      body: { events: { event: { type: string; id?: string } }[] };
+    };
+    const permission = asked.body.events.at(-1)?.event;
+    expect(permission?.type).toBe("permission");
+    const answered = await call(`/api/sessions/${session}/permissions/${permission?.id}`, {
       method: "POST",
       json: { answer: "allow" },
     });

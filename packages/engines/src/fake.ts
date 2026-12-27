@@ -177,13 +177,13 @@ export class FakeEngine implements Engine {
   }
 
   async cancel(sessionId: string): Promise<void> {
-    const session = this.session(sessionId);
+    const session = this.open(sessionId);
     session.cancelled = true;
     session.waiting?.resolve("deny");
   }
 
   async close(sessionId: string): Promise<void> {
-    await this.cancel(sessionId);
+    if (this.sessions.has(sessionId) && !this.closed.has(sessionId)) await this.cancel(sessionId);
     this.closed.add(sessionId);
   }
 }
