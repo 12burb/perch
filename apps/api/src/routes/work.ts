@@ -25,8 +25,8 @@ import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import { findProject } from "../repos/projects.ts";
-import { optionsFrom } from "../repos/work.ts";
-import { viewWorkItem } from "../services/work.ts";
+import { type BoardOptions, optionsFrom, type WorkItemPage } from "../repos/work.ts";
+import { type Planned, viewWorkItem, viewWorkItemRow } from "../services/work.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 
 const projectParam = z.object({ ws: z.uuid(), project: z.uuid() });
@@ -37,7 +37,8 @@ const assigneeSchema = z
   .nullable()
   .openapi("WorkAssignee");
 
-const itemSchema = z
+/** An item as a list has it. Its description can be long, and is read with the item. */
+const rowSchema = z
   .object({
     id: z.uuid(),
     /** `KEY-123` (spec §7.8): the project's key and this item's number. */
@@ -46,15 +47,12 @@ const itemSchema = z
     project_id: z.uuid(),
     type: z.enum(WORK_ITEM_TYPES),
     title: z.string(),
-    description: z.string(),
     state: z.enum(WORK_ITEM_STATES),
     /** 0 none, 1 urgent … 4 low. */
     priority: z.number().int(),
     assignee_type: z.enum(WORK_ASSIGNEES).nullable(),
     assignee_id: z.uuid().nullable(),
     labels: z.array(z.string()),
-    /** §4's rich description, when one has been written; the plain text is always there too. */
-    description_doc: z.unknown().nullable(),
     cycle_id: z.uuid().nullable(),
     module_id: z.uuid().nullable(),
     parent_id: z.uuid().nullable(),
@@ -82,6 +80,19 @@ const itemSchema = z
       .nullable(),
     created_at: z.string(),
     updated_at: z.string(),
+  })
+  .openapi("WorkItemRow");
+
+/** The Tiptap document §4 asks for. */
+const docSchema = z.looseObject({ type: z.literal("doc") });
+
+const itemSchema = rowSchema
+  .extend({
+    description: z.string(),
+    /** §4's rich description, when one has been written; the plain text is always there too. */
+    description_doc: docSchema.nullable(),
+    /** Which description this is. A save sends it back, and is refused when it is another by then. */
+    description_version: z.string(),
   })
   .openapi("WorkItem");
 
@@ -113,12 +124,26 @@ export function viewSaved(row: SavedView) {
   };
 }
 
-/** A work item on the wire, exported so the intake routes answer with the same shape. */
+/** A work item on the wire, exported so the intake routes answer with the same shapes. */
 export const workItemSchema = itemSchema;
+
+/** A page of a list: ask again with `next_cursor` until there is none. */
+export const workItemPage = {
+  items: z.array(rowSchema),
+  /** How many there are in all of the list, on this page and the others. */
+  total: z.number().int(),
+  next_cursor: z.string().nullable(),
+};
+
+export const pageQuery = {
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+  /** The `next_cursor` of the page before. */
+  cursor: z.string().max(4_000).optional(),
+};
 
 const boardSchema = z
   .object({
-    items: z.array(itemSchema),
+    ...workItemPage,
     states: z.array(z.enum(WORK_ITEM_STATES)),
     /**
      * The saved view this list came from, when one was asked for (task 3.26). Absent rather than
@@ -158,8 +183,16 @@ const patchBody = z
     assignee: assigneeSchema.optional(),
     labels: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
     pr_url: z.url().max(500).nullable().optional(),
-    /** The Tiptap document §4 asks for; `null` takes it away and leaves the text. */
-    description_doc: z.unknown().optional(),
+    /**
+     * The Tiptap document §4 asks for; `null` takes it away and leaves the text. With no `description`
+     * beside it the text is the document's own, and a `description` alone takes the document away.
+     */
+    description_doc: docSchema.nullable().optional(),
+    /**
+     * The `description_version` this description was made from. When it is another by now, nothing is
+     * changed and the answer is a 409 whose details say `reason: description_changed`.
+     */
+    description_version: z.string().max(64).optional(),
     cycle_id: z.uuid().nullable().optional(),
     module_id: z.uuid().nullable().optional(),
     parent_id: z.uuid().nullable().optional(),
@@ -180,7 +213,7 @@ const boardRoute = createRoute({
   method: "get",
   path: "/api/workspaces/{ws}/projects/{project}/work-items",
   tags: ["work"],
-  summary: "The project's board",
+  summary: "The project's board, a page at a time: what is open first, then what was finished last",
   middleware: [requireUser] as const,
   security: SESSION_OR_BEARER,
   request: {
@@ -188,19 +221,25 @@ const boardRoute = createRoute({
     query: z.object({
       state: z.enum(WORK_ITEM_STATES).optional(),
       assignee: z.uuid().optional(),
-      limit: z.coerce.number().int().min(1).max(500).optional(),
+      ...pageQuery,
       /** A saved view's id: its filters and its display decide what comes back (task 3.26). */
       view: z.uuid().optional(),
       cycle: z.uuid().optional(),
       module: z.uuid().optional(),
       type: z.enum(WORK_ITEM_TYPES).optional(),
       label: z.string().max(64).optional(),
+      /** Words in the title, or a `KEY-123` for that item alone. */
       q: z.string().max(200).optional(),
+      due_from: z.iso.datetime().optional(),
+      due_to: z.iso.datetime().optional(),
+      /** Another order than the view's or the board's. */
+      order: viewDisplaySchema.shape.orderBy,
+      direction: viewDisplaySchema.shape.direction,
     }),
   },
   responses: {
     200: { description: "Items", content: { "application/json": { schema: boardSchema } } },
-    ...errorResponses(403, 404),
+    ...errorResponses(403, 404, 422),
   },
 });
 
@@ -245,7 +284,7 @@ const patchRouteDef = createRoute({
   request: { params: itemParam, body: { content: { "application/json": { schema: patchBody } } } },
   responses: {
     200: { description: "The item", content: { "application/json": { schema: itemSchema } } },
-    ...errorResponses(403, 404, 422),
+    ...errorResponses(403, 404, 409, 422),
   },
 });
 
@@ -296,7 +335,7 @@ const relationSchema = z
     kind: z.enum(WORK_RELATION_KINDS),
     related_id: z.uuid(),
     /** The item on the other end, so a panel shows a title rather than an id. */
-    item: itemSchema.nullable(),
+    item: rowSchema.nullable(),
   })
   .openapi("WorkItemRelation");
 
@@ -314,7 +353,7 @@ const relationsRoute = createRoute({
       content: {
         "application/json": {
           schema: z
-            .object({ relations: z.array(relationSchema), children: z.array(itemSchema) })
+            .object({ relations: z.array(relationSchema), children: z.array(rowSchema) })
             .openapi("WorkItemRelations"),
         },
       },
@@ -387,6 +426,41 @@ const startRouteDef = createRoute({
   },
 });
 
+/** A page of a list on the wire, for the board and for intake. */
+export function viewPage(page: WorkItemPage, projectKey: string) {
+  return {
+    items: page.items.map((item) => viewWorkItemRow(item, projectKey)),
+    total: page.total,
+    next_cursor: page.nextCursor,
+  };
+}
+
+/** What somebody typed to find an item by: words, or the item's own name (spec §7.8). */
+function searched(q: string, projectKey: string): BoardOptions {
+  const number = q.trim().match(/^(.+)-(\d{1,9})$/);
+  return number?.[1]?.toUpperCase() === projectKey.toUpperCase()
+    ? { number: Number(number[2]) }
+    : { search: q };
+}
+
+function plannedFrom(body: {
+  cycle_id?: string | null | undefined;
+  module_id?: string | null | undefined;
+  parent_id?: string | null | undefined;
+  estimate?: number | null | undefined;
+  due_at?: string | null | undefined;
+}): Planned {
+  return {
+    ...(body.cycle_id !== undefined ? { cycleId: body.cycle_id } : {}),
+    ...(body.module_id !== undefined ? { moduleId: body.module_id } : {}),
+    ...(body.parent_id !== undefined ? { parentId: body.parent_id } : {}),
+    ...(body.estimate !== undefined ? { estimate: body.estimate } : {}),
+    ...(body.due_at !== undefined
+      ? { dueAt: body.due_at === null ? null : new Date(body.due_at) }
+      : {}),
+  };
+}
+
 export function registerWork(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   /** The item, the project it is in, and the check that this caller may be looking at it. */
   const reach = async (
@@ -409,29 +483,36 @@ export function registerWork(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const query = c.req.valid("query");
     // A saved view is the base, and anything in the query narrows it further: opening a view and
     // then typing in the search box should not throw the view away (task 3.26).
-    let options = {};
+    let within: BoardOptions = {};
     let view = null;
     if (query.view) {
       const saved = await deps.planning.view(query.view);
       if (!saved || saved.workspaceId !== ws) throw PerchError.notFound("view");
       if (!deps.planning.mayRead(saved, currentUser(c).id)) throw PerchError.notFound("view");
-      options = optionsFrom(saved.filters, saved.display);
+      within = optionsFrom(saved.filters, saved.display);
       view = saved;
     }
-    const items = await deps.work.board(project.id, {
-      ...options,
+    const orderBy = query.order ?? within.orderBy;
+    const direction = query.order ? query.direction : (query.direction ?? within.direction);
+    const page = await deps.work.board(project.id, {
+      within,
       ...(query.state ? { states: [query.state as WorkItemState] } : {}),
       ...(query.assignee ? { assigneeId: query.assignee } : {}),
       ...(query.cycle ? { cycleId: query.cycle } : {}),
       ...(query.module ? { moduleId: query.module } : {}),
       ...(query.type ? { types: [query.type] } : {}),
       ...(query.label ? { labels: [query.label] } : {}),
-      ...(query.q ? { search: query.q } : {}),
+      ...(query.q ? searched(query.q, project.key) : {}),
+      ...(query.due_from ? { dueFrom: new Date(query.due_from) } : {}),
+      ...(query.due_to ? { dueTo: new Date(query.due_to) } : {}),
+      ...(orderBy ? { orderBy } : {}),
+      ...(direction ? { direction } : {}),
       ...(query.limit ? { limit: query.limit } : {}),
+      ...(query.cursor ? { cursor: query.cursor } : {}),
     });
     return c.json(
       {
-        items: items.map((item) => viewWorkItem(item, project.key)),
+        ...viewPage(page, project.key),
         // The columns a board draws, in order, so the client does not keep its own copy.
         states: [...WORK_ITEM_STATES],
         ...(view ? { view: viewSaved(view) } : {}),
@@ -461,30 +542,9 @@ export function registerWork(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       ...(body.thread_root_id
         ? { threadRootId: body.thread_root_id, source: "message" as const }
         : {}),
+      ...plannedFrom(body),
     });
-    // Where it is planned is a patch on the way out, so one door owns the rules about parents,
-    // cycles and estimates rather than two.
-    const planned =
-      body.cycle_id !== undefined ||
-      body.module_id !== undefined ||
-      body.parent_id !== undefined ||
-      body.estimate !== undefined ||
-      body.due_at !== undefined
-        ? await deps.work.update(
-            item,
-            {
-              ...(body.cycle_id !== undefined ? { cycleId: body.cycle_id } : {}),
-              ...(body.module_id !== undefined ? { moduleId: body.module_id } : {}),
-              ...(body.parent_id !== undefined ? { parentId: body.parent_id } : {}),
-              ...(body.estimate !== undefined ? { estimate: body.estimate } : {}),
-              ...(body.due_at !== undefined
-                ? { dueAt: body.due_at === null ? null : new Date(body.due_at) }
-                : {}),
-            },
-            actorOf(c),
-          )
-        : item;
-    return c.json(viewWorkItem(planned, project.key), 201);
+    return c.json(viewWorkItem(item, project.key), 201);
   });
 
   app.openapi(getRouteDef, async (c) => {
@@ -507,13 +567,10 @@ export function registerWork(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         ...(body.labels !== undefined ? { labels: body.labels } : {}),
         ...(body.pr_url !== undefined ? { prUrl: body.pr_url } : {}),
         ...(body.description_doc !== undefined ? { descriptionDoc: body.description_doc } : {}),
-        ...(body.cycle_id !== undefined ? { cycleId: body.cycle_id } : {}),
-        ...(body.module_id !== undefined ? { moduleId: body.module_id } : {}),
-        ...(body.parent_id !== undefined ? { parentId: body.parent_id } : {}),
-        ...(body.estimate !== undefined ? { estimate: body.estimate } : {}),
-        ...(body.due_at !== undefined
-          ? { dueAt: body.due_at === null ? null : new Date(body.due_at) }
+        ...(body.description_version !== undefined
+          ? { descriptionVersion: body.description_version }
           : {}),
+        ...plannedFrom(body),
       },
       actorOf(c),
     );
@@ -530,13 +587,15 @@ export function registerWork(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         kind: one.relation.kind,
         related_id: one.relation.relatedId,
         // An item elsewhere in the workspace goes by its own project's key.
-        item: one.item ? viewWorkItem(one.item, (await deps.work.projectOf(one.item)).key) : null,
+        item: one.item
+          ? viewWorkItemRow(one.item, (await deps.work.projectOf(one.item)).key)
+          : null,
       })),
     );
     return c.json(
       {
         relations: related,
-        children: children.map((child) => viewWorkItem(child, key)),
+        children: children.map((child) => viewWorkItemRow(child, key)),
       },
       200,
     );
@@ -557,7 +616,7 @@ export function registerWork(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       {
         kind: relation.kind,
         related_id: relation.relatedId,
-        item: other ? viewWorkItem(other, (await deps.work.projectOf(other)).key) : null,
+        item: other ? viewWorkItemRow(other, (await deps.work.projectOf(other)).key) : null,
       },
       201,
     );

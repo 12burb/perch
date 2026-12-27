@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { schema } from "@perch/db";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { findProject } from "../src/repos/projects.ts";
 import { type RunningServer, serve } from "../src/server.ts";
@@ -51,6 +53,10 @@ type Item = {
   completed_at: string | null;
   description_doc: unknown;
 };
+
+type Items = { items: Item[]; total: number; next_cursor: string | null };
+type Described = Item & { description: string; description_version: string };
+type Refused = { error: { details: { reason: string } } };
 
 async function add(title: string, extra: Record<string, unknown> = {}): Promise<Item> {
   const made = await call(`/api/workspaces/${ws}/projects/${project}/work-items`, {
@@ -201,6 +207,25 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
       json: { parent_id: child.id },
     });
     expect(refused.status).toBe(422);
+    // Nor is one made in the other order: an epic with sub-items cannot go under another.
+    const above = await add("Settle in");
+    const under = await call(`/api/work-items/${epic.id}`, {
+      method: "PATCH",
+      json: { parent_id: above.id },
+    });
+    expect(under.status).toBe(422);
+
+    // Two items that wait for each other could never be cleared.
+    for (const [from, to, kind] of [
+      [child.id, other.id, "blocks"],
+      [other.id, child.id, "blocked_by"],
+    ] as const) {
+      const circle = await call(`/api/work-items/${from}/relations`, {
+        method: "POST",
+        json: { related_id: to, kind },
+      });
+      expect(circle.status).toBe(422);
+    }
 
     // Taking it away takes both ends.
     const gone = await call(`/api/work-items/${other.id}/relations/blocks/${child.id}`, {
@@ -232,9 +257,171 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
     expect(body.description_doc).toEqual(doc);
   }, 60_000);
 
+  test("a new item that is refused was not made", async () => {
+    const listed = async () =>
+      ((await call(`/api/workspaces/${ws}/projects/${project}/work-items`)).body as Items).total;
+    const heard: string[] = [];
+    const stop = booted.bus.subscribe("work_item.created", (event) => {
+      heard.push(event.payload.workItemId);
+    });
+    const before = await listed();
+    const gone = Bun.randomUUIDv7();
+    const child = await add("Weave a side", { parent_id: (await add("Weave")).id });
+    for (const [extra, status] of [
+      [{ cycle_id: gone }, 404],
+      [{ module_id: gone }, 404],
+      [{ parent_id: gone }, 404],
+      [{ parent_id: child.id }, 422],
+    ] as const) {
+      const refused = await call(`/api/workspaces/${ws}/projects/${project}/work-items`, {
+        method: "POST",
+        json: { title: "Not to be", ...extra },
+      });
+      expect(refused.status).toBe(status);
+    }
+    stop();
+    expect(await listed()).toBe(before + 2);
+    expect(heard).toHaveLength(2);
+  }, 60_000);
+
+  test("a description is one thing, whoever wrote it last", async () => {
+    const item = await add("Describe the nest");
+    const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+    const doc = { type: "doc", content: [paragraph("Twigs,"), paragraph("then moss.")] };
+    const change = async (json: Record<string, unknown>) => {
+      const got = await call(`/api/work-items/${item.id}`, { method: "PATCH", json });
+      return { status: got.status, body: got.body as Described };
+    };
+    // A client that sends the document alone: the words are the document's.
+    const written = await change({ description_doc: doc });
+    expect(written.body.description).toBe("Twigs,\n\nthen moss.");
+    expect(written.body.description_doc).toEqual(doc);
+
+    // One that knows only words, as an agent does: the document that says something else goes.
+    const words = await change({ description: "Moss first." });
+    expect(words.body.description).toBe("Moss first.");
+    expect(words.body.description_doc).toBeNull();
+
+    // A save that says what it was made from does not go over what somebody wrote since.
+    const mine = { description: "Mine.", description_version: written.body.description_version };
+    const refused = await change(mine);
+    expect(refused.status).toBe(409);
+    expect((refused.body as unknown as Refused).error.details.reason).toBe("description_changed");
+    const now = (await call(`/api/work-items/${item.id}`)).body as Described;
+    expect(now.description).toBe("Moss first.");
+    expect(now.description_version).toBe(words.body.description_version);
+    const saved = await change({ ...mine, description_version: now.description_version });
+    expect([saved.status, saved.body.description]).toEqual([200, "Mine."]);
+
+    // A document has a size, as the words do, and is a document.
+    const huge = { type: "doc", content: [paragraph("x".repeat(2_000_000))] };
+    expect((await change({ description_doc: huge })).status).toBe(422);
+    expect((await change({ description_doc: { any: "thing" } })).status).toBe(422);
+    expect((await change({ description: "x".repeat(100_001) })).status).toBe(422);
+
+    // And it is read with the item, not with every list the item is in.
+    const board = await call(`/api/workspaces/${ws}/projects/${project}/work-items`);
+    const row = (board.body as Items).items.find((one) => one.id === item.id);
+    expect(row?.title).toBe("Describe the nest");
+    expect(Object.keys(row ?? {})).not.toContain("description");
+    expect(Object.keys(row ?? {})).not.toContain("description_doc");
+  }, 60_000);
+
+  test("a project with hundreds of finished items still shows the one just made", async () => {
+    const old = (
+      await call(`/api/workspaces/${ws}/projects`, {
+        method: "POST",
+        json: { name: "Old nest", key: "OLD", source: "empty" },
+      })
+    ).body as { id: string };
+    const path = `/api/workspaces/${ws}/projects/${old.id}`;
+    const finishedAt = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, n));
+    await booted.db.db.insert(schema.workItems).values(
+      Array.from({ length: 205 }, (_, at) => ({
+        workspaceId: ws,
+        projectId: old.id,
+        number: at + 1,
+        title: `old ${at + 1}`,
+        state: "done" as const,
+        priority: at % 5,
+        completedAt: finishedAt(at),
+        createdBy: userId,
+      })),
+    );
+    const cycle = (await call(`${path}/cycles`, { method: "POST", json: { name: "Now" } }))
+      .body as { id: string };
+    const fresh = (
+      await call(`${path}/work-items`, {
+        method: "POST",
+        json: { title: "just made", cycle_id: cycle.id },
+      })
+    ).body as Item;
+    const list = async (query: string) => (await call(`${path}/work-items?${query}`)).body as Items;
+
+    // What is open comes first, and then what was finished last.
+    const first = await list("limit=50");
+    expect(first.total).toBe(206);
+    expect(first.items.slice(0, 3).map((one) => one.title)).toEqual([
+      "just made",
+      "old 205",
+      "old 204",
+    ]);
+    expect((await list(`limit=50&cycle=${cycle.id}`)).items.map((one) => one.id)).toEqual([
+      fresh.id,
+    ]);
+    // By what it is called, and by its name.
+    expect((await list("q=JUST")).items.map((one) => one.id)).toEqual([fresh.id]);
+    expect((await list("q=old-7")).items.map((one) => one.title)).toEqual(["old 7"]);
+
+    // Every page once, in every order, whatever shares a value with whatever.
+    for (const order of ["priority", "created", "updated", "due", "title"]) {
+      for (const direction of ["asc", "desc"]) {
+        const seen: string[] = [];
+        let cursor: string | null = "";
+        while (cursor !== null) {
+          const page: Items = await list(
+            `limit=60&order=${order}&direction=${direction}${cursor ? `&cursor=${cursor}` : ""}`,
+          );
+          seen.push(...page.items.map((one) => one.id));
+          cursor = page.next_cursor;
+        }
+        expect([order, direction, seen.length, new Set(seen).size]).toEqual([
+          order,
+          direction,
+          206,
+          206,
+        ]);
+      }
+    }
+    // A cursor is a place in one order.
+    const elsewhere = await call(
+      `${path}/work-items?order=title&cursor=${(await list("limit=5")).next_cursor}`,
+    );
+    expect(elsewhere.status).toBe(422);
+    expect((await call(`${path}/work-items?cursor=nonsense`)).status).toBe(422);
+
+    // A month of due dates is a question of its own.
+    await call(`/api/work-items/${fresh.id}`, {
+      method: "PATCH",
+      json: { due_at: "2026-05-31T12:00:00Z" },
+    });
+    const month = (from: string, to: string) =>
+      list(`due_from=${from}T00:00:00Z&due_to=${to}T00:00:00Z`);
+    expect((await month("2026-05-01", "2026-06-01")).items.map((one) => one.id)).toEqual([
+      fresh.id,
+    ]);
+    expect((await month("2026-06-01", "2026-07-01")).items).toEqual([]);
+  }, 60_000);
+
   test("intake is a queue, and accepting is what makes something this team's work", async () => {
     // Something that arrived rather than being typed: a bot raising it through the Bot API sets
     // `source: intake`, which is what puts it in the queue.
+    const heard: string[] = [];
+    const stops = (["intake.received", "intake.accepted", "intake.declined"] as const).map((type) =>
+      booted.bus.subscribe(type, () => {
+        heard.push(type);
+      }),
+    );
     const row = await findProject(booted.db.db, ws, project);
     if (!row) throw new Error("no project");
     const raised = await booted.work.create({
@@ -248,6 +435,19 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
 
     const queue = await call(`/api/workspaces/${ws}/projects/${project}/intake`);
     expect((queue.body as { items: Item[] }).items.map((one) => one.id)).toContain(raised.id);
+    // Until then it is not on the board, and nobody can move it or hand it to an agent.
+    const onBoard = async () =>
+      (
+        (await call(`/api/workspaces/${ws}/projects/${project}/work-items`)).body as Items
+      ).items.some((one) => one.id === raised.id);
+    expect(await onBoard()).toBe(false);
+    for (const [path, method, json] of [
+      ["", "PATCH", { state: "queued" }],
+      ["/start-session", "POST", {}],
+    ] as const) {
+      const early = await call(`/api/work-items/${raised.id}${path}`, { method, json });
+      expect(early.status).toBe(409);
+    }
 
     // Accepting can convert it on the way in: a report becomes a bug.
     const accepted = await call(`/api/work-items/${raised.id}/intake/accept`, {
@@ -257,6 +457,7 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
     expect(accepted.status).toBe(200);
     expect((accepted.body as Item & { type: string }).type).toBe("bug");
     expect((accepted.body as Item).intake_status).toBe("accepted");
+    expect(await onBoard()).toBe(true);
 
     // And it leaves the queue, which is the whole point of triaging it.
     const after = await call(`/api/workspaces/${ws}/projects/${project}/intake`);
@@ -280,6 +481,13 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
     expect(declined.status).toBe(200);
     expect((declined.body as Item).state).toBe("cancelled");
     expect((declined.body as Item).intake_status).toBe("declined");
+    for (const stop of stops) stop();
+    expect(heard).toEqual([
+      "intake.received",
+      "intake.accepted",
+      "intake.received",
+      "intake.declined",
+    ]);
   }, 60_000);
 
   test("another project's cycle is not there to accept into, and its item keeps its own name", async () => {
@@ -411,7 +619,8 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
     expect(chart.days[0]?.remaining).toBe(0);
     expect(chart.days.at(-1)?.remaining).toBe(1);
     expect(chart.days.at(-1)?.remaining_estimate).toBe(5);
-    expect(chart.days.at(-1)?.ideal).toBe(0);
+    // Halfway through the fortnight, an even pace would have half of it left.
+    expect(chart.days.at(-1)?.ideal).toBe(1.5);
     // Who finished them: one was an agent's, one a person's, both today.
     const today = chart.throughput.at(-1);
     expect(today?.by_agent).toBe(1);
@@ -443,11 +652,65 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
     expect(heard.stop()).toEqual([{ id: three.id, changes: ["cycle"] }]);
     // The finished ones stayed where they were finished.
     expect(((await call(`/api/work-items/${one.id}`)).body as Item).cycle_id).toBe(cycle.id);
+    // Asked again, it says what it said when it closed, whatever has become of its items.
+    await call(`/api/work-items/${two.id}`, { method: "PATCH", json: { cycle_id: null } });
+    const later = await call(`/api/cycles/${cycle.id}/burndown`);
+    expect(later.body as unknown).toEqual(result.burndown);
+    // It is over: nothing is carried into it, and it does not close twice.
+    for (const [from, into] of [
+      [next.id, cycle.id],
+      [cycle.id, next.id],
+    ]) {
+      const refused = await call(`/api/cycles/${from}/close`, { method: "POST", json: { into } });
+      expect(refused.status).toBe(422);
+    }
+    // One that is opened again is counted from its items again.
+    await call(`/api/cycles/${cycle.id}`, { method: "PATCH", json: { status: "active" } });
+    const reopened = await call(`/api/cycles/${cycle.id}/burndown`);
+    expect((reopened.body as { scope: number }).scope).toBe(1);
     // A closed cycle is closed by its own door, not by typing a status.
     expect(
       (await call(`/api/cycles/${next.id}`, { method: "PATCH", json: { status: "closed" } }))
         .status,
     ).toBe(422);
+  }, 60_000);
+
+  test("a burndown runs to today, at the pace of the whole cycle", async () => {
+    const day = 86_400_000;
+    const at = (days: number) => new Date(Date.now() + days * day);
+    const cycleOf = async (json: Record<string, unknown>) =>
+      (
+        (await call(`/api/workspaces/${ws}/projects/${project}/cycles`, { method: "POST", json }))
+          .body as { id: string }
+      ).id;
+    type Chart = { days: { date: string; ideal: number; done: number }[]; done: number };
+    const chartOf = async (id: string) =>
+      (await call(`/api/cycles/${id}/burndown`)).body as unknown as Chart;
+    const today = new Date().toISOString().slice(0, 10);
+
+    const fortnight = await cycleOf({
+      name: "Fortnight",
+      starts_at: at(-3).toISOString(),
+      ends_at: at(11).toISOString(),
+    });
+    for (let n = 0; n < 14; n += 1) await add(`Twig ${n}`, { cycle_id: fortnight });
+    const early = await chartOf(fortnight);
+    expect(early.days.map((one) => one.ideal)).toEqual([14, 13, 12, 11]);
+
+    // One with no dates starts when it was made, not when its oldest item was.
+    const open = await cycleOf({ name: "Open ended" });
+    const old = await add("An old twig", { cycle_id: open });
+    await booted.db.db
+      .update(schema.workItems)
+      .set({ createdAt: at(-200) })
+      .where(eq(schema.workItems.id, old.id));
+    await finish(old.id);
+    const chart = await chartOf(open);
+    expect(chart.days).toEqual([expect.objectContaining({ date: today, done: 1 })]);
+    // And a long one shows its last days, not its first.
+    const long = await chartOf(await cycleOf({ name: "Long", starts_at: at(-200).toISOString() }));
+    expect(long.days.at(-1)?.date).toBe(today);
+    expect(long.days.length).toBeLessThanOrEqual(91);
   }, 60_000);
 
   test("a view somebody saved is the view they get back", async () => {
@@ -494,6 +757,19 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
       direction: "asc",
       properties: ["state", "assignee"],
     });
+
+    // What is asked for on top narrows it further: nothing the view leaves out comes back.
+    const within = async (query: string) =>
+      (
+        (
+          await call(
+            `/api/workspaces/${ws}/projects/${project}/work-items?view=${view.id}&${query}`,
+          )
+        ).body as Items
+      ).items.map((one) => one.title);
+    expect(await within("state=done")).toEqual([]);
+    expect(await within("label=chores")).toEqual([]);
+    expect(await within("q=roof")).toEqual(["Mend the roof"]);
 
     // Changing the view changes what it is about, and nothing else.
     const changed = await call(`/api/views/${view.id}`, {

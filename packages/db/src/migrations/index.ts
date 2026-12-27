@@ -43,6 +43,7 @@ import m39 from "../../drizzle/0039_project_template_source.sql" with { type: "t
 import m40 from "../../drizzle/0040_policies_unique.sql" with { type: "text" };
 import m41 from "../../drizzle/0041_leavers.sql" with { type: "text" };
 import m42 from "../../drizzle/0042_merge_queue_branch.sql" with { type: "text" };
+import m43 from "../../drizzle/0043_cycle_closing.sql" with { type: "text" };
 
 export type MigrationSource = {
   idx: number;
@@ -120,4 +121,5 @@ export const migrationSources: MigrationSource[] = [
   { idx: 40, tag: "0040_policies_unique", when: 1790290113585, breakpoints: true, sql: m40 },
   { idx: 41, tag: "0041_leavers", when: 1798256944775, breakpoints: true, sql: m41 },
   { idx: 42, tag: "0042_merge_queue_branch", when: 1798322954746, breakpoints: true, sql: m42 },
+  { idx: 43, tag: "0043_cycle_closing", when: 1798340787690, breakpoints: true, sql: m43 },
 ];

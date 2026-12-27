@@ -11,6 +11,7 @@
  * `in_review` — with the pull request on it if there is one — rather than to `done`, because
  * nobody but a person says a thing is finished.
  */
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Bus } from "@perch/bus";
 import type {
@@ -27,7 +28,7 @@ import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import { landingBranches } from "../repos/merge.ts";
-import { getCycle, getModule } from "../repos/planning.ts";
+import { childItems, getCycle, getModule } from "../repos/planning.ts";
 import { findProject, findProjectByKey } from "../repos/projects.ts";
 import { getRace } from "../repos/races.ts";
 import { getSession, sessionsForWorkItem } from "../repos/sessions.ts";
@@ -40,6 +41,8 @@ import {
   listIntake,
   listWorkItems,
   updateWorkItem,
+  type WorkItemPage,
+  type WorkItemRow,
   workItemByNumber,
   workItemForSession,
 } from "../repos/work.ts";
@@ -51,6 +54,15 @@ export type WorkDeps = {
   bus: Bus;
   log: Logger;
   sessions: SessionService;
+};
+
+/** Where an item is planned (task 3.26): a cycle, a module, a parent, an estimate, a date. */
+export type Planned = {
+  cycleId?: string | null;
+  moduleId?: string | null;
+  parentId?: string | null;
+  estimate?: number | null;
+  dueAt?: Date | null;
 };
 
 export type CreateWorkItem = {
@@ -66,7 +78,7 @@ export type CreateWorkItem = {
   threadRootId?: string;
   source?: "manual" | "message" | "bot" | "intake";
   by: ActorContext;
-};
+} & Planned;
 
 export type StartWorkItem = {
   userId: string;
@@ -82,19 +94,55 @@ export type PatchWorkItem = {
   description?: string;
   /** §4's Tiptap document, kept beside the text so search and a plain client still work. */
   descriptionDoc?: unknown;
+  /** The version of the description this one was made from: refused when it is another by now. */
+  descriptionVersion?: string;
   type?: WorkItemType;
   state?: WorkItemState;
   priority?: number;
   assignee?: { type: WorkAssignee; id: string } | null;
   labels?: string[];
   prUrl?: string | null;
-  /** Where it is planned (task 3.26): a cycle, a module, a parent, an estimate, a date. */
-  cycleId?: string | null;
-  moduleId?: string | null;
-  parentId?: string | null;
-  estimate?: number | null;
-  dueAt?: Date | null;
-};
+} & Planned;
+
+/** As long as a description gets: its words, and the document they are in as it is stored. */
+const DESCRIPTION_CHARS = 100_000;
+export const DESCRIPTION_DOC_CHARS = 1_000_000;
+
+/** The words of a document, its blocks apart from each other as the editor has them. */
+function wordsOf(node: unknown): string {
+  const { type, text, content } = node as { type?: string; text?: string; content?: unknown[] };
+  if (type === "text") return text ?? "";
+  if (type === "hardBreak") return "\n";
+  const parts = (Array.isArray(content) ? content : []).filter((one) => one !== null);
+  const inline = parts.some((one) => ["text", "hardBreak"].includes((one as Node).type ?? ""));
+  return parts.map(wordsOf).join(inline ? "" : "\n\n");
+}
+type Node = { type?: string };
+
+/**
+ * A description after a patch. The words and the document are one thing: a patch of both is what the
+ * editor sends, a document alone brings its own words, and words alone, which is all that an agent
+ * writes, leave no document behind that says something else.
+ */
+function described(
+  was: WorkItem["description"],
+  patch: Pick<PatchWorkItem, "description" | "descriptionDoc">,
+): WorkItem["description"] {
+  const { description: text, descriptionDoc: doc } = patch;
+  if ((text?.length ?? 0) > DESCRIPTION_CHARS) {
+    throw PerchError.validation(`a description is at most ${DESCRIPTION_CHARS} characters`);
+  }
+  if (doc !== undefined && doc !== null) {
+    if ((doc as Node).type !== "doc") throw PerchError.validation("description_doc is a document");
+    if (JSON.stringify(doc).length > DESCRIPTION_DOC_CHARS) {
+      throw PerchError.validation("that description is too long");
+    }
+    return { text: text ?? wordsOf(doc).slice(0, DESCRIPTION_CHARS), doc };
+  }
+  const words = text ?? was.text;
+  const kept = doc === undefined && words === was.text ? was.doc : undefined;
+  return kept === undefined ? { text: words } : { text: words, doc: kept };
+}
 
 /**
  * A session's status, as a place on the board. `idle` is not here: a session between turns has
@@ -115,6 +163,17 @@ const TAKEN = () => PerchError.conflict("this item already has a session");
 /** The states an item is finished in: a person's word, which nothing on the bus takes back. */
 function over(state: WorkItemState): boolean {
   return state === "done" || state === "cancelled";
+}
+
+/** What waits in intake is not the team's work yet: nobody moves it, and no agent is given it. */
+export function mustBeAccepted(item: WorkItem): void {
+  if (item.intakeStatus !== "pending") return;
+  throw PerchError.conflict("this item is waiting in intake: accept it first");
+}
+
+/** Which description this is, so that a save can say what it was made from. */
+function versionOf(item: WorkItem): string {
+  return createHash("sha256").update(JSON.stringify(item.description)).digest("hex").slice(0, 32);
 }
 
 /** `KEY-123`: the project's key and the item's number (spec §7.8). */
@@ -228,12 +287,16 @@ export class WorkService {
   async create(input: CreateWorkItem): Promise<WorkItem> {
     const title = input.title.trim();
     if (!title) throw PerchError.validation("a work item needs a title");
+    const description = described({ text: "" }, { description: input.description ?? "" });
+    // Before there is an item: one that is refused has not been made.
+    const planned = await this.plan(input.project.id, null, input);
     const item = await insertWorkItem(this.db, {
       workspaceId: input.project.workspaceId,
       projectId: input.project.id,
       title,
       type: input.type ?? "task",
-      description: { text: input.description ?? "" },
+      description,
+      ...planned.values,
       state: input.state ?? "backlog",
       // Written down after the fact: it was finished by now, and a later edit does not move that.
       ...(input.state && over(input.state) ? { completedAt: new Date() } : {}),
@@ -257,8 +320,78 @@ export class WorkService {
       },
       input.by,
     );
+    if (item.intakeStatus === "pending") {
+      await this.deps.bus.publish(
+        "intake.received",
+        {
+          workspaceId: item.workspaceId,
+          projectId: item.projectId,
+          workItemId: item.id,
+          source: input.by.actor.type,
+        },
+        input.by,
+      );
+    }
     if (item.assigneeType && item.assigneeId) await this.announceAssignee(item, input.by);
     return item;
+  }
+
+  /**
+   * Where an item may be planned, asked once for one that is being made (`null`) and one that is
+   * changed: its cycle, its module and its parent are the project's own (spec §9.1 scoping; one from
+   * elsewhere is not there), and sub-items are one level deep (ADR-0144), the way §4
+   * draws it: a tree is not readable on a phone, and an epic is the thing that holds the rest.
+   */
+  private async plan(projectId: string, item: WorkItem | null, patch: Planned) {
+    const values: Parameters<typeof updateWorkItem>[2] = {};
+    const changes: string[] = [];
+    if (patch.cycleId !== undefined && patch.cycleId !== (item?.cycleId ?? null)) {
+      if (patch.cycleId) await this.cycleOf(projectId, patch.cycleId);
+      values.cycleId = patch.cycleId;
+      changes.push("cycle");
+    }
+    if (patch.moduleId !== undefined && patch.moduleId !== (item?.moduleId ?? null)) {
+      if (patch.moduleId) {
+        const module = await getModule(this.db, patch.moduleId);
+        if (!module || module.projectId !== projectId) throw PerchError.notFound("module");
+      }
+      values.moduleId = patch.moduleId;
+      changes.push("module");
+    }
+    if (patch.parentId !== undefined && patch.parentId !== (item?.parentId ?? null)) {
+      if (patch.parentId) {
+        if (patch.parentId === item?.id) {
+          throw PerchError.validation("an item cannot be its own parent");
+        }
+        const parent = await getWorkItem(this.db, patch.parentId);
+        if (!parent || parent.projectId !== projectId) throw PerchError.notFound("parent");
+        if (parent.parentId) throw PerchError.validation("a sub-item cannot have sub-items");
+        if (item && (await childItems(this.db, item.id)).length > 0) {
+          throw PerchError.validation("an item with sub-items cannot be a sub-item");
+        }
+      }
+      values.parentId = patch.parentId;
+      changes.push("parent");
+    }
+    const estimate = patch.estimate;
+    const estimated = item?.estimate == null ? null : Number(item.estimate);
+    if (estimate !== undefined && estimate !== estimated) {
+      if (estimate !== null && (estimate < 0 || estimate > 1000)) {
+        throw PerchError.validation("an estimate is between 0 and 1000");
+      }
+      values.estimate = estimate === null ? null : String(estimate);
+      changes.push("estimate");
+    }
+    if (patch.dueAt !== undefined && patch.dueAt?.getTime() !== item?.dueAt?.getTime()) {
+      values.dueAt = patch.dueAt;
+      changes.push("due");
+    }
+    return { values, changes };
+  }
+
+  private async cycleOf(projectId: string, id: string): Promise<void> {
+    const cycle = await getCycle(this.db, id);
+    if (!cycle || cycle.projectId !== projectId) throw PerchError.notFound("cycle");
   }
 
   /**
@@ -275,22 +408,16 @@ export class WorkService {
       values.title = title;
       changes.push("title");
     }
-    if (patch.description !== undefined && patch.description !== item.description.text) {
-      values.description = { ...item.description, text: patch.description };
+    const version = patch.descriptionVersion;
+    const written = () =>
+      PerchError.conflict("somebody else has changed this description", {
+        reason: "description_changed",
+      });
+    if (version !== undefined && version !== versionOf(item)) throw written();
+    const description = described(item.description, patch);
+    if (!isDeepStrictEqual(description, item.description)) {
+      values.description = description;
       changes.push("description");
-    }
-    if (patch.descriptionDoc !== undefined) {
-      // The rich document and the plain text are one column: a description edited in the editor
-      // and one typed into a bot's `update` are the same field, and the last writer wins.
-      values.description = {
-        ...(values.description ?? item.description),
-        ...(patch.descriptionDoc === null ? {} : { doc: patch.descriptionDoc }),
-      };
-      if (patch.descriptionDoc === null && values.description.doc !== undefined) {
-        const { doc: _dropped, ...rest } = values.description;
-        values.description = rest;
-      }
-      if (!changes.includes("description")) changes.push("description");
     }
     if (patch.type !== undefined && patch.type !== item.type) {
       values.type = patch.type;
@@ -311,52 +438,12 @@ export class WorkService {
       values.prUrl = patch.prUrl;
       changes.push("pr_url");
     }
-    if (patch.cycleId !== undefined && patch.cycleId !== item.cycleId) {
-      // The project's own, like a parent (spec §9.1 scoping): a cycle from elsewhere is not there.
-      if (patch.cycleId) {
-        const cycle = await getCycle(this.db, patch.cycleId);
-        if (!cycle || cycle.projectId !== item.projectId) throw PerchError.notFound("cycle");
-      }
-      values.cycleId = patch.cycleId;
-      changes.push("cycle");
-    }
-    if (patch.moduleId !== undefined && patch.moduleId !== item.moduleId) {
-      if (patch.moduleId) {
-        const module = await getModule(this.db, patch.moduleId);
-        if (!module || module.projectId !== item.projectId) throw PerchError.notFound("module");
-      }
-      values.moduleId = patch.moduleId;
-      changes.push("module");
-    }
-    if (patch.parentId !== undefined && patch.parentId !== item.parentId) {
-      if (patch.parentId === item.id)
-        throw PerchError.validation("an item cannot be its own parent");
-      if (patch.parentId) {
-        const parent = await getWorkItem(this.db, patch.parentId);
-        if (!parent || parent.projectId !== item.projectId) throw PerchError.notFound("parent");
-        // One level, the way §4 draws it: sub-items of sub-items is a tree nobody can read on a
-        // phone, and an epic is the thing that holds the rest.
-        if (parent.parentId) throw PerchError.validation("a sub-item cannot have sub-items");
-      }
-      values.parentId = patch.parentId;
-      changes.push("parent");
-    }
-    if (patch.estimate !== undefined) {
-      const was = item.estimate === null ? null : Number(item.estimate);
-      if (patch.estimate !== was) {
-        if (patch.estimate !== null && (patch.estimate < 0 || patch.estimate > 1000)) {
-          throw PerchError.validation("an estimate is between 0 and 1000");
-        }
-        values.estimate = patch.estimate === null ? null : String(patch.estimate);
-        changes.push("estimate");
-      }
-    }
-    if (patch.dueAt !== undefined && patch.dueAt?.getTime() !== item.dueAt?.getTime()) {
-      values.dueAt = patch.dueAt;
-      changes.push("due");
-    }
+    const planned = await this.plan(item.projectId, item, patch);
+    Object.assign(values, planned.values);
+    changes.push(...planned.changes);
     const movedTo = patch.state !== undefined && patch.state !== item.state ? patch.state : null;
     if (movedTo) {
+      mustBeAccepted(item);
       values.state = movedTo;
       changes.push("state");
       // When it was finished, so a burndown can ask what was left on Tuesday (task 3.26).
@@ -372,7 +459,10 @@ export class WorkService {
     }
     if (changes.length === 0) return item;
 
-    const updated = await updateWorkItem(this.db, item.id, values);
+    // What a version was asked for is still what is there when the row changes, or nothing does.
+    const was = version !== undefined && values.description ? item.description : undefined;
+    const updated = await updateWorkItem(this.db, item.id, values, was);
+    if (!updated && was && (await getWorkItem(this.db, item.id))) throw written();
     if (!updated) throw PerchError.notFound("work item");
     await this.deps.bus.publish(
       "work_item.updated",
@@ -408,8 +498,11 @@ export class WorkService {
   }
 
   /** What is waiting to be triaged (spec §4 "Intake triage queue"; task 3.26). */
-  intake(projectId: string): Promise<WorkItem[]> {
-    return listIntake(this.db, projectId);
+  intake(
+    projectId: string,
+    page: Pick<BoardOptions, "limit" | "cursor"> = {},
+  ): Promise<WorkItemPage> {
+    return listIntake(this.db, projectId, page);
   }
 
   /**
@@ -426,10 +519,7 @@ export class WorkService {
     if (item.intakeStatus !== "pending") {
       throw PerchError.validation("that item is not waiting in intake");
     }
-    if (verdict.cycleId) {
-      const cycle = await getCycle(this.db, verdict.cycleId);
-      if (!cycle || cycle.projectId !== item.projectId) throw PerchError.notFound("cycle");
-    }
+    if (verdict.cycleId) await this.cycleOf(item.projectId, verdict.cycleId);
     const accepted = verdict.decision === "accept";
     const updated = await updateWorkItem(this.db, item.id, {
       intakeStatus: accepted ? "accepted" : "declined",
@@ -439,15 +529,15 @@ export class WorkService {
     });
     if (!updated) throw PerchError.notFound("work item");
     await this.deps.bus.publish(
-      "work_item.updated",
+      accepted ? "intake.accepted" : "intake.declined",
       {
         workspaceId: updated.workspaceId,
         projectId: updated.projectId,
         workItemId: updated.id,
-        changes: ["intake"],
       },
       by,
     );
+    await this.changed(updated, ["intake"], by);
     if (!accepted) {
       await this.deps.bus.publish(
         "work_item.state_changed",
@@ -533,6 +623,7 @@ export class WorkService {
     item: WorkItem,
     input: StartWorkItem,
   ): Promise<{ item: WorkItem; sessionId: string }> {
+    mustBeAccepted(item);
     // One agent per item (X-data-18). A second start while the first is still being set up — a
     // double click, the board and a bot at once — is refused here, before anything is awaited;
     // the conditional update below settles it between processes.
@@ -607,7 +698,7 @@ export class WorkService {
     return { item: updated, sessionId: session.id };
   }
 
-  board(projectId: string, options: BoardOptions = {}): Promise<WorkItem[]> {
+  board(projectId: string, options: BoardOptions = {}): Promise<WorkItemPage> {
     return listWorkItems(this.db, projectId, options);
   }
 
@@ -785,15 +876,15 @@ export class WorkService {
   }
 
   /** The project a work item belongs to, for the identifier and for authorization. */
-  async projectOf(item: WorkItem): Promise<Project> {
+  async projectOf(item: Pick<WorkItem, "workspaceId" | "projectId">): Promise<Project> {
     const project = await findProject(this.db, item.workspaceId, item.projectId);
     if (!project) throw PerchError.notFound("project");
     return project;
   }
 }
 
-/** Everything a caller is shown about an item, identifier included. */
-export function viewWorkItem(item: WorkItem, projectKey: string) {
+/** An item as a list has it, identifier included: its description is read with the item. */
+export function viewWorkItemRow(item: WorkItemRow, projectKey: string) {
   return {
     id: item.id,
     identifier: identifierOf(projectKey, item.number),
@@ -801,14 +892,11 @@ export function viewWorkItem(item: WorkItem, projectKey: string) {
     project_id: item.projectId,
     type: item.type,
     title: item.title,
-    description: item.description.text,
     state: item.state,
     priority: item.priority,
     assignee_type: item.assigneeType,
     assignee_id: item.assigneeId,
     labels: item.labels,
-    /** §4's Tiptap document, when one has been written (task 3.26). */
-    description_doc: item.description.doc ?? null,
     cycle_id: item.cycleId,
     module_id: item.moduleId,
     parent_id: item.parentId,
@@ -822,5 +910,16 @@ export function viewWorkItem(item: WorkItem, projectKey: string) {
     uncommitted: item.uncommitted,
     created_at: item.createdAt.toISOString(),
     updated_at: item.updatedAt.toISOString(),
+  };
+}
+
+/** Everything a caller is shown about one item. */
+export function viewWorkItem(item: WorkItem, projectKey: string) {
+  return {
+    ...viewWorkItemRow(item, projectKey),
+    description: item.description.text,
+    /** §4's Tiptap document, when one has been written (task 3.26). */
+    description_doc: (item.description.doc as { type: "doc" } | undefined) ?? null,
+    description_version: versionOf(item),
   };
 }

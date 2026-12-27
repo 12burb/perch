@@ -37,7 +37,7 @@ import { MergeQueueService } from "./merge-queue.ts";
 import { projectRunnerLink } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
 import type { SessionService } from "./sessions.ts";
-import { branchOf, identifierOf, releaseWorktrees } from "./work.ts";
+import { branchOf, identifierOf, mustBeAccepted, releaseWorktrees } from "./work.ts";
 
 export type RaceDeps = {
   db: DbHandle;
@@ -82,6 +82,7 @@ export class RaceService {
    * collide.
    */
   async start(input: StartRace): Promise<{ race: Race; entrants: RaceEntrant[] }> {
+    if (input.workItem) mustBeAccepted(input.workItem);
     if (input.runners.length < 2) {
       throw PerchError.validation("a race needs at least two engines to be a race");
     }

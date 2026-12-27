@@ -13,12 +13,12 @@ import type {
   ViewDisplay,
   ViewFilters,
   ViewLayout,
-  WorkItem,
   WorkItemRelation,
   WorkRelationKind,
 } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { rowColumns, type WorkItemRow } from "./work.ts";
 
 const { cycles, modules, savedViews, workItemRelations, workItems } = schema;
 
@@ -58,12 +58,29 @@ export async function listCycles(db: Db, projectId: string): Promise<Cycle[]> {
 export async function updateCycle(
   db: Db,
   id: string,
-  patch: Partial<Pick<Cycle, "name" | "startsAt" | "endsAt" | "status">>,
+  patch: Partial<Pick<Cycle, "name" | "startsAt" | "endsAt" | "status" | "closing">>,
 ): Promise<Cycle | null> {
   const [row] = await db
     .update(cycles)
     .set({ ...patch, updatedAt: new Date() })
     .where(eq(cycles.id, id))
+    .returning();
+  return row ?? null;
+}
+
+/**
+ * Closes a cycle with the chart it closes on, unless it is closed already: of two people closing one
+ * at the same time, one gets it.
+ */
+export async function claimClose(
+  db: Db,
+  id: string,
+  closing: NonNullable<Cycle["closing"]>,
+): Promise<Cycle | null> {
+  const [row] = await db
+    .update(cycles)
+    .set({ status: "closed", closing, updatedAt: new Date() })
+    .where(and(eq(cycles.id, id), ne(cycles.status, "closed")))
     .returning();
   return row ?? null;
 }
@@ -287,18 +304,18 @@ export async function deleteRelation(
 }
 
 /** The items on the other end, so a panel can show titles rather than ids. */
-export async function relatedItems(db: Db, ids: readonly string[]): Promise<WorkItem[]> {
+export async function relatedItems(db: Db, ids: readonly string[]): Promise<WorkItemRow[]> {
   if (ids.length === 0) return [];
   return db
-    .select()
+    .select(rowColumns)
     .from(workItems)
     .where(inArray(workItems.id, [...ids]));
 }
 
 /** An item's sub-items (spec §4 "parent/sub-items"), in the order a person would read them. */
-export async function childItems(db: Db, parentId: string): Promise<WorkItem[]> {
+export async function childItems(db: Db, parentId: string): Promise<WorkItemRow[]> {
   return db
-    .select()
+    .select(rowColumns)
     .from(workItems)
     .where(eq(workItems.parentId, parentId))
     .orderBy(asc(workItems.number));
