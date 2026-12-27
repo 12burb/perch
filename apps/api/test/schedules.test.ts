@@ -3,6 +3,7 @@ import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { worthRunning } from "../src/services/bots.ts";
 import { bootTestApp } from "../src/testing.ts";
+import { usageIfAsked } from "./fixtures/usage.ts";
 
 /**
  * Task 3.5 (spec §5.3 `schedule (cron)`): a bot that wakes up on a timer. The acceptance is the
@@ -26,6 +27,7 @@ beforeAll(async () => {
     async fetch(request) {
       const url = new URL(request.url);
       if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "stub-1" }] });
+      const body = await request.json();
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           const send = (payload: unknown) =>
@@ -45,7 +47,7 @@ beforeAll(async () => {
             created: 1,
             model: "stub-1",
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+            ...usageIfAsked(body, 10, 4),
           });
           controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           controller.close();

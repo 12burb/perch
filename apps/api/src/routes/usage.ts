@@ -74,8 +74,11 @@ const usageRoute = createRoute({
           schema: z
             .object({
               group_by: z.enum(USAGE_GROUPS),
+              /** Everything in the window, whether or not its slice is among those shown. */
               total_usd: z.number(),
               slices: z.array(sliceSchema),
+              /** There were more slices than are shown: these are the most expensive ones. */
+              truncated: z.boolean(),
             })
             .openapi("Usage"),
         },
@@ -150,23 +153,23 @@ export function registerUsage(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { ws } = c.req.valid("param");
     await authorize(c, deps, "brains.read", { type: "workspace", id: ws });
     const query = c.req.valid("query");
-    const slices = await deps.budgets.usage(ws, {
+    const usage = await deps.budgets.usage(ws, {
       group: query.group_by,
       ...(query.from ? { from: new Date(query.from) } : {}),
       ...(query.to ? { to: new Date(query.to) } : {}),
     });
-    const total = slices.reduce((sum, slice) => sum + slice.costUsd, 0);
     return c.json(
       {
         group_by: query.group_by,
-        total_usd: Math.round(total * 1e6) / 1e6,
-        slices: slices.map((slice) => ({
+        total_usd: Math.round(usage.totalUsd * 1e6) / 1e6,
+        slices: usage.slices.map((slice) => ({
           key: slice.key,
           calls: slice.calls,
           input_tokens: slice.inputTokens,
           output_tokens: slice.outputTokens,
           cost_usd: Math.round(slice.costUsd * 1e6) / 1e6,
         })),
+        truncated: usage.truncated,
       },
       200,
     );

@@ -13,7 +13,7 @@ import {
   type ProviderCredential,
   schema,
 } from "@perch/db";
-import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, ne, or, sql } from "drizzle-orm";
 
 const { modelProfiles, providerCredentials } = schema;
 
@@ -55,6 +55,28 @@ export function listCredentials(
       ),
     )
     .orderBy(asc(providerCredentials.provider), asc(providerCredentials.label));
+}
+
+/**
+ * The credentials here that are somebody's own, and not this person's: what a caller has to do
+ * without. Null is a caller who is nobody in particular, to whom every personal one is another's.
+ */
+export async function othersCredentials(
+  db: Db,
+  workspaceId: string,
+  userId: string | null,
+): Promise<Set<string>> {
+  const rows = await db
+    .select({ id: providerCredentials.id })
+    .from(providerCredentials)
+    .where(
+      and(
+        eq(providerCredentials.workspaceId, workspaceId),
+        eq(providerCredentials.scope, "user"),
+        ...(userId ? [ne(providerCredentials.ownerId, userId)] : []),
+      ),
+    );
+  return new Set(rows.map((row) => row.id));
 }
 
 export async function getCredential(db: Db, id: string): Promise<ProviderCredential | null> {
@@ -124,7 +146,10 @@ export async function deleteProfile(db: Db, id: string): Promise<boolean> {
   return rows.length > 0;
 }
 
-/** Hands the title to one profile: only one per workspace may be the default for a kind. */
+/**
+ * Hands the title to one profile: only one per workspace may be the default for a kind. One that is
+ * not here (any more) gets null, and whoever had the title keeps it.
+ */
 export async function makeDefault(
   db: Db,
   workspaceId: string,
@@ -132,6 +157,13 @@ export async function makeDefault(
   defaultFor: ProfileDefault,
 ): Promise<ModelProfile | null> {
   return db.transaction(async (tx) => {
+    const here = and(eq(modelProfiles.id, id), eq(modelProfiles.workspaceId, workspaceId));
+    const [taker] = await tx
+      .select({ id: modelProfiles.id })
+      .from(modelProfiles)
+      .where(here)
+      .for("update");
+    if (!taker) return null;
     await tx
       .update(modelProfiles)
       .set({ defaultFor: null, updatedAt: new Date() })
@@ -141,7 +173,7 @@ export async function makeDefault(
     const [row] = await tx
       .update(modelProfiles)
       .set({ defaultFor, updatedAt: new Date() })
-      .where(and(eq(modelProfiles.id, id), eq(modelProfiles.workspaceId, workspaceId)))
+      .where(here)
       .returning();
     return row ?? null;
   });

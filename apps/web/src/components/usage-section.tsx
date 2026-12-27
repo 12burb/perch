@@ -96,7 +96,7 @@ export function UsageSection(props: { workspaceId: string; canAdmin: boolean }) 
                 </tr>
               </thead>
               <tbody>
-                {/* At most 200 slices come back, and a group with more than that is a filter. */}
+                {/* At most 200 slices come back; with more than that, the line below says so. */}
                 {slices.map((slice) => (
                   <tr key={slice.key} data-testid="usage-row" className="border-border border-b">
                     <td className="p-2">
@@ -119,6 +119,11 @@ export function UsageSection(props: { workspaceId: string; canAdmin: boolean }) 
               </tbody>
             </table>
           </div>
+          {usage.data?.truncated ? (
+            <p className="text-sm text-fg-subtle" data-testid="usage-truncated">
+              {t("usage.truncated", { count: slices.length })}
+            </p>
+          ) : null}
         </>
       )}
 

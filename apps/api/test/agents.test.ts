@@ -2,11 +2,14 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { schema } from "@perch/db";
 import { FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
+import { usageIfAsked } from "./fixtures/usage.ts";
 
 /**
  * Task 3.19 (spec §5.7 "agent presence: busy/idle, 'working on' cards, agent org view"): the
@@ -64,6 +67,7 @@ beforeAll(async () => {
       const url = new URL(request.url);
       if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "stub-1" }] });
       if (!url.pathname.endsWith("/chat/completions")) return new Response("no", { status: 404 });
+      const body = await request.json();
       const stream = new ReadableStream<Uint8Array>({
         async start(controller) {
           const send = (payload: unknown) =>
@@ -85,7 +89,7 @@ beforeAll(async () => {
             created: 1,
             model: "stub-1",
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+            ...usageIfAsked(body, 10, 3),
           });
           controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           controller.close();
@@ -322,6 +326,20 @@ describe("agent presence (task 3.19)", () => {
     const stopped = runs.body.runs.find((one) => one.id === bot?.id);
     expect(stopped?.status).not.toBe("running");
     expect(String(stopped?.error ?? "")).toContain("stopped");
+    // In the room, what it had written stays, and does not pass for the whole of it.
+    const said = await booted.db.db
+      .select({ blocks: schema.messages.blocks })
+      .from(schema.messages)
+      .where(eq(schema.messages.authorId, bot?.bot?.id ?? ""));
+    expect(said).toMatchObject([{ blocks: [{ text: "working\n\n_stopped by a person._" }] }]);
+    // It had begun to answer, and what it had written by then is on the bill (ADR-0206).
+    const spent = await booted.db.db
+      .select()
+      .from(schema.usageEvents)
+      .where(eq(schema.usageEvents.botRunId, bot?.id ?? ""));
+    expect(spent).toHaveLength(1);
+    expect(spent[0]?.outputTokens).toBe(Math.ceil("working".length / 4));
+    expect(spent[0]?.inputTokens).toBeGreaterThan(0);
   }, 180_000);
 
   test("a stranger cannot see the floor, let alone stop anything", async () => {

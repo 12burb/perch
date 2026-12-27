@@ -96,6 +96,12 @@ The policy's model rules apply here too (ADR-0196): where they keep the embeddin
 project, nothing of that project is sent to it, neither its files nor a question about them. The index
 is built on words alone and `embedding_skipped` says it was the policy.
 
+Embedding is a model call like any other, so each request is in the workspace's ledger under whoever
+asked, with the tokens the provider reports or an estimate ([`brains.md`](brains.md#the-ledger)). The
+budgets of the workspace and of that person are looked at before every request: once one is spent, the
+pass goes on without vectors for the rest, `embedding_skipped` says whose budget it was, and a question
+is answered from the words.
+
 ## `@codebase`
 
 Type `@codebase` anywhere in a turn:

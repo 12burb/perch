@@ -3,7 +3,7 @@ import type { BotSpec } from "@perch/db";
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { wrapResult } from "../src/mcp.ts";
-import { budgetLeft, runBot, systemPrompt, withinBudget } from "../src/runtime.ts";
+import { BotRunFailed, budgetLeft, runBot, systemPrompt, withinBudget } from "../src/runtime.ts";
 import { type BotHost, toolsFor, untrusted, withoutUntrusted } from "../src/tools.ts";
 
 /**
@@ -57,6 +57,7 @@ describe("the bot runtime (task 2.6)", () => {
     const result = await runBot({
       bot,
       model: model(["Ship", " it", " on Friday."]),
+      provider: "openai",
       modelId: "gpt-4o-mini",
       messages: [{ role: "user", content: "when do we deploy?" }],
       tools: {},
@@ -90,6 +91,7 @@ describe("the bot runtime (task 2.6)", () => {
     const result = await runBot({
       bot,
       model: model(["  "]),
+      provider: "openai",
       modelId: "gpt-4o-mini",
       messages: [{ role: "user", content: "…" }],
       tools: {},
@@ -109,6 +111,7 @@ describe("the bot runtime (task 2.6)", () => {
     const result = await runBot({
       bot,
       model: model(["expensive"], tokens(1_000_000, 1_000_000)),
+      provider: "openai",
       modelId: "gpt-4o-mini",
       messages: [{ role: "user", content: "hello" }],
       tools: {},
@@ -265,5 +268,158 @@ describe("the tool registry (task 2.6)", () => {
     expect((wrapped.match(/<\/untrusted>/g) ?? []).length).toBe(1);
     expect((wrapped.match(/<untrusted/g) ?? []).length).toBe(1);
     expect(wrapped.split("\n")[0]).toMatch(/^<untrusted source="[A-Za-z0-9_./-]+">$/);
+  });
+});
+
+describe("what a run used is what it is charged for", () => {
+  type Part =
+    Awaited<ReturnType<MockLanguageModelV4["doStream"]>>["stream"] extends ReadableStream<infer P>
+      ? P
+      : never;
+
+  /** A model that answers its nth call with the nth list of parts, and hands the rest to `then`. */
+  function scripted(steps: Part[][], then?: () => void) {
+    let at = 0;
+    return new MockLanguageModelV4({
+      modelId: "gpt-4o",
+      doStream: async ({ abortSignal }) => {
+        const chunks = steps[at++] ?? [];
+        const last = at === steps.length;
+        return {
+          stream: new ReadableStream<Part>({
+            async start(controller) {
+              abortSignal?.addEventListener("abort", () => controller.error(abortSignal.reason));
+              for (const chunk of chunks) controller.enqueue(chunk);
+              if (last && then) then();
+              else controller.close();
+            },
+          }),
+        };
+      },
+    });
+  }
+
+  const says = (text: string): Part[] => [
+    { type: "text-start", id: "0" },
+    { type: "text-delta", id: "0", delta: text },
+  ];
+  const ends = (
+    reason: "stop" | "tool-calls",
+    used: Extract<Part, { type: "finish" }>["usage"],
+  ): Part => ({
+    type: "finish",
+    finishReason: { unified: reason, raw: reason },
+    usage: used,
+  });
+  /** A first step that asks for a tool, and costs $0.35 of gpt-4o. */
+  const looksItUp: Part[] = [
+    { type: "stream-start", warnings: [] },
+    { type: "tool-call", toolCallId: "1", toolName: "web_search", input: '{"query":"nests"}' },
+    ends("tool-calls", tokens(100_000, 10_000)),
+  ];
+  const tools = toolsFor(["web_search"], {
+    webSearch: async () => [{ title: "Nests", url: "https://perch.test", snippet: "twigs" }],
+  } as unknown as BotHost);
+
+  async function run(model: MockLanguageModelV4, more: Partial<Parameters<typeof runBot>[0]> = {}) {
+    const written: { finished: string | null } = { finished: null };
+    const outcome = await runBot({
+      bot,
+      model,
+      provider: "openai",
+      modelId: "gpt-4o",
+      messages: [{ role: "user", content: "how do I build a nest?" }],
+      tools,
+      allowed: ["web_search"],
+      placeholder: {
+        update: async () => {},
+        finish: async (text) => {
+          written.finished = text;
+        },
+      },
+      ...more,
+    }).then(
+      (result) => ({ result, error: null }),
+      (error: unknown) => ({ result: null, error }),
+    );
+    return { ...outcome, ...written };
+  }
+
+  test("a provider that fails half-way fails the run, with what its steps had used", async () => {
+    const { error, finished } = await run(
+      scripted([
+        looksItUp,
+        [
+          { type: "stream-start", warnings: [] },
+          ...says("Take some twigs"),
+          { type: "error", error: { message: "overloaded" } },
+        ],
+      ]),
+    );
+    expect(error).toBeInstanceOf(BotRunFailed);
+    expect((error as BotRunFailed).message).toBe("overloaded");
+    // Nobody wrote half an answer into the message as if it were the whole of it.
+    expect(finished).toBeNull();
+    const { spent, text } = error as BotRunFailed;
+    expect(text).toBe("Take some twigs");
+    // The first step is what the provider said; the second is an estimate, and so is the sum.
+    expect(spent.inputTokens).toBeGreaterThan(200_000);
+    expect(spent.outputTokens).toBe(10_004);
+    expect(spent.estimated).toBe(true);
+    expect(spent.costUsd).toBeGreaterThan(0.6);
+  });
+
+  test("a run somebody stops is not an answer, and its steps are still paid for", async () => {
+    const stopper = new AbortController();
+    const { error, finished } = await run(
+      scripted([looksItUp, [{ type: "stream-start", warnings: [] }]], () =>
+        stopper.abort(new Error("stopped")),
+      ),
+      { signal: stopper.signal },
+    );
+    expect(error).toBeInstanceOf(BotRunFailed);
+    expect((error as BotRunFailed).message).toBe("stopped");
+    expect(finished).toBeNull();
+    expect((error as BotRunFailed).spent).toEqual({
+      inputTokens: 100_000,
+      outputTokens: 10_000,
+      cachedTokens: 0,
+      estimated: false,
+      costUsd: 0.35,
+    });
+  });
+
+  test("a stream that just ends is a failure, and one that says nothing of its usage is estimated", async () => {
+    const cut = await run(scripted([[...says("Take some")]]));
+    expect((cut.error as BotRunFailed).spent.outputTokens).toBe(3);
+    const none = {
+      inputTokens: {
+        total: undefined,
+        noCache: undefined,
+        cacheRead: undefined,
+        cacheWrite: undefined,
+      },
+      outputTokens: { total: undefined, text: undefined, reasoning: undefined },
+    };
+    const mute = await run(
+      scripted([[...says("Take some twigs."), { type: "text-end", id: "0" }, ends("stop", none)]]),
+    );
+    expect(mute.finished).toBe("Take some twigs.");
+    expect(mute.result).toMatchObject({ outputTokens: 4, estimated: true });
+    expect(mute.result?.inputTokens).toBeGreaterThan(100);
+    expect(mute.result?.costUsd).toBeGreaterThan(0);
+  });
+
+  test("a model on somebody's own machine costs nothing, whatever it is called", async () => {
+    const answer = [...says("Twigs."), { type: "text-end" as const, id: "0" }];
+    const used = { ...tokens(1_000_000, 1_000_000) };
+    used.inputTokens = { ...used.inputTokens, noCache: 200_000, cacheRead: 800_000 };
+    const model = () => scripted([[...answer, ends("stop", used)]]);
+    const local = await run(model(), { provider: "ollama", modelId: "mistral-large:123b" });
+    expect(local.result?.costUsd).toBe(0);
+    const cloud = await run(model());
+    expect(cloud.result?.cachedTokens).toBe(800_000);
+    // 200k at $2.50, 800k at $1.25 and a million at $10.
+    expect(cloud.result?.costUsd).toBeCloseTo(11.5, 6);
   });
 });

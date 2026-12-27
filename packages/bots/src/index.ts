@@ -54,8 +54,10 @@ export {
   nestAgent,
 } from "./nest.ts";
 export {
+  BotRunFailed,
   type BotRunInput,
   type BotRunResult,
+  type BotRunSpent,
   type BudgetState,
   type BudgetVerdict,
   budgetLeft,

@@ -397,6 +397,8 @@ export const busEventPayloads = {
     inputTokens: z.number().int().nonnegative(),
     outputTokens: z.number().int().nonnegative(),
     costUsd: z.number().nonnegative(),
+    /** The provider did not say, and the tokens are Perch's estimate (ADR-0206). */
+    estimated: z.boolean().optional(),
   }),
   "budget.warning": z.object({
     ...ws,

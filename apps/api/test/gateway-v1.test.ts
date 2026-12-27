@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { schema } from "@perch/db";
+import { schema, type UsageEvent } from "@perch/db";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
@@ -63,29 +63,173 @@ async function v1(path: string, init: { token?: string; json?: unknown } = {}) {
   return res;
 }
 
+/** Somebody else in the workspace: their id, and the cookie that makes `call` theirs. */
+async function join(name: string): Promise<{ id: string; cookie: string }> {
+  const owner = cookie;
+  const email = `${name.toLowerCase()}-gateway@perch.test`;
+  const invite = (await call(`/api/workspaces/${ws}/invites`, {
+    method: "POST",
+    json: { email, role: "admin" },
+  })) as { body: { accept_url: string } };
+  const signed = await fetch(`${base}/api/auth/sign-up/email`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: base },
+    body: JSON.stringify({ name, email, password: "correct horse battery staple" }),
+  });
+  const theirs = cookiesFrom(signed);
+  try {
+    cookie = theirs;
+    const id = ((await call("/api/me")).body as { id: string }).id;
+    const token = invite.body.accept_url.split("/invite/")[1] ?? "";
+    expect((await call(`/api/invites/${token}/accept`, { method: "POST" })).status).toBe(200);
+    return { id, cookie: theirs };
+  } finally {
+    cookie = owner;
+  }
+}
+
+/** The same as whoever's cookie it is, for as long as `work` takes. */
+async function as<T>(theirs: string, work: () => Promise<T>): Promise<T> {
+  const mine = cookie;
+  cookie = theirs;
+  try {
+    return await work();
+  } finally {
+    cookie = mine;
+  }
+}
+
+/** A brain on the stand-in, whose model's name says what the stand-in does. */
+async function brain(json: {
+  name: string;
+  model_id: string;
+  provider?: string;
+  credential_id?: string;
+  fallbacks?: string[];
+}): Promise<string> {
+  const made = await call(`/api/workspaces/${ws}/model-profiles`, {
+    method: "POST",
+    json: { provider: "custom", credential_id: goodId, ...json },
+  });
+  expect(made.status, made.text).toBe(201);
+  return (made.body as { id: string }).id;
+}
+
+/** A credential of whoever is calling, for them alone. */
+async function personalCredential(label: string): Promise<string> {
+  const made = await call(`/api/workspaces/${ws}/credentials`, {
+    method: "POST",
+    json: { provider: "custom", kind: "endpoint", scope: "user", label, base_url: providerUrl },
+  });
+  expect(made.status, made.text).toBe(201);
+  return (made.body as { id: string }).id;
+}
+
+/** A key, and the id its spending is filed under. */
+async function mint(
+  json: Record<string, unknown> = {},
+): Promise<{ token: string; id: string; spent: () => Promise<UsageEvent[]> }> {
+  const minted = await call(`/api/workspaces/${ws}/virtual-keys`, {
+    method: "POST",
+    json: { name: "A key", subject_type: "external", ...json },
+  });
+  expect(minted.status, minted.text).toBe(201);
+  const body = minted.body as { key: string; virtual_key: { id: string } };
+  const { id } = body.virtual_key;
+  return {
+    token: body.key,
+    id,
+    spent: () =>
+      booted.db.db
+        .select()
+        .from(schema.usageEvents)
+        .where(eq(schema.usageEvents.virtualKeyId, id))
+        .orderBy(schema.usageEvents.ts),
+  };
+}
+
+const HELLO = [{ role: "user", content: "How do I build a nest?" }];
+
+/** One chat with a model, streamed or not. */
+function chat(token: string, model: string, more: Record<string, unknown> = {}): Promise<Response> {
+  return v1("/v1/chat/completions", { token, json: { model, messages: HELLO, ...more } });
+}
+
+type StreamChunk = {
+  choices?: { delta: { content?: string }; finish_reason: string | null }[];
+  usage?: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    prompt_tokens_details?: { cached_tokens: number };
+    estimated?: boolean;
+  };
+  error?: { message: string; type: string };
+};
+
+/** What a streamed answer said: its pieces put together, why it ended, and what it used. */
+async function streamed(res: Response) {
+  const lines = (await res.text())
+    .split("\n")
+    .filter((line) => line.startsWith("data: "))
+    .map((line) => line.slice(6));
+  const chunks = lines
+    .filter((line) => line !== "[DONE]")
+    .map((line) => JSON.parse(line) as StreamChunk);
+  return {
+    text: chunks.map((one) => one.choices?.[0]?.delta.content ?? "").join(""),
+    finish: chunks.map((one) => one.choices?.[0]?.finish_reason ?? null).filter((one) => one),
+    usage: chunks.find((one) => one.usage)?.usage,
+    error: chunks.find((one) => one.error)?.error,
+    done: lines.includes("[DONE]"),
+  };
+}
+
 beforeAll(async () => {
-  // An OpenAI-compatible provider, which is what a workspace credential points at.
+  // An OpenAI-compatible provider, which is what a workspace credential points at. It follows the
+  // contract to the letter where it matters for money: a stream says what it used only when the
+  // request asked for that, in a chunk of its own after the last piece of the answer.
   provider = Bun.serve({
     port: 0,
     async fetch(request) {
       const url = new URL(request.url);
       if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "stub-1" }] });
+      if (url.pathname.endsWith("/embeddings")) {
+        const body = (await request.json()) as { model: string; input: string[] };
+        asked.push(JSON.stringify(body.input));
+        return Response.json({
+          data: body.input.map((_, index) => ({ index, embedding: [1, index] })),
+          ...(body.model.includes("mute")
+            ? {}
+            : { usage: { prompt_tokens: 7 * body.input.length, total_tokens: 7 } }),
+        });
+      }
       if (!url.pathname.endsWith("/chat/completions")) return new Response("no", { status: 404 });
       const body = (await request.json()) as {
+        model: string;
         messages: { role: string; content: unknown }[];
         stream?: boolean;
+        stream_options?: { include_usage?: boolean };
       };
       asked.push(JSON.stringify(body.messages));
+      // What a model does is in its name, so that a test can pick one that goes wrong.
+      const does = (what: string) => body.model.includes(what);
+      const finish = does("length") ? "length" : does("filter") ? "content_filter" : "stop";
+      const usage = {
+        prompt_tokens: 120,
+        completion_tokens: 30,
+        total_tokens: 150,
+        ...(does("cached") ? { prompt_tokens_details: { cached_tokens: 80 } } : {}),
+      };
       if (!body.stream) {
         return Response.json({
           id: "1",
           object: "chat.completion",
           created: 1,
-          model: "stub-1",
+          model: body.model,
           choices: [
-            { index: 0, message: { role: "assistant", content: reply }, finish_reason: "stop" },
+            { index: 0, message: { role: "assistant", content: reply }, finish_reason: finish },
           ],
-          usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 },
+          ...(does("mute") ? {} : { usage }),
         });
       }
       const chunks = reply.match(/.{1,8}/g) ?? [""];
@@ -93,24 +237,30 @@ beforeAll(async () => {
         async start(controller) {
           const send = (payload: unknown) =>
             controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`));
+          const chunk = { id: "1", object: "chat.completion.chunk", created: 1, model: body.model };
+          const overloaded = { error: { message: "overloaded, try later", type: "server_error" } };
+          if (does("refuses")) {
+            send(overloaded);
+            controller.close();
+            return;
+          }
           for (const delta of chunks) {
             if (pace > 0) await Bun.sleep(pace);
             send({
-              id: "1",
-              object: "chat.completion.chunk",
-              created: 1,
-              model: "stub-1",
+              ...chunk,
               choices: [{ index: 0, delta: { content: delta }, finish_reason: null }],
             });
+            // Two ways to die in the middle: saying so, and the connection just ending.
+            if (does("breaks")) send(overloaded);
+            if (does("breaks") || does("drops")) {
+              controller.close();
+              return;
+            }
           }
-          send({
-            id: "1",
-            object: "chat.completion.chunk",
-            created: 1,
-            model: "stub-1",
-            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 },
-          });
+          send({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: finish }] });
+          if (body.stream_options?.include_usage && !does("mute")) {
+            send({ ...chunk, choices: [], usage });
+          }
           controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           controller.close();
         },
@@ -436,75 +586,22 @@ describe("the gateway at /v1 (task 4.1)", () => {
   }, 60_000);
 
   test("a key for a person or a bot answers only while they are in the workspace (ADR-0199)", async () => {
-    const owner = cookie;
-    const email = "robin-gateway@perch.test";
-    const invite = (await call(`/api/workspaces/${ws}/invites`, {
-      method: "POST",
-      json: { email, role: "admin" },
-    })) as { body: { accept_url: string } };
-    const signed = await fetch(`${base}/api/auth/sign-up/email`, {
-      method: "POST",
-      headers: { "content-type": "application/json", origin: base },
-      body: JSON.stringify({ name: "Robin", email, password: "correct horse battery staple" }),
+    const { id: robin, cookie: robins } = await join("Robin");
+    // Robin's own provider key, behind a brain only a key that Robin minted for themselves can use.
+    const forRobin = await as(robins, async () => {
+      const credential_id = await personalCredential("Robin's");
+      await brain({ name: "robins", model_id: "stub-1", credential_id });
+      return (await mint({ subject_type: "user", subject_id: robin })).token;
     });
-    cookie = cookiesFrom(signed);
-    const robin = ((await call("/api/me")).body as { id: string }).id;
-    const token = invite.body.accept_url.split("/invite/")[1] ?? "";
-    expect((await call(`/api/invites/${token}/accept`, { method: "POST" })).status).toBe(200);
-    // Robin's own provider key, behind a brain only a key that speaks for Robin can use.
-    const personal = (await call(`/api/workspaces/${ws}/credentials`, {
-      method: "POST",
-      json: {
-        provider: "custom",
-        kind: "endpoint",
-        scope: "user",
-        label: "Robin's",
-        base_url: providerUrl,
-      },
-    })) as { body: { id: string } };
-    expect(
-      (
-        await call(`/api/workspaces/${ws}/model-profiles`, {
-          method: "POST",
-          json: {
-            name: "robins",
-            provider: "custom",
-            model_id: "stub-1",
-            credential_id: personal.body.id,
-          },
-        })
-      ).status,
-    ).toBe(201);
-    cookie = owner;
 
-    const mint = async (subject_type: string, subject_id?: string) => {
-      const minted = await call(`/api/workspaces/${ws}/virtual-keys`, {
-        method: "POST",
-        json: {
-          name: `for a ${subject_type}`,
-          subject_type,
-          ...(subject_id ? { subject_id } : {}),
-        },
-      });
-      expect(minted.status).toBe(201);
-      return (minted.body as { key: string }).key;
-    };
     const bot = (
       (await call(`/api/workspaces/${ws}/bots`, {
         method: "POST",
         json: { name: "Scout", handle: "scout" },
       })) as { status: number; text: string; body: { id: string } }
     ).body.id;
-    const [forRobin, forBot, forNobody] = [
-      await mint("user", robin),
-      await mint("bot", bot),
-      await mint("external"),
-    ];
-    const chat = (one: string, model: string) =>
-      v1("/v1/chat/completions", {
-        token: one,
-        json: { model, messages: [{ role: "user", content: "hello" }] },
-      });
+    const forBot = (await mint({ subject_type: "bot", subject_id: bot })).token;
+    const forNobody = (await mint()).token;
     expect((await chat(forRobin, "robins")).status).toBe(200);
     expect((await chat(forBot, "chat")).status).toBe(200);
 
@@ -575,5 +672,365 @@ describe("the gateway at /v1 (task 4.1)", () => {
     expect(body.error.code).toBe("budget_exceeded");
     expect(body.error.type).toBe("insufficient_quota");
     expect(res.headers.get("perch-budget-remaining")).toBe("0");
+  }, 60_000);
+});
+
+/** Every ledger row of a key, once there are `count` of them. */
+async function rowsOf(key: { spent: () => Promise<UsageEvent[]> }, count: number) {
+  const deadline = Date.now() + 5_000;
+  let rows = await key.spent();
+  while (rows.length < count && Date.now() < deadline) {
+    await Bun.sleep(25);
+    rows = await key.spent();
+  }
+  expect(rows).toHaveLength(count);
+  return rows;
+}
+
+describe("what a call used is what it is charged for", () => {
+  beforeAll(async () => {
+    // One brain for each thing the stand-in can do, all of them priced as gpt-4o is.
+    for (const one of ["gpt-4o", "gpt-4o-mute", "gpt-4o-cached", "gpt-4o-breaks", "gpt-4o-drops"]) {
+      await brain({ name: one, model_id: one });
+    }
+    for (const one of ["gpt-4o-length", "gpt-4o-filter"]) await brain({ name: one, model_id: one });
+    await brain({
+      name: "breaks-then-chat",
+      model_id: "gpt-4o-breaks-midway",
+      fallbacks: ["chat"],
+    });
+    await brain({ name: "refuses", model_id: "gpt-4o-refuses" });
+    await brain({ name: "refuses-then-paid", model_id: "gpt-4o-refuses", fallbacks: ["gpt-4o"] });
+  }, 60_000);
+
+  test("a streamed answer costs what the provider says, and a spent budget stops the next one", async () => {
+    const key = await mint({ budget: { limit_usd: 0.0001, period: "total" } });
+    const first = await chat(key.token, "gpt-4o", { stream: true });
+    expect(first.status).toBe(200);
+    const said = await streamed(first);
+    expect(said).toMatchObject({ text: reply, finish: ["stop"], done: true });
+    expect(said.usage).toMatchObject({ prompt_tokens: 120, completion_tokens: 30 });
+    expect(said.usage?.estimated).toBeUndefined();
+    const [row] = await rowsOf(key, 1);
+    // 120 in and 30 out of gpt-4o, at $2.50 and $10 a million.
+    expect(row).toMatchObject({ inputTokens: 120, outputTokens: 30, costUsd: "0.000600" });
+    const second = await chat(key.token, "gpt-4o", { stream: true });
+    expect(second.status).toBe(402);
+    expect(((await second.json()) as { error: { code: string } }).error.code).toBe(
+      "budget_exceeded",
+    );
+  }, 60_000);
+
+  test("usage nobody reported is estimated, and said to be", async () => {
+    const heard: { usageEventId: string; estimated?: boolean | undefined }[] = [];
+    const stop = booted.bus.subscribe("usage.recorded", (event) => {
+      heard.push(event.payload);
+    });
+    try {
+      const key = await mint();
+      const live = await streamed(await chat(key.token, "gpt-4o-mute", { stream: true }));
+      expect(live.usage?.estimated).toBe(true);
+      const whole = await chat(key.token, "gpt-4o-mute");
+      expect(whole.headers.get("perch-usage")).toBe("estimated");
+      expect(((await whole.json()) as StreamChunk).usage?.estimated).toBe(true);
+      const known = await chat(key.token, "gpt-4o");
+      expect(known.headers.get("perch-usage")).toBeNull();
+      const [one, two, three] = await rowsOf(key, 3);
+      for (const row of [one, two]) {
+        // Four characters to a token, both ways: the question, and the answer that came.
+        expect(row?.inputTokens).toBe(Math.ceil((HELLO[0]?.content.length ?? 0) / 4));
+        expect(row?.outputTokens).toBe(Math.ceil(reply.length / 4));
+        expect(Number(row?.costUsd)).toBeGreaterThan(0);
+      }
+      const said = (id?: string) => heard.find((event) => event.usageEventId === id)?.estimated;
+      expect([said(one?.id), said(two?.id), said(three?.id)]).toEqual([true, true, undefined]);
+    } finally {
+      stop();
+    }
+  }, 60_000);
+
+  test("an answer that breaks in the middle is an error, and what came of it is paid for", async () => {
+    for (const model of ["gpt-4o-breaks", "gpt-4o-drops"]) {
+      const key = await mint();
+      const res = await chat(key.token, model, { stream: true });
+      expect(res.status).toBe(200);
+      const said = await streamed(res);
+      expect(said.text).toBe(reply.slice(0, 8));
+      expect(said.error?.type).toBe("api_error");
+      if (model === "gpt-4o-breaks") expect(said.error?.message).toContain("overloaded");
+      // Neither of the two things a client takes for a finished answer.
+      expect(said.finish).toEqual([]);
+      expect(said.done).toBe(false);
+      const [row] = await rowsOf(key, 1);
+      expect(row?.inputTokens).toBeGreaterThan(0);
+      expect(row?.outputTokens).toBe(2);
+    }
+  }, 60_000);
+
+  test("a stream that starts with a refusal goes on to the fallback, one that broke midway does not", async () => {
+    const key = await mint();
+    const res = await chat(key.token, "refuses-then-paid", { stream: true });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("perch-provider")).toBe("custom");
+    expect(await streamed(res)).toMatchObject({ text: reply, finish: ["stop"], done: true });
+    // The one that refused used nothing, so only the one that answered is on the bill.
+    const [row] = await rowsOf(key, 1);
+    expect(row).toMatchObject({ modelId: "gpt-4o", inputTokens: 120 });
+    // Half an answer has been read already: starting again somewhere else would garble it.
+    const broken = await streamed(await chat(key.token, "breaks-then-chat", { stream: true }));
+    expect(broken.error?.message).toContain("overloaded");
+    expect(broken.text).toBe(reply.slice(0, 8));
+  }, 60_000);
+
+  test("when the provider is down a streamed request falls back as well", async () => {
+    const key = await mint();
+    const res = await chat(key.token, "flaky", { stream: true });
+    expect(res.status).toBe(200);
+    expect(await streamed(res)).toMatchObject({ text: reply, finish: ["stop"], done: true });
+  }, 60_000);
+
+  test("when nobody in the chain will answer, a streamed request is a 502 with the reason", async () => {
+    const key = await mint();
+    const res = await chat(key.token, "refuses", { stream: true });
+    expect(res.status).toBe(502);
+    const body = (await res.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe("upstream_failed");
+    expect(body.error.message).toContain("overloaded");
+    expect(await key.spent()).toHaveLength(0);
+  }, 60_000);
+
+  test("why an answer ended is what the provider said, streamed or not", async () => {
+    const { token } = await mint();
+    for (const [model, finish] of [
+      ["gpt-4o-length", "length"],
+      ["gpt-4o-filter", "content_filter"],
+      ["gpt-4o", "stop"],
+    ] as const) {
+      expect((await streamed(await chat(token, model, { stream: true }))).finish).toEqual([finish]);
+      const whole = (await (await chat(token, model)).json()) as StreamChunk;
+      expect(whole.choices?.[0]?.finish_reason).toBe(finish);
+    }
+  }, 60_000);
+
+  test("tokens from the provider's cache are counted as such, and cost what cached ones do", async () => {
+    const key = await mint();
+    const live = await streamed(await chat(key.token, "gpt-4o-cached", { stream: true }));
+    expect(live.usage?.prompt_tokens_details).toEqual({ cached_tokens: 80 });
+    const whole = await chat(key.token, "gpt-4o-cached");
+    expect(((await whole.json()) as StreamChunk).usage?.prompt_tokens_details).toEqual({
+      cached_tokens: 80,
+    });
+    for (const row of await rowsOf(key, 2)) {
+      expect(row).toMatchObject({ inputTokens: 120, cachedTokens: 80, outputTokens: 30 });
+      // 40 at $2.50, 80 at $1.25 and 30 at $10 a million; all at full price it was $0.0006.
+      expect(row.costUsd).toBe("0.000500");
+    }
+  }, 60_000);
+
+  test("what the gateway cannot pass on is refused by name instead of left out", async () => {
+    const { token } = await mint();
+    const before = asked.length;
+    const image = { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } };
+    for (const [more, param] of [
+      [
+        { messages: [{ role: "user", content: [{ type: "text", text: "what is this?" }, image] }] },
+        "messages[0].content[1]",
+      ],
+      [{ response_format: { type: "json_object" } }, "response_format"],
+      [{ n: 3 }, "n"],
+    ] as const) {
+      const res = await chat(token, "chat", more);
+      expect(res.status).toBe(400);
+      const { error } = (await res.json()) as {
+        error: { type: string; param: string; message: string };
+      };
+      expect(error.type).toBe("invalid_request_error");
+      expect(error.param).toBe(param);
+      if (param.startsWith("messages")) expect(error.message).toContain("image_url");
+    }
+    expect(asked).toHaveLength(before);
+    // What asks for nothing special is still answered.
+    const plain = { n: 1, response_format: { type: "text" } };
+    const parts = [{ role: "user", content: [{ type: "text", text: "in parts" }] }];
+    expect((await chat(token, "chat", { ...plain, messages: parts })).status).toBe(200);
+  }, 60_000);
+
+  test("a key that speaks for a bot is held to the budget of the bot's owner", async () => {
+    const { id: owner, cookie: owners } = await join("Jay");
+    const bot = await as(owners, async () => {
+      const made = await call(`/api/workspaces/${ws}/bots`, {
+        method: "POST",
+        json: { name: "Magpie", handle: "magpie" },
+      });
+      return (made.body as { id: string }).id;
+    });
+    const forBot = await mint({ subject_type: "bot", subject_id: bot });
+    const forOwner = await mint({ subject_type: "user", subject_id: owner });
+    expect((await chat(forBot.token, "gpt-4o")).status).toBe(200);
+    await rowsOf(forBot, 1);
+    const set = await call(`/api/workspaces/${ws}/budgets`, {
+      method: "PUT",
+      json: { subject_type: "user", subject_id: owner, limit_usd: 0.0001, period: "day" },
+    });
+    // What the bot spent is on its owner's account.
+    expect((set.body as { spent_usd: number }).spent_usd).toBe(0.0006);
+    expect((await chat(forBot.token, "gpt-4o")).status).toBe(402);
+    expect((await chat(forOwner.token, "gpt-4o")).status).toBe(402);
+  }, 60_000);
+});
+
+describe("whose credentials a key reaches", () => {
+  let theirs: Awaited<ReturnType<typeof join>>;
+
+  beforeAll(async () => {
+    theirs = await join("Finch");
+    // Finch's own provider key behind two brains: one alone on its model, and one that shares it
+    // with a workspace brain further down the alphabet.
+    await as(theirs.cookie, async () => {
+      const credential_id = await personalCredential("Finch's");
+      await brain({ name: "finches", model_id: "finch-only", credential_id });
+      await brain({ name: "aa-finches", model_id: "shared-model", credential_id });
+    });
+    await brain({ name: "zz-shared", model_id: "shared-model" });
+  }, 60_000);
+
+  test("a key somebody else minted in a person's name does not reach that person's own credential", async () => {
+    const byAdmin = await mint({ subject_type: "user", subject_id: theirs.id });
+    const byThemselves = await as(theirs.cookie, () =>
+      mint({ subject_type: "user", subject_id: theirs.id }),
+    );
+    const before = asked.length;
+    const refused = await chat(byAdmin.token, "finches");
+    expect(refused.status).toBe(404);
+    expect(asked).toHaveLength(before);
+    // It is still their key everywhere else: it answers, and the spending is filed under them.
+    expect((await chat(byAdmin.token, "chat")).status).toBe(200);
+    expect((await rowsOf(byAdmin, 1))[0]).toMatchObject({ actorType: "user", actorId: theirs.id });
+    expect((await chat(byThemselves.token, "finches")).status).toBe(200);
+  }, 60_000);
+
+  test("a model id goes to the brain the key can use, and the list leaves out the one it cannot", async () => {
+    const { token } = await mint();
+    expect((await chat(token, "custom/shared-model")).status).toBe(200);
+    expect((await chat(token, "shared-model", { stream: true })).status).toBe(200);
+    const listed = (await (await v1("/v1/models", { token })).json()) as { data: { id: string }[] };
+    const ids = listed.data.map((one) => one.id);
+    expect(ids).toContain("zz-shared");
+    expect(ids).not.toContain("aa-finches");
+    expect(ids).not.toContain("finches");
+  }, 60_000);
+
+  test("text for a personal embedding brain goes nowhere at all", async () => {
+    const { token } = await mint();
+    const before = asked.length;
+    const res = await v1("/v1/embeddings", {
+      token,
+      json: { model: "finches", input: "not for anybody else" },
+    });
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe("model_not_found");
+    expect(asked).toHaveLength(before);
+  }, 60_000);
+
+  test("a credential that cannot be read is the gateway's failure, not a model that is not there", async () => {
+    const made = await call(`/api/workspaces/${ws}/credentials`, {
+      method: "POST",
+      json: {
+        provider: "custom",
+        kind: "endpoint",
+        scope: "workspace",
+        label: "Scrambled",
+        base_url: providerUrl,
+        secret: "sk-will-be-scrambled",
+      },
+    });
+    const { id } = made.body as { id: string };
+    await brain({ name: "scrambled", model_id: "stub-1", credential_id: id });
+    await booted.db.db
+      .update(schema.providerCredentials)
+      .set({ ciphertext: new Uint8Array(48) })
+      .where(eq(schema.providerCredentials.id, id));
+    const { token } = await mint();
+    for (const res of [
+      await chat(token, "scrambled"),
+      await v1("/v1/embeddings", { token, json: { model: "scrambled", input: "hello" } }),
+    ]) {
+      expect(res.status).toBe(502);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(
+        "upstream_failed",
+      );
+    }
+  }, 60_000);
+
+  test("a key is not minted for somebody who is not here, or for a brain that is not", async () => {
+    const nobody = crypto.randomUUID();
+    const elsewhere = (
+      (await call("/api/workspaces", { method: "POST", json: { name: "Another Nest" } })).body as {
+        id: string;
+      }
+    ).id;
+    const theirBot = (
+      (await call(`/api/workspaces/${elsewhere}/bots`, {
+        method: "POST",
+        json: { name: "Away", handle: "away" },
+      })) as { body: { id: string } }
+    ).body.id;
+    for (const wrong of [
+      { subject_type: "user", subject_id: nobody },
+      { subject_type: "bot", subject_id: nobody },
+      { subject_type: "bot", subject_id: theirBot },
+      { subject_type: "runner", subject_id: nobody },
+      { subject_type: "external", subject_id: theirs.id },
+      { subject_type: "external", models: ["chat", "no-such-brain"] },
+    ]) {
+      const res = await call(`/api/workspaces/${ws}/virtual-keys`, {
+        method: "POST",
+        json: { name: "Wrong", ...wrong },
+      });
+      expect(res.status, JSON.stringify(wrong)).toBe(422);
+      if ("models" in wrong) expect(res.text).toContain("no-such-brain");
+    }
+    // A name is matched the way a call matches it, whatever its case.
+    await mint({ models: ["CHAT"] });
+  }, 60_000);
+});
+
+describe("embeddings at /v1", () => {
+  test("an unknown model is a 404, and an answer carries every header a chat's does", async () => {
+    const key = await mint({ budget: { limit_usd: 1, period: "total" } });
+    const missing = await v1("/v1/embeddings", {
+      token: key.token,
+      json: { model: "nope", input: "hello" },
+    });
+    expect(missing.status).toBe(404);
+    expect(((await missing.json()) as { error: { code: string } }).error.code).toBe(
+      "model_not_found",
+    );
+
+    await brain({ name: "vectors", model_id: "text-embedding-3-small" });
+    await brain({ name: "vectors-mute", model_id: "text-embedding-3-small-mute" });
+    const res = await v1("/v1/embeddings", {
+      token: key.token,
+      json: { model: "vectors", input: ["one", "two"] },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("perch-provider")).toBe("custom");
+    // What the provider says it read, rather than a guess at it.
+    expect(res.headers.get("perch-input-tokens")).toBe("14");
+    expect(res.headers.get("perch-output-tokens")).toBe("0");
+    expect(res.headers.get("perch-cost-usd")).toBe("0.000000");
+    expect(res.headers.get("perch-budget-remaining")).toBe("1");
+    expect(res.headers.get("perch-usage")).toBeNull();
+    const mute = await v1("/v1/embeddings", {
+      token: key.token,
+      json: { model: "vectors-mute", input: "a".repeat(400) },
+    });
+    expect(mute.headers.get("perch-input-tokens")).toBe("100");
+    expect(mute.headers.get("perch-usage")).toBe("estimated");
+    // $0.02 a million tokens.
+    expect((await rowsOf(key, 2)).map((row) => [row.inputTokens, row.costUsd])).toEqual([
+      [14, "0.000000"],
+      [100, "0.000002"],
+    ]);
   }, 60_000);
 });

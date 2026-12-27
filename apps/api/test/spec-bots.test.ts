@@ -6,6 +6,7 @@ import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
+import { usageIfAsked } from "./fixtures/usage.ts";
 
 /**
  * Task 3.1 (spec §5.3 "spec bots bots/<handle>/bot.yaml + SYSTEM.md + skills/ in the Agent Skills
@@ -73,7 +74,7 @@ beforeAll(async () => {
             created: 1,
             model: "stub-1",
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            usage: { prompt_tokens: 20, completion_tokens: 8, total_tokens: 28 },
+            ...usageIfAsked(body, 20, 8),
           });
           controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           controller.close();

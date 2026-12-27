@@ -18,9 +18,11 @@ import type {
   ProviderCredential,
 } from "@perch/db";
 import {
+  type CallUsage,
   CatalogError,
   type CatalogModel,
   detectOllama,
+  embedCounted,
   type LanguageModel,
   listModels,
   modelFor,
@@ -388,11 +390,16 @@ export class BrainsService {
    *
    * `userId` is who the call is on behalf of: a bot's owner, or the person asking. A user-scoped
    * credential is theirs alone, which is what stops a shared bot spending somebody's personal key.
+   * `chat` is for a caller that asks for what only `chat/completions` has (`ModelRequest.chat`).
    */
-  async languageModel(profile: ModelProfile, userId: string): Promise<LanguageModel> {
+  async languageModel(
+    profile: ModelProfile,
+    userId: string,
+    options: { chat?: boolean } = {},
+  ): Promise<LanguageModel> {
     if (!profile.credentialId) {
       // No credential: an endpoint that needs none (a local Ollama on its default port).
-      return modelFor({ provider: profile.provider, modelId: profile.modelId });
+      return modelFor({ provider: profile.provider, modelId: profile.modelId, ...options });
     }
     const credential = await this.credentialFor(profile.workspaceId, userId, profile.credentialId);
     if (!credential) {
@@ -406,6 +413,32 @@ export class BrainsService {
       baseUrl: credential.baseUrl,
       apiKey: await this.secret(credential),
       fetch: this.fetchFor(credential),
+      ...options,
+    });
+  }
+
+  /**
+   * Text as vectors on this brain, with what it used. A credential that is somebody else's is a
+   * refusal, as it is for a chat: going on without it would send the text to the provider's own
+   * address instead of the one the brain is for.
+   */
+  async embed(
+    profile: ModelProfile,
+    userId: string,
+    input: readonly string[],
+  ): Promise<{ vectors: number[][]; usage: CallUsage }> {
+    if (!profile.credentialId) {
+      return embedCounted({ provider: profile.provider, model: profile.modelId, input });
+    }
+    const credential = await this.credentialFor(profile.workspaceId, userId, profile.credentialId);
+    if (!credential) throw PerchError.validation(NOT_YOURS, { profile: profile.name });
+    return embedCounted({
+      provider: credential.provider,
+      model: profile.modelId,
+      input,
+      baseUrl: credential.baseUrl,
+      apiKey: await this.secret(credential),
+      fetch: this.fetchFor(credential),
     });
   }
 
@@ -414,7 +447,7 @@ export class BrainsService {
    * and every redirect, not only when it was saved: its name can move and its server can redirect
    * (ADR-0173). The operator's own URLs and the providers' defaults use the platform's fetch.
    */
-  fetchFor(credential: ProviderCredential): FetchLike | undefined {
+  private fetchFor(credential: ProviderCredential): FetchLike | undefined {
     const { provider, baseUrl } = credential;
     if (!baseUrl || this.operatorConfigured(provider, baseUrl)) return this.deps.fetch;
     return outboundFetch({
@@ -422,14 +455,6 @@ export class BrainsService {
       transport: this.deps.fetch,
       ...OUTBOUND_WORK,
     });
-  }
-
-  /**
-   * The credential's key, decrypted for one call. Public so the repo index can embed with the
-   * workspace's brain (task 2.17); it is handed to a provider request and nowhere else.
-   */
-  async secretOf(row: ProviderCredential): Promise<string> {
-    return this.secret(row);
   }
 
   private policy(): OutboundPolicy {

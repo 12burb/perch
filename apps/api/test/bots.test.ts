@@ -5,6 +5,7 @@ import { type RunningServer, serve } from "../src/server.ts";
 import { fetchable, fetchForBot, mentionsIn, readable } from "../src/services/bots.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { captureSpans, releaseSpans } from "./fixtures/spans.ts";
+import { usageIfAsked } from "./fixtures/usage.ts";
 
 /**
  * Task 2.6 (spec §5.3): the native bot runtime. The acceptance is the last test here — a bot
@@ -62,7 +63,7 @@ beforeAll(async () => {
             created: 1,
             model: "stub-1",
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 },
+            ...usageIfAsked(body, 120, 30),
           });
           controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           controller.close();

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
+import { usageIfAsked } from "./fixtures/usage.ts";
 
 /**
  * Task 2.9 (spec §5.2 "DM-a-bot: New chat starts a fresh thread; model picker per DM when the bot
@@ -53,7 +54,7 @@ beforeAll(async () => {
             created: 1,
             model: body.model,
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+            ...usageIfAsked(body, 10, 4),
           });
           controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           controller.close();

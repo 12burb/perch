@@ -51,7 +51,7 @@ export const PROVIDERS: readonly ProviderInfo[] = [
     id: "google",
     name: "Google",
     kind: "api_key",
-    baseUrl: "https://generativelanguage.googleapis.com",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     envVar: "GEMINI_API_KEY",
     lists: false,
   },
@@ -111,8 +111,13 @@ export function providerInfo(id: string): ProviderInfo | null {
   return BY_ID.get(id) ?? null;
 }
 
-/** The base URL a credential reaches: its own, else the provider's default, without a trailing slash. */
+/**
+ * The base URL a credential reaches: its own, else the provider's default, without a trailing slash.
+ * Google's host alone is what Perch used to name as the default, so somebody may have typed it: it
+ * means the API there, which has its version in the path.
+ */
 export function baseUrlFor(provider: string, override?: string | null): string {
-  const raw = override?.trim() || providerInfo(provider)?.baseUrl || "";
-  return raw.replace(/\/+$/, "");
+  const usual = providerInfo(provider)?.baseUrl ?? "";
+  const raw = (override?.trim() || usual).replace(/\/+$/, "");
+  return provider === "google" && `${raw}/v1beta` === usual ? usual : raw;
 }

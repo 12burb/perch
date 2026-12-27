@@ -53,7 +53,10 @@ async function startModel(): Promise<{ url: string; server: Server }> {
     }
     let raw = "";
     for await (const chunk of request) raw += String(chunk);
-    const body = JSON.parse(raw) as { messages?: { role: string; content?: unknown }[] };
+    const body = JSON.parse(raw) as {
+      messages?: { role: string; content?: unknown }[];
+      stream_options?: { include_usage?: boolean };
+    };
     const last = [...(body.messages ?? [])].reverse().find((one) => one.role === "user");
     // The runtime hands over "Robin: @wren what is left?"; the answer repeats only the question.
     const asked = String(last?.content ?? "")
@@ -68,7 +71,10 @@ async function startModel(): Promise<{ url: string; server: Server }> {
     }
     send({
       choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-      usage: { prompt_tokens: 40, completion_tokens: 12, total_tokens: 52 },
+      // As the real ones: a stream says what it used only when it was asked to.
+      ...(body.stream_options?.include_usage
+        ? { usage: { prompt_tokens: 40, completion_tokens: 12, total_tokens: 52 } }
+        : {}),
     });
     response.end("data: [DONE]\n\n");
   });

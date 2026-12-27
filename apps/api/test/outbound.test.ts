@@ -200,6 +200,28 @@ describe("outboundFetch", () => {
     ]);
   });
 
+  test("a key in a header of the provider's own does not follow a redirect either", async () => {
+    const seen: Record<string, string>[] = [];
+    const transport: FetchLike = async (url, init) => {
+      seen.push(Object.fromEntries(new Headers(init?.headers).entries()));
+      if (url.endsWith("/elsewhere")) return new Response("ok");
+      const location = url.endsWith("/start") ? "/nearby" : "https://cdn.example.com/elsewhere";
+      return new Response(null, { status: 307, headers: { location } });
+    };
+    const headers = {
+      "x-api-key": "anthropic-secret",
+      "x-goog-api-key": "google-secret",
+      "x-shop-access-token": "shop-secret",
+      "anthropic-version": "2023-06-01",
+      accept: "application/json",
+    };
+    const guarded = outboundFetch({ resolve: PUBLIC_DNS, transport });
+    await guarded("https://api.example.com/start", { headers });
+    // The same origin is still who the key is for.
+    expect(seen[1]).toEqual(headers);
+    expect(seen[2]).toEqual({ "anthropic-version": "2023-06-01", accept: "application/json" });
+  });
+
   test("an answer larger than the cap is not read past it", async () => {
     const transport: FetchLike = async () => new Response("x".repeat(5_000));
     const guarded = outboundFetch({ resolve: PUBLIC_DNS, transport, maxBytes: 1_000 });

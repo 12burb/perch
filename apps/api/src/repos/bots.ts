@@ -30,6 +30,7 @@ const {
   channelMembers,
   codingSessions,
   messages,
+  usageEvents,
 } = schema;
 
 /** The bots this person can see: the workspace's own, plus their own private ones. */
@@ -89,10 +90,23 @@ export async function updateBot(db: Db, id: string, values: Partial<NewBot>): Pr
  * delete takes the bot off its sessions' rows, and a session that then named only the bot's owner
  * would go on as them (ADR-0196). The bot's row is locked first, so a session being opened for it is
  * either on the list or refused.
+ *
+ * What it spent is its owner's from here on. A budget finds what somebody's bots cost by the bots
+ * they have, and deleting one must not hand that money back (ADR-0206).
  */
 export async function deleteBot(db: Db, id: string, why: string): Promise<CodingSession[]> {
   return db.transaction(async (tx) => {
-    await tx.select({ id: bots.id }).from(bots).where(eq(bots.id, id)).for("update");
+    const [bot] = await tx
+      .select({ ownerId: bots.ownerId, workspaceId: bots.workspaceId })
+      .from(bots)
+      .where(eq(bots.id, id))
+      .for("update");
+    if (bot) {
+      await tx
+        .update(usageEvents)
+        .set({ actorType: "user", actorId: bot.ownerId, updatedAt: new Date() })
+        .where(and(eq(usageEvents.workspaceId, bot.workspaceId), eq(usageEvents.actorId, id)));
+    }
     const ended = await tx
       .update(codingSessions)
       .set({ status: "ended", statusMessage: why, endedAt: new Date() })

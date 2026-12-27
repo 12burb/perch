@@ -9,7 +9,6 @@ import { KEY_SUBJECTS, type VirtualKey } from "@perch/db";
 import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
-import { PerchError } from "../errors.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 
 const wsParam = z.object({ ws: z.uuid() });
@@ -45,9 +44,10 @@ const createBody = z
   .object({
     name: z.string().trim().min(1).max(120),
     subject_type: z.enum(KEY_SUBJECTS).default("external"),
-    /** Who it speaks as. Required for a key that is a person, a bot or a runner. */
+    /** Who it speaks as. Required for a key that is a person, a bot or a runner, and only there. */
     subject_id: z.uuid().optional(),
     budget: budgetSchema.optional(),
+    /** The brains it may name. Each has to be there. */
     models: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
     expires_at: z.iso.datetime().optional(),
   })
@@ -132,9 +132,6 @@ export function registerVirtualKeys(app: OpenAPIHono<AppEnv>, deps: Deps): void 
     const { ws } = c.req.valid("param");
     await authorize(c, deps, "brains.admin", { type: "workspace", id: ws });
     const body = c.req.valid("json");
-    if (body.subject_type !== "external" && !body.subject_id) {
-      throw PerchError.validation(`a ${body.subject_type} key needs a subject_id`);
-    }
     const minted = await deps.virtualKeys.mint({
       workspaceId: ws,
       name: body.name,
