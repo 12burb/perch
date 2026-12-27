@@ -130,6 +130,7 @@ import type { BrainsService } from "./brains.ts";
 import type { BudgetsService } from "./budgets.ts";
 import { visibleTo } from "./channels.ts";
 import type { ConnectionsService } from "./connections.ts";
+import { tellResolved } from "./inbox.ts";
 import type { LocalMcpService } from "./local-mcp.ts";
 import type { McpGateway } from "./mcp.ts";
 import { noteMentions, requireWriteable, spokenBlocks } from "./messages.ts";
@@ -1968,7 +1969,8 @@ export class BotsService {
   async remove(bot: Bot, by: ActorContext): Promise<void> {
     await this.reschedule({ ...bot, status: "disabled" });
     const why = `@${bot.handle}, the bot this session was for, was deleted. Fork it to go on yourself.`;
-    const sessions = await deleteBot(this.deps.db, bot.id, why);
+    const { sessions, items } = await deleteBot(this.deps.db, bot.id, why);
+    await tellResolved(this.deps.bus, items, by);
     await this.deps.agents?.ended(sessions, why, by);
   }
 

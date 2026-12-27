@@ -603,21 +603,38 @@ export function botRunsQuery(workspaceId: string, botId: string) {
 
 /**
  * What needs this person (spec §7.1 `/api/inbox?status`; task 2.10). The inbox is personal and
- * crosses workspaces, so the key has no workspace in it.
+ * crosses workspaces, so the key has no workspace in it. A page at a time; the counts are of all.
  */
 export function inboxQuery(options: { status?: InboxStatusFilter; kind?: InboxKindFilter } = {}) {
   const status = options.status ?? "open";
-  return queryOptions({
+  return infiniteQueryOptions({
     queryKey: ["inbox", status, options.kind ?? "any"],
-    queryFn: async () =>
+    queryFn: async ({ pageParam }) =>
       unwrap(
         await api.GET("/api/inbox", {
           params: {
-            query: { status, ...(options.kind ? { kind: options.kind } : {}), limit: 100 },
+            query: {
+              status,
+              ...(options.kind ? { kind: options.kind } : {}),
+              ...(pageParam ? { before: pageParam } : {}),
+              limit: INBOX_PAGE,
+            },
           },
         }),
       ),
+    initialPageParam: "",
+    getNextPageParam: ({ items }) => (items.length === INBOX_PAGE ? items.at(-1)?.id : undefined),
   });
+}
+
+const INBOX_PAGE = 100;
+
+/** What the api counted: how many wait at all, and how many are in what was asked for. */
+export function inboxCounts(queue: { pages: { open: number; total: number }[] } | undefined): {
+  open: number;
+  total: number;
+} {
+  return queue?.pages[0] ?? { open: 0, total: 0 };
 }
 
 export type InboxStatusFilter = NonNullable<

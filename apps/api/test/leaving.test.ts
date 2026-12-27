@@ -178,7 +178,7 @@ describe("leaving a workspace (ADR-0199)", () => {
       .from(schema.inboxItems)
       .where(and(eq(schema.inboxItems.userId, bo.id), eq(schema.inboxItems.workspaceId, ws)));
     expect(kept).toHaveLength(1);
-    expect(await inbox(bo, "?status=all")).toEqual({ items: [], open: 0 });
+    expect(await inbox(bo, "?status=all")).toEqual({ items: [], open: 0, total: 0 });
     const old = `/api/inbox/${kept[0]?.id}`;
     expect((await call(`${old}/resolve`, bo.cookie, { method: "POST" })).status).toBe(404);
     expect((await call(`${old}/snooze`, bo.cookie, { method: "POST", json: {} })).status).toBe(404);

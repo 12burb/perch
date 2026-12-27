@@ -404,6 +404,8 @@ export const busEventPayloads = {
   "inbox.resolved": z.object({ ...ws, userId: uuid, inboxItemId: uuid }),
   /** Put off until later, so it is out of the queue for now (ADR-0215). */
   "inbox.snoozed": z.object({ ...ws, userId: uuid, inboxItemId: uuid }),
+  /** Its time has come, and it is in the queue again (ADR-0220). */
+  "inbox.returned": z.object({ ...ws, userId: uuid, inboxItemId: uuid }),
   "policy.violation": z.object({
     ...ws,
     rule: z.string(),

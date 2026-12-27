@@ -11,6 +11,7 @@ import type {
   BotToolCall,
   CodingSession,
   Db,
+  InboxItem,
   NewBot,
   NewBotChain,
   NewBotRun,
@@ -31,6 +32,7 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
+import { resolveBot } from "./inbox.ts";
 import { mayMove, moved } from "./sessions.ts";
 
 const {
@@ -106,9 +108,14 @@ export async function updateBot(db: Db, id: string, values: Partial<NewBot>): Pr
  * either on the list or refused.
  *
  * What it spent stays on its owner's budget (ADR-0206). The ledger says whose bot it was; a row from
- * before it did is told here, while there is still a bot to ask.
+ * before it did is told here, while there is still a bot to ask. What it had put in people's inboxes is
+ * resolved with it.
  */
-export async function deleteBot(db: Db, id: string, why: string): Promise<CodingSession[]> {
+export async function deleteBot(
+  db: Db,
+  id: string,
+  why: string,
+): Promise<{ sessions: CodingSession[]; items: InboxItem[] }> {
   return db.transaction(async (tx) => {
     const [bot] = await tx
       .select({ ownerId: bots.ownerId, workspaceId: bots.workspaceId })
@@ -132,8 +139,9 @@ export async function deleteBot(db: Db, id: string, why: string): Promise<Coding
       .set(moved("ended", why))
       .where(and(eq(codingSessions.botId, id), mayMove("ended")))
       .returning();
+    const items = await resolveBot(tx, id);
     await tx.delete(bots).where(eq(bots.id, id));
-    return ended;
+    return { sessions: ended, items };
   });
 }
 

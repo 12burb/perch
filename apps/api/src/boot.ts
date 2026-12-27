@@ -44,6 +44,7 @@ import { BudgetsService } from "./services/budgets.ts";
 import { ConnectionsService } from "./services/connections.ts";
 import { DbBrowser } from "./services/db-browser.ts";
 import { DeployService } from "./services/deploys.ts";
+import { startWaking } from "./services/inbox.ts";
 import { LocalMcpService } from "./services/local-mcp.ts";
 import { McpGateway } from "./services/mcp.ts";
 import { McpListeners } from "./services/mcp-listeners.ts";
@@ -528,10 +529,12 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   // already, with nobody left to measure them, are seen through (ADR-0203).
   let stopMergeQueue = () => {};
   let stopRecovering = () => {};
+  let stopWaking = () => {};
   if (recover) {
     await settleInterrupted({ db: db.db, bus, log });
     await mcp.forgetEndedSessions();
     stopMergeQueue = mergeQueue.start();
+    stopWaking = startWaking({ db: db.db, bus, log });
     stopRecovering = races.recover();
   }
   const ws = createWsServer({ bus, db: db.db, log, credentials });
@@ -559,6 +562,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     close: async () => {
       stopMergeQueue();
       stopRecovering();
+      stopWaking();
       stopBots();
       stopBotApi();
       stopAudit();

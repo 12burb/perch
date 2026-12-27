@@ -22,7 +22,7 @@ import {
   useIsMobile,
   useShellShortcuts,
 } from "@perch/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import { LogOut, Settings, ShieldCheck, UserRound } from "lucide-react";
 import {
@@ -43,6 +43,7 @@ import { forgetUnsaved, useUnsavedGuard } from "../code/unsaved.ts";
 import { useLiveInbox } from "../inbox/inbox.tsx";
 import {
   channelsQuery,
+  inboxCounts,
   inboxQuery,
   type Me,
   type MyWorkspace,
@@ -153,7 +154,7 @@ export function AppShell(props: { me: Me; workspace: MyWorkspace | null; childre
   const rooms = useQuery(channelsQuery(workspaceId)).data;
   const badges = {
     home: unreadIn(rooms ?? []),
-    inbox: useQuery(inboxQuery()).data?.open ?? 0,
+    inbox: inboxCounts(useInfiniteQuery(inboxQuery()).data).open,
   };
 
   useEffect(() => {

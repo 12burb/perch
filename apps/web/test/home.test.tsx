@@ -667,6 +667,35 @@ test("a palette that does not come leaves the page alone, and is asked for again
   await leave(page);
 });
 
+test("a queue longer than a page says how long it is, and is read on", async () => {
+  const item = (n: number) => ({
+    id: `i${n}`,
+    kind: "mention",
+    title: `Line ${n}.`,
+    body: "",
+    url: null,
+    status: "open",
+    snoozed_until: null,
+    created_at: "2026-08-01T14:32:00.000Z",
+  });
+  const all = Array.from({ length: 120 }, (_, n) => item(n));
+  answer = (one) => {
+    const { before } = (one.params as { query?: { before?: string } }).query ?? {};
+    const from = before ? all.findIndex(({ id }) => id === before) + 1 : 0;
+    return { items: all.slice(from, from + 100), open: 150, total: all.length };
+  };
+  const { page, quiet } = await open(<InboxMain filter="mentions" />);
+  await quiet();
+  // How many are in this section, not how many wait in all.
+  expect(page.text()).toContain("120 waiting");
+  expect(page.text()).not.toContain("Line 119.");
+  await fire(button(page, "Show 20 more"), "onClick");
+  await quiet();
+  expect(page.text()).toContain("Line 119.");
+  expect(button(page, "Show 20 more")).toBeUndefined();
+  await leave(page);
+});
+
 test("the Inbox's badge counts the queue the Inbox opens on", () => {
   // One entry in the cache, so the two cannot disagree.
   expect(inboxQuery().queryKey).toEqual(inboxQuery({ status: "open" }).queryKey);
