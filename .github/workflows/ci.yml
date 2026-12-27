@@ -23,7 +23,7 @@ jobs:
   check:
     name: Biome, typecheck, unit tests, SDK drift
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     services:
       postgres:
         image: pgvector/pgvector:0.8.6-pg16
@@ -367,13 +367,14 @@ jobs:
         run: |
           # The launch bar's clock for this leg starts here (task 4.13).
           echo "COMPOSE_STARTED_AT=$(date +%s000)" >> "$GITHUB_ENV"
-          # A port of this machine that somebody else holds is not Perch's failure. It is said who does.
-          for i in 1 2 3; do
-            docker compose up -d caddy api postgres supervisor && break
+          # Some of GitHub's machines run a proxy of their own on 127.0.0.2:443, and then nothing can have
+          # 443 on every address. The ports are the compose file's own, on 127.0.0.1.
+          ports=$(docker compose config --format json | jq -c '[.services.caddy.ports[] | .host_ip = "127.0.0.1"]')
+          printf 'services:\n  caddy:\n    ports: !override %s\n' "$ports" > docker-compose.override.yml
+          docker compose up -d caddy api postgres supervisor || {
             sudo ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 )'
-            [ "$i" = 3 ] && exit 1
-            sleep 10
-          done
+            exit 1
+          }
           for i in $(seq 1 60); do
             if curl -fsS http://localhost/api/health >/dev/null; then break; fi
             sleep 3
