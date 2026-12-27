@@ -1,5 +1,6 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { resetSocket } from "../src/lib/ws.ts";
 
 /**
  * Just enough of a document for React to mount a component in `bun test`, for what only a mounted
@@ -280,6 +281,8 @@ export async function mount(node: ReactNode): Promise<Mounted> {
       // What a query had already told its listeners to do is still queued, and React looks at the
       // window even for a component that has gone.
       await new Promise((resolve) => setTimeout(resolve, 5));
+      // The tab's socket goes with the page, or the next file's page would listen on this one's.
+      resetSocket();
       for (const [key, value] of before) {
         if (value === undefined) Reflect.deleteProperty(globalThis, key);
         else Reflect.set(globalThis, key, value);
