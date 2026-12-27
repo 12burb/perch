@@ -338,8 +338,11 @@ describe("laptop mode (task 0.14)", () => {
         "backup:nightly",
         "housekeeping:daily",
       ]);
+      // What is past the retention goes, and the night's backup is on the record.
+      const logged = async () =>
+        (await db.select().from(schema.auditLog)).map((row) => row.action).join();
       const done = async () =>
-        (await db.select().from(schema.auditLog)).length === 0 &&
+        (await logged()) === "backup.created" &&
         existsSync(backups) &&
         readdirSync(backups).some((one) => existsSync(join(backups, one, "manifest.json")));
       for (const until = Date.now() + 20_000; !(await done()) && Date.now() < until; ) {

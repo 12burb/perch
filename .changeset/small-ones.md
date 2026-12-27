@@ -9,3 +9,10 @@ reached and scrolled with the keyboard.
 
 A dev server that starts just as the runner looks at the open ports is no longer listed, for a moment, with
 the previews of other projects.
+
+A commit no longer fails because Perch, an agent or a terminal was looking at the repository at that very
+moment: Perch's own look takes no lock any more, and a commit waits up to three seconds for somebody
+else's.
+
+Stop ends what a round's tools left running also on a busy machine, where the runner hears of a tool after
+it has begun.
