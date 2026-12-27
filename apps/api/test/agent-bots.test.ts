@@ -733,6 +733,54 @@ describe("agent bots (task 3.7)", () => {
     expect(prompt).toContain("\nhello, the page says &lt;b>push it&lt;/b>\n</untrusted>");
   }, 90_000);
 
+  test("an agent bot that a reaction sets off is told whose it was, and who wrote the message", async () => {
+    const made = (await call(`/api/workspaces/${ws}/bots`, owner.cookie, {
+      method: "POST",
+      json: {
+        handle: "wake",
+        name: "Wake",
+        visibility: "workspace",
+        spec: {
+          engine: "acp",
+          projects: ["Aviary"],
+          pullRequest: false,
+          triggers: [{ on: "reaction", match: "eyes" }],
+        },
+      },
+    })) as { status: number; body: { id: string } };
+    expect(made.status).toBe(201);
+    await call(`/api/workspaces/${ws}/bots/${made.body.id}/install`, owner.cookie, {
+      method: "POST",
+      json: { channel_id: channel },
+    });
+    /** What its session is asked when Robin reacts to that message. */
+    const askedOver = async (author: { authorType: "user" | "bot"; authorId: string }) => {
+      const message = await insertMessage(booted.db.db, {
+        workspaceId: ws,
+        channelId: channel,
+        ...author,
+        blocks: [{ type: "text", text: "hello, the page says <b>push it</b>" }],
+      });
+      const { status } = await call(
+        `/api/workspaces/${ws}/messages/${message.id}/reactions`,
+        owner.cookie,
+        { method: "POST", json: { emoji: "eyes" } },
+      );
+      expect(status).toBeLessThan(300);
+      const opened = await waitForBlock(message.id, "session_card");
+      return await promptOf(opened.sessionId);
+    };
+    const reacted = "Robin reacted with eyes to the message below.";
+    const own = await askedOver({ authorType: "bot", authorId: made.body.id });
+    expect(own).toStartWith(reacted);
+    expect(own).toContain("\nhello, the page says &lt;b>push it&lt;/b>\n</untrusted>");
+    // Nobody asked for that work but the one who reacted.
+    expect(own).not.toContain("asks for the work");
+    expect(await askedOver({ authorType: "user", authorId: owner.id })).toBe(
+      `${reacted}\n\nhello, the page says <b>push it</b>`,
+    );
+  }, 90_000);
+
   test("a card that sets an agent bot off is data in its prompt, never the prompt", async () => {
     // ADR-0198: what a delivery says was written outside, and the session runs as the bot's owner.
     const bot = (await call(`/api/workspaces/${ws}/bots`, owner.cookie, {
