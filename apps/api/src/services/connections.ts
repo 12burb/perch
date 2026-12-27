@@ -412,6 +412,12 @@ export class ConnectionsService {
     return { url: started.url, state: started.state };
   }
 
+  /** Where somebody started what a callback is about, for them alone; asked before it is finished. */
+  startedIn(state: string | undefined, userId: string | null): string | null {
+    const pending = state ? this.pending.get(state) : undefined;
+    return pending && userId !== null && pending.userId === userId ? pending.workspaceId : null;
+  }
+
   /**
    * The other half: the code comes back, is traded for tokens, and becomes a connection. The state
    * is single-use — a replayed callback finds nothing, which is the point of keeping it.

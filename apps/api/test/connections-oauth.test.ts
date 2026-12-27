@@ -309,6 +309,8 @@ describe("OAuth hardening (ADR-0173)", () => {
     );
     expect(hijacked.status).toBe(302);
     expect(hijacked.location).toContain("error=");
+    // Which workspace it was started in is for the person who started it.
+    expect(hijacked.location).not.toContain(ws);
     expect(tokenCalls(home).length).toBe(before);
     expect(await mine(ada, "acme-mcp")).toEqual([]);
     expect(await mine(bo, "acme-mcp")).toEqual([]);
@@ -336,8 +338,19 @@ describe("OAuth hardening (ADR-0173)", () => {
       ada.cookie,
     );
     expect(wrongPath.location).toContain("error=");
+    expect(new URL(wrongPath.location).searchParams.get("workspace")).toBe(ws);
     expect(decodeURIComponent(wrongPath.location)).toContain("another service");
     expect(await mine(ada, "acme-mcp")).toEqual([]);
+  }, 60_000);
+
+  test("a provider that refuses is said in the workspace it was started in", async () => {
+    const started = await start(ada, { provider: "acme-mcp", lane: "mcp" });
+    const refused = await call(
+      `/api/connect/callback/acme-mcp?error=access_denied&state=${encodeURIComponent(started.body.state)}`,
+      ada.cookie,
+    );
+    const told = new URL(refused.location).searchParams;
+    expect([told.get("error"), told.get("workspace")]).toEqual(["access_denied", ws]);
   }, 60_000);
 
   test("somebody who has left the workspace since cannot finish connecting to it (ADR-0199)", async () => {
@@ -369,6 +382,8 @@ describe("OAuth hardening (ADR-0173)", () => {
       ada.cookie,
     );
     expect(back.location).toContain("connected=acme-mcp");
+    // The browser may have another workspace open by now, so it is told which one this was for.
+    expect(new URL(back.location).searchParams.get("workspace")).toBe(ws);
     const [row] = await mine(ada, "acme-mcp");
     adaConnection = row?.id ?? "";
     expect(row?.kind).toBe("mcp_oauth");
