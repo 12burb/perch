@@ -62,6 +62,22 @@ export type StandInGitHubOptions = {
   port?: number;
 };
 
+/** A page of a list, as GitHub pages: 30 unless asked for more, and 100 at most. */
+function pageOf<T>(url: URL, rows: T[]): { rows: T[]; more: boolean; page: number } {
+  const size = Math.min(Number(url.searchParams.get("per_page") ?? 30), 100);
+  const page = Number(url.searchParams.get("page") ?? 1);
+  const upTo = page * size;
+  return { rows: rows.slice(upTo - size, upTo), more: rows.length > upTo, page };
+}
+
+/** The same as an answer, with the `Link` that names the next one. */
+function paged(url: URL, all: unknown[]): Response {
+  const { rows, more, page } = pageOf(url, all);
+  const next = new URL(url);
+  next.searchParams.set("page", String(page + 1));
+  return Response.json(rows, more ? { headers: { link: `<${next}>; rel="next"` } } : undefined);
+}
+
 function indexOfDoubleCrlf(bytes: Uint8Array): number {
   for (let i = 0; i + 3 < bytes.length; i++) {
     if (bytes[i] === 13 && bytes[i + 1] === 10 && bytes[i + 2] === 13 && bytes[i + 3] === 10) {
@@ -197,8 +213,13 @@ export async function startStandInGitHub(
         const row = pulls.get(Number(pull[1]));
         if (!row) return Response.json({ message: "Not Found" }, { status: 404 });
         if (pull[3] === "comments") {
-          return Response.json(
-            (row.comments ?? []).map((one) => ({
+          const newest = url.searchParams.get("direction") === "desc";
+          const said = [...(row.comments ?? [])].sort((a, b) =>
+            newest ? b.id - a.id : a.id - b.id,
+          );
+          return paged(
+            url,
+            said.map((one) => ({
               id: one.id,
               path: one.path,
               line: one.line,
@@ -209,7 +230,8 @@ export async function startStandInGitHub(
           );
         }
         if (pull[3] === "reviews") {
-          return Response.json(
+          return paged(
+            url,
             (row.reviews ?? []).map((one) => ({
               id: one.id,
               state: one.state,
@@ -239,14 +261,13 @@ export async function startStandInGitHub(
       if (checks && request.method === "GET") {
         if (!authorized) return Response.json({ message: "Bad credentials" }, { status: 401 });
         const row = [...pulls.values()].find((one) => one.sha === checks[1]);
-        return Response.json({
-          check_runs: (row?.checks ?? []).map((one) => ({
-            name: one.name,
-            status: one.status,
-            conclusion: one.conclusion,
-            html_url: `https://github.test/o/r/runs/${one.name}`,
-          })),
-        });
+        const runs = (row?.checks ?? []).map((one) => ({
+          name: one.name,
+          status: one.status,
+          conclusion: one.conclusion,
+          html_url: `https://github.test/o/r/runs/${one.name}`,
+        }));
+        return Response.json({ total_count: runs.length, check_runs: pageOf(url, runs).rows });
       }
       if (url.pathname.endsWith("/pulls") && request.method === "GET") {
         if (!authorized) return Response.json({ message: "Bad credentials" }, { status: 401 });
@@ -260,7 +281,7 @@ export async function startStandInGitHub(
           .filter((one) => head === undefined || one.branch === head)
           .filter((one) => onto === null || (one.base ?? "main") === onto)
           .sort((a, b) => a.number - b.number);
-        return Response.json((down ? rows.reverse() : rows).map(wirePull));
+        return paged(url, (down ? rows.reverse() : rows).map(wirePull));
       }
       if (url.pathname.endsWith("/pulls") && request.method === "POST") {
         if (auth !== `Bearer ${installationToken}` && auth !== `Bearer ${token}`) {

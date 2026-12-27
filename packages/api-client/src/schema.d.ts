@@ -13639,6 +13639,7 @@ export type paths = {
                     content: {
                         "application/json": {
                             pull_requests: components["schemas"]["PullRequestSummary"][];
+                            truncated: boolean;
                         };
                     };
                 };
@@ -17677,6 +17678,8 @@ export type components = {
                 conclusion: string | null;
                 url: string;
             }[];
+            truncated: boolean;
+            checks_unread: boolean;
         };
         Policy: {
             yaml: string;

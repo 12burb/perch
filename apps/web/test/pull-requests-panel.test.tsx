@@ -228,7 +228,12 @@ test("a pull request shows who has reviewed it, and what they said", async () =>
       title: "Change",
       url: "https://github.com/you/nest/pull/12",
       head: { branch: "b" },
-      checks: [],
+      checks: [
+        { name: "test", status: "completed", conclusion: "failure" },
+        { name: "e2e", status: "in_progress", conclusion: null },
+        { name: "docs", status: "completed", conclusion: "skipped" },
+      ],
+      truncated: true,
       comments: [],
       reviews: [
         { id: 1, author: "wren", state: "CHANGES_REQUESTED", body: "rename it" },
@@ -247,5 +252,10 @@ test("a pull request shows who has reviewed it, and what they said", async () =>
     .filter((one) => one.getAttribute("data-testid") === "pr-review")
     .map((one) => one.textContent);
   expect(reviews).toEqual(["wrenChanges requestedrename it", "robinApproved"]);
+  // In words, and not in a colour alone.
+  for (const said of ["test: failed", "e2e: running", "docs: passed"]) {
+    expect(page.text()).toContain(said);
+  }
+  expect(page.text()).toContain("There is more here than Perch reads.");
   await page.unmount();
 });

@@ -213,10 +213,21 @@ function safePath(url: string): string | null {
  * carried a credential, and a retry is a second place for that to go wrong (AGENTS.md §1.6).
  */
 async function askProvider<T>(
-  at: { name: string; repo: string; token: string; fetch?: FetchLike | undefined },
+  at: ProviderAt,
   path: string,
   init: { method?: string; body?: unknown } = {},
 ): Promise<T> {
+  return (await askedProvider(at, path, init)).answer as T;
+}
+
+type ProviderAt = { name: string; repo: string; token: string; fetch?: FetchLike | undefined };
+
+/** The same, with what the answer's headers say of the pages after it. */
+async function askedProvider(
+  at: ProviderAt,
+  path: string,
+  init: { method?: string; body?: unknown } = {},
+): Promise<{ answer: unknown; link: string | null }> {
   const call: FetchLike = at.fetch ?? fetch;
   let response: Response;
   try {
@@ -249,8 +260,42 @@ async function askProvider<T>(
       502,
     );
   }
-  return answer as T;
+  return { answer, link: response.headers.get("link") };
 }
+
+/** Rows a page, and the most pages one list is read for: a thousand is more than anybody reads. */
+const PER_PAGE = 100;
+const PAGES = 10;
+
+/**
+ * A list of the provider's, page after page. They come a page at a time whether that is said or not
+ * (GitHub's own is 30), so a list read once shows a pull request with forty green checks and hides the
+ * red one after them. `truncated` when there is more than the most Perch reads.
+ */
+async function askPages(
+  at: ProviderAt,
+  path: string,
+  rowsOf: (answer: unknown) => { rows: unknown[]; total?: number | undefined },
+): Promise<{ rows: unknown[]; truncated: boolean }> {
+  const rows: unknown[] = [];
+  for (let page = 1; page <= PAGES; page += 1) {
+    const query = `${path.includes("?") ? "&" : "?"}per_page=${PER_PAGE}&page=${page}`;
+    const { answer, link } = await askedProvider(at, `${path}${query}`);
+    const got = rowsOf(answer);
+    rows.push(...got.rows);
+    // The provider's own word first: a host may give fewer than it is asked for, and still have more.
+    const more =
+      got.total !== undefined
+        ? rows.length < got.total
+        : link !== null
+          ? /rel="?next"?/.test(link)
+          : got.rows.length >= PER_PAGE;
+    if (!more || got.rows.length === 0) return { rows, truncated: false };
+  }
+  return { rows, truncated: true };
+}
+
+const listed = (answer: unknown) => ({ rows: Array.isArray(answer) ? answer : [] });
 
 const ALREADY_OPEN = "pull_request_exists";
 
@@ -418,7 +463,12 @@ export type PullRequestDetail = PullRequestSummary & {
   body: string;
   comments: ReviewComment[];
   reviews: ReviewSummary[];
+  /** What failed first: whoever looks is deciding whether to approve. */
   checks: CheckRun[];
+  /** There is more of one of these than Perch reads; the provider's page has the rest. */
+  truncated: boolean;
+  /** The provider did not say what the checks made of it, which is not that there are none. */
+  checksUnread: boolean;
 };
 
 /** What a review says, in the provider's own words. */
@@ -455,6 +505,10 @@ export class PullRequestsService {
     path: string,
     init: { method?: string; body?: unknown } = {},
   ): Promise<T> {
+    return askProvider<T>(await this.at(where), path, init);
+  }
+
+  private async at(where: PullRequestWhere): Promise<ProviderAt> {
     const repoUrl = where.project.repoUrl ?? "";
     const slug = repoSlug(repoUrl);
     if (!slug) {
@@ -469,25 +523,22 @@ export class PullRequestsService {
     const manifest = this.deps.connections.manifest(connection.provider);
     const token = await this.deps.connections.repositoryToken(connection, repoUrl);
     const base = apiBaseOf(manifest, connection.metadata.apiBase);
-    return askProvider<T>(
-      {
-        name: manifest.name,
-        repo: `${base}/repos/${slug.owner}/${slug.repo}`,
-        token,
-        fetch: this.deps.fetch,
-      },
-      path,
-      init,
-    );
+    return {
+      name: manifest.name,
+      repo: `${base}/repos/${slug.owner}/${slug.repo}`,
+      token,
+      fetch: this.deps.fetch,
+    };
   }
 
   /** The open ones, newest first — the list a person scans on a Monday. */
-  async list(where: PullRequestWhere): Promise<PullRequestSummary[]> {
-    const rows = await this.ask<unknown[]>(
-      where,
-      "/pulls?state=open&per_page=50&sort=updated&direction=desc",
+  async list(where: PullRequestWhere): Promise<{ rows: PullRequestSummary[]; truncated: boolean }> {
+    const { rows, truncated } = await askPages(
+      await this.at(where),
+      "/pulls?state=open&sort=updated&direction=desc",
+      listed,
     );
-    return (Array.isArray(rows) ? rows : []).map(summaryOf).filter(Boolean) as PullRequestSummary[];
+    return { rows: rows.map(summaryOf).filter((one) => one !== null), truncated };
   }
 
   /**
@@ -495,37 +546,48 @@ export class PullRequestsService {
    * about which lines, and what the checks made of it.
    */
   async get(where: PullRequestWhere, number: number): Promise<PullRequestDetail> {
-    const raw = await this.ask<Record<string, unknown>>(where, `/pulls/${number}`);
+    const at = await this.at(where);
+    const raw = await askProvider<Record<string, unknown>>(at, `/pulls/${number}`);
     const summary = summaryOf(raw);
     if (!summary) throw PerchError.notFound("pull request");
 
-    const comments = await this.ask<unknown[]>(where, `/pulls/${number}/comments?per_page=100`);
-    const reviews = await this.ask<unknown[]>(where, `/pulls/${number}/reviews?per_page=100`);
+    // The newest first, so that what is left out of a review that long is its beginning.
+    const comments = await askPages(
+      at,
+      `/pulls/${number}/comments?sort=created&direction=desc`,
+      listed,
+    );
+    const reviews = await askPages(at, `/pulls/${number}/reviews`, listed);
     // Checks hang off the head commit rather than the pull request, which is why this is a third
     // call: a pull request whose head moved has different checks from the one you were reading.
-    let checks: CheckRun[] = [];
-    try {
-      const runs = await this.ask<{ check_runs?: unknown[] }>(
-        where,
-        `/commits/${summary.head.sha}/check-runs`,
-      );
-      checks = (runs.check_runs ?? []).map(checkOf).filter(Boolean) as CheckRun[];
-    } catch (error) {
+    const checks = await askPages(at, `/commits/${summary.head.sha}/check-runs`, (answer) => {
+      const runs = answer as { check_runs?: unknown; total_count?: unknown } | null;
+      return {
+        rows: Array.isArray(runs?.check_runs) ? runs.check_runs : [],
+        total: typeof runs?.total_count === "number" ? runs.total_count : undefined,
+      };
+    }).catch((error: unknown) => {
       // A repository with no checks configured answers this differently on every provider, and a
       // pull request is still readable without them.
       this.deps.log.warn({ err: error, number }, "a pull request's checks did not load");
-    }
+      return null;
+    });
 
     return {
       ...summary,
       body: typeof raw.body === "string" ? raw.body : "",
-      comments: (Array.isArray(comments) ? comments : [])
+      // In the order they were made, whatever order the provider gave them in.
+      comments: comments.rows
         .map(commentOf)
-        .filter(Boolean) as ReviewComment[],
-      reviews: (Array.isArray(reviews) ? reviews : [])
-        .map(reviewOf)
-        .filter(Boolean) as ReviewSummary[],
-      checks,
+        .filter((one) => one !== null)
+        .sort((one, other) => one.id - other.id),
+      reviews: reviews.rows.map(reviewOf).filter((one) => one !== null),
+      checks: (checks?.rows ?? [])
+        .map(checkOf)
+        .filter((one) => one !== null)
+        .sort((one, other) => urgency(one) - urgency(other)),
+      truncated: comments.truncated || reviews.truncated || checks?.truncated === true,
+      checksUnread: checks === null,
     };
   }
 
@@ -819,6 +881,15 @@ function reviewOf(raw: unknown): ReviewSummary | null {
     body: typeof row.body === "string" ? row.body : "",
   };
 }
+
+/** What failed, then what is still going, then what is well: how a check is sorted among the others. */
+function urgency(check: CheckRun): number {
+  if (check.status !== "completed") return 1;
+  return FINE.has(check.conclusion ?? "") ? 2 : 0;
+}
+
+/** A check that was skipped, or that says it has no opinion, has not failed. */
+const FINE = new Set(["success", "neutral", "skipped"]);
 
 function checkOf(raw: unknown): CheckRun | null {
   if (!raw || typeof raw !== "object") return null;

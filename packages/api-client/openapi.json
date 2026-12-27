@@ -9104,13 +9104,21 @@
                     "url"
                   ]
                 }
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "checks_unread": {
+                "type": "boolean"
               }
             },
             "required": [
               "body",
               "comments",
               "reviews",
-              "checks"
+              "checks",
+              "truncated",
+              "checks_unread"
             ]
           }
         ]
@@ -27785,10 +27793,14 @@
                       "items": {
                         "$ref": "#/components/schemas/PullRequestSummary"
                       }
+                    },
+                    "truncated": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
-                    "pull_requests"
+                    "pull_requests",
+                    "truncated"
                   ]
                 }
               }

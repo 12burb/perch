@@ -316,6 +316,60 @@ describe("the Pull Requests page (task 3.20)", () => {
     expect(one.text).not.toContain("ghs_minted");
   }, 120_000);
 
+  test("what comes after the first page is there too, and what failed comes first", async () => {
+    const seven = github.pulls.get(7);
+    if (!seven) throw new Error("no pull request 7");
+    type Page = {
+      status: number;
+      body: {
+        comments: { id: number }[];
+        reviews: unknown[];
+        checks: { name: string }[];
+        truncated: boolean;
+        checks_unread: boolean;
+      };
+    };
+    const read = (number: number) =>
+      call(
+        `/api/workspaces/${ws}/projects/${project}/pull-requests/${number}?connection_id=${connection}`,
+      ) as Promise<Page>;
+    const many = <T>(count: number, one: (n: number) => T) =>
+      Array.from({ length: count }, (_, at) => one(at + 1));
+    github.pulls.set(9, {
+      ...seven,
+      number: 9,
+      sha: "9".repeat(40),
+      comments: many(130, (id) => ({ id, path: "answer.txt", line: id, body: `no. ${id}` })),
+      reviews: many(130, (id) => ({ id, state: "COMMENTED", body: "" })),
+      checks: many(145, (n) => ({
+        name: `check ${n}`,
+        status: n === 5 ? "in_progress" : "completed",
+        conclusion: n === 5 ? null : n === 141 ? "failure" : n === 7 ? "skipped" : "success",
+      })),
+    });
+    const { status, body } = await read(9);
+    expect(status).toBe(200);
+    expect(body.checks).toHaveLength(145);
+    expect(body.checks.slice(0, 2).map((one) => one.name)).toEqual(["check 141", "check 5"]);
+    // In the order they were left, up to the newest.
+    expect(body.comments.map((one) => one.id)).toEqual(many(130, (id) => id));
+    expect(body.reviews).toHaveLength(130);
+    expect(body).toMatchObject({ truncated: false, checks_unread: false });
+
+    // Past a thousand it stops, and says so; what is left out is the beginning.
+    github.pulls.set(9, {
+      ...seven,
+      number: 9,
+      sha: "9".repeat(40),
+      comments: many(1_050, (id) => ({ id, path: "answer.txt", line: id, body: "" })),
+    });
+    const long = await read(9);
+    expect(long.body.truncated).toBe(true);
+    expect(long.body.comments).toHaveLength(1_000);
+    expect(long.body.comments.at(-1)?.id).toBe(1_050);
+    github.pulls.delete(9);
+  }, 120_000);
+
   test("request changes says why, or it is not a request", async () => {
     const empty = await call(`/api/workspaces/${ws}/projects/${project}/pull-requests/7/reviews`, {
       method: "POST",
