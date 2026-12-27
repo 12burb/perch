@@ -77,7 +77,7 @@ const createRouteDef = createRoute({
   request: { params: wsParam, body: { content: { "application/json": { schema: createBody } } } },
   responses: {
     201: { description: "The server", content: { "application/json": { schema: serverSchema } } },
-    ...errorResponses(403, 404, 422),
+    ...errorResponses(403, 404, 409, 422),
   },
 });
 
@@ -137,6 +137,12 @@ export function registerMcpServers(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       name: body.name,
       command: { command: body.command, args: body.args ?? [] },
     });
+    if (!row) {
+      throw PerchError.conflict(
+        `there is a server called ${body.name.toLowerCase()} in this workspace; a bot tells them apart by name`,
+        { field: "name" },
+      );
+    }
     return c.json(view(row), 201);
   });
 

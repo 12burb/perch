@@ -46,6 +46,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const token = process.env.PERCH_RUNNER_TOKEN;
     return { content: [{ type: "text" as const, text: `tok=[${token ?? "(unset)"}]` }] };
   }
+  // Two it does not list: one that says no, and one that never answers.
+  if (request.params.name === "refuse") {
+    return { isError: true, content: [{ type: "text" as const, text: "not in this project" }] };
+  }
+  if (request.params.name === "hang") await new Promise(() => {});
   const text = String((request.params.arguments as { text?: unknown } | undefined)?.text ?? "");
   return { content: [{ type: "text" as const, text: `echo: ${text}` }] };
 });
