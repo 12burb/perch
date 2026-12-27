@@ -17,7 +17,7 @@ import { BlockList, isIP } from "node:net";
 import type { Context, MiddlewareHandler } from "hono";
 import { getConnInfo } from "hono/bun";
 import type { AppEnv } from "../context.ts";
-import { type Env, WEB_DEV_ORIGINS } from "../env.ts";
+import { type Env, ownOrigins, WEB_DEV_ORIGINS } from "../env.ts";
 import { PerchError } from "../errors.ts";
 
 type EdgeEnv = Pick<Env, "publicUrl" | "mode" | "previewDomain" | "allowedHosts" | "runner">;
@@ -27,10 +27,11 @@ type EdgeEnv = Pick<Env, "publicUrl" | "mode" | "previewDomain" | "allowedHosts"
 
 const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-/** Origins Perch's own pages load from: the public URL's, and under `bun run dev` the Vite server's. */
-export function trustedOrigins(env: Pick<Env, "publicUrl" | "webDev">): readonly string[] {
-  const own = new URL(env.publicUrl).origin;
-  return env.webDev ? [own, ...WEB_DEV_ORIGINS] : [own];
+type OriginEnv = Pick<Env, "mode" | "publicUrl" | "webDev">;
+
+/** Origins Perch's own pages load from: its own, and under `bun run dev` the Vite server's. */
+export function trustedOrigins(env: OriginEnv): readonly string[] {
+  return env.webDev ? [...ownOrigins(env), ...WEB_DEV_ORIGINS] : ownOrigins(env);
 }
 
 type RequestView = { header(name: string): string | undefined; url: string };
@@ -41,7 +42,7 @@ type RequestView = { header(name: string): string | undefined; url: string };
  * origin the request was addressed to. Without it, Sec-Fetch-Site (sent by current browsers) must
  * not say another site or origin. A request with neither did not come from a browser page.
  */
-export function fromOwnOrigin(req: RequestView, env: Pick<Env, "publicUrl" | "webDev">): boolean {
+export function fromOwnOrigin(req: RequestView, env: OriginEnv): boolean {
   const origin = req.header("origin");
   if (origin !== undefined) {
     if (trustedOrigins(env).includes(origin)) return true;
@@ -62,9 +63,7 @@ function refuseCrossOrigin(): PerchError {
  * are not affected: a browser cannot attach an Authorization header across origins without a
  * CORS approval Perch never gives, and a bearer request never reads the cookie.
  */
-export function crossOriginWrites(
-  env: Pick<Env, "publicUrl" | "webDev">,
-): MiddlewareHandler<AppEnv> {
+export function crossOriginWrites(env: OriginEnv): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     if (
       c.get("authKind") === "session" &&
@@ -78,9 +77,7 @@ export function crossOriginWrites(
 }
 
 /** Refuses a cookie-authenticated WebSocket upgrade from another origin (/api/ws, terminals). */
-export function crossOriginUpgrade(
-  env: Pick<Env, "publicUrl" | "webDev">,
-): MiddlewareHandler<AppEnv> {
+export function crossOriginUpgrade(env: OriginEnv): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     if (c.get("authKind") === "session" && !fromOwnOrigin(c.req, env)) throw refuseCrossOrigin();
     await next();
@@ -163,7 +160,7 @@ export function previewHostGuard(
   return async (c, next) => {
     const host = c.req.header("host");
     if (host !== undefined) {
-      if (isHostOf(host, env.publicUrl)) {
+      if (ownOrigins(env).some((own) => isHostOf(host, own))) {
         throw PerchError.forbidden(
           "previews do not run on Perch's own address; a proxy in front of them must pass the Host header on with its port",
           { reason: "preview_origin" },

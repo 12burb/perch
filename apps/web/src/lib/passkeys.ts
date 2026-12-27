@@ -16,3 +16,12 @@ export const passkeyAuth = createAuthClient({
   basePath: "/api/auth",
   plugins: [passkeyClient()],
 });
+
+/**
+ * Where to go to add a passkey, when this page is not the place: a browser keeps one for a name and
+ * never for a number, and a Perch on this machine is at `localhost` as well.
+ */
+export function passkeyHome(at: { hostname: string; port: string }): string | null {
+  const numbered = at.hostname === "127.0.0.1" || at.hostname === "[::1]";
+  return numbered ? `http://localhost${at.port && `:${at.port}`}` : null;
+}

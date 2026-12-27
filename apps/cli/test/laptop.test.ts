@@ -163,6 +163,118 @@ describe("laptop mode (task 0.14)", () => {
     }
   }, 90_000);
 
+  test("the same Perch answers at localhost: setting it up, signing in, and passkeys", async () => {
+    const own = mkdtempSync(join(tmpdir(), "perch-localhost-"));
+    // The port is in the addresses this Perch takes for its own, so it is one that was free just now.
+    const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
+    const port = probe.port as number;
+    await probe.stop(true);
+    const args = ["--port", String(port), "--preview-port", "0", "--data-dir", own];
+    // As a program and not in this process: better-auth checks no origins where NODE_ENV is test.
+    const proc = Bun.spawn(["bun", cli, "dev", ...args, "--log-level", "silent"], {
+      stdout: "pipe",
+      stderr: "inherit",
+      env: { ...process.env, PERCH_PUBLIC_URL: "", NODE_ENV: "" },
+    });
+    try {
+      const { output } = await readUntil(proc.stdout, /runner: /, 60_000);
+      expect(output).toContain(`perch dev: http://127.0.0.1:${port}\n`);
+      expect(output).toContain(`for passkeys: http://localhost:${port}\n`);
+      const origin = `http://localhost:${port}`;
+      let cookie = "";
+      const post = async (path: string, body: unknown, from = origin) => {
+        const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+          method: "POST",
+          headers: {
+            host: new URL(origin).host,
+            origin: from,
+            "content-type": "application/json",
+            ...(cookie ? { cookie } : {}),
+          },
+          body: JSON.stringify(body),
+        });
+        cookie =
+          res.headers
+            .getSetCookie()
+            .map((one) => one.split(";")[0])
+            .join("; ") || cookie;
+        return res.status;
+      };
+      const admin = { name: "Ada", email: "ada@example.test", password: "correct horse battery" };
+      // The wizard fills in the address it was opened at.
+      expect(
+        await post("/api/setup", {
+          admin,
+          workspace: { name: "Laptop" },
+          public_url: origin,
+          telemetry: false,
+        }),
+      ).toBe(201);
+      cookie = "";
+      expect(await post("/api/auth/sign-in/email", admin)).toBe(200);
+      const options = (await (
+        await fetch(`${origin}/api/auth/passkey/generate-register-options`, { headers: { cookie } })
+      ).json()) as { rp: { id: string } };
+      expect(options.rp.id).toBe("localhost");
+      // Another port of this machine is somebody's project, as before.
+      expect(await post("/api/auth/sign-in/email", admin, `http://localhost:${port + 1}`)).toBe(
+        403,
+      );
+    } finally {
+      proc.kill("SIGTERM");
+      await proc.exited;
+      rmSync(own, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 90_000);
+
+  test("a database of a newer Perch, and a port that is taken, are said in one line each", async () => {
+    const own = mkdtempSync(join(tmpdir(), "perch-refused-"));
+    const other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("mine") });
+    const dev = async () => {
+      const proc = Bun.spawn(
+        [
+          "bun",
+          cli,
+          "dev",
+          "--port",
+          String(other.port),
+          "--data-dir",
+          own,
+          "--log-level",
+          "silent",
+        ],
+        { stdout: "pipe", stderr: "pipe", env: { ...process.env, PERCH_PUBLIC_URL: "" } },
+      );
+      const said = (await new Response(proc.stderr).text())
+        .split("\n")
+        .filter((line) => line && !line.startsWith("no web build at"));
+      return { code: await proc.exited, said };
+    };
+    try {
+      const taken = await dev();
+      expect(taken.code).toBe(1);
+      expect(taken.said).toEqual([
+        `perch: port ${other.port} is in use by another program. Stop that program, or choose another port with --port`,
+      ]);
+      const handle = await createDb({ url: laptopLayout(own).databaseUrl });
+      await handle.db.execute(
+        `insert into drizzle.__drizzle_migrations (hash, created_at) values ('from-tomorrow', ${Date.now() + 1e10})`,
+      );
+      await handle.close();
+      const newer = await dev();
+      expect(newer.code).toBe(1);
+      expect(newer.said).toHaveLength(1);
+      expect(newer.said[0]).toStartWith("perch: this database was made by a newer Perch");
+      const checks = await collectChecks({ dataDir: own, port: 0, host: "127.0.0.1" });
+      const database = checks.find((c) => c.name === "database (PGlite)");
+      expect(database).toMatchObject({ ok: false, required: true });
+      expect(database?.detail).toContain("newer Perch");
+    } finally {
+      other.stop(true);
+      rmSync(own, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 120_000);
+
   test("previews have a port of their own, and a second Perch finds itself another", async () => {
     const own = mkdtempSync(join(tmpdir(), "perch-previews-"));
     // Something of this machine's on the port previews would have had.

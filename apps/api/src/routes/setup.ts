@@ -1,5 +1,6 @@
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import type { AppEnv, Deps } from "../context.ts";
+import { ownOrigins } from "../env.ts";
 import { demoDepsFrom, seedDemo } from "../services/demo.ts";
 import { completeSetup } from "../services/setup.ts";
 import { projectDeps } from "./projects.ts";
@@ -48,7 +49,10 @@ export function registerSetup(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       {
         admin: body.admin,
         workspace: body.workspace,
-        publicUrl: body.public_url,
+        // The wizard was opened at this machine's other name: that is this instance all the same.
+        publicUrl: ownOrigins(deps.env).includes(body.public_url.replace(/\/$/, ""))
+          ? deps.env.publicUrl
+          : body.public_url,
         telemetry: body.telemetry,
       },
     );
