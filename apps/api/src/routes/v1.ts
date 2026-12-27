@@ -30,6 +30,7 @@ import {
 } from "@perch/gateway";
 import type { Context } from "hono";
 import type { AppEnv, Deps } from "../context.ts";
+import { mayStayQuiet } from "../idle.ts";
 import type { Chosen, ResolvedKey } from "../services/model-gateway.ts";
 
 /** The body sizes a gateway accepts: a prompt, not an upload. */
@@ -79,6 +80,8 @@ export function registerV1(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         "invalid_api_key",
       );
     }
+    // A model answers when it has thought, and a streamed answer can fall silent in the middle.
+    mayStayQuiet(c);
     return key;
   };
 

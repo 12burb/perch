@@ -230,6 +230,26 @@ describe("the gateway at /v1 (task 4.1)", () => {
     expect(withCookie.status).toBe(401);
   }, 60_000);
 
+  test("a model may think for as long as it likes, for a key this Perch knows", async () => {
+    const waits: number[] = [];
+    const server = {
+      timeout: (_request: Request, seconds: number) => waits.push(seconds),
+      requestIP: () => ({ address: "127.0.0.1", port: 1, family: "IPv4" }),
+    };
+    const ask = async (token: string) => {
+      const request = new Request(`${base}/v1/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: "chat", messages: [{ role: "user", content: "hello" }] }),
+      });
+      return (await booted.app.fetch(request, { server })).status;
+    };
+    expect(await ask("pk_nobody")).toBe(401);
+    expect(waits).toEqual([]);
+    expect(await ask(key)).toBe(200);
+    expect(waits).toEqual([0]);
+  });
+
   test("the models it lists are the profiles the key may name", async () => {
     const res = await v1("/v1/models");
     expect(res.status).toBe(200);

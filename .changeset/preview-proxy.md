@@ -22,7 +22,7 @@ Previews show the project they belong to and work for more kinds of app.
 - Two people whose laptops both have a dev server on the same port each see their own.
 - A page that takes longer than ten seconds, or an event stream with nothing to say, is not cut off. Large
   uploads through a laptop arrive whole, an upload has as long as it takes, and a slow browser no longer
-  fills Perch's memory with a large download.
+  fills Perch's memory with a large download. A model behind `/v1` may think for as long as it likes too.
 - Rails, Django and Helmet apps show in the Preview tab instead of an empty frame, and an app behind https
   is told so.
 - Live connections (GraphQL subscriptions, socket.io) through a laptop no longer lose their first messages,

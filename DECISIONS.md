@@ -8114,7 +8114,9 @@ ever waiting: what a slow browser had not taken was in the api's memory, all of 
   their own (`packages/preview/src/ask.ts`), read only when there is somebody to read for. On a stream each
   side acknowledges what has been taken, and no more than 2 MB is on the way; `http.open` and its answer
   name that window, so either side may be older. The limit of 30 seconds counts from the last of the
-  request that was sent, and a request that is let in may then be quiet for as long as it likes.
+  request that was sent, and a request that is let in may then be quiet for as long as it likes, as may
+  one to a model at `/v1`. A browser that leaves lets go of the dev server, whether its answer has begun
+  or not.
 - **Bun's server does not say when a browser is slow**, and on Linux the kernel does: after each megabyte the
   api reads how much of the connection is undelivered, from `/proc/net/tcp`, and waits while it is full
   (`apps/api/src/outflow.ts`). To stop a socket Bun is reading, the kernel is told to hold less than one of
@@ -8138,6 +8140,7 @@ whatever is on the machine cannot tell somebody which of it is theirs.
 `apps/runner/test/ports.test.ts`, `apps/runner/test/identity.test.ts`,
 `apps/runner/test/http-tunnel.test.ts`, `apps/api/test/preview.test.ts`,
 `apps/api/test/preview-origin.test.ts`, `apps/api/test/preview-reach.test.ts`,
-`apps/api/test/preview-tunnel.test.ts`, `apps/api/test/templates.test.ts`. With a browser that reads the
+`apps/api/test/preview-tunnel.test.ts`, `apps/api/test/templates.test.ts`,
+`apps/api/test/gateway-v1.test.ts`. With a browser that reads the
 beginning of a 200 MB answer and stops, a dev server had handed over about 6 MB, most of it in the
 kernel's buffers, where it had been all 200.

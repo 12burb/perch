@@ -185,9 +185,8 @@ cannot tell how fast a browser is, the part of an answer it has not taken yet.
 **Share** mints a link anyone can open, for one port, until it expires — an hour, a day, thirty days
 at most. The link is shown once, because Perch keeps only a hash of it. **Revoke** ends it
 immediately. Either way it ends for everyone holding it, and for whatever they still have open through
-it. A link
-opens the preview as the person who made it, so it also ends when they leave the workspace. It is for the
-project it was made from: when another project has the port by now, the link does not show that one.
+it. A link opens the preview as the person who made it, so it also ends when they leave the workspace. It
+is for the project it was made from: when another project has the port by now, the link does not show that one.
 
 Through the API a link is for the workspace's members unless you say `"public": true`, which is what the
 Preview tab does. Somebody who opens one for members is sent to sign in to Perch first, and goes on to the
