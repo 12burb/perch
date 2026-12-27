@@ -1,6 +1,6 @@
 import "@perch/ui/i18n/chat";
 import { Button, t } from "@perch/ui";
-import type { FormEvent } from "react";
+import { type FormEvent, useEffect, useRef } from "react";
 import type { MessageRow } from "../lib/queries.ts";
 
 /**
@@ -14,13 +14,21 @@ export function editable(message: Pick<MessageRow, "blocks">): boolean {
 /**
  * The box a message is edited in. Keyed by the message: the box keeps what was typed, and that
  * belongs to the message it was typed for, not to the next one somebody presses Edit on. Enter
- * saves and Shift+Enter is a new line, as in the composer the message was written in.
+ * saves and Shift+Enter is a new line, as in the composer the message was written in; Escape is
+ * Cancel. The caret is in it as it opens: it is below the conversation, and nothing else says so.
  */
 export function EditMessage(props: {
   message: MessageRow;
   onSave: (text: string) => void;
   onCancel: () => void;
 }) {
+  const box = useRef<HTMLTextAreaElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once for each message that is edited
+  useEffect(() => {
+    const el = box.current;
+    el?.focus();
+    el?.setSelectionRange(el.value.length, el.value.length);
+  }, [props.message.id]);
   return (
     <form
       key={props.message.id}
@@ -34,10 +42,16 @@ export function EditMessage(props: {
       <label className="flex flex-1 flex-col gap-1 text-sm">
         <span className="text-fg-muted">{t("chat.editHeading")}</span>
         <textarea
+          ref={box}
           name="text"
           rows={Math.min(8, textOf(props.message).split("\n").length)}
           defaultValue={textOf(props.message)}
           onKeyDown={(event) => {
+            if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              props.onCancel();
+              return;
+            }
             if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
             event.preventDefault();
             event.currentTarget.form?.requestSubmit();

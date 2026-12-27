@@ -507,6 +507,11 @@ export class OpenCodeHost {
     return stop(server);
   }
 
+  /** Where they listen on this machine. Each is somebody's agent, and no page of the project's. */
+  ports(): number[] {
+    return [...this.servers.values()].map(({ url }) => Number(new URL(url).port));
+  }
+
   /** Stops servers with no session left that were idle for `idleMs`. */
   reap(idleMs: number): void {
     const cutoff = Date.now() - idleMs;

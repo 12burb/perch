@@ -3386,6 +3386,47 @@
           },
           "branch": {
             "type": "string"
+          },
+          "preflight": {
+            "type": "object",
+            "properties": {
+              "passed": {
+                "type": "boolean"
+              },
+              "rows": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "command",
+                        "route"
+                      ]
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "kind",
+                    "ok"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "passed",
+              "rows"
+            ]
           }
         },
         "required": [
@@ -4010,7 +4051,8 @@
           },
           "public": {
             "type": "boolean",
-            "default": false
+            "default": false,
+            "description": "A link anyone who has it may open. Left out, it is one for the workspace's members, who are asked to sign in first."
           },
           "expires_in_hours": {
             "type": "integer",
@@ -4402,6 +4444,11 @@
           "thread_root_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "client_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "An id you make for this message, a UUIDv7, so that sending it again is safe: the answer is the message already stored under it. The stored message's id ends with this id's last two groups."
           }
         }
       },
@@ -19251,6 +19298,50 @@
         }
       }
     },
+    "/api/preview-shares/{id}/open": {
+      "get": {
+        "tags": [
+          "previews"
+        ],
+        "summary": "Open a share link that is for the workspace's members, in a browser",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "To the preview, or to sign in first"
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/preview-shares/{id}": {
       "delete": {
         "tags": [
@@ -19915,6 +20006,16 @@
             "required": false,
             "name": "limit",
             "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "In place of a page: these messages, by id and separated by commas (at most 100), replies in threads included. Whatever is not in this channel is left out."
+            },
+            "required": false,
+            "description": "In place of a page: these messages, by id and separated by commas (at most 100), replies in threads included. Whatever is not in this channel is left out.",
+            "name": "ids",
+            "in": "query"
           }
         ],
         "responses": {
@@ -20051,7 +20152,8 @@
         "tags": [
           "messages"
         ],
-        "summary": "A thread: its root and everything hanging off it",
+        "summary": "A thread: its root and the newest replies",
+        "description": "The newest `limit` replies (200 by default), oldest first, after the message they answer. With `before` or `after` it is that page of the replies alone.",
         "security": [
           {
             "session": []
@@ -20078,6 +20180,34 @@
             "required": true,
             "name": "message",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "before",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "after",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
           }
         ],
         "responses": {
@@ -27240,6 +27370,75 @@
         "responses": {
           "200": {
             "description": "The decided race",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Race"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/races/{id}/cancel": {
+      "post": {
+        "tags": [
+          "work"
+        ],
+        "summary": "Call it off: whoever is still working is stopped, and every directory is given back",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The race, over without a winner",
             "content": {
               "application/json": {
                 "schema": {

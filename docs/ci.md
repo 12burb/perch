@@ -73,7 +73,7 @@ over `SHA256SUMS` with the same identity ([`install.md`](install.md)).
 | Budget | Value |
 |---|---|
 | initial JS + CSS (gzip) | 180 KB |
-| app JS (gzip): the entry, its imports, and every route chunk the app splits off | 700 KB |
+| app JS (gzip): the entry, its imports, and every route chunk the app splits off | 800 KB |
 | on-demand packs JS (gzip): chunks a library loads lazily on its own (CodeMirror's ~40 grammars), one per file type opened | 480 KB |
 | CSS (gzip) | 48 KB |
 | one WS envelope (presence, typing, message.created, session.delta samples) | 1 KB |

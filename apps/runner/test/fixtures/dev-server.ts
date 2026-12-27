@@ -9,6 +9,7 @@
  *   bun dev-server.ts --stay        print a line, then stay up
  *   bun dev-server.ts --fail        complain on stderr and exit 7
  *   bun dev-server.ts --child       start a child that outlives a kill of this process, then wait
+ *   bun dev-server.ts --listen [n]  answer on a port, which it prints
  */
 const mode = process.argv[2] ?? "--stay";
 
@@ -26,6 +27,15 @@ if (mode === "--child") {
   console.log(`child ${child.pid}`);
   await child.exited;
   process.exit(0);
+}
+
+if (mode === "--listen") {
+  const server = Bun.serve({
+    port: Number(process.argv[3] ?? 0),
+    hostname: "127.0.0.1",
+    fetch: () => new Response(process.cwd()),
+  });
+  console.log(`port ${server.port}`);
 }
 
 console.log("listening on hello.txt");

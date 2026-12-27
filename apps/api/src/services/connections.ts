@@ -49,6 +49,7 @@ import type {
   Db,
   GrantSubject,
   OauthClient,
+  Project,
 } from "@perch/db";
 import {
   hostnameOf,
@@ -87,6 +88,7 @@ import {
 } from "../repos/connections.ts";
 import { findRunnerByLink } from "../repos/runners.ts";
 import { findMembership } from "../repos/workspaces.ts";
+import { decryptDeployKey } from "./deploy-keys.ts";
 
 export type ConnectionsDeps = {
   db: Db;
@@ -992,6 +994,20 @@ export class ConnectionsService {
       username: "x-access-token",
       origins: origins.map(originText),
     };
+  }
+
+  /**
+   * The workspace's deploy key, for pushing a project that is known by its ssh address: what it was
+   * cloned with is what it goes back on. Null when there is none, and on a machine a member
+   * connected, which is not given what is the workspace's.
+   */
+  async deployKeyFor(
+    project: Pick<Project, "workspaceId" | "repoUrl">,
+    runnerId: string,
+  ): Promise<string | null> {
+    if (remoteOrigin(project.repoUrl ?? "")?.scheme !== "ssh") return null;
+    if ((await findRunnerByLink(this.deps.db, runnerId))?.ownerUserId) return null;
+    return decryptDeployKey(this.deps, project.workspaceId);
   }
 
   /**

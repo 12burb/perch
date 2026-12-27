@@ -4,6 +4,7 @@ import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 import { createWorkspace, signUp, uniqueEmail } from "./helpers.ts";
+import { serveVite, stopVite } from "./vite.ts";
 
 /**
  * Phase 3's exit criterion, as one spec (task 3.23; spec §2 "Phase 3 … Exit"):
@@ -70,6 +71,8 @@ async function api<T>(
     { method, path, body },
   );
 }
+
+test.afterEach(stopVite);
 
 test("the loop: a mention ships a pull request, three agents share a repo, and nothing ships unseen", async ({
   page,
@@ -489,6 +492,7 @@ test("the loop: a mention ships a pull request, three agents share a repo, and n
   expect(await page.content()).not.toContain(stand.supabase.token);
 
   // ------------------------------- the agent looks at its own change before it ships it (3.21)
+  await serveVite(page, slug, ids.projectId);
   const looked = await page.evaluate(
     async (input) => {
       const write = async (content: unknown) => {

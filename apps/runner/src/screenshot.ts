@@ -131,6 +131,8 @@ export function findBrowser(env: Record<string, string | undefined> = process.en
 export type ScreenshotInput = {
   port: number;
   path: string;
+  /** Where this machine reaches the port; 127.0.0.1 unless it is bound elsewhere (`::1`). */
+  host?: string | undefined;
   width?: number | undefined;
   height?: number | undefined;
 };
@@ -177,7 +179,8 @@ export async function visit(
   // Nobody's (uid 1000 where members are isolated, ADR-0171): the page may be another member's
   // code, and the browser runs without its sandbox, so it is not handed anyone's uid or home.
   const dir = userTempDir(null, "perch-visit-");
-  const url = `http://127.0.0.1:${input.port}${input.path.startsWith("/") ? input.path : `/${input.path}`}`;
+  const host = input.host ?? "127.0.0.1";
+  const url = `http://${host.includes(":") ? `[${host}]` : host}:${input.port}${input.path.startsWith("/") ? input.path : `/${input.path}`}`;
 
   const run = asUser(
     null,

@@ -269,7 +269,8 @@ export function createRunnerChannel(
         other.ws.close(RUNNER_REPLACED_CLOSE, replacedBy(params.data.name));
       }
     }
-    deps.registry.attach(link, { workspaceId: session.runner.workspaceId });
+    const { workspaceId, ownerUserId } = session.runner;
+    deps.registry.attach(link, { workspaceId, ownerUserId });
     // Looked at again now that it is on the list: taking its owner out of the workspace from here on
     // finds it there, and doing so before this has taken the row (ADR-0199).
     if (!(await mayServe(deps.db, await getRunner(deps.db, session.runner.id)))) {

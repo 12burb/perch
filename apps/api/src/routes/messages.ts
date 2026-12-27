@@ -86,6 +86,10 @@ const postBody = z
     blocks: z.array(blockSchema).max(50).optional(),
     /** Replying: the message this hangs off, or any message already in that thread. */
     thread_root_id: z.uuid().optional(),
+    client_id: z.uuidv7().optional().openapi({
+      description:
+        "An id you make for this message, a UUIDv7, so that sending it again is safe: the answer is the message already stored under it. The stored message's id ends with this id's last two groups.",
+    }),
   })
   .openapi("PostMessage");
 
@@ -113,6 +117,16 @@ const interactionBody = z
   })
   .openapi("Interaction");
 
+/** Which page: older than a message, newer than one, and how many. */
+const pageQuery = z.object({
+  before: z.uuid().optional(),
+  after: z.uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+
+/** How many messages may be named in one read. */
+const MAX_IDS = 100;
+
 const listRoute = createRoute({
   method: "get",
   path: "/api/workspaces/{ws}/channels/{channel}/messages",
@@ -122,10 +136,16 @@ const listRoute = createRoute({
   security: SESSION_OR_BEARER,
   request: {
     params: channelParam,
-    query: z.object({
-      before: z.uuid().optional(),
-      after: z.uuid().optional(),
-      limit: z.coerce.number().int().min(1).max(200).optional(),
+    query: pageQuery.extend({
+      ids: z
+        .string()
+        .transform((list) => list.split(","))
+        .pipe(z.array(z.uuid()).max(MAX_IDS))
+        .optional()
+        .openapi({
+          type: "string",
+          description: `In place of a page: these messages, by id and separated by commas (at most ${MAX_IDS}), replies in threads included. Whatever is not in this channel is left out.`,
+        }),
     }),
   },
   responses: {
@@ -155,10 +175,12 @@ const threadRoute = createRoute({
   method: "get",
   path: "/api/workspaces/{ws}/messages/{message}/thread",
   tags: ["messages"],
-  summary: "A thread: its root and everything hanging off it",
+  summary: "A thread: its root and the newest replies",
+  description:
+    "The newest `limit` replies (200 by default), oldest first, after the message they answer. With `before` or `after` it is that page of the replies alone.",
   middleware: [requireUser] as const,
   security: SESSION_OR_BEARER,
-  request: { params: messageParam },
+  request: { params: messageParam, query: pageQuery },
   responses: {
     200: { description: "The thread", content: { "application/json": { schema: messagesSchema } } },
     ...errorResponses(403, 404),
@@ -378,11 +400,7 @@ export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     await authorize(c, deps, "messages.read", { type: "workspace", id: ws });
     const user = currentUser(c);
     const channel = await channelFor(deps, ws, channelId, user.id);
-    const rows = await listChannelMessages(deps, channel, user.id, {
-      ...(query.before ? { before: query.before } : {}),
-      ...(query.after ? { after: query.after } : {}),
-      ...(query.limit ? { limit: query.limit } : {}),
-    });
+    const rows = await listChannelMessages(deps, channel, user.id, query);
     return c.json({ messages: await bodies(rows) }, 200);
   });
 
@@ -398,6 +416,7 @@ export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       userId: user.id,
       blocks,
       ...(body.thread_root_id ? { threadRootId: body.thread_root_id } : {}),
+      clientId: body.client_id,
       by: actorOf(c),
     });
     return c.json(await rowOf(message.id, user.id), 201);
@@ -409,8 +428,10 @@ export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const user = currentUser(c);
     const { message, channel } = await channelOfMessage(ws, messageId, user.id);
     const rootId = message.threadRootId ?? message.id;
-    const root = await getMessageRow(deps.db.db, rootId, user.id);
-    const replies = await thread(deps, channel, rootId, user.id);
+    const query = c.req.valid("query");
+    const replies = await thread(deps, channel, rootId, user.id, query);
+    const root =
+      query.before || query.after ? null : await getMessageRow(deps.db.db, rootId, user.id);
     return c.json({ messages: await bodies([...(root ? [root] : []), ...replies]) }, 200);
   });
 

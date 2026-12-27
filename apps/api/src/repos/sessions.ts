@@ -378,3 +378,26 @@ export async function sessionsForWorkItem(db: Db, workItemId: string): Promise<C
     .where(eq(codingSessions.workItemId, workItemId))
     .orderBy(desc(codingSessions.createdAt));
 }
+
+/**
+ * The sessions, besides `except`, that work in this worktree and have not ended: a fork goes on in
+ * the directory of the session it copied, and a branch is one directory whoever opens a session on it.
+ */
+export async function sessionsInWorktree(
+  db: Db,
+  projectId: string,
+  worktree: string,
+  except?: string,
+): Promise<CodingSession[]> {
+  return db
+    .select()
+    .from(codingSessions)
+    .where(
+      and(
+        eq(codingSessions.projectId, projectId),
+        eq(codingSessions.worktree, worktree),
+        ne(codingSessions.status, "ended"),
+        ...(except ? [ne(codingSessions.id, except)] : []),
+      ),
+    );
+}

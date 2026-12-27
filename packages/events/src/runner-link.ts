@@ -36,6 +36,8 @@ export interface RunnerStream {
   onClose(handler: () => void): () => void;
   close(): void;
   readonly closed: boolean;
+  /** Bytes that were sent and are still here, where the transport can tell. */
+  readonly pending?: number;
 }
 
 /**

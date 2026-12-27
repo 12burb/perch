@@ -1675,7 +1675,6 @@ Hosted runners never appear on the connect path (the supervisor mints their toke
 users on a local runner are a later task; until then a local runner refuses them. The `perch` binary
 gains a long-running `runner connect` command whose exit code 1 means the api refused the token.
 
-
 ## ADR-0069: Projects: a directory per project on a runner, set up through two additive runner methods
 
 - Status: accepted; amended by ADR-0205 (which runner a project goes to and stays on, and the wait for one)
@@ -2482,7 +2481,7 @@ should point a connection at `https://api.githubcopilot.com/mcp/` and confirm be
 
 ## ADR-0084: Previews are a proxy with two doors, and a ticket to get through either
 
-- Status: accepted; amended by ADR-0197 (path mode has an origin of its own; Vite needs more than one line there)
+- Status: accepted; amended by ADR-0197 (path mode has an origin of its own; Vite needs more than one line there) and ADR-0209 (the app's own cookies and authorization go upstream, redirects and framing)
 - Date: 2026-09-15
 - Task: 1.18
 
@@ -2593,7 +2592,7 @@ fragment, and the perf audit is what enforces it.
 
 ## ADR-0086: The preview tunnel is framed text over the runner's own stream
 
-- Status: accepted
+- Status: accepted; amended by ADR-0209 (whose port it is, the app's own cookies and authorization, bodies at the pace they are taken)
 - Date: 2026-09-15
 - Task: 1.19
 
@@ -6108,7 +6107,7 @@ docs deploy that fails must never fail a release.
 
 ## ADR-0154: Starter stacks are files in the build, a dev server is the runner's to hold, and the demo is the real thing
 
-- **Status:** accepted
+- **Status:** accepted; amended by ADR-0209 (Start refuses a port that is taken, and a starter's port is the first free one)
 - **Date:** 2026-09-17
 - **Task:** 4.8 (one-click templates, starter stacks and a demo workspace)
 - **Spec:** §5.1, §5.6, §7.6, §10's Phase 4 line
@@ -6577,7 +6576,6 @@ workers), so a page could repeat or skip rows; pages are walked in primary-key o
 backed-up table has one (asserted). File-name search handed the person's text to `ilike` unescaped,
 so `%` and `_` were wildcards; they are the characters, as they already were on the board.
 
-
 ## ADR-0166: A dependency is declared where it is used, and every pin is one Renovate can see
 
 **Status:** accepted · **Task:** code audit (dependencies and types lenses) · **Spec:** §1.3, §2, §7.3, §7.5, §7.6, ADR-0020, ADR-0021, ADR-0058
@@ -7035,6 +7033,8 @@ recorded as the proxy. Scripts that used a narrow or bound token for account-wid
 
 **Status:** accepted; amended by ADR-0206 (which headers a redirect drops) · **Task:** code review, batch
 connections-outbound · **Spec:** §3.5, §5.2, §5.6, §7.1, §7.6, §8, AGENTS.md §1.6
+**Status:** accepted; amended by ADR-0209 (a port bound to loopback goes through the runner) · **Task:** code review, batch connections-outbound · **Spec:** §3.5, §5.2,
+§5.6, §7.1, §7.6, §8, AGENTS.md §1.6
 
 The review found the api fetching URLs members typed with nothing between them and the api's own
 network (a connection's `api_base` and `mcp_url` and everything discovery finds from one, a brain's
@@ -7648,7 +7648,7 @@ Refusing every `*_BASE_URL`: most of them are a project's own.
 
 ## ADR-0197: Previews never run on Perch's own origin, and end with the right they were opened by
 
-**Status:** accepted; amends ADR-0036, ADR-0048, ADR-0084, ADR-0172 and ADR-0195 · **Task:** code review, previews · **Spec:** §1.6, §5.6, §7.1, §8
+**Status:** accepted; amends ADR-0036, ADR-0048, ADR-0084, ADR-0172 and ADR-0195; amended by ADR-0209 · **Task:** code review, previews · **Spec:** §1.6, §5.6, §7.1, §8
 
 **Context.** Path mode, the default, served previews at `/p/<workspace>/<port>/` on Perch's own
 origin. A previewed page is somebody's program running in the browser of whoever looks at it, and there
@@ -8167,216 +8167,86 @@ Running the checks in the landing's own directory: it has none of the dependenci
 `apps/api/test/restart.test.ts`, `packages/db/test/merge-queue-unique.test.ts`,
 `apps/web/test/item-panel.test.tsx`. On Postgres 16, one branch queued by two presses at once had two
 places in 18 of 20 tries without the index, and in none of 20 with it.
-## ADR-0205: A runner is there when it is needed and left alone while it is used, and a project stays on the one it is on
 
-**Status:** accepted; amends ADR-0066, ADR-0067, ADR-0069 · **Task:** v0.4.0 review, hosted runners · **Spec:** §3.1, §3.2, §5.1, §7.1, §7.6, §7.7
+## ADR-0203: What an agent did is on its own branch before anybody else touches it
 
-**Context.** The hosted runner's life was decided in pieces that did not meet. The idle stop trusted a
-heartbeat that always said there were no sessions, so a container went half an hour after it had started,
-whatever it was doing; and only a new project asked for another, so the projects that were there were
-offline from then on. A project whose runner was away had its calls sent to whichever runner the caller
-could reach, where the files were not. A supervisor took every runner container on the Docker host for
-its own. The runner image was fetched when somebody was already waiting, and never again. A machine's
-token ended after a month however much it was used.
+**Status:** accepted; amends ADR-0087, ADR-0122, ADR-0130, ADR-0132, ADR-0137, ADR-0140 · **Task:** code review, shipping and races · **Spec:** §1.6, §5.1, §5.3, §5.5, §5.6, §5.7, §7.6, §7.7
 
-**Decision.**
-
-- **Idle is when nothing is going on.** A heartbeat names the sessions open on the runner and counts
-  terminals, listening servers and calls (`activity`, additive to §7.6). A tmux session counts while
-  something runs in it, whoever has a tab open, and so does whatever listens on a port, whoever
-  started it: work left running on purpose is why somebody has a hosted runner. A session counts until the
-  runner closes it, half an hour after its last round, so a container goes about an hour after somebody
-  stops. A call counts too, and one that comes after nothing is said at once: the 15 s between two
-  heartbeats would be long enough to stop a container in the middle of it. A round that an earlier api
-  left is work for nobody (ADR-0177), and one waiting for an answer would hold its container for good, so a
-  runner that registers is told to stop the rounds this api does not have. A runner that was busy when
-  last heard of and is silent keeps its container for a day; it may be the api that is away.
-- **Whoever needs a runner starts it, and waits.** `projectRunnerLink`, the one place every caller gets a
-  runner from, asks the supervisor and waits, 90 s at the most. That is a start (seconds), and 45 s
-  for one that runs and is only reconnecting before it is replaced, and short of the 255 s that the
-  server can hold a request. The alternative was a 409 that every caller, the SDKs' users
-  included, would have had to try again. How far a start is stands in `runners.status`
-  (`starting`, `pulling`, `failed`), which the supervisor writes and the api reads: the two share the
-  database and nothing else. A download longer than the wait answers 409 with the reason, except for a
-  new project, which nobody holds a request open for and which waits it out, for an hour at the most.
-  `runner.starting` is additive to §7.7. Looking at what is there (whose answer a session waits for)
-  starts nothing.
-- **A project is bound to its runner.** Nothing is asked of another one. Where the row cannot say which it
-  is (its runner was removed and made again, or the mode was changed from `docker` to `shared`), a hosted
-  runner is asked whether it has the directory, and the project is bound to it when it does. A deletion
-  with the runner away is written down with the row's own, as ADR-0199 does for a leaver's shells, and is
-  carried out when that runner registers. What is on a hosted runner is on its volume, which outlives the
-  runner's row, so it is the workspace's next hosted runner that is asked. A project deleted while it is
-  being set up is removed once more when the setup ends.
-- **A new project goes to the workspace's runner**, and to a member's own machine only when they name it
-  (`runner_id`, additive to §7.1). A machine that happens to be connected is no choice: nobody else can
-  open what is on it.
-- **A container belongs to an instance.** The label is the instance's id and the name of its projects
-  volume. The id alone would not do: a staging instance restored from production's backup has the same
-  id and the same rows, and the volume is what the two cannot share.
-- **The image is the supervisor's to fetch**, at its start, and again at every start for a name that
-  moves. Containers are compared by image id and replaced when idle, never under somebody's work. A new
-  one is not started in its place: whoever needs it does that.
-- **A connect token is renewed by use** and is for one machine. The month stays, as the time after which a
-  machine nobody uses can no longer connect; the Environments page names the day while the machine is away.
-  It is counted from when the machine was last connected also where the token's own date is earlier, so a
-  machine that was connected for longer than that before this is not turned away by the upgrade.
-  Runners say which process they are (`instance`), and the older of two machines is closed with code 4409,
-  which a runner does not come back from. ADR-0163's rule that the newer registration wins is unchanged.
-- **Capability tokens are held to the api's clock**, sent in the answer to `runner.register` and carried on
-  with a clock that does not jump. The alternative, some minutes of grace, would have made every token
-  worth that much longer.
-- **The supervisor is well when its last look at the containers was**, five minutes ago at the most. It
-  serves nothing to ask, and a port only for that would be one more in the container with the Docker
-  socket.
-
-**What is left.** There are a few milliseconds between the supervisor's last look at a runner and its
-stopping it in which a call can still arrive; that call fails, and the next one starts a runner. A machine
-that was away for a month gets a new token by being removed and connected again, as a new machine, and
-the projects on it do not follow. A runner from before this says that nothing is going on in it, whatever
-is. Images that `latest` has moved on from stay on the Docker host until somebody prunes them.
-
-**Evidence.** `apps/api/test/supervisor.test.ts` and, against a real Engine, `supervisor.docker.test.ts`;
-`projects-api.test.ts` with an instance whose runners are containers; `runner-channel.test.ts`; and
-`client.test.ts`, `pty.test.ts` and `ports.test.ts` in `apps/runner`. With the runner image itself: a
-stopped container was back, and the call that needed it answered, in 0.7 s.
-## ADR-0206: What was used is what is charged, and half an answer is an error
-
-**Status:** accepted; amends ADR-0110, ADR-0147, ADR-0148, ADR-0172 and ADR-0173 · **Task:** code review, gateway · **Spec:** §1.6, §3.4, §5.3, §5.7, §6 (`usage_events`, `budgets`), §7.1, §7.4, §7.7
-
-**Context.** ADR-0148 made one ledger, and three things kept it from being true. A provider reports the
-usage of a stream only when it is asked to, and Perch did not ask, so a bot on an aggregator or on vLLM
-cost nothing on paper. The AI SDK's text stream ends, rather than throws, when the provider fails, so
-half an answer was a finished one. And only a call that finished was written down at all, which left out
-the ones somebody stopped because of what they cost.
+**Context.** §5.7 says that every session runs in its own git worktree. Three things that end in a commit or a
+push did not go by it. An agent bot worked in the project's shared directory and shipped whatever was in it. A
+race measured commits that no engine makes, landed an empty branch and threw the losers' work away. And the
+answer to a review stayed uncommitted in a directory no panel shows. The push itself had gates at one of its
+four doors.
 
 **Decision.**
 
-- **One rule: whatever was used is recorded, however the call ended**: finished, failed, stopped by a
-  person, or given up for the next brain in a chain. It holds for `/v1`, for bots and for embeddings,
-  and embedding a repository now has rows and budgets like any other call. A call the provider refused,
-  or that broke before the model had written anything, used nothing and has no row.
-- **The provider's count where there is one, an estimate where there is not.** Four characters to a token,
-  per step of a run, over what was sent and what had been written. A zero from a provider counts as
-  nobody counting: no prompt is empty. An estimate says so in the answer (`Perch-Usage: estimated`, and
-  `usage.estimated` in the body) and on the bus (`usage.recorded` has `estimated`).
-- **One reader for a stream** (`streamCompletion` in `packages/gateway`), which `/v1` and the bot runtime
-  share. It throws on an error event, on a stream that ends without its provider having said that the
-  answer is over, and when its caller stops it, and it can say at any point what has been used. On `/v1`
-  a stream that broke ends with an error and has neither `finish_reason` nor `[DONE]`, because either is
-  how a client tells that it has everything. In a room, what a bot had written stays and says under itself
-  that it was cut off or stopped; the run is an error. An answer that is not streamed is held to the same:
-  one its provider ended with an error goes to the next brain, not to the caller.
-- **A streamed request walks the chain until the first words arrive.** The response waits for them, which
-  is what makes a `502`, and `Perch-Provider`, true. After that a failure is the caller's to see:
-  starting again at another provider would put two beginnings in one answer.
-- **A key lends nobody's account.** A key for a person reaches that person's own credentials only if they
-  minted it. One an admin mints in their name is theirs in the ledger and the budgets, and uses the
-  workspace's credentials. What a key cannot use is left out where models are looked up, so a list names
-  only brains that answer and an id finds the brain that can. A key for nobody who is here, or for a
-  brain that is not, is refused when it is minted, while somebody is there to read why.
-- **A person's budget counts their bots**, for a bot's key on `/v1` too. A bot that is deleted leaves what
-  it spent to its owner: its rows in the ledger become theirs, in the transaction that deletes it, because
-  the bot's id is then nobody's and a budget must not be emptied by deleting what filled it.
-- **A budget speaks once.** `budget.warning` and `budget.exceeded` go out the first time in a budget's
-  window, and again when it is changed. A bot's daily cap in its own spec is said the same way, once a day.
-  The process remembers, and the audit log does across a restart.
-- **A model on the workspace's own hardware is free by its provider, not by its name**, and cached input is
-  charged at the provider's rate for it.
-- **`/v1` refuses what it would have to leave out** when the answer would be a different one: parts that
-  are not text, `response_format`, `n` above 1. A `stop` goes over `chat/completions` for OpenAI and xAI,
-  whose Responses API has none.
-- **A log line about a failed call has the reason and not the conversation.** The AI SDK's errors carry
-  the request, the answer and what was parsed of it. Those fields are replaced in every error that is
-  logged, and so is their text where a message quotes it, as the one about an answer that could not be
-  read does. The SDK no longer prints an error of its own beside the log.
-- **A redirect to another origin drops every header that is named like a secret**, by the rule the log is
-  kept clean by, since providers name theirs as they like.
+- **An agent bot's session works in a worktree of its own**, on hosted and local runners alike: a branch
+  `<handle>/<what was asked>-<eight random characters>` from the project's default branch. Shipping reads,
+  commits and pushes that worktree. The shared directory is never committed whole and never switched for a bot.
+  One exception, and it ships nothing: a repository without a commit has no branch to start one from, so there
+  the bot writes where a work item's agent does (ADR-0130), and the card leaves the commit to a person. A
+  session opened before this is treated the same.
+- **`git.commit_branch` is a method of its own** (additive to §7.6): everything in a branch's worktree,
+  committed on that branch. A `worktree` field on `git.commit` would be dropped in silence by a runner from
+  before it, and that runner would then commit the shared directory. An unknown method is refused, and the api
+  says to update the runner. It is refused too when the agent moved the worktree to another branch, which could
+  be anybody's, or left a conflict in it. `git.status` takes a `worktree`, and its answer names the branch, so
+  an old runner is found out; `git.diff` can compare with where two branches parted (`merge_base`), and refuse
+  to answer above a size (`max_bytes`).
+- **What is not read is not committed.** Everything a branch would bring since the remote last had it is read
+  for secrets in one diff, untracked files and the agent's own commits included. Above 4 MB of text the diff is
+  refused, and so is the commit. That stops an agent's `node_modules`, too.
+- **A commit of ticked files is `git commit --only`** with each path taken literally. The scan covers what a
+  path names, a folder included.
+- **`pullRequest: false` means "on its branch, not pushed"**. It used to mean "in the shared directory,
+  uncommitted", and in a worktree nobody would have found it.
+- **A bot's directory is given back when its session ends**, if everything in it is committed and nobody has
+  forked the session.
+- **An entrant's work is committed before it is measured**, by the engine that wrote it, scanned like any
+  commit. A finding fails the entrant, with the reason on the card. Its directory goes only once its work is on
+  its branch. What the project's checks leave behind in it, ignored files apart, is cleared when they are done:
+  a branch does not land around a rewritten lock file, and the winner would have been the one not to land.
+- **A race's decision can be cut short and taken up again**: claim it, queue the winner, then give up the
+  others. When the queue does not take the branch, the race is open again. Only a finished entrant can be
+  picked. The checks never pick one that changed nothing. A race ends as `cancelled` when every entrant failed
+  or a person calls it off (`POST /api/races/{id}/cancel`; the event `race.cancelled`, additive to §7.7). At
+  boot and once a minute, races that nothing is moving are looked at.
+- **The push is the answer to a review, and Perch makes it**, when the round ends and after the testing loop:
+  committed as whoever pressed the button, to the pull request's own branch, with no new pull request. When it
+  does not go, the session is in `error` with the reason, because that is a state its owner can send a turn in.
+  A round somebody stopped, or that went silent, is not an answer and pushes nothing; neither does the testing
+  loop send it back to work. The directory goes once the push has gone, because git checks a branch out in one
+  place and this one is somebody's. A pull request from a fork is a 422: the provider names the repository on
+  both ends, and those names are compared, not the project's URL, which outlives a rename.
+- **One gate before every push.** Preflight runs for the Push button, Open PR, an agent bot and a review's
+  answer, on the files of the branch that is pushed: in its worktree, or not at all when it is checked out
+  nowhere, which fails. The preview serves the shared directory, so for a branch in a worktree the routes are a
+  row that says they were not looked at, and that row does not fail. Failing it would mean that a project with
+  routes and `block` could never have an agent's pull request.
+- **A push tries what it has in order**: the connection somebody chose, the workspace's deploy key for a project
+  known by its ssh address, then git's own sign-in when no connection was chosen. The runner refuses a
+  credential that does not belong where `origin` leads before anything is sent (ADR-0171, ADR-0200), so the api
+  does not have to know which it is. The key is not given to a member's own machine, and a bot never pushes with
+  a machine's sign-in.
 
-**Rejected.** Reading a broken stream on for the count that may still come: most providers send none
-then, and the caller would wait for it. Starting over at the next brain after some of the answer was
-sent. Taking half an answer out of the room when it breaks: people were already reading it. Revoking the
-keys admins have minted for others: they keep working for everything but the personal credentials, which
-nobody was told they had.
+**Rejected.** Falling back to the shared directory whenever a worktree cannot be made: it brings back what this
+ends, on the one runner where it is hardest to see. An empty first commit made by Perch for a repository that
+has none: it would be in the way of the history somebody is about to pull. Scanning on the runner, in the same
+step as the commit: it is the better place, and it needs the policy package in the runner's image. Asking the
+engines to commit: some do, and nothing could rely on it.
 
-**Spec deviations.** §7.4 lists five headers; `Perch-Usage` is a sixth. `estimated` is additive to
-§7.7's `usage.recorded`, and `truncated` to §7.1's usage answer.
+**What remains.**
 
-**Not done.**
+- A review's connection and pull request number are kept in memory, not on the session. A restart while its
+  answer is being pushed leaves the work in the worktree; columns on `coding_sessions` would let it be taken up
+  again.
+- The scan reads what a branch comes to, not each commit an agent made on the way there.
+- A branch starts from the project's default branch as the runner has it. Nothing fetches first.
+- An idle session of a bot keeps its directory until it ends, its bot is deleted, or the project is removed.
+  While it does, git will not check that branch out in the project's own directory.
+- A commit of everything in the Git panel reads new files up to a size and a number, so that it does not take
+  minutes. Ticked files are all read.
 
-- The ledger's rows do not say which are estimates, and neither does the Spending screen: that takes a
-  column, `usage_events.estimated`.
-- What a run spends after its bot was deleted under it is in the workspace's total and on nobody's budget.
-- Images and JSON mode through `/v1`, and tools, as before.
-- A run cut off by a restart of the api is ended by the next boot (ADR-0177) with nothing recorded for
-  it, because what it had used was in the process.
-- Anthropic charges more for writing to its cache than for reading a prompt; the table charges it as
-  input. It is a floor, as it always was.
-
-**Evidence.** `apps/api/test/gateway-v1.test.ts`, `apps/api/test/budgets.test.ts`,
-`apps/api/test/agents.test.ts`, `apps/api/test/repo-index.test.ts`, `apps/api/test/logging.test.ts`,
-`apps/api/test/outbound.test.ts`, `apps/web/test/usage-section.test.tsx`,
-`packages/bots/test/runtime.test.ts`, `packages/gateway/test/catalog.test.ts` and
-`packages/gateway/test/embeddings.test.ts`. The stand-in providers there report the usage of a stream only
-when the request asks for it, as the real ones do.
-## ADR-0207: A save says what it was made from, and nothing takes unsaved typing unasked
-
-**Status:** accepted · **Task:** code review, editor · **Spec:** §4, §5.1, §5.6, §5.7, §7.2, §7.6, §7.8 · **Amends:** ADR-0069, ADR-0071, ADR-0087, ADR-0178
-
-**Context.** People and agents work in one checkout, and the editor wrote as if it were alone there.
-`fs.write` replaced whatever was at the path; a tab opened before an agent's round, or before a
-checkout in the terminal, wrote the old text back with its next save. The api tells the tabs about
-writes it knows of (ADR-0178), which leaves out commands in a terminal, a tab with unsaved changes, and
-a project whose page is not open. Panels that write files threw away what was typed in a tab of them. A
-file with Windows line endings was changed by being opened.
-
-**Decision.** *Two additive fields on the runner's methods, one new error.* `fs.read` takes
-`version: true` and answers with a hash of the file's bytes; `fs.write` takes it back as `if_match`,
-compares in the turn that writes, and answers `conflict` (-32409) with nothing written when the file is
-anything else by now. `null` means there is no file yet. The api passes both through on `fs/read` and
-`fs/write`; the refusal is a 409 with `details.reason: "file_changed"`, since a project that is not
-ready and a runner that is offline are 409s too.
-
-- A hash and not a time: a build or a checkout that writes the same bytes again has changed nothing.
-- The version is asked for because the answer's schema is strict: a newer runner still serves an older
-  api. A runner older than this gives none, and then a save goes as it did.
-- Without `if_match` a write replaces what is there. Uploads, templates and scripts are as they were. An
-  element edit writes a whole file back for one element, so it sends the version it read.
-
-*The person chooses.* A refused save asks which one stays: theirs, the other one, or the difference
-first. Closing the question decides nothing. Saves of a project go one after the other, so that a second
-⌘S goes by the version the first one made.
-
-*Whatever else writes a file asks first* where a tab of it holds unsaved changes: a rejected hunk,
-Apply, an element edit, a drafted AGENTS.md, a branch switch (ADR-0178 dropped those). What somebody
-agrees to lose is the text as it was then; typing that began later stays. Restore keeps its own dialog,
-which says the same. A session in a worktree changes the files there, so its rejects and restores leave
-the tabs alone. `agents-draft` writes over an AGENTS.md only with `replace: true`.
-
-*A file is saved as it was opened.* The editor holds every line break as one character, so the file's
-text is kept beside its document and every edit is carried over to it: untouched lines keep their
-endings, in a mixed file too, and a new one gets the ending most lines have. A code block that is applied
-takes the endings of the file it replaces. The byte-order mark is the
-runner's: a read leaves it out, since whoever parses the text would trip over it, and a write of text
-puts it back where there was one.
-
-*Where a link in a rendered file leads is decided in one place.* A web or mail address goes outside in a
-tab of its own, a path is resolved in the project and opens in the editor, `#heading` stays on the page,
-and everything else is words.
-
-*Smaller ones.* In the Git panel ticking nothing still commits everything, but only while nothing was
-ever ticked (ADR-0087): what is left of a choice can be nothing, and then Commit waits. An uploaded
-folder becomes the project, so its own name is left off, where ADR-0069 kept it; `.git` is left out by
-the form and refused by the api. The form sends a folder in requests of 32 MB, since one takes 128 at
-most.
-
-**What is left.** A tab with unsaved changes is not told that its file has changed until it is saved.
-Between the runner's comparison and its rename there is a moment in which another process can write, and
-an agent's own writes compare nothing. A file over 2 MiB has no version; it is read-only in the editor.
-
-**Evidence.** `apps/runner/test/fs.test.ts`, `apps/api/test/project-fs.test.ts`,
-`apps/api/test/element-edit.test.ts`, `apps/api/test/repo-index.test.ts`, `apps/web/test/` (editor-store,
-disk-refresh, session-pane, unsaved, git-refresh, markdown) and `e2e/editor.e2e.ts` on both viewports.
 ## ADR-0204: An engine is held to what a session was given, and its adapter to what the real program says
 
 **Status:** accepted; amends ADR-0076, ADR-0077, ADR-0081, ADR-0083, ADR-0139 and ADR-0196 · **Task:** code review, engines · **Spec:** §1.6, §3.3, §3.4, §3.5, §5.6, §7.6
@@ -8472,6 +8342,364 @@ have to learn it.
 `refused-form.test.tsx`. Claude's and Codex' ACP agents, Gemini CLI and both CLIs, at the versions in
 `deploy/agents.json`, were run by hand against stand-in providers on one machine: the model asked for
 was the model called, with the brain's key and at the brain's address.
+
+## ADR-0205: A runner is there when it is needed and left alone while it is used, and a project stays on the one it is on
+
+**Status:** accepted; amends ADR-0066, ADR-0067, ADR-0069 · **Task:** v0.4.0 review, hosted runners · **Spec:** §3.1, §3.2, §5.1, §7.1, §7.6, §7.7
+
+**Context.** The hosted runner's life was decided in pieces that did not meet. The idle stop trusted a
+heartbeat that always said there were no sessions, so a container went half an hour after it had started,
+whatever it was doing; and only a new project asked for another, so the projects that were there were
+offline from then on. A project whose runner was away had its calls sent to whichever runner the caller
+could reach, where the files were not. A supervisor took every runner container on the Docker host for
+its own. The runner image was fetched when somebody was already waiting, and never again. A machine's
+token ended after a month however much it was used.
+
+**Decision.**
+
+- **Idle is when nothing is going on.** A heartbeat names the sessions open on the runner and counts
+  terminals, listening servers and calls (`activity`, additive to §7.6). A tmux session counts while
+  something runs in it, whoever has a tab open, and so does whatever listens on a port, whoever
+  started it: work left running on purpose is why somebody has a hosted runner. A session counts until the
+  runner closes it, half an hour after its last round, so a container goes about an hour after somebody
+  stops. A call counts too, and one that comes after nothing is said at once: the 15 s between two
+  heartbeats would be long enough to stop a container in the middle of it. A round that an earlier api
+  left is work for nobody (ADR-0177), and one waiting for an answer would hold its container for good, so a
+  runner that registers is told to stop the rounds this api does not have. A runner that was busy when
+  last heard of and is silent keeps its container for a day; it may be the api that is away.
+- **Whoever needs a runner starts it, and waits.** `projectRunnerLink`, the one place every caller gets a
+  runner from, asks the supervisor and waits, 90 s at the most. That is a start (seconds), and 45 s
+  for one that runs and is only reconnecting before it is replaced, and short of the 255 s that the
+  server can hold a request. The alternative was a 409 that every caller, the SDKs' users
+  included, would have had to try again. How far a start is stands in `runners.status`
+  (`starting`, `pulling`, `failed`), which the supervisor writes and the api reads: the two share the
+  database and nothing else. A download longer than the wait answers 409 with the reason, except for a
+  new project, which nobody holds a request open for and which waits it out, for an hour at the most.
+  `runner.starting` is additive to §7.7. Looking at what is there (whose answer a session waits for)
+  starts nothing.
+- **A project is bound to its runner.** Nothing is asked of another one. Where the row cannot say which it
+  is (its runner was removed and made again, or the mode was changed from `docker` to `shared`), a hosted
+  runner is asked whether it has the directory, and the project is bound to it when it does. A deletion
+  with the runner away is written down with the row's own, as ADR-0199 does for a leaver's shells, and is
+  carried out when that runner registers. What is on a hosted runner is on its volume, which outlives the
+  runner's row, so it is the workspace's next hosted runner that is asked. A project deleted while it is
+  being set up is removed once more when the setup ends.
+- **A new project goes to the workspace's runner**, and to a member's own machine only when they name it
+  (`runner_id`, additive to §7.1). A machine that happens to be connected is no choice: nobody else can
+  open what is on it.
+- **A container belongs to an instance.** The label is the instance's id and the name of its projects
+  volume. The id alone would not do: a staging instance restored from production's backup has the same
+  id and the same rows, and the volume is what the two cannot share.
+- **The image is the supervisor's to fetch**, at its start, and again at every start for a name that
+  moves. Containers are compared by image id and replaced when idle, never under somebody's work. A new
+  one is not started in its place: whoever needs it does that.
+- **A connect token is renewed by use** and is for one machine. The month stays, as the time after which a
+  machine nobody uses can no longer connect; the Environments page names the day while the machine is away.
+  It is counted from when the machine was last connected also where the token's own date is earlier, so a
+  machine that was connected for longer than that before this is not turned away by the upgrade.
+  Runners say which process they are (`instance`), and the older of two machines is closed with code 4409,
+  which a runner does not come back from. ADR-0163's rule that the newer registration wins is unchanged.
+- **Capability tokens are held to the api's clock**, sent in the answer to `runner.register` and carried on
+  with a clock that does not jump. The alternative, some minutes of grace, would have made every token
+  worth that much longer.
+- **The supervisor is well when its last look at the containers was**, five minutes ago at the most. It
+  serves nothing to ask, and a port only for that would be one more in the container with the Docker
+  socket.
+
+**What is left.** There are a few milliseconds between the supervisor's last look at a runner and its
+stopping it in which a call can still arrive; that call fails, and the next one starts a runner. A machine
+that was away for a month gets a new token by being removed and connected again, as a new machine, and
+the projects on it do not follow. A runner from before this says that nothing is going on in it, whatever
+is. Images that `latest` has moved on from stay on the Docker host until somebody prunes them.
+
+**Evidence.** `apps/api/test/supervisor.test.ts` and, against a real Engine, `supervisor.docker.test.ts`;
+`projects-api.test.ts` with an instance whose runners are containers; `runner-channel.test.ts`; and
+`client.test.ts`, `pty.test.ts` and `ports.test.ts` in `apps/runner`. With the runner image itself: a
+stopped container was back, and the call that needed it answered, in 0.7 s.
+
+## ADR-0206: What was used is what is charged, and half an answer is an error
+
+**Status:** accepted; amends ADR-0110, ADR-0147, ADR-0148, ADR-0172 and ADR-0173 · **Task:** code review, gateway · **Spec:** §1.6, §3.4, §5.3, §5.7, §6 (`usage_events`, `budgets`), §7.1, §7.4, §7.7
+
+**Context.** ADR-0148 made one ledger, and three things kept it from being true. A provider reports the
+usage of a stream only when it is asked to, and Perch did not ask, so a bot on an aggregator or on vLLM
+cost nothing on paper. The AI SDK's text stream ends, rather than throws, when the provider fails, so
+half an answer was a finished one. And only a call that finished was written down at all, which left out
+the ones somebody stopped because of what they cost.
+
+**Decision.**
+
+- **One rule: whatever was used is recorded, however the call ended**: finished, failed, stopped by a
+  person, or given up for the next brain in a chain. It holds for `/v1`, for bots and for embeddings,
+  and embedding a repository now has rows and budgets like any other call. A call the provider refused,
+  or that broke before the model had written anything, used nothing and has no row.
+- **The provider's count where there is one, an estimate where there is not.** Four characters to a token,
+  per step of a run, over what was sent and what had been written. A zero from a provider counts as
+  nobody counting: no prompt is empty. An estimate says so in the answer (`Perch-Usage: estimated`, and
+  `usage.estimated` in the body) and on the bus (`usage.recorded` has `estimated`).
+- **One reader for a stream** (`streamCompletion` in `packages/gateway`), which `/v1` and the bot runtime
+  share. It throws on an error event, on a stream that ends without its provider having said that the
+  answer is over, and when its caller stops it, and it can say at any point what has been used. On `/v1`
+  a stream that broke ends with an error and has neither `finish_reason` nor `[DONE]`, because either is
+  how a client tells that it has everything. In a room, what a bot had written stays and says under itself
+  that it was cut off or stopped; the run is an error. An answer that is not streamed is held to the same:
+  one its provider ended with an error goes to the next brain, not to the caller.
+- **A streamed request walks the chain until the first words arrive.** The response waits for them, which
+  is what makes a `502`, and `Perch-Provider`, true. After that a failure is the caller's to see:
+  starting again at another provider would put two beginnings in one answer.
+- **A key lends nobody's account.** A key for a person reaches that person's own credentials only if they
+  minted it. One an admin mints in their name is theirs in the ledger and the budgets, and uses the
+  workspace's credentials. What a key cannot use is left out where models are looked up, so a list names
+  only brains that answer and an id finds the brain that can. A key for nobody who is here, or for a
+  brain that is not, is refused when it is minted, while somebody is there to read why.
+- **A person's budget counts their bots**, for a bot's key on `/v1` too. A bot that is deleted leaves what
+  it spent to its owner: its rows in the ledger become theirs, in the transaction that deletes it, because
+  the bot's id is then nobody's and a budget must not be emptied by deleting what filled it.
+- **A budget speaks once.** `budget.warning` and `budget.exceeded` go out the first time in a budget's
+  window, and again when it is changed. A bot's daily cap in its own spec is said the same way, once a day.
+  The process remembers, and the audit log does across a restart.
+- **A model on the workspace's own hardware is free by its provider, not by its name**, and cached input is
+  charged at the provider's rate for it.
+- **`/v1` refuses what it would have to leave out** when the answer would be a different one: parts that
+  are not text, `response_format`, `n` above 1. A `stop` goes over `chat/completions` for OpenAI and xAI,
+  whose Responses API has none.
+- **A log line about a failed call has the reason and not the conversation.** The AI SDK's errors carry
+  the request, the answer and what was parsed of it. Those fields are replaced in every error that is
+  logged, and so is their text where a message quotes it, as the one about an answer that could not be
+  read does. The SDK no longer prints an error of its own beside the log.
+- **A redirect to another origin drops every header that is named like a secret**, by the rule the log is
+  kept clean by, since providers name theirs as they like.
+
+**Rejected.** Reading a broken stream on for the count that may still come: most providers send none
+then, and the caller would wait for it. Starting over at the next brain after some of the answer was
+sent. Taking half an answer out of the room when it breaks: people were already reading it. Revoking the
+keys admins have minted for others: they keep working for everything but the personal credentials, which
+nobody was told they had.
+
+**Spec deviations.** §7.4 lists five headers; `Perch-Usage` is a sixth. `estimated` is additive to
+§7.7's `usage.recorded`, and `truncated` to §7.1's usage answer.
+
+**Not done.**
+
+- The ledger's rows do not say which are estimates, and neither does the Spending screen: that takes a
+  column, `usage_events.estimated`.
+- What a run spends after its bot was deleted under it is in the workspace's total and on nobody's budget.
+- Images and JSON mode through `/v1`, and tools, as before.
+- A run cut off by a restart of the api is ended by the next boot (ADR-0177) with nothing recorded for
+  it, because what it had used was in the process.
+- Anthropic charges more for writing to its cache than for reading a prompt; the table charges it as
+  input. It is a floor, as it always was.
+
+**Evidence.** `apps/api/test/gateway-v1.test.ts`, `apps/api/test/budgets.test.ts`,
+`apps/api/test/agents.test.ts`, `apps/api/test/repo-index.test.ts`, `apps/api/test/logging.test.ts`,
+`apps/api/test/outbound.test.ts`, `apps/web/test/usage-section.test.tsx`,
+`packages/bots/test/runtime.test.ts`, `packages/gateway/test/catalog.test.ts` and
+`packages/gateway/test/embeddings.test.ts`. The stand-in providers there report the usage of a stream only
+when the request asks for it, as the real ones do.
+
+## ADR-0207: A save says what it was made from, and nothing takes unsaved typing unasked
+
+**Status:** accepted · **Task:** code review, editor · **Spec:** §4, §5.1, §5.6, §5.7, §7.2, §7.6, §7.8 · **Amends:** ADR-0069, ADR-0071, ADR-0087, ADR-0178
+
+**Context.** People and agents work in one checkout, and the editor wrote as if it were alone there.
+`fs.write` replaced whatever was at the path; a tab opened before an agent's round, or before a
+checkout in the terminal, wrote the old text back with its next save. The api tells the tabs about
+writes it knows of (ADR-0178), which leaves out commands in a terminal, a tab with unsaved changes, and
+a project whose page is not open. Panels that write files threw away what was typed in a tab of them. A
+file with Windows line endings was changed by being opened.
+
+**Decision.** *Two additive fields on the runner's methods, one new error.* `fs.read` takes
+`version: true` and answers with a hash of the file's bytes; `fs.write` takes it back as `if_match`,
+compares in the turn that writes, and answers `conflict` (-32409) with nothing written when the file is
+anything else by now. `null` means there is no file yet. The api passes both through on `fs/read` and
+`fs/write`; the refusal is a 409 with `details.reason: "file_changed"`, since a project that is not
+ready and a runner that is offline are 409s too.
+
+- A hash and not a time: a build or a checkout that writes the same bytes again has changed nothing.
+- The version is asked for because the answer's schema is strict: a newer runner still serves an older
+  api. A runner older than this gives none, and then a save goes as it did.
+- Without `if_match` a write replaces what is there. Uploads, templates and scripts are as they were. An
+  element edit writes a whole file back for one element, so it sends the version it read.
+
+*The person chooses.* A refused save asks which one stays: theirs, the other one, or the difference
+first. Closing the question decides nothing. Saves of a project go one after the other, so that a second
+⌘S goes by the version the first one made.
+
+*Whatever else writes a file asks first* where a tab of it holds unsaved changes: a rejected hunk,
+Apply, an element edit, a drafted AGENTS.md, a branch switch (ADR-0178 dropped those). What somebody
+agrees to lose is the text as it was then; typing that began later stays. Restore keeps its own dialog,
+which says the same. A session in a worktree changes the files there, so its rejects and restores leave
+the tabs alone. `agents-draft` writes over an AGENTS.md only with `replace: true`.
+
+*A file is saved as it was opened.* The editor holds every line break as one character, so the file's
+text is kept beside its document and every edit is carried over to it: untouched lines keep their
+endings, in a mixed file too, and a new one gets the ending most lines have. A code block that is applied
+takes the endings of the file it replaces. The byte-order mark is the
+runner's: a read leaves it out, since whoever parses the text would trip over it, and a write of text
+puts it back where there was one.
+
+*Where a link in a rendered file leads is decided in one place.* A web or mail address goes outside in a
+tab of its own, a path is resolved in the project and opens in the editor, `#heading` stays on the page,
+and everything else is words.
+
+*Smaller ones.* In the Git panel ticking nothing still commits everything, but only while nothing was
+ever ticked (ADR-0087): what is left of a choice can be nothing, and then Commit waits. An uploaded
+folder becomes the project, so its own name is left off, where ADR-0069 kept it; `.git` is left out by
+the form and refused by the api. The form sends a folder in requests of 32 MB, since one takes 128 at
+most.
+
+**What is left.** A tab with unsaved changes is not told that its file has changed until it is saved.
+Between the runner's comparison and its rename there is a moment in which another process can write, and
+an agent's own writes compare nothing. A file over 2 MiB has no version; it is read-only in the editor.
+
+**Evidence.** `apps/runner/test/fs.test.ts`, `apps/api/test/project-fs.test.ts`,
+`apps/api/test/element-edit.test.ts`, `apps/api/test/repo-index.test.ts`, `apps/web/test/` (editor-store,
+disk-refresh, session-pane, unsaved, git-refresh, markdown) and `e2e/editor.e2e.ts` on both viewports.
+
+## ADR-0208: A message is sent once and seen until it has arrived, and an open channel is a window that is kept
+
+**Status:** accepted · **Task:** code review, chat · **Spec:** §4, §5.2, §7.1, §7.2
+
+**Context.** The web client left a message to one request, read a channel as its newest 200 messages,
+and read all of them again for every message event in the workspace. What was written without a
+connection was lost, or arrived in another order; an answer that was lost made two messages of one;
+history ended at the 200th; and a bot that wrote faster than the network answered was never seen
+writing. The spec asks for persistent drafts, virtualized lists, a stable URL for every object and
+Markdown in messages, and leaves how to the client.
+
+**Decision.**
+
+1. **A message carries an id its client made** (`client_id`, a UUIDv7), and the same id from the same
+   person in the same channel is the same message. There is no column for it: the stored id is the
+   api's own time followed by the client id's last two groups, 62 random bits. A request looks for it
+   among its author's messages in the channel, no further back than a day before the client id was made
+   (`messages_channel_created_idx`), under an advisory lock for the length of the transaction. Ids go
+   on sorting by when the api stored them (ADR-0025), and a client knows its own message in the flow
+   without having heard an answer. The rest of `POST` (the row, the reply count, the mention counts) is
+   that same transaction.
+2. **The client has an outbox**, in the browser's storage and under the person's id. One message of a
+   channel is on its way at a time. No answer holds the channel and is tried again; a refusal is given
+   back to its author. After an hour a page that is opened sends nothing unasked: that late, sending is
+   a decision and not a retry.
+3. **A conversation is a window**: a run without a gap, widened a page at a time at either end, kept by
+   message id. A thread shows the message it answers only once it has been read back to it, since above
+   replies that are not the first it would say that nothing is missing. The list is anchored to its end
+   (`@tanstack/react-virtual`), and the first message of a window has no date line while there is more
+   before it: a line that goes away when that arrives would move the page.
+4. **Events are read for what they name.** They carry ids and not text, since everybody in a workspace
+   listens to the same topic and not everybody may read every channel. So the client reads the messages
+   by id, one request at a time and a burst in one; `GET …/messages` takes `ids` for that. Above a
+   hundred it reads what is on screen.
+5. **Read is seen**: the end of the conversation in view, in a visible tab (ADR-0092 point 9).
+6. **Messages go through the renderer that files do.** Images are links, headings are not headings of
+   the page, and links are `http`, `https`, `mailto` or a path here.
+7. **`?message=` and `?thread=`** are a message's and a thread's address. The page finds a reply's
+   thread from the reply, so whoever writes a link needs only the message.
+
+**Spec deviations.** §7.1's list of query parameters gains `ids` on a channel's messages and
+`before`, `after` and `limit` on a thread; the body of a `POST` gains `client_id`. All are optional,
+and a call without them answers as it did.
+
+**Not built.**
+
+- §4's swipe to reply and long-press actions. Each message has a button for its actions on a phone
+  instead. A long press is how a phone selects text to copy, which a message is for as well.
+- Open in IDE on a block that names no file, or in a channel that belongs to no project: there is
+  nothing to open. Editing an uploaded file that waits in the outbox, and keeping an upload that was
+  cut off, are not there either; the file is still on the person's device.
+- A bot's `chat.postMessage` takes no client id. A bot that sends twice says it twice.
+
+**Consequences.** A client whose clock is more than a day ahead can store a message twice, when the
+answer was lost and it is sent again more than a day later. Two tabs that open with the same unsent message may both send it,
+which is one message. The initial bundle grew by about 1 KB, for the first-subscription reading and the
+outbox's start; the outbox and the window are in the channel's chunk, and the parser in its own.
+
+**Evidence.** `apps/api/test/messages.test.ts` (one row for three requests, two of them at once),
+`apps/web/test/outbox.test.ts`, `message-window.test.ts`, `channel.test.tsx` and `ws.test.ts`, and
+`e2e/messages.e2e.ts` at both viewports: 250 messages of different heights read back to the first with
+nothing on screen moving by itself, and three messages written offline arriving once and in order.
+
+## ADR-0209: A preview shows its own project, sends the app what is the app's, and goes at the browser's pace
+
+**Status:** accepted; amends ADR-0084, ADR-0086, ADR-0154, ADR-0173 and ADR-0197 · **Task:** code review, previews · **Spec:** §1.6, §5.1, §5.6, §7.1, §7.6
+
+**Context.** Previews have an origin of their own since ADR-0197, and three rules from before that did not
+fit any more. No cookie and no `Authorization` went to the dev server, because they might have been
+Perch's; so no app that signs people in worked inside a preview. Any process on a project's port counted
+as the project's, so a second project showed the first one's app, and the demo project on port 3000 showed
+Perch. And the proxy was thin because `fetch` and `Response` stream, which in Bun 1.3.11 they do without
+ever waiting: what a slow browser had not taken was in the api's memory, all of it.
+
+**Decision.**
+
+- **What is the app's goes both ways, and what is Perch's stays.** Every cookie goes up but those by a name
+  Perch uses, and every `Authorization` but one of Perch's own tokens. The ticket and the share token come
+  off the query and the `Referer`. A bearer that is not Perch's says nothing about who is looking, so the
+  viewer's session beside it still counts, on preview addresses only. In path mode a `Set-Cookie` path is
+  moved under the preview's prefix.
+- **The dev server is asked as `127.0.0.1:<port>` on both lanes**, wherever the api dials it, and told the
+  browser's address in `X-Forwarded-Proto` and `X-Forwarded-Host`. These come from a proxy that
+  `PERCH_TRUSTED_PROXIES` trusts, and an address Perch itself gives out as https is https. A redirect to
+  any of the dev server's own names is one on the preview. `Strict-Transport-Security` is dropped: it is
+  for every port of the host and, if it says so, the names under it, for as long as a year.
+- **For a member, a page that refuses frames may be framed by Perch.** `X-Frame-Options` goes, and
+  `frame-ancestors` gains Perch's origin next to whatever it allowed. The Preview tab is a frame, and
+  Rails, Django and Helmet refuse one by default. A share is left as it is.
+- **A preview hostname is the preview's before it is anything of Perch's**, `/api/auth` included.
+- **The runner says whose a port is.** `ports.changed`, and `ports.list` when asked, carry the address a port
+  is bound to and its owner: the project whose dev server Perch started there (that process or one below
+  it), else the one in whose directory, or worktree, the process or one above it runs; `null` for anything
+  else; and nothing where it cannot tell. That is Windows, a process of another user's, and one in a
+  container, which the container engine holds: those are let through as before. On a hosted runner a
+  member's process is looked at as that member (ADR-0171), because root in a container may not, and there
+  every dev server is a member's. The api lists, opens,
+  shares and photographs what is the project's, a workspace's address opens any of its projects', and the
+  runner asks the same of itself in `http.open`, since its table is newer than the api's. Perch's own
+  listeners are nobody's in laptop mode, and an engine's own server is nobody's page.
+- **Start refuses a port that is taken** and says by what. A project made from a starter gets the first port
+  from the starter's own that no project of the workspace names and nothing on the machine has.
+- **A port goes to the runner that has it, for the person who asks.** A connected machine serves its owner
+  alone, so it is in nobody else's list. A hosted runner's port that is bound to loopback is reached through
+  the runner, as every laptop's is.
+- **A share is for the project it was made from**, and one that is not `public` is for members: a browser that
+  is not known to be one's is sent to `GET /api/preview-shares/{id}/open` on Perch's address, which has the
+  session or asks for it, and goes back with a ticket. The API always said that is what `public` means.
+- **Somebody who is not let in gets the 404 of a workspace that does not exist.** Whoever holds a link of
+  that workspace's is told that it is over.
+- **Bodies go at the pace of whoever takes them.** The api and the runner ask dev servers over a socket of
+  their own (`packages/preview/src/ask.ts`), read only when there is somebody to read for. On a stream each
+  side acknowledges what has been taken, and no more than 2 MB is on the way; `http.open` and its answer
+  name that window, so either side may be older. The limit of 30 seconds counts from the last of the
+  request that was sent, and a request that is let in may then be quiet for as long as it likes, as may
+  one to a model at `/v1`. A browser that leaves lets go of the dev server, whether its answer has begun
+  or not.
+- **Bun's server does not say when a browser is slow**, and on Linux the kernel does: after each megabyte the
+  api reads how much of the connection is undelivered, from `/proc/net/tcp`, and waits while it is full
+  (`apps/api/src/outflow.ts`). To stop a socket Bun is reading, the kernel is told to hold less than one of
+  Bun's reads. Both can go once the pinned Bun waits by itself, which 1.4 was seen to do.
+
+**What is left.** Bun takes an upload off the browser without waiting too, and nothing says how to stop it:
+one is held in memory as far as the dev server is behind, up to the 128 MB Bun allows a request. On macOS
+and Windows the part of an answer a browser has not taken is in memory, as it was. A browser sends every
+cookie it has for a host, and Perch cannot tell the app's from other software's there; a domain of their own
+settles that (`docs/security.md`). An app that uses better-auth needs a cookie prefix of its own in a
+preview, and one with `__Host-` cookies a preview domain. macOS's side of whose a port is was run against
+Linux's `ps` and `lsof`, and not yet on a Mac.
+
+**Rejected.** Raising the pinned Bun for this: every image, the lockfile and the binaries go with it, and it
+is a change of its own. Renaming the app's cookies in path mode so that each says whose it is: a page's
+script reads them by name. Refusing `public: false` with a 422: the API promises members-only links, and
+they were a redirect away. Letting previews of ports outside any project stay on a laptop: a tab that shows
+whatever is on the machine cannot tell somebody which of it is theirs.
+
+**Evidence.** `packages/preview/test/preview.test.ts`, `packages/events/test/http-tunnel.test.ts`,
+`apps/runner/test/ports.test.ts`, `apps/runner/test/identity.test.ts`,
+`apps/runner/test/http-tunnel.test.ts`, `apps/api/test/preview.test.ts`,
+`apps/api/test/preview-origin.test.ts`, `apps/api/test/preview-reach.test.ts`,
+`apps/api/test/preview-tunnel.test.ts`, `apps/api/test/templates.test.ts`,
+`apps/api/test/gateway-v1.test.ts`. With a browser that reads the
+beginning of a 200 MB answer and stops, a dev server had handed over about 6 MB, most of it in the
+kernel's buffers, where it had been all 200.
 
 ## ADR-0210: A new password ends the sessions, and not being told is not being told no
 
@@ -8654,3 +8882,22 @@ the brain the person picks, the default included.
 **Evidence.** `apps/api/test/spec-bots.test.ts`, `apps/api/test/repo-index.test.ts`,
 `apps/api/test/hub.test.ts`, `packages/bots/test/spec.test.ts`, `packages/repo/test/chunk.test.ts`,
 `apps/web/test/bot-tokens.test.tsx` and `apps/web/test/git-refresh.test.ts`.
+
+## ADR-0229: The app may be larger, its first paint may not
+
+**Status:** accepted; amends ADR-0072, ADR-0104 and ADR-0145 · **Task:** code review, budgets · **Spec:** §4, §8
+
+**Context.** `bun run perf` holds the first paint to 180 KB (gzip) and all of the app's own JavaScript,
+every screen added up, to 700 KB. Saving a file safely, keeping what somebody wrote in a chat until it has
+arrived, and saying what is wrong where it is wrong brought the sum to 705.7 KB. No one of them is large,
+and each is loaded with the screen it is on.
+
+**Decision.** The sum may be 800 KB. The first paint stays at 180 KB (it is 179.4), and so do the other
+limits. Whatever is not needed to draw the first screen goes in a chunk of its own.
+
+**Why.** The sum grows with the number of screens, which is not what a limit should fight, and nobody
+downloads all of it at once. It stays as a guard against a library that arrives by accident. The first
+paint is what everybody waits for, on a phone too.
+
+**Consequences.** `scripts/perf-budget.ts` and docs/ci.md say 800. A change that adds to the first paint
+has to take something else out of it.

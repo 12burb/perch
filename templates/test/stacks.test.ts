@@ -69,4 +69,21 @@ describe("starter stacks (task 4.8)", () => {
       expect(config.run?.dev, stack.id).toBe(stack.dev);
     }
   });
+
+  test("on another port, everything that names it does: the server, the command, the preview", () => {
+    for (const stack of STACKS) {
+      const files = new Map(stackFiles(stack, 4100).map((one) => [one.path, one.content]));
+      const config = projectConfigSchema.parse(JSON.parse(files.get(".perch/project.json") ?? ""));
+      expect(config.preview?.port, stack.id).toBe(4100);
+      const all = [...files.values()].join("\n");
+      expect(all, stack.id).not.toMatch(new RegExp(`\\b${stack.port}\\b`));
+      // Nothing else in them changes, a version that has the number in it least of all.
+      expect(all.replaceAll("4100", String(stack.port)), stack.id).toBe(
+        Object.values(stack.files).join("\n"),
+      );
+      // The command says the port, or runs something in the project that does.
+      const files4100 = [...files].filter(([, content]) => content.includes("4100"));
+      expect(files4100.map(([path]) => path).length, stack.id).toBeGreaterThan(1);
+    }
+  });
 });

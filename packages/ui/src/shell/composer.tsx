@@ -42,7 +42,11 @@ export type ComposerProps = {
   /** Where this composer lives; drafts persist per key. */
   draftKey: string;
   placeholder?: string;
-  /** A promise that rejects gives the text back to the box, so a refused message is not lost. */
+  /**
+   * A promise that rejects gives the text back, so a refused message is not lost: to the box while
+   * it is there, and to this place's draft when it has gone. Until the promise settles the text is
+   * kept in storage, so a page that is closed before the answer has it when it is opened again.
+   */
   onSend: (text: string) => void | Promise<void>;
   /** Called on Esc while a turn is running. */
   onCancel?: () => void;
@@ -53,6 +57,8 @@ export type ComposerProps = {
   className?: string;
   /** What to offer for a `@` or `#` being typed. Without it, nothing is suggested. */
   suggest?: (query: MentionQuery) => Suggestion[];
+  /** For a composer that somebody has just opened: the caret is in it, at the end of its draft. */
+  focusOnMount?: boolean;
 };
 
 const DRAFT_PREFIX = "perch.draft.";
@@ -72,6 +78,72 @@ function writeDraft(key: string, value: string): void {
   } catch {
     // storage unavailable: the draft lives in the textarea only
   }
+}
+
+const SENDING_PREFIX = "perch.sending.";
+
+/** What has been sent from a place and not been answered yet, oldest first. */
+function readSending(key: string): string[] {
+  try {
+    const kept: unknown = JSON.parse(globalThis.localStorage?.getItem(SENDING_PREFIX + key) ?? "");
+    return Array.isArray(kept) ? kept.filter((one): one is string => typeof one === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSending(key: string, texts: readonly string[]): void {
+  try {
+    if (texts.length > 0) {
+      globalThis.localStorage?.setItem(SENDING_PREFIX + key, JSON.stringify(texts));
+    } else globalThis.localStorage?.removeItem(SENDING_PREFIX + key);
+  } catch {
+    // storage unavailable: a page closed before the answer loses it, as it would a draft
+  }
+}
+
+/** This page's own sends still waiting for an answer, by place. The rest of storage's are orphans. */
+const onTheirWay = new Map<string, string[]>();
+
+function sendStarted(key: string, text: string): void {
+  onTheirWay.set(key, [...(onTheirWay.get(key) ?? []), text]);
+  writeSending(key, [...readSending(key), text]);
+}
+
+function sendAnswered(key: string, text: string): void {
+  const without = (texts: string[]) => texts.filter((_, index) => index !== texts.indexOf(text));
+  const left = without(onTheirWay.get(key) ?? []);
+  if (left.length > 0) onTheirWay.set(key, left);
+  else onTheirWay.delete(key);
+  writeSending(key, without(readSending(key)));
+}
+
+function joined(...texts: string[]): string {
+  return texts.filter(Boolean).join("\n\n");
+}
+
+/** What a box starts with: sends whose page went away before the answer, and then the draft. */
+function waitingAt(key: string): string {
+  const mine = [...(onTheirWay.get(key) ?? [])];
+  const orphans = readSending(key).filter((text) => {
+    const index = mine.indexOf(text);
+    if (index >= 0) mine.splice(index, 1);
+    return index < 0;
+  });
+  return joined(...orphans, readDraft(key));
+}
+
+/** The boxes on screen, by place: where a refused message goes back to. */
+const boxes = new Map<string, (refused: string, focus: boolean) => void>();
+
+/**
+ * Puts words back where they were typed: in that place's box, or in its draft when it has gone. With
+ * `focus` the caret goes with them, for somebody who asked for them back to go on writing.
+ */
+export function putBack(draftKey: string, text: string, how: { focus?: boolean } = {}): void {
+  const box = boxes.get(draftKey);
+  if (box) box(text, how.focus ?? false);
+  else writeDraft(draftKey, joined(text, readDraft(draftKey)));
 }
 
 /**
@@ -94,7 +166,7 @@ export function mentionAt(
 }
 
 export function Composer(props: ComposerProps) {
-  const [text, setText] = useState(() => readDraft(props.draftKey));
+  const [text, setText] = useState(() => waitingAt(props.draftKey));
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const id = useId();
@@ -110,15 +182,26 @@ export function Composer(props: ComposerProps) {
   const [place, setPlace] = useState(props.draftKey);
   if (place !== props.draftKey) {
     setPlace(props.draftKey);
-    setText(readDraft(props.draftKey));
+    setText(waitingAt(props.draftKey));
     setMention(null);
   }
-  const latestPlace = useRef(place);
-  latestPlace.current = place;
 
   useEffect(() => {
     writeDraft(place, text);
   }, [place, text]);
+
+  useEffect(() => {
+    // The orphans are in the box now, and so in the draft; only this page's own are still waited for.
+    writeSending(place, onTheirWay.get(place) ?? []);
+    const giveBack = (refused: string, focus: boolean) => {
+      setText((current) => joined(refused, current));
+      if (focus) textareaRef.current?.focus();
+    };
+    boxes.set(place, giveBack);
+    return () => {
+      if (boxes.get(place) === giveBack) boxes.delete(place);
+    };
+  }, [place]);
 
   /**
    * Where the caret goes once the text it belongs to is on screen. Placed in a layout effect, right
@@ -148,16 +231,28 @@ export function Composer(props: ComposerProps) {
     const value = text.trim();
     if (!value || props.disabled) return;
     const from = place;
+    sendStarted(from, value);
+    // The draft goes here as well as in the effect: sending may move the box to another place.
+    writeDraft(from, "");
     setText("");
     try {
       await props.onSend(value);
+      sendAnswered(from, value);
     } catch {
-      // Refused (the owner says why): what was typed comes back, unless something new is there.
-      // It comes back where it was typed, which may no longer be where the box is.
-      if (latestPlace.current === from) setText((current) => (current === "" ? value : current));
-      else if (readDraft(from) === "") writeDraft(from, value);
+      // Refused (the owner says why): what was typed comes back in front of what is there now. It
+      // comes back where it was typed, which may no longer be where the box is.
+      sendAnswered(from, value);
+      putBack(from, value);
     }
   }, [text, place, props.disabled, props.onSend]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when it opens
+  useEffect(() => {
+    if (!props.focusOnMount) return;
+    const el = textareaRef.current;
+    el?.focus();
+    el?.setSelectionRange(el.value.length, el.value.length);
+  }, []);
 
   /** Puts the token in place of what was typed, and leaves a space after it. */
   const accept = useCallback(

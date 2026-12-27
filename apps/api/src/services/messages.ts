@@ -14,6 +14,7 @@ import { findMember } from "../repos/channels.ts";
 import {
   addMentions,
   addReaction,
+  alreadySent,
   bookmarkMessage,
   getMessage,
   insertMessage,
@@ -64,6 +65,19 @@ export function mentionedHandles(blocks: MessageBlock[]): string[] {
     }
   }
   return [...found];
+}
+
+/**
+ * Where a message is in the web app: its channel, opened at it. A reply opens in its thread, which
+ * the page finds out from the message itself.
+ */
+export function messagePath(slug: string, message: Pick<Message, "id" | "channelId">): string {
+  return `/${slug}/home/${message.channelId}?message=${message.id}`;
+}
+
+/** The same for a whole thread: its channel, with the thread open beside it. */
+export function threadPath(slug: string, channelId: string, rootId: string): string {
+  return `/${slug}/home/${channelId}?thread=${rootId}`;
 }
 
 /** Text typed into the composer, as the one block it is. Empty text is not a message. */
@@ -141,22 +155,34 @@ export async function requireOwnFiles(
   }
 }
 
+type PageOptions = {
+  before?: string | undefined;
+  after?: string | undefined;
+  limit?: number | undefined;
+};
+
 export async function messages(
   deps: MessageDeps,
   channel: Channel,
   userId: string,
-  options: { before?: string | undefined; after?: string | undefined; limit?: number | undefined },
+  options: PageOptions & { ids?: string[] | undefined },
 ): Promise<MessageRow[]> {
   return listMessages(deps.db.db, channel.id, userId, options);
 }
 
+/** A page of a thread's replies: the newest ones, or those before or after one of them. */
 export async function thread(
   deps: MessageDeps,
   channel: Channel,
   rootId: string,
   userId: string,
+  options: PageOptions = {},
 ): Promise<MessageRow[]> {
-  return listMessages(deps.db.db, channel.id, userId, { threadRootId: rootId, limit: 200 });
+  return listMessages(deps.db.db, channel.id, userId, {
+    ...options,
+    threadRootId: rootId,
+    limit: options.limit ?? 200,
+  });
 }
 
 export type PostInput = {
@@ -164,34 +190,53 @@ export type PostInput = {
   userId: string;
   blocks: MessageBlock[];
   threadRootId?: string | undefined;
+  /** The id the author's client gave it, a UUIDv7: sent twice, it is one message. */
+  clientId?: string | undefined;
   by: ActorContext;
 };
 
-/** A message, and the mention counts it bumps for everybody it named. */
+/**
+ * A message, and the mention counts it bumps for everybody it named: all of it or none, so an error
+ * means nothing was said. Sent again with the same client id, because the answer never arrived, it
+ * is the message that is already there, and nobody is told twice.
+ */
 export async function post(deps: MessageDeps, input: PostInput): Promise<Message> {
-  await requireWriteable(deps, input.channel, input.userId);
-  await requireOwnFiles(deps, input.channel.workspaceId, input.blocks);
-  let threadRootId: string | null = null;
-  if (input.threadRootId) {
-    const root = await getMessage(deps.db.db, input.threadRootId);
-    if (!root || root.channelId !== input.channel.id) throw PerchError.notFound("message");
-    // A thread is one deep: replying to a reply joins the same thread (spec §5.2).
-    threadRootId = root.threadRootId ?? root.id;
-  }
-  const message = await insertMessage(deps.db.db, {
-    workspaceId: input.channel.workspaceId,
-    channelId: input.channel.id,
-    threadRootId,
-    authorType: "user",
-    authorId: input.userId,
-    blocks: input.blocks,
+  const { channel, clientId } = input;
+  const { message, fresh } = await deps.db.db.transaction(async (tx) => {
+    const within = { ...deps, db: { db: tx } };
+    // First, because what has changed since (an archive, somebody leaving) does not unsay it.
+    const sent = clientId
+      ? await alreadySent(tx, { channelId: channel.id, userId: input.userId, clientId })
+      : null;
+    if (sent) return { message: sent, fresh: false };
+    await requireWriteable(within, channel, input.userId);
+    await requireOwnFiles(within, channel.workspaceId, input.blocks);
+    let threadRootId: string | null = null;
+    if (input.threadRootId) {
+      const root = await getMessage(tx, input.threadRootId);
+      if (!root || root.channelId !== channel.id) throw PerchError.notFound("message");
+      // A thread is one deep: replying to a reply joins the same thread (spec §5.2).
+      threadRootId = root.threadRootId ?? root.id;
+    }
+    const inserted = await insertMessage(tx, {
+      workspaceId: channel.workspaceId,
+      channelId: channel.id,
+      threadRootId,
+      authorType: "user",
+      authorId: input.userId,
+      blocks: input.blocks,
+      clientId,
+    });
+    await notifyMentions(within, channel, input.blocks, input.userId);
+    return { message: inserted, fresh: true };
   });
-  await notifyMentions(deps, input.channel, input.blocks, input.userId);
+  if (!fresh) return message;
+  const { threadRootId } = message;
   await deps.bus.publish(
     "message.created",
     {
-      workspaceId: input.channel.workspaceId,
-      channelId: input.channel.id,
+      workspaceId: channel.workspaceId,
+      channelId: channel.id,
       messageId: message.id,
       ...(threadRootId ? { threadRootId } : {}),
       authorType: "user" as const,

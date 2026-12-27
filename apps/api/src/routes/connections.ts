@@ -13,8 +13,10 @@ import { currentUser, requireUser } from "../auth/middleware.ts";
 import { API_VERSION, type AppEnv, type Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import { botFor } from "../services/bots.ts";
+import { bareRow } from "../services/preflight.ts";
 import { getProject, projectRunnerLink } from "../services/projects.ts";
 import { openPullRequest } from "../services/pull-requests.ts";
+import { preflightSchema } from "./git.ts";
 import { projectDeps } from "./projects.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 
@@ -404,7 +406,13 @@ const pullRequestRoute = createRoute({
       content: {
         "application/json": {
           schema: z
-            .object({ number: z.number().int(), url: z.string(), branch: z.string() })
+            .object({
+              number: z.number().int(),
+              url: z.string(),
+              branch: z.string(),
+              /** Present when the project asked for a preflight, as on a push (task 3.21). */
+              preflight: preflightSchema.optional(),
+            })
             .openapi("PullRequest"),
         },
       },
@@ -581,21 +589,27 @@ export function registerConnections(app: OpenAPIHono<AppEnv>, deps: Deps): void 
     const project = await getProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
+    const { preflight, ...opened } = await openPullRequest(
+      { connections, policy: deps.policy, preflight: deps.preflight },
+      {
+        project,
+        link,
+        userId: user.id,
+        by: actorOf(c),
+        connectionId: body.connection_id,
+        title: body.title,
+        ...(body.body ? { body: body.body } : {}),
+        ...(body.head ? { head: body.head } : {}),
+        ...(body.base ? { base: body.base } : {}),
+      },
+    );
     return c.json(
-      await openPullRequest(
-        { connections, policy: deps.policy },
-        {
-          project,
-          link,
-          userId: user.id,
-          by: actorOf(c),
-          connectionId: body.connection_id,
-          title: body.title,
-          ...(body.body ? { body: body.body } : {}),
-          ...(body.head ? { head: body.head } : {}),
-          ...(body.base ? { base: body.base } : {}),
-        },
-      ),
+      {
+        ...opened,
+        ...(preflight
+          ? { preflight: { passed: preflight.passed, rows: preflight.rows.map(bareRow) } }
+          : {}),
+      },
       201,
     );
   });

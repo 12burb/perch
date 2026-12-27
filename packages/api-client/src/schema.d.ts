@@ -7104,6 +7104,60 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/preview-shares/{id}/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Open a share link that is for the workspace's members, in a browser */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description To the preview, or to sign in first */
+                302: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/preview-shares/{id}": {
         parameters: {
             query?: never;
@@ -7588,6 +7642,8 @@ export type paths = {
                     before?: string;
                     after?: string;
                     limit?: number;
+                    /** @description In place of a page: these messages, by id and separated by commas (at most 100), replies in threads included. Whatever is not in this channel is left out. */
+                    ids?: string;
                 };
                 header?: never;
                 path: {
@@ -7705,10 +7761,17 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** A thread: its root and everything hanging off it */
+        /**
+         * A thread: its root and the newest replies
+         * @description The newest `limit` replies (200 by default), oldest first, after the message they answer. With `before` or `after` it is that page of the replies alone.
+         */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    before?: string;
+                    after?: string;
+                    limit?: number;
+                };
                 header?: never;
                 path: {
                     ws: string;
@@ -13331,6 +13394,71 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/races/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Call it off: whoever is still working is stopped, and every directory is given back */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The race, over without a winner */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Race"];
+                    };
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/agents": {
         parameters: {
             query?: never;
@@ -16155,6 +16283,16 @@ export type components = {
             number: number;
             url: string;
             branch: string;
+            preflight?: {
+                passed: boolean;
+                rows: {
+                    name: string;
+                    /** @enum {string} */
+                    kind: "command" | "route";
+                    ok: boolean;
+                    detail?: string;
+                }[];
+            };
         };
         OpenPullRequest: {
             /** Format: uuid */
@@ -16301,7 +16439,10 @@ export type components = {
         };
         PreviewShareCreate: {
             path?: string;
-            /** @default false */
+            /**
+             * @description A link anyone who has it may open. Left out, it is one for the workspace's members, who are asked to sign in first.
+             * @default false
+             */
             public: boolean;
             expires_in_hours?: number;
         };
@@ -16407,6 +16548,11 @@ export type components = {
             })[];
             /** Format: uuid */
             thread_root_id?: string;
+            /**
+             * Format: uuid
+             * @description An id you make for this message, a UUIDv7, so that sending it again is safe: the answer is the message already stored under it. The stored message's id ends with this id's last two groups.
+             */
+            client_id?: string;
         };
         PatchMessage: {
             text?: string;

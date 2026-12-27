@@ -21,6 +21,7 @@
     "./session": "./src/components/session-transcript.tsx",
     "./diff": "./src/components/diff-view.tsx",
     "./virtual-list": "./src/components/virtual-list.tsx",
+    "./when": "./src/when.ts",
     "./tokens.css": "./src/tokens/tokens.css",
     "./styles.css": "./src/styles.css"
   },

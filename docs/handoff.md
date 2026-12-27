@@ -4,7 +4,7 @@ Where the last session left the repository, what bit it, and what is next. Writt
 picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.md` and before
 `TASKS.md`; end your own session by updating it. Keep it short: the reasoning lives in the ADRs.
 
-## Where things stand (2026-12-25)
+## Where things stand (2026-12-27)
 
 - **v0.4.0 is the current release**, and every task in `TASKS.md` is checked. (v0.3.1 was versioned and
   never published: the Release workflow has to be run. v0.4.0 carries both.) Verify CI before trusting
@@ -23,7 +23,13 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   session and what it runs as, previews on an origin of their own, bots that act for the person who
   asked, what ends when somebody leaves, where a connection's token and a root runner may go. What a
   team or a container has to do when it upgrades is in `.changeset/`: a second port for previews, the
-  new compose file and `Caddyfile`, and the runner image together with the api's. Step 2 is next.
+  new compose file and `Caddyfile`, and the runner image together with the api's.
+- **The rest of the list lands in four rounds**, most serious first, each a set of branches that were
+  fixed by one engineer and corrected by another, joined and put through the gate together. The first
+  has landed (ADR-0202 to ADR-0209, ADR-0229): the work board and the merge queue, races and bots that
+  ship, the engines, hosted runners, the model gateway, the editor, chat messages, and previews. Numbers
+  from ADR-0210 to ADR-0228 belong to the rounds after it. `.review/README.md` says how a round is run,
+  and `.review/build.py` which findings are done.
 - A team deployment made before v0.3.1 has to take the new `supervisor` section of
   `deploy/docker-compose.yml`.
 - **Perch in one container** (D.2, ADR-0195): `deploy/Dockerfile.runner --target one`, published as
@@ -81,6 +87,12 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 - A red test that "must be flaky" was right, twice. The flood test in `apps/runner/test/exec.test.ts`
   was blamed on garbage collection first; it was Bun's pipe reader, which hands nothing over until the
   pipe is empty (ADR-0201). Measure the mechanism before changing the test.
+- What two branches both improve is rarely a choice between them. Of the clashes in the first round, two
+  were the same fix made twice and most were two halves of one: read both sides whole before resolving,
+  and keep both sides' tests.
+- OpenCode audits a package it installs for itself on the thread that answers, and is silent for minutes
+  while it does (ADR-0204). A stall that comes and goes with the network is worth looking at with the
+  process still running.
 - `mock.module` in a Bun test lasts for every file that runs after it, and the order differs between
   machines. Put the real module back in `afterAll`, as `apps/web/test/session-pane.test.tsx` does.
 - A version bump is not a release. `chore(release)` only names it; `release.yml` has to be run with the
@@ -94,6 +106,8 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 - A pid read from a file means nothing across containers. What two containers share is the filesystem,
   so the lock has to be the kernel's (ADR-0195).
 - A test container on `--network host` holds the port the tests think is free. Publish on another one.
+- A copy under a directory only you may read (`/tmp/<something 0700>`) fails the tests that run as another
+  user (`identity.test.ts`, `backup-volumes.test.ts`). Run the gate from a place others can read.
 - `git stash` is shared by every worktree of a repository. Two agents stashing in parallel
   worktrees picked up each other's work. Set work aside by committing it on your own branch.
 - An agent running inside a Workflow must never be sent a message: the message resumes a second,

@@ -27,6 +27,50 @@ export type RunnerRequestContext = z.infer<typeof runnerRequestContextSchema>;
 
 const ctx = runnerRequestContextSchema.shape;
 
+/** The project a port's process belongs to. */
+export const portOwnerSchema = z.object({ workspace_id: z.uuid(), project: z.uuid() });
+export type PortOwner = z.infer<typeof portOwnerSchema>;
+
+/** A port a runner's machine is listening on (`ports.list`, `ports.changed`). */
+export const listeningPortSchema = z.object({
+  port: z.number().int().min(1).max(65535),
+  pid: z.number().int().optional(),
+  /** Where it is bound: `127.0.0.1`, `::1`, `0.0.0.0`, one of the machine's own addresses. */
+  address: z.string().optional(),
+  /**
+   * Whose it is: a project's, or null for something on the machine that is no project's, which a
+   * preview never shows. Absent where the runner cannot tell (ADR-0209).
+   */
+  owner: portOwnerSchema.nullable().optional(),
+});
+export type ListeningPort = z.infer<typeof listeningPortSchema>;
+
+/** Whether only the machine itself can reach what is bound here; false when nobody said where. */
+export function isLoopbackAddress(address: string | undefined): boolean {
+  return address !== undefined && (address === "::1" || address.startsWith("127."));
+}
+
+/** Where the machine itself reaches what is bound here: on loopback, unless it is bound elsewhere. */
+export function dialAddress(address: string | undefined): string {
+  return !address || address === "0.0.0.0" || address === "::" || address === "*"
+    ? "127.0.0.1"
+    : address;
+}
+
+/**
+ * Whether a preview of this workspace may show this port, and of one project if one is named. What
+ * the runner cannot tell is let through: a dev server in a container of its own, for one, is held by
+ * the container engine.
+ */
+export function mayPreview(
+  port: Pick<ListeningPort, "owner">,
+  of: { workspaceId: string; project?: string | undefined },
+): boolean {
+  if (port.owner === undefined) return true;
+  if (port.owner === null || port.owner.workspace_id !== of.workspaceId) return false;
+  return of.project === undefined || port.owner.project === of.project;
+}
+
 /** Runner → api. */
 export const runnerToApiParams = {
   "runner.register": z.object({
@@ -62,11 +106,7 @@ export const runnerToApiParams = {
       })
       .optional(),
   }),
-  "ports.changed": z.object({
-    ports: z.array(
-      z.object({ port: z.number().int().min(1).max(65535), pid: z.number().int().optional() }),
-    ),
-  }),
+  "ports.changed": z.object({ ports: z.array(listeningPortSchema) }),
   "session.event": z.object({ session_id: z.uuid(), event: engineEventSchema }),
   "pty.data": z.object({ pty_id: z.string(), data: z.string() }),
   "pty.exit": z.object({ pty_id: z.string(), code: z.number().int() }),
@@ -248,7 +288,7 @@ export const apiToRunnerParams = {
     regex: z.boolean().optional(),
     ignoreCase: z.boolean().optional(),
   }),
-  "git.status": z.object({ ...ctx, project: z.uuid() }),
+  "git.status": z.object({ ...ctx, project: z.uuid(), ...inWorktree }),
   /**
    * `ref` alone: the working tree (untracked files included, ignores honored) against the ref;
    * with `to`: one ref against another (ADR-0079). Neither: the working tree against HEAD, tracked
@@ -259,6 +299,10 @@ export const apiToRunnerParams = {
     project: z.uuid(),
     ref: z.string().optional(),
     to: z.string().optional(),
+    /** Additive (ADR-0203): from where the two parted, so what `ref` gained since is left out. */
+    merge_base: z.boolean().optional(),
+    /** Additive (ADR-0203): a longer diff is refused, rather than sent or cut short. */
+    max_bytes: z.number().int().positive().optional(),
     ...inWorktree,
   }),
   /** Additive (ADR-0079): a unified patch applied to the working tree, forward or in reverse. */
@@ -275,6 +319,18 @@ export const apiToRunnerParams = {
     message: z.string(),
     paths: z.array(z.string()).optional(),
     /** Additive (ADR-0070): the committer identity; the api passes the member's. */
+    author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
+  }),
+  /**
+   * Everything a branch's worktree holds, committed on that branch (ADR-0203). A method of its own
+   * rather than a `worktree` on `git.commit`: a runner from before it would drop the field and
+   * commit the project's own directory, and this one it refuses.
+   */
+  "git.commit_branch": z.object({
+    ...ctx,
+    project: z.uuid(),
+    branch: branchName,
+    message: z.string().min(1),
     author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
   }),
   "git.push": z.object({
@@ -397,7 +453,11 @@ export const apiToRunnerParams = {
     message: z.string().min(1),
     author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
   }),
-  "ports.list": z.object({ ...ctx }),
+  /**
+   * `owners` asks for the address and the owner of each port too. An api from before they were there
+   * takes no answer that has them, so they are only given when asked for (ADR-0209).
+   */
+  "ports.list": z.object({ ...ctx, owners: z.boolean().optional() }),
   "http.open": z.object({
     ...ctx,
     port: z.number().int().min(1).max(65535),
@@ -406,6 +466,13 @@ export const apiToRunnerParams = {
     headers: z.array(z.tuple([z.string(), z.string()])),
     upgrade: z.boolean().optional(),
     protocols: z.string().nullable().optional(),
+    /** The one project it may reach, for a share of it; any of the workspace's otherwise. */
+    project: z.uuid().optional(),
+    /**
+     * The api acknowledges what it takes of the answer, and is sent no more than this much ahead of it
+     * (`TUNNEL_WINDOW`). A runner that does the same with the request says so in what it answers.
+     */
+    window: z.number().int().positive().optional(),
   }),
   /**
    * A picture of a page the dev server is serving (spec §5.6 "Screenshot via headless Chromium in
@@ -413,6 +480,8 @@ export const apiToRunnerParams = {
    */
   "preview.screenshot": z.object({
     ...ctx,
+    /** The project whose page it is; any of the workspace's otherwise. */
+    project: z.uuid().optional(),
     port: z.number().int().min(1).max(65535),
     path: z.string(),
     width: z.number().int().min(200).max(4000).optional(),
@@ -645,6 +714,8 @@ export const gitCommitResultSchema = z
     }),
   })
   .strict();
+/** The commit it made, or null when there was nothing left to commit. */
+export const gitCommitBranchResultSchema = z.object({ commit: z.string().nullable() }).strict();
 export const gitPushResultSchema = z
   .object({ pushed: z.literal(true), remote: z.string(), branch: z.string(), output: z.string() })
   .strict();
@@ -701,6 +772,8 @@ export const portsListResultSchema = z
     ),
   })
   .strict();
+/** The same, asked with `owners`; a runner from before that was there says no more than the above. */
+export const ownedPortsResultSchema = z.object({ ports: z.array(listeningPortSchema) });
 export const execResultSchema = z
   .object({
     exitCode: z.number().int().nullable(),
@@ -736,6 +809,11 @@ export const STREAM_TOKEN_METHODS = ["pty.open", "http.open", "mcp.spawn"] as co
 export const streamTokenResultSchema = z
   .object({ stream_token: z.string().min(1), pty_id: z.string().optional() })
   .strict();
+/** http.open's answer. With a window, the runner acknowledges what it takes of the request's body. */
+export const httpOpenResultSchema = z.object({
+  stream_token: z.string().min(1),
+  window: z.number().int().positive().optional(),
+});
 /** pty.open's answer: the stream token and the shell's id, for input, resize, close, and reattach. */
 export const ptyOpenResultSchema = z
   .object({

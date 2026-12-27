@@ -33,7 +33,7 @@ import {
 } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
 import { botChats } from "./chats.ts";
-import { ChannelTranscript } from "./transcript.tsx";
+import { ChannelTranscript, type LinkedTo } from "./transcript.tsx";
 
 function message(error: unknown): string {
   return error instanceof RequestFailed ? error.message : t("common.error");
@@ -391,6 +391,9 @@ export function ChannelView(props: {
   workspaceSlug: string;
   channelId: string;
   canArchive: boolean;
+  /** Where a link into this channel led: a message, or a thread. */
+  linked?: LinkedTo | undefined;
+  onLinkLeft?: (() => void) | undefined;
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -543,10 +546,15 @@ export function ChannelView(props: {
       )}
       <ChannelTranscript
         workspaceId={props.workspaceId}
+        workspaceSlug={props.workspaceSlug}
         channelId={props.channelId}
         channelName={channel.name ?? t("chat.private")}
+        projectId={channel.project_id}
         canModerate={props.canArchive}
         member={channel.member}
+        archived={channel.archived}
+        linked={props.linked}
+        onLinkLeft={props.onLinkLeft}
       />
 
       <div className="border-t border-border p-3">

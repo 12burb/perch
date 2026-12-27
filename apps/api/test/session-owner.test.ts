@@ -286,6 +286,15 @@ async function dawnIn(
   return { bot, room };
 }
 
+/** What a new project does not have yet, and a bot's branch starts from. */
+function firstCommit(dir: string): void {
+  const as = ["-c", "user.name=Ann", "-c", "user.email=ann@perch.test"];
+  const made = Bun.spawnSync(["git", ...as, "commit", "--allow-empty", "-m", "first"], {
+    cwd: dir,
+  });
+  expect(made.exitCode, made.stderr.toString()).toBe(0);
+}
+
 /** The room `dawnIn` made. */
 async function buildRoom(ws: string): Promise<string> {
   const rooms = await call<{ channels: { id: string; name: string | null }[] }>(
@@ -494,6 +503,7 @@ describe("a session on its owner's own machine (ADR-0196)", () => {
   test("what a bot does there is pushed with a connection that machine may hold", async () => {
     // ADR-0200: a member's own machine is not given somebody else's token, the workspace's included.
     await updateProject(booted.db.db, project, { repoUrl: "https://github.com/acme/aviary" });
+    firstCommit(join(localDir, ws, project));
     const connection = (ownerType: "user" | "workspace", ownerId: string) =>
       insertConnection(booted.db.db, {
         workspaceId: ws,
@@ -536,15 +546,13 @@ describe("a session on its owner's own machine (ADR-0196)", () => {
           },
         });
         expect(patched.status).toBe(200);
-        // Something to ship each time, on a branch that is named for what was asked.
-        const what = crypto.randomUUID();
-        writeFileSync(join(localDir, ws, project, `${what}.md`), "more\n");
+        // Something to ship each time, on a branch of its own.
         const from = calls.length;
         const { rootId, sessionId: shipped } = await mention(
           ws,
           await buildRoom(ws),
           ann,
-          `hello ${what}`,
+          "seed the notes",
         );
         await untilDone(ann, shipped);
         const { block } = await blockIn(ws, ann, rootId, "diff_card");
@@ -698,7 +706,9 @@ describe("a session on a hosted runner (ADR-0196)", () => {
 
   test("since it is nobody's identity, anybody in the thread may answer it there", async () => {
     // A project that has its agent's work tested: the tests are what the agent wrote, so they run
-    // as the agent did, and so does shipping them.
+    // as the agent did, and so does shipping them. With a first commit in it, the bot gets a branch
+    // and a directory of its own there, and they are the bot's as well.
+    firstCommit(join(hostedDir, ws, project));
     await updateProject(booted.db.db, project, {
       config: { run: { test: "true" }, background: { testLoop: { attempts: 1 } } },
     });
@@ -725,11 +735,11 @@ describe("a session on a hosted runner (ADR-0196)", () => {
     expect(sent?.params.user_id).toBe(bob.id);
 
     await blockIn(ws, bob, rootId, "diff_card");
-    const worked = calls
-      .slice(from)
-      .filter((one) => one.method === "exec" || one.method.startsWith("git."));
+    const worked = calls.slice(from).filter((one) => /^(exec$|git\.|worktree\.)/.test(one.method));
     expect(worked.map((one) => one.method)).toContain("exec");
-    expect(worked.map((one) => one.method)).toContain("git.commit");
+    expect(worked.map((one) => one.method)).toContain("worktree.create");
+    expect(worked.map((one) => one.method)).toContain("git.commit_branch");
+    expect(worked.map((one) => one.method)).not.toContain("git.commit");
     expect([...new Set(worked.map((one) => one.params.user_id))]).toEqual([bot]);
   }, 90_000);
 

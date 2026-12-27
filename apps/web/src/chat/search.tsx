@@ -280,7 +280,11 @@ export function SearchMain(props: { workspaceId: string; workspaceSlug: string }
             : ""
         }
         identifier={peeked ? `message:${peeked.id}` : undefined}
-        fullHref={peeked ? `/${props.workspaceSlug}/home/${peeked.channel_id}` : undefined}
+        fullHref={
+          peeked
+            ? `/${props.workspaceSlug}/home/${peeked.channel_id}?message=${peeked.id}`
+            : undefined
+        }
       >
         {peeked ? (
           <div className="flex flex-col gap-2">

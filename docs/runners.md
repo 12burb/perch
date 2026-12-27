@@ -230,12 +230,13 @@ each one resolves paths inside the project directory and goes through the policy
 | `fs.write` | `{project, path, content, encoding?, if_match?}` | `{bytes, version?}`; emits `fs.changed {project, paths, kind}`. With `if_match` (a version, or `null` for no file yet) the write is refused with `conflict` (-32409) when the file is anything else by now (ADR-0207) |
 | `fs.stat` | `{project, path}` | `{exists, type?, size?, mtime?}` |
 | `fs.search` | `{project, query, glob?, limit?, regex?, ignoreCase?}` | `{matches: [{path, line, column, text}], truncated, tookMs, engine}` |
-| `git.status` | `{project}` | `{branch, tracking, ahead, behind, clean, files: [{path, index, workingTree}]}` |
-| `git.diff` | `{project, ref?, to?}` | `{diff, files: [{path, additions, deletions, binary}], patches: FileDiff[]}`. No `ref`: the working tree against HEAD, tracked files only (the index on an unborn branch). With `ref`: that ref against the tree as it is now, untracked files included and ignores honored. With `to`: one ref against another |
+| `git.status` | `{project, worktree?}` | `{branch, tracking, ahead, behind, clean, files: [{path, index, workingTree}]}` |
+| `git.diff` | `{project, ref?, to?, merge_base?, max_bytes?, worktree?}` | `{diff, files: [{path, additions, deletions, binary}], patches: FileDiff[]}`. No `ref`: the working tree against HEAD, tracked files only (the index on an unborn branch). With `ref`: that ref against the tree as it is now, untracked files included and ignores honored. With `to`: one ref against another. `merge_base` compares with where the two parted, and a diff longer than `max_bytes` is refused |
 | `git.apply` | `{project, patch, reverse?}` | `{files}`; a unified patch applied to the working tree, `--reverse` to take it back out. Every path goes through the policy's `fs.write` rules; emits `fs.changed` |
 | `session.checkpoint` | `{session_id, turn, project}` | `{git_ref}`; snapshots the working tree as a parentless commit under `refs/perch/checkpoints/<session>/<turn>` (ADR-0079). Line-ending conversion is off in this lane, so a snapshot and a restore do not rewrite a file's endings |
 | `session.restore` | `{session_id, turn, project, git_ref?}` | `{git_ref, files}`; rewrites what differs from that checkpoint and deletes what did not exist then. `git_ref` names the commit (a fork's checkpoints live under the session it copied); without it the session's own ref is resolved |
-| `git.commit` | `{project, message, paths?, author?}` | `{commit, branch, summary}`; all changes when `paths` is omitted |
+| `git.commit` | `{project, message, paths?, author?}` | `{commit, branch, summary}`; all changes when `paths` is omitted, and with them those files alone, whatever else is staged |
+| `git.commit_branch` | `{project, branch, message, author?}` | `{commit}`; everything in the branch's worktree, committed on that branch, or null when there is nothing to commit. Refused when the worktree is on another branch, or has a conflict. A method of its own, so that a runner from before it refuses rather than commits the project's directory (ADR-0203) |
 | `git.push` | `{project, branch?, auth?}` | `{pushed, remote, branch, output}`; `auth` as for a clone (token or ssh key), or `{kind: "connection", token, username?, origins}`: a connection's token and the origins (`https://github.com`) it may be shown to |
 | `git.branch` | `{project, name?, create?}` | `{current, branches, created?}`; switches or creates when `name` is given |
 | `worktree.create` | `{project, branch, base?}` | `{path, branch}` at `<project>.worktrees/<branch>`; one that is there already is answered when git lists it as this project's, and refused otherwise |
@@ -243,7 +244,7 @@ each one resolves paths inside the project directory and goes through the policy
 | `worktree.status` | `{project, branch, diff?}` | `{path, own, branch, files, changed, tree?, diff?}`: where the branch is checked out, what is checked out there now and what is not committed; `own` is the directory `worktree.create` gives it. With `diff`, and only for that directory, the tree a commit of all of it would have and its diff against `HEAD`; refused over 4 MB, with merge conflicts, or with a repository inside it that is the only copy of something |
 | `worktree.commit` | `{project, branch, tree, message, author?}` | `{commit, branch}`; commits everything in the branch's own worktree, if it still is that `tree` |
 | `worktree.remove` | `{project, branch, discard?}` | `{removed}`; refused while something in it is uncommitted, committed on no branch, or in a repository inside it and nowhere else, unless `discard` |
-| `ports.list` | | `{ports: [{port, pid?}]}` (Linux: /proc/net/tcp; macOS: lsof; Windows: netstat) |
+| `ports.list` | `{owners?}` | `{ports: [{port, pid?}]}` (Linux: /proc/net/tcp; macOS: lsof; Windows: netstat); with `owners`, also each port's `address` and `owner`, below |
 | `exec` | `{command, cwd, timeout}` | `{exitCode, stdout, stderr, timedOut, durationMs}` (1 MiB caps; the process tree is killed at the budget) |
 
 A UTF-8 byte-order mark is left out of what `fs.read` answers and put back by an `fs.write` of text to
@@ -260,6 +261,13 @@ The watcher behind `ports.changed` polls every 2 s and reports the whole list on
 on every change; the api keeps it per runner (the Environments list shows it), answers
 `GET /api/workspaces/{ws}/runners/{runner}/ports` live, and announces new ports on a workspace's
 runner as `preview.port_detected` (spec §5.6).
+
+Each entry also says where the port is bound (`address`) and whose it is (`owner`): the project
+(`{workspace_id, project}`) whose dev server Perch started there or whose directory the process runs in,
+`null` for anything else on the machine, and nothing where the runner cannot tell — on Windows, for a
+process it may not look at, and for a container's port, which its engine holds (Docker's proxy, say).
+Previews go by it, and so does the runner itself in `http.open` and `preview.screenshot`: a port that is no
+project's of the workspace is refused (ADR-0209).
 
 ## Shells and stream sockets (task 1.7)
 

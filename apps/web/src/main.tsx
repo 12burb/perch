@@ -1,10 +1,11 @@
 import { initTheme } from "@perch/ui";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { createRouter, RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { RouteError } from "./components/route-error.tsx";
 import { ensureWorker } from "./lib/push.ts";
+import { newQueryClient } from "./lib/query-client.ts";
 import { routeTree } from "./routeTree.gen";
 import "./styles.css";
 
@@ -12,9 +13,7 @@ initTheme();
 // The worker is what makes a mention reach a phone; registering it costs a request (task 2.3).
 void ensureWorker();
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
-});
+const queryClient = newQueryClient();
 
 const router = createRouter({
   routeTree,

@@ -16,8 +16,8 @@ import {
   splitPatches,
   type WorktreeStatusResult,
 } from "@perch/events";
-import { type SimpleGit, simpleGit } from "simple-git";
-import { diffRange } from "./checkpoints.ts";
+import { type CommitResult, type SimpleGit, simpleGit } from "simple-git";
+import { diffRange, repoDir } from "./checkpoints.ts";
 import {
   assertPushRemote,
   type RemoteOrigin,
@@ -81,7 +81,8 @@ function identity(author?: { name: string; email: string }): Record<string, stri
 }
 
 export async function gitStatus(options: GitOptions, params: RunnerRequestParams<"git.status">) {
-  const status = await gitAt(dirOf(options, params), params.user_id).status();
+  const dir = params.worktree ? repoDir(options.root, params) : dirOf(options, params);
+  const status = await gitAt(dir, params.user_id).status();
   return {
     branch: status.current,
     tracking: status.tracking,
@@ -110,6 +111,8 @@ export async function gitDiff(options: GitOptions, params: RunnerRequestParams<"
       from: params.ref,
       ...(params.to ? { to: params.to } : {}),
       ...(params.worktree ? { worktree: params.worktree } : {}),
+      ...(params.merge_base ? { mergeBase: true } : {}),
+      ...(params.max_bytes ? { maxBytes: params.max_bytes } : {}),
     });
   }
   const git = gitAt(dirOf(options, params), params.user_id);
@@ -150,12 +153,14 @@ export async function gitCommit(options: GitOptions, params: RunnerRequestParams
     paths: params.paths ?? [],
   });
   const git = gitAt(dir, params.user_id, identity(params.author ?? undefined));
-  // `--` first: a path is a path, never an option (`--force` would stage what .gitignore hides,
-  // past the secrets scan that only sees what git status shows; ADR-0164).
-  if (params.paths && params.paths.length > 0) await git.add(["--", ...params.paths]);
-  else await git.add(["-A", "--", "."]);
-  const result = await git.commit(params.message);
+  const result = params.paths?.length
+    ? await commitOnly(git, params.message, params.paths)
+    : await commitAll(git, params.message);
   if (!result.commit) throw new Error("nothing to commit");
+  return committed(result);
+}
+
+function committed(result: CommitResult) {
   return {
     commit: result.commit,
     branch: result.branch,
@@ -165,6 +170,72 @@ export async function gitCommit(options: GitOptions, params: RunnerRequestParams
       deletions: result.summary.deletions,
     },
   };
+}
+
+async function commitAll(git: SimpleGit, message: string): Promise<CommitResult> {
+  await git.add(["-A", "--", "."]);
+  return git.commit(message);
+}
+
+/**
+ * These files and no others (ADR-0087): somebody else's `git add`, an agent's as often as not, stays
+ * staged and out of this commit. A path is a path, never an option (`--force` would stage what
+ * .gitignore hides, past the secrets scan that only sees what git status shows; ADR-0164) and never
+ * a pattern, which would take files nobody named.
+ */
+async function commitOnly(
+  git: SimpleGit,
+  message: string,
+  paths: readonly string[],
+): Promise<CommitResult> {
+  const literal = (path: string) => `:(literal)${path}`;
+  const status = await git.status();
+  // `git status` tells a staged rename as one row under the new name; the old one goes with it.
+  const from = status.renamed.filter((one) => paths.includes(one.to));
+  // A file whose removal is staged is in neither place `git add` looks; the commit finds it in HEAD.
+  const removed = new Set(status.files.filter((one) => one.index === "D").map((one) => one.path));
+  const add = paths.filter((path) => !removed.has(path));
+  if (add.length > 0) await git.add(["--", ...add.map(literal)]);
+  const only = [...paths, ...from.map((one) => one.from)].map(literal);
+  try {
+    return await git.commit(message, ["--only", "--", ...only]);
+  } catch (error) {
+    const going = /partial commit during a ([\w-]+)/.exec(String(error))?.[1];
+    if (!going) throw error;
+    throw new Error(
+      `a ${going} is under way, and git commits one only as a whole: commit everything, or finish it in the terminal`,
+    );
+  }
+}
+
+/**
+ * Everything a branch's worktree holds, committed on that branch (ADR-0203): what a session left
+ * behind, wherever nobody is there to press Commit. Never the project's own directory, and never a
+ * branch the agent moved the worktree to, which could be anybody's.
+ */
+export async function gitCommitBranch(
+  options: GitOptions,
+  params: RunnerRequestParams<"git.commit_branch">,
+): Promise<{ commit: string | null }> {
+  const dir = repoDir(options.root, { ...params, worktree: params.branch });
+  enforce(options.policy, { kind: "git.commit", project: params.project, paths: [] });
+  const git = gitAt(dir, params.user_id, identity(params.author));
+  const status = await git.status();
+  if (status.detached || status.current !== params.branch) {
+    throw new RunnerRpcError(
+      JSON_RPC_ERRORS.invalidParams,
+      `the worktree of ${params.branch} is on ${status.detached ? "no branch" : status.current} now; switch it back to ${params.branch} first`,
+    );
+  }
+  if (status.conflicted.length > 0) {
+    throw new RunnerRpcError(
+      JSON_RPC_ERRORS.invalidParams,
+      `${status.conflicted.join(", ")} still ${status.conflicted.length === 1 ? "has a conflict" : "have conflicts"} to settle`,
+    );
+  }
+  if (status.isClean()) return { commit: null };
+  const { commit } = await commitAll(git, params.message);
+  return { commit: commit || null };
 }
 
 /**

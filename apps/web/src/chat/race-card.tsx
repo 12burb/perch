@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import type { MessageRow } from "../lib/queries.ts";
-import { canPick, raceView } from "./cards.ts";
+import { canPick, isOpen, raceView } from "./cards.ts";
 
 function message(error: unknown): string {
   return error instanceof RequestFailed ? error.message : t("common.error");
@@ -54,6 +54,17 @@ export function RaceCard(props: {
     },
     onError: (error: unknown) => setFailed(message(error)),
   });
+  const cancel = useMutation({
+    mutationFn: async () => {
+      unwrap(await api.POST("/api/races/{id}/cancel", { params: { path: { id: raceId } } }));
+    },
+    onSuccess: () => {
+      setFailed("");
+      void client.invalidateQueries();
+    },
+    onError: (error: unknown) => setFailed(message(error)),
+  });
+  const busy = pick.isPending || cancel.isPending;
   const tone = (one: string) =>
     one === "won"
       ? "success"
@@ -82,6 +93,18 @@ export function RaceCard(props: {
           <span className="text-sm text-fg-muted">
             {t(`chat.raceBy.${view.decidedBy}` as "chat.raceBy.checks")}
           </span>
+        ) : null}
+        {isOpen(view, props.authorType) ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="ml-auto"
+            aria-label={t("chat.raceCancelThis")}
+            disabled={busy}
+            onClick={() => cancel.mutate()}
+          >
+            {t("chat.raceCancel")}
+          </Button>
         ) : null}
       </span>
       <ul aria-label={t("chat.raceEntrants")} className="flex flex-col gap-1">
@@ -121,11 +144,14 @@ export function RaceCard(props: {
                   size="sm"
                   variant="ghost"
                   aria-label={t("chat.racePickOne", { engine: one.engine })}
-                  disabled={pick.isPending}
+                  disabled={busy}
                   onClick={() => pick.mutate(one.id)}
                 >
                   {t("chat.racePick")}
                 </Button>
+              ) : null}
+              {one.detail ? (
+                <span className="w-full break-words text-fg-muted">{one.detail}</span>
               ) : null}
             </li>
           );

@@ -335,6 +335,7 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     log("info", "registered", { runnerId, heartbeatMs: result.heartbeat_ms });
     if (!stopPorts && options.portsIntervalMs !== 0) {
       stopPorts = watchPorts(notifier.emit, {
+        ...(services ? { list: () => services.ports.look() } : {}),
         ...(options.portsIntervalMs ? { intervalMs: options.portsIntervalMs } : {}),
       });
     }

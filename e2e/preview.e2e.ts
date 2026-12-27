@@ -4,10 +4,11 @@ import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { createWorkspace, signUp, uniqueEmail } from "./helpers.ts";
+import { serveVite, stopVite } from "./vite.ts";
 
 /**
- * Task 1.18 (spec §5.6): the Preview tab. A real Vite dev server runs beside the e2e server
- * (scripts/e2e-server.ts); this spec watches it through Perch in both modes, edits one of its
+ * Task 1.18 (spec §5.6): the Preview tab. A real Vite dev server runs in the project's directory
+ * (vite.ts); this spec watches it through Perch in both modes, edits one of its
  * modules and waits for the page to change without a reload — which is HMR and nothing else — and
  * shares a link that opens with no Perch session at all.
  *
@@ -23,6 +24,8 @@ const APP_PORT = new URL(process.env.E2E_BASE_URL ?? "http://perch.localhost:399
 /** Path mode's listener (scripts/e2e-server.ts), on the host Perch is on. */
 const PATH_ORIGIN = `http://${DOMAIN}:${process.env.E2E_PREVIEW_PORT ?? "3996"}`;
 
+test.afterEach(stopVite);
+
 test("a dev server runs in the Preview tab, hot-reloads, and shares by link", async ({
   page,
   browser,
@@ -32,7 +35,14 @@ test("a dev server runs in the Preview tab, hot-reloads, and shares by link", as
   // its client retries straight at the dev server when the proxied socket fails, which would work
   // here only because the browser happens to share a machine with it.
   const sockets: string[] = [];
-  page.on("websocket", (ws) => sockets.push(ws.url()));
+  // Vite's says `connected` once it is open, and tells a page nothing of what changed before that.
+  let live = false;
+  page.on("websocket", (ws) => {
+    sockets.push(ws.url());
+    ws.on("framereceived", ({ payload }) => {
+      if (ws.url().includes(`${VITE_PORT}--`) && payload.includes('"connected"')) live = true;
+    });
+  });
   // Every navigation of the preview's own frame: the member ticket the ports poll mints must not
   // turn into a reload every four seconds (ADR-0169), and HMR is a change with no navigation.
   const loads: string[] = [];
@@ -43,7 +53,7 @@ test("a dev server runs in the Preview tab, hot-reloads, and shares by link", as
   await signUp(page, "Preview Owner", email);
   const slug = await createWorkspace(page, "Preview Nest");
 
-  // A project to hang the preview on: the ports belong to the workspace's runner either way.
+  // A project to hang the preview on, and the dev server that is its own.
   await page.goto(`/${slug}/code`);
   await page.getByLabel("Project name").fill("Site");
   await page.getByRole("button", { name: "Create project" }).click();
@@ -51,6 +61,8 @@ test("a dev server runs in the Preview tab, hot-reloads, and shares by link", as
   await expect(row.getByTestId("project-status")).toHaveText("Ready", { timeout: 90_000 });
   await page.getByRole("link", { name: "Site" }).first().click();
   await expect(page.getByRole("heading", { level: 1, name: "Site" })).toBeVisible();
+
+  await serveVite(page, slug, "site");
 
   // The Preview tab, by URL: ⌘⇧P does the same from the keyboard.
   await page.goto(`/${slug}/code/site?view=preview&port=${VITE_PORT}`);
@@ -71,6 +83,7 @@ test("a dev server runs in the Preview tab, hot-reloads, and shares by link", as
   const before = (await app.textContent())?.trim() ?? "";
   const after = before === "version one" ? "version two" : "version one";
   const loaded = loads.length;
+  await expect.poll(() => live, { timeout: 30_000, message: "HMR is connected" }).toBe(true);
   writeFileSync(join(VITE_DIR, "src", "message.js"), `export const message = "${after}";\n`);
   await expect(app).toHaveText(after, { timeout: 30_000 });
   // Two of the ports poll's four-second intervals with the frame left alone: a reload in that
@@ -172,6 +185,7 @@ test("a member's open preview goes on past its ticket, and ends with the session
   await page.getByRole("button", { name: "Create project" }).click();
   const row = page.getByTestId("project-row").filter({ hasText: "Site" });
   await expect(row.getByTestId("project-status")).toHaveText("Ready", { timeout: 90_000 });
+  await serveVite(page, slug, "site");
   await page.goto(`/${slug}/code/site?view=preview&port=${VITE_PORT}`);
   const app = page.frameLocator("iframe").locator("#app");
   await expect(app).toHaveText(/^version (one|two)$/, { timeout: 60_000 });
@@ -184,7 +198,7 @@ test("a member's open preview goes on past its ticket, and ends with the session
   // A quarter of an hour on, the browser has dropped the cookie the first ticket became…
   const ticket = { name: "perch_preview_ticket", domain: host };
   await page.context().clearCookies(ticket);
-  expect(await asks()).toBe(403);
+  expect(await asks()).toBe(404);
   // …and by then the tab has long handed over a newer one, with the page left as it was.
   await frame?.evaluate(() => Reflect.set(window, "untouched", true));
   await page.clock.fastForward("05:00");
@@ -201,5 +215,5 @@ test("a member's open preview goes on past its ticket, and ends with the session
     return res.status;
   });
   expect(out).toBe(200);
-  expect(await asks()).toBe(403);
+  expect(await asks()).toBe(404);
 });

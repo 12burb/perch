@@ -1,5 +1,5 @@
 import type { SyntaxNode, Tree } from "@lezer/common";
-import { GFM, parser } from "@lezer/markdown";
+import { GFM, type MarkdownConfig, parser } from "@lezer/markdown";
 import "@perch/ui/i18n/code";
 import { t } from "@perch/ui";
 import { Fragment, type ReactNode, useMemo } from "react";
@@ -7,17 +7,72 @@ import { withPlainBreaks } from "./file-text.ts";
 import "./markdown.css";
 
 /**
- * Markdown preview (spec §5.1) rendered from the @lezer/markdown tree straight into React elements:
- * no HTML pass-through, so a repository's README cannot script the app. Covers CommonMark plus
- * GFM tables, strikethrough, and task lists; raw HTML blocks show as text.
+ * Markdown (spec §5.1, §5.2) rendered from the @lezer/markdown tree straight into React elements: no
+ * HTML pass-through, so neither a repository's README nor somebody's message can script the app.
+ * Covers CommonMark plus GFM tables, strikethrough, and task lists; raw HTML blocks show as text.
  *
- * The file is a stranger's, so where its links lead is decided here and nowhere else. A web address
+ * A file is a stranger's, so where its links lead is decided here and nowhere else. A web address
  * or a mail address goes outside, in a tab of its own; a path is a file of the project and opens in
  * the editor; `#usage` is a heading of the page. Anything else, a path out of the project included, is
- * only words.
+ * only words. A message's links go where the chat lets them (`MessageParts.destination`).
  */
 
 const gfm = parser.configure(GFM);
+
+/** How far an address is looked for: longer than any that is followed by hand. */
+const LONGEST_ADDRESS = 4_096;
+
+/**
+ * The address at the start of a text: up to a space, or a bracket that was opened before it, and
+ * without what ends the sentence it is in.
+ */
+function addressAt(text: string): string | null {
+  const [run = ""] = /^https?:\/\/[^\s<>]+/i.exec(text) ?? [];
+  let round = 0;
+  let square = 0;
+  let end = 0;
+  for (; end < run.length && round >= 0 && square >= 0; end += 1) {
+    if (run[end] === "(") round += 1;
+    else if (run[end] === ")") round -= 1;
+    else if (run[end] === "[") square += 1;
+    else if (run[end] === "]") square -= 1;
+  }
+  if (round < 0 || square < 0) end -= 1;
+  const address = run.slice(0, end).replace(/[?!.,:;*_~'"]+$/, "");
+  return /:\/\/[^/?#]/.test(address) ? address : null;
+}
+
+/**
+ * What a chat message has besides: `<@handle>` and `<#name>`, which in a code span are the
+ * characters they are, and addresses GFM does not take for one. It wants a dot in the host's name,
+ * which a machine on somebody's own network does not have, and leaves out a query that follows the
+ * host.
+ */
+const spoken: MarkdownConfig = {
+  defineNodes: ["Mention"],
+  parseInline: [
+    {
+      name: "Mention",
+      before: "HTMLTag",
+      parse(cx, next, pos) {
+        if (next !== 60) return -1;
+        const token = /^<[@#][a-z0-9._-]{1,64}>/i.exec(cx.slice(pos, Math.min(cx.end, pos + 67)));
+        return token ? cx.addElement(cx.elt("Mention", pos, pos + token[0].length)) : -1;
+      },
+    },
+    {
+      name: "WebAddress",
+      before: "Autolink",
+      parse(cx, next, pos) {
+        if (next !== 104 && next !== 72) return -1;
+        if (pos > cx.offset && /\w/.test(cx.slice(pos - 1, pos))) return -1;
+        const address = addressAt(cx.slice(pos, Math.min(cx.end, pos + LONGEST_ADDRESS)));
+        return address ? cx.addElement(cx.elt("URL", pos, pos + address.length)) : -1;
+      },
+    },
+  ],
+};
+const chat = gfm.configure(spoken);
 
 const MARKS = new Set([
   "HeaderMark",
@@ -48,13 +103,31 @@ export type MarkdownPlace = {
 
 export type MarkdownProps = MarkdownPlace & { source: string; className?: string };
 
+/** Where a link leads, and whether that is inside this Perch. */
+export type Destination = { href: string; here: boolean };
+
+/** What a chat message does its own way; everything else is as in a file. */
+export type MessageParts = {
+  mention: (token: string, key: number) => ReactNode;
+  /** A fenced block, with the words after its fence. */
+  code: (code: string, info: string, key: number) => ReactNode;
+  /** Null for a link that is not followed: its words are shown and lead nowhere. */
+  destination: (href: string) => Destination | null;
+  className: string;
+};
+
 type Context = MarkdownPlace & {
+  message?: MessageParts;
   key: { n: number };
+  depth: number;
   /** `[label]: address`, by label: a link may be written before the line that says where it leads. */
   references: Map<string, string>;
   /** How many headings have had this name so far. */
   headings: Map<string, number>;
 };
+
+/** Quotes and lists inside each other further than this are the characters they are. */
+const DEEPEST = 50;
 
 /** Before the id of a heading, so that a file cannot name an element the app looks for. */
 const HEADING = "md-";
@@ -186,7 +259,8 @@ function referencesIn(source: string, tree: Tree): Map<string, string> {
   return found;
 }
 
-type Destination =
+/** Where a link of a file leads. */
+type Goes =
   | { to: "outside"; href: string }
   | { to: "page"; href: string }
   | { to: "file"; path: string; line?: number };
@@ -214,7 +288,7 @@ function inProject(address: string, from: string): string | null {
 }
 
 /** What following an address means, or null for one that is not followed. */
-function destination(written: string, from: string | undefined): Destination | null {
+function followed(written: string, from: string | undefined): Goes | null {
   const address = written.trim();
   if (/^(https?:\/\/|mailto:|\/\/)/i.test(address)) return { to: "outside", href: address };
   if (address.startsWith("#")) {
@@ -260,14 +334,31 @@ function ToFile(props: {
   );
 }
 
+/** A link in a message goes only where the chat lets it. */
+function said(message: MessageParts, address: string, words: ReactNode, key: number): ReactNode {
+  const to = message.destination(address.trim());
+  if (!to) return <span key={key}>{words}</span>;
+  const inPlace = to.here || /^mailto:/i.test(to.href);
+  return (
+    <a key={key} href={to.href} rel="noreferrer noopener" target={inPlace ? undefined : "_blank"}>
+      {words}
+    </a>
+  );
+}
+
 /** An address written out in the text (GFM). */
-function bareAddress(address: string, key: number): ReactNode {
+function bareAddress(address: string, ctx: Context, asWritten = address): ReactNode {
+  const key = ctx.key.n++;
   const href = /^www\./i.test(address)
     ? `http://${address}`
     : /^[^\s/:]+@/.test(address)
       ? `mailto:${address}`
       : address;
-  if (destination(href, undefined)?.to !== "outside") return <span key={key}>{address}</span>;
+  if (ctx.message) {
+    const leads = ctx.message.destination(href) !== null;
+    return said(ctx.message, href, leads ? address : asWritten, key);
+  }
+  if (followed(href, undefined)?.to !== "outside") return <span key={key}>{asWritten}</span>;
   return (
     <Outside key={key} href={href}>
       {address}
@@ -291,7 +382,7 @@ function renderChildren(
     else if (child.type.name === "URL") {
       // Among a link's own words an address is only words.
       const inLink = node.type.name === "Link" || node.type.name === "Image";
-      out.push(inLink ? text(source, child) : bareAddress(text(source, child), ctx.key.n++));
+      out.push(inLink ? text(source, child) : bareAddress(text(source, child), ctx));
     } else if (!MARKS.has(child.type.name)) out.push(render(source, child, ctx));
     cursor = child.to;
   }
@@ -300,7 +391,13 @@ function renderChildren(
 }
 
 /** The words of a node without anything they are dressed in. */
-function plain(source: string, node: SyntaxNode, part: { from: number; to: number }): string {
+function plain(
+  source: string,
+  node: SyntaxNode,
+  part: { from: number; to: number },
+  depth = 0,
+): string {
+  if (depth > DEEPEST) return source.slice(part.from, part.to);
   let out = "";
   let cursor = part.from;
   for (let child = node.firstChild; child; child = child.nextSibling) {
@@ -308,7 +405,7 @@ function plain(source: string, node: SyntaxNode, part: { from: number; to: numbe
     out += source.slice(cursor, child.from);
     if (child.type.name === "Entity") out += entity(text(source, child));
     else if (child.type.name === "Escape") out += text(source, child).slice(1);
-    else if (!MARKS.has(child.type.name)) out += plain(source, child, child);
+    else if (!MARKS.has(child.type.name)) out += plain(source, child, child, depth + 1);
     cursor = child.to;
   }
   return out + source.slice(cursor, part.to);
@@ -329,15 +426,35 @@ function headingId(words: string, ctx: Context): string {
 function render(source: string, node: SyntaxNode, ctx: Context): ReactNode {
   const key = ctx.key.n++;
   const name = node.type.name;
-  const inner = () => renderChildren(source, node, ctx);
+  if (ctx.depth > DEEPEST) return <span key={key}>{text(source, node)}</span>;
+  const inner = (part?: { from: number; to: number }) => {
+    ctx.depth += 1;
+    const children = renderChildren(source, node, ctx, part);
+    ctx.depth -= 1;
+    return children;
+  };
   const heading = (Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6") => (
     <Tag key={key} id={headingId(plain(source, node, node), ctx)}>
       {inner()}
     </Tag>
   );
+  // A message is one thing somebody said, so its headings are loud and not part of the page's outline.
+  if (ctx.message && /^(ATX|Setext)Heading/.test(name)) {
+    return (
+      <p key={key} className="font-semibold">
+        {inner()}
+      </p>
+    );
+  }
   switch (name) {
     case "Document":
-      return <div key={key}>{inner()}</div>;
+      return (
+        <div key={key} className={ctx.message?.className}>
+          {inner()}
+        </div>
+      );
+    case "Mention":
+      return ctx.message?.mention(text(source, node), key) ?? text(source, node);
     case "Paragraph":
       return <p key={key}>{inner()}</p>;
     case "ATXHeading1":
@@ -397,6 +514,7 @@ function render(source: string, node: SyntaxNode, ctx: Context): ReactNode {
     case "CodeBlock": {
       const info = childOfType(node, "CodeInfo");
       const lang = info ? text(source, info).trim() : "";
+      if (ctx.message) return ctx.message.code(codeOf(source, node), lang, key);
       return (
         <pre key={key} data-lang={lang || undefined}>
           <code>{codeOf(source, node)}</code>
@@ -413,8 +531,9 @@ function render(source: string, node: SyntaxNode, ctx: Context): ReactNode {
       return <del key={key}>{inner()}</del>;
     case "Link": {
       const words = wordsOf(node);
-      const inside = renderChildren(source, node, ctx, words);
+      const inside = inner(words);
       const address = addressOf(source, node, ctx);
+      // `[WIP]` and `arr[0]` are what somebody wrote, and so are their brackets.
       if (address === null) {
         return (
           <span key={key}>
@@ -424,7 +543,8 @@ function render(source: string, node: SyntaxNode, ctx: Context): ReactNode {
           </span>
         );
       }
-      const goes = destination(address, ctx.path);
+      if (ctx.message) return said(ctx.message, address, inside, key);
+      const goes = followed(address, ctx.path);
       if (goes?.to === "outside") {
         return (
           <Outside key={key} href={goes.href}>
@@ -452,7 +572,9 @@ function render(source: string, node: SyntaxNode, ctx: Context): ReactNode {
       const address = addressOf(source, node, ctx);
       if (address === null) return <span key={key}>{text(source, node)}</span>;
       const alt = plain(source, node, wordsOf(node));
-      const goes = destination(address, ctx.path);
+      // Drawn, it would tell whoever posted it who has read the message, and when.
+      if (ctx.message) return said(ctx.message, address, alt || address, key);
+      const goes = followed(address, ctx.path);
       if (goes?.to === "outside") {
         return <img key={key} src={goes.href} alt={alt} className="max-w-full" />;
       }
@@ -461,13 +583,24 @@ function render(source: string, node: SyntaxNode, ctx: Context): ReactNode {
       }
       return <span key={key}>{alt}</span>;
     }
-    case "LinkReference":
-      return null;
+    case "LinkReference": {
+      // A file has it for its links. In a message it may be all there is.
+      const url = ctx.message && childOfType(node, "URL");
+      return url ? (
+        <p key={key}>
+          {source.slice(node.from, url.from)}
+          {bareAddress(text(source, url), ctx)}
+          {source.slice(url.to, node.to)}
+        </p>
+      ) : null;
+    }
     case "Table":
       return (
-        <table key={key}>
-          <tbody>{inner()}</tbody>
-        </table>
+        <div key={key} className={ctx.message && "overflow-x-auto"}>
+          <table>
+            <tbody>{inner()}</tbody>
+          </table>
+        </div>
       );
     case "TableHeader":
       return <tr key={key}>{renderCells(source, node, ctx, "th")}</tr>;
@@ -476,9 +609,10 @@ function render(source: string, node: SyntaxNode, ctx: Context): ReactNode {
     case "TableCell":
       return <td key={key}>{inner()}</td>;
     case "Autolink":
-      return bareAddress(text(source, node).replace(/^<|>$/g, ""), key);
+      return bareAddress(text(source, node).replace(/^<|>$/g, ""), ctx, text(source, node));
     case "Entity":
-      return entity(text(source, node));
+      // In a message it is what was typed.
+      return ctx.message ? text(source, node) : entity(text(source, node));
     case "Escape":
       return text(source, node).slice(1);
     case "HTMLBlock":
@@ -505,16 +639,30 @@ function renderCells(source: string, row: SyntaxNode, ctx: Context, Tag: "th" | 
   return cells;
 }
 
-export function renderMarkdown(file: string, place: MarkdownPlace = {}): ReactNode {
+function renderTree(
+  file: string,
+  read: typeof gfm,
+  how: MarkdownPlace & { message?: MessageParts },
+): ReactNode {
   // The parser reads lines that end in "\n"; a file from Windows is the same page.
   const source = withPlainBreaks(file);
-  const tree = gfm.parse(source);
+  const tree = read.parse(source);
   return render(source, tree.topNode, {
-    ...place,
+    ...how,
     key: { n: 0 },
+    depth: 0,
     references: referencesIn(source, tree),
     headings: new Map(),
   });
+}
+
+export function renderMarkdown(file: string, place: MarkdownPlace = {}): ReactNode {
+  return renderTree(file, gfm, place);
+}
+
+/** What somebody said in a chat, as they wrote it: the same tree and the same rules, in one piece. */
+export function renderMessage(source: string, message: MessageParts): ReactNode {
+  return renderTree(source, chat, { message });
 }
 
 /** `onOpenPath` and `image` have to stay the same between renders, or the page is parsed again. */

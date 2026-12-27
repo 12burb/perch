@@ -747,6 +747,78 @@ describe.skipIf(!rootOnLinux)(
   },
 );
 
+describe.skipIf(!rootOnLinux)(
+  "whose a port is, on a hosted runner (ADR-0209; root on Linux only)",
+  () => {
+    let dir = "";
+    beforeAll(() => {
+      dir = mkdtempSync(join(tmpdir(), "perch-hosted-ports-"));
+      chmodSync(dir, 0o755);
+      const at = (path: string) => JSON.stringify(join(import.meta.dir, path));
+      writeFileSync(
+        join(dir, "runner.ts"),
+        `import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { asUser, Isolation, useIsolation } from ${at("../src/identity.ts")};
+import { PortTable } from ${at("../src/ports.ts")};
+const [dir = "", passwd = "", workspace = "", project = "", ...members] = process.argv.slice(2);
+const root = join(dir, "projects");
+const homes = { homesRoot: join(dir, "homes"), passwd };
+const iso = new Isolation({ ...homes, sharedHome: join(dir, "shared"), gitHome: join(dir, "git") });
+iso.start(root);
+useIsolation(iso);
+iso.prepareWorkspaceDir(join(root, workspace));
+iso.prepareProjectDir(join(root, workspace, project));
+const table = new PortTable({ root });
+const said = [];
+for (const cwd of [join(root, workspace, project), dir]) {
+  for (const member of members) {
+    const run = asUser(member, [process.execPath, ${at("fixtures/dev-server.ts")}, "--listen"], { PATH: process.env.PATH ?? "" }, cwd);
+    const proc = Bun.spawn(run.argv, { env: run.env, cwd, stdout: "pipe", stderr: "inherit" });
+    const line = new TextDecoder().decode((await proc.stdout.getReader().read()).value);
+    const found = await table.find(Number(/port (\\d+)/.exec(line)?.[1]));
+    said.push({ seen: found?.pid === proc.pid, owner: found?.owner });
+    proc.kill();
+    await proc.exited;
+  }
+}
+console.log(JSON.stringify({ said, uid: process.getuid?.() }));
+process.exit(0);
+`,
+      );
+    });
+    afterAll(() => removeTree(dir));
+
+    test("root in a container may not look into a member's process, and asks as the member", async () => {
+      const passwd = join(dir, "passwd");
+      copyFileSync("/etc/passwd", passwd);
+      // Docker gives a container's root no CAP_SYS_PTRACE, which this one may well have.
+      const asDocker = ["setpriv", "--bounding-set=-sys_ptrace", "--inh-caps=-sys_ptrace", "--"];
+      const looked = run(
+        [
+          ...asDocker,
+          process.execPath,
+          join(dir, "runner.ts"),
+          dir,
+          passwd,
+          WS,
+          PROJECT,
+          ALICE,
+          BOB,
+        ],
+        { PATH, HOME: dir },
+      );
+      expect(looked.exitCode, looked.stderr).toBe(0);
+      const mine = { seen: true, owner: { workspace_id: WS, project: PROJECT } };
+      const nobodys = { seen: true, owner: null };
+      expect(JSON.parse(looked.stdout.trim().split("\n").at(-1) ?? "")).toEqual({
+        said: [mine, mine, nobodys, nobodys],
+        uid: 0,
+      });
+    }, 60_000);
+  },
+);
+
 describe.skipIf(rootOnLinux)("members on a hosted runner (root on Linux only)", () => {
   test("skipped: switching uids needs a root test process on Linux; there every test above runs", () => {
     expect(rootOnLinux).toBe(false);

@@ -225,9 +225,14 @@ may run serves none.
 
 From there a page cannot read anything of Perch's, change anything as the viewer, or open a socket to
 Perch. The session cookie does travel to another port of the same host, and all it does there is let a
-member see the preview. It is never passed on to the dev server.
+member see the preview. It is never passed on to the dev server, and neither is a Perch token, the ticket
+a member is let in with or the token of a share link ([previews.md](previews.md#what-the-dev-server-sees-and-what-comes-back)).
+Somebody who is not let in is not told whether there is such a workspace.
 
-Two limits remain, and where previews are put decides how far they go:
+A preview reaches what one of the workspace's projects is serving, as far as the runner can tell whose a
+port is, and never a port of Perch's own (ADR-0209).
+
+Three limits remain, and where previews are put decides how far they go:
 
 - **Cookies belong to a host, not to a port, and a page may set them for a parent domain too.** Perch
   drops cookies by its own names from what a dev server answers, but a page's own script can still set
@@ -236,6 +241,10 @@ Two limits remain, and where previews are put decides how far they go:
   scripts have no access to. It could put a session of its author's own in front of the viewer's, who
   would then be using the author's account without having signed in to it. Over https the names begin
   with `__Secure-`, which keeps out pages on plain http and not a preview that is on https as well.
+- **A browser sends a preview every cookie it has for that host.** Perch takes its own off and passes the
+  rest on, because it cannot tell the previewed app's from those of other software on the same host, or
+  under the same parent domain, a company's single sign-on say. The dev server gets those as any server
+  at that name would.
 - **Path previews share one origin with each other.** A page in one can reach the other previews that
   its viewer may open, those of their other workspaces included.
 

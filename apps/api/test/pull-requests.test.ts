@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
+import { updateSession } from "../src/repos/sessions.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { generateAppKey, type StandInGitHub, startStandInGitHub } from "./fixtures/github.ts";
@@ -32,6 +33,8 @@ let project = "";
 let connection = "";
 
 const BRANCH = "perch/answer";
+/** Longer than any engine here takes over an event, and short enough to wait out. */
+const SILENCE_MS = 3_000;
 
 /** It writes into the checkout it was given, which for this session is the branch's worktree. */
 const fixer = new FakeEngine({
@@ -61,6 +64,15 @@ const fixer = new FakeEngine({
   },
 });
 
+/** It writes and then stops on a permission, so there is a round to stop. */
+const holder = new FakeEngine({
+  id: "holder",
+  script: (_turn, context) => {
+    writeFileSync(join(worktree(context.params.worktree ?? ""), "answer.txt"), "half of it\n");
+    return [{ type: "permission", id: "hold", tool: "fs.write", args: {} }, { type: "done" }];
+  },
+});
+
 function checkout(): string {
   return join(projectsDir, ws, project);
 }
@@ -86,7 +98,7 @@ function git(cwd: string, ...args: string[]): string {
 beforeAll(async () => {
   github = await startStandInGitHub({ files: { "answer.txt": "?\n", "README.md": "# it\n" } });
   appKeyPem = await generateAppKey();
-  booted = await bootTestApp({}, { engines: [fixer], sessions: { silenceMs: 60_000 } });
+  booted = await bootTestApp({}, { engines: [fixer, holder], sessions: { silenceMs: SILENCE_MS } });
   projectsDir = mkdtempSync(join(tmpdir(), "perch-prs-"));
   booted.runners.attach(createInProcessRunner({ projectsDir, portsIntervalMs: 0 }));
   running = serve(booted, { port: 0, hostname: "127.0.0.1" });
@@ -124,6 +136,26 @@ async function until(check: () => boolean | Promise<boolean>, ms = 60_000): Prom
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error("it never happened");
+}
+
+type SessionBody = { status: string; status_message: string | null };
+
+async function sessionOf(id: string): Promise<SessionBody> {
+  return ((await call(`/api/sessions/${id}`)) as { body: SessionBody }).body;
+}
+
+/** The session, once its round and what follows it are over. */
+async function untilOver(id: string): Promise<SessionBody> {
+  await until(async () => ["ended", "error"].includes((await sessionOf(id)).status));
+  return sessionOf(id);
+}
+
+/** The button: hands a pull request's review to the agent. */
+async function address(number = 7, engine = "fixer") {
+  return (await call(`/api/workspaces/${ws}/projects/${project}/pull-requests/${number}/address`, {
+    method: "POST",
+    json: { connection_id: connection, engine },
+  })) as { status: number; text: string; body: { session_id: string } };
 }
 
 describe("the Pull Requests page (task 3.20)", () => {
@@ -297,24 +329,199 @@ describe("the Pull Requests page (task 3.20)", () => {
     // The review body rides along; the approval does not, because it asked for nothing.
     expect(turn).toContain("Nearly.");
 
-    // It worked on the pull request's own branch, in a worktree of its own.
-    await until(() => readFileSync(join(worktree(BRANCH), "answer.txt"), "utf8").trim() === "42");
+    // It worked on the pull request's own branch, in a worktree of its own (`fixer` writes there).
+    // The push is the answer, and nobody had to make it: when the session is over, what the agent
+    // wrote is committed by whoever asked, and is on the branch the pull request is for.
+    const over = await untilOver(asked.body.session_id);
+    expect(over).toMatchObject({ status: "ended", status_message: `Pushed to ${BRANCH}.` });
+    expect(git(github.bare, "show", `${BRANCH}:answer.txt`).trim()).toBe("42");
+    expect(git(github.bare, "log", "-1", "--format=%an: %s", BRANCH).trim()).toBe(
+      "Robin: Address the review on #7",
+    );
+    // Not as another pull request, and the transcript says that it went.
+    expect(github.seen.some((one) => one.path.endsWith("/pulls") && one.method === "POST")).toBe(
+      false,
+    );
+    const after = (await call(`/api/sessions/${asked.body.session_id}/events`)) as {
+      body: { events: { event: { type: string; output?: string } }[] };
+    };
+    expect(after.body.events.map((one) => one.event.output)).toContain(`Pushed to ${BRANCH}.`);
 
-    // The push is the answer: what it wrote, committed on the branch and sent to the remote.
-    git(worktree(BRANCH), "commit", "-am", "42");
-    const pushed = await call(`/api/workspaces/${ws}/projects/${project}/git/push`, {
-      method: "POST",
-      json: { branch: BRANCH, connection_id: connection },
-    });
-    expect(pushed.status, pushed.text).toBe(200);
+    // Its directory went with it: git checks a branch out once, and it is somebody's own branch.
+    expect(existsSync(worktree(BRANCH))).toBe(false);
+    git(checkout(), "checkout", "-q", BRANCH);
+    const mine = await address();
+    expect(mine.status, mine.text).toBe(409);
+    expect(mine.text).toContain(`${BRANCH} is checked out in the project's own directory`);
+    git(checkout(), "checkout", "-q", "main");
 
-    // And the remote really has it, on the branch the pull request is for.
-    const onTheRemote = execFileSync("git", ["show", `${BRANCH}:answer.txt`], {
-      cwd: github.bare,
-      encoding: "utf8",
+    // One agent at a time on a branch: what another has half done there is not this answer's.
+    await updateSession(booted.db.db, asked.body.session_id, { status: "running" });
+    const busy = await address();
+    expect(busy.status, busy.text).toBe(409);
+    expect(busy.text).toContain(`working on ${BRANCH} already`);
+    await updateSession(booted.db.db, asked.body.session_id, { status: "ended" });
+
+    // Asked again with nothing left to change, it pushes nothing and says so.
+    const again = await address();
+    expect(again.status, again.text).toBe(201);
+    expect(await untilOver(again.body.session_id)).toMatchObject({
+      status: "ended",
+      status_message: "The agent changed nothing, so nothing was pushed.",
     });
-    expect(onTheRemote.trim()).toBe("42");
   }, 300_000);
+
+  test("an answer that cannot be pushed says why, and the next turn tries again", async () => {
+    const seven = github.pulls.get(7);
+    if (!seven) throw new Error("no pull request 7");
+    github.pulls.set(7, {
+      ...seven,
+      comments: [{ id: 12, path: "answer.txt", line: 1, body: "it should be 43", author: "wren" }],
+    });
+    const protect = (yaml: string) =>
+      call(`/api/workspaces/${ws}/policy`, { method: "PUT", json: { yaml } });
+    const yaml = `version: 1\ngit:\n  protectedBranches: ["${BRANCH}"]\n`;
+    expect((await protect(yaml)).status).toBe(200);
+    let sessionId = "";
+    try {
+      sessionId = (await address()).body.session_id;
+      const refused = await untilOver(sessionId);
+      expect(refused.status).toBe("error");
+      expect(refused.status_message).toContain("The answer to #7 was not pushed");
+      expect(refused.status_message).toContain(BRANCH);
+    } finally {
+      await protect("");
+    }
+    expect(git(github.bare, "show", `${BRANCH}:answer.txt`).trim()).toBe("42");
+    // The work is committed where it was done; one more word in the session sends it.
+    const more = await call(`/api/sessions/${sessionId}/turns`, {
+      method: "POST",
+      json: { text: "it should be 43, and it may go now" },
+    });
+    expect(more.status, more.text).toBe(202);
+    await until(async () => (await sessionOf(sessionId)).status === "ended");
+    expect(git(github.bare, "show", `${BRANCH}:answer.txt`).trim()).toBe("43");
+  }, 120_000);
+
+  test("an answer on its way is nobody's silence, and nobody else's turn", async () => {
+    const seven = github.pulls.get(7);
+    if (!seven) throw new Error("no pull request 7");
+    github.pulls.set(7, {
+      ...seven,
+      comments: [{ id: 13, path: "answer.txt", line: 1, body: "it should be 44", author: "wren" }],
+    });
+    const link = booted.runners.list()[0]?.link;
+    if (!link) throw new Error("no runner attached");
+    const real = link.call;
+    const pushing = Promise.withResolvers<void>();
+    const go = Promise.withResolvers<void>();
+    link.call = async (method, params, options) => {
+      if (method === "git.push") {
+        pushing.resolve();
+        await go.promise;
+      }
+      return await real(method, params, options);
+    };
+    const stopped: string[] = [];
+    const cancel = fixer.cancel.bind(fixer);
+    fixer.cancel = async (id) => {
+      stopped.push(id);
+      await cancel(id);
+    };
+    try {
+      // Pressed twice at once, which is one agent.
+      const both = await Promise.all([address(), address()]);
+      expect(both.map((one) => one.status).sort()).toEqual([201, 409]);
+      const asked = both.find((one) => one.status === 201);
+      if (!asked) throw new Error("nobody was asked");
+      await pushing.promise;
+      const busy = await address();
+      expect(busy.status, busy.text).toBe(409);
+      expect(busy.text).toContain(`working on ${BRANCH} already`);
+      // As long as a project's checks and a push may take, the engine has nothing more to say.
+      await Bun.sleep(SILENCE_MS + 1_000);
+      expect(stopped).toEqual([]);
+      go.resolve();
+      expect(await untilOver(asked.body.session_id)).toMatchObject({
+        status: "ended",
+        status_message: `Pushed to ${BRANCH}.`,
+      });
+      expect(git(github.bare, "show", `${BRANCH}:answer.txt`).trim()).toBe("44");
+    } finally {
+      go.resolve();
+      link.call = real;
+      fixer.cancel = cancel;
+    }
+  }, 120_000);
+
+  test("an agent that is stopped has not answered", async () => {
+    const asked = await address(7, "holder");
+    expect(asked.status, asked.text).toBe(201);
+    const id = asked.body.session_id;
+    await until(async () => (await sessionOf(id)).status === "needs_you");
+    expect((await call(`/api/sessions/${id}/cancel`, { method: "POST" })).status).toBe(200);
+    expect(await untilOver(id)).toEqual(
+      expect.objectContaining({ status: "ended", status_message: null }),
+    );
+    // What it had written is where it wrote it, for whoever asks next.
+    expect(git(worktree(BRANCH), "status", "--porcelain").trim()).toBe("M answer.txt");
+    expect(git(github.bare, "show", `${BRANCH}:answer.txt`).trim()).toBe("44");
+  }, 120_000);
+
+  test("a pull request from a fork is refused, whatever its branch is called", async () => {
+    // Somebody's `topic` in a fork, and a branch of the same name here that has nothing to do with it.
+    git(checkout(), "branch", "topic");
+    const sessions = async () =>
+      (
+        (await call(`/api/workspaces/${ws}/projects/${project}/sessions`)) as {
+          body: { sessions: unknown[] };
+        }
+      ).body.sessions.length;
+    const before = await sessions();
+    for (const [from, reason] of [
+      ["someone/r", "comes from someone/r"],
+      [null, "is gone"],
+    ] as const) {
+      github.pulls.set(12, {
+        number: 12,
+        title: "From a fork",
+        branch: "topic",
+        sha: "0".repeat(40),
+        from,
+        comments: [{ id: 41, path: "README.md", line: 1, body: "please", author: "wren" }],
+      });
+      const refused = await address(12);
+      expect(refused.status, refused.text).toBe(422);
+      expect(refused.text).toContain(reason);
+    }
+    expect(await sessions()).toBe(before);
+    // The repository's own name may be spelled in either case.
+    github.pulls.set(12, {
+      number: 12,
+      title: "Not from a fork",
+      branch: "topic",
+      sha: "0".repeat(40),
+      from: "O/R",
+      comments: [{ id: 41, path: "README.md", line: 1, body: "should be 1", author: "wren" }],
+    });
+    const taken = await address(12);
+    expect(taken.status, taken.text).toBe(201);
+    await untilOver(taken.body.session_id);
+    // Nor is one of a repository that has been renamed since the project was told of it.
+    github.pulls.set(12, {
+      number: 12,
+      title: "Not from a fork either",
+      branch: "topic",
+      sha: "0".repeat(40),
+      from: "o/renamed",
+      into: "o/renamed",
+      comments: [{ id: 41, path: "README.md", line: 1, body: "should be 2", author: "wren" }],
+    });
+    const renamed = await address(12);
+    expect(renamed.status, renamed.text).toBe(201);
+    await untilOver(renamed.body.session_id);
+    github.pulls.delete(12);
+  }, 120_000);
 
   test("a protected branch is refused as the branch that would be pushed, by every way to push", async () => {
     const checkout = join(projectsDir, ws, project);
