@@ -18,12 +18,13 @@ scope say what went wrong too.
 Turning a phone on its side, or drawing a window narrower, keeps everything you have typed, in the page, the
 panel and the drawer.
 
-A change you accepted in a session's review is a new one when the agent writes it again, and "Reject all"
-no longer passes it by. The Git panel shows what preflight found, for a push that went anyway and for one that
+A change you accepted in a session's review is a new one when the agent writes it again, and "Reject all" no
+longer passes it by. The Git panel shows what preflight found, for a push that went anyway and for one that
 did not. The Pull requests tab shows who has reviewed and what they said, reads every check and comment
-instead of the first thirty or hundred, and puts the checks that failed first. A deploy's card in a channel
-goes on to Ready or Failed on its own, also when nobody has the Deploy tab open, and the tab still has the
-deploy when you come back to it.
+instead of the first thirty or hundred, and puts the checks that failed first. An agent that is asked to
+address a very long review is given the newest 100 KB of it. A deploy's card in a channel goes on to Ready or
+Failed on its own, also when nobody has the Deploy tab open, and the tab still has the deploy when you come
+back to it.
 
 In the Database tab a statement the database refused says why instead of showing an empty table, results from
 Supabase are shown (before, every query there seemed to find nothing), JSON reads as JSON, a NULL is not an

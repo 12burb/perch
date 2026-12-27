@@ -114,7 +114,8 @@ changes that does not say what to change is not a request.
 
 **Ask the agent to address it** starts a session on the pull request's own branch, in a worktree of
 its own, opens it in the panel, and says so under the button; the first turn is the review — every comment with its file and line, plus what the
-reviewers said, in the order they said it. It ends:
+reviewers said, in the order they said it. Of a review of more than 100 KB it is the newest part, and it says so.
+It ends:
 
 > Change the code to answer them. Do not reply in the pull request; the push is the answer, and Perch
 > makes it when you are done.
