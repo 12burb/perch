@@ -79,6 +79,13 @@ describe("triggers (task 2.6)", () => {
     expect(firesOn(hooked, push)?.on).toBe("webhook");
   });
 
+  test("a webhook trigger names an event as the provider does, colons and all", () => {
+    const wren = bot({ triggers: [{ on: "webhook", match: "jira:jira:issue_updated" }] });
+    const said = { kind: "webhook" as const, channelId: "c1", provider: "jira" };
+    expect(firesOn(wren, { ...said, event: "jira:issue_updated" })?.on).toBe("webhook");
+    expect(firesOn(wren, { ...said, event: "jira:issue_created" })).toBeNull();
+  });
+
   test("dm fires in a conversation, not in a room", () => {
     const wren = bot({ triggers: [{ on: "dm" }] });
     expect(firesOn(wren, said("hello", { channelType: "dm" }))?.on).toBe("dm");

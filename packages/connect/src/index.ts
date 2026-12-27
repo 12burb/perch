@@ -41,7 +41,6 @@ export {
   apiBaseOf,
   type DbManifest,
   gitOriginsOf,
-  keyIsTheProviders,
   lanesOf,
   type Manifest,
   ManifestError,
@@ -50,6 +49,7 @@ export {
   parseManifest,
   SIGNATURE_KINDS,
   type SignatureKind,
+  secretIsTheProviders,
   tokenHeaders,
   type WebhookScheme,
 } from "./manifest.ts";
@@ -83,8 +83,12 @@ export {
 export {
   type Delivery,
   ed25519Keypair,
+  type OpenedDelivery,
+  openDelivery,
+  readProviderSecret,
   signDelivery,
   type Verdict,
+  valueAt,
   verifyDelivery,
   webhookSecret,
 } from "./webhooks.ts";

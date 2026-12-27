@@ -39,3 +39,5 @@ webhook:
   prefix: "sha256="
   encoding: hex
   signed: "{body}"
+  id_header: x-atlassian-webhook-identifier
+  event_path: webhookEvent

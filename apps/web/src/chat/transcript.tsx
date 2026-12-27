@@ -1821,7 +1821,7 @@ function WebhookCard(props: { block: Record<string, unknown> }) {
     >
       <div className="flex flex-wrap items-center gap-2">
         <Badge>{provider}</Badge>
-        <span className="text-sm text-fg-muted">{event}</span>
+        {event === title ? null : <span className="text-sm text-fg-muted">{event}</span>}
         <span className="font-medium">{title}</span>
       </div>
       {text ? <p className="whitespace-pre-wrap break-words text-sm">{text}</p> : null}

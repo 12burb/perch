@@ -79,7 +79,7 @@ function base64url(bytes: Uint8Array): string {
     .replace(/=+$/, "");
 }
 
-function unbase64url(value: string): Uint8Array | null {
+function unbase64url(value: string): Uint8Array<ArrayBuffer> | null {
   try {
     const padded = value.replace(/-/g, "+").replace(/_/g, "/");
     const binary = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
@@ -121,15 +121,27 @@ function offered(raw: string, prefix: string): string[] {
     .filter(Boolean);
 }
 
-/** The HMAC this scheme would put in its header, for the bytes it says it signs. */
-async function mac(scheme: WebhookScheme, signed: string, secret: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
+type Signing = Pick<Manifest, "webhook_signature" | "webhook">;
+
+/** The bytes a scheme signs with, or null for a secret that is not one of this scheme's. */
+function keyBytes(scheme: WebhookScheme, secret: string): Uint8Array<ArrayBuffer> | null {
+  if (scheme.secret_encoding === "text") return new TextEncoder().encode(secret);
+  const { secret_prefix: prefix } = scheme;
+  const encoded = secret.startsWith(prefix) ? secret.slice(prefix.length) : secret;
+  if (!/^[A-Za-z0-9+/_-]+=*$/.test(encoded)) return null;
+  return unbase64url(encoded.replace(/=+$/, ""));
+}
+
+/**
+ * The HMAC this scheme would put in its header, for the bytes it says it signs, or null when the
+ * secret is no key for it.
+ */
+async function mac(manifest: Signing, signed: string, secret: string): Promise<string | null> {
+  const scheme = manifest.webhook;
+  const bytes = keyBytes(scheme, secret);
+  if (!bytes || bytes.length === 0) return null;
+  const hash = manifest.webhook_signature === "hmac_sha1" ? "SHA-1" : "SHA-256";
+  const key = await crypto.subtle.importKey("raw", bytes, { name: "HMAC", hash }, false, ["sign"]);
   return encode(
     await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(signed)),
     scheme.encoding,
@@ -173,7 +185,7 @@ function signedText(
  * Ed25519 provider signs with a private key and Perch holds only the public half (task 3.25).
  */
 export async function signDelivery(input: {
-  manifest: Pick<Manifest, "webhook_signature" | "webhook">;
+  manifest: Signing;
   headers: Headers | Record<string, string>;
   body: string;
   secret: string;
@@ -191,7 +203,9 @@ export async function signDelivery(input: {
   if (input.manifest.webhook_signature === "jws_hs256") {
     return `${scheme.prefix}${await jws(input.body, input.secret)}`;
   }
-  return `${scheme.prefix}${await mac(scheme, signed, input.secret)}`;
+  const signature = await mac(input.manifest, signed, input.secret);
+  if (signature === null) throw new Error("that secret is not one this scheme signs with");
+  return `${scheme.prefix}${signature}`;
 }
 
 /** Netlify's compact JWS: `{alg: HS256}` over `{iss, sha256}`, where the sha256 is the body's. */
@@ -213,11 +227,11 @@ async function jws(body: string, secret: string): Promise<string> {
 }
 
 /**
- * Whether this delivery is really from this provider. `secret` is the one Perch generated when the
- * webhook was made and the person pasted into the provider.
+ * Whether this delivery is really from this provider. `secret` is the one the endpoint was made with:
+ * Perch's, pasted into the provider, or the provider's own, pasted into Perch.
  */
 export async function verifyDelivery(input: {
-  manifest: Pick<Manifest, "webhook_signature" | "webhook">;
+  manifest: Signing;
   headers: Headers | Record<string, string>;
   /** The raw body, exactly as it arrived: a re-serialized one is a different body. */
   body: string;
@@ -290,11 +304,116 @@ export async function verifyDelivery(input: {
     return { ok: false, reason: "that signature is not this instance's" };
   }
 
-  const mine = await mac(scheme, signed, input.secret);
-  if (!candidates.some((one) => same(one.toLowerCase(), mine.toLowerCase()))) {
+  const mine = await mac(input.manifest, signed, input.secret);
+  if (mine === null) return { ok: false, reason: "this endpoint has no usable secret" };
+  // Hex is the same in either case; base64 is not, and its case is part of the signature.
+  const read = (one: string) => (scheme.encoding === "hex" ? one.toLowerCase() : one);
+  if (!candidates.some((one) => same(read(one), mine))) {
     return { ok: false, reason: "that signature is not this instance's" };
   }
   return { ok: true, delivery };
+}
+
+/** What a delivery says, read once it is known whose it is. */
+export type OpenedDelivery = {
+  delivery: Delivery;
+  /** The JSON object in it, or null when there is none to read. */
+  payload: Record<string, unknown> | null;
+  /** The value to answer with, when this is the provider asking whether the endpoint is ours. */
+  challenge: string | null;
+};
+
+/**
+ * Reads a verified delivery: its payload, and its id and event out of the body where the provider
+ * names them there rather than in a header. GitHub can also send the JSON as the `payload` field of
+ * a form, which is what a repository's webhook does until somebody changes its content type.
+ */
+export function openDelivery(input: {
+  manifest: Pick<Manifest, "webhook">;
+  headers: Headers | Record<string, string>;
+  body: string;
+  delivery: Delivery;
+}): OpenedDelivery {
+  const scheme = input.manifest.webhook;
+  const type = header(input.headers, "content-type") ?? "";
+  const form = /^application\/x-www-form-urlencoded\b/i.test(type.trim());
+  const payload = jsonObject(
+    form ? (new URLSearchParams(input.body).get("payload") ?? "") : input.body,
+  );
+  const event = input.delivery.event ?? named(payload, scheme.event_path);
+  const asked = scheme.challenge && event === scheme.challenge.event ? scheme.challenge.path : null;
+  const value = asked && payload ? valueAt(payload, asked) : null;
+  return {
+    delivery: { id: input.delivery.id ?? named(payload, scheme.id_path), event },
+    payload,
+    challenge: typeof value === "string" ? value.slice(0, 1_000) : null,
+  };
+}
+
+function jsonObject(text: string): Record<string, unknown> | null {
+  try {
+    const value = JSON.parse(text) as unknown;
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What is at a dotted path, or undefined. */
+export function valueAt(payload: Record<string, unknown>, path: string): unknown {
+  let here: unknown = payload;
+  for (const key of path.split(".")) {
+    if (!here || typeof here !== "object" || !Object.hasOwn(here, key)) return undefined;
+    here = (here as Record<string, unknown>)[key];
+  }
+  return here;
+}
+
+/** The first of these paths with a name or a number at it, as text that can be stored and shown. */
+function named(
+  payload: Record<string, unknown> | null,
+  paths: string | string[] | undefined,
+): string | null {
+  if (!payload || !paths) return null;
+  for (const path of [paths].flat()) {
+    const value = valueAt(payload, path);
+    if (typeof value !== "string" && typeof value !== "number") continue;
+    const text = String(value)
+      .replace(/\p{Cc}|\p{Surrogate}/gu, "")
+      .slice(0, 200);
+    if (text) return text;
+  }
+  return null;
+}
+
+/**
+ * A provider's own secret as somebody pasted it, ready to keep, or what is wrong with it. Only what
+ * could never verify anything is refused: a secret that is merely the wrong one looks like any other.
+ */
+export function readProviderSecret(
+  manifest: Signing & Pick<Manifest, "name">,
+  pasted: string,
+): { ok: true; secret: string } | { ok: false; reason: string } {
+  const secret = pasted.trim();
+  const { webhook: scheme, name } = manifest;
+  if (manifest.webhook_signature === "ed25519") {
+    // The public half of the provider's key: 32 bytes of hex, or it is not one.
+    return /^[0-9a-fA-F]{64}$/.test(secret)
+      ? { ok: true, secret: secret.toLowerCase() }
+      : {
+          ok: false,
+          reason: `${name} signs with a key of its own: paste its public key (64 hex characters)`,
+        };
+  }
+  const usable = secret && !/\s/.test(secret) && (keyBytes(scheme, secret)?.length ?? 0) > 0;
+  if (usable) return { ok: true, secret };
+  const hint = scheme.secret_hint ?? "its signing secret";
+  return {
+    ok: false,
+    reason: `${name} makes the secret it signs with, so paste that one into Perch: ${hint}`,
+  };
 }
 
 /** Whether this compact JWS was signed with the secret and is about this body. */

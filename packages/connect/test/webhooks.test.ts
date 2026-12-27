@@ -1,8 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest } from "../src/manifest.ts";
-import { ed25519Keypair, signDelivery, verifyDelivery, webhookSecret } from "../src/webhooks.ts";
+import {
+  ed25519Keypair,
+  openDelivery,
+  readProviderSecret,
+  signDelivery,
+  verifyDelivery,
+  webhookSecret,
+} from "../src/webhooks.ts";
 
 /**
  * Task 3.4 (spec §3.5): whether a delivery is really from the provider. The signatures here are
@@ -81,52 +89,140 @@ describe("a GitHub delivery", () => {
 });
 
 describe("a Vercel delivery", () => {
-  test("is a bare hex signature over the body", async () => {
+  test("is a bare hex SHA-1 signature over the body, which names the event", async () => {
     const vercel = manifest("vercel");
-    const verdict = await verifyDelivery({
+    const body = JSON.stringify({ id: "evt_1", type: "deployment.succeeded", payload: {} });
+    const headers = { "x-vercel-signature": createHmac("sha1", SECRET).update(body).digest("hex") };
+    const verdict = await verifyDelivery({ manifest: vercel, headers, body, secret: SECRET });
+    expect(verdict).toEqual({ ok: true, delivery: { id: null, event: null } });
+    if (!verdict.ok) return;
+    const opened = openDelivery({ manifest: vercel, headers, body, delivery: verdict.delivery });
+    expect(opened.delivery).toEqual({ id: "evt_1", event: "deployment.succeeded" });
+    // The newer hash is not what Vercel sends.
+    const other = await verifyDelivery({
       manifest: vercel,
-      headers: {
-        "x-vercel-signature": await hmac(SECRET, BODY, "hex"),
-        "x-vercel-id": "v-1",
-        "x-vercel-event": "deployment.succeeded",
-      },
-      body: BODY,
+      headers: { "x-vercel-signature": await hmac(SECRET, body, "hex") },
+      body,
       secret: SECRET,
     });
-    expect(verdict).toEqual({
-      ok: true,
-      delivery: { id: "v-1", event: "deployment.succeeded" },
+    expect(other.ok).toBe(false);
+  });
+});
+
+/**
+ * The examples these providers publish: Svix's, Slack's and GitHub's from their documentation, and
+ * Stripe's from the README of its SDK, signed by that SDK. The secret goes in as it is shown.
+ */
+describe("a provider's own documented example", () => {
+  const EXAMPLES: {
+    id: string;
+    secret: string;
+    at: number;
+    headers: Record<string, string>;
+    body: string;
+  }[] = [
+    {
+      id: "clerk",
+      secret: "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw",
+      at: 1_614_265_330,
+      headers: {
+        "svix-id": "msg_p5jXN8AQM9LWM0D4loKWxJek",
+        "svix-timestamp": "1614265330",
+        "svix-signature": "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=",
+      },
+      body: '{"test": 2432232314}',
+    },
+    {
+      id: "slack",
+      secret: "8f742231b10e8888abcd99yyyzzz85a5",
+      at: 1_531_420_618,
+      headers: {
+        "x-slack-request-timestamp": "1531420618",
+        "x-slack-signature": "v0=a2114d57b48eac39b9ad189dd8316235a7b4a8d21a10bd27519666489c69b503",
+      },
+      body: "token=xyzz0WbapA4vBCDEFasx0q6G&team_id=T1DC2JH3J&team_domain=testteamnow&channel_id=G8PSS9T3V&channel_name=foobar&user_id=U2CERLKJA&user_name=roadrunner&command=%2Fwebhook-collect&text=&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2FT1DC2JH3J%2F397700885554%2F96rGlfmibIGlgcZRskXaIFfN&trigger_id=398738663015.47445629121.803a0bc887a14d10d2c447fce8b6703c",
+    },
+    {
+      id: "stripe",
+      secret: "whsec_test_secret",
+      at: 1_700_000_000,
+      headers: {
+        "stripe-signature":
+          "t=1700000000,v1=4f1cd7feda9826e746b7d482c4badebb657398df1099e1046364f6196a230150",
+      },
+      body: '{\n  "id": "evt_test_webhook",\n  "object": "event"\n}',
+    },
+    {
+      id: "github",
+      secret: "It's a Secret to Everybody",
+      at: 0,
+      headers: {
+        "x-hub-signature-256":
+          "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17",
+      },
+      body: "Hello, World!",
+    },
+  ];
+  for (const { id, secret, at, headers, body } of EXAMPLES) {
+    test(`${id}'s verifies, and with one byte changed it does not`, async () => {
+      const given = { manifest: manifest(id), headers, secret, now: at * 1000 };
+      expect((await verifyDelivery({ ...given, body })).ok).toBe(true);
+      expect((await verifyDelivery({ ...given, body: `${body} ` })).ok).toBe(false);
     });
+  }
+
+  test("each provider that makes its own secret says where to find it", () => {
+    for (const id of ["clerk", "discord", "heygen", "linear", "sentry", "slack", "stripe"]) {
+      expect(manifest(id).webhook, id).toMatchObject({ secret_from: "provider" });
+      expect(manifest(id).webhook.secret_hint, id).toBeTruthy();
+    }
+    expect(manifest("github").webhook.secret_from).toBe("perch");
+  });
+
+  test("a pasted secret that could never verify is refused, and says what is wanted", () => {
+    const clerk = manifest("clerk");
+    expect(readProviderSecret(clerk, " whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw\n")).toEqual({
+      ok: true,
+      secret: "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw",
+    });
+    for (const wrong of ["", "   ", "whsec_", "whsec_not base64", "sk_test_***"]) {
+      const read = readProviderSecret(clerk, wrong);
+      expect(read.ok, wrong).toBe(false);
+      if (!read.ok) expect(read.reason).toContain("Signing Secret");
+    }
+    expect(readProviderSecret(manifest("stripe"), "whsec_test").ok).toBe(true);
+    expect(readProviderSecret(manifest("stripe"), "two words").ok).toBe(false);
   });
 });
 
 describe("a Clerk delivery", () => {
-  const svix = async (at: number) => {
+  const KEY = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+  const svixSign = (signed: string) =>
+    createHmac("sha256", Buffer.from(KEY.slice("whsec_".length), "base64"))
+      .update(signed)
+      .digest("base64");
+  const svix = async (at: number, body = BODY) => {
     const clerk = manifest("clerk");
     const timestamp = String(Math.floor(at / 1000));
-    const signature = await hmac(SECRET, `msg_1.${timestamp}.${BODY}`, "base64");
     return {
       clerk,
       headers: {
         "svix-id": "msg_1",
         "svix-timestamp": timestamp,
-        "svix-signature": `v1,${signature}`,
-        "svix-event-type": "user.created",
+        "svix-signature": `v1,${svixSign(`msg_1.${timestamp}.${body}`)}`,
       },
     };
   };
 
   test("signs the id, the time and the body together", async () => {
     const now = Date.now();
-    const { clerk, headers } = await svix(now);
-    const verdict = await verifyDelivery({
-      manifest: clerk,
-      headers,
-      body: BODY,
-      secret: SECRET,
-      now,
-    });
-    expect(verdict).toEqual({ ok: true, delivery: { id: "msg_1", event: "user.created" } });
+    const body = JSON.stringify({ type: "user.created", data: { id: "user_1" } });
+    const { clerk, headers } = await svix(now, body);
+    const verdict = await verifyDelivery({ manifest: clerk, headers, body, secret: KEY, now });
+    expect(verdict).toEqual({ ok: true, delivery: { id: "msg_1", event: null } });
+    if (!verdict.ok) return;
+    const opened = openDelivery({ manifest: clerk, headers, body, delivery: verdict.delivery });
+    expect(opened.delivery).toEqual({ id: "msg_1", event: "user.created" });
   });
 
   test("is refused when it was signed too long ago to be a live delivery", async () => {
@@ -136,7 +232,7 @@ describe("a Clerk delivery", () => {
       manifest: clerk,
       headers,
       body: BODY,
-      secret: SECRET,
+      secret: KEY,
       now,
     });
     expect(verdict).toEqual({ ok: false, reason: "that delivery is too old" });
@@ -149,7 +245,7 @@ describe("a Clerk delivery", () => {
       manifest: clerk,
       headers: { ...headers, "svix-signature": `v1,not-it ${headers["svix-signature"].slice(3)}` },
       body: BODY,
-      secret: SECRET,
+      secret: KEY,
       now,
     });
     expect(verdict.ok).toBe(true);
@@ -158,29 +254,17 @@ describe("a Clerk delivery", () => {
   test("is taken when its body quotes the template's own placeholders", async () => {
     // A commit message or an issue can say `{id}` or `{timestamp}`; the body is signed as sent.
     const now = Date.now();
-    const clerk = manifest("clerk");
-    const timestamp = String(Math.floor(now / 1000));
     const body = JSON.stringify({ text: "fill in {id} at {timestamp} from {body}" });
-    const signature = await hmac(SECRET, `msg_1.${timestamp}.${body}`, "base64");
-    const verdict = await verifyDelivery({
-      manifest: clerk,
-      headers: {
-        "svix-id": "msg_1",
-        "svix-timestamp": timestamp,
-        "svix-signature": `v1,${signature}`,
-      },
-      body,
-      secret: SECRET,
-      now,
-    });
+    const { clerk, headers } = await svix(now, body);
+    const verdict = await verifyDelivery({ manifest: clerk, headers, body, secret: KEY, now });
     expect(verdict.ok).toBe(true);
     const signed = await signDelivery({
       manifest: clerk,
-      headers: { "svix-id": "msg_1", "svix-timestamp": timestamp },
+      headers: { "svix-id": "msg_1", "svix-timestamp": headers["svix-timestamp"] },
       body,
-      secret: SECRET,
+      secret: KEY,
     });
-    expect(signed).toBe(`v1,${signature}`);
+    expect(signed).toBe(headers["svix-signature"]);
   });
 });
 

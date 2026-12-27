@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import { ed25519Keypair, parseManifest, signDelivery } from "@perch/connect";
 import { MANIFESTS } from "@perch/connectors";
 import { sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { findUserByEmail } from "../src/repos/users.ts";
+import { insertMembership } from "../src/repos/workspaces.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -612,5 +615,305 @@ describe("what a delivery says is nobody's request (ADR-0198)", () => {
     const inbox = await call("/api/inbox?status=open");
     expect(inbox.status).toBe(200);
     expect(inbox.text).not.toContain("not-perch.example");
+  }, 60_000);
+});
+
+/**
+ * A provider that shows a signing secret of its own (Stripe, Slack, Clerk, Vercel, Linear, Sentry)
+ * has nowhere to paste one of Perch's, so its secret goes into Perch, and its event and id are read
+ * where it puts them (ADR-0221).
+ */
+describe("a provider that makes its own secret", () => {
+  type Card = { title: string; event: string; text?: string; url?: string; fields?: unknown[] };
+
+  const make = async (provider: string, key?: string) =>
+    (await call(`/api/workspaces/${ws}/webhooks`, {
+      method: "POST",
+      json: { provider, name: provider, channel_id: channelId, ...(key ? { key } : {}) },
+    })) as { status: number; text: string; body: { webhook: Id; secret: string | null } };
+
+  const post = async (
+    provider: string,
+    id: string,
+    body: string,
+    headers: Record<string, string>,
+  ) => {
+    const res = await fetch(`${base}/hooks/${provider}/${id}`, { method: "POST", headers, body });
+    return { status: res.status, body: (await res.json()) as { status?: string } };
+  };
+
+  const cards = async () =>
+    (
+      (await call(`/api/workspaces/${ws}/channels/${channelId}/messages?limit=100`)) as {
+        body: { messages: MessageRow[] };
+      }
+    ).body.messages
+      .map((one) => one.blocks[0] as unknown as Card & { type: string })
+      .filter((one) => one?.type === "webhook_card");
+
+  const stripe = (secret: string, body: string) => {
+    const at = Math.floor(Date.now() / 1000);
+    const v1 = createHmac("sha256", secret).update(`${at}.${body}`).digest("hex");
+    return { "stripe-signature": `t=${at},v1=${v1}` };
+  };
+
+  test("is wired up with that secret, and says so when it is missing", async () => {
+    for (const [provider, key] of [
+      ["stripe", "whsec_test"],
+      ["slack", "8f742231b10e8888abcd99yyyzzz85a5"],
+      ["clerk", "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"],
+      ["vercel", "a-secret-shown-once"],
+      ["linear", "lin_wh_abc"],
+      ["sentry", "the-client-secret"],
+    ] as const) {
+      const without = await make(provider);
+      expect(without.status, provider).toBe(422);
+      expect(without.text).toContain("paste that one into Perch");
+      const made = await make(provider, key);
+      expect(made.status, provider).toBe(201);
+      // It is the provider's, so there is nothing for Perch to show, and nothing shows it again.
+      expect(made.body.secret).toBeNull();
+      expect(made.text).not.toContain(key);
+      await call(`/api/workspaces/${ws}/webhooks/${made.body.webhook.id}`, { method: "DELETE" });
+    }
+  }, 60_000);
+
+  test("a Stripe event is a card named after it, once, and sets off the bot that waits for it", async () => {
+    const { webhook } = (await make("stripe", "whsec_test")).body;
+    const bot = (await call(`/api/workspaces/${ws}/bots`, {
+      method: "POST",
+      json: {
+        handle: "dunning",
+        name: "Dunning",
+        visibility: "workspace",
+        spec: {
+          persona: "You chase invoices.",
+          triggers: [{ on: "webhook", match: "stripe:invoice.payment_failed" }],
+          tools: [],
+        },
+      },
+    })) as { status: number; body: Id };
+    expect(bot.status).toBe(201);
+    await call(`/api/workspaces/${ws}/bots/${bot.body.id}/install`, {
+      method: "POST",
+      json: { channel_id: channelId },
+    });
+    const failed = JSON.stringify({
+      id: "evt_1",
+      type: "invoice.payment_failed",
+      data: { object: { id: "in_42" } },
+    });
+    expect(
+      (await post("stripe", webhook.id, failed, stripe("whsec_test", failed))).body.status,
+    ).toBe("posted");
+    const card = (await cards()).find((one) => one.event === "invoice.payment_failed");
+    expect(card).toMatchObject({
+      title: "invoice.payment_failed",
+      fields: [{ label: "id", value: "in_42" }],
+    });
+    // Sent again a second later it is signed anew, and is still the event it was.
+    const again = JSON.stringify({ ...JSON.parse(failed), pending_webhooks: 0 });
+    expect((await post("stripe", webhook.id, again, stripe("whsec_test", again))).body.status).toBe(
+      "duplicate",
+    );
+    // Another event of Stripe's is a card, and not the bot's business.
+    const paid = JSON.stringify({ id: "evt_2", type: "invoice.paid", data: { object: {} } });
+    expect((await post("stripe", webhook.id, paid, stripe("whsec_test", paid))).status).toBe(200);
+    await booted.bots.settled();
+    const runs = (await call(`/api/workspaces/${ws}/bots/${bot.body.id}/runs`)) as {
+      body: { runs: unknown[] };
+    };
+    expect(runs.body.runs).toHaveLength(1);
+    await call(`/api/workspaces/${ws}/bots/${bot.body.id}`, { method: "DELETE" });
+    expect((await post("stripe", webhook.id, paid, stripe("whsec_else", paid))).status).toBe(403);
+  }, 60_000);
+
+  test("Vercel's SHA-1 signature is taken, and its event read from the body", async () => {
+    const { webhook } = (await make("vercel", "a-secret-shown-once")).body;
+    const body = JSON.stringify({
+      id: "evt_v1",
+      type: "deployment.succeeded",
+      payload: {
+        target: "production",
+        deployment: { name: "nest-web" },
+        links: { deployment: "https://vercel.test/nest/abc" },
+      },
+    });
+    const signature = createHmac("sha1", "a-secret-shown-once").update(body).digest("hex");
+    const sent = await post("vercel", webhook.id, body, { "x-vercel-signature": signature });
+    expect(sent.body.status).toBe("posted");
+    expect((await cards()).find((one) => one.event === "deployment.succeeded")).toMatchObject({
+      title: "nest-web",
+      url: "https://vercel.test/nest/abc",
+      fields: [{ label: "target", value: "production" }],
+    });
+  }, 60_000);
+
+  test("Slack's question is answered with its challenge, for whoever signed it", async () => {
+    const key = "8f742231b10e8888abcd99yyyzzz85a5";
+    const { webhook } = (await make("slack", key)).body;
+    const signed = (body: string, secret = key) => {
+      const at = String(Math.floor(Date.now() / 1000));
+      const v0 = createHmac("sha256", secret).update(`v0:${at}:${body}`).digest("hex");
+      return { "x-slack-request-timestamp": at, "x-slack-signature": `v0=${v0}` };
+    };
+    const before = (await cards()).length;
+    const question = JSON.stringify({ type: "url_verification", challenge: "3eZbrw1aBm2rZgRN" });
+    const answered = await post("slack", webhook.id, question, signed(question));
+    expect(answered).toEqual({ status: 200, body: { challenge: "3eZbrw1aBm2rZgRN" } } as never);
+    expect((await post("slack", webhook.id, question, signed(question, "x"))).status).toBe(403);
+    expect(await cards()).toHaveLength(before);
+
+    const event = JSON.stringify({
+      type: "event_callback",
+      event_id: "Ev1",
+      event: { type: "app_mention", text: "ship it" },
+    });
+    expect((await post("slack", webhook.id, event, signed(event))).body.status).toBe("posted");
+    expect((await post("slack", webhook.id, event, signed(event))).body.status).toBe("duplicate");
+    expect((await cards()).find((one) => one.event === "app_mention")).toMatchObject({
+      title: "app_mention",
+      text: "ship it",
+    });
+  }, 60_000);
+
+  test("GitHub's form is read like its JSON, and what cannot be read is not called a push", async () => {
+    const made = await make("github");
+    const github = async (body: string, type: string, delivery: string) =>
+      await post("github", made.body.webhook.id, body, {
+        "content-type": type,
+        "x-github-event": "push",
+        "x-github-delivery": delivery,
+        "x-hub-signature-256": `sha256=${createHmac("sha256", made.body.secret ?? "")
+          .update(body)
+          .digest("hex")}`,
+      });
+    const form = new URLSearchParams({
+      payload: JSON.stringify({
+        ref: "refs/heads/formed",
+        commits: [{ message: "One" }, { message: "Two" }],
+      }),
+    }).toString();
+    expect((await github(form, "application/x-www-form-urlencoded", "f-1")).body.status).toBe(
+      "posted",
+    );
+    expect((await cards()).some((one) => one.title === "2 commits on formed")).toBe(true);
+
+    expect((await github("not json", "application/json", "f-2")).body.status).toBe("posted");
+    const all = await cards();
+    expect(all.filter((one) => one.title.startsWith("0 commits"))).toHaveLength(0);
+    expect(all.find((one) => one.title === "push")?.text).toContain("could not read");
+  }, 60_000);
+});
+
+describe("where a webhook's cards go, and what is read to get them there", () => {
+  test("a body is read only for an endpoint that is here, and no further than a delivery may be", async () => {
+    const made = (await call(`/api/workspaces/${ws}/webhooks`, {
+      method: "POST",
+      json: { provider: "github", name: "Bounded", channel_id: channelId },
+    })) as { body: { webhook: Id } };
+    const id = made.body.webhook.id;
+    // Sixty megabytes, if anybody asks for them.
+    const large = async (to: string, headers: Record<string, string>) => {
+      let sent = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent >= 60) return controller.close();
+          sent += 1;
+          controller.enqueue(new Uint8Array(1024 * 1024).fill(97));
+        },
+      });
+      const res = await booted.app.fetch(
+        new Request(`${base}/hooks/github/${to}`, { method: "POST", headers, body }),
+      );
+      return { status: res.status, sent };
+    };
+    const signature = { "x-hub-signature-256": "sha256=00" };
+    const nowhere = await large(crypto.randomUUID(), signature);
+    expect(nowhere.status).toBe(404);
+    const unsigned = await large(id, {});
+    expect(unsigned.status).toBe(403);
+    const signed = await large(id, signature);
+    expect(signed.status).toBe(422);
+    // A stream hands one chunk over before anybody reads it.
+    expect(Math.max(nowhere.sent, unsigned.sent)).toBeLessThanOrEqual(1);
+    expect(signed.sent).toBeLessThanOrEqual(4);
+    // One that says how big it is is not read at all.
+    const said = await large(id, { ...signature, "content-length": "5000000" });
+    expect(said).toMatchObject({ status: 422 });
+    expect(said.sent).toBeLessThanOrEqual(1);
+  }, 60_000);
+
+  test("an archived channel takes no cards, and the provider is told", async () => {
+    const room = (
+      (await call(`/api/workspaces/${ws}/channels`, {
+        method: "POST",
+        json: { type: "public", name: "old-builds" },
+      })) as { body: Id }
+    ).body.id;
+    const made = (await call(`/api/workspaces/${ws}/webhooks`, {
+      method: "POST",
+      json: { provider: "github", name: "Old builds", channel_id: room },
+    })) as { body: { webhook: Id; secret: string } };
+    [hookId, secret] = [made.body.webhook.id, made.body.secret];
+    const said = async () =>
+      (
+        (await call(`/api/workspaces/${ws}/channels/${room}/messages`)) as {
+          body: { messages: MessageRow[] };
+        }
+      ).body.messages.length;
+    expect((await deliver(PUSH, { delivery: "a-1" })).body.status).toBe("posted");
+    const archived = await call(`/api/workspaces/${ws}/channels/${room}`, {
+      method: "PATCH",
+      json: { archived: true },
+    });
+    expect(archived.status).toBeLessThan(300);
+    const before = await said();
+    expect((await deliver(PUSH, { delivery: "a-2" })).status).toBe(409);
+    expect(await said()).toBe(before);
+    // Nor is a new endpoint made for it.
+    const another = await call(`/api/workspaces/${ws}/webhooks`, {
+      method: "POST",
+      json: { provider: "github", name: "Older builds", channel_id: room },
+    });
+    expect(another.status).toBe(409);
+  }, 60_000);
+
+  test("a private channel is wired up by somebody in it, and is not there for an admin who is not", async () => {
+    const owner = cookie;
+    const email = `bo-hooks-${Date.now()}@perch.test`;
+    const signed = await fetch(`${base}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({ name: "Bo", email, password: "correct horse battery staple" }),
+    });
+    const bo = cookiesFrom(signed);
+    const user = await findUserByEmail(booted.db.db, email);
+    await insertMembership(booted.db.db, {
+      workspaceId: ws,
+      userId: user?.id ?? "",
+      role: "admin",
+    });
+    const room = (
+      (await call(`/api/workspaces/${ws}/channels`, {
+        method: "POST",
+        json: { type: "private", name: "salaries" },
+      })) as { body: Id }
+    ).body.id;
+    const wire = async () =>
+      (
+        await call(`/api/workspaces/${ws}/webhooks`, {
+          method: "POST",
+          json: { provider: "github", name: "Salaries", channel_id: room },
+        })
+      ).status;
+    try {
+      cookie = bo;
+      expect((await call(`/api/workspaces/${ws}/channels/${room}`)).status).toBe(404);
+      expect(await wire()).toBe(404);
+    } finally {
+      cookie = owner;
+    }
+    expect(await wire()).toBe(201);
   }, 60_000);
 });

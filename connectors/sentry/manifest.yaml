@@ -12,8 +12,10 @@ api_base: https://sentry.io/api/0
 test_path: /organizations/
 webhook_signature: hmac_sha256
 # Sentry signs an integration's webhooks with `sentry-hook-signature`: a hex HMAC-SHA256 over the
-# raw body, with the resource in `sentry-hook-resource`.
+# raw body, with the resource in `sentry-hook-resource`. The key is the integration's Client Secret.
 webhook:
+  secret_from: provider
+  secret_hint: the integration's Client Secret
   header: sentry-hook-signature
   prefix: ""
   encoding: hex

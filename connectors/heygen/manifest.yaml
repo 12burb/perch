@@ -5,7 +5,7 @@
 # a wrong one is a 401 rather than an empty answer.
 #
 # Webhook deliveries are signed HMAC-SHA256 over the raw body with the endpoint's own secret, in a
-# header called `signature`.
+# header called `signature`. HeyGen makes that secret, and answers with it when the endpoint is added.
 id: heygen
 name: HeyGen
 summary: Generate avatar videos and hear when they are done.
@@ -18,6 +18,9 @@ token_header: x-api-key
 token_scheme: raw
 webhook_signature: hmac_sha256
 webhook:
+  secret_from: provider
+  secret_hint: the secret HeyGen answers with when the endpoint is added
   header: signature
   encoding: hex
   signed: "{body}"
+  event_path: event_type

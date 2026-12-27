@@ -43,9 +43,9 @@ const createBody = z
     channel_id: z.uuid(),
     connection_id: z.uuid().optional(),
     /**
-     * The provider's own public key, for a provider that signs with one — Discord's Ed25519 key
-     * (task 3.25). Every other provider is verified with a secret Perch generates, and sending a
-     * key for one of those is refused rather than ignored.
+     * The provider's own secret, for one that makes it itself: Stripe's `whsec_…`, Slack's signing
+     * secret, Discord's public key. The others are verified with a secret Perch generates, and
+     * sending a key for one of those is refused rather than ignored (ADR-0221).
      */
     key: z.string().min(1).max(200).optional(),
   })
@@ -78,14 +78,14 @@ const createRouteDef = createRoute({
   request: { params: wsParam, body: { content: { "application/json": { schema: createBody } } } },
   responses: {
     201: {
-      description: "The endpoint, and its secret — null when the key was the provider's own",
+      description: "The endpoint, and its secret — null when it was the provider's own",
       content: {
         "application/json": {
           schema: z.object({ webhook: webhookSchema, secret: z.string().nullable() }),
         },
       },
     },
-    ...errorResponses(403, 404, 422),
+    ...errorResponses(403, 404, 409, 422),
   },
 });
 
@@ -152,17 +152,31 @@ export function registerWebhooks(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const provider = c.req.param("provider") ?? "";
     const id = c.req.param("id") ?? "";
     if (!z.uuid().safeParse(id).success) throw PerchError.notFound("webhook");
-    const body = await c.req.text();
-    if (body.length > MAX_DELIVERY_BYTES) throw PerchError.validation("that delivery is too big");
     const result = await deps.webhooks.deliver({
       provider,
       id,
       headers: c.req.raw.headers,
-      body,
+      read: () => readDelivery(c.req.raw),
       by: { actor: { type: "system" }, meta: {} },
     });
+    // The answer a provider waits for before it sends anything, in the one field it looks at.
+    if (result.status === "challenge") return c.json({ challenge: result.challenge }, 200);
     // 200 either way: a provider that is told anything else retries, and a duplicate is not a
     // failure — it is a provider being careful.
     return c.json({ ok: true, status: result.status }, 200);
   });
+}
+
+/** The body as it arrived, given up on as soon as it is more than a delivery may be. */
+async function readDelivery(request: Request): Promise<string> {
+  const tooBig = () => PerchError.validation("that delivery is too big");
+  if (Number(request.headers.get("content-length") ?? 0) > MAX_DELIVERY_BYTES) throw tooBig();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of request.body ?? []) {
+    size += chunk.byteLength;
+    if (size > MAX_DELIVERY_BYTES) throw tooBig();
+    chunks.push(chunk);
+  }
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(Buffer.concat(chunks));
 }
