@@ -442,6 +442,12 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       name: body.name,
       ...(body.create ? { create: true } : {}),
     });
+    // The checkout is everybody's, and it has other files in it now.
+    await deps.bus.publish(
+      "project.updated",
+      { workspaceId: ws, projectId: project.id, changes: ["files"] },
+      actorOf(c),
+    );
     return c.json(gitBranchResultSchema.parse(raw), 200);
   });
 

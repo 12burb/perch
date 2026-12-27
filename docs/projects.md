@@ -84,10 +84,11 @@ applies them:
 - `devcontainer.json` (`.devcontainer/devcontainer.json` or `.devcontainer.json`, JSONC: comments
   and trailing commas allowed) is read for what Perch uses of it, its `name` and its
   `postCreateCommand`; those two are kept in `devcontainer`, and the rest of the file stays in the
-  repository. The `postCreateCommand` (string or array) runs once after a clone or an upload with a
-  10-minute budget; a non-zero exit is reported in `status_message` and the project is still
-  `ready`. The image and features it names are honored when the supervisor builds per-project images
-  (later task).
+  repository. The `postCreateCommand` (string or array) runs once after a clone, and in an uploaded
+  project after each upload that brings the file, with a 10-minute budget; a non-zero exit is reported
+  in `status_message` and the project is still `ready`. Where an upload takes several requests, send
+  the devcontainer in the last of them, as Code mode does: the command needs the other files. The image
+  and features it names are honored when the supervisor builds per-project images (later task).
 
 Both have to be files in the project, of 256 KB at the most. A link that leads out of the project, a
 directory, a pipe or a larger file is not read, and the reason is in `config_error` or
@@ -96,8 +97,16 @@ directory, a pipe or a larger file is not read, and the reason is in `config_err
 `head` is the checkout's commit and `default_branch` the branch git checked out (a clone's default
 branch, or the branch you asked for).
 
-The file changes with a pull, an edit, or an agent. `POST .../projects/{p}/config/reload` re-reads it
-where the project already is — no re-clone — and is what the editor calls after somebody saves it.
+Both are read again whenever they change, whoever changes them (ADR-0216). One that is saved in the
+editor or uploaded has been read by the time the request is answered. Of any other change (an agent's, a
+pull, another branch, a command in the terminal) the runner tells the api within a few seconds.
+`POST .../projects/{p}/config/reload` reads them on request; no re-clone. When the file cannot be
+applied, the project's page says why, with a button that has it read again.
+
+One part of the file takes a person. An agent can write it, so names that are new in
+`background.unattended`, and a `background.testLoop` that was not on, wait until somebody saves
+`.perch/project.json` in the editor, uploads it, or has it read again; until then `config_error` names
+them, and the rest of the file holds.
 
 ## Quick actions (task 2.18)
 

@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useActionQueue } from "../../../code/action-store.ts";
+import { ConfigNotice } from "../../../code/config-notice.tsx";
 import { useFilesOnDisk } from "../../../code/disk-refresh.ts";
 import { EditorPane } from "../../../code/editor-pane.tsx";
 import { useEditorStore } from "../../../code/editor-store.ts";
@@ -12,6 +13,7 @@ import { RunnerNotice } from "../../../code/runner-notice.tsx";
 import { SessionPane } from "../../../code/session-pane.tsx";
 import { useTerminalQueue } from "../../../code/terminal-store.ts";
 import { api, unwrap } from "../../../lib/api.ts";
+import { useLiveProjects } from "../../../lib/live-projects.ts";
 import { meQuery, projectsQuery, sessionsQuery } from "../../../lib/queries.ts";
 import { useAppShell } from "../../../shell/app-shell.tsx";
 import { ModePage } from "../../../shell/mode-page.tsx";
@@ -99,6 +101,8 @@ function ProjectCode() {
   const workspaceId = workspace?.id ?? null;
   const workspaceSlug = workspace?.slug ?? "";
 
+  // Its actions and what is wrong with its file, when that has been read again.
+  useLiveProjects(workspaceId);
   // The tabs, the tree and the Git panel follow what an agent or somebody else writes.
   useFilesOnDisk(workspaceId, projectId);
 
@@ -382,6 +386,7 @@ function ProjectCode() {
           {project.runner_id ? (
             <RunnerNotice workspaceId={workspace.id} runnerId={project.runner_id} />
           ) : null}
+          <ConfigNotice key={project.id} workspaceId={workspace.id} project={project} />
           <div className="min-h-0 flex-1">
             {view === "preview" ? (
               <div className="flex h-full min-h-0 flex-col">

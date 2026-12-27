@@ -16,6 +16,7 @@ import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { afterWriting } from "../services/project-config.ts";
 import { getProject, projectRunnerLink, validateProjectPath } from "../services/projects.ts";
 import { runnerCall } from "../services/runners.ts";
 import { projectDeps } from "./projects.ts";
@@ -204,11 +205,12 @@ export function registerProjectFs(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { ws, project: id } = c.req.valid("param");
     const body = c.req.valid("json");
     const { link, project, userId } = await target(c, ws, id, "projects.update");
+    const path = validateProjectPath(body.path);
     const result = await runnerCall(link, "fs.write", {
       workspace_id: ws,
       user_id: userId,
       project: project.id,
-      path: validateProjectPath(body.path),
+      path,
       content: body.content,
       ...(body.encoding ? { encoding: body.encoding } : {}),
       ...(body.if_match === undefined ? {} : { if_match: body.if_match }),
@@ -218,6 +220,7 @@ export function registerProjectFs(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       { workspaceId: ws, projectId: project.id, changes: ["files"] },
       actorOf(c),
     );
+    await afterWriting(services, project, { paths: [path], userId, by: actorOf(c) });
     return c.json(fsWriteResultSchema.parse(result), 200);
   });
 

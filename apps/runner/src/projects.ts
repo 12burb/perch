@@ -50,6 +50,8 @@ export type ProjectsOptions = {
   postCreateTimeoutMs?: number;
   /** git clone budget. */
   cloneTimeoutMs?: number;
+  /** How often to look whether the files Perch reads have changed (ProjectWatch); 0 is never. */
+  watchIntervalMs?: number;
 };
 
 /**
@@ -298,18 +300,23 @@ export async function runPostCreate(
 }
 
 /**
- * A project's checked-in files, re-read where the project already is (task 2.18). Nothing about the
- * checkout is touched: this is the api asking what `.perch/project.json` says now.
+ * A project's checked-in files, re-read where the project already is (task 2.18): this is the api
+ * asking what `.perch/project.json` says now. Nothing about the checkout is touched, unless the
+ * devcontainer's command is asked for, which an uploaded project can only have after its upload.
  */
 export async function projectConfig(
   options: ProjectsOptions,
-  params: { workspace_id: string; user_id: string; project: string },
+  params: Omit<RunnerRequestParams<"project.config">, "cap">,
 ): Promise<ProjectConfigResult> {
   const dir = projectDir(options.root, params.workspace_id, params.project);
   if (!existsSync(dir)) {
     throw new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, "the project is not on this runner");
   }
-  return readProjectFiles(dir, params.user_id);
+  const files = await readProjectFiles(dir, params.user_id);
+  const command = params.postCreate ? postCreateCommandOf(files.devcontainer) : null;
+  if (!command) return files;
+  const budget = options.postCreateTimeoutMs ?? 600_000;
+  return { ...files, postCreate: await runPostCreate(dir, command, budget, params.user_id) };
 }
 
 /** simple-git in a directory, as `user` (ADR-0171). */

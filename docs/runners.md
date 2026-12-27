@@ -185,12 +185,18 @@ Design notes: ADR-0066, ADR-0205.
 
 Each project is a directory at `<root>/<workspace id>/<project id>` (root: `/data/projects` in the
 runner image, `~/.perch/projects` for `perch runner connect` and laptop mode, or `PERCH_PROJECTS_DIR`).
-Two api → runner methods beyond the spec's §7.6 list create and remove them (ADR-0069):
+Three api → runner methods beyond the spec's §7.6 list create them, read their files and remove them
+(ADR-0069):
 
 | Method | Params | Result |
 |---|---|---|
 | `project.setup` | `{project, source: {kind: "empty", defaultBranch?} \| {kind: "upload"} \| {kind: "clone", url, branch?, auth?}, postCreate?}` | `{path, defaultBranch, head, config, configError?, devcontainer, devcontainerError?, postCreate?}` |
+| `project.config` | `{project, postCreate?}` | `{config, configError?, devcontainer, devcontainerError?, postCreate?}`: the two files where they are, and with `postCreate` the devcontainer's command run as setup runs it |
 | `project.remove` | `{project}` | `{removed}` |
+
+In every project it has been asked about, the runner looks every two seconds at the files Perch itself
+reads (`.perch/project.json` and the devcontainer's) and says `fs.changed` with the ones that changed,
+whoever changed them; once more with each connection (ADR-0216). The api then reads them again.
 
 `fs.write` gained `encoding: "utf8" | "base64"` so uploads carry binary files. Clone credentials
 (`auth: {kind: "token", token, username?}` or `{kind: "ssh", privateKey}`) reach git through a

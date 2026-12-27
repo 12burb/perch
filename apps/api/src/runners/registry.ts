@@ -4,7 +4,12 @@
  * Every runner is a RunnerLink; the registry tracks heartbeats and publishes runner.* bus events.
  */
 import type { Bus } from "@perch/bus";
-import { type ListeningPort, mayPreview, type RunnerLink } from "@perch/events";
+import {
+  type ListeningPort,
+  mayPreview,
+  type RunnerLink,
+  type RunnerNotification,
+} from "@perch/events";
 import { ids, span } from "../telemetry/tracing.ts";
 import type { HostedRunners } from "./hosted.ts";
 
@@ -81,10 +86,12 @@ function never(): never {
   throw new Error("this runner stopped offering streams mid-call");
 }
 
+type Listener = (runner: RegisteredRunner, notification: RunnerNotification) => void;
 type Entry = RegisteredRunner & { raw: RunnerLink; unsubscribe: () => void };
 
 export class RunnerRegistry {
   private readonly runners = new Map<string, Entry>();
+  private readonly listeners = new Set<Listener>();
   /** What this process listens on: on its own machine the runner sees Perch too. */
   private readonly own = new Set<number>();
   /** The ports each runner last had, through its reconnects: one of them is no news. */
@@ -132,6 +139,7 @@ export class RunnerRegistry {
       unsubscribe: () => {},
     };
     entry.unsubscribe = link.onNotification((notification) => {
+      for (const listener of this.listeners) listener(entry, notification);
       if (notification.method === "runner.heartbeat") {
         entry.lastHeartbeatAt = new Date();
         entry.load = notification.params.load;
@@ -159,6 +167,12 @@ export class RunnerRegistry {
     });
     this.runners.set(link.id, entry);
     return entry;
+  }
+
+  /** Hears what every runner says, the ones that are attached later included. */
+  onNotification(listener: Listener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
   }
 
   /** Removes a runner; with `only`, just when that is the link still registered under the id. */

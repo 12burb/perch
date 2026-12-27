@@ -384,6 +384,7 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     heartbeatTimer = setInterval(heartbeat, result.heartbeat_ms);
     heartbeatTimer.unref?.();
     log("info", "registered", { runnerId, heartbeatMs: result.heartbeat_ms });
+    services?.watch.again();
     if (options.portsIntervalMs !== 0) {
       // Begun again with every registration: the api knows nothing of the ports until it is told,
       // and a watch says what there is once and then only what changes.

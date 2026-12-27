@@ -422,7 +422,12 @@ export const apiToRunnerParams = {
    * `.perch/project.json` is the project's own document: it changes with a pull or an edit, and
    * before this the only way Perch noticed was to set the project up again.
    */
-  "project.config": z.object({ ...ctx, project: z.uuid() }),
+  "project.config": z.object({
+    ...ctx,
+    project: z.uuid(),
+    /** Additive (ADR-0216): then the devcontainer's postCreateCommand is run, as setup runs it. */
+    postCreate: z.boolean().optional(),
+  }),
   "worktree.create": z.object({
     ...ctx,
     project: z.uuid(),
@@ -638,6 +643,7 @@ export const projectConfigResultSchema = projectSetupResultSchema.pick({
   configError: true,
   devcontainer: true,
   devcontainerError: true,
+  postCreate: true,
 });
 export type ProjectConfigResult = z.infer<typeof projectConfigResultSchema>;
 
@@ -882,6 +888,17 @@ export type JsonRpcRequest = z.infer<typeof jsonRpcRequestSchema>;
 export type JsonRpcNotification = z.infer<typeof jsonRpcNotificationSchema>;
 export type JsonRpcResponse = z.infer<typeof jsonRpcResponseSchema>;
 export type JsonRpcMessage = z.infer<typeof jsonRpcMessageSchema>;
+
+/**
+ * The files of a project that Perch itself reads (`project.setup`, `project.config`). A runner that
+ * sees one of them change says so with `fs.changed`, whoever changed it (ADR-0216).
+ */
+export const DEVCONTAINER_FILES = [
+  ".devcontainer/devcontainer.json",
+  ".devcontainer.json",
+] as const;
+export const PROJECT_CONFIG_FILE = ".perch/project.json";
+export const PROJECT_FILES: readonly string[] = [PROJECT_CONFIG_FILE, ...DEVCONTAINER_FILES];
 
 export const JSON_RPC_ERRORS = {
   parse: -32700,

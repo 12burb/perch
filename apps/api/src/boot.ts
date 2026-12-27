@@ -54,6 +54,7 @@ import { PlanningService } from "./services/planning.ts";
 import { PolicyService } from "./services/policy.ts";
 import { PreflightService } from "./services/preflight.ts";
 import { PreviewService } from "./services/previews.ts";
+import { watchProjectFiles } from "./services/project-config.ts";
 import { resetInterruptedSetups } from "./services/projects.ts";
 import { PullRequestsService } from "./services/pull-requests.ts";
 import { RaceService } from "./services/races.ts";
@@ -475,6 +476,8 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   const stopInbox = startInboxSubscriber({ bus, db, log });
   // What a runner that was away has to remove of projects deleted meanwhile (ADR-0205).
   const stopRemovals = startRemovals({ db: db.db, bus, registry: runners, log });
+  // What a project's own files say is read again when its runner says that they changed (ADR-0216).
+  const stopProjectFiles = watchProjectFiles({ db: db.db, bus, registry: runners, log });
   // And the rounds it still has from before this process, which nobody follows any more.
   const stopWatching = sessions.watchRunners();
   // A session an agent bot opened reports back into the thread it came from (task 3.7).
@@ -532,6 +535,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       stopBackground();
       shells.stop();
       stopRemovals();
+      stopProjectFiles();
       stopWatching();
       testingLoop.close();
       sessions.close();
