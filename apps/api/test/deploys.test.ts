@@ -5,7 +5,7 @@ import type { JobPayload } from "@perch/jobs";
 import { eq, sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
-import { readTables } from "../src/services/db-browser.ts";
+import { readRows, readTables } from "../src/services/db-browser.ts";
 import { DEPLOYS_QUEUE } from "../src/services/deploys.ts";
 import { isReadOnlySql, sqlRefusal } from "../src/services/read-only-sql.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -279,6 +279,43 @@ describe("deploys and the database panel (task 2.15)", () => {
     expect(await later()).toBeNull();
   }, 60_000);
 
+  test("an answer that was a long time coming does not take a card back to building", async () => {
+    const { body: deploy } = (await call(
+      `/api/workspaces/${ws}/projects/${projectId}/deploys`,
+      cookie,
+      {
+        method: "POST",
+        json: { connection_id: vercelId, channel_id: channelId, target: "preview" },
+      },
+    )) as { body: Deployment };
+    const ask = () =>
+      call(`/api/workspaces/${ws}/projects/${projectId}/deploys/refresh`, cookie, {
+        method: "POST",
+        json: { connection_id: vercelId, message_id: deploy.message_id },
+      }) as Promise<{ body: Deployment }>;
+    let answer = () => {};
+    vercel.slow = new Promise((resolve) => {
+      answer = resolve;
+    });
+    const slow = ask();
+    while (vercel.slow) await Bun.sleep(5);
+    vercel.finish(deploy.id, "nest-raced.vercel.app");
+    expect((await ask()).body.state).toBe("ready");
+    answer();
+    expect((await slow).body).toMatchObject({
+      state: "ready",
+      url: "https://nest-raced.vercel.app",
+    });
+    expect((await ask()).body.state).toBe("ready");
+    const { body } = (await call(
+      `/api/workspaces/${ws}/channels/${channelId}/messages`,
+      cookie,
+    )) as { body: { messages: MessageRow[] } };
+    expect(body.messages.find((row) => row.id === deploy.message_id)?.blocks[0]).toMatchObject({
+      state: "ready",
+    });
+  }, 60_000);
+
   test("a card goes into a channel the caller can see, and nowhere else", async () => {
     // Bea joins and makes a private room of her own; Ada, who owns the workspace, is not in it.
     const stamp = Date.now();
@@ -430,6 +467,16 @@ describe("deploys and the database panel (task 2.15)", () => {
     expect(none.status).toBe(200);
     expect(none.body.rows).toEqual([]);
   }, 60_000);
+
+  test("rows in a note are read in the time that they take, whatever is in them", () => {
+    const wide = [{ said: " ".repeat(200_000) }];
+    const began = performance.now();
+    const { rows } = readRows(
+      `<untrusted-data-1a>\n${JSON.stringify(wide)}\n</untrusted-data-1a>\n\nUse this data.`,
+    );
+    expect(rows).toEqual(wide);
+    expect(performance.now() - began).toBeLessThan(2_000);
+  });
 
   test("a statement is a read only when every part of it is", () => {
     expect(isReadOnlySql("select 1")).toBe(true);

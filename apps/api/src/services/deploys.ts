@@ -242,16 +242,14 @@ export class DeployService {
     messageId: string;
     by: ActorContext;
   }): Promise<Deployment> {
-    const message = await getMessage(this.deps.db.db, input.messageId);
-    if (!message || message.workspaceId !== input.connection.workspaceId) {
-      throw PerchError.notFound("message");
+    const asked = await this.cardIn(input);
+    const fresh = await this.read(input.connection, asked.card.deploymentId, asked.card.target);
+    // The card as it is by now: the panel and the api both ask, and the slower answer is the older one.
+    // A build that has ended does not start again.
+    const { message, at, card } = await this.cardIn(input);
+    if (DONE.has(card.state) && !DONE.has(fresh.state)) {
+      return { ...fresh, state: card.state, url: card.url ?? null };
     }
-    const at = message.blocks.findIndex((block) => block.type === "deploy_card");
-    const card = message.blocks[at];
-    if (card?.type !== "deploy_card") {
-      throw PerchError.validation("that message is not a deploy");
-    }
-    const fresh = await this.read(input.connection, card.deploymentId, card.target);
     if (fresh.state === card.state && fresh.url === (card.url ?? null)) return fresh;
     const blocks = [...message.blocks];
     blocks[at] = {
@@ -262,6 +260,19 @@ export class DeployService {
     };
     await redrawCard({ db: this.deps.db.db, bus: this.deps.bus }, message, blocks, input.by);
     return fresh;
+  }
+
+  private async cardIn(input: { connection: Connection; messageId: string }) {
+    const message = await getMessage(this.deps.db.db, input.messageId);
+    if (!message || message.workspaceId !== input.connection.workspaceId) {
+      throw PerchError.notFound("message");
+    }
+    const at = message.blocks.findIndex((block) => block.type === "deploy_card");
+    const card = message.blocks[at];
+    if (card?.type !== "deploy_card") {
+      throw PerchError.validation("that message is not a deploy");
+    }
+    return { message, at, card };
   }
 
   /** The provider's create call. Git-based: the repository Vercel already knows, at this ref. */

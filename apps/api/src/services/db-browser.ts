@@ -63,7 +63,8 @@ function parsed(text: string): unknown {
 function listIn(value: unknown, key: string): unknown[] | null {
   if (Array.isArray(value)) return value;
   if (typeof value === "string") {
-    const marked = /<(untrusted-data-[\w-]+)>\s*([[{][\s\S]*?)\s*<\/\1>/.exec(value)?.[2];
+    // Blanks before the end stay in: looking for them would go over every run of them in every row.
+    const marked = /<(untrusted-data-[\w-]+)>\s*([[{][\s\S]*?)<\/\1>/.exec(value)?.[2];
     return marked === undefined ? null : listIn(parsed(marked), key);
   }
   if (typeof value !== "object" || value === null) return null;

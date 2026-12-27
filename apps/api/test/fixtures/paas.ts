@@ -20,6 +20,8 @@ export type StandInVercel = {
   created: { name: string; target: string; ref: string; repo: string; org: string }[];
   /** While it is, every request is a 503. */
   away: boolean;
+  /** What the next read of a deployment waits for, after it was looked up and before it is answered. */
+  slow: Promise<void> | null;
   /** Make the next read of this deployment say it is ready. */
   finish(id: string, url: string): void;
   stop(): void;
@@ -96,6 +98,9 @@ export function startStandInVercel(options: StandInVercelOptions = {}): StandInV
         const done =
           options.readyAfterMs !== undefined && Date.now() - row.at >= options.readyAfterMs;
         const state = done ? "READY" : row.readyState;
+        const { slow } = stand;
+        stand.slow = null;
+        await slow;
         const url = done && !row.url ? `${id.replace(/_/g, "-")}.vercel.test` : row.url;
         return Response.json({
           id,
@@ -116,6 +121,7 @@ export function startStandInVercel(options: StandInVercelOptions = {}): StandInV
     seen,
     created,
     away: false,
+    slow: null,
     finish(id, url) {
       const row = deployments.get(id);
       if (row) deployments.set(id, { ...row, readyState: "READY", url });
