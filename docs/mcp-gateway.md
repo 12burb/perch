@@ -27,13 +27,15 @@ explicitly. A bot is granted one under **Settings → Connections**, on the conn
 sessions it opens have what it has.
 
 **The token ends with the session**, or after twelve hours, whichever is first; a session that is
-worked in for longer is handed a new one. What the session was granted goes with it too.
+worked in for longer is handed a new one. What the session was granted goes with it too. Settings shows
+how many open sessions have a connection, under the bots that were given it one by one.
 
 **Every server has a name of its own.** The first connection to a provider goes by the provider's id,
 `github`. One after it has its account in the name as well, `github-octocat`, and a number when that is
-taken. A name is given once and stays with its connection: when the first one is removed, the second
-goes on being `github-octocat`, so a name an agent knows never comes to mean another account. A bot's
-tools have it in theirs (`mcp__github-octocat__list_issues`), and its spec can name the connection by it.
+taken. The workspace's own connections have the plain name before a person's do. A name is given once and
+stays with its connection: when the first one is removed, the second goes on being `github-octocat`, so a
+name an agent knows never comes to mean another account. A bot's tools have it in theirs
+(`mcp__github-octocat__list_issues`), and its spec can name the connection by it.
 
 Which engines take them is in [what each engine can do](sessions.md#what-each-engine-can-do): ACP
 agents and OpenCode do, the CLIs do not, and a session that goes without says so in its transcript.
@@ -76,7 +78,7 @@ arguments, and the outcome — which the audit subscriber turns into a row in th
 |---|---|
 | `ok` | the tool answered |
 | `refused` | the provider said no: the tool reported an error, or the provider does not take the connection's key |
-| `unreachable` | there was no answer of any use, or no token to ask with |
+| `unreachable` | there was no answer of any use, or no token to ask with; a provider that hung up in the middle may have done it |
 | `timed_out` | no answer in the time a call has; the provider was told to cancel, and may have done it |
 | `denied` | Perch said no: the grant does not have the tool, or wants a person asked |
 
@@ -144,11 +146,12 @@ revoking your tokens, subscribing a device to push. Tokens are made from a signe
 so no token can mint a wider one, and the instance-admin pages take a session or an unbound
 `admin` token.
 
-A tool that will not run says so in its result rather than failing the call, because an agent can
-read a reason and try something else. What a tool takes is held to the limits REST has, and anything
-else is refused by name with nothing done: a state the board does not have, a channel's name where its
-id belongs, an argument the tool does not know. `sessions.open` answers with the session even when its
-first turn could not start; `status` and `status_message` say why.
+A tool that will not run says so in its result rather than failing the call, because an agent can read a
+reason and try something else; so does a provider's no that `connections.call` brings back. What a tool
+takes is held to the limits REST has, and anything else is refused by name with nothing done: a state the
+board does not have, a channel's name where its id belongs, an argument the tool does not know.
+`sessions.open` answers with the session even when its first turn could not start; `status` and
+`status_message` say why.
 
 ## A server your project ships (task 3.24)
 

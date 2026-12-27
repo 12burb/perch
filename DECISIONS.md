@@ -8487,7 +8487,9 @@ case: to the agent, to the audit log, or to both.
   `PERCH_TOOL_CALL_MINUTES`, 10 by default and a day at most. The limits underneath stay out of its way
   (the MCP SDK's minute, Bun's five minutes for a quiet request). When it is reached, the provider is sent
   MCP's cancellation, and the connection is held until that is out. Perch cannot know whether the
-  thing was done, so the answer says that it may have been, and to look before asking again.
+  thing was done, so the answer says that it may have been, and to look before asking again. A provider
+  that ends or breaks off its answer before the result is not waited for: that is `unreachable`, with
+  the same warning.
 - **`tools.called` says what happened** (§7.7, additive): `ok`, `refused` for the provider's no,
   `unreachable`, `timed_out`, and `denied` for Perch's own no. An answer marked `isError` is a no and
   reaches the caller as it came. `error` stays in the schema for rows that have it.
@@ -8500,12 +8502,16 @@ case: to the agent, to the audit log, or to both.
 - **A session's token is worth what the session is.** The row is looked at with every request, as the
   membership is, so an ended or deleted session's token is a 401. Its grants are removed on
   `session.status: ended` and, for what nobody heard, at start. They came with the session and have no
-  `grant_added`, so they have no `grant_removed` either: the session's own event stands for both.
+  `grant_added`, so they have no `grant_removed` either: the session's own event stands for both. A
+  session a person opened is there to go back to and may never end, so Settings lists what somebody
+  granted and gives the sessions as a number.
 - **A server's name is given once** and kept in the connection's `metadata.serverName`: the provider's id
   for the first, the account's name with it for one after that. It is given when a list of servers is first
-  made, oldest connection first. The first does not lose the plain name when a second comes, and the second
-  does not get it when the first goes, because a name in somebody's `opencode.json` or a bot's spec would
-  then mean another account. Bots' tools are named the same way.
+  made, to the workspace's connections before people's own and the oldest first: bots have only the
+  workspace's, and go on finding their tools where they were. The first does not lose the plain name when a
+  second comes, and the second does not get it when the first goes, because a name in somebody's
+  `opencode.json` or a bot's spec would then mean another account. Bots' tools are named the same way, and
+  one whose name is over the 64 characters every model takes ends in a digest, so that no two become one.
 - **What a project's own server is called is one server's** in a workspace, checked under the
   workspace's row lock.
 - **Perch's own tools have a schema each**, which the agent is shown and the arguments are held to. Their
@@ -8530,11 +8536,13 @@ none of its own to remove.
 - Perch does not listen to providers: a tool one adds is there with the next list.
 - An agent that gives up on its own does not stop the call at the provider. Its cancellation is a request
   of its own, and the gateway keeps nothing to match it with.
-- A provider that answers with a stream and hangs up without a result is waited for until the limit.
+- A provider whose stream can be picked up again (its events have ids) and that never comes back is waited
+  for until the limit.
 - Which names are given out has no unique index behind it, nor do names of a project's own servers:
   `mcp_servers (workspace_id, lower(name))` would let the second go without the lock.
 - `requires_permission` has no card for a session yet, and there are no rate limits at `/mcp`.
 
 **Evidence.** `packages/connect/test/mcp.test.ts`, `manifests.test.ts`; `apps/api/test/mcp-gateway.test.ts`,
-`local-mcp.test.ts`, `perch-mcp.test.ts`, `bots-mcp.test.ts`, `work.test.ts`. By hand, a tool that took 320
+`local-mcp.test.ts`, `perch-mcp.test.ts`, `bots-mcp.test.ts`, `work.test.ts`; `packages/bots/test/mcp.test.ts`;
+`apps/web/test/connection-grants.test.tsx`. By hand, a tool that took 320
 seconds against a stand-in over HTTP, which came back with its result.

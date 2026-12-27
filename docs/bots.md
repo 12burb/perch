@@ -425,11 +425,12 @@ Connections page — the connection, the tools, and whether each one needs a per
 nobody granted the bot contributes nothing and the run carries on without it.
 
 Attached tools arrive in the turn as `mcp__<server>__<tool>` ([what a server is
-called](mcp-gateway.md#what-a-session-gets)), so an upstream cannot publish a
-`remember` and have it mistaken for the native one, and every answer comes back inside the same
-`<untrusted>` wrapper as a fetched page. **The credential never enters the turn**: the call goes out
-through the MCP gateway, which attaches the connection's own token on the api's side of the proxy,
-and the bot's context holds the tool's name, its arguments and its answer — nothing else.
+called](mcp-gateway.md#what-a-session-gets); past 64 characters it is cut and ends in a digest),
+so an upstream cannot publish a `remember` and have it mistaken for the native one, and every
+answer comes back inside the same `<untrusted>` wrapper as a fetched page. **The credential never
+enters the turn**: the call goes out through the MCP gateway, which attaches the connection's own
+token on the api's side of the proxy, and the bot's context holds the tool's name, its arguments
+and its answer — nothing else.
 
 ### When a tool needs a person
 
