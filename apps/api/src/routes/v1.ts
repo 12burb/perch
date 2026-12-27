@@ -188,13 +188,16 @@ export function registerV1(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     return costUsd;
   };
 
-  /** A model that could not be had: not this key's to name, or Perch's own trouble reaching it. */
+  /**
+   * A model that could not be had: not this key's to name, a brain that says why it runs nowhere (its
+   * credential was removed), or Perch's own trouble reaching it.
+   */
   const noModel = (c: Context<AppEnv>, error: unknown, name: string) => {
     if (error instanceof PerchError && error.status < 500) {
       return refuse(
         c,
         404,
-        `${name} is not a model this key may use`,
+        error.code === "not_found" ? `${name} is not a model this key may use` : error.message,
         "invalid_request_error",
         "model_not_found",
       );
