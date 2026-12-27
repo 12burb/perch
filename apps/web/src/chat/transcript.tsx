@@ -126,7 +126,7 @@ function Unfurls(props: { row: MessageRow; cards: Map<string, UnfurlCard> }) {
           key={card.identifier}
           href={card.url}
           data-testid="unfurl"
-          className="block rounded border border-border border-l-2 border-l-accent bg-raised px-2 py-1 text-sm hover:bg-surface-2"
+          className="block rounded border border-border border-l-2 border-l-accent bg-raised px-2 py-1 text-sm hover:bg-overlay"
         >
           <span className="font-medium">{card.title}</span>
           {card.subtitle ? <span className="text-fg-subtle"> · {card.subtitle}</span> : null}
@@ -151,7 +151,7 @@ function FileBlock(props: { file: MessageRow["files"][number] }) {
       href={`/api/files/${file.id}`}
       data-testid="file"
       download={file.name}
-      className="mt-1 inline-flex max-w-full flex-col gap-1 rounded border border-border bg-raised p-2 text-sm hover:bg-surface-2"
+      className="mt-1 inline-flex max-w-full flex-col gap-1 rounded border border-border bg-raised p-2 text-sm hover:bg-overlay"
     >
       {file.preview ? (
         <img
@@ -273,7 +273,7 @@ function Reactions(props: { row: MessageRow; actions: RowActions }) {
           disabled={!props.actions.writes}
           onClick={() => props.actions.onReact(props.row, pill.emoji, !pill.mine)}
           className={`rounded-full border px-2 text-sm ${
-            pill.mine ? "border-accent bg-accent-soft text-accent" : "border-border bg-surface-2"
+            pill.mine ? "border-accent bg-accent-soft text-accent" : "border-border bg-raised"
           }`}
         >
           <span aria-hidden="true">
@@ -360,7 +360,7 @@ function MessageItem(props: {
       data-message-id={row.id}
       data-target={props.target || undefined}
       tabIndex={-1}
-      className="group relative rounded px-2 py-1 hover:bg-surface-2 focus-within:bg-surface-2 data-target:ring-2 data-target:ring-accent data-target:ring-inset"
+      className="group relative rounded px-2 py-1 hover:bg-raised focus-within:bg-raised data-target:ring-2 data-target:ring-accent data-target:ring-inset"
     >
       <div className="flex items-baseline gap-2 [@media(hover:none)]:pr-touch">
         <span className="font-semibold">{row.author_name ?? t("chat.someone")}</span>
@@ -494,7 +494,7 @@ function MessageItem(props: {
               key={emoji}
               ref={index === 0 ? takeFocus : undefined}
               type="button"
-              className={`rounded px-1 text-md hover:bg-surface-2 ${menu ? "min-h-touch min-w-touch" : ""}`}
+              className={`rounded px-1 text-md hover:bg-raised ${menu ? "min-h-touch min-w-touch" : ""}`}
               aria-label={t("chat.reactWithEmoji", { emoji })}
               onClick={() => {
                 putPickerAway();

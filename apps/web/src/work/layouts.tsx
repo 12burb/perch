@@ -405,7 +405,7 @@ export function TimelineView(props: { items: WorkItemRow[]; onOpen: ItemAction }
           <li key={item.id} className="flex items-center gap-2">
             <Open item={item} onOpen={props.onOpen} />
             <span className="min-w-0 flex-1">
-              <span className="relative block h-4 rounded bg-surface-2">
+              <span className="relative block h-4 rounded bg-raised">
                 <span
                   className="absolute inset-y-0 rounded bg-accent"
                   style={{ left: `${left}%`, width: `${width}%` }}

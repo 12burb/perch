@@ -389,7 +389,7 @@ function ProgressBlock(props: { block: ChatBlock }) {
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={percent}
-        className="h-2 w-full max-w-64 overflow-hidden rounded-full bg-surface-2"
+        className="h-2 w-full max-w-64 overflow-hidden rounded-full border border-border bg-raised"
       >
         <div
           className={cn("h-full rounded-full bg-accent transition-[width]")}

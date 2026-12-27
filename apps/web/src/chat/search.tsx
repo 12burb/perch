@@ -220,7 +220,7 @@ export function SearchMain(props: { workspaceId: string; workspaceSlug: string }
                       href={`/api/files/${hit.file.id}`}
                       download={hit.file.name}
                       data-testid="file-hit"
-                      className="flex items-center gap-2 rounded border border-border bg-raised p-2 text-sm hover:bg-surface-2"
+                      className="flex items-center gap-2 rounded border border-border bg-raised p-2 text-sm hover:bg-overlay"
                     >
                       <span className="truncate font-medium">
                         <Marked text={hit.file.name} words={words} />
@@ -245,7 +245,7 @@ export function SearchMain(props: { workspaceId: string; workspaceSlug: string }
                       params={{ workspace: props.workspaceSlug, project: hit.project_key }}
                       search={{ file: hit.path, line: hit.start_line }}
                       data-testid="code-hit"
-                      className="flex flex-col gap-1 rounded border border-border bg-raised p-2 text-sm hover:bg-surface-2"
+                      className="flex flex-col gap-1 rounded border border-border bg-raised p-2 text-sm hover:bg-overlay"
                     >
                       <span className="flex items-center gap-2">
                         <span className="truncate font-mono font-medium">

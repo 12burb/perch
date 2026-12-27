@@ -200,7 +200,7 @@ export function CodebasePanel(props: {
             <li key={`${hit.path}:${hit.start_line}`} className="rounded border border-border">
               <button
                 type="button"
-                className="flex w-full flex-col gap-1 p-2 text-left hover:bg-surface-hover"
+                className="flex w-full flex-col gap-1 p-2 text-left hover:bg-raised"
                 onClick={() => props.onOpenPath(hit.path, hit.start_line)}
               >
                 <span className="font-mono text-sm">
