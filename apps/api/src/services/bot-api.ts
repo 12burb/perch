@@ -52,7 +52,7 @@ import { findMembership } from "../repos/workspaces.ts";
 import { type BotsService, mentionsIn } from "./bots.ts";
 import type { ConnectionsService } from "./connections.ts";
 import type { McpGateway } from "./mcp.ts";
-import { requireReadableFiles, spokenBlocks } from "./messages.ts";
+import { keepAnswers, requireReadableFiles, spokenBlocks } from "./messages.ts";
 import { getProject } from "./projects.ts";
 import type { SessionService } from "./sessions.ts";
 import { hashToken } from "./tokens.ts";
@@ -290,7 +290,10 @@ export class BotApiService {
       const current = await lockMessage(tx, message.id);
       if (!current) return null;
       await this.requireFiles(tx, caller, blocks, current.blocks);
-      return updateMessageBlocks(tx, message, blocks, { type: "bot", id: caller.bot.id });
+      return updateMessageBlocks(tx, message, keepAnswers(current.blocks, blocks), {
+        type: "bot",
+        id: caller.bot.id,
+      });
     });
     // Deleted between the read and the write: there is nothing of the bot's left to change.
     if (!updated) throw PerchError.notFound("message");

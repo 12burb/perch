@@ -26,6 +26,7 @@ import {
   history,
   messages as listChannelMessages,
   parseBlocks,
+  parseEditedBlocks,
   pin,
   post,
   react,
@@ -508,7 +509,7 @@ export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const user = currentUser(c);
     const { message, channel } = await channelOfMessage(ws, messageId, user.id);
     if (body.text !== undefined || body.blocks !== undefined) {
-      const blocks = body.blocks ? parseBlocks(body.blocks) : textBlocks(body.text ?? "");
+      const blocks = body.blocks ? parseEditedBlocks(body.blocks) : textBlocks(body.text ?? "");
       await edit(deps, { channel, message, userId: user.id, blocks, by: actorOf(c) });
     }
     if (body.pinned !== undefined) {

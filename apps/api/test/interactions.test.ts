@@ -187,6 +187,48 @@ describe("interactive blocks (task 2.5)", () => {
     expect(reread.body.messages[0]?.blocks[1]?.state?.values).toEqual({ decision: "approved" });
   });
 
+  test("who answered, and what, is nobody's to send", async () => {
+    const state = {
+      byType: "user",
+      byId: robin.id,
+      byName: "Robin",
+      at: new Date().toISOString(),
+      values: { decision: "approved" },
+    };
+    const patch = (id: string, blocks: unknown[]) =>
+      call(`/api/workspaces/${ws}/messages/${id}`, wren.cookie, {
+        method: "PATCH",
+        json: { blocks },
+      }) as Promise<Posted>;
+    const ship = approveBlock("mine");
+    for (const claim of [
+      { ...ship, state },
+      { ...ship, decision: "approved" },
+      { type: "button", id: "b", text: "Go", action: "go", state },
+    ]) {
+      expect((await postBlocks(wren.cookie, [claim])).status).toBe(422);
+    }
+    const asked = await postBlocks(wren.cookie, [{ type: "text", text: "Ship it?" }, ship]);
+    expect(asked.status).toBe(201);
+    // Nor by editing it in, before somebody answers or beside a question somebody did answer.
+    expect((await patch(asked.body.id, [{ ...ship, state }])).status).toBe(422);
+    const denied = await press(wren.cookie, asked.body.id, "mine", { decision: "denied" });
+    const answer = denied.body.blocks[1];
+    expect(answer?.decision).toBe("denied");
+    expect((await patch(asked.body.id, [{ ...approveBlock("other"), state }])).status).toBe(422);
+    // An edit of the rest is an edit; the question stays as it was when it was answered.
+    const edited = await patch(asked.body.id, [
+      { type: "text", text: "Ship it, please?" },
+      { ...ship, text: "A day off for Wren?", decision: "approved", state },
+    ]);
+    expect(edited.status).toBe(200);
+    expect(edited.body.blocks[0]).toMatchObject({ text: "Ship it, please?" });
+    expect(edited.body.blocks[1]).toEqual(answer as Block);
+    // And it can be taken out, as the message can.
+    const without = await patch(asked.body.id, [{ type: "text", text: "never mind" }]);
+    expect(without.body.blocks).toHaveLength(1);
+  });
+
   test("a select takes one of its options, a form takes its fields", async () => {
     const asked = await postBlocks(wren.cookie, [
       {

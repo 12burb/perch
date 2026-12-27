@@ -12,7 +12,9 @@ export function lookedFor(typed: string): string {
   return typed.replaceAll("\0", " ");
 }
 
-export const messageText = z.string().max(100_000);
+/** A message, however it is sent: as `text`, or as blocks with all their text together. */
+export const MESSAGE_CHARS = 100_000;
+export const messageText = z.string().max(MESSAGE_CHARS);
 export const searchQuery = z.string().min(1).max(200);
 export const engineId = z.string().min(1).max(64);
 export const firstPrompt = z.string().min(1).max(100_000);

@@ -12,7 +12,13 @@ import {
 } from "../src/repos/messages.ts";
 import { upsertThreadFacts } from "../src/repos/threads.ts";
 import { type RunningServer, serve } from "../src/server.ts";
-import { edit, mentionedHandles, parseBlocks, remove } from "../src/services/messages.ts";
+import {
+  cutToMessage,
+  edit,
+  mentionedHandles,
+  parseBlocks,
+  remove,
+} from "../src/services/messages.ts";
 import { bootTestApp, planOf } from "../src/testing.ts";
 
 /**
@@ -675,6 +681,44 @@ describe("messages (task 2.2)", () => {
       blocks: [{ type: "text", text: "printed \u0000" }],
     });
     expect(own.blocks[0]).toMatchObject({ text: "printed \ufffd" });
+  });
+
+  test("a message has one size, as text and as blocks, when it is posted and when it is edited", async () => {
+    const send = (json: unknown, path = `channels/${channel}/messages`, method = "POST") =>
+      call(`/api/workspaces/${ws}/${path}`, wren.cookie, { method, json });
+    const most = "x".repeat(100_000);
+    const long = `${most}y`;
+    const posted = await send({ blocks: [{ type: "text", text: most }] });
+    expect(posted.status).toBe(201);
+    const { id } = posted.body as { id: string };
+    // Text, code, a card's output or its arguments: it is what everybody downloads that counts.
+    const too = [
+      [{ type: "text", text: long }],
+      [
+        { type: "text", text: most },
+        { type: "code", code: "y" },
+      ],
+      [{ type: "tool_card", tool: "sh", output: long }],
+      [{ type: "tool_card", tool: "sh", args: { lines: most.split("") } }],
+      [{ type: "select", id: "s", action: "a", options: [{ label: long, value: "1" }] }],
+      [{ type: "progress", id: long, value: 1 }],
+    ];
+    for (const blocks of too) {
+      const refused = await send({ blocks });
+      expect(refused.status).toBe(422);
+      expect(refused.text).toContain("100000 characters");
+      expect((await send({ blocks }, `messages/${id}`, "PATCH")).status).toBe(422);
+    }
+    expect((await send({ text: long })).status).toBe(422);
+    await send({}, `messages/${id}`, "DELETE");
+  });
+
+  test("a bot that has more to say than a message holds says as much as fits, and that it was cut", () => {
+    const short = "y".repeat(100_000);
+    expect(cutToMessage(short)).toBe(short);
+    const cut = cutToMessage(`${short}z`);
+    expect(cut).toHaveLength(100_000);
+    expect(cut).toEndWith("(cut here: a message has at most 100,000 characters)");
   });
 
   test("two edits from one stale copy keep every version (X-data-26)", async () => {

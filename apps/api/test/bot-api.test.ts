@@ -376,6 +376,24 @@ describe("the Bot API (task 2.19)", () => {
     expect(presses[0]?.values).toEqual({ decision: "approved" });
     expect(presses[0]?.message_id).toBe(asked.message_id);
 
+    // What was answered is not the bot's to say, before or after somebody did.
+    const claimed = {
+      type: "approve_deny" as const,
+      id: "ship",
+      action: "deploy.ship",
+      text: "Delete everything?",
+      decision: "denied" as const,
+    };
+    await expect(bot.chat.postMessage({ channel: channelId, blocks: [claimed] })).rejects.toThrow(
+      "is written by Perch",
+    );
+    await bot.chat.update({ ts: asked.message_id, blocks: [claimed] });
+    const [stored] = await booted.db.db
+      .select()
+      .from(schema.messages)
+      .where(eq(schema.messages.id, asked.message_id));
+    expect(stored?.blocks).toMatchObject([{ text: "Ship it?", decision: "approved" }]);
+
     // And it closes the loop by rewriting what it said, rather than saying it twice.
     const rewritten = await bot.chat.update({
       ts: asked.message_id,

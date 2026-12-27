@@ -132,7 +132,7 @@ import { visibleTo } from "./channels.ts";
 import type { ConnectionsService } from "./connections.ts";
 import type { LocalMcpService } from "./local-mcp.ts";
 import type { McpGateway } from "./mcp.ts";
-import { requireWriteable, spokenBlocks } from "./messages.ts";
+import { cutToMessage, requireWriteable, spokenBlocks } from "./messages.ts";
 import type { ModelGatewayService } from "./model-gateway.ts";
 import type { PolicyService } from "./policy.ts";
 import type { WebhookTrigger } from "./webhooks.ts";
@@ -2790,7 +2790,9 @@ export class BotsService {
       threadRootId,
       authorType: "bot",
       authorId: bot.id,
-      blocks,
+      blocks: blocks.map((block) =>
+        block.type === "text" ? { ...block, text: cutToMessage(block.text) } : block,
+      ),
     });
     if (askedBy) keepFor(this.askers, message.id, askedBy);
     return message;
@@ -2824,7 +2826,8 @@ export class BotsService {
     message: Message,
     text: string,
   ): Promise<Message | null> {
-    const updated = await updateMessageBlocks(this.deps.db, message, [{ type: "text", text }], {
+    const blocks: MessageBlock[] = [{ type: "text", text: cutToMessage(text) }];
+    const updated = await updateMessageBlocks(this.deps.db, message, blocks, {
       type: "bot",
       id: bot.id,
       history: false,
