@@ -8,16 +8,22 @@
  * would only be a register that can disagree with them.
  */
 import type { Bus } from "@perch/bus";
-import type { Db, DbHandle } from "@perch/db";
+import type { BotRun, Db, DbHandle } from "@perch/db";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import { getBot, runningRuns } from "../repos/bots.ts";
+import { getChannel } from "../repos/channels.ts";
+import { getMessage } from "../repos/messages.ts";
 import { findProject } from "../repos/projects.ts";
+import { visibleChannelIds } from "../repos/search.ts";
 import { getSession, workingSessions } from "../repos/sessions.ts";
 import { findWorkspaceById } from "../repos/workspaces.ts";
 import type { BotsService } from "./bots.ts";
+import { messagePath } from "./messages.ts";
 import type { SessionService } from "./sessions.ts";
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export type AgentKind = "session" | "bot";
 
@@ -57,7 +63,7 @@ export class AgentsService {
    * Everything working, oldest first: the one that has been going longest is the one worth
    * looking at. An inline lane (⌘K) is not an agent anybody watches, so it is not here.
    */
-  async list(workspaceId: string): Promise<AgentRow[]> {
+  async list(workspaceId: string, readerId: string): Promise<AgentRow[]> {
     const workspace = await findWorkspaceById(this.db, workspaceId);
     const slug = workspace?.slug ?? workspaceId;
     const rows: AgentRow[] = [];
@@ -82,8 +88,10 @@ export class AgentsService {
       });
     }
 
+    const rooms = new Set(await visibleChannelIds(this.db, workspaceId, readerId));
     for (const run of await runningRuns(this.db, workspaceId)) {
       const bot = await getBot(this.db, run.botId);
+      const place = await this.placeOf(run);
       rows.push({
         kind: "bot",
         id: run.id,
@@ -96,11 +104,27 @@ export class AgentsService {
         startedAt: run.startedAt,
         turns: null,
         costUsd: Number(run.costUsd),
-        url: `/${slug}/bots/${run.botId}`,
+        // Where it is answering, for whoever may look in there; Bots mode for everybody else.
+        url: place && rooms.has(place.channelId) ? place.path(slug) : `/${slug}/bots`,
       });
     }
 
     return rows.sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime());
+  }
+
+  /** The message a run answers, or the channel it arrived in; a schedule has neither. */
+  private async placeOf(
+    run: Pick<BotRun, "workspaceId" | "triggerRef">,
+  ): Promise<{ channelId: string; path: (slug: string) => string } | null> {
+    const ref = run.triggerRef ?? "";
+    if (!UUID.test(ref)) return null;
+    const message = await getMessage(this.db, ref);
+    if (message?.workspaceId === run.workspaceId) {
+      return { channelId: message.channelId, path: (slug) => messagePath(slug, message) };
+    }
+    const channel = await getChannel(this.db, ref);
+    if (channel?.workspaceId !== run.workspaceId) return null;
+    return { channelId: channel.id, path: (slug) => `/${slug}/home/${channel.id}` };
   }
 
   /**

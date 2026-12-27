@@ -292,6 +292,9 @@ describe("agent presence (task 3.19)", () => {
     const bot = rows.find((one) => one.kind === "bot");
     expect(bot?.bot?.handle).toBe("scribe");
     expect(bot?.state).toBe("running");
+    // It leads to where the bot is answering, and every address to a page there is.
+    expect(bot?.url).toMatch(new RegExp(`^/[^/]+/home/${channel}\\?message=[0-9a-f-]{36}$`));
+    for (const { url } of rows) expect(url).toMatch(/^\/[^/]+\/(home|code)\/[^/]+\?\w+=/);
 
     // Oldest first: the one that has been going longest is the one to worry about.
     const started = rows.map((one) => one.title);
