@@ -14,13 +14,11 @@ function ProfileSettings() {
   const queryClient = useQueryClient();
   const theme = useTheme();
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
   const update = useMutation({
-    mutationFn: async (body: { name: string; handle: string; locale: string; tz: string }) =>
+    mutationFn: async (body: { name: string; handle: string }) =>
       unwrap(await api.PATCH("/api/me", { body })),
+    onMutate: () => setError(null),
     onSuccess: () => {
-      setError(null);
-      setSaved(true);
       void queryClient.invalidateQueries({ queryKey: ["me"] });
       void queryClient.invalidateQueries({ queryKey: ["workspace"] });
     },
@@ -33,8 +31,6 @@ function ProfileSettings() {
     update.mutate({
       name: String(data.get("name") ?? "").trim(),
       handle: String(data.get("handle") ?? "").trim(),
-      locale: String(data.get("locale") ?? "en").trim(),
-      tz: String(data.get("tz") ?? "UTC").trim(),
     });
   }
 
@@ -77,27 +73,11 @@ function ProfileSettings() {
                 />
               )}
             </Field>
-            <Field id="locale" label={t("settings.locale")}>
-              {(control) => (
-                <Input
-                  {...control}
-                  name="locale"
-                  defaultValue={me.locale}
-                  required
-                  maxLength={16}
-                />
-              )}
-            </Field>
-            <Field id="tz" label={t("settings.timezone")}>
-              {(control) => (
-                <Input {...control} name="tz" defaultValue={me.tz} required maxLength={64} />
-              )}
-            </Field>
             <div className="flex items-center gap-3">
               <Button type="submit" variant="primary" disabled={update.isPending}>
                 {t("common.save")}
               </Button>
-              {saved ? (
+              {update.isSuccess ? (
                 <span role="status" className="text-sm text-success">
                   {t("settings.saved")}
                 </span>
@@ -153,6 +133,7 @@ function ProfileSettings() {
 function NotificationSettings() {
   const [state, setState] = useState<PushState | null>(null);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -166,8 +147,12 @@ function NotificationSettings() {
 
   const flip = async () => {
     setBusy(true);
+    setFailed(false);
     try {
       setState(state === "on" ? await turnOff() : await turnOn());
+    } catch {
+      setFailed(true);
+      setState(await pushState());
     } finally {
       setBusy(false);
     }
@@ -195,6 +180,11 @@ function NotificationSettings() {
           {state === "on" ? (
             <span role="status" className="text-sm text-success">
               {t("settings.notificationsIsOn")}
+            </span>
+          ) : null}
+          {failed ? (
+            <span role="alert" className="text-sm text-danger">
+              {t("settings.notificationsFailed")}
             </span>
           ) : null}
         </div>

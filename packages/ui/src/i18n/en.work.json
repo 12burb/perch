@@ -84,6 +84,7 @@
   "work.intake.waiting": "{count} waiting",
   "work.item": "Work item",
   "work.properties": "Properties",
+  "work.estimate.unread": "Write the estimate as a whole number, or leave it empty.",
   "work.estimate": "Estimate",
   "work.due": "Due",
   "work.assignee": "Assignee",

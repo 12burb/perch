@@ -111,6 +111,19 @@ test("a cycle, a saved view, and the five layouts", async ({ page }, info) => {
   await panel.getByRole("textbox", { name: "Description" }).fill("Scrub it, then rinse.");
   await panel.getByRole("button", { name: "Save the description" }).click();
   await expect(panel.getByRole("status").getByText("Saved")).toBeVisible();
+  // A save that fails is not called one, not by the last one nor by a property saved after it.
+  await panel.getByRole("textbox", { name: "Description" }).fill("Scrub it twice.");
+  await page.route("**/api/work-items/*", (route) =>
+    route.request().method() === "PATCH" ? route.fulfill({ status: 502 }) : route.continue(),
+  );
+  await panel.getByRole("button", { name: "Save the description" }).click();
+  await expect(panel.getByRole("alert")).toBeVisible();
+  await expect(panel.getByText("Saved", { exact: true })).toHaveCount(0);
+  await page.unroute("**/api/work-items/*");
+  await panel.getByLabel("Cycle").selectOption({ label: "Cycle 12" });
+  await expect(panel.getByText("Saved", { exact: true })).toHaveCount(0);
+  await panel.getByRole("button", { name: "Save the description" }).click();
+  await expect(panel.getByRole("status").getByText("Saved")).toBeVisible();
 
   // Finish it, so the burndown has something to burn down.
   await panel.getByLabel("State").selectOption("done");

@@ -74,17 +74,23 @@ export async function turnOn(): Promise<PushState> {
       userVisibleOnly: true,
       applicationServerKey: keyBuffer(public_key),
     }));
-  unwrap(
-    await api.POST("/api/me/push-subscriptions", {
-      body: {
-        endpoint: subscription.endpoint,
-        keys: {
-          p256dh: keyString(subscription.getKey("p256dh")),
-          auth: keyString(subscription.getKey("auth")),
+  try {
+    unwrap(
+      await api.POST("/api/me/push-subscriptions", {
+        body: {
+          endpoint: subscription.endpoint,
+          keys: {
+            p256dh: keyString(subscription.getKey("p256dh")),
+            auth: keyString(subscription.getKey("auth")),
+          },
         },
-      },
-    }),
-  );
+      }),
+    );
+  } catch (error) {
+    // The browser's half says "on" by itself (`state`), and Perch has nowhere to send anything.
+    await subscription.unsubscribe().catch(() => false);
+    throw error;
+  }
   return "on";
 }
 
