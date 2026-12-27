@@ -9823,3 +9823,68 @@ paint is what everybody waits for, on a phone too.
 
 **Consequences.** `scripts/perf-budget.ts` and docs/ci.md say 800. A change that adds to the first paint
 has to take something else out of it.
+
+## ADR-0228: Who changed what is in the log whatever it was, and an answer has only the name of who gave it
+
+**Status:** accepted; amends ADR-0052, ADR-0095, ADR-0174, ADR-0221 and ADR-0222 · **Task:** code review, audit and messages · **Spec:** §1.6, §5.2, §5.4, §5.7, §6 (`audit_log`, `inbox_items`), §7.1, §7.7, §9.1
+
+**Context.** docs/audit.md said that nothing happens without being recorded. Keys, brains, budgets, MCP
+servers, policies, api tokens, bots, the retention and backups were changed without an event, so the
+question an audit log is opened for ("who raised that?") had no answer. In messages, two promises were kept
+at one door and not at the others: how large one may be, and that an answer is Perch's to write down.
+
+**Decision.**
+
+- **Every route that changes something names its events, and a test holds the list.** `audit.test.ts` has each
+  route of the OpenAPI document that is not a `GET`, with what it publishes, or why it is silent. A route that
+  is not on it fails. The list is written by hand: what a route publishes cannot be read off its source
+  without a type checker, and TypeScript 7 has no API for one. The changes that administer something are made
+  over HTTP and their rows are looked at.
+- **What belongs to no workspace is in the log without one.** `audit_log.workspace_id` may be null, for a
+  setting of the instance, a backup, somebody's profile, and an api token that is good everywhere. Only the
+  instance's own page shows these. No socket hears `instance.*` or `backup.*`, and there is no
+  `audit.logged` for them, which is a workspace's event.
+- **An event says as much as whoever hears it may know.** A workspace's topic gets ids, amounts and names of
+  settings; not the name of a key, a hint of it, or the command of an MCP server, whose arguments can be
+  a token. A private bot, an api token and a profile go to their owner's topic.
+- **A policy's event has the settings that changed**, with the value where it is one (`secrets.scan=false`).
+  The document is there for every member to read, but only as it is now.
+- **Whoever changed the retention is not pruned.** It is the reason the rest is gone.
+- **Refusals of the bot rails are violations of the bot that tried.** A handle in an answer is a tag as the
+  `mention` tool is one, and `bots.toBots` and `bots.channels` are asked about both; only the tool was.
+- **A connection that has to be connected again is in its owner's inbox**, a new kind, `connection`, until it
+  works or is gone.
+- **A message has 100,000 characters, all its blocks together.** Counted is what is text in it, arguments of a
+  tool card included, and not the JSON, so that the same words are as long as `text` and as a block.
+- **An answered question stays as it was.** An edit gets its own words for everything else. The answer was
+  given to those words, so they stay with it; what an author can always do is take the block out.
+- **A zero byte is refused at the boundary**, by what every route's schema has read, with the name of the
+  field. Replacing it was kind to messages and a 500 everywhere else. What Perch writes itself is still
+  replaced (`storable`), since nobody is there to be told. Three things have a rule of their own: what
+  somebody looks for has it taken out, a project's file may have it, an environment variable is refused by its
+  own name.
+- **An error's words come from `errorText`**, wherever a route or a service keeps or repeats them.
+
+**Rejected.** A table of its own for what belongs to the instance: two logs to read for one question. Naming a
+workspace of the admin's for it: it would be wrong, and show it to people it is not for. Cutting a message
+that is too long: somebody would find out later. Letting an edit drop an answer from a block it keeps:
+that is the same as asking again under an answer somebody remembers giving. Taking the event of a change from
+the database's own log: it knows no actor.
+
+**Not built.**
+
+- An open settings page does not listen for these events. It shows somebody else's change when it is opened
+  or comes back into view.
+- Renaming a session, and which of somebody's devices ring, publish nothing. Signing in, a new password and
+  passkeys are better-auth's and are in no audit log.
+- The instance's page is the API's (`GET /api/admin/audit`); the app shows a workspace's.
+- A connection's inbox line is not sent to the phone.
+
+**Spec deviations.** Additive to §7.7: `virtual_key.created|revoked`, `model_profile.created|updated|deleted`,
+`budget.set|removed`, `mcp_server.created|deleted`, `policy.updated`, `bot.created|updated|deleted`,
+`runner.token_created|removed`, `api_token.created|revoked`, `user.updated`, `instance.settings_changed`,
+`backup.created`. §6: `audit_log.workspace_id` is nullable, and `inbox_items.kind` has `connection`.
+
+**Evidence.** `apps/api/test/audit.test.ts`, `connections-oauth.test.ts`, `chains.test.ts`, `bot-api.test.ts`,
+`messages.test.ts`, `interactions.test.ts`, `work.test.ts`, `perch-mcp.test.ts`, `projects-api.test.ts` and
+`logging.test.ts`; `packages/events/test/events.test.ts`.

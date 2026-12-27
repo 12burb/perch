@@ -51,7 +51,8 @@ then oldest first, and after it what is finished, the latest first; `order` (`pr
 come without their descriptions, which are read with the item.
 
 An item that is refused, for a cycle that is not there or an estimate that is out of range, has not been
-made.
+made. `assignee` is `{type: "user" | "bot", id}` of a member or a bot of this workspace, and anybody else is
+a `404`. Somebody who leaves the workspace stays on the items they had until those are given to another.
 
 ## Handing one to an agent
 

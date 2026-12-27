@@ -16,6 +16,7 @@ audit log do, and turns what it hears into rows:
 | `bot.chain_breaker` | `chain` | whoever started the thread |
 | `budget.exceeded` (a bot) | `budget` | the bot's owner |
 | `bot.run_failed` | `bot_failure` | the bot's owner |
+| `connection.failed` | `connection` | whoever connected it; it goes when the connection works again or is removed |
 | `message.created` naming you | `mention` | everybody named who is in the channel; a card Perch posted names nobody |
 | `message.created` in a thread | `reply` | whoever started the thread or said something in it, unless they were named; what a bot says is in the unread count instead (ADR-0215) |
 
