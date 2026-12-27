@@ -9,6 +9,7 @@ import { ConnectionsSection } from "../../../components/connections-section.tsx"
 import { PendingInvites } from "../../../components/pending-invites.tsx";
 import { PolicySection } from "../../../components/policy-section.tsx";
 import { UsageSection } from "../../../components/usage-section.tsx";
+import { WebhooksSection } from "../../../components/webhooks-section.tsx";
 import { api, RequestFailed, unwrap } from "../../../lib/api.ts";
 import { connectOutcome } from "../../../lib/connect-outcome.ts";
 import { shownRows } from "../../../lib/paged.ts";
@@ -52,6 +53,7 @@ function WorkspaceSettings() {
           myId={me.id}
         />
         <ConnectionsSection workspaceId={workspace.id} canAdmin={canAdmin} />
+        {canAdmin ? <WebhooksSection workspaceId={workspace.id} /> : null}
         <PolicySection workspaceId={workspace.id} canAdmin={canAdmin} />
         {canAdmin ? <InviteSection workspaceId={workspace.id} myRole={workspace.role} /> : null}
         {canAdmin ? <AuditSection workspaceId={workspace.id} /> : null}

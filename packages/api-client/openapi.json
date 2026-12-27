@@ -3096,6 +3096,32 @@
           },
           "callback_url": {
             "type": "string"
+          },
+          "webhook": {
+            "type": "object",
+            "properties": {
+              "secret_from": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "perch",
+                  "provider",
+                  null
+                ]
+              },
+              "secret_hint": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "secret_from",
+              "secret_hint"
+            ]
           }
         },
         "required": [
@@ -3104,7 +3130,8 @@
           "lanes",
           "api_base",
           "token_prefix",
-          "callback_url"
+          "callback_url",
+          "webhook"
         ]
       },
       "Connection": {

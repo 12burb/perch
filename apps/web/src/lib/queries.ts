@@ -30,6 +30,7 @@ export type CatalogModel = components["schemas"]["CatalogModel"];
 export type ProviderRow = components["schemas"]["Provider"];
 export type ConnectionRow = components["schemas"]["Connection"];
 export type ConnectionProviderRow = components["schemas"]["ConnectionProvider"];
+export type WebhookRow = components["schemas"]["Webhook"];
 export type ChannelRow = components["schemas"]["Channel"];
 export type ChannelMemberRow = components["schemas"]["ChannelMember"];
 export type MessageRow = components["schemas"]["Message"];
@@ -709,6 +710,18 @@ export function channelMembersQuery(workspaceId: string, channelId: string) {
 }
 
 /** The services this instance can connect to, with the URLs a wizard needs (task 1.16). */
+/** The endpoints providers post to; an admin's to read (ADR-0221). */
+export function webhooksQuery(workspaceId: string) {
+  return queryOptions({
+    queryKey: ["workspace", workspaceId, "webhooks"],
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/api/workspaces/{ws}/webhooks", { params: { path: { ws: workspaceId } } }),
+      ).webhooks,
+    enabled: workspaceId !== "",
+  });
+}
+
 export function connectionProvidersQuery(workspaceId: string) {
   return queryOptions({
     queryKey: ["workspace", workspaceId, "connection-providers"],

@@ -70,6 +70,74 @@ test("the Connections card: the App wizard's URLs, and a token refused on its sh
 });
 
 /**
+ * Any provider's webhook, not only the GitHub App's (ADR-0221): one whose secret Perch makes, one that
+ * makes its own, the list of both, and taking one away again. On a phone too, and by its labels.
+ */
+test("an endpoint for a provider's webhook is made, listed and removed in the settings", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await signUp(page, "Hook Owner", uniqueEmail("hooks"));
+  const slug = await createWorkspace(page, "Hook Nest");
+  await page.evaluate(async (wanted) => {
+    const mine = (await (await fetch("/api/workspaces")).json()) as {
+      workspaces: { id: string; slug: string }[];
+    };
+    const ws = mine.workspaces.find((one) => one.slug === wanted)?.id ?? "";
+    await fetch(`/api/workspaces/${ws}/channels`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ type: "public", name: "finance" }),
+    });
+  }, slug);
+  await page.goto(`/${slug}/settings`);
+
+  const section = page.getByRole("region", { name: "Incoming webhooks" });
+  await expect(section.getByRole("heading", { name: "No endpoints yet" })).toBeVisible();
+  const form = section.getByRole("form", { name: "Make an endpoint" });
+
+  // Jira takes a secret, so Perch makes one and shows it once.
+  await form.getByLabel("Service").selectOption("jira");
+  await form.getByLabel("Name (optional)").fill("The board");
+  await form.getByRole("button", { name: "Make webhook endpoint" }).click();
+  await expect(form.getByText(/\/hooks\/jira\/[0-9a-f-]{36}/)).toBeVisible();
+  await expect(form.getByRole("status")).toContainText("shown this once");
+  await expect(form.getByText("Webhook secret")).toBeVisible();
+
+  // Stripe makes its own, and says where. What it was is never on the page again.
+  await form.getByLabel("Service").selectOption("stripe");
+  await expect(form.getByText(/begins with whsec_/)).toBeVisible();
+  await form.getByLabel("Name (optional)").fill("Payments");
+  await form.getByLabel("Stripe's secret").fill("whsec_e2e_secret");
+  await form.getByRole("button", { name: "Make webhook endpoint" }).click();
+  await expect(form.getByText(/\/hooks\/stripe\/[0-9a-f-]{36}/)).toBeVisible();
+  await expect(form.getByText("Webhook secret")).toHaveCount(0);
+  await expect(form.getByLabel("Stripe's secret")).toHaveValue("");
+
+  const rows = section.getByRole("list").getByRole("listitem");
+  await expect(rows).toHaveCount(2);
+  const payments = rows.filter({ hasText: "Payments" });
+  await expect(payments).toContainText("#finance");
+  await expect(payments).toContainText("Nothing received yet");
+  await expect(payments.getByText(/\/hooks\/stripe\//)).toBeVisible();
+
+  // Nothing of it is wider than a phone.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const overflow = await section.evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+  const results = await new AxeBuilder({ page }).analyze();
+  expect(
+    results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`),
+  ).toEqual([]);
+
+  await payments.getByRole("button", { name: "Remove Payments" }).click();
+  await expect(rows).toHaveCount(1);
+  await page.reload();
+  await expect(section.getByRole("listitem")).toHaveCount(1);
+  await expect(section.getByRole("listitem")).toContainText("The board");
+});
+
+/**
  * Task 2.14 (spec §3.5): the MCP OAuth lane end to end, and who may use what afterwards.
  *
  * The provider is the stand-in MCP server scripts/e2e-server.ts starts — RFC 9728 metadata, RFC

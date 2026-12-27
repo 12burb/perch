@@ -694,7 +694,7 @@ function AppWizard(props: {
 }
 
 /** One value to paste somewhere else, with a button that copies it. */
-function CopyRow(props: {
+export function CopyRow(props: {
   label: string;
   value: string;
   copied: string | null;

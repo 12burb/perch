@@ -16518,6 +16518,11 @@ export type components = {
             api_base: string;
             token_prefix: string[];
             callback_url: string;
+            webhook: {
+                /** @enum {string|null} */
+                secret_from: "perch" | "provider" | null;
+                secret_hint: string | null;
+            };
         };
         Connection: {
             /** Format: uuid */
