@@ -32,7 +32,8 @@ export function PullRequestsPanel(props: {
   const connections = useQuery(connectionsQuery(props.workspaceId));
   const [connectionId, setConnectionId] = useState("");
   const [open, setOpen] = useState<number | null>(null);
-  const [note, setNote] = useState("");
+  /** What is being written about each, so that one's words never go out under another. */
+  const [notes, setNotes] = useState<Record<number, string>>({});
   /** Said once the agent's session started, so the button never succeeds in silence. */
   const [started, setStarted] = useState<string | null>(null);
   const queryClient = useQueryClient();
@@ -48,21 +49,25 @@ export function PullRequestsPanel(props: {
     });
 
   const review = useMutation({
-    mutationFn: async (verdict: "approve" | "request_changes" | "comment") =>
+    mutationFn: async (wanted: {
+      number: number;
+      verdict: "approve" | "request_changes" | "comment";
+      body: string;
+    }) =>
       unwrap(
         await api.POST("/api/workspaces/{ws}/projects/{project}/pull-requests/{number}/reviews", {
           params: {
-            path: { ws: props.workspaceId, project: props.projectId, number: open ?? 0 },
+            path: { ws: props.workspaceId, project: props.projectId, number: wanted.number },
           },
           body: {
             connection_id: connectionId,
-            verdict,
-            ...(note.trim() ? { body: note.trim() } : {}),
+            verdict: wanted.verdict,
+            ...(wanted.body ? { body: wanted.body } : {}),
           },
         }),
       ),
-    onSuccess: () => {
-      setNote("");
+    onSuccess: (_reviewed, { number }) => {
+      setNotes((all) => ({ ...all, [number]: "" }));
       void refresh();
     },
   });
@@ -88,8 +93,20 @@ export function PullRequestsPanel(props: {
     },
   });
 
+  /** Another one, or the list: what went wrong or right with the last one is not about it. */
+  const show = (number: number | null) => {
+    setOpen(number);
+    setStarted(null);
+    review.reset();
+    address.reset();
+  };
+
   const usable = connections.data ?? [];
   const pr = one.data;
+  const note = open === null ? "" : (notes[open] ?? "");
+  const send = (verdict: "approve" | "request_changes" | "comment") => {
+    if (open !== null) review.mutate({ number: open, verdict, body: note.trim() });
+  };
 
   return (
     <div className="flex h-full flex-col gap-2 overflow-y-auto p-2" data-testid="pull-requests">
@@ -101,7 +118,7 @@ export function PullRequestsPanel(props: {
           value={connectionId}
           onChange={(event) => {
             setConnectionId(event.target.value);
-            setOpen(null);
+            show(null);
           }}
         >
           <option value="">{t("git.connectionNone")}</option>
@@ -135,7 +152,7 @@ export function PullRequestsPanel(props: {
                       type="button"
                       data-testid="pr-row"
                       className="flex w-full flex-col gap-0.5 rounded px-2 py-1 text-left hover:bg-surface-2"
-                      onClick={() => setOpen(row.number)}
+                      onClick={() => show(row.number)}
                     >
                       <span className="truncate text-sm">
                         #{row.number} {row.title}
@@ -153,14 +170,7 @@ export function PullRequestsPanel(props: {
         </>
       ) : (
         <div className="flex flex-col gap-2">
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              setOpen(null);
-              setStarted(null);
-            }}
-          >
+          <Button size="sm" variant="ghost" onClick={() => show(null)}>
             {t("pr.back")}
           </Button>
           {one.isPending ? (
@@ -209,22 +219,18 @@ export function PullRequestsPanel(props: {
                 <textarea
                   className="min-h-16 rounded border border-border bg-surface px-2 py-1"
                   value={note}
-                  onChange={(event) => setNote(event.target.value)}
+                  onChange={(event) => setNotes({ ...notes, [open]: event.target.value })}
                 />
               </label>
               <span className="flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  disabled={review.isPending}
-                  onClick={() => review.mutate("approve")}
-                >
+                <Button size="sm" disabled={review.isPending} onClick={() => send("approve")}>
                   {t("pr.approve")}
                 </Button>
                 <Button
                   size="sm"
                   variant="ghost"
                   disabled={review.isPending}
-                  onClick={() => review.mutate("request_changes")}
+                  onClick={() => send("request_changes")}
                 >
                   {t("pr.requestChanges")}
                 </Button>
@@ -232,7 +238,7 @@ export function PullRequestsPanel(props: {
                   size="sm"
                   variant="ghost"
                   disabled={review.isPending}
-                  onClick={() => review.mutate("comment")}
+                  onClick={() => send("comment")}
                 >
                   {t("pr.comment")}
                 </Button>

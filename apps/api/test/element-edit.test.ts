@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +19,7 @@ let booted: Booted;
 let running: RunningServer;
 let base = "";
 let projectsDir = "";
+let runner: ReturnType<typeof createInProcessRunner>;
 let cookie = "";
 let stranger = "";
 let ws = "";
@@ -43,7 +44,8 @@ function checkout(): string {
 beforeAll(async () => {
   booted = await bootTestApp({});
   projectsDir = mkdtempSync(join(tmpdir(), "perch-tweak-"));
-  booted.runners.attach(createInProcessRunner({ projectsDir, portsIntervalMs: 0 }));
+  runner = createInProcessRunner({ projectsDir, portsIntervalMs: 0 });
+  booted.runners.attach(runner);
   running = serve(booted, { port: 0, hostname: "127.0.0.1" });
   base = running.url;
 }, 120_000);
@@ -190,6 +192,39 @@ describe("direct tweaks (task 3.21)", () => {
     // None of that touched the file it was pointed at.
     expect(source()).toBe(before);
   }, 120_000);
+
+  test("it is said like any other write, and never lands on a file that changed while it was made", async () => {
+    writeFileSync(join(checkout(), FILE), BEFORE);
+    const events: string[] = [];
+    const off = booted.bus.subscribe("project.updated", (e) => {
+      if (e.payload.projectId === project) events.push((e.payload.changes ?? []).join(","));
+    });
+    const edit = () =>
+      call(`/api/workspaces/${ws}/projects/${project}/element-edit`, {
+        method: "POST",
+        json: { source: `${FILE}:3:5`, text: "good morning" },
+      });
+    expect((await edit()).status).toBe(200);
+    expect(events).toEqual(["files"]);
+    off();
+
+    // Somebody saves the file between the read and the write.
+    writeFileSync(join(checkout(), FILE), BEFORE);
+    const theirs = BEFORE.replace("hello", "theirs");
+    const real = runner.call.bind(runner);
+    const spy = spyOn(runner, "call").mockImplementation(async (method, params, options) => {
+      const answer = await real(method, params, options);
+      if (method === "fs.read") writeFileSync(join(checkout(), FILE), theirs);
+      return answer;
+    });
+    try {
+      expect((await edit()).status).toBe(409);
+      expect(source()).toBe(theirs);
+    } finally {
+      spy.mockRestore();
+      writeFileSync(join(checkout(), FILE), BEFORE);
+    }
+  });
 
   test("a stranger cannot edit somebody else's source", async () => {
     const before = source();

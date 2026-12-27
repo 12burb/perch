@@ -14,7 +14,12 @@
  */
 import type { Bus } from "@perch/bus";
 import type { Db, ModelProfile, Project, RepoChunk } from "@perch/db";
-import { fsListResultSchema, fsReadResultSchema, type RunnerLink } from "@perch/events";
+import {
+  fsListResultSchema,
+  fsReadResultSchema,
+  fsStatResultSchema,
+  type RunnerLink,
+} from "@perch/events";
 import { type CallUsage, EmbeddingError } from "@perch/gateway";
 import {
   agentsDraft,
@@ -214,21 +219,51 @@ export class RepoIndexService {
     return result;
   }
 
-  /** The draft, written into the project, where an engine reads it at the start of a session. */
+  /**
+   * The draft, written into the project, where an engine reads it at the start of a session. One that
+   * is there already was written by somebody, so it is replaced only when they were asked (ADR-0207).
+   */
   async writeDraft(input: {
     project: Project;
     link: RunnerLink;
     userId: string;
     markdown: string;
-  }): Promise<void> {
-    await runnerCall(input.link, "fs.write", {
+    replace: boolean;
+    by: ActorContext;
+  }): Promise<string> {
+    const path = "AGENTS.md";
+    const at = {
       workspace_id: input.project.workspaceId,
       user_id: input.userId,
       project: input.project.id,
-      path: "AGENTS.md",
+      path,
+    };
+    if (!input.replace) {
+      // Looked at first: a runner older than `if_match` would write all the same.
+      const there = fsStatResultSchema.parse(await runnerCall(input.link, "fs.stat", at));
+      if (there.exists) {
+        throw PerchError.conflict(`this project has an ${path} already`, {
+          reason: "exists",
+          path,
+        });
+      }
+    }
+    await runnerCall(input.link, "fs.write", {
+      ...at,
       content: input.markdown,
       encoding: "utf8",
+      ...(input.replace ? {} : { if_match: null }),
     });
+    await this.deps.bus.publish(
+      "project.updated",
+      {
+        workspaceId: input.project.workspaceId,
+        projectId: input.project.id,
+        changes: ["files"],
+      },
+      input.by,
+    );
+    return path;
   }
 
   /**

@@ -47,7 +47,7 @@ only the packages it declares.
 | `@codemirror/language` | 6.12.4 | apps/web | |
 | `@codemirror/commands` | 6.11.0 | apps/web | |
 | `@codemirror/search` | 6.7.2 | apps/web | |
-| `@codemirror/merge` | 6.12.2 | apps/web | diff review |
+| `@codemirror/merge` | 6.12.2 | apps/web | the line diff behind "See the difference" when a save is refused (ADR-0207), in a chunk of its own |
 | `@codemirror/language-data` | 6.5.2 | apps/web | ~40 languages, lazily loaded |
 | `@codemirror/lang-markdown` | 6.5.2 | apps/web | markdown editing (task 1.6) |
 | `@lezer/markdown` | 1.7.2 | apps/web | the markdown parser behind the preview renderer (task 1.6; no HTML pass-through) |

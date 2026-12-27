@@ -162,6 +162,9 @@ export function runnerError(error: unknown): PerchError {
     case JSON_RPC_ERRORS.forbidden:
     case JSON_RPC_ERRORS.unauthorized:
       return PerchError.forbidden(message);
+    case JSON_RPC_ERRORS.conflict:
+      // Not the only 409 a file route answers: the reason is how the editor knows to ask (ADR-0207).
+      return PerchError.conflict(message, { reason: "file_changed" });
     case JSON_RPC_ERRORS.methodNotFound:
       return new PerchError("upstream_failed", message, { reason: "method_not_found" });
     case JSON_RPC_ERRORS.invalidParams:

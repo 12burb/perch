@@ -295,6 +295,8 @@ export type FsFile = {
   encoding: "utf8" | "base64";
   size: number;
   truncated: boolean;
+  /** Which bytes these are; a save sends it back, and is refused when the file is others by then. */
+  version?: string;
 };
 export type FsMatch = { path: string; line: number; column: number; text: string };
 

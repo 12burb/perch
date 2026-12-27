@@ -8318,3 +8318,61 @@ nobody was told they had.
 `packages/bots/test/runtime.test.ts`, `packages/gateway/test/catalog.test.ts` and
 `packages/gateway/test/embeddings.test.ts`. The stand-in providers there report the usage of a stream only
 when the request asks for it, as the real ones do.
+## ADR-0207: A save says what it was made from, and nothing takes unsaved typing unasked
+
+**Status:** accepted · **Task:** code review, editor · **Spec:** §4, §5.1, §5.6, §5.7, §7.2, §7.6, §7.8 · **Amends:** ADR-0069, ADR-0071, ADR-0087, ADR-0178
+
+**Context.** People and agents work in one checkout, and the editor wrote as if it were alone there.
+`fs.write` replaced whatever was at the path; a tab opened before an agent's round, or before a
+checkout in the terminal, wrote the old text back with its next save. The api tells the tabs about
+writes it knows of (ADR-0178), which leaves out commands in a terminal, a tab with unsaved changes, and
+a project whose page is not open. Panels that write files threw away what was typed in a tab of them. A
+file with Windows line endings was changed by being opened.
+
+**Decision.** *Two additive fields on the runner's methods, one new error.* `fs.read` takes
+`version: true` and answers with a hash of the file's bytes; `fs.write` takes it back as `if_match`,
+compares in the turn that writes, and answers `conflict` (-32409) with nothing written when the file is
+anything else by now. `null` means there is no file yet. The api passes both through on `fs/read` and
+`fs/write`; the refusal is a 409 with `details.reason: "file_changed"`, since a project that is not
+ready and a runner that is offline are 409s too.
+
+- A hash and not a time: a build or a checkout that writes the same bytes again has changed nothing.
+- The version is asked for because the answer's schema is strict: a newer runner still serves an older
+  api. A runner older than this gives none, and then a save goes as it did.
+- Without `if_match` a write replaces what is there. Uploads, templates and scripts are as they were. An
+  element edit writes a whole file back for one element, so it sends the version it read.
+
+*The person chooses.* A refused save asks which one stays: theirs, the other one, or the difference
+first. Closing the question decides nothing. Saves of a project go one after the other, so that a second
+⌘S goes by the version the first one made.
+
+*Whatever else writes a file asks first* where a tab of it holds unsaved changes: a rejected hunk,
+Apply, an element edit, a drafted AGENTS.md, a branch switch (ADR-0178 dropped those). What somebody
+agrees to lose is the text as it was then; typing that began later stays. Restore keeps its own dialog,
+which says the same. A session in a worktree changes the files there, so its rejects and restores leave
+the tabs alone. `agents-draft` writes over an AGENTS.md only with `replace: true`.
+
+*A file is saved as it was opened.* The editor holds every line break as one character, so the file's
+text is kept beside its document and every edit is carried over to it: untouched lines keep their
+endings, in a mixed file too, and a new one gets the ending most lines have. A code block that is applied
+takes the endings of the file it replaces. The byte-order mark is the
+runner's: a read leaves it out, since whoever parses the text would trip over it, and a write of text
+puts it back where there was one.
+
+*Where a link in a rendered file leads is decided in one place.* A web or mail address goes outside in a
+tab of its own, a path is resolved in the project and opens in the editor, `#heading` stays on the page,
+and everything else is words.
+
+*Smaller ones.* In the Git panel ticking nothing still commits everything, but only while nothing was
+ever ticked (ADR-0087): what is left of a choice can be nothing, and then Commit waits. An uploaded
+folder becomes the project, so its own name is left off, where ADR-0069 kept it; `.git` is left out by
+the form and refused by the api. The form sends a folder in requests of 32 MB, since one takes 128 at
+most.
+
+**What is left.** A tab with unsaved changes is not told that its file has changed until it is saved.
+Between the runner's comparison and its rename there is a moment in which another process can write, and
+an agent's own writes compare nothing. A file over 2 MiB has no version; it is read-only in the editor.
+
+**Evidence.** `apps/runner/test/fs.test.ts`, `apps/api/test/project-fs.test.ts`,
+`apps/api/test/element-edit.test.ts`, `apps/api/test/repo-index.test.ts`, `apps/web/test/` (editor-store,
+disk-refresh, session-pane, unsaved, git-refresh, markdown) and `e2e/editor.e2e.ts` on both viewports.

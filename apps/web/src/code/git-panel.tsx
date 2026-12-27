@@ -9,9 +9,10 @@ import "@perch/ui/i18n/code";
 import { Button, EmptyState, Field, Input, t } from "@perch/ui";
 import { VirtualList } from "@perch/ui/virtual-list";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useId, useMemo, useState } from "react";
+import { type FormEvent, useId, useMemo, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { connectionsQuery, gitBranchesQuery, gitStatusQuery } from "../lib/queries.ts";
+import { type Dropped, useDiscardQuestion } from "./discard.tsx";
 import { refreshAfterGit } from "./git-refresh.ts";
 import { RepoAddress } from "./repo-address.tsx";
 
@@ -47,7 +48,8 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
   const status = useQuery(gitStatusQuery(props.workspaceId, props.projectId));
   const branches = useQuery(gitBranchesQuery(props.workspaceId, props.projectId));
   const connections = useQuery(connectionsQuery(props.workspaceId));
-  const [selected, setSelected] = useState<string[]>([]);
+  /** The files somebody ticked; null while nobody has, which is everything (docs/git.md). */
+  const [ticked, setTicked] = useState<string[] | null>(null);
   const [text, setText] = useState("");
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,22 +65,25 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
 
   const files = useMemo(() => status.data?.files ?? [], [status.data]);
   const paths = useMemo(() => files.map((file) => file.path), [files]);
-  // A file that stopped being changed stops being selected; the rest of the choice survives.
-  useEffect(() => {
-    setSelected((previous) => previous.filter((path) => paths.includes(path)));
-  }, [paths]);
+  // A file that is not changed any more is not part of the choice, and the rest of it stands. What
+  // is left of a choice can be nothing: that is not "everything", however it came about.
+  const selected = useMemo(() => {
+    if (!ticked) return null;
+    const all = new Set(ticked);
+    return paths.filter((path) => all.has(path));
+  }, [ticked, paths]);
+  const chosen = selected ?? paths;
+  const only = selected ? { paths: selected } : {};
 
-  const refresh = (options: { checkout?: boolean } = {}) =>
+  const refresh = (options: Parameters<typeof refreshAfterGit>[3] = {}) =>
     refreshAfterGit(queryClient, props.workspaceId, props.projectId, options);
-
-  const chosen = selected.length > 0 ? selected : paths;
 
   const draft = useMutation({
     mutationFn: async () =>
       unwrap(
         await api.POST("/api/workspaces/{ws}/projects/{project}/git/message", {
           params: { path: { ws: props.workspaceId, project: props.projectId } },
-          body: selected.length > 0 ? { paths: selected } : {},
+          body: only,
         }),
       ),
     onSuccess: (drafted) => {
@@ -93,7 +98,7 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
       unwrap(
         await api.POST("/api/workspaces/{ws}/projects/{project}/git/commit", {
           params: { path: { ws: props.workspaceId, project: props.projectId } },
-          body: { message: text.trim(), ...(selected.length > 0 ? { paths: selected } : {}) },
+          body: { message: text.trim(), ...only },
         }),
       ),
     onSuccess: async (made) => {
@@ -101,7 +106,7 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
       setError(null);
       setBlocked([]);
       setText("");
-      setSelected([]);
+      setTicked(null);
       await refresh();
     },
     onError: (err: unknown) => {
@@ -171,21 +176,28 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
   });
 
   const branch = useMutation({
-    mutationFn: async (input: { name: string; create: boolean }) =>
+    mutationFn: async ({ name, create }: { name: string; create: boolean; dropped?: Dropped }) =>
       unwrap(
         await api.POST("/api/workspaces/{ws}/projects/{project}/git/branches", {
           params: { path: { ws: props.workspaceId, project: props.projectId } },
-          body: input,
+          body: { name, create },
         }),
       ),
-    onSuccess: async (_made, input) => {
+    onSuccess: async (_made, { create, dropped }) => {
       setError(null);
       setNewBranch("");
       // Switching to a branch that exists changes the files: the tree and the open buffers follow.
-      await refresh({ checkout: !input.create });
+      await refresh({ checkout: !create, ...(dropped ? { dropped } : {}) });
     },
     onError: (err: unknown) => setError(message(err)),
   });
+
+  const { ask, question } = useDiscardQuestion(props.projectId);
+  /** Every tab is loaded again from the other branch, so what is not saved would go with this one. */
+  const switchTo = async (name: string) => {
+    const dropped = await ask();
+    if (dropped) branch.mutate({ name, create: false, dropped });
+  };
 
   if (status.isError) {
     return (
@@ -210,7 +222,7 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
             aria-label={t("git.branch")}
             className="h-8 min-w-40 rounded-md border border-border bg-bg px-2 text-sm"
             value={current}
-            onChange={(event) => branch.mutate({ name: event.target.value, create: false })}
+            onChange={(event) => void switchTo(event.target.value)}
           >
             {(branches.data?.branches ?? [current]).filter(Boolean).map((name) => (
               <option key={name} value={name}>
@@ -258,10 +270,10 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
               <span className="text-sm text-fg-muted">
                 {t("git.stagedCount", { count: chosen.length })}
               </span>
-              <Button size="sm" variant="ghost" onClick={() => setSelected(paths)}>
+              <Button size="sm" variant="ghost" onClick={() => setTicked(paths)}>
                 {t("git.selectAll")}
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => setSelected([])}>
+              <Button size="sm" variant="ghost" onClick={() => setTicked([])}>
                 {t("git.selectNone")}
               </Button>
             </div>
@@ -285,14 +297,11 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
                 <input
                   type="checkbox"
                   aria-label={file.path}
-                  checked={selected.includes(file.path)}
-                  onChange={(event) =>
-                    setSelected((previous) =>
-                      event.target.checked
-                        ? [...previous, file.path]
-                        : previous.filter((path) => path !== file.path),
-                    )
-                  }
+                  checked={selected?.includes(file.path) ?? false}
+                  onChange={(event) => {
+                    const rest = (selected ?? []).filter((path) => path !== file.path);
+                    setTicked(event.target.checked ? [...rest, file.path] : rest);
+                  }}
                 />
                 <span className="w-20 shrink-0 text-fg-muted">{statusLabel(file)}</span>
                 <span className="truncate font-mono">{file.path}</span>
@@ -300,6 +309,11 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
             )}
           </VirtualList>
         )}
+        {files.length > 0 && chosen.length === 0 ? (
+          <p role="status" className="text-sm text-warning">
+            {t(ticked?.length ? "git.selectionGone" : "git.selectedNone")}
+          </p>
+        ) : null}
       </div>
 
       <div className="flex flex-col gap-2">
@@ -318,14 +332,14 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
           <Button
             size="sm"
             variant="ghost"
-            disabled={files.length === 0 || draft.isPending}
+            disabled={chosen.length === 0 || draft.isPending}
             onClick={() => draft.mutate()}
           >
             {draft.isPending ? t("git.drafting") : t("git.draft")}
           </Button>
           <Button
             size="sm"
-            disabled={files.length === 0 || !text.trim() || commit.isPending}
+            disabled={chosen.length === 0 || !text.trim() || commit.isPending}
             onClick={() => commit.mutate()}
           >
             {t("git.commit")}
@@ -436,6 +450,7 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
           {error}
         </p>
       ) : null}
+      {question}
     </section>
   );
 }

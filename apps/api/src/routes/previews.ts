@@ -252,7 +252,7 @@ const elementEditRoute = createRoute({
         },
       },
     },
-    ...errorResponses(403, 404, 422, 502),
+    ...errorResponses(403, 404, 409, 422, 451, 502),
   },
 });
 
@@ -477,19 +477,22 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const project = await getProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
-    return c.json(
-      await editElement({
-        project,
-        link,
-        userId: user.id,
-        source: body.source,
-        edit: {
-          ...(body.class_name === undefined ? {} : { className: body.class_name }),
-          ...(body.text === undefined ? {} : { text: body.text }),
-        },
-      }),
-      200,
+    const edited = await editElement({
+      project,
+      link,
+      userId: user.id,
+      source: body.source,
+      edit: {
+        ...(body.class_name === undefined ? {} : { className: body.class_name }),
+        ...(body.text === undefined ? {} : { text: body.text }),
+      },
+    });
+    await deps.bus.publish(
+      "project.updated",
+      { workspaceId: ws, projectId: project.id, changes: ["files"] },
+      actorOf(c),
     );
+    return c.json(edited, 200);
   });
 
   app.openapi(screenshotRoute, async (c) => {

@@ -745,7 +745,15 @@ const STILL_AWAY: Record<StartState, string> = {
   failed: "the project's runner is offline and could not be started; the supervisor's log says why",
 };
 
-/** Writes uploaded files into a ready project on its runner. */
+/** Git's own directory, which no upload writes: what is in it is the runner's to keep. */
+function isGits(path: string): boolean {
+  return path.toLowerCase().split("/")[0] === ".git";
+}
+
+/**
+ * Writes uploaded files into a ready project on its runner. A refusal names its file and says how
+ * many went before it; the one that can be known beforehand is, so that it leaves nothing half done.
+ */
 export async function uploadProjectFiles(
   deps: ProjectDeps,
   project: Project,
@@ -754,24 +762,50 @@ export async function uploadProjectFiles(
   by: ActorContext,
 ): Promise<{ written: number }> {
   const link = await projectRunnerLink(deps, project, userId);
-  const paths = files.map((f) => validateProjectPath(f.path));
-  let written = 0;
-  for (const [i, file] of files.entries()) {
-    await link.call("fs.write", {
-      workspace_id: project.workspaceId,
-      user_id: userId,
-      project: project.id,
-      path: paths[i] ?? file.path,
-      content: Buffer.from(file.content).toString("base64"),
-      encoding: "base64",
-    });
-    written += 1;
+  const uploads = files.map((file) => ({
+    path: validateProjectPath(file.path),
+    content: file.content,
+  }));
+  const gits = uploads.find((one) => isGits(one.path));
+  if (gits) {
+    throw new PerchError(
+      "policy_violation",
+      `${gits.path} is git's own and cannot be uploaded; leave .git out, or clone the repository`,
+      { path: gits.path, written: 0 },
+    );
   }
-  await deps.bus.publish(
-    "project.updated",
-    { workspaceId: project.workspaceId, projectId: project.id, changes: ["files"] },
-    by,
-  );
+  let written = 0;
+  try {
+    for (const { path, content } of uploads) {
+      try {
+        await runnerCall(link, "fs.write", {
+          workspace_id: project.workspaceId,
+          user_id: userId,
+          project: project.id,
+          path,
+          content: Buffer.from(content).toString("base64"),
+          encoding: "base64",
+        });
+      } catch (error) {
+        if (!(error instanceof PerchError)) throw error;
+        throw new PerchError(error.code, `${path}: ${error.message}`, {
+          ...error.details,
+          path,
+          written,
+        });
+      }
+      written += 1;
+    }
+  } finally {
+    // Also when it stopped half way: what did arrive is in the project.
+    if (written > 0) {
+      await deps.bus.publish(
+        "project.updated",
+        { workspaceId: project.workspaceId, projectId: project.id, changes: ["files"] },
+        by,
+      );
+    }
+  }
   return { written };
 }
 

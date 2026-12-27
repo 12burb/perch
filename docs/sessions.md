@@ -144,7 +144,13 @@ screen readers, with line numbers in the gutter and adds and removes in the two 
 - **Accept** a hunk is a review decision: the agent's edit is already in the tree, so nothing is
   written. **Reject** sends that one hunk back to the runner as a reverse patch, so only those
   lines go back out. **Accept all** / **Reject all** answer every open hunk of a file, and
-  **Open** puts the file in the editor beside the pane.
+  **Open** puts the file in the editor beside the pane: the Preview gives way to it, and on a phone
+  the session's sheet closes.
+- Rejecting, and applying a code block, write to the project's files. When the editor holds unsaved
+  changes to one of them Perch asks first, names the file, and does nothing until you agree to lose
+  them. What you type after that stays, and its next save says that the file has changed. A session in
+  a worktree of its own changes the files there, so it leaves your tabs alone. An applied block takes
+  the line endings of the file it replaces.
 - Each decision carries the `@@` header the client saw. If the diff moved on since (another turn,
   an edit in the editor), the api answers 409 and the view reloads rather than patching blind.
 - **Restore** on any turn in the transcript puts the project back to before that turn, after a

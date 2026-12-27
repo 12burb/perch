@@ -9,6 +9,7 @@ import { BotsSection, ChannelsSection, DirectMessagesSection } from "../chat/cha
 import { useEditorStore } from "../code/editor-store.ts";
 import { FileTree } from "../code/file-tree.tsx";
 import { projectNamed } from "../code/links.ts";
+import { useOpenInEditor } from "../code/open-in-editor.ts";
 import { SessionsSection } from "../code/sessions-list.tsx";
 import { askFor, type InboxFilter, isFilter } from "../inbox/inbox.tsx";
 import { inboxQuery, type MyWorkspace, previewsQuery, projectsQuery } from "../lib/queries.ts";
@@ -224,7 +225,12 @@ function ProjectsSection(props: { workspace: MyWorkspace; empty: MessageKey }) {
   const open = projectNamed(projects, params.project);
   const navigate = useNavigate();
   const { shell } = useAppShell();
-  const openFile = useEditorStore((state) => state.open);
+  const openInEditor = useOpenInEditor({
+    shell,
+    navigate,
+    workspace: props.workspace.slug,
+    project: open,
+  });
   const activePath = useEditorStore((state) =>
     open ? (state.byProject[open.id]?.active ?? null) : null,
   );
@@ -238,23 +244,7 @@ function ProjectsSection(props: { workspace: MyWorkspace; empty: MessageKey }) {
               workspaceId={props.workspace.id}
               projectId={open.id}
               selectedPath={activePath}
-              onOpen={(path, line) => {
-                openFile(open.id, path, line === undefined ? undefined : { line });
-                // On a phone the sidebar is a sheet: close it to show the editor.
-                if (shell.state.mobileSheet) {
-                  shell.onStateChange({ ...shell.state, mobileSheet: null });
-                }
-                // The editor takes main (the Preview gives way), and the session in the panel
-                // stays open: a file is often opened to look at what the agent just changed.
-                void navigate({
-                  to: "/$workspace/code/$project",
-                  params: { workspace: props.workspace.slug, project: open.key },
-                  search: (previous: Record<string, unknown>) =>
-                    typeof previous.session === "string" && previous.session
-                      ? { session: previous.session }
-                      : {},
-                });
-              }}
+              onOpen={openInEditor}
             />
           ) : (
             <p className="px-2 py-1 text-sm text-fg-subtle">{t("files.notReady")}</p>

@@ -207,7 +207,16 @@ export const apiToRunnerParams = {
    */
   "pty.end": z.object({ ...ctx }),
   "fs.list": z.object({ ...ctx, project: z.uuid(), path: z.string() }),
-  "fs.read": z.object({ ...ctx, project: z.uuid(), path: z.string() }),
+  "fs.read": z.object({
+    ...ctx,
+    project: z.uuid(),
+    path: z.string(),
+    /**
+     * Additive (ADR-0207): answer with the file's version as well. Asked for, because the answer's
+     * schema is strict and an api from before it would refuse one it did not ask for.
+     */
+    version: z.boolean().optional(),
+  }),
   "fs.write": z.object({
     ...ctx,
     project: z.uuid(),
@@ -215,6 +224,12 @@ export const apiToRunnerParams = {
     content: z.string(),
     /** base64 for binary content (uploads); utf8 otherwise. */
     encoding: z.enum(["utf8", "base64"]).optional(),
+    /**
+     * Additive (ADR-0207): the version the content was made from; null for a file that is not to be
+     * there yet. When the file is anything else by now nothing is written and the answer is
+     * `conflict`. Left out, the write replaces whatever is there.
+     */
+    if_match: z.string().nullable().optional(),
   }),
   "fs.stat": z.object({ ...ctx, project: z.uuid(), path: z.string() }),
   "fs.search": z.object({
@@ -551,8 +566,15 @@ export const fsReadResultSchema = z
     encoding: z.enum(["utf8", "base64"]),
     size: z.number().int().nonnegative(),
     truncated: z.boolean(),
+    /** Which bytes these are (ADR-0207), for `if_match`. Absent when only part of the file was read. */
+    version: z.string().optional(),
   })
   .strict();
+export const fsWriteResultSchema = z.object({
+  bytes: z.number().int().nonnegative(),
+  /** What the file is now; absent for one larger than a read, and from a runner older than ADR-0207. */
+  version: z.string().optional(),
+});
 export const fsStatResultSchema = z
   .object({
     exists: z.boolean(),
@@ -763,6 +785,8 @@ export const JSON_RPC_ERRORS = {
   unauthorized: -32001,
   /** Perch: a local runner refusing a user other than its owner without a grant. */
   forbidden: -32003,
+  /** Perch: a write was based on a file that has changed since (ADR-0207). */
+  conflict: -32409,
   /** Perch: policy engine denied the request (exec, git push, …). */
   policyViolation: -32451,
 } as const;

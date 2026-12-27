@@ -10,6 +10,7 @@ import {
   fsReadResultSchema,
   fsSearchResultSchema,
   fsStatResultSchema,
+  fsWriteResultSchema,
 } from "@perch/events";
 import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
@@ -93,6 +94,10 @@ const writeRoute = createRoute({
             path: z.string().min(1).max(4096),
             content: z.string(),
             encoding: z.enum(["utf8", "base64"]).optional(),
+            if_match: z.string().min(1).max(200).nullable().optional().openapi({
+              description:
+                "The version fs/read gave for the file this content was made from, or null for a file that is not to be there yet. When the file is anything else by now nothing is written, and the answer is a 409 whose details say reason: file_changed. Without it the write replaces what is there.",
+            }),
           }),
         },
       },
@@ -100,8 +105,8 @@ const writeRoute = createRoute({
   },
   responses: {
     200: {
-      description: "Bytes written",
-      content: { "application/json": { schema: z.object({ bytes: z.number().int() }) } },
+      description: "Bytes written, and the version of the file they made",
+      content: { "application/json": { schema: fsWriteResultSchema } },
     },
     ...fsErrors,
   },
@@ -172,6 +177,7 @@ export function registerProjectFs(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       user_id: userId,
       project: project.id,
       path: validateProjectPath(path),
+      version: true,
     });
     return c.json(fsReadResultSchema.parse(result), 200);
   });
@@ -200,13 +206,14 @@ export function registerProjectFs(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       path: validateProjectPath(body.path),
       content: body.content,
       ...(body.encoding ? { encoding: body.encoding } : {}),
+      ...(body.if_match === undefined ? {} : { if_match: body.if_match }),
     });
     await deps.bus.publish(
       "project.updated",
       { workspaceId: ws, projectId: project.id, changes: ["files"] },
       actorOf(c),
     );
-    return c.json(z.object({ bytes: z.number().int() }).parse(result), 200);
+    return c.json(fsWriteResultSchema.parse(result), 200);
   });
 
   app.openapi(searchRoute, async (c) => {

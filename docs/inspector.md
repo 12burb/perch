@@ -95,6 +95,10 @@ Each refusal is a `422` carrying its reason, which is what the panel shows you i
 something you can work around — open the file, or ask the agent. A guess would be a wrong edit in
 your repository.
 
+The edit writes the whole file back, so it happens only while the file is still the one that was read:
+a save that lands in between is a `409`, and nothing is written. When the editor holds unsaved changes
+to that file, **Write to source** asks before they are lost.
+
 An element written over several lines keeps its indentation: JSX collapses the whitespace either
 way, and reflowing a file to change one word is a rude diff.
 

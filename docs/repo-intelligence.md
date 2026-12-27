@@ -165,12 +165,17 @@ what it is (the first paragraph of the README), its layout, its commands (the sc
 manual nobody wrote is worse than none.
 
 **Save to the project** writes it as `AGENTS.md` in the project root, where an agent reads it at the
-start of every session. Over the API:
+start of every session, and says so. A project that has one already keeps it until you agree to replace
+all of it. Over the API:
 
 ```http
 POST /api/workspaces/{ws}/projects/{project}/agents-draft
-{ "save": true }
+{ "save": true, "replace": false }
 ```
+
+With an `AGENTS.md` there, `save` alone writes nothing and answers `409` with
+`"details": { "reason": "exists" }`; `"replace": true` writes over it. A write is announced with
+`project.updated`, like every other.
 
 ## Where it lives
 
