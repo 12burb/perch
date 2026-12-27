@@ -8,6 +8,17 @@ import * as acp from "@agentclientprotocol/sdk";
 
 const NOTE = "\n\n_(Scripted demo agent. With your own AI key, a real one works here.)_";
 type Session = { cwd: string; mode: string; stop: AbortController | null; turns: number };
+/** Perch puts a session on the model it names, and refuses an agent that offers none (ADR-0204). */
+const configOptions: acp.SessionConfigOption[] = [
+  {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: "demo-model",
+    options: [{ value: "demo-model", name: "Demo model (scripted)" }],
+  },
+];
 const sessions = new Map<string, Session>();
 
 async function round(
@@ -146,6 +157,7 @@ acp
     sessions.set(sessionId, { cwd: ctx.params.cwd, mode: "build", stop: null, turns: 0 });
     return {
       sessionId,
+      configOptions,
       modes: {
         currentModeId: "build",
         availableModes: [
@@ -154,6 +166,13 @@ acp
         ],
       },
     };
+  })
+  .onRequest("session/set_config_option", (ctx) => {
+    const { configId, value } = ctx.params;
+    if (configId !== "model" || value !== "demo-model") {
+      throw new Error("the demo has one scripted model");
+    }
+    return { configOptions };
   })
   .onRequest("session/set_mode", (ctx) => {
     const session = sessions.get(ctx.params.sessionId);

@@ -132,7 +132,11 @@ const isPage = (request: Request) =>
 // ---------------------------------------------------------------------------------------------
 // Perch itself, started by the first visitor with a pass
 
-type Perch = { origin: string; cookie: string };
+const EMAIL = "demo@perch.example";
+/** Everybody is this one account, so nobody may change how it signs in, or end it. */
+const ACCOUNT =
+  /^\/api\/auth\/(change-|set-|reset-|request-password|forget-|delete-|update-session|revoke-|passkey\/|sign-|link-|unlink-|two-factor)/;
+type Perch = { origin: string; cookie: string; password: string };
 let child: Subprocess | null = null;
 let starting: Promise<Perch> | null = null;
 let perch: Perch | null = null;
@@ -180,7 +184,7 @@ function runAs(): { prefix: string[]; home: string } {
 }
 
 async function launch(origin: string): Promise<Perch> {
-  const email = "demo@perch.example";
+  const email = EMAIL;
   const password = randomBytes(24).toString("base64url");
   const began = Date.now();
   const { prefix, home } = runAs();
@@ -218,7 +222,7 @@ async function launch(origin: string): Promise<Perch> {
   await ready(spawned);
   const cookie = await signIn(origin, email, password);
   console.log(`demo: Perch is up after ${Date.now() - began} ms`);
-  return { origin, cookie };
+  return { origin, cookie, password };
 }
 
 /** boot.ts says one line once the sample workspace is in place; the rest of stdout is its log. */
@@ -253,6 +257,19 @@ async function signIn(origin: string, email: string, password: string): Promise<
     .getSetCookie()
     .map((one) => one.split(";")[0] ?? "")
     .join("; ");
+}
+
+/** A session can still end inside Perch; the next request then has a new one. */
+let renewing = false;
+function renew(up: Perch): void {
+  if (renewing) return;
+  renewing = true;
+  signIn(up.origin, EMAIL, up.password)
+    .then((cookie) => {
+      up.cookie = cookie;
+    })
+    .catch(() => {})
+    .finally(() => setTimeout(() => (renewing = false), 5_000).unref());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -348,6 +365,7 @@ async function proxy(request: Request, url: URL, up: Perch): Promise<Response> {
     if (to) headers.set("location", readdress(to, up, here));
     return new Response(upstream.body, { status: upstream.status, headers });
   }
+  if (upstream.status === 401) renew(up);
   const type = headers.get("content-type") ?? "";
   if (/^application\/json/.test(type)) {
     headers.delete("content-length");
@@ -460,6 +478,8 @@ Bun.serve<Link>({
       answer.headers.append("set-cookie", `${PREVIEW_COOKIE}=; Path=/p/; HttpOnly; Max-Age=0`);
       return answer;
     }
+    if (ACCOUNT.test(pathname) && request.method !== "GET")
+      return json({ code: "DEMO", message: "The demo's shared account can't be changed." }, 403);
     if (pathname === "/__demo/ready") {
       if (failedAt && Date.now() - failedAt < 5_000) return json({ ready: false, failed: true });
       const up = await Promise.race([
