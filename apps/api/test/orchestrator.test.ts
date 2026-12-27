@@ -325,6 +325,21 @@ describe("orchestrators (task 3.10)", () => {
     expect(performance.now() - started).toBeLessThan(20_000);
   }, 120_000);
 
+  test("a bot named beside another can wait for what that one answers", async () => {
+    MOVES.set("wren", [
+      { tool: "wait_for_replies", args: { handles: ["julius"] }, after: 400 },
+      { text: "Heard." },
+    ]);
+    // It answers the same message, so it has begun before the wait does.
+    MOVES.set("julius", [{ text: "Two launches", rest: " and a merger." }]);
+    asked.length = 0;
+    const started = performance.now();
+    await say("<@wren> <@julius> what happened this week?");
+    await booted.bots.settled();
+    expect(asked.at(-1)).toContain("@julius: Two launches and a merger.");
+    expect(performance.now() - started).toBeLessThan(20_000);
+  }, 120_000);
+
   test("only an orchestrator may split a job; anybody else is told so", async () => {
     MOVES.set("hopeful", [
       {

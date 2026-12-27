@@ -277,6 +277,15 @@ export async function runWritesTo(db: Db, id: string, messageId: string): Promis
   await db.update(botRuns).set({ messageId }).where(eq(botRuns.id, id));
 }
 
+/** And the message it was, or null for a run that wrote none. */
+export async function runWroteTo(db: Db, id: string): Promise<string | null> {
+  const [row] = await db
+    .select({ messageId: botRuns.messageId })
+    .from(botRuns)
+    .where(eq(botRuns.id, id));
+  return row?.messageId ?? null;
+}
+
 /** The chain hops those runs were, ended the same way (spec §5.4's record of every hop). */
 export function interruptHops(db: Db): Promise<BotChain[]> {
   return db

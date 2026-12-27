@@ -1568,13 +1568,12 @@ export class BotsService {
    * Waiting for the bots that were tagged (spec §5.4 "orchestrator collects (wait_for_replies)").
    * A placeholder is not an answer, and neither is a message from before the question: a bot's
    * answer counts from the last time this one tagged it, which is a model call or more before the
-   * wait begins, or from the wait itself when it never did. A reply is written as it streams, so
-   * one whose run is still going is half of one.
+   * wait begins, or from what this one was asked itself when it never did: a bot named beside it
+   * answers the same message. A reply is written as it streams, so one whose run is still going is
+   * half of one.
    */
   private async replies(
-    bot: Bot,
-    channel: Channel,
-    threadRootId: string | null,
+    turn: Pick<Turn, "input" | "going">,
     input: {
       handles: string[];
       wait: "all" | "first" | "quorum";
@@ -1583,6 +1582,8 @@ export class BotsService {
       signal?: AbortSignal | undefined;
     },
   ): Promise<BotReply[]> {
+    const { bot, channel, message, trigger } = turn.input;
+    const { threadRootId } = turn.going;
     if (!threadRootId) return [];
     const wanted = input.handles.map((one) => one.replace(/^@/, "").toLowerCase());
     // Nobody waits for a bot that is not in the room to be asked.
@@ -1597,7 +1598,8 @@ export class BotsService {
           ? Math.min(input.quorum ?? 1, who.length)
           : who.length;
     const deadline = Date.now() + Math.min(input.timeoutMs ?? WAIT_MS, WAIT_MS);
-    const started = new Date();
+    // A reaction is put on a message that may be days old, with other answers under it.
+    const started = message && trigger !== "reaction" ? message.createdAt : new Date();
     const seen = new Map<string, BotReply>();
     while (Date.now() < deadline && seen.size < need) {
       input.signal?.throwIfAborted();
@@ -1716,7 +1718,7 @@ export class BotsService {
     };
     let replies: BotReply[];
     try {
-      replies = await this.replies(bot, channel, turn.going.threadRootId, {
+      replies = await this.replies(turn, {
         handles: tagged.map((one) => one.handle),
         wait: input.wait,
         signal: input.signal,
@@ -2927,7 +2929,7 @@ export class BotsService {
         return await this.fanOut(turn, job);
       },
       waitForReplies: async ({ handles, wait, quorum, timeoutMs, signal }) =>
-        await this.replies(bot, channel, going.threadRootId, {
+        await this.replies(turn, {
           handles,
           wait,
           signal,

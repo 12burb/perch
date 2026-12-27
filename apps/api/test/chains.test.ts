@@ -805,6 +805,31 @@ describe("bots tagging bots (task 2.7)", () => {
     }
   }, 60_000);
 
+  test("a bot that runs outside hears of an answer that names it, once it is written", async () => {
+    const outside = await makeBot("outside", "Outside");
+    await booted.db.db
+      .update(schema.bots)
+      .set({ level: "external" })
+      .where(eq(schema.bots.id, outside));
+    const told: { text: string; hop: number }[] = [];
+    const stop = booted.botEvents.subscribe((event) => {
+      if (event.botId !== outside || event.type !== "app_mention") return;
+      const { text, hop } = event.payload as { text: string; hop: number };
+      told.push({ text, hop });
+    });
+    SAYS.set("lead", "<@outside> over to you");
+    try {
+      const { id } = (await say("<@lead> begin")).body;
+      await booted.bots.settled();
+      await until(() => told.length > 0);
+      await Bun.sleep(200);
+      expect(told).toEqual([{ text: "<@outside> over to you", hop: 2 }]);
+      expect((await chain(id)).hops.map((hop) => hop.to_name)).toEqual(["Lead", "Outside"]);
+    } finally {
+      stop();
+    }
+  }, 60_000);
+
   /** Asks this bot as many times at once, and says how each of the runs ended. */
   const askAtOnce = async (handles: string[]) => {
     const asked = await Promise.all(handles.map((one) => say(`<@${one}> go`)));

@@ -34,7 +34,7 @@ import type {
 import type { Logger } from "pino";
 import { PerchError } from "../errors.ts";
 import { findBotTokenByHash, touchBotToken } from "../repos/bot-tokens.ts";
-import { botsInChannel, getBot, installsOf } from "../repos/bots.ts";
+import { botsInChannel, getBot, installsOf, runWroteTo } from "../repos/bots.ts";
 import { getChannel } from "../repos/channels.ts";
 import { getConnection } from "../repos/connections.ts";
 import {
@@ -76,6 +76,9 @@ export const BOT_TOKEN_PREFIX = "pbot_";
 /** Spec §7.3: "Rate limit 60 req/min per bot with Retry-After on 429." */
 export const BOT_RATE_LIMIT = 60;
 export const BOT_RATE_WINDOW_MS = 60_000;
+
+/** How many of those a message named are remembered as told. */
+const NAMED_KEPT = 1_000;
 
 export type BotApiDeps = {
   db: Db;
@@ -124,6 +127,9 @@ function tsOf(message: Message): string {
 export class BotApiService {
   /** Per token: when the window started, and how many calls have been made in it. */
   private readonly calls = new Map<string, { since: number; count: number }>();
+
+  /** Who was lately told that a message names them, by message and bot: once is enough. */
+  private readonly named = new Set<string>();
 
   constructor(private readonly deps: BotApiDeps) {}
 
@@ -411,6 +417,13 @@ export class BotApiService {
           this.deps.log.error({ err: error }, "a bot event could not be delivered");
         });
       }),
+      // A Perch-run bot writes its answer into a message everybody heard of while it was empty, so
+      // whom it names is known when it is done (ADR-0214).
+      this.deps.bus.subscribe("bot.run_finished", (event) => {
+        void this.onAnswer(event.payload.runId).catch((error: unknown) => {
+          this.deps.log.error({ err: error }, "a bot event could not be delivered");
+        });
+      }),
       this.deps.bus.subscribe("reaction.added", (event) => {
         void this.onReaction(event.payload).catch((error: unknown) => {
           this.deps.log.error({ err: error }, "a bot event could not be delivered");
@@ -440,26 +453,30 @@ export class BotApiService {
     };
   }
 
-  private async onMessage(payload: {
-    workspaceId: string;
-    channelId: string;
-    messageId: string;
-    threadRootId?: string;
-    authorType: "user" | "bot" | "system";
-    authorId: string;
-  }): Promise<void> {
-    const message = await getMessage(this.deps.db, payload.messageId);
+  private async onMessage(payload: { messageId: string }): Promise<void> {
+    await this.hear(payload.messageId, "said");
+  }
+
+  private async onAnswer(runId: string): Promise<void> {
+    const messageId = await runWroteTo(this.deps.db, runId);
+    if (messageId) await this.hear(messageId, "finished");
+  }
+
+  /** A message as the bots in its channel are told of it: that it is there, and who is named in it. */
+  private async hear(messageId: string, when: "said" | "finished"): Promise<void> {
+    const message = await getMessage(this.deps.db, messageId);
     if (!message || message.deletedAt) return;
-    const channel = await getChannel(this.deps.db, payload.channelId);
+    const { authorType, authorId } = message;
+    const channel = await getChannel(this.deps.db, message.channelId);
     if (!channel) return;
     const installed = await botsInChannel(this.deps.db, channel.id);
     if (installed.length === 0) return;
-    const author = await this.actorOf(payload.authorType, payload.authorId);
+    const author = await this.actorOf(authorType, authorId);
     const text = textOf(message.blocks);
     // The native runtime's own parser, so a handle it hears is one an outside bot hears too — and
     // one it does not, in a card or a tool's answer, is not (ADR-0198).
     const spoken = withoutUntrusted(textOf(spokenBlocks(message)));
-    const said = new Set(payload.authorType === "system" ? [] : mentionsIn(spoken));
+    const said = new Set(authorType === "system" ? [] : mentionsIn(spoken));
     const base: MessageCreated = {
       workspace_id: channel.workspaceId,
       channel_id: channel.id,
@@ -473,9 +490,19 @@ export class BotApiService {
     };
     for (const { bot } of installed) {
       // A bot does not hear itself: an echo is not an event.
-      if (payload.authorType === "bot" && payload.authorId === bot.id) continue;
-      await this.emit({ type: "message.created", botId: bot.id, payload: base });
+      if (authorType === "bot" && authorId === bot.id) continue;
+      if (when === "said") {
+        await this.emit({ type: "message.created", botId: bot.id, payload: base });
+      }
       if (!said.has(bot.handle.toLowerCase())) continue;
+      // An answer can be whole by the time its message is first read, and then it is done as well.
+      const telling = `${message.id} ${bot.id}`;
+      if (this.named.has(telling)) continue;
+      this.named.add(telling);
+      for (const oldest of this.named) {
+        if (this.named.size <= NAMED_KEPT) break;
+        this.named.delete(oldest);
+      }
       // The same rails a native bot is held to: a hop they forbid is not a mention the bot hears.
       const rails = this.deps.chains
         ? await this.deps.chains.mentionRails({ channel, message, bot })
