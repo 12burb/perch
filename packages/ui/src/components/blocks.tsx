@@ -143,6 +143,9 @@ function useDraft(
   return [values, set];
 }
 
+/** On a phone a thumb answers, and an answer is not taken back (spec §4). */
+const THUMB = "max-md:min-h-touch";
+
 /** Answered, still being sent, no id to answer, or nobody who may: all of them mean "look, don't touch". */
 function locked(acting: Acting): boolean {
   return acting.answer !== null || acting.pending || !acting.onAct || acting.blockId === "";
@@ -154,6 +157,7 @@ function ButtonBlock(props: { block: ChatBlock; acting: Acting }) {
   return (
     <div data-testid="block-button" className="mt-1">
       <Button
+        className={THUMB}
         variant={style === "primary" ? "primary" : style === "danger" ? "danger" : "secondary"}
         disabled={locked(props.acting)}
         onClick={() =>
@@ -198,7 +202,7 @@ function SelectBlock(props: { block: ChatBlock; acting: Acting }) {
           value={value}
           disabled={locked(props.acting)}
           onChange={(event) => setDraft("value", event.target.value)}
-          className="h-8 rounded border border-border bg-surface px-2 text-md text-fg"
+          className="h-8 rounded border border-border bg-surface px-2 text-md text-fg max-md:min-h-touch"
         >
           {options.map((option) => (
             <option key={option.value} value={option.value}>
@@ -208,6 +212,7 @@ function SelectBlock(props: { block: ChatBlock; acting: Acting }) {
         </select>
       </div>
       <Button
+        className={THUMB}
         variant="primary"
         disabled={locked(props.acting) || value === ""}
         onClick={() => props.acting.onAct?.({ blockId: props.acting.blockId, values: { value } })}
@@ -302,7 +307,7 @@ function FormBlock(props: { block: ChatBlock; acting: Acting }) {
                 value={value === "" ? firstValue(field) : value}
                 disabled={locked(props.acting)}
                 onChange={(event) => set(field.name, event.target.value)}
-                className="h-8 rounded border border-border bg-surface px-2 text-md text-fg"
+                className="h-8 rounded border border-border bg-surface px-2 text-md text-fg max-md:min-h-touch"
               >
                 {(field.options ?? []).map((option) => (
                   <option key={option.value} value={option.value}>
@@ -313,6 +318,7 @@ function FormBlock(props: { block: ChatBlock; acting: Acting }) {
             ) : (
               <Input
                 id={fieldId}
+                className={THUMB}
                 name={field.name}
                 required={field.required === true}
                 value={value}
@@ -324,7 +330,7 @@ function FormBlock(props: { block: ChatBlock; acting: Acting }) {
         );
       })}
       <div>
-        <Button type="submit" variant="primary" disabled={locked(props.acting)}>
+        <Button type="submit" className={THUMB} variant="primary" disabled={locked(props.acting)}>
           {t("block.submit")}
         </Button>
       </div>
@@ -367,6 +373,7 @@ function ApproveDenyBlock(props: {
       ) : (
         <>
           <Button
+            className={THUMB}
             variant="primary"
             disabled={locked(props.acting)}
             onClick={() =>
@@ -379,6 +386,7 @@ function ApproveDenyBlock(props: {
             {t("block.approve")}
           </Button>
           <Button
+            className={THUMB}
             variant="danger"
             disabled={locked(props.acting)}
             onClick={() =>

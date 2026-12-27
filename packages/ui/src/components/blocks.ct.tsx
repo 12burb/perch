@@ -86,6 +86,14 @@ test.describe("BlockRenderer", () => {
       () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
     );
     expect(overflow).toBe(true);
+    // A thumb answers these, and an answer is not taken back.
+    const small = await page.evaluate(() =>
+      [...document.querySelectorAll("button, select, input:not([type=checkbox])")]
+        .filter((one) => one.getClientRects().length > 0)
+        .map((one) => [one.textContent, one.getBoundingClientRect().height] as const)
+        .filter(([, height]) => height < 44),
+    );
+    expect(small).toEqual([]);
     await expectNoA11yViolations(page);
   });
 });

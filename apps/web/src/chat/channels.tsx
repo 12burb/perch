@@ -369,11 +369,26 @@ export function ChannelsMain(props: {
         <div className="flex flex-wrap items-end gap-2">
           <Field id={`${formId}-name`} label={t("chat.name")} hint={t("chat.nameHint")}>
             {(control) => (
-              <Input {...control} name="name" required maxLength={80} autoComplete="off" />
+              <Input
+                {...control}
+                name="name"
+                required
+                maxLength={80}
+                autoComplete="off"
+                className="max-md:min-h-touch"
+              />
             )}
           </Field>
           <Field id={`${formId}-topic`} label={t("chat.topic")}>
-            {(control) => <Input {...control} name="topic" maxLength={1000} autoComplete="off" />}
+            {(control) => (
+              <Input
+                {...control}
+                name="topic"
+                maxLength={1000}
+                autoComplete="off"
+                className="max-md:min-h-touch"
+              />
+            )}
           </Field>
           <Field id={`${formId}-visibility`} label={t("chat.visibility")}>
             {(control) => (
@@ -381,14 +396,19 @@ export function ChannelsMain(props: {
                 {...control}
                 value={visibility}
                 onChange={(event) => setVisibility(event.target.value as "public" | "private")}
-                className="min-h-row rounded border border-border bg-surface px-2 text-md"
+                className="min-h-row rounded border border-border bg-surface px-2 text-md max-md:min-h-touch"
               >
                 <option value="public">{t("chat.visibility.public")}</option>
                 <option value="private">{t("chat.visibility.private")}</option>
               </select>
             )}
           </Field>
-          <Button type="submit" variant="primary" disabled={create.isPending}>
+          <Button
+            type="submit"
+            variant="primary"
+            className="max-md:min-h-touch"
+            disabled={create.isPending}
+          >
             {create.isPending ? t("chat.creating") : t("chat.create")}
           </Button>
         </div>

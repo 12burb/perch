@@ -291,7 +291,7 @@ function Reactions(props: { row: MessageRow; actions: RowActions }) {
           })}
           disabled={!props.actions.writes}
           onClick={() => props.actions.onReact(props.row, pill.emoji, !pill.mine)}
-          className={`rounded-full border px-2 text-sm ${
+          className={`rounded-full border px-2 text-sm max-md:min-h-touch max-md:min-w-touch ${
             pill.mine ? "border-accent bg-accent-soft text-accent" : "border-border bg-raised"
           }`}
         >
