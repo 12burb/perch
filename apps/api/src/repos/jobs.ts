@@ -46,10 +46,15 @@ export async function scheduledJobsFor(db: Db, botId: string): Promise<Scheduled
 }
 
 /**
- * Whether a job of this queue about this project is waiting to run. One that is running does not
- * count: it may have read a file before whoever asks now changed it.
+ * Whether this person's job of this queue about this project is waiting to run. One that is running
+ * does not count: it may have read a file before whoever asks now changed it. Neither does somebody
+ * else's: it runs as them, on what they may reach.
  */
-export async function isWaiting(db: Db, queue: string, projectId: string): Promise<boolean> {
+export async function isWaiting(
+  db: Db,
+  queue: string,
+  about: { projectId: string; userId: string },
+): Promise<boolean> {
   const [row] = await db
     .select({ id: jobs.id })
     .from(jobs)
@@ -58,7 +63,8 @@ export async function isWaiting(db: Db, queue: string, projectId: string): Promi
         eq(jobs.queue, queue),
         isNull(jobs.lockedAt),
         lt(jobs.attempts, jobs.maxAttempts),
-        sql`${jobs.payload}->>'projectId' = ${projectId}`,
+        sql`${jobs.payload}->>'projectId' = ${about.projectId}`,
+        sql`${jobs.payload}->>'userId' = ${about.userId}`,
       ),
     )
     .limit(1);

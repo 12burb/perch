@@ -204,10 +204,11 @@ export function registerRepoIndex(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const user = currentUser(c);
     if (!body.wait) {
       // One that has not begun will read the project as it is by then: a second would only repeat it.
-      if (!(await isWaiting(deps.db.db, REPO_INDEX_QUEUE, project.id))) {
+      const about = { projectId: project.id, userId: user.id };
+      if (!(await isWaiting(deps.db.db, REPO_INDEX_QUEUE, about))) {
         await deps.queue.enqueue({
           queue: REPO_INDEX_QUEUE,
-          payload: { workspaceId: ws, projectId: project.id, userId: user.id },
+          payload: { workspaceId: ws, ...about },
         });
       }
       return c.json(

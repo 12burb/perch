@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { schema } from "@perch/db";
 import type { RunnerLink } from "@perch/events";
 import { createInProcessRunner } from "@perch/runner";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { repoIndexJobHandlers } from "../src/jobs/repo-index.ts";
 import { startWorkers } from "../src/jobs/workers.ts";
@@ -329,6 +329,15 @@ describe("repo intelligence (task 2.17)", () => {
     expect((await ask()).status).toBe(202);
     expect((await ask()).status).toBe(202);
     expect(await waiting()).toBe(1);
+    // Somebody else's is not this person's: it runs as them, on what they may reach.
+    await booted.db.db.update(schema.jobs).set({
+      payload: sql`${schema.jobs.payload} || '{"userId":"somebody else"}'::jsonb`,
+    });
+    await ask();
+    expect(await waiting()).toBe(2);
+    await booted.db.db
+      .delete(schema.jobs)
+      .where(sql`${schema.jobs.payload}->>'userId' = 'somebody else'`);
 
     const did: string[] = [];
     const pass = Promise.withResolvers<void>();
