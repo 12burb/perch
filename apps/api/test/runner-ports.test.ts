@@ -214,6 +214,18 @@ describe("runner ports (task 1.5)", () => {
           payload: { workspaceId: project.workspace_id, projectId: project.project, port: 40_003 },
         },
       ]);
+
+      // A connection that was lost for a moment brings the same list again, and only what is new is news.
+      await booted.runners.detach(stub.id);
+      booted.runners.attach(stub);
+      const [was, now] = [events.length, booted.runners.get(stub.id)?.ports];
+      expect(now).toEqual([]);
+      tell([
+        { port: 40_003, owner: project },
+        { port: 40_004, owner: project },
+      ]);
+      await Bun.sleep(20);
+      expect(events.slice(was).map(({ payload }) => payload)).toMatchObject([{ port: 40_004 }]);
     } finally {
       await booted.runners.detach(stub.id);
     }

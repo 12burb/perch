@@ -87,6 +87,8 @@ export class RunnerRegistry {
   private readonly runners = new Map<string, Entry>();
   /** What this process listens on: on its own machine the runner sees Perch too. */
   private readonly own = new Set<number>();
+  /** The ports each runner last told of, kept while it is away: a list it repeats on its return is not news. */
+  private readonly told = new Map<string, Set<number>>();
 
   /** `hosted`: how to get a runner that is not here, on an instance with a supervisor to ask. */
   constructor(
@@ -135,8 +137,9 @@ export class RunnerRegistry {
         entry.load = notification.params.load;
         entry.sessions = notification.params.sessions;
       } else if (notification.method === "ports.changed") {
-        const known = new Set(entry.ports.map((p) => p.port));
+        const known = this.told.get(raw.id) ?? new Set();
         entry.ports = notification.params.ports;
+        this.told.set(raw.id, new Set(entry.ports.map((p) => p.port)));
         // A new port is a preview candidate (spec §5.6). A runner without a workspace of its own says
         // whose each port is, and one that is nobody's is told to nobody.
         for (const one of notification.params.ports) {

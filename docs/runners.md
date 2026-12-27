@@ -261,7 +261,8 @@ The watcher behind `ports.changed` polls every 2 s and reports the whole list on
 on every change; the api keeps it per runner (the Environments list shows it), answers
 `GET /api/workspaces/{ws}/runners/{runner}/ports` live, and announces new ports as
 `preview.port_detected` to the workspace they belong to (spec §5.6), with the project where that is
-known. Laptop mode's own runner has no workspace, and its ports go to the owner's.
+known. When a runner comes back after a lost connection, only what is new is announced. Laptop mode's own
+runner has no workspace, and its ports go to the owner's.
 
 Each entry also says where the port is bound (`address`) and whose it is (`owner`): the project
 (`{workspace_id, project}`) whose dev server Perch started there or whose directory the process runs in,
