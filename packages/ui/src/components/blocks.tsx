@@ -16,6 +16,7 @@ import { type ReactNode, useId, useState } from "react";
 import { t } from "../i18n/index.ts";
 import { cn } from "../utils.ts";
 import { exactly, whenSaid } from "../when.ts";
+import { Exactly } from "./exactly.tsx";
 import { Badge, Button, Input, Label, Textarea } from "./primitives.tsx";
 
 /** A block as the wire has it: the kind, and whatever that kind carries. */
@@ -355,12 +356,14 @@ function ApproveDenyBlock(props: {
   viewerId: string | undefined;
 }) {
   const label = str(props.block.text);
+  const detail = str(props.block.detail);
   const waitingFor = askedOf(props.block, props.viewerId);
   const answer = props.acting.answer;
   const decision = answer ? (answer.values.decision ?? str(props.block.decision)) : "";
   return (
     <div data-testid="block-approve" className="mt-1 flex flex-wrap items-center gap-2">
-      <p className="text-md">{label}</p>
+      <p className="min-w-0 text-md break-words">{label}</p>
+      {detail ? <Exactly label={t("block.wouldDo")} text={detail} /> : null}
       {answer ? (
         <>
           <Badge tone={decision === "denied" ? "danger" : "accent"}>

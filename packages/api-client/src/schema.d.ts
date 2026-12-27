@@ -17100,6 +17100,7 @@ export type components = {
             status: "open" | "snoozed" | "resolved";
             title: string;
             body: string;
+            detail: string | null;
             url: string | null;
             snoozed_until: string | null;
             resolved_at: string | null;

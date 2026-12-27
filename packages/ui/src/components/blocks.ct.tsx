@@ -69,6 +69,10 @@ test.describe("BlockRenderer", () => {
     const block = page.getByTestId("block-approve");
     await expect(block).toContainText("Dawn wants to edit notes.txt");
     await expect(block).toContainText("Waiting for Ada");
+    // Exactly what it would do is on the card, and is not drawn as Markdown.
+    await expect(block.getByRole("region", { name: "What it would do" })).toContainText(
+      '"text": "**not bold**"',
+    );
     await expect(block.getByRole("button")).toHaveCount(0);
     await expectNoA11yViolations(page);
     await card.update(<AskedOfDemo viewerId="ada" />);

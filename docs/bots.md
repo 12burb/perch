@@ -437,8 +437,9 @@ first in its list. A bot that lists none says so instead of taking one.
 While it works, everything a person would have to answer comes to them where they asked:
 
 - **Permissions.** An engine that wants to do something it has to ask about gets an Approve / Deny
-  card in the thread. Answering it answers the engine — there is no second place to go. Who may
-  answer depends on [whom it runs as](#whom-it-runs-as).
+  card in the thread, with what it would do as far as the engine says. Answering it answers the engine.
+  Answered in the session or in the inbox, the card says so, and one whose turn ended before anybody
+  answered is closed. Who may answer depends on [whom it runs as](#whom-it-runs-as).
 - **The end.** When the turn finishes, what the agent left behind is read for secrets (the same gate a
   person's commit goes through), committed on the session's branch, pushed, and opened as a pull
   request. The thread gets a **diff card**: what changed, Open in IDE, and the pull request. One more
@@ -518,11 +519,18 @@ and its answer — nothing else.
 
 A grant can mark tools `requires_permission` (spec §3.5). When the model calls one, nothing goes
 upstream. The call is written down as pending, and the question is asked twice over: an Approve /
-Deny card in the thread it came from, and an item in the inbox of whoever set the bot running — or
-the bot's owner, when a schedule or a webhook did. The bot is told it has asked, and stops.
+Deny card in the thread it came from, and an item in the inbox of [the person the bot acts
+for](#who-a-bot-acts-for) — or the bot's owner, when nobody is behind the turn. The bot is told it has
+asked, and stops.
+
+Both show **exactly what would be sent**: every argument, as JSON, with line breaks and characters that
+show nothing written out, so that a value cannot look like another field. A call with more than 20,000
+characters of arguments is not asked about, because nobody would read them; the bot is told to ask for
+less at a time.
 
 Approving runs the call then, on the connection's own token, and posts what came back in the same
-thread. Whoever answers first is who it says; the grant is checked again at that moment, so a
+thread. Whoever answers first is who it says, on the card and in the inbox, wherever they answered; a
+second answer is a `409`. The grant is checked again at that moment, so a
 permission taken away while the question sat there is a refusal, not a call.
 
 ```

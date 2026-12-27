@@ -20,13 +20,14 @@ import { PerchError } from "../errors.ts";
 import { getBot } from "../repos/bots.ts";
 import { getChannel } from "../repos/channels.ts";
 import { listConnections } from "../repos/connections.ts";
-import { insertMessage } from "../repos/messages.ts";
+import { insertMessage, openCards } from "../repos/messages.ts";
 import { listProjects } from "../repos/projects.ts";
 import { botSessionsOf, getSession, sessionsInWorktree } from "../repos/sessions.ts";
 import { findUserById } from "../repos/users.ts";
 import { findWorkspaceById } from "../repos/workspaces.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import type { ConnectionsService } from "./connections.ts";
+import { askedDetail, settleCard } from "./permission-cards.ts";
 import type { PolicyService } from "./policy.ts";
 import type { PreflightService } from "./preflight.ts";
 import { getProject, projectRunnerLink } from "./projects.ts";
@@ -276,6 +277,7 @@ export class AgentBotsService {
     sessionId: string;
     permissionId: string;
     tool: string;
+    seq: number;
   }): Promise<void> {
     const where = await this.inThread(payload.sessionId);
     if (!where) return;
@@ -287,9 +289,53 @@ export class AgentBotsService {
         id: `${SESSION_PERMISSION_ACTION}:${payload.sessionId}:${payload.permissionId}`,
         action: SESSION_PERMISSION_ACTION,
         text: `${where.bot.name} wants to ${payload.tool}`,
+        ...(await askedDetail(this.deps.db, payload)),
         ...(asked ? { only: { id: asked.id, name: asked.name } } : {}),
       },
     ]);
+  }
+
+  /** The engine has its answer, from the card or from the session's pane or the inbox: the card says so. */
+  private async wasAnswered(payload: {
+    sessionId: string;
+    permissionId: string;
+    answer: "allow" | "always" | "deny";
+    userId?: string | undefined;
+  }): Promise<void> {
+    const where = await this.inThread(payload.sessionId);
+    const person = payload.userId ? await findUserById(this.deps.db, payload.userId) : null;
+    if (!where || !person) return;
+    await settleCard(
+      this.deps,
+      this.cardAt(
+        where,
+        `${SESSION_PERMISSION_ACTION}:${payload.sessionId}:${payload.permissionId}`,
+      ),
+      {
+        decision: payload.answer === "deny" ? "denied" : "approved",
+        by: { type: "user", id: person.id, name: person.name },
+      },
+    );
+  }
+
+  /** A round that ended took its question with it: nobody can say yes to it any more. */
+  private async withdrawn(sessionId: string): Promise<void> {
+    const where = await this.inThread(sessionId);
+    if (!where) return;
+    const { bot } = where;
+    for (const blockId of await openCards(this.deps.db, {
+      ...this.cardAt(where, `${SESSION_PERMISSION_ACTION}:${sessionId}:`),
+      action: SESSION_PERMISSION_ACTION,
+    })) {
+      const by = { type: "bot" as const, id: bot.id, name: bot.name };
+      const at = this.cardAt(where, blockId);
+      await settleCard(this.deps, at, { decision: "denied", by }, { ifOpen: true });
+    }
+  }
+
+  private cardAt({ session, bot, channel }: InThread, blockId: string) {
+    const { workspaceId, id: channelId } = channel;
+    return { workspaceId, channelId, threadRootId: session.threadRootId, botId: bot.id, blockId };
   }
 
   /**
@@ -516,6 +562,14 @@ export class AgentBotsService {
     const offs: Unsubscribe[] = [
       this.deps.bus.subscribe("session.permission_requested", (event) => {
         this.guard("a permission", () => this.askedPermission(event.payload));
+      }),
+      this.deps.bus.subscribe("session.permission_answered", (event) => {
+        this.guard("a permission's answer", () => this.wasAnswered(event.payload));
+      }),
+      this.deps.bus.subscribe("session.status", (event) => {
+        const { sessionId, status } = event.payload;
+        if (!["idle", "stopped", "ended", "error"].includes(status)) return;
+        this.guard("a question nobody answered", () => this.withdrawn(sessionId));
       }),
       this.deps.bus.subscribe("session.done", (event) => {
         const { sessionId, stopped } = event.payload;

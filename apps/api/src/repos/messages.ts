@@ -391,6 +391,61 @@ export async function rewriteMessageBlocks(
   });
 }
 
+/** Where a bot's question is: in what thread it was asked, when it was asked in one, and its block. */
+export type CardAt = {
+  channelId: string;
+  threadRootId: string | null;
+  botId: string;
+  blockId: string;
+};
+
+/** The message a bot asked that in. */
+export async function findCard(db: Db, at: CardAt): Promise<Message | null> {
+  const asks = sql.param(JSON.stringify([{ id: at.blockId }]));
+  const [row] = await db
+    .select()
+    .from(messages)
+    .where(
+      and(
+        eq(messages.channelId, at.channelId),
+        eq(messages.authorType, "bot"),
+        eq(messages.authorId, at.botId),
+        at.threadRootId ? eq(messages.threadRootId, at.threadRootId) : undefined,
+        isNull(messages.deletedAt),
+        sql`${messages.blocks} @> ${asks}::jsonb`,
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
+/** The questions a bot has open in a thread under one action, whose block's id begins with `blockId`. */
+export async function openCards(db: Db, at: CardAt & { action: string }): Promise<string[]> {
+  const asks = sql.param(JSON.stringify([{ type: "approve_deny", action: at.action }]));
+  const rows = await db
+    .select({ blocks: messages.blocks })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.channelId, at.channelId),
+        eq(messages.authorType, "bot"),
+        eq(messages.authorId, at.botId),
+        at.threadRootId ? eq(messages.threadRootId, at.threadRootId) : undefined,
+        isNull(messages.deletedAt),
+        sql`${messages.blocks} @> ${asks}::jsonb`,
+      ),
+    )
+    .orderBy(desc(messages.createdAt))
+    .limit(50);
+  return rows
+    .flatMap((row) => row.blocks)
+    .flatMap((block) =>
+      block.type === "approve_deny" && !block.state && block.id?.startsWith(at.blockId)
+        ? [block.id]
+        : [],
+    );
+}
+
 export async function listEdits(db: Db, messageId: string): Promise<MessageEdit[]> {
   return db
     .select()

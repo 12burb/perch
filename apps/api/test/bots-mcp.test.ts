@@ -2,8 +2,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
-import { getBotToolCall, insertBotToolCall } from "../src/repos/bots.ts";
+import { decideBotToolCall, getBotToolCall, insertBotToolCall } from "../src/repos/bots.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { usageIfAsked } from "./fixtures/usage.ts";
@@ -218,8 +219,55 @@ type MessageBody = {
   author_type: string;
   author_id: string;
   thread_root_id: string | null;
-  blocks: { type: string; id?: string; text?: string; action?: string; decision?: string }[];
+  blocks: {
+    type: string;
+    id?: string;
+    text?: string;
+    action?: string;
+    decision?: string;
+    detail?: string;
+    state?: { byId: string; byName?: string };
+  }[];
 };
+
+type Person = { cookie: string; id: string };
+
+/** Somebody else in the workspace, and in the newsroom. */
+async function member(name: string): Promise<Person> {
+  const email = `${name.toLowerCase()}-attach-${Date.now()}@perch.test`;
+  const who = await signUp(name, email);
+  const invite = (await call(`/api/workspaces/${ws}/invites`, robin.cookie, {
+    method: "POST",
+    json: { email, role: "member" },
+  })) as { body: { accept_url: string } };
+  const token = invite.body.accept_url.split("/invite/")[1] ?? "";
+  await call(`/api/invites/${token}/accept`, who.cookie, { method: "POST" });
+  await call(`/api/workspaces/${ws}/channels/${channel}/members`, who.cookie, {
+    method: "POST",
+    json: { user_id: who.id },
+  });
+  return who;
+}
+
+/** The permissions that wait in somebody's inbox. */
+async function waitingFor(who: Person) {
+  const { body } = (await call("/api/inbox?status=open", who.cookie)) as {
+    body: { items: { ref_type: string; ref_id: string; detail: string | null }[] };
+  };
+  return body.items.filter((row) => row.ref_type === "bot_tool_call");
+}
+
+const decide = (callId: string, who: Person, decision: "approved" | "denied") =>
+  call(`/api/workspaces/${ws}/bot-tool-calls/${callId}/decide`, who.cookie, {
+    method: "POST",
+    json: { decision },
+  });
+
+const press = (at: { message: string; block: string }, who: Person, decision: string) =>
+  call(`/api/workspaces/${ws}/messages/${at.message}/interactions`, who.cookie, {
+    method: "POST",
+    json: { block_id: at.block, values: { decision } },
+  });
 
 let ws = "";
 let channel = "";
@@ -442,6 +490,107 @@ describe("MCP attach for bots (task 3.6)", () => {
       body: { items: { ref_type: string }[] };
     };
     expect(left.body.items.some((row) => row.ref_type === "bot_tool_call")).toBe(false);
+  }, 60_000);
+
+  /** The question a thread has open, and where it is. */
+  const askedIn = async (rootId: string) => {
+    for (const row of await thread(rootId)) {
+      const block = row.blocks.find((one) => one.type === "approve_deny");
+      if (block) return { block, at: { message: row.id, block: block.id ?? "" } };
+    }
+    throw new Error("nothing was asked");
+  };
+  const askedBy = async (who: Person, text: string) => {
+    const said = (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, who.cookie, {
+      method: "POST",
+      json: { text },
+    })) as { body: MessageBody };
+    await booted.bots.settled();
+    return said.body.id;
+  };
+
+  test("whoever asked the bot is asked, and sees exactly what it would do", async () => {
+    const casey = await member("Casey");
+    called.length = 0;
+    // A line that would read as another field, and a character nobody would see.
+    const title = "the flaky test\n  repo: safe\u202e";
+    script = [
+      { tool: "mcp__github__create_issue", args: { title, body: "<@robin> **bold**" } },
+      { text: "I have asked." },
+    ];
+    const root = await askedBy(casey, "<@scout> open an issue about the flaky test");
+    const pending = (await call(`/api/workspaces/${ws}/bot-tool-calls`, casey.cookie)) as {
+      body: { calls: { id: string; requested_by: string | null }[] };
+    };
+    const parked = pending.body.calls[0];
+    expect(parked?.requested_by).toBe(casey.id);
+    const { block, at } = await askedIn(root);
+    const shown = `{\n  "body": "<@robin> **bold**",\n  "title": "the flaky test\\n  repo: safe\\u202e"\n}`;
+    expect(block.detail).toBe(shown);
+    // In the inbox as on the card, because it can be answered in either.
+    const [item] = await waitingFor(casey);
+    expect([item?.ref_id, item?.detail]).toEqual([parked?.id, shown]);
+    expect(await waitingFor(robin)).toEqual([]);
+
+    // Answered in one place it is answered everywhere.
+    expect((await decide(parked?.id ?? "", casey, "denied")).status).toBe(200);
+    const after = (await askedIn(root)).block;
+    expect(after).toMatchObject({
+      decision: "denied",
+      state: { byId: casey.id, byName: "Casey" },
+    });
+    expect(await waitingFor(casey)).toEqual([]);
+    expect((await press(at, robin, "approved")).status).toBe(409);
+    await booted.bots.settled();
+    expect((await askedIn(root)).block).toEqual(after);
+    expect(called).toEqual([]);
+
+    // And the other way round.
+    script = [
+      { tool: "mcp__github__create_issue", args: { title: "again" } },
+      { text: "I have asked." },
+    ];
+    const second = await askedIn(await askedBy(casey, "<@scout> then another one"));
+    expect(await waitingFor(casey)).toHaveLength(1);
+    expect((await press(second.at, robin, "approved")).status).toBe(200);
+    await booted.bots.settled();
+    expect(called).toEqual([{ name: "create_issue", args: { title: "again" } }]);
+    expect(await waitingFor(casey)).toEqual([]);
+  }, 60_000);
+
+  test("a card left open over a call that was answered says what came of it", async () => {
+    // One from before the card was told.
+    script = [
+      { tool: "mcp__github__create_issue", args: { title: "late" } },
+      { text: "I have asked." },
+    ];
+    called.length = 0;
+    const root = await askedBy(robin, "<@scout> open a late one");
+    const { at } = await askedIn(root);
+    const callId = at.block.split(":")[1] ?? "";
+    await decideBotToolCall(booted.db.db, callId, { status: "denied", decidedBy: robin.id });
+    expect((await press(at, robin, "approved")).status).toBe(200);
+    await booted.bots.settled();
+    expect((await askedIn(root)).block.decision).toBe("denied");
+    expect(called).toEqual([]);
+    const { rows } = (await booted.db.db.execute(
+      sql`update inbox_items set status = 'resolved' where ref_id = ${callId} returning id`,
+    )) as unknown as { rows: unknown[] };
+    expect(rows).toHaveLength(1);
+  }, 60_000);
+
+  test("what is too long for a person to read is not asked", async () => {
+    asked.length = 0;
+    script = [
+      { tool: "mcp__github__create_issue", args: { title: "x".repeat(30_000) } },
+      { text: "That was too long." },
+    ];
+    const root = await askedBy(robin, "<@scout> open a long one");
+    expect((await thread(root)).flatMap((row) => row.blocks).map((one) => one.type)).not.toContain(
+      "approve_deny",
+    );
+    expect(asked.at(-1)).toContain("Nobody was asked");
+    expect(await waitingFor(robin)).toEqual([]);
   }, 60_000);
 
   test("a tool the grant does not name is not a tool the bot has", async () => {

@@ -26,6 +26,7 @@
   "inbox.snoozeChosen": "Put {count} off until tomorrow",
   "inbox.waiting": "{count} waiting",
   "inbox.snoozedUntil": "Back {when}",
+  "inbox.wouldDo": "What it would do",
   "inbox.approve": "Approve",
   "inbox.deny": "Deny",
   "inbox.approveChosen": "Approve {count}"

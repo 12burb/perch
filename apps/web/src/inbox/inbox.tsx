@@ -62,6 +62,7 @@ function rowOf(item: InboxItemRow): InboxRow {
     kind: item.kind,
     title: item.title,
     body: item.body,
+    detail: item.detail,
     url: item.url,
     status: item.status,
     snoozedUntil: item.snoozed_until,

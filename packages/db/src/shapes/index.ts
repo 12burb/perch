@@ -367,6 +367,8 @@ export const messageBlockSchema = z.discriminatedUnion("type", [
       ...interactive,
       type: z.literal("approve_deny"),
       text: z.string(),
+      /** What a yes would do, exactly (ADR-0218): shown as it is written, and never as Markdown. */
+      detail: z.string().optional(),
       action: z.string().min(1),
       /**
        * The one person whose answer it waits for (ADR-0196): an agent asking to act on somebody's
@@ -755,6 +757,8 @@ export const inboxPayloadSchema = z
   .object({
     title: z.string().max(200).optional(),
     body: z.string().max(1000).optional(),
+    /** What a yes would do, exactly, as the card in the chat has it. */
+    detail: z.string().optional(),
     url: z.string().max(2000).optional(),
   })
   .strict();

@@ -110,6 +110,7 @@
   "block.deny": "Deny",
   "block.approved": "Approved",
   "block.denied": "Denied",
+  "block.wouldDo": "What it would do",
   "block.waitingFor": "Waiting for {name}. Only they can answer.",
   "block.progress": "{percent}% done",
   "block.answeredBy": "{name} at {at}",

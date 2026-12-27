@@ -19,6 +19,7 @@ import { getSession } from "../repos/sessions.ts";
 import { findMembership } from "../repos/workspaces.ts";
 import { tellResolved } from "../services/inbox.ts";
 import { mentionedHandles, messagePath, spokenBlocks, threadPath } from "../services/messages.ts";
+import { askedDetail, exactly } from "../services/permission-cards.ts";
 
 const { users, workspaces } = schema;
 
@@ -99,7 +100,7 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
     // An agent is waiting on a person (spec §5.7 "the phone gets what needs a human").
     deps.bus.subscribe("session.permission_requested", (event) =>
       guard("a permission", async () => {
-        const { workspaceId, sessionId, permissionId, tool } = event.payload;
+        const { workspaceId, sessionId, permissionId, tool, seq } = event.payload;
         const session = await getSession(db, sessionId);
         if (!session) return;
         const slug = await slugOf(workspaceId);
@@ -112,6 +113,7 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
           payload: {
             title: session.title ?? "A session needs you",
             body: tool,
+            ...(await askedDetail(db, { sessionId, permissionId, seq })),
             url: `/${slug}/code?session=${sessionId}`,
           },
         });
@@ -145,7 +147,8 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
         const bot = await getBot(db, botId);
         if (!bot) return;
         const channel = await getChannel(db, channelId);
-        const thread = (await getBotToolCall(db, callId))?.threadRootId;
+        const call = await getBotToolCall(db, callId);
+        const thread = call?.threadRootId;
         const slug = await slugOf(workspaceId);
         await put({
           workspaceId,
@@ -157,6 +160,7 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
           payload: {
             title: `${bot.name} wants to use ${tool}`,
             body: `in ${placeOf(channel)}`,
+            ...(call ? { detail: exactly(call.args) } : {}),
             url: thread ? threadPath(slug, channelId, thread) : `/${slug}/home/${channelId}`,
           },
         });

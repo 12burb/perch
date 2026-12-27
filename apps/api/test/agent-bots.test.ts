@@ -94,6 +94,9 @@ type Block = {
   prUrl?: string;
   prNumber?: number;
   sessionId?: string;
+  detail?: string;
+  decision?: string;
+  state?: { byType: string; byId: string };
 };
 type MessageBody = { id: string; author_type: string; blocks: Block[] };
 
@@ -280,6 +283,13 @@ describe("agent bots (task 3.7)", () => {
     // The permission, asked in the thread rather than only in the session pane.
     const permission = await waitForBlock(rootId, "approve_deny");
     expect(permission.text).toContain("Dawn wants to");
+    // With what it would do, on the card and in the inbox of the one whose session it is.
+    expect(permission.detail).toContain("notes.txt");
+    const inbox = (await call("/api/inbox?status=open", owner.cookie)) as {
+      body: { items: { ref_type: string; detail: string | null }[] };
+    };
+    const item = inbox.body.items.find((one) => one.ref_type === "session_permission");
+    expect(item?.detail).toBe(permission.detail);
     const at = (await thread(rootId)).find((row) =>
       row.blocks.some((one) => one.id === permission.id),
     );
@@ -373,6 +383,49 @@ describe("agent bots (task 3.7)", () => {
       expect(booted.sessions.running(end.sessionId ?? "")).toBe(false);
     }
     expect(pulls()).toBe(before);
+  }, 120_000);
+
+  test("a question that was answered elsewhere, or that nobody can answer now, says so", async () => {
+    const asked = async () => {
+      const { body } = (await call(
+        `/api/workspaces/${ws}/channels/${channel}/messages`,
+        owner.cookie,
+        {
+          method: "POST",
+          json: { text: "<@dawn> edit the notes, please" },
+        },
+      )) as { body: MessageBody };
+      const [, session, permission] = (
+        (await waitForBlock(body.id, "approve_deny")).id ?? ""
+      ).split(":");
+      return { rootId: body.id, session, permission };
+    };
+    const closed = async (rootId: string) => {
+      for (const end = Date.now() + 15_000; Date.now() < end; await Bun.sleep(50)) {
+        const block = await waitForBlock(rootId, "approve_deny");
+        if (block.state) return block;
+      }
+      throw new Error("the card is still open");
+    };
+    // In the session's own pane, which is where the inbox answers it too.
+    const first = await asked();
+    const answered = await call(
+      `/api/sessions/${first.session}/permissions/${first.permission}`,
+      owner.cookie,
+      { method: "POST", json: { answer: "deny" } },
+    );
+    expect(answered.status, answered.text).toBe(200);
+    expect(await closed(first.rootId)).toMatchObject({
+      decision: "denied",
+      state: { byType: "user", byId: owner.id },
+    });
+    const second = await asked();
+    await call(`/api/sessions/${second.session}/cancel`, owner.cookie, { method: "POST" });
+    expect(await closed(second.rootId)).toMatchObject({
+      decision: "denied",
+      state: { byType: "bot", byId: botId },
+    });
+    for (const { rootId } of [first, second]) await waitForBlock(rootId, "diff_card");
   }, 120_000);
 
   test("one more turn in its session goes to the same pull request", async () => {

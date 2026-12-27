@@ -137,6 +137,7 @@ import type { LocalMcpService } from "./local-mcp.ts";
 import type { McpGateway } from "./mcp.ts";
 import { requireWriteable, spokenBlocks } from "./messages.ts";
 import type { ModelGatewayService } from "./model-gateway.ts";
+import { exactly, MOST_ASKED, settleCard } from "./permission-cards.ts";
 import type { PolicyService } from "./policy.ts";
 import type { WebhookTrigger } from "./webhooks.ts";
 
@@ -795,12 +796,12 @@ export class BotsService {
    * hopeful spec should be quiet rather than broken.
    */
   private async attachedTools(
-    bot: Bot,
-    channel: Channel,
-    input: RunInput,
+    turn: Turn,
     /** The run's span: a tool the bot reaches for belongs inside it (task 3.22). */
     run: Span,
   ): Promise<ToolSet> {
+    const { input } = turn;
+    const { bot, channel } = input;
     const wanted = bot.spec.mcp ?? [];
     if (wanted.length === 0 || !this.deps.connections || !this.deps.mcp) return {};
     const rows = await workspaceConnections(this.deps.db, bot.workspaceId);
@@ -809,7 +810,7 @@ export class BotsService {
     // The runner-local ones, which a spec names by id like anything else (task 3.24).
     const local = this.deps.localMcp ? await listMcpServers(this.deps.db, bot.workspaceId) : [];
     // Whose turn this is: an `obo` grant is only good for the person the connection belongs to.
-    const invokedBy = input.by.actor.type === "user" ? (input.by.actor.id ?? null) : null;
+    const invokedBy = input.askedBy;
     for (const entry of wanted) {
       const hosted = local.find(
         (row) => row.id === entry.connection || row.name === entry.connection,
@@ -911,7 +912,7 @@ export class BotsService {
               }),
           ),
         ask: async (name: string, args: Record<string, unknown>) =>
-          await this.askPermission(bot, channel, input, connection, name, args),
+          await this.askPermission(turn, connection, name, args),
       });
     }
     return mcpTools(servers);
@@ -923,22 +924,26 @@ export class BotsService {
    * inbox, and the answer arrives in the thread when they have decided.
    */
   private async askPermission(
-    bot: Bot,
-    channel: Channel,
-    input: RunInput,
+    turn: Turn,
     connection: Connection,
     name: string,
     args: Record<string, unknown>,
   ): Promise<string> {
-    const threadRootId = input.message?.threadRootId ?? input.message?.id ?? null;
-    const requestedBy = input.by.actor.type === "user" ? (input.by.actor.id ?? null) : null;
+    const { input, going } = turn;
+    const { bot, channel, askedBy } = input;
+    const tool = `${connection.provider}/${name}`;
+    const { length } = exactly(args);
+    if (length > MOST_ASKED) {
+      return `Nobody was asked about ${tool}, and nothing has happened: a person has to be able to read all of it, and this is ${length} characters where ${MOST_ASKED} is the most. Ask for less at a time, or say that it is too long.`;
+    }
+    const { threadRootId } = going;
     const row = await insertBotToolCall(this.deps.db, {
       workspaceId: bot.workspaceId,
       botId: bot.id,
       channelId: channel.id,
       threadRootId,
       connectionId: connection.id,
-      requestedBy,
+      requestedBy: askedBy,
       tool: name,
       args,
     });
@@ -949,7 +954,9 @@ export class BotsService {
         type: "approve_deny",
         id: `${TOOL_CALL_ACTION}:${row.id}`,
         action: TOOL_CALL_ACTION,
-        text: `${bot.name} wants to call ${connection.provider}/${name}`,
+        text: `${bot.name} wants to call ${tool}`,
+        // As it was written down, which is what a yes will send.
+        detail: exactly(row.args),
       },
     ]);
     await this.deps.bus.publish(
@@ -959,12 +966,12 @@ export class BotsService {
         botId: bot.id,
         callId: row.id,
         channelId: channel.id,
-        tool: `${connection.provider}/${name}`,
-        requestedBy,
+        tool,
+        requestedBy: askedBy,
       },
       input.by,
     );
-    return `Asked a person to approve ${connection.provider}/${name}. Nothing has happened yet; say so and stop.`;
+    return `Asked a person to approve ${tool}. Nothing has happened yet; say so and stop.`;
   }
 
   /**
@@ -989,21 +996,23 @@ export class BotsService {
       decidedBy: input.userId,
     });
     if (!claimed) throw PerchError.conflict("somebody has already answered that");
+    // Everywhere it is asked, before the call is made: that can take minutes.
+    await this.settleToolCard(claimed);
+    await this.deps.bus.publish(
+      "bot.permission_answered",
+      {
+        workspaceId: call.workspaceId,
+        botId: call.botId,
+        callId: call.id,
+        decision: input.decision,
+      },
+      input.by,
+    );
     const bot = await getBot(this.deps.db, call.botId);
     const channel = await getChannel(this.deps.db, call.channelId);
     const answered = async (text: string, outcome: BotToolCall["status"], error?: string) => {
       if (bot && channel)
         await this.post(channel, call.threadRootId, bot, [{ type: "text", text }]);
-      await this.deps.bus.publish(
-        "bot.permission_answered",
-        {
-          workspaceId: call.workspaceId,
-          botId: call.botId,
-          callId: call.id,
-          decision: input.decision,
-        },
-        input.by,
-      );
       return outcome === "done" && !error
         ? claimed
         : ((await markBotToolCall(this.deps.db, call.id, { status: outcome, error })) ?? claimed);
@@ -1054,6 +1063,20 @@ export class BotsService {
     }
   }
 
+  /** The card of a call that was answered says by whom, and what. */
+  private async settleToolCard(call: BotToolCall): Promise<void> {
+    const person = call.decidedBy ? await findUserById(this.deps.db, call.decidedBy) : null;
+    if (!person) return;
+    await settleCard(
+      this.deps,
+      { ...call, blockId: `${TOOL_CALL_ACTION}:${call.id}` },
+      {
+        decision: call.status === "denied" ? "denied" : "approved",
+        by: { type: "user", id: person.id, name: person.name },
+      },
+    );
+  }
+
   /**
    * The card's answer, which arrives on the Bot API seam like every other block's (task 2.5).
    *
@@ -1067,7 +1090,9 @@ export class BotsService {
     const decision = payload.values.decision === "denied" ? "denied" : "approved";
     if (!callId || payload.user.type !== "user") return;
     const asked = await getBotToolCall(this.deps.db, callId);
-    if (asked?.botId !== authorBotId || asked?.channelId !== payload.channel_id) return;
+    if (!asked || asked.botId !== authorBotId || asked.channelId !== payload.channel_id) return;
+    // A card that had been left open over an answer: that one counted, and not this press.
+    if (asked.status !== "pending") return await this.settleToolCard(asked);
     await this.decideToolCall({
       callId,
       decision,
@@ -2509,7 +2534,7 @@ export class BotsService {
       const tools = {
         ...toolsFor(allowed, this.hostFor(turn)),
         // An upstream that does not answer would otherwise keep a stopped run waiting for its list.
-        ...(await unlessStopped(signal, this.attachedTools(bot, channel, input, traced))),
+        ...(await unlessStopped(signal, this.attachedTools(turn, traced))),
       };
       if (!input.quiet) {
         const root = await this.say(bot, channel, input.message, PLACEHOLDER, input.askedBy);

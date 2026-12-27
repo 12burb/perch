@@ -477,7 +477,7 @@ export class AcpSession {
   /** What the session has cost so far, as the agent counts it, and what of that has been reported. */
   private cost = 0;
   private reportedCost = 0;
-  private readonly tools = new Map<string, { title: string; reported: boolean }>();
+  private readonly tools = new Map<string, { title: string; input: unknown; reported: boolean }>();
   private readonly closedSignal: Deferred<void>;
 
   private constructor(
@@ -873,7 +873,11 @@ export class AcpSession {
         return;
       case "tool_call": {
         this.beforeTools ??= running(this.mark);
-        this.tools.set(update.toolCallId, { title: update.title, reported: false });
+        this.tools.set(update.toolCallId, {
+          title: update.title,
+          input: update.rawInput,
+          reported: false,
+        });
         this.options.emit({
           type: "tool_call",
           id: update.toolCallId,
@@ -886,10 +890,9 @@ export class AcpSession {
         return;
       }
       case "tool_call_update": {
-        if (update.title) {
-          const known = this.tools.get(update.toolCallId);
-          if (known) known.title = update.title;
-        }
+        const known = this.tools.get(update.toolCallId);
+        if (known && update.title) known.title = update.title;
+        if (known && update.rawInput !== undefined) known.input = update.rawInput;
         if (update.status === "completed" || update.status === "failed") {
           this.reportResult(update.toolCallId, update.status, update.content, update.rawOutput);
         }
@@ -961,7 +964,8 @@ export class AcpSession {
       type: "permission",
       id,
       tool: call.title ?? known?.title ?? call.kind ?? call.toolCallId,
-      args: call.rawInput ?? { toolCallId: call.toolCallId },
+      // An agent may say what it is about to do when it announces the call, and not again here.
+      args: call.rawInput ?? known?.input ?? { toolCallId: call.toolCallId },
     });
     return new Promise((resolve) => {
       this.pending = {

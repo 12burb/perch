@@ -8,6 +8,7 @@ const ROWS = [
     kind: "permission" as const,
     title: "Write a file",
     body: "fs.write",
+    detail: `{\n  "path": "notes.txt"\n}`,
     url: "/nest/code?session=s1",
     status: "open" as const,
     snoozedUntil: null,
@@ -39,6 +40,9 @@ test.describe("InboxList", () => {
     await expect(component.getByTestId("inbox-item")).toHaveCount(2);
     await expect(component).toContainText("fs.write");
     await expect(component).toContainText("Permission");
+    await expect(component.getByRole("region", { name: "What it would do" })).toHaveText(
+      /"path": "notes.txt"/,
+    );
 
     // A permission is answered where it is read: no going to the session for it (spec §5.7).
     await component

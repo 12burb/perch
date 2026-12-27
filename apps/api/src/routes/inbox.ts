@@ -28,6 +28,8 @@ const itemSchema = z
     status: z.enum(INBOX_STATUSES),
     title: z.string(),
     body: z.string(),
+    /** For a permission, exactly what a yes would do. */
+    detail: z.string().nullable(),
     /** Where to go to deal with it, as a path in this Perch. */
     url: z.string().nullable(),
     snoozed_until: z.string().nullable(),
@@ -113,6 +115,7 @@ function body(row: InboxItem) {
     status: row.status,
     title: row.payload.title ?? "",
     body: row.payload.body ?? "",
+    detail: row.payload.detail ?? null,
     url: row.payload.url ?? null,
     snoozed_until: row.snoozedUntil ? row.snoozedUntil.toISOString() : null,
     resolved_at: row.resolvedAt ? row.resolvedAt.toISOString() : null,
