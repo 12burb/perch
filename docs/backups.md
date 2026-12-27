@@ -112,7 +112,10 @@ the rows go in, and the rest of the migrations run after them. A database an api
 migrated past an older backup's schema is refused with that explanation: drop it, create it again,
 and restore into that. The rows go in with foreign keys switched off for the load — a backup is a
 set of rows that was already consistent, and some of them (a message that is its own thread root)
-cannot be inserted in any order at all with the keys on.
+cannot be inserted in any order at all with the keys on. Postgres lets only a superuser switch them
+off; the ordinary role a managed Postgres (RDS, Cloud SQL, Neon) gives you is enough all the same: for
+it the restore drops the keys and makes them again in the same transaction, which takes a little longer
+and leaves the database as it was if anything fails.
 
 A backup that carried the key (`master.key`) puts it in place in laptop mode. Otherwise the restore
 says whether the key it has matches the backup's fingerprint — and, for a laptop restore into a fresh

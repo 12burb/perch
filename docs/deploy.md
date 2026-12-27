@@ -34,7 +34,8 @@ The compose file opens ports 80, 443 and 8443. With another one in `--public-url
 publish it on the `caddy` service as well; `perch init` says so.
 
 Every variable is documented in [`../.env.example`](../.env.example). `DATABASE_URL` is derived by compose
-from `POSTGRES_PASSWORD`; set it explicitly to use an external Postgres (16+ with `vector` and `citext`).
+from `POSTGRES_PASSWORD`; set it explicitly to use an external Postgres (16+ with `vector` and `citext`). Its role has to own the
+database, and needs to be no superuser once those two extensions are there, for a restore either.
 
 Compose mounts `./connectors` next to these files at `/data/connectors`, read-only. Put
 `<id>/manifest.yaml` files there and set `PERCH_CONNECTORS_DIR=/data/connectors` to add a service
