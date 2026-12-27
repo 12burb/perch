@@ -460,9 +460,15 @@ mcp:
     tools: [list_issues]        # optional: fewer than the grant allows, never more
 ```
 
-The spec only ever *asks*. What the bot may actually reach is the grant an admin gave it on the
-Connections page — the connection, the tools, and whether each one needs a person. A connection
-nobody granted the bot contributes nothing and the run carries on without it.
+The spec only ever *asks*. What the bot may actually reach is the grant it was given on the
+Connections page — the connection, the tools, which of them need a person each time, and the channels
+([who may use a connection](connections.md#who-may-use-a-connection)). A connection nobody granted the
+bot contributes nothing and the run carries on without it. When a name or a provider fits several
+connections, the bot gets the first one it was granted.
+
+An admin grants the workspace's connections, and you can lend a bot one **of your own**. A bot the whole
+workspace can talk to then has it on your turn and on nobody else's: when you ask it, or when a bot you
+asked tags it, and not when a colleague, a schedule or a webhook sets it off.
 
 Attached tools arrive in the turn as `mcp__<server>__<tool>` ([what a server is
 called](mcp-gateway.md#what-a-session-gets); past 64 characters it is cut and ends in a digest),
@@ -481,7 +487,8 @@ the bot's owner, when a schedule or a webhook did. The bot is told it has asked,
 
 Approving runs the call then, on the connection's own token, and posts what came back in the same
 thread. Whoever answers first is who it says; the grant is checked again at that moment, so a
-permission taken away while the question sat there is a refusal, not a call.
+permission taken away while the question sat there is a refusal, not a call. When the connection is
+somebody's own, only they can say yes, and the card says whose it is.
 
 ```
 GET  /api/workspaces/{ws}/bot-tool-calls            what is still waiting

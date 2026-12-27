@@ -91,6 +91,20 @@ A backup without its key restores every message, work item and project, and ever
 stays shut. `PERCH_BACKUP_INCLUDE_KEY=on` puts the key in the directory when that trade is not the
 one you want; then the backup unlocks everything in it, and belongs wherever you keep secrets.
 
+**When the key is lost or another one.** Perch does not start on a key that opens none of the credentials
+in its database. It says which key they need (by its id), where that key goes, and writes no new one; `perch
+doctor` says the same. Put the old key back: `master.key` in the data directory, or `PERCH_MASTER_KEY`. If
+it is gone for good, start once with
+
+```sh
+PERCH_MASTER_KEY_LOST=on perch dev          # or PERCH_MASTER_KEY_LOST=on in .env, for one start
+```
+
+Everything else is kept. Connections and model keys that no longer open are marked **Not accepted** and are
+entered again, a project's variables and webhook secrets too; the deploy key is a new one, to be added to your
+repositories, and phones and browsers have to turn notifications on again. When only some of the
+credentials open, because a key was lost once before, Perch starts and marks the others.
+
 ## Restoring
 
 Into an **empty** instance, which is what a restore is for. Perch refuses to restore on top of rows
@@ -122,7 +136,8 @@ command says so, because the backups you made with it need it.
 
 A backup that carried the key (`master.key`) puts it in place in laptop mode. Otherwise the restore
 says whether the key it has matches the backup's fingerprint — and, for a laptop restore into a fresh
-directory, that the original `master.key` belongs there before `perch dev` starts.
+directory, that the original `master.key` belongs there before `perch dev` starts, which without it
+[does not](#the-vault-key).
 
 Afterwards the same people sign in with the same passwords, because their accounts came back with
 everything else.

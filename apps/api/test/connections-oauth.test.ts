@@ -521,6 +521,23 @@ describe("OAuth hardening (ADR-0173)", () => {
     elsewhere.knobs.tokenEndpoint = undefined;
   }, 60_000);
 
+  test("an address with parameters is signed in to, and is what is called afterwards", async () => {
+    const typed = `${elsewhere.origin}/mcp?project_ref=nest&read_only=true`;
+    const cy = await signUp("Cy", `cy-narrow-${Date.now()}@perch.test`);
+    await insertMembership(booted.db.db, { workspaceId: ws, userId: cy.id, role: "member" });
+    const started = await start(cy, { provider: "acme-mcp", lane: "mcp", mcp_url: typed });
+    expect(started.status).toBe(200);
+    // The token is asked for as the server's own document spells it.
+    expect(new URL(started.body.url).searchParams.get("resource")).toBe(`${elsewhere.origin}/mcp`);
+    const back = await call(
+      `/api/connect/callback/acme-mcp?code=c&state=${encodeURIComponent(started.body.state)}`,
+      cy.cookie,
+    );
+    expect(back.location).toContain("connected=acme-mcp");
+    const [row] = await mine(cy, "acme-mcp");
+    expect((await getConnection(booted.db.db, row?.id ?? ""))?.metadata.mcpUrl).toBe(typed);
+  }, 60_000);
+
   test("a server that lets nobody in says what to do about it", async () => {
     elsewhere.knobs.closed = true;
     const typed = `${elsewhere.origin}/mcp`;

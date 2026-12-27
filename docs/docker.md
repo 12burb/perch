@@ -74,7 +74,8 @@ the container, so use the CLI's way for a machine without a browser: `codex logi
 ## Your data
 
 All of it is in `/data`: the database, files, projects, homes, and `master.key`, which unlocks your
-saved credentials. ssh keys go in `/data/home/.ssh`, where `ssh-keygen` puts them.
+saved credentials: keep them together, since Perch does not start on
+[another key](backups.md#the-vault-key). ssh keys go in `/data/home/.ssh`, where `ssh-keygen` puts them.
 
 A named volume needs nothing done to it. A directory of yours (`-v /srv/perch:/data`) has to belong
 to uid 1000, and Perch says so when it does not: `sudo chown -R 1000:1000 /srv/perch`. It then closes

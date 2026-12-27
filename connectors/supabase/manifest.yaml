@@ -2,7 +2,9 @@
 #
 # Supabase's MCP server registers clients on the spot (RFC 7591), which is the lane this connector
 # exists to exercise: nothing is registered with Supabase beforehand. A personal access token is the
-# fallback. A shared bot gets a project-scoped read-only connection, never somebody's own (§3.5).
+# fallback. What a shared bot is given should be one project, read only (§3.5): that is an address of its
+# own, `https://mcp.supabase.com/mcp?project_ref=…&read_only=true`, which whoever connects types as the
+# MCP server. Perch does not add the parameters by itself (ADR-0222).
 id: supabase
 name: Supabase
 summary: Browse a project's schema, run read-only queries, and read its logs.
