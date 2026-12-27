@@ -8726,6 +8726,8 @@ cannot read that" as an empty value, where empty means no limit.
 - **Only an answer is an answer.** An error from the session check keeps a tab that knows who it belongs
   to on its page. A tab that knows nothing yet shows an error with a "Try again". That error page is in
   the first download, since there may be nobody to ask for it later.
+  A part of the app that is missing after an upgrade loads the page again, and only once Perch answers:
+  before that there is no page to load, and the tab would be gone.
 - **The address after signing in is resolved as a browser would**, and given back as it was written.
   A parsed path is not used, because it can begin with the two slashes the value did not have.
 - **An amount that cannot be read is an error.** One mark with three digits after it (`1,234`) is the only
