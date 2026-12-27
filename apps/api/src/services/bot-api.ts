@@ -270,14 +270,14 @@ export class BotApiService {
     });
     // Deleted between the read and the write: there is nothing of the bot's left to change.
     if (!updated) throw PerchError.notFound("message");
-    const named = await noteMentions(this.deps.db, updated);
+    const mentions = await noteMentions(this.deps.db, updated);
     await this.deps.bus.publish(
       "message.updated",
       {
         workspaceId: message.workspaceId,
         channelId: message.channelId,
         messageId: message.id,
-        ...(named.length > 0 ? { named } : {}),
+        ...mentions,
       },
       { actor: { type: "bot", id: caller.bot.id }, meta: {} },
     );

@@ -699,12 +699,19 @@ describe("messages (task 2.2)", () => {
     expect(await weight(robin.cookie)).toEqual({ unread: 1, mentions: 1 });
     await read(robin.cookie, start.body.id);
     expect(await weight(robin.cookie)).toEqual({ unread: 1, mentions: 1 });
-    // An edit that names nobody any more names nobody any more.
+    // An edit that names nobody any more names nobody any more, and says so to whom it had named.
     const path = `/api/workspaces/${ws}/messages/${named.body.id}`;
+    const said: { named?: string[]; unnamed?: string[] }[] = [];
+    const off = booted.bus.subscribe("message.updated", ({ payload }) => {
+      said.push({ named: payload.named, unnamed: payload.unnamed });
+    });
     await call(path, wren.cookie, { method: "PATCH", json: { text: "two" } });
     expect(await weight(robin.cookie)).toEqual({ unread: 1, mentions: 0 });
     await call(path, wren.cookie, { method: "PATCH", json: { text: `two <@${robin.handle}>` } });
     expect(await weight(robin.cookie)).toEqual({ unread: 1, mentions: 1 });
+    await call(path, wren.cookie, { method: "PATCH", json: { text: `2 <@${robin.handle}>` } });
+    off();
+    expect(said).toEqual([{ unnamed: [robin.id] }, { named: [robin.id] }, {}]);
 
     // In a thread, it has been read when the thread has.
     await read(robin.cookie, named.body.id);

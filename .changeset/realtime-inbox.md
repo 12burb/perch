@@ -36,4 +36,4 @@ was left without a profile works again at the next visit.
 For scripts: `GET /api/inbox` answers with `total` and takes `before`, and its `open` is always how many wait
 in all. `PATCH /api/workspaces/{ws}` changes only the settings you send, and refuses `allowedModels`, which
 never limited anything: use the policy. Registering a device for notifications needs real keys. The bus has
-`inbox.returned`, and `message.updated` may say whom it `named`.
+`inbox.returned`, and `message.updated` may say whom it `named` and whom it names no more (`unnamed`).

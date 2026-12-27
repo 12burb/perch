@@ -21,6 +21,7 @@ import {
   listBookmarks,
   listEdits,
   listMessages,
+  type MentionChanges,
   type MessageRow,
   markRead,
   markThreadRead,
@@ -85,10 +86,10 @@ export async function namedIn(
 
 /**
  * Writes down whom a message names, whoever wrote it, which is what their count of mentions is made
- * from. The answer is the people it had not named before: an edit that keeps a mention is not a
- * second one.
+ * from. The answer is what that changed, for the event: an edit that keeps a mention is not a second
+ * one.
  */
-export async function noteMentions(db: Db, message: Message): Promise<string[]> {
+export async function noteMentions(db: Db, message: Message): Promise<MentionChanges> {
   return setMentions(db, message, await namedIn(db, message));
 }
 
@@ -297,11 +298,11 @@ export async function edit(
   if (input.channel.archivedAt) throw PerchError.conflict("this channel is archived");
   await requireOwnFiles(deps, input.channel.workspaceId, input.blocks);
   // The row is locked until both are written, so of two edits at once the names are the last one's.
-  const { row, named } = await deps.db.db.transaction(async (tx) => {
+  const { row, mentions } = await deps.db.db.transaction(async (tx) => {
     const by = { type: "user" as const, id: input.userId };
     const row = await rewriteMessageBlocks(tx, input.message.id, () => input.blocks, by);
     if (!row) throw PerchError.conflict("that message is gone");
-    return { row, named: await noteMentions(tx, row) };
+    return { row, mentions: await noteMentions(tx, row) };
   });
   await deps.bus.publish(
     "message.updated",
@@ -309,7 +310,7 @@ export async function edit(
       workspaceId: input.channel.workspaceId,
       channelId: input.channel.id,
       messageId: row.id,
-      ...(named.length > 0 ? { named } : {}),
+      ...mentions,
     },
     input.by,
   );

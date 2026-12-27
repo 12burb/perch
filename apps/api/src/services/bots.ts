@@ -2790,14 +2790,14 @@ export class BotsService {
       history: false,
     });
     if (!updated) return null;
-    const named = how === "finished" ? await noteMentions(this.deps.db, updated) : [];
+    const mentions = how === "finished" ? await noteMentions(this.deps.db, updated) : {};
     await this.deps.bus.publish(
       "message.updated",
       {
         workspaceId: channel.workspaceId,
         channelId: channel.id,
         messageId: message.id,
-        ...(named.length > 0 ? { named } : {}),
+        ...mentions,
       },
       botActor(bot.id),
     );
@@ -3099,14 +3099,14 @@ export async function sayInterrupted(deps: { db: Db; bus: Bus }, run: BotRun): P
   const by = { type: "bot" as const, id: run.botId, history: false };
   const updated = await updateMessageBlocks(deps.db, message, [{ type: "text", text }], by);
   if (!updated) return;
-  const named = await noteMentions(deps.db, updated);
+  const mentions = await noteMentions(deps.db, updated);
   await deps.bus.publish(
     "message.updated",
     {
       workspaceId: run.workspaceId,
       channelId: message.channelId,
       messageId: message.id,
-      ...(named.length > 0 ? { named } : {}),
+      ...mentions,
     },
     botActor(run.botId),
   );

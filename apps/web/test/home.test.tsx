@@ -289,6 +289,10 @@ describe("what waits", () => {
     // A bot's answer is written a piece at a time: only one that names this person is counted again.
     expect(await hear("message.updated", {})).toEqual([false, false]);
     expect(await hear("message.updated", { named: [DANA] })).toEqual([true, false]);
+    expect(await hear("message.updated", { named: ["robin"], unnamed: [DANA] })).toEqual([
+      true,
+      false,
+    ]);
     expect(await hear("message.created", {}, "ws:elsewhere")).toEqual([false, false]);
     expect(await hear("channel.member_joined", {})).toEqual([true, true]);
     await leave(page);

@@ -70,6 +70,8 @@ export const busEventPayloads = {
     messageId: uuid,
     /** The people it names now and did not before: an edit, or a bot's answer that is finished. */
     named: z.array(uuid).optional(),
+    /** And those it did name and does not any more: their count of mentions is one less. */
+    unnamed: z.array(uuid).optional(),
   }),
   "message.deleted": z.object({ ...ws, channelId: uuid, messageId: uuid }),
   "reaction.added": z.object({

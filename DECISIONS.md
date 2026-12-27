@@ -9610,7 +9610,7 @@ kept by several hands, and disagreed. Four things that have to be unique were lo
 5. **A mention is a row** (`message_mentions`, migration 0045), written wherever a message is, by a person or
    a bot, in an edit or in a bot's finished answer. The count beside a channel is the unread ones that are
    still there. `message.updated` carries `named`, the people it names who were not named before, and the
-   inbox and push take them from there.
+   inbox and push take them from there; and `unnamed`, those it names no more, whose count is one less.
 6. **The inbox says everything that happens to an item.** An item that was put off comes back when its time
    does, by a timer in the api's process that sleeps until the next one, at the top and with
    `inbox.returned`. Deleting a message takes its words out of every item that quotes it and resolves them:
@@ -9639,7 +9639,7 @@ cannot archive, so they would be kept in. A gap told by an id of the process in 
 topic that was forgotten, nor a client that does not know of it. Renaming one of a bot and a person who share
 a handle already: files, chains and people's habits name them.
 
-**Spec deviations.** §7.7's list gains `inbox.returned`, and `message.updated` an optional `named`. §7.1's
+**Spec deviations.** §7.7's list gains `inbox.returned`, and `message.updated` an optional `named` and `unnamed`. §7.1's
 inbox gains `before` and `total`, and `open` no longer depends on what was asked for.
 
 **Consequences.** Mentions that an edit or a bot had made before the upgrade and that are still unread are not

@@ -674,28 +674,36 @@ export async function membersByHandle(
   return rows.map((row) => row.id);
 }
 
-/** Whom a message names now; the answer is those it had not named before. */
+/** Whom a change to a message named that it had not, and whom it names no more; only what there is. */
+export type MentionChanges = { named?: string[]; unnamed?: string[] };
+
+/** Whom a message names now; the answer is what that changed. */
 export async function setMentions(
   db: Db,
   message: Pick<Message, "id" | "channelId">,
   userIds: string[],
-): Promise<string[]> {
+): Promise<MentionChanges> {
   const { id: messageId, channelId } = message;
-  await db
+  const gone = await db
     .delete(messageMentions)
     .where(
       and(
         eq(messageMentions.messageId, messageId),
         userIds.length > 0 ? notInArray(messageMentions.userId, userIds) : undefined,
       ),
-    );
-  if (userIds.length === 0) return [];
-  const rows = await db
-    .insert(messageMentions)
-    .values(userIds.map((userId) => ({ messageId, channelId, userId })))
-    .onConflictDoNothing()
+    )
     .returning({ userId: messageMentions.userId });
-  return rows.map((row) => row.userId);
+  const added = userIds.length
+    ? await db
+        .insert(messageMentions)
+        .values(userIds.map((userId) => ({ messageId, channelId, userId })))
+        .onConflictDoNothing()
+        .returning({ userId: messageMentions.userId })
+    : [];
+  return {
+    ...(added.length > 0 ? { named: added.map((row) => row.userId) } : {}),
+    ...(gone.length > 0 ? { unnamed: gone.map((row) => row.userId) } : {}),
+  };
 }
 
 /** Who said something, by the name everybody knows them by; Perch itself for one of its cards. */
