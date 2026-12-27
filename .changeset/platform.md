@@ -22,7 +22,8 @@ longer left on the disk for ever.
 instead of always blaming the password.
 
 **Single sign-on works for people who have an account.** Sign in with your password once and connect it
-under Settings, Security; admins need this too. An operator who trusts the provider's addresses can set
+under Settings, Security; admins need this too, and it works with a provider that does not say whether an
+address is verified. An operator who trusts the provider's addresses can set
 `PERCH_OIDC_LINK_BY_EMAIL=on` instead. Nobody can come in through the provider before the setup wizard has
 run.
 
