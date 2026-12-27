@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Db, schema } from "@perch/db";
-import { generateMasterKey } from "@perch/vault";
+import { createVault, generateMasterKey, type Vault } from "@perch/vault";
 import { and, eq } from "drizzle-orm";
 import { type Booted, boot, INTERRUPTED } from "../src/boot.ts";
 import { loadEnv } from "../src/env.ts";
@@ -16,6 +16,7 @@ import { getSession, insertSession, listEvents, updateSession } from "../src/rep
 import { getWorkItem, insertWorkItem } from "../src/repos/work.ts";
 import { decryptDeployKey, getOrCreateDeployKey } from "../src/services/deploy-keys.ts";
 import { publicKey } from "../src/services/push.ts";
+import { lookAtKey } from "../src/services/sealed.ts";
 import { completeSetup } from "../src/services/setup.ts";
 import { whyNotStarted } from "../src/startup.ts";
 import { bootTestApp, TEST_ADMIN } from "../src/testing.ts";
@@ -401,14 +402,44 @@ describe("a master key that opens nothing", () => {
   }, 60_000);
 });
 
-test("two people who open the deploy key for the first time are shown the same one", async () => {
+test("a model key that was removed from under a brain is not one that needs another key", async () => {
   const booted = await bootTestApp();
   const { db } = booted.db;
   const [ws] = await db.select().from(schema.workspaces).limit(1);
-  const deps = { db, vault: booted.vault, bus: booted.bus };
+  const [owner] = await db.select().from(schema.users).limit(1);
+  // What `removeCredential` leaves of one: its name, with nothing sealed in it.
+  await db.insert(schema.providerCredentials).values({
+    workspaceId: ws?.id ?? "",
+    scope: "workspace",
+    ownerId: owner?.id ?? "",
+    provider: "openai",
+    ciphertext: new Uint8Array(0),
+    status: "revoked",
+    label: "Gone",
+  });
+  const env = { mode: "laptop", dataDir: dir } as const;
+  const said = await lookAtKey({ db, vault: booted.vault, env });
+  expect(said).toEqual({ others: [], missing: [], reason: null });
+  await booted.close();
+}, 30_000);
+
+test("two people who open the deploy key at once are shown the same one", async () => {
+  const booted = await bootTestApp();
+  const { db } = booted.db;
+  const [ws] = await db.select().from(schema.workspaces).limit(1);
   const id = ws?.id ?? "";
-  const shown = await Promise.all([getOrCreateDeployKey(deps, id), getOrCreateDeployKey(deps, id)]);
-  const kept = (await getOrCreateDeployKey(deps, id)).fingerprint;
-  expect(shown.map((one) => one.fingerprint)).toEqual([kept, kept]);
+  const shown = async (vault: Vault) => {
+    const deps = { db, vault, bus: booted.bus };
+    const both = await Promise.all([
+      getOrCreateDeployKey(deps, id),
+      getOrCreateDeployKey(deps, id),
+    ]);
+    const kept = (await getOrCreateDeployKey(deps, id)).fingerprint;
+    expect(both.map((one) => one.fingerprint)).toEqual([kept, kept]);
+    return kept;
+  };
+  const first = await shown(booted.vault);
+  // And the one that takes its place when the master key it was sealed with is lost.
+  expect(await shown(createVault({ masterKey: generateMasterKey() }))).not.toBe(first);
   await booted.close();
 }, 30_000);

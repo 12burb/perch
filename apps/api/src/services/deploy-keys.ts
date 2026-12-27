@@ -8,7 +8,12 @@ import type { Bus } from "@perch/bus";
 import type { Db, DeployKey } from "@perch/db";
 import type { Vault } from "@perch/vault";
 import type { ActorContext } from "../auth/authorize.ts";
-import { findDeployKey, insertDeployKey, upsertDeployKey } from "../repos/deploy-keys.ts";
+import {
+  deleteDeployKey,
+  findDeployKey,
+  insertDeployKey,
+  upsertDeployKey,
+} from "../repos/deploy-keys.ts";
 import { generateDeployKey } from "./ssh-keys.ts";
 
 export type DeployKeyDeps = { db: Db; vault: Vault; bus: Bus };
@@ -49,13 +54,10 @@ export async function getOrCreateDeployKey(
 ): Promise<DeployKeyView> {
   const existing = await findDeployKey(deps.db, workspaceId);
   if (existing && deps.vault.owns(existing.privateKeyCiphertext)) return view(existing);
-  const minted = await mint(deps, workspaceId);
   // Nobody can clone with one whose private half was sealed with a master key that is lost
   // (ADR-0222), so it makes way. Of two people who are the first to look, both see the one kept.
-  const row = existing
-    ? await upsertDeployKey(deps.db, minted)
-    : await insertDeployKey(deps.db, minted);
-  return view(row);
+  if (existing) await deleteDeployKey(deps.db, existing);
+  return view(await insertDeployKey(deps.db, await mint(deps, workspaceId)));
 }
 
 export async function rotateDeployKey(

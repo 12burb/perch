@@ -8,7 +8,7 @@
 import { join } from "node:path";
 import { type Db, schema } from "@perch/db";
 import type { Vault } from "@perch/vault";
-import { and, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, inArray, sql } from "drizzle-orm";
 import type { AnyPgColumn, PgTable } from "drizzle-orm/pg-core";
 import type { Logger } from "pino";
 import { type Env, EnvError } from "../env.ts";
@@ -42,7 +42,8 @@ async function sealedBy(db: Db, vault: Vault): Promise<Map<string, number>> {
     const rows = await db
       .select({ key, count: sql<number>`count(*)::int` })
       .from(table)
-      .where(isNotNull(column))
+      // A model key that was removed from under a brain is a row with nothing in it.
+      .where(sql`octet_length(${column}) > 0`)
       .groupBy(key);
     for (const row of rows) add(row.key, row.count);
   }
