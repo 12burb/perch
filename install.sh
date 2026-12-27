@@ -81,6 +81,7 @@ asset="perch-${platform}-${cpu}"
 tmp="$(mktemp -d)"
 staged=""
 trap 'rm -rf "$tmp"; [ -z "$staged" ] || rm -f "$staged"' EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -152,11 +153,13 @@ fi
 chmod 755 "$staged"
 ran=0
 said="$(cd / && "$staged" --version 2>&1)" || ran=$?
-case "$ran:$said" in
-  # What v0.3.0 and older answer: it runs, and has no such question yet.
-  "2:unknown command: --version"*) ;;
-  0:*"${version#v}"*) ;;
-  0:*) die "what ${version} published as ${asset} says it is ${said}; nothing was installed" ;;
+# The last line is the answer; Bun may have a warning about the processor before it.
+answer="$(printf '%s\n' "$said" | tail -n 1)"
+# What v0.3.0 and older say: it runs, and has no such question yet.
+case "$ran:$said" in "2:unknown command: --version"*) ran=0 answer="${version#v}" ;; esac
+case "$ran:$answer" in
+  "0:${version#v}" | 0:*" ${version#v}") ;;
+  0:*) die "what ${version} published as ${asset} says it is ${answer}; nothing was installed" ;;
   *)
     say "$said"
     if [ "$platform" = linux ]; then

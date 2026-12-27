@@ -255,10 +255,22 @@ describe.skipIf(process.platform === "win32")("install.sh (task 4.3)", () => {
     expect(run.out).toContain("says it is 0.2.0");
     old.untouched();
 
-    const early = "#!/bin/sh\necho 'unknown command: --version' >&2\nexit 2\n";
-    const before = release({ [asset]: early, SHA256SUMS: sumOf(early) }).env;
-    expect((await install({ ...env, ...before })).code).toBe(0);
-    expect(readFileSync(join(old.dir, "perch"), "utf8")).toBe(early);
+    // The candidate for a release is signed too, and is not the release.
+    const candidate = perch("0.3.0-rc.1");
+    const early = release({ [asset]: candidate, SHA256SUMS: sumOf(candidate) }).env;
+    expect((await install({ ...env, ...early })).code).not.toBe(0);
+    old.untouched();
+    // What Bun has to say about the machine is no part of the answer.
+    const warns = "#!/bin/sh\necho 'warn: about this CPU' >&2\necho 0.3.0\n";
+    const warned = release({ [asset]: warns, SHA256SUMS: sumOf(warns) }).env;
+    const took = await install({ ...env, ...warned });
+    expect(took.code, took.out).toBe(0);
+
+    const before =
+      "#!/bin/sh\necho 'unknown command: --version' >&2\necho 'Usage: perch' >&2\nexit 2\n";
+    const without = release({ [asset]: before, SHA256SUMS: sumOf(before) }).env;
+    expect((await install({ ...env, ...without })).code).toBe(0);
+    expect(readFileSync(join(old.dir, "perch"), "utf8")).toBe(before);
   });
 
   test("the last step is a rename, readable by everybody, and never into a directory", async () => {
@@ -348,6 +360,32 @@ describe.skipIf(process.platform === "win32")("install.sh (task 4.3)", () => {
     expect(run.out).toContain("trying again");
     expect(run.out).toContain("nothing was installed");
     old.untouched();
+  }, 60_000);
+
+  test("one that is interrupted, or whose terminal is closed, leaves that perch and nothing else", async () => {
+    const { env } = release({
+      [asset]: () =>
+        new Response(new ReadableStream({ start: (to) => to.enqueue(new Uint8Array(1_000)) })),
+    });
+    for (const [signal, code] of [
+      ["SIGINT", 130],
+      ["SIGHUP", 129],
+    ] as const) {
+      const old = withOldPerch();
+      // A process group of its own, which is what a terminal sends its signals to.
+      const proc = Bun.spawn(["sh", script], {
+        env: { ...process.env, PERCH_INSTALL_DIR: old.dir, ...env },
+        stdout: "ignore",
+        stderr: "ignore",
+        detached: true,
+      });
+      const staged = () => readdirSync(old.dir).some((one) => one.startsWith(".perch.new."));
+      for (let i = 0; i < 200 && !staged(); i++) await Bun.sleep(50);
+      expect(staged()).toBe(true);
+      process.kill(-proc.pid, signal);
+      expect(await proc.exited, signal).toBe(code);
+      old.untouched();
+    }
   }, 60_000);
 });
 
