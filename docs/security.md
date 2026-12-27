@@ -198,8 +198,8 @@ What stays, because it is the workspace's and not theirs: the projects, their me
 made, webhook endpoints, and virtual keys for nobody in particular (`external`). A secret is still
 known to whoever has seen it, so after somebody leaves on bad terms, do these by hand:
 
-1. Rotate what they could read or were shown: the projects' variables, webhook secrets, `external`
-   keys.
+1. Rotate what they could read or were shown: the projects' variables, webhook secrets (inbound and
+   outbound: remove the endpoint and make it again), `external` keys.
 2. On a hosted runner, restart the workspace's container (`docker restart`; it interrupts whoever is
    working there). Perch ends their shells and what runs in them, but a program somebody deliberately
    detached from its shell is a process like any other.

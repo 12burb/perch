@@ -8,21 +8,27 @@
 import "@perch/ui/i18n/settings";
 import { Badge, Button, EmptyState, Field, Input, t } from "@perch/ui";
 import { dayOf, exactly } from "@perch/ui/when";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
-import {
-  channelsQuery,
-  connectionProvidersQuery,
-  type WebhookRow,
-  webhooksQuery,
-} from "../lib/queries.ts";
+import { channelsQuery, connectionProvidersQuery, type WebhookRow } from "../lib/queries.ts";
 import { CopyRow } from "./connections-section.tsx";
 
 const SELECT = "h-9 max-w-full rounded border border-border bg-surface px-2";
 
 function message(err: unknown): string {
   return err instanceof RequestFailed ? err.message : t("common.error");
+}
+
+/** An admin's to read, and this page's alone. */
+function webhooksQuery(workspaceId: string) {
+  return queryOptions({
+    queryKey: ["workspace", workspaceId, "webhooks"],
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/api/workspaces/{ws}/webhooks", { params: { path: { ws: workspaceId } } }),
+      ).webhooks,
+  });
 }
 
 export function WebhooksSection(props: { workspaceId: string }) {

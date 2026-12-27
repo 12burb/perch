@@ -289,7 +289,8 @@ instance's own volume (`PERCH_FILES_DIR`) — there is no object store to run (s
 is metadata; the bytes are a second request, so a transcript decides for itself what it draws and
 what it only names. A message points at a file with a `file` block, and the api hands the file's
 name, type and size back beside the message so the client can draw it without asking again. A file
-block may only name a file of its own workspace.
+block names a file of its own workspace that its author can read: their own upload, or one said where
+they can see it. Anything else is a `422`, for a bot on the Bot API too.
 
 What comes back is deliberately dull (ADR-0093):
 
@@ -307,6 +308,11 @@ Reading a file is reading the message it was said in: your own uploads always, a
 only through a message in a channel you can see (ADR-0094). A file attached in a private channel is
 as private as the channel — asking for it by id answers 404, the same way the channel does. A file
 nobody has posted yet is its uploader's alone.
+
+A file is there for as long as a message has it. Deleting the last one that does, or editing the file out
+of it, takes the file away at once, from whoever uploaded it too (ADR-0221). Its bytes go with the daily
+clean-up, at 02:30 UTC and so before the night's backup is taken; an upload that no message went on to have
+goes after a week. Backups taken before keep what was there then.
 
 ## Unfurls
 

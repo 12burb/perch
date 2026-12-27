@@ -32,6 +32,9 @@ or a vault backend, which arrive with connections v2.
 `PERCH_*` names are never taken from a project: they configure Perch's own processes and carry its
 connect token, master key and session secret.
 
+A value with a zero byte in it is refused with a `422` that names the variable, since no program can be
+started with one. Encode binary data, as base64 for one.
+
 ## Names a project cannot set
 
 Every member may set a project's variables, and everybody's sessions run with them, beside a key or

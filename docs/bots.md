@@ -101,7 +101,9 @@ counts as no match.
 
 **Tools.** The native set (spec §5.3), each one the bot's own: `web_search`, `http_fetch`,
 `chat_post`, `chat_read`, `remember`, `recall`, `thread_facts`. A bot gets exactly what its spec
-lists and nothing else.
+lists and nothing else. What bots write down with `thread_facts` is one scratchpad for the thread, and
+whoever can read the thread can read it: `GET /api/threads/{root}/facts`. There is no page for it, and
+nobody but a bot writes there.
 
 **Skills.** `skills` is what a bot knows how to do, in the Agent Skills shape: a name, the line
 that says when it applies, and the instructions themselves. They are put in front of the model with

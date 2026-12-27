@@ -2975,7 +2975,7 @@ else's message. The mention list's keyboard and its axe pass are
 
 ## ADR-0093: Uploads are inert, identifiers unfurl as reads, and a phone is told by the bus
 
-- Status: accepted
+- Status: accepted; amended by ADR-0221 (a work item unfurls)
 - Date: 2026-09-15
 - Task: 2.3
 
@@ -3066,7 +3066,7 @@ showing up as a live region with a link that lands in the right place.
 
 ## ADR-0094: Search is two queries, and a file is as private as the message it was said in
 
-- Status: accepted
+- Status: accepted; amended by ADR-0221 (posting a file takes the right to read it, and it goes with its last message)
 - Date: 2026-09-15
 - Task: 2.4
 
@@ -4409,7 +4409,7 @@ place rather than saying it twice.
 
 ## ADR-0119: A provider's signature scheme is a line in its manifest
 
-- Status: accepted; amended by ADR-0198 (a card names nobody)
+- Status: accepted; amended by ADR-0198 (a card names nobody) and ADR-0221 (who makes the secret, and what is read out of the body)
 - Date: 2026-09-16
 - Task: 3.4
 
@@ -5659,7 +5659,7 @@ token, there is nothing for this lane to leak — which is the only reason it ca
 
 ## ADR-0143: Three more signature schemes, because that is what the seed list does
 
-- Status: accepted
+- Status: accepted; amended by ADR-0221 (a provider's own secret is taken, and Vercel's is SHA-1)
 - Date: 2026-09-16
 - Task: 3.25
 
@@ -9044,3 +9044,89 @@ paint is what everybody waits for, on a phone too.
 
 **Consequences.** `scripts/perf-budget.ts` and docs/ci.md say 800. A change that adds to the first paint
 has to take something else out of it.
+
+## ADR-0221: A provider's secret goes in as it is, an event goes out signed, and a file is there while a message has it
+
+**Status:** accepted; amends ADR-0093, ADR-0094, ADR-0119 and ADR-0143 · **Task:** review, webhooks and files · **Spec:** §1, §3.5, §5.2, §5.4, §6 (`outbound_webhooks`, `files`), §7.1, §7.3, §7.7, §7.8, ADR-0112, ADR-0133, ADR-0173
+
+**Context.** ADR-0143 took every provider without a key pair for one that accepts a secret of Perch's.
+Most make their own and only show it, so endpoints for Stripe, Slack, Clerk, Vercel, Linear, Sentry and
+HeyGen could be made and never verified a delivery. Spec §6, §7.1 and §7.7 have outbound webhooks, and
+nothing had built them or said so. A file was as private as its message to read, and anybody's to post
+again; nothing ever took one away.
+
+**Who makes the secret is in the manifest.** `webhook.secret_from` is `perch` or `provider`, an Ed25519
+key always being the provider's, and `secret_hint` says where the provider shows it. A `key` is required for the one
+and refused for the other. `secret_encoding` and `secret_prefix` say how the text becomes the key: Svix's is
+base64 behind `whsec_`, Stripe's `whsec_` is part of it. `hmac_sha1` is Vercel's. Only a secret that could never
+verify is refused when it is pasted; a wrong one looks like a right one until a delivery arrives.
+
+**The event and the id are read from the body where the provider has them there** (`event_path`,
+`id_path`), after the signature. An id in the body is signed, and one in a header mostly is not. Slack's
+`url_verification` is answered with its `challenge`, once signed. X wants a signature over a value of its choosing
+before it registers a URL, and gets none: a signature Perch would give over anything asked for vouches for
+nothing. The manifest keeps X's scheme, and docs/connections.md says it cannot be registered.
+
+**An endpoint is found, and a signature offered, before a body is read**, and then no more than a megabyte
+of it. The rest of the api follows: a caller nobody knows has a megabyte read, and the Bot API looks at the
+token first. An archived channel is a 409 to the provider, not a 200 for a card nobody will see.
+
+**Outbound webhooks are small.** An admin names an address and events, over REST.
+
+- *What can be asked for* is a list of events that go to the workspace's own topic, so nothing an
+  endpoint is sent is news to any member. Messages are not on it: a private channel is not the admin's to
+  forward, and the Bot API hears the channels a bot was put in.
+- *A delivery is a job*, with a worker of its own beside the index's: retried under one id for about an hour
+  and then given up on. Five in a row given up on, a thousand waiting, a `410` or a refused address switch
+  the endpoint off, which the list and the audit log say, and an admin switches it on again.
+- *Signed as Standard Webhooks says*, because receivers have libraries for that. The secret is kept
+  encrypted: §6's `secret_hash` can check a secret, not sign with one.
+- *Addresses are ADR-0173's*: public and https, or private where the operator says so; checked when entered
+  and at each delivery. Redirects are not followed. Events and logs have the origin only.
+
+**A file is there while a message has it.** Naming one in a message takes the right to read it, for people
+and Bot API bots; what a message has already it keeps. Whatever removes the last message that has a file,
+or edits it out, lets go of the file in the same transaction, with the row locked so that a message being
+written at that moment counts. A daily job removes the bytes, half an hour before the default backup, and
+uploads no message had within a week. It also forgets webhook deliveries after thirty days, and laptop
+mode runs it.
+
+**A part of a session's id is good only when it fits one.** UUIDv7s begin with the time, so either end
+counts and two candidates mean no card. Work items unfurl, by `KEY-n`, and links in §7.8's form are
+resolved in the workspace they name. The grammar is one file, `@perch/events/identifiers`.
+
+**Additive events** to §7.7: `webhook.created|updated|deleted`, `bot.token_created|token_revoked`. Ids
+only: the whole workspace hears them. `webhook.failed` is also a delivery refused on its way in, with the
+`provider` for the `url`, at most every ten minutes an endpoint, because strangers can cause it.
+
+**Paths that differ from §7.1.** `apps/api/test/api.test.ts` holds the list against the OpenAPI document,
+and these are what it lets through:
+
+| §7.1 | Here | |
+|---|---|---|
+| `/api/messages/{m}` and what is under it | `/api/workspaces/{ws}/messages/{m}` | every route of a workspace's own names it, and the check is on the name |
+| `.../webhooks/inbound` | `.../webhooks` | where it has been since task 3.4, and clients have it |
+| `/api/sessions/{s}/share` | not built | see below |
+
+`.../webhooks/outbound` is where §7.1 has it, with a `PATCH` to switch one on again.
+`GET /api/threads/{root}/facts` is new, read-only, and leaves out what Perch keeps there about the chain.
+
+**Rejected.** Letting a pasted secret be tried in every encoding: a manifest that does not say which is a
+manifest nobody can check. Removing a file's bytes with the message: a transaction that fails afterwards
+would have a message without its file. Sending outbound events from the bus directly: a restart would lose
+what was waiting. Following redirects: the event would go where nobody sent it.
+
+**Not built.**
+
+- Sharing a session (§7.1 `share`). Preview links and a session's own URL are what there is.
+- A page for outbound webhooks, and one for a thread's facts, which only bots write.
+- §7.3's webhook transport for bots, still (ADR-0176). Outbound webhooks carry the workspace's events, not a
+  bot's.
+- A card for a pull request (`pr:42`): Perch has no copy of one to answer from.
+- Vercel's, Sentry's and HeyGen's schemes are written from their documentation as known, without a published
+  example to test against; Svix's, Slack's, GitHub's and Stripe's are tested with theirs, and Linear's
+  headers were read in its SDK.
+
+**Evidence.** `packages/connect/test/webhooks.test.ts`; `apps/api/test/webhooks.test.ts`, `edge.test.ts`,
+`files.test.ts`, `bot-api.test.ts`, `unfurls.test.ts`, `messages.test.ts`, `api.test.ts`;
+`packages/events/test/identifiers.test.ts`; `e2e/connections.e2e.ts`.

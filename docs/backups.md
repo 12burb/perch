@@ -13,7 +13,7 @@ A directory, with a name that sorts: `perch-2026-09-16T03-00-00Z`, readable by i
 | In it | What |
 |---|---|
 | `database.jsonl.gz` | every row Perch keeps, as JSON lines — a header, then one line per row, table by table |
-| `files/` | the files directory (`PERCH_FILES_DIR`), as it was |
+| `files/` | the files directory (`PERCH_FILES_DIR`), as it was; a file whose last message was deleted goes from it at 02:30 UTC ([`chat.md`](chat.md#files)) |
 | `projects.tar.gz` | the project working copies, added by the supervisor (team mode) |
 | `pglite.tar.gz` | laptop mode only: the PGlite data directory byte for byte, the fastest way back for `perch restore` |
 | `master.key` | the vault key — **only** when `PERCH_BACKUP_INCLUDE_KEY=on` (or `perch backup --include-key`) |
