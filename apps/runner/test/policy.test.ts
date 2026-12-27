@@ -85,6 +85,7 @@ describe("runner policy (task 1.5)", () => {
       "git push 'a' \"b\" ",
       "rm a ",
       "sudo -x a=1 ",
+      "\n\n\n\n\n",
     ]) {
       exec(part.repeat(4_000));
     }
@@ -99,6 +100,12 @@ describe("runner policy (task 1.5)", () => {
       'git push origin main && echo ":rocket:"',
       "git stash push -f",
       "npm install\nnpm run build\nrm -rf dist",
+      "rm -rf dist\ncp -r build .",
+      "rm -f a.log\r\ncd ..\r\nls /",
+      "rm -rf dist # not all of .",
+      "npm --silent run publish",
+      "pnpm -r run publish:check",
+      "npm -v\npublish --help",
       "npm --version && node scripts/publish.js",
       "docker compose up -d",
       "rm -f .env.local ./tmp/a",

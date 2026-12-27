@@ -31,18 +31,20 @@ export type PolicyRules = {
 
 /**
  * Where a command word starts: a line, after a separator, or after sudo/env/nohup/time, with what
- * those are given and the variables a command is given in front of it.
+ * those are given and the variables a command is given in front of it. A command is one line of a
+ * script, so between its words there are blanks and never a line break.
  */
-const GIVEN = String.raw`(?:(?:-\S+|\w+=\S*)\s+)*`;
-const CMD = String.raw`(?:(?:^|[\n;&|({${"`"}])\s*${GIVEN}|\b(?:sudo|env|nohup|time|exec)\s+${GIVEN})`;
+const GIVEN = String.raw`(?:(?:-\S+|\w+=\S*)[ \t]+)*`;
+const CMD = String.raw`(?:(?:^|[\n;&|({${"`"}])[ \t]*${GIVEN}|\b(?:sudo|env|nohup|time|exec)[ \t]+${GIVEN})`;
 /** Where a word ends: at the next one, a separator, or the end. */
 const END = String.raw`(?=[\s;&|)}${"`"}]|$)`;
 /**
  * A program's subcommand, with the program's own options before it, each with a value or not. None of
- * them is the program again: that is where the next look starts, so a long line is read once.
+ * them is the program again: that is where the next look starts, so a long line is read once. Nor
+ * `run`, after which comes the name of a script.
  */
 const sub = (program: string, word: string) =>
-  String.raw`\b(?:${program})(?:\s+[-+]\S+(?:\s+(?!(?:${word}|${program})\b)(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|"'+-][^\s;&|]*))?)*\s+(?:${word})\b`;
+  String.raw`\b(?:${program})(?:[ \t]+[-+]\S+(?:[ \t]+(?!(?:${word}|${program}|run)\b)(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|"'+-][^\s;&|]*))?)*[ \t]+(?:${word})\b`;
 /** More words of the same command, as few as will do; what is in quotes separates nothing. */
 const WORDS = String.raw`(?:[ \t]+(?!git\s+push\b)(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|"'])+)*?[ \t]+`;
 
@@ -50,7 +52,7 @@ const WORDS = String.raw`(?:[ \t]+(?!git\s+push\b)(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|
 export const DEFAULT_DENIED_COMMANDS: RegExp[] = [
   // rm -r/-f (any flag order) on the root, a home, the parent, the project itself, or everything
   new RegExp(
-    String.raw`${CMD}rm\s+(?:[^\s;&|]+\s+)*["']?(\/\*?|~\/?|\$\{?HOME\}?\/?|\.\.\/?|\.|\*)["']?${END}`,
+    String.raw`${CMD}rm[ \t]+(?:(?!#)[^\s;&|]+[ \t]+)*["']?(\/\*?|~\/?|\$\{?HOME\}?\/?|\.\.\/?|\.|\*)["']?${END}`,
   ),
   // A force push or the removal of a branch: long, shortened as git allows, in a bundle (-uf), or as
   // a refspec (`+main`, `:main`)
