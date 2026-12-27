@@ -26,6 +26,8 @@ type Message = {
   error?: { code: number; message: string; data?: unknown };
 };
 
+const win = process.platform === "win32";
+
 type FakeApi = {
   server: Server<undefined>;
   url: string;
@@ -419,7 +421,10 @@ describe("runner client (task 1.1)", () => {
       kind: "hosted",
       portsIntervalMs: 0,
       reconnect: false,
-      handlerOptions: { projects: { root }, pty: { tmux: false, shell: "/bin/sh" } },
+      handlerOptions: {
+        projects: { root },
+        pty: { tmux: false, ...(win ? {} : { shell: "/bin/sh" }) },
+      },
     });
     type Beat = {
       sessions: string[];
@@ -458,7 +463,11 @@ describe("runner client (task 1.1)", () => {
         user: OWNER,
       });
       expect(opened.error).toBeUndefined();
-      await api.request("preview.start", { ...asked, project, command: "sleep 60" });
+      await api.request("preview.start", {
+        ...asked,
+        project,
+        command: win ? "ping -n 60 127.0.0.1" : "sleep 60",
+      });
       client.heartbeat();
       await api.waitFor(() => (beats().at(-1)?.activity.servers ?? 0) > 0);
       expect(beats().at(-1)?.activity).toEqual({ terminals: 1, servers: 1, calls: 0 });

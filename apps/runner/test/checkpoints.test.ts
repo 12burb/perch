@@ -169,7 +169,10 @@ describe("checkpoints, diffs, and restores (task 1.13)", () => {
     for (const name of ["new name.ts", "run.sh"]) {
       expect(readFileSync(join(dir, name), "utf8")).toBe(left);
     }
-    expect(statSync(join(dir, "run.sh")).mode & 0o111).not.toBe(0);
+    // Windows has no such bit to lose.
+    if (process.platform !== "win32") {
+      expect(statSync(join(dir, "run.sh")).mode & 0o111).not.toBe(0);
+    }
   });
 
   test("paths with spaces and unicode, and files with CRLF, survive the whole round trip", async () => {

@@ -825,7 +825,9 @@ describe.skipIf(REAL === null)("the adapter with the pinned OpenCode", () => {
       const paths: string[] = [];
       const registry = startRegistry(paths);
       const own = mkdtempSync(join(home, "installs-"));
-      const env = { HOME: own, npm_config_registry: registry.url };
+      const config = join(own, ".config");
+      // Said, because whoever runs the tests may have one of their own: GitHub's machines do.
+      const env = { HOME: own, XDG_CONFIG_HOME: config, npm_config_registry: registry.url };
       const on = project(() => ({ text: "Here." }));
       const overAcp = new SessionManager({
         root,
@@ -848,7 +850,7 @@ describe.skipIf(REAL === null)("the adapter with the pinned OpenCode", () => {
             env: { ...OFFLINE, ...env },
           });
         }
-        await until(() => existsSync(join(own, ".config/opencode/package-lock.json")), 60_000);
+        await until(() => existsSync(join(config, "opencode/package-lock.json")), 60_000);
         expect(paths.some((path) => path.endsWith(".tgz"))).toBe(true);
         expect(paths.filter((path) => path.includes("/security/"))).toEqual([]);
       } finally {
