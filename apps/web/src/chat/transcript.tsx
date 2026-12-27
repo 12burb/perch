@@ -58,7 +58,7 @@ import { Attached, attachments, sizeOf, useAttached } from "./attached.tsx";
 import { MOST_FILES } from "./attachments.ts";
 import { internalHref } from "./cards.ts";
 import { Confirm } from "./confirm.tsx";
-import { EditMessage, editable } from "./edit-message.tsx";
+import { type EditedBody, EditMessage, editable } from "./edit-message.tsx";
 import { Changes, coalesced } from "./live.ts";
 import {
   MAX_IDS,
@@ -1315,7 +1315,7 @@ export function ChannelTranscript(props: {
   const patch = useMutation({
     mutationFn: async (input: {
       id: string;
-      body: { text?: string; pinned?: boolean; bookmarked?: boolean };
+      body: EditedBody | { pinned: boolean } | { bookmarked: boolean };
     }) =>
       unwrap(
         await api.PATCH("/api/workspaces/{ws}/messages/{message}", {
@@ -1325,11 +1325,11 @@ export function ChannelTranscript(props: {
       ),
     onSuccess: (row, input) => {
       changed(row);
-      if (input.body.bookmarked !== undefined) {
+      if ("bookmarked" in input.body) {
         void queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId, "bookmarks"] });
       }
       // A pin or a bookmark is no end to an edit, and saving one message none to another's.
-      if (input.body.text !== undefined) closeEdit(input.id);
+      if ("text" in input.body || "blocks" in input.body) closeEdit(input.id);
     },
     onError: failed,
   });
@@ -1730,7 +1730,7 @@ export function ChannelTranscript(props: {
         <div ref={editBox}>
           <EditMessage
             message={editing}
-            onSave={(text) => patch.mutate({ id: editing.id, body: { text } })}
+            onSave={(body) => patch.mutate({ id: editing.id, body })}
             onCancel={() => closeEdit(editing.id)}
           />
         </div>

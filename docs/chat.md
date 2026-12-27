@@ -199,7 +199,8 @@ channel it has a way to its thread.
 ### Editing and deleting
 
 Editing is the author's own; each edit files the blocks it replaced in `message_edits`, so
-"(edited)" can be opened rather than merely believed. The version filed is the one in the row when
+"(edited)" can be opened rather than merely believed. In the app the words are edited, and files that
+went out with them stay. The version filed is the one in the row when
 the edit lands (the row is locked for the change), so two quick edits from two tabs keep every
 version. Deleting is the author's, or an admin's when something has to go (`messages.moderate`);
 the row stays, empty, so a thread keeps its shape and a reply count stays honest. A delete takes the
