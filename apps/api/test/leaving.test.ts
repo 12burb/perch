@@ -86,7 +86,12 @@ describe("leaving a workspace (ADR-0199)", () => {
     expect(said.status).toBe(201);
   };
   const inbox = async (person: Person, query = "") =>
-    (await call<{ items: Item[]; open: number }>(`/api/inbox${query}`, person.cookie)).body;
+    (
+      await call<{ items: Item[]; open: number; total: number }>(
+        `/api/inbox${query}`,
+        person.cookie,
+      )
+    ).body;
   const notes = async () =>
     Promise.all(
       pushed.map(async (one) => JSON.parse(await decryptPush(one.body, ua)) as { body: string }),
