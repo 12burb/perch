@@ -67,7 +67,7 @@ import { findWorkspaceById } from "../repos/workspaces.ts";
 import { isInProcess, type RunnerRegistry } from "../runners/registry.ts";
 import { ids, tracer } from "../telemetry/tracing.ts";
 import type { BrainsService } from "./brains.ts";
-import type { McpGateway } from "./mcp.ts";
+import { type McpGateway, TOOL_TOKEN_MS } from "./mcp.ts";
 import type { PolicyService } from "./policy.ts";
 import { envBesideCredentials, secretsOf } from "./project-env.ts";
 import { getProject, projectRunnerLink } from "./projects.ts";
@@ -300,6 +300,18 @@ function inWorktree(session: CodingSession): { worktree?: string } {
   return session.worktree ? { worktree: session.worktree } : {};
 }
 
+/**
+ * What tells one list of a session's MCP servers from another. Two connections to one provider have
+ * its name, so a gateway one is its address; the bearers are new every time and do not count, but
+ * they run out, so a session that is still worked in is told again before that.
+ */
+function whichServers(servers: readonly SessionMcpServer[]): string {
+  const which = servers.map((server) => ("url" in server ? server.url : server.name)).sort();
+  const signed = servers.some((server) => "token" in server);
+  const age = signed ? Math.floor(Date.now() / (TOOL_TOKEN_MS / 2)) : 0;
+  return JSON.stringify([age, ...which]);
+}
+
 /** An engine's refusal as the §7.8 error it means to the caller. */
 export function engineFailure(error: unknown): PerchError {
   if (error instanceof PerchError) return error;
@@ -374,7 +386,7 @@ export class SessionService {
   private readonly starting = new Set<string>();
   /** Sessions this process has opened on their engine (engines forget across api restarts). */
   private readonly known = new Set<string>();
-  /** The MCP servers each session was last told of, by name, and ones it has yet to be (ADR-0204). */
+  /** Which MCP servers each session was last told of, and ones it has yet to be (ADR-0204). */
   private readonly told = new Map<string, string>();
   private readonly untold = new Map<string, SessionMcpServer[]>();
   /** What must not turn up in each session's transcript (task 2.13). */
@@ -1471,10 +1483,9 @@ export class SessionService {
     const secrets = await this.secretsFor(session, injected.env ?? {});
     // Tools, without tokens: each server is Perch's gateway, each bearer Perch's own.
     const servers = await this.mcpServers(session, link);
-    const names = JSON.stringify((servers ?? []).map((server) => server.name).sort());
+    const which = whichServers(servers ?? []);
     const open = this.known.has(session.id);
-    // An open session is told only of a change, by name: every bearer here is a new one.
-    const changed = open ? servers !== null && names !== this.told.get(session.id) : true;
+    const changed = open ? servers !== null && which !== this.told.get(session.id) : true;
     if (changed) {
       // Whoever reads a bearer in the transcript could act through this session's connections, so
       // they are on the same list.
@@ -1484,6 +1495,7 @@ export class SessionService {
     }
     if (open && changed) this.untold.set(session.id, servers ?? []);
     if (!open) {
+      this.untold.delete(session.id);
       try {
         const created = await engine.createSession({
           sessionId: session.id,
@@ -1512,7 +1524,7 @@ export class SessionService {
       }
       this.known.add(session.id);
     }
-    if (changed) this.told.set(session.id, names);
+    if (changed) this.told.set(session.id, which);
     return engine;
   }
 

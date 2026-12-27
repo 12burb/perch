@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -457,6 +457,77 @@ describe("the MCP gateway (task 1.17)", () => {
     expect(removed.status).toBe(204);
     expect((await rpc(url, token, list)).status).toBe(401);
   }, 30_000);
+
+  test("an open session is told of a connection put in another's place, and gets a new bearer in time", async () => {
+    const owner = await signUp("Ida", "ida-mcp@perch.test");
+    const me = ((await call("/api/me", owner.cookie)) as { body: { id: string } }).body.id;
+    const nest = (
+      (await call("/api/workspaces", owner.cookie, {
+        method: "POST",
+        json: { name: "Swapping Nest" },
+      })) as { body: { id: string } }
+    ).body.id;
+    const connect = async () =>
+      (
+        (await call(`/api/workspaces/${nest}/connections`, owner.cookie, {
+          method: "POST",
+          json: {
+            kind: "token",
+            provider: "github",
+            token: PAT,
+            api_base: upstreamUrl,
+            mcp_url: `${upstreamUrl}/mcp`,
+          },
+        })) as { body: { id: string } }
+      ).body.id;
+    const first = await connect();
+    const project = await readyProject(owner.cookie, nest, "Swapping");
+    const { id } = (
+      (await call(`/api/workspaces/${nest}/projects/${project}/sessions`, owner.cookie, {
+        method: "POST",
+        json: { engine: "acp", model: { provider: "fake", model_id: "default" }, prompt: "hello" },
+      })) as { body: SessionBody }
+    ).body;
+    await untilStatus(owner.cookie, id, "idle");
+    /** One more turn: the bearers the runner was handed with it. */
+    const told = async (): Promise<string[]> => {
+      const before = handed.length;
+      const sent = await call(`/api/sessions/${id}/turns`, owner.cookie, {
+        method: "POST",
+        json: { text: "tools?" },
+      });
+      expect(sent.status).toBeLessThan(300);
+      await untilStatus(owner.cookie, id, "idle");
+      return handed.slice(before);
+    };
+    const issues = async () =>
+      (await transcript(owner.cookie, id)).split("mcp github issues: #1 flaky test").length - 1;
+    expect(await told()).toEqual([]);
+    expect(await issues()).toBe(1);
+
+    await call(`/api/workspaces/${nest}/connections/${first}`, owner.cookie, { method: "DELETE" });
+    await upsertGrant(booted.db.db, {
+      connectionId: await connect(),
+      subjectType: "session",
+      subjectId: id,
+      allowedTools: null,
+      requiresPermission: null,
+      channels: null,
+      obo: true,
+      grantedBy: me,
+    });
+    expect(await told()).toHaveLength(1);
+    expect(await issues()).toBe(2);
+    expect(await told()).toEqual([]);
+
+    try {
+      // A bearer lasts twelve hours, and a session that is worked in may last longer.
+      setSystemTime(new Date(Date.now() + 7 * 60 * 60_000));
+      expect(await told()).toHaveLength(1);
+    } finally {
+      setSystemTime();
+    }
+  }, 60_000);
 
   test("no token, no gateway", async () => {
     const res = await fetch(gatewayUrl, {
