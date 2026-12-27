@@ -1,8 +1,9 @@
 /**
- * A mention on a phone (task 2.3; spec §5.2 "web push", §9.1 "every state change emits a bus event;
- * WS fan-out, inbox, webhooks and audit subscribe").
+ * What is said to somebody, on their phone (task 2.3; spec §5.2 "web push", §9.1 "every state change
+ * emits a bus event; WS fan-out, inbox, webhooks and audit subscribe"): being named, a direct
+ * message, and an answer in a thread they are in (ADR-0215).
  *
- * Push subscribes the same way: it watches `message.created`, works out who was named, and sends
+ * Push subscribes the same way: it watches `message.created`, works out who it is for, and sends
  * each of them one notification per device. Nothing here changes what a message is — a feature that
  * wanted notifications would otherwise have to know about phones, and this is the seam that keeps
  * it from having to.
@@ -18,8 +19,8 @@ import type { Vault } from "@perch/vault";
 import { eq } from "drizzle-orm";
 import type { Logger } from "../logging.ts";
 import type { FetchLike } from "../net/outbound.ts";
-import { findMember, getChannel } from "../repos/channels.ts";
-import { getMessage, usersByHandle } from "../repos/messages.ts";
+import { getChannel, listMembers } from "../repos/channels.ts";
+import { getMessage, peopleInThread, usersByHandle } from "../repos/messages.ts";
 import { findMembership } from "../repos/workspaces.ts";
 import { mentionedHandles, messagePath, spokenBlocks } from "../services/messages.ts";
 import { notify, type PushDeps, type PushMessage } from "../services/push.ts";
@@ -52,7 +53,7 @@ function preview(blocks: { type: string }[]): string {
   return said.length > 140 ? `${said.slice(0, 137)}…` : said;
 }
 
-/** Everybody a message names who should hear about it, told on every device they have. */
+/** Everybody a message is for who should hear about it, told on every device they have. */
 async function pushFor(
   deps: PushSubscriberDeps,
   messageId: string,
@@ -61,10 +62,26 @@ async function pushFor(
   const message = await getMessage(deps.db.db, messageId);
   // A card Perch posted is nobody talking, so it names nobody (ADR-0198).
   if (!message || message.authorType === "system") return;
-  const handles = mentionedHandles(spokenBlocks(message));
-  if (handles.length === 0) return;
   const channel = await getChannel(deps.db.db, message.channelId);
   if (!channel) return;
+  const named = await usersByHandle(deps.db.db, mentionedHandles(spokenBlocks(message)));
+  const told = new Set(named.map((person) => person.id));
+  const people = (await listMembers(deps.db.db, channel.id)).filter(
+    (one) => one.memberType === "user",
+  );
+  // What a person says: a bot's answer is written after it is posted, and is there when they look.
+  if (message.authorType === "user") {
+    if (channel.type === "dm" || channel.type === "group") {
+      for (const { memberId } of people) told.add(memberId);
+    }
+    if (message.threadRootId) {
+      for (const id of await peopleInThread(deps.db.db, message.threadRootId)) told.add(id);
+    }
+  }
+  // Saying something is not a notification to oneself, and neither is naming somebody who is not here.
+  told.delete(message.authorId);
+  const here = people.filter((one) => told.has(one.memberId));
+  if (here.length === 0) return;
 
   const [author] =
     message.authorType === "user"
@@ -81,23 +98,20 @@ async function pushFor(
     .limit(1);
 
   const note: PushMessage = {
-    title: `${author?.name ?? "Someone"} in #${channel.name ?? "a channel"}`,
+    title: `${author?.name ?? "Someone"}${channel.name ? ` in #${channel.name}` : ""}`,
     body: preview(message.blocks),
     url: messagePath(workspace?.slug ?? message.workspaceId, message),
     // One notification per channel: ten mentions in a row replace each other on the phone.
     tag: `channel:${channel.id}`,
   };
 
-  for (const person of await usersByHandle(deps.db.db, handles)) {
+  for (const { memberId } of here) {
     if (signal.aborted) return;
-    // Naming yourself is not a notification, and neither is naming somebody who is not here.
-    if (person.id === message.authorId) continue;
-    if (!(await findMember(deps.db.db, channel.id, "user", person.id))) continue;
     // The channel's list is not the last word: the workspace has to know them too (ADR-0199).
-    if (!(await findMembership(deps.db.db, channel.workspaceId, person.id))) continue;
+    if (!(await findMembership(deps.db.db, channel.workspaceId, memberId))) continue;
     await notify(
       { db: deps.db, vault: deps.vault, env: deps.env },
-      person.id,
+      memberId,
       note,
       deps.fetcher ?? fetch,
       { signal, ...(deps.timeoutMs ? { timeoutMs: deps.timeoutMs } : {}) },
@@ -114,7 +128,7 @@ export function startPushSubscriber(deps: PushSubscriberDeps): PushSubscriber {
     // message that fails to send, and a slow one never makes the message wait (ADR-0173).
     const work = pushFor(deps, messageId, stopping.signal)
       .catch((error: unknown) => {
-        deps.log.warn({ err: error, messageId }, "push for a mention failed");
+        deps.log.warn({ err: error, messageId }, "push for a message failed");
       })
       .finally(() => {
         running.delete(work);

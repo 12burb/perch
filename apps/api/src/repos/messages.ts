@@ -5,11 +5,23 @@
  */
 import type { Db, Message, MessageBlock, MessageEdit } from "@perch/db";
 import { newId, schema } from "@perch/db";
-import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, lt, or, type SQL, sql } from "drizzle-orm";
 import { storable } from "./storable.ts";
 
-const { messages, messageEdits, messageReactions, pins, bookmarks, readState, users, bots } =
-  schema;
+const {
+  messages,
+  messageEdits,
+  messageReactions,
+  pins,
+  bookmarks,
+  readState,
+  threadReads,
+  users,
+  bots,
+} = schema;
+
+/** What the channel itself shows: everything but the replies that are in their thread alone. */
+const inTheFlow = or(isNull(messages.threadRootId), messages.inChannel);
 
 /** One emoji on one message: how many put it there, and whether the caller is one of them. */
 export type ReactionSummary = { emoji: string; count: number; mine: boolean };
@@ -58,7 +70,7 @@ function decorate(
 
 /**
  * A page of a channel, oldest first. Without `threadRootId` this is the channel itself: replies
- * live in their thread and are not repeated in the main flow (spec §5.2).
+ * live in their thread, and in the flow only when their author sent them there too (spec §5.2).
  */
 export async function listMessages(
   db: Db,
@@ -67,10 +79,10 @@ export async function listMessages(
   options: ListOptions = {},
 ): Promise<MessageRow[]> {
   const limit = Math.min(Math.max(options.limit ?? 50, options.ids?.length ?? 1), 200);
-  const where = [eq(messages.channelId, channelId)];
+  const where: (SQL | undefined)[] = [eq(messages.channelId, channelId)];
   if (options.ids) where.push(inArray(messages.id, options.ids));
   else if (options.threadRootId) where.push(eq(messages.threadRootId, options.threadRootId));
-  else where.push(isNull(messages.threadRootId));
+  else where.push(inTheFlow);
   if (options.before) where.push(lt(messages.id, options.before));
   if (options.after) where.push(gt(messages.id, options.after));
 
@@ -274,6 +286,8 @@ export async function insertMessage(
     authorType: "user" | "bot" | "system";
     authorId: string;
     blocks: MessageBlock[];
+    /** A reply that goes to the channel as well. */
+    inChannel?: boolean | undefined;
     /** The id its author's client gave it before it was sent: see `alreadySent`. */
     clientId?: string | undefined;
   },
@@ -526,7 +540,10 @@ export async function listBookmarks(db: Db, query: BookmarkQuery): Promise<Messa
   );
 }
 
-/** Where somebody has read up to, and how many of the unread ones named them. */
+/**
+ * Where somebody has read a channel up to, and how many of the unread ones named them. It only goes
+ * forward: a tab that was left open somewhere else has not unread anything.
+ */
 export async function markRead(
   db: Db,
   values: { userId: string; channelId: string; lastReadMessageId: string; mentionCount?: number },
@@ -542,11 +559,61 @@ export async function markRead(
     .onConflictDoUpdate({
       target: [readState.userId, readState.channelId],
       set: {
-        lastReadMessageId: values.lastReadMessageId,
+        lastReadMessageId: sql`greatest(${readState.lastReadMessageId}, excluded.last_read_message_id)`,
         mentionCount: values.mentionCount ?? 0,
         updatedAt: new Date(),
       },
     });
+}
+
+/** Where somebody has read one thread up to; it only goes forward as well. */
+export async function markThreadRead(
+  db: Db,
+  values: { userId: string; threadRootId: string; lastReadMessageId: string },
+): Promise<void> {
+  await db
+    .insert(threadReads)
+    .values(values)
+    .onConflictDoUpdate({
+      target: [threadReads.userId, threadReads.threadRootId],
+      set: {
+        lastReadMessageId: sql`greatest(${threadReads.lastReadMessageId}, excluded.last_read_message_id)`,
+        updatedAt: new Date(),
+      },
+    });
+}
+
+/**
+ * The last message of a channel: of all there is in it, or of what the channel itself shows. Last is
+ * the highest id, as everywhere; the index is by time, which two messages of one moment may share.
+ */
+export async function newestId(
+  db: Db,
+  channelId: string,
+  of: "all" | "flow",
+): Promise<string | null> {
+  const rows = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(and(eq(messages.channelId, channelId), of === "flow" ? inTheFlow : undefined))
+    .orderBy(desc(messages.createdAt))
+    .limit(20);
+  return rows.reduce<string | null>((last, { id }) => (last && last > id ? last : id), null);
+}
+
+/** The people who are in a thread: whoever started it, and whoever has said something in it. */
+export async function peopleInThread(db: Db, rootId: string): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ id: messages.authorId })
+    .from(messages)
+    .where(
+      and(
+        or(eq(messages.id, rootId), eq(messages.threadRootId, rootId)),
+        eq(messages.authorType, "user"),
+        isNull(messages.deletedAt),
+      ),
+    );
+  return rows.map((row) => row.id);
 }
 
 /** One more message naming somebody, for everybody the message named. */

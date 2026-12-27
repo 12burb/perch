@@ -59,6 +59,8 @@ export const busEventPayloads = {
     channelId: uuid,
     messageId: uuid,
     threadRootId: uuid.optional(),
+    /** A reply that was also sent to the channel (ADR-0215). */
+    inChannel: z.boolean().optional(),
     authorType: z.enum(["user", "bot", "system"]),
     authorId: uuid,
   }),
@@ -382,6 +384,8 @@ export const busEventPayloads = {
   "intake.declined": z.object({ ...ws, projectId: uuid, workItemId: uuid }),
   "inbox.item_created": z.object({ ...ws, userId: uuid, inboxItemId: uuid, kind: z.string() }),
   "inbox.resolved": z.object({ ...ws, userId: uuid, inboxItemId: uuid }),
+  /** Put off until later, so it is out of the queue for now (ADR-0215). */
+  "inbox.snoozed": z.object({ ...ws, userId: uuid, inboxItemId: uuid }),
   "policy.violation": z.object({
     ...ws,
     rule: z.string(),

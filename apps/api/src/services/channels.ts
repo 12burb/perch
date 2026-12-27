@@ -15,10 +15,12 @@ import {
   type ChannelWithState,
   findChannelByName,
   findMember,
+  findRoomOf,
   getChannel,
   insertChannel,
   listChannelsFor,
   listMembers,
+  lockRoomOf,
   type MemberRow,
   removeMember,
   updateChannel,
@@ -92,7 +94,8 @@ export type CreateChannelInput = {
 /**
  * Creating a channel puts the creator in it. A public or private channel has a name; a DM, a group
  * or an item thread is named by its members or its item, so its name stays null and the client
- * draws the people in it.
+ * draws the people in it. The same people have one DM or group between them, however often it is
+ * asked for (ADR-0215).
  */
 export async function createChannel(
   deps: ChannelDeps,
@@ -121,21 +124,37 @@ export async function createChannel(
   if (input.projectId && !(await findProject(deps.db.db, input.workspaceId, input.projectId))) {
     throw PerchError.notFound("project");
   }
-  const channel = await insertChannel(deps.db.db, {
-    workspaceId: input.workspaceId,
-    type: input.type,
-    name,
-    topic: input.topic?.trim() || null,
-    projectId: input.projectId ?? null,
-  });
-  for (const userId of people) {
-    await addMember(deps.db.db, {
-      channelId: channel.id,
-      memberType: "user",
-      memberId: userId,
-      role: userId === input.userId ? "owner" : "member",
-    });
+  const { type } = input;
+  if (type === "dm" && people.size !== 2) {
+    throw PerchError.validation("a direct message is with one other person");
   }
+  if (type === "group" && people.size < 3) {
+    throw PerchError.validation("a group is with two or more other people");
+  }
+  const { channel, fresh } = await deps.db.db.transaction(async (tx) => {
+    if (type === "dm" || type === "group") {
+      await lockRoomOf(tx, input.workspaceId, [...people]);
+      const found = await findRoomOf(tx, input.workspaceId, type, [...people]);
+      if (found) return { channel: found, fresh: false };
+    }
+    const made = await insertChannel(tx, {
+      workspaceId: input.workspaceId,
+      type,
+      name,
+      topic: input.topic?.trim() || null,
+      projectId: input.projectId ?? null,
+    });
+    for (const userId of people) {
+      await addMember(tx, {
+        channelId: made.id,
+        memberType: "user",
+        memberId: userId,
+        role: userId === input.userId ? "owner" : "member",
+      });
+    }
+    return { channel: made, fresh: true };
+  });
+  if (!fresh) return channel;
   await deps.bus.publish(
     "channel.created",
     { workspaceId: input.workspaceId, channelId: channel.id, type: channel.type },
@@ -209,7 +228,8 @@ export async function members(deps: ChannelDeps, channel: Channel): Promise<Memb
 
 /**
  * Joining, and adding somebody else. A public channel is open to every member of the workspace;
- * anything else has to be opened from the inside, by somebody already in it.
+ * anything else has to be opened from the inside, by somebody already in it. A DM is between the two
+ * it began with, so what they said to each other stays theirs: more people are a group.
  */
 export async function joinChannel(
   deps: ChannelDeps,
@@ -221,6 +241,9 @@ export async function joinChannel(
   if (targetId !== input.userId || channel.type !== "public") {
     const inside = await findMember(deps.db.db, channel.id, "user", input.userId);
     if (!inside) throw PerchError.notFound("channel");
+  }
+  if (channel.type === "dm" && targetId !== input.userId) {
+    throw PerchError.conflict("a direct message stays between two people; start a group instead");
   }
   // Somebody outside the workspace cannot be put in one of its channels (spec §9.1 scoping).
   if (

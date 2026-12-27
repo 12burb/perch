@@ -9,8 +9,8 @@ import { and, desc, eq, exists, inArray, like, ne, sql } from "drizzle-orm";
 const { inboxItems, memberships } = schema;
 
 /**
- * Puts an item in somebody's inbox, or leaves the one already there alone. An item that was
- * resolved and happens again is open again: the thing needs a person once more.
+ * Puts an item in somebody's inbox, or brings the one already there up to date. An item that was
+ * resolved and happens again is open again, and at the top: the thing needs a person once more.
  */
 export async function addItem(db: Db, values: NewInboxItem): Promise<InboxItem> {
   const [row] = await db
@@ -23,6 +23,7 @@ export async function addItem(db: Db, values: NewInboxItem): Promise<InboxItem> 
         payload: values.payload ?? {},
         snoozedUntil: null,
         resolvedAt: null,
+        createdAt: new Date(),
         updatedAt: new Date(),
       },
     })
@@ -134,8 +135,8 @@ export async function resolveRef(
 export async function resolveSessionPermissions(
   db: Db,
   session: { id: string; userId: string },
-): Promise<void> {
-  await db
+): Promise<InboxItem[]> {
+  return db
     .update(inboxItems)
     .set({ status: "resolved", resolvedAt: new Date(), updatedAt: new Date() })
     .where(
@@ -146,5 +147,6 @@ export async function resolveSessionPermissions(
         like(inboxItems.refId, `${session.id}:%`),
         ne(inboxItems.status, "resolved"),
       ),
-    );
+    )
+    .returning();
 }

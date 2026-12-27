@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
+  boolean,
   check,
   index,
   integer,
@@ -87,6 +88,8 @@ export const messages = pgTable(
       sql`to_tsvector('english', coalesce(jsonb_path_query_array(blocks, '$[*].text')::text, '') || ' ' || coalesce(jsonb_path_query_array(blocks, '$[*].code')::text, ''))`,
     ),
     replyCount: integer("reply_count").notNull().default(0),
+    /** A reply that was also sent to the channel (spec §5.2): it is in the flow and in its thread. */
+    inChannel: boolean("in_channel").notNull().default(false),
     editedAt: timestamptz("edited_at"),
     deletedAt: timestamptz("deleted_at"),
     ...timestamps(),
@@ -195,6 +198,28 @@ export const readState = pgTable(
     ...timestamps(),
   },
   (t) => [uniqueIndex("read_state_user_channel_idx").on(t.userId, t.channelId)],
+);
+
+/**
+ * How far somebody has read one thread (ADR-0215). A channel's own mark is one message of its flow,
+ * and says nothing of the replies that hang off it, so each thread has a mark of its own.
+ */
+export const threadReads = pgTable(
+  "thread_reads",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    threadRootId: uuid("thread_root_id")
+      .notNull()
+      .references(() => messages.id, { onDelete: "cascade" }),
+    lastReadMessageId: uuid("last_read_message_id")
+      .notNull()
+      .references(() => messages.id, { onDelete: "cascade" }),
+    ...timestamps(),
+  },
+  (t) => [uniqueIndex("thread_reads_user_thread_idx").on(t.userId, t.threadRootId)],
 );
 
 export const threadFacts = pgTable(

@@ -4111,6 +4111,13 @@
           "member_count": {
             "type": "integer"
           },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChannelPerson"
+            },
+            "description": "Who else is in a DM or a group, up to eight of them: what it is called. Empty for a room with a name."
+          },
           "created_at": {
             "type": "string"
           }
@@ -4126,7 +4133,32 @@
           "unread",
           "mentions",
           "member_count",
+          "people",
           "created_at"
+        ]
+      },
+      "ChannelPerson": {
+        "type": "object",
+        "properties": {
+          "member_type": {
+            "type": "string",
+            "enum": [
+              "user",
+              "bot"
+            ]
+          },
+          "member_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_type",
+          "member_id",
+          "name"
         ]
       },
       "CreateChannel": {
@@ -4273,6 +4305,10 @@
             ],
             "format": "uuid"
           },
+          "in_channel": {
+            "type": "boolean",
+            "description": "A reply that was also sent to the channel, which shows it too"
+          },
           "author_type": {
             "type": "string",
             "enum": [
@@ -4371,6 +4407,7 @@
           "id",
           "channel_id",
           "thread_root_id",
+          "in_channel",
           "author_type",
           "author_id",
           "author_name",
@@ -4444,6 +4481,10 @@
           "thread_root_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "in_channel": {
+            "type": "boolean",
+            "description": "With a reply: it is in the channel's own flow as well as in its thread"
           },
           "client_id": {
             "type": "string",
@@ -6553,7 +6594,8 @@
               "bot_failure",
               "chain",
               "intake",
-              "mention"
+              "mention",
+              "reply"
             ]
           },
           "ref_type": {
@@ -19478,6 +19520,7 @@
           "channels"
         ],
         "summary": "Start a channel, a DM, or a group",
+        "description": "A DM is with one other person and a group with two or more. The same people have one of them: asked for again, the answer is the room that is there.",
         "security": [
           {
             "session": []
@@ -20935,6 +20978,7 @@
           "messages"
         ],
         "summary": "Mark a channel read up to a message",
+        "description": "The last message of the channel's flow reads the whole channel. A reply reads its thread, and any message of a chat with a bot reads that chat.",
         "security": [
           {
             "session": []
@@ -24068,18 +24112,10 @@
           {
             "schema": {
               "type": "string",
-              "enum": [
-                "permission",
-                "preflight",
-                "pr",
-                "budget",
-                "bot_failure",
-                "chain",
-                "intake",
-                "mention"
-              ]
+              "description": "One kind, or several with commas between them"
             },
             "required": false,
+            "description": "One kind, or several with commas between them",
             "name": "kind",
             "in": "query"
           },

@@ -27,6 +27,10 @@ const workspaceParam = z.object({ ws: z.uuid() });
 const channelParam = z.object({ ws: z.uuid(), channel: z.uuid() });
 const memberParam = channelParam.extend({ user: z.uuid() });
 
+const personSchema = z
+  .object({ member_type: z.enum(["user", "bot"]), member_id: z.uuid(), name: z.string() })
+  .openapi("ChannelPerson");
+
 const channelSchema = z
   .object({
     id: z.uuid(),
@@ -41,6 +45,10 @@ const channelSchema = z
     unread: z.number().int(),
     mentions: z.number().int(),
     member_count: z.number().int(),
+    people: z.array(personSchema).openapi({
+      description:
+        "Who else is in a DM or a group, up to eight of them: what it is called. Empty for a room with a name.",
+    }),
     created_at: z.string(),
   })
   .openapi("Channel");
@@ -108,6 +116,8 @@ const createChannelRoute = createRoute({
   path: "/api/workspaces/{ws}/channels",
   tags: ["channels"],
   summary: "Start a channel, a DM, or a group",
+  description:
+    "A DM is with one other person and a group with two or more. The same people have one of them: asked for again, the answer is the room that is there.",
   middleware: [requireUser] as const,
   security: SESSION_OR_BEARER,
   request: {
@@ -205,6 +215,11 @@ function channelBody(row: ChannelWithState) {
     unread: row.unread,
     mentions: row.mentions,
     member_count: row.memberCount,
+    people: row.people.map((person) => ({
+      member_type: person.memberType,
+      member_id: person.memberId,
+      name: person.name,
+    })),
     created_at: row.createdAt.toISOString(),
   };
 }

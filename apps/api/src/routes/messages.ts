@@ -48,6 +48,9 @@ const messageSchema = z
     id: z.uuid(),
     channel_id: z.uuid(),
     thread_root_id: z.uuid().nullable(),
+    in_channel: z
+      .boolean()
+      .openapi({ description: "A reply that was also sent to the channel, which shows it too" }),
     author_type: z.enum(["user", "bot", "system"]),
     author_id: z.uuid(),
     author_name: z.string().nullable(),
@@ -86,6 +89,9 @@ const postBody = z
     blocks: z.array(blockSchema).max(50).optional(),
     /** Replying: the message this hangs off, or any message already in that thread. */
     thread_root_id: z.uuid().optional(),
+    in_channel: z.boolean().optional().openapi({
+      description: "With a reply: it is in the channel's own flow as well as in its thread",
+    }),
     client_id: z.uuidv7().optional().openapi({
       description:
         "An id you make for this message, a UUIDv7, so that sending it again is safe: the answer is the message already stored under it. The stored message's id ends with this id's last two groups.",
@@ -329,6 +335,8 @@ const readRoute = createRoute({
   path: "/api/workspaces/{ws}/channels/{channel}/read",
   tags: ["messages"],
   summary: "Mark a channel read up to a message",
+  description:
+    "The last message of the channel's flow reads the whole channel. A reply reads its thread, and any message of a chat with a bot reads that chat.",
   middleware: [requireUser] as const,
   security: SESSION_OR_BEARER,
   request: {
@@ -343,6 +351,7 @@ function messageBody(row: MessageRow, files: Map<string, FileRow>) {
     id: row.id,
     channel_id: row.channelId,
     thread_root_id: row.threadRootId,
+    in_channel: row.inChannel,
     author_type: row.authorType,
     author_id: row.authorId,
     author_name: row.authorName,
@@ -416,6 +425,7 @@ export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       userId: user.id,
       blocks,
       ...(body.thread_root_id ? { threadRootId: body.thread_root_id } : {}),
+      inChannel: body.in_channel,
       clientId: body.client_id,
       by: actorOf(c),
     });

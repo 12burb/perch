@@ -277,6 +277,42 @@ describe("a chat with a bot (task 2.9)", () => {
     ]);
   }, 60_000);
 
+  test("an answer is unread until its own chat has been read", async () => {
+    const unread = async () => {
+      const { body } = (await call(`/api/workspaces/${ws}/channels`, robin.cookie)) as {
+        body: { channels: { id: string; unread: number; people: { name: string }[] }[] };
+      };
+      const room = body.channels.find((row) => row.id === dm);
+      // The room is called by the bot in it.
+      expect(room?.people.map((one) => one.name)).toEqual(["Ada"]);
+      return room?.unread;
+    };
+    const read = (id: string) =>
+      call(`/api/workspaces/${ws}/channels/${dm}/read`, robin.cookie, {
+        method: "POST",
+        json: { message_id: id },
+      });
+    const readChat = async (id: string) => read((await chat(id)).at(-1)?.id ?? "");
+    const flow = (await call(`/api/workspaces/${ws}/channels/${dm}/messages`, robin.cookie)) as {
+      body: { messages: MessageBody[] };
+    };
+    for (const row of flow.body.messages) await readChat(row.id);
+    expect(await unread()).toBe(0);
+
+    // Something slow is asked, and another chat is started meanwhile: its question is Robin's own,
+    // and saying it has not read the answer in the first.
+    const slow = await say("how many tests are there?");
+    await booted.bots.settled();
+    const next = await say("and who wrote them?");
+    await read(next.body.id);
+    await booted.bots.settled();
+    expect(await unread()).toBe(2);
+    await readChat(next.body.id);
+    expect(await unread()).toBe(1);
+    await readChat(slow.body.id);
+    expect(await unread()).toBe(0);
+  }, 60_000);
+
   test("the person picks the brain, and the bot runs on it", async () => {
     // Everything so far has run on the brain the bot was made with.
     expect((await runs()).every((row) => row.model_id === "stub-1")).toBe(true);

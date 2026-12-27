@@ -395,6 +395,62 @@ describe("messages (task 2.2)", () => {
     expect(after?.mentions).toBe(0);
   });
 
+  test("a reply is unread for whoever is in the thread, until the thread or the channel is read", async () => {
+    const unread = async (cookie: string) => {
+      const { body } = (await call(`/api/workspaces/${ws}/channels`, cookie)) as Channels;
+      return body.channels.find((c) => c.id === channel)?.unread;
+    };
+    const read = (cookie: string, id: string) =>
+      call(`/api/workspaces/${ws}/channels/${channel}/read`, cookie, {
+        method: "POST",
+        json: { message_id: id },
+      });
+    const mine = await say(wren.cookie, "is the staging key rotated?");
+    const other = await say(wren.cookie, "and is the door code the old one?");
+    for (const cookie of [wren.cookie, robin.cookie]) await read(cookie, other.body.id);
+    expect(await unread(wren.cookie)).toBe(0);
+
+    // Answered twice, in two threads: Wren's both, and Robin's own words are never Robin's unread.
+    const first = await say(robin.cookie, "yes, this morning", mine.body.id);
+    const second = await say(robin.cookie, "it is", other.body.id);
+    expect(await unread(wren.cookie)).toBe(2);
+    expect(await unread(robin.cookie)).toBe(0);
+
+    // One of the threads is read, and the other still waits: a newer reply says nothing about it.
+    expect((await read(wren.cookie, second.body.id)).status).toBe(204);
+    expect(await unread(wren.cookie)).toBe(1);
+    await read(wren.cookie, first.body.id);
+    expect(await unread(wren.cookie)).toBe(0);
+
+    // Robin is in the thread now, so what Wren answers there is for Robin too.
+    await say(wren.cookie, "good", mine.body.id);
+    expect(await unread(robin.cookie)).toBe(1);
+    // Reading the channel to its end reads what came in its threads, and going back unreads nothing.
+    await read(robin.cookie, other.body.id);
+    expect(await unread(robin.cookie)).toBe(0);
+    await read(robin.cookie, mine.body.id);
+    expect(await unread(robin.cookie)).toBe(0);
+  });
+
+  test("a reply that is also sent to the channel is one message in both", async () => {
+    const root = await say(wren.cookie, "lunch?");
+    const said = (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, robin.cookie, {
+      method: "POST",
+      json: { text: "one o'clock, everybody", thread_root_id: root.body.id, in_channel: true },
+    })) as { status: number; body: MessageBody & { in_channel: boolean } };
+    expect(said.body).toMatchObject({ thread_root_id: root.body.id, in_channel: true });
+    const flow = (await call(
+      `/api/workspaces/${ws}/channels/${channel}/messages`,
+      wren.cookie,
+    )) as Listing;
+    expect(flow.body.messages.slice(-2).map((row) => row.id)).toEqual([root.body.id, said.body.id]);
+    const thread = (await call(
+      `/api/workspaces/${ws}/messages/${root.body.id}/thread`,
+      wren.cookie,
+    )) as Listing;
+    expect(thread.body.messages.map((row) => row.id)).toEqual([root.body.id, said.body.id]);
+  });
+
   test("deleting is the author's, or an admin's", async () => {
     const mine = await say(robin.cookie, "never mind");
     const byAuthor = await call(`/api/workspaces/${ws}/messages/${mine.body.id}`, robin.cookie, {

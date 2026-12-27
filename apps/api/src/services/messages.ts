@@ -10,7 +10,8 @@ import type { Channel, Db, Message, MessageBlock } from "@perch/db";
 import { messageBlocksSchema } from "@perch/db";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
-import { findMember } from "../repos/channels.ts";
+import { findMember, isBotChat, unreadCounts } from "../repos/channels.ts";
+import { resolveRef } from "../repos/inbox.ts";
 import {
   addMentions,
   addReaction,
@@ -23,6 +24,8 @@ import {
   listMessages,
   type MessageRow,
   markRead,
+  markThreadRead,
+  newestId,
   pinMessage,
   removeReaction,
   rewriteMessageBlocks,
@@ -33,6 +36,7 @@ import {
 } from "../repos/messages.ts";
 import { visibleChannelIds } from "../repos/search.ts";
 import { fileIdsIn, filesByIds } from "./files.ts";
+import { tellResolved } from "./inbox.ts";
 
 export type MessageDeps = { db: { db: Db }; bus: Bus };
 
@@ -190,6 +194,8 @@ export type PostInput = {
   userId: string;
   blocks: MessageBlock[];
   threadRootId?: string | undefined;
+  /** "Also send to channel" (spec §5.2): the reply is in the flow as well as in its thread. */
+  inChannel?: boolean | undefined;
   /** The id the author's client gave it, a UUIDv7: sent twice, it is one message. */
   clientId?: string | undefined;
   by: ActorContext;
@@ -225,13 +231,14 @@ export async function post(deps: MessageDeps, input: PostInput): Promise<Message
       authorType: "user",
       authorId: input.userId,
       blocks: input.blocks,
+      inChannel: threadRootId !== null && input.inChannel === true,
       clientId,
     });
     await notifyMentions(within, channel, input.blocks, input.userId);
     return { message: inserted, fresh: true };
   });
   if (!fresh) return message;
-  const { threadRootId } = message;
+  const { threadRootId, inChannel } = message;
   await deps.bus.publish(
     "message.created",
     {
@@ -239,6 +246,7 @@ export async function post(deps: MessageDeps, input: PostInput): Promise<Message
       channelId: channel.id,
       messageId: message.id,
       ...(threadRootId ? { threadRootId } : {}),
+      ...(inChannel ? { inChannel } : {}),
       authorType: "user" as const,
       authorId: input.userId,
     },
@@ -481,18 +489,38 @@ export async function bookmarks(
   });
 }
 
-/** Where somebody has read up to. Reading clears what named them there. */
+/**
+ * Where somebody has read up to (ADR-0215). Reading a channel to its end reads all of it: what named
+ * them there, and the replies that have come in their threads. A reply that was read is its thread's
+ * alone, and so is every message in a chat with a bot, where each chat is a thread and the one that
+ * is open says nothing about the others. A thread that was read is off the inbox as well.
+ */
 export async function read(
   deps: MessageDeps,
   input: { channel: Channel; userId: string; messageId: string; by: ActorContext },
 ): Promise<void> {
   const message = await getMessage(deps.db.db, input.messageId);
   if (!message || message.channelId !== input.channel.id) throw PerchError.notFound("message");
-  await markRead(deps.db.db, {
-    userId: input.userId,
-    channelId: input.channel.id,
-    lastReadMessageId: input.messageId,
-  });
+  const { userId } = input;
+  const { db } = deps.db;
+  const channelId = input.channel.id;
+  const chat = await isBotChat(db, input.channel);
+  if (chat || message.threadRootId) {
+    const threadRootId = message.threadRootId ?? message.id;
+    await markThreadRead(db, { userId, threadRootId, lastReadMessageId: message.id });
+    const answered = { kind: "reply", refType: "thread", refId: threadRootId, userId } as const;
+    await tellResolved(deps.bus, await resolveRef(db, answered), input.by);
+  }
+  const newest = await newestId(db, channelId, "all");
+  if (chat) {
+    // Every chat has been read: the room says so too, and what came before is not counted again.
+    const left = (await unreadCounts(db, userId, [channelId])).get(channelId) ?? 0;
+    if (left === 0 && newest) await markRead(db, { userId, channelId, lastReadMessageId: newest });
+  } else if (!message.threadRootId || message.inChannel) {
+    const atTheEnd = message.id === (await newestId(db, channelId, "flow"));
+    const lastReadMessageId = atTheEnd && newest ? newest : message.id;
+    await markRead(db, { userId, channelId, lastReadMessageId });
+  }
   await deps.bus.publish(
     "read_state.updated",
     {
