@@ -2803,7 +2803,7 @@ stand-in now answers those two prompts and why the exit-criterion repository dec
 
 ## ADR-0090: A channel is a room with one lock: archiving
 
-- Status: accepted
+- Status: accepted; amended by ADR-0215 (who is added to a private channel, and what a DM is)
 - Date: 2026-09-15
 - Task: 2.1
 
@@ -2908,7 +2908,7 @@ The test fails on the old code (`hungUpBy: "runner"`, the body short) and passes
 
 ## ADR-0092: A message is blocks, a thread is one deep, and unread is what the flow shows
 
-- Status: accepted
+- Status: accepted; amended by ADR-0215 (replies count as unread for those they answer)
 - Date: 2026-09-15
 - Task: 2.2
 
@@ -8882,6 +8882,68 @@ the brain the person picks, the default included.
 **Evidence.** `apps/api/test/spec-bots.test.ts`, `apps/api/test/repo-index.test.ts`,
 `apps/api/test/hub.test.ts`, `packages/bots/test/spec.test.ts`, `packages/repo/test/chunk.test.ts`,
 `apps/web/test/bot-tokens.test.tsx` and `apps/web/test/git-refresh.test.ts`.
+
+## ADR-0215: What waits is one number the server keeps, and a room is called by who is in it
+
+**Status:** accepted; amends ADR-0092 (point 4) and ADR-0090 · **Task:** code review, chat and the shell · **Spec:** §4, §5.2, §5.7, §7.1, §7.7
+
+**Context.** Two people could not write to each other from the web app: nothing started a DM, nobody could
+be added to a private channel, and every room without a name was drawn as the same word. The counts beside
+the rooms were read when a channel was open and at no other time, a reply in one's thread and a bot's
+answer in its own chat counted nowhere, and what was saved or pinned could not be found again. A request
+that failed looked like a place with nothing in it. The spec asks for all of these and leaves open what
+counts as unread, what a DM is called, and who may be in it.
+
+**Decision.**
+
+1. **A DM and a group are called by the other people in them**, a bot's chat by the bot. The api sends the
+   names with the room, up to eight, so no client asks for the members of every row it draws. The same
+   people have one such room, found under a lock whoever asks for it. A DM is between two people and takes
+   in nobody else: what they said was said to each other. More people are a group.
+2. **Whoever is in a private channel adds people to it and takes them out**, in the list that opens from
+   its header. Leaving a room that only somebody inside could let one back into is asked about first.
+3. **Unread is one number for each channel, kept by the api.** A reply counts for whoever started its
+   thread or said something in it, and in a DM for both, which is how a bot's answer counts. A thread has a
+   read mark of its own (`thread_reads`), and a channel read to its end is read with its threads, so every
+   count can be cleared from what is on screen. Marks go forward only. Clients read the number again when
+   something is said, taken down, or read by the same person elsewhere; they do not count.
+4. **The Inbox has one line for a thread that was answered** (kind `reply`), from people and not from bots,
+   and it goes when the thread is read. Every way out of the queue is told on the owner's topic; putting
+   something off has an event of its own, `inbox.snoozed`.
+5. **Push is for what is said to somebody**: a mention, a DM, an answer in their thread. A bot's answer is
+   posted before it is written, so it is in the unread count and not on the phone. With a page of Perch in
+   view the page says it, and the notification that browsers insist on is silent and closed at once.
+6. **"Also send to channel" is one message in two places** (`messages.in_channel`), not a copy: a reaction,
+   an edit and a delete are the same in both.
+7. **A failure is said, with Try again.** A read that got no answer, or a 5xx, is asked for twice more
+   first; a refusal is an answer. A list that was read stays up through a later failure.
+8. **What is half written belongs to a person.** A draft's key has their id, and signing out removes theirs
+   and those from before drafts had an owner. Signing out that Perch did not confirm says so on the sign-in
+   page, because the session still opens everything.
+9. **Links inside the app are the router's**, so another channel or project is a change of page and not a
+   new start. On a phone the sidebar goes whenever something was opened from it.
+10. **The first paint has less in it**: the palette, the editor's tabs, the drawer and every dialog of chat
+    come when they are needed.
+
+**Spec deviations.** A form in a message (§5.2 "form (modal)") is still answered where it stands. Its
+answers are kept while its message is out of sight, which is what a dialog would have been for. §7.7's list
+of events gains `inbox.snoozed`; §7.1's channel gains `people`, a message `in_channel`, and the inbox's
+`kind` may name several.
+
+**Not built.** `@group` and `@channel` mentions, `/` commands, `[[` links, and muting a channel (§4, §5.2):
+each is a feature of its own, and nothing in the app offers them. Typing in a chat with a bot, where nobody
+would see it. A file that was picked and not sent is lost with the page. A one-line form of a message, in
+Later and in the pins, shows Markdown's marks as they were typed.
+
+**Consequences.** Counts go up after the upgrade for whoever has unread replies in their threads; reading
+the channel clears them. Whoever leaves a private channel as its last member still leaves it to nobody, and
+the question says so. Migration 0044 adds a table, a column with a default and one more allowed kind, and
+the version before it runs with all three.
+
+**Evidence.** `apps/api/test/channels.test.ts`, `messages.test.ts`, `bot-dm.test.ts`, `inbox.test.ts`,
+`push.test.ts` and `agents.test.ts`; `apps/web/test/home.test.tsx`, `channel.test.tsx`, `composer.test.tsx`,
+`sign-out.test.ts` and `sw.test.ts`; `packages/ui/test/colours.test.ts`; and `e2e/home.e2e.ts` and
+`e2e/inbox.e2e.ts` at both viewports, two people in two browsers.
 
 ## ADR-0229: The app may be larger, its first paint may not
 
