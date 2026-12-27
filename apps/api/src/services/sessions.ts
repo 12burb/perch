@@ -260,6 +260,8 @@ type Round = {
   /** The second timer: the one that ends a round its engine could not even be told to stop. */
   giveUp: Timer | null;
   cancelled: boolean;
+  /** Cancelled by somebody, rather than for its silence. */
+  called?: boolean;
 };
 
 type PendingPermission = { id: string; tool: string; seq: number };
@@ -427,6 +429,11 @@ export class SessionService {
   async events(sessionId: string, afterSeq = 0, limit = 500) {
     const rows = await listEvents(this.deps.db, sessionId, afterSeq, limit);
     return rows.map((row) => ({ seq: row.seq, ts: row.ts, event: row.event as SessionEvent }));
+  }
+
+  /** Whether the round it is in was stopped by somebody, rather than given up on for its silence. */
+  calledOff(sessionId: string): boolean {
+    return this.rounds.get(sessionId)?.called === true;
   }
 
   /** Whether a round is being set up, running, or waiting on a permission for the session right now. */
@@ -829,6 +836,7 @@ export class SessionService {
     const round = this.rounds.get(session.id);
     if (!round) return { cancelled: false };
     round.cancelled = true;
+    round.called = true;
     // A permission the round was stopped on is moot once it is cancelled (the engine answers it
     // no). Left in place it held an unattended session at `idle` for ever: auto-settle waits for
     // nobody to owe an answer (A-sm-24).

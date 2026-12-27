@@ -33,6 +33,8 @@ let embedCalls = 0;
 let ws = "";
 let project = "";
 let cookie = "";
+/** While it is set, the embedding provider takes a request and says nothing. */
+let quiet: Promise<void> | null = null;
 /** What the next runner calls fail on, by method and path: a runner that drops in the middle. */
 let dropped: ((method: string, path: string) => boolean) | null = null;
 const fixture = join(import.meta.dir, "..", "..", "runner", "test", "fixtures", "acp-agent.ts");
@@ -88,6 +90,7 @@ beforeAll(async () => {
       if (!url.pathname.endsWith("/embeddings")) return new Response("no", { status: 404 });
       const body = (await request.json()) as { input?: string[]; dimensions?: number };
       embedCalls += 1;
+      await quiet;
       const dimensions = body.dimensions ?? 1024;
       return Response.json({
         data: (body.input ?? []).map((one, index) => ({
@@ -471,6 +474,36 @@ describe("repo intelligence (task 2.17)", () => {
     expect((await reindex()).embedded).toBeGreaterThan(0);
   }, 60_000);
 
+  test("a provider that has gone quiet does not hold up stopping, and the index stays", async () => {
+    const path = `/api/workspaces/${ws}/projects/${project}/index`;
+    const before = (await call(path)).body as { embedded: number };
+    expect(before.embedded).toBeGreaterThan(0);
+    const answer = Promise.withResolvers<void>();
+    quiet = answer.promise;
+    try {
+      await call(path, { method: "POST", json: {} });
+      const calls = embedCalls;
+      const worker = booted.queue.worker({
+        queues: [REPO_INDEX_QUEUE],
+        handlers: repoIndexJobHandlers(booted),
+        onError: () => {},
+      });
+      worker.start();
+      for (const late = Date.now() + 10_000; embedCalls === calls && Date.now() < late; ) {
+        await Bun.sleep(20);
+      }
+      const at = performance.now();
+      const stopped = worker.stop();
+      await Promise.race([stopped, Bun.sleep(5_000)]);
+      expect(performance.now() - at).toBeLessThan(2_000);
+      expect((await call(path)).body).toEqual(before);
+    } finally {
+      quiet = null;
+      answer.resolve();
+      await booted.db.db.delete(schema.jobs).where(eq(schema.jobs.queue, REPO_INDEX_QUEUE));
+    }
+  }, 60_000);
+
   test("a question goes to nobody when the embedding brain is on somebody else's credential", async () => {
     const [profile] = await booted.db.db
       .select()
@@ -759,7 +792,12 @@ describe("repo intelligence (task 2.17)", () => {
     const [profile] = await booted.db.db
       .select()
       .from(schema.modelProfiles)
-      .where(eq(schema.modelProfiles.workspaceId, ws));
+      .where(
+        and(
+          eq(schema.modelProfiles.workspaceId, ws),
+          eq(schema.modelProfiles.defaultFor, "embedding"),
+        ),
+      );
     const mine = eq(schema.modelProfiles.id, profile?.id ?? "");
     await booted.db.db.update(schema.modelProfiles).set({ defaultFor: null }).where(mine);
     try {

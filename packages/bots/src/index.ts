@@ -10,7 +10,10 @@ export {
   DEFAULT_MAX_HOPS,
   type Hop,
   mayHop,
+  setAside,
+  shareLeft,
   spent,
+  spentBy,
   summarize,
 } from "./chains.ts";
 export {
@@ -66,6 +69,7 @@ export {
   systemPrompt,
   withinBudget,
 } from "./runtime.ts";
+export { RunStopped, unlessStopped } from "./stop.ts";
 export {
   type BotHost,
   type BotReply,

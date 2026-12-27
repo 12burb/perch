@@ -66,6 +66,8 @@ function nameOf(subject: Subject): string {
 }
 
 export class BudgetsService {
+  /** What is set aside for the runs that are going on, by the subject whose budget it is under. */
+  private readonly aside = new Map<string, number>();
   /** When each ceiling's warning and stop were last said, by event and ceiling. */
   private readonly said = new Map<string, Date>();
 
@@ -153,6 +155,50 @@ export class BudgetsService {
     by: ActorContext,
     now = new Date(),
   ): Promise<Verdict> {
+    return await this.checked(workspaceId, subjects, by, now, () => 0);
+  }
+
+  /**
+   * The same question for a run, which is asked once and costs what it costs: when it may start,
+   * `usd` is set aside under every one of these budgets until the caller lets go of it, because runs
+   * that begin together would otherwise all find the budget unspent (ADR-0214). Whoever asks for a
+   * workspace asks one at a time.
+   */
+  async reserve(
+    workspaceId: string,
+    subjects: readonly Subject[],
+    usd: number,
+    by: ActorContext,
+  ): Promise<{ ok: false; reason: string } | { ok: true; release: () => void }> {
+    const keyOf = (subject: Subject) =>
+      [workspaceId, subject.type, idOf(workspaceId, subject)].join(" ");
+    const asideFor = (subject: Subject) => this.aside.get(keyOf(subject)) ?? 0;
+    const verdict = await this.checked(workspaceId, subjects, by, new Date(), asideFor);
+    if (!verdict.ok) return verdict;
+    const add = (more: number) => {
+      for (const subject of subjects) {
+        const sum = asideFor(subject) + more;
+        // Adding and taking away the same amounts does not always come to exactly nothing.
+        if (sum > 1e-9) this.aside.set(keyOf(subject), sum);
+        else this.aside.delete(keyOf(subject));
+      }
+    };
+    add(usd);
+    let held = true;
+    const release = () => {
+      if (held) add(-usd);
+      held = false;
+    };
+    return { ok: true, release };
+  }
+
+  private async checked(
+    workspaceId: string,
+    subjects: readonly Subject[],
+    by: ActorContext,
+    now: Date,
+    asideFor: (subject: Subject) => number,
+  ): Promise<Verdict> {
     let tightest: number | null = null;
     for (const subject of subjects) {
       const { budget, spentUsd, remainingUsd } = await this.standing(workspaceId, subject, now);
@@ -163,6 +209,15 @@ export class BudgetsService {
         return {
           ok: false,
           reason: `${nameOf(subject)} has spent its budget ($${limitUsd.toFixed(2)})`,
+          subject,
+          spentUsd: Math.round(spentUsd * 1e6) / 1e6,
+          limitUsd,
+        };
+      }
+      if (spentUsd + asideFor(subject) >= limitUsd) {
+        return {
+          ok: false,
+          reason: `what is left of ${nameOf(subject)}'s budget is set aside for answers still being written; ask again when they are done`,
           subject,
           spentUsd: Math.round(spentUsd * 1e6) / 1e6,
           limitUsd,

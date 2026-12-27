@@ -12,11 +12,14 @@
 import type { BotBudget, BotSpec, BotTool } from "@perch/db";
 import { costOf, streamCompletion } from "@perch/gateway";
 import type { LanguageModel, ModelMessage, ToolSet } from "ai";
+import { unlessStopped } from "./stop.ts";
 
 export type BudgetState = {
   /** What this bot has spent today, in dollars. */
   spentTodayUsd: number;
-  /** How many runs it has started in the last hour. */
+  /** What is set aside for the runs it has going, whose cost is known when they end. */
+  heldUsd?: number | undefined;
+  /** How many runs it has started in the last hour. One that was refused is not one. */
   runsThisHour: number;
 };
 
@@ -26,6 +29,16 @@ export type BudgetVerdict = { ok: true } | { ok: false; reason: string };
 export function withinBudget(budget: BotBudget, state: BudgetState): BudgetVerdict {
   if (budget.dailyUsd !== undefined && state.spentTodayUsd >= budget.dailyUsd) {
     return { ok: false, reason: "this bot has spent its budget for today" };
+  }
+  if (
+    budget.dailyUsd !== undefined &&
+    state.spentTodayUsd + (state.heldUsd ?? 0) >= budget.dailyUsd
+  ) {
+    return {
+      ok: false,
+      reason:
+        "what is left of this bot's budget for today is set aside for the answers it is still writing; ask again when they are done",
+    };
   }
   if (budget.perHourRuns !== undefined && state.runsThisHour >= budget.perHourRuns) {
     return { ok: false, reason: "this bot has answered as often as it may this hour" };
@@ -172,10 +185,14 @@ export async function runBot(input: BotRunInput): Promise<BotRunResult> {
   };
 
   let text = "";
+  const words = answer.textStream[Symbol.asyncIterator]();
   try {
     let last = 0;
-    for await (const delta of answer.textStream) {
-      text += delta;
+    for (;;) {
+      // A tool that does not listen to the signal would keep a stopped run waiting for its answer.
+      const next = await unlessStopped(input.signal, words.next());
+      if (next.done) break;
+      text += next.value;
       if (now() - last < editEvery) continue;
       last = now();
       await input.placeholder.update(text);

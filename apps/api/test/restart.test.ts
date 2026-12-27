@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { type Db, schema } from "@perch/db";
 import { generateMasterKey } from "@perch/vault";
 import { and, eq } from "drizzle-orm";
-import { type Booted, boot, INTERRUPTED } from "../src/boot.ts";
+import { type Booted, boot } from "../src/boot.ts";
 import { loadEnv } from "../src/env.ts";
 import { silentLogger } from "../src/logging.ts";
 import { startRun } from "../src/repos/bots.ts";
@@ -13,6 +13,7 @@ import { enqueue, getEntry, updateEntry } from "../src/repos/merge.ts";
 import { getEntrant, getRace, insertEntrant, insertRace } from "../src/repos/races.ts";
 import { getSession, insertSession, listEvents, updateSession } from "../src/repos/sessions.ts";
 import { getWorkItem, insertWorkItem } from "../src/repos/work.ts";
+import { INTERRUPTED } from "../src/services/bots.ts";
 import { bootTestApp, TEST_ADMIN } from "../src/testing.ts";
 
 /**

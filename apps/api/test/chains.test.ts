@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { schema } from "@perch/db";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { threadFactsOf, upsertThreadFacts } from "../src/repos/threads.ts";
 import { type RunningServer, serve } from "../src/server.ts";
+import { BOT_QUEUE } from "../src/services/bots.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { usageIfAsked } from "./fixtures/usage.ts";
 
@@ -534,5 +537,95 @@ describe("bots tagging bots (task 2.7)", () => {
       "handoff",
     ]);
     expect(modes).toEqual(["consult", "handoff"]);
+  }, 60_000);
+
+  const runOf = async (ref: string, handle?: string) => {
+    const rows = await booted.db.db
+      .select({ run: schema.botRuns, handle: schema.bots.handle })
+      .from(schema.botRuns)
+      .innerJoin(schema.bots, eq(schema.bots.id, schema.botRuns.botId))
+      .where(eq(schema.botRuns.triggerRef, ref));
+    const found = rows.find((row) => !handle || row.handle === handle);
+    if (!found) throw new Error("no run");
+    return found.run;
+  };
+
+  test("two bots named in one message begin together", async () => {
+    THINKS.set("gamma", 1_500);
+    THINKS.set("delta", 1_500);
+    try {
+      const asked = await say("<@gamma> <@delta> compare these two plans");
+      await booted.bots.settled();
+      const first = await runOf(asked.body.id, "gamma");
+      const second = await runOf(asked.body.id, "delta");
+      const apart = Math.abs(first.startedAt.getTime() - second.startedAt.getTime());
+      expect(apart).toBeLessThan(700);
+      expect([first.status, second.status]).toEqual(["done", "done"]);
+    } finally {
+      THINKS.clear();
+    }
+  }, 60_000);
+
+  test("/stop ends what is running in the thread, and what has not reached its model yet", async () => {
+    SAYS.set("lead", "that is all of it.");
+    GOES_ON.set("lead", 400);
+    THINKS.set("gamma", 8_000);
+    try {
+      const asked = await say("<@lead> <@gamma> tell me everything");
+      const elsewhere = await say("<@lead> and here as well");
+      await until(async () => (await heard(asked.body.id)).some((one) => one.includes("and and")));
+      const at = performance.now();
+      await say("/stop", asked.body.id);
+      await until(async () => (await runOf(asked.body.id, "lead")).status !== "running", 2_000);
+      await until(async () => (await runOf(asked.body.id, "gamma")).status !== "running", 2_000);
+      expect(performance.now() - at).toBeLessThan(2_000);
+      for (const handle of ["lead", "gamma"]) {
+        const run = await runOf(asked.body.id, handle);
+        expect(run).toMatchObject({ status: "error", error: "stopped by a person" });
+      }
+      const said = await heard(asked.body.id);
+      expect(said).toHaveLength(2);
+      expect(said.some((one) => one.endsWith("and\n\n_stopped by a person._"))).toBe(true);
+      expect(said).toContain("stopped by a person");
+      // It is this thread that was stopped, and not the bots.
+      expect((await runOf(elsewhere.body.id, "lead")).status).toBe("running");
+      await booted.bots.settled();
+      expect(await heard(asked.body.id)).toEqual(said);
+      expect((await heard(elsewhere.body.id))[0]).toEndWith("that is all of it.");
+    } finally {
+      GOES_ON.clear();
+      THINKS.clear();
+    }
+  }, 60_000);
+
+  test("a run has an end, whatever its model does", async () => {
+    THINKS.set("delta", 6_000);
+    // Boot has no setting for it: ten minutes is not something to wait for here.
+    const options = (booted.bots as unknown as { options: { runLimitMs?: number } }).options;
+    options.runLimitMs = 500;
+    try {
+      const asked = await say("<@delta> are you there?");
+      await until(async () => (await heard(asked.body.id)).some((one) => one !== "…"), 5_000);
+      const run = await runOf(asked.body.id);
+      expect(run).toMatchObject({ status: "error", error: "this took longer than a bot may" });
+      expect(await heard(asked.body.id)).toEqual([run.error ?? ""]);
+    } finally {
+      delete options.runLimitMs;
+      THINKS.clear();
+    }
+  }, 60_000);
+
+  test("a schedule's run does not hold up the jobs behind it", async () => {
+    THINKS.set("early", 3_000);
+    const id = await makeBot("early", "Early", {
+      spec: { triggers: [{ on: "schedule", cron: "0 9 * * *", prompt: "Good morning." }] },
+    });
+    const job = booted.bots.jobHandlers()[BOT_QUEUE];
+    const at = performance.now();
+    await job?.({ payload: { botId: id, index: 0 } });
+    expect(performance.now() - at).toBeLessThan(1_500);
+    await booted.bots.settled();
+    THINKS.clear();
+    expect((await runOf("0 9 * * *")).status).toBe("done");
   }, 60_000);
 });

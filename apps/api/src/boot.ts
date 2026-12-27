@@ -38,7 +38,7 @@ import { AuditService } from "./services/audit.ts";
 import { BackgroundService } from "./services/background.ts";
 import { BackupsService } from "./services/backups.ts";
 import { BotApiService } from "./services/bot-api.ts";
-import { BotsService } from "./services/bots.ts";
+import { BotsService, INTERRUPTED } from "./services/bots.ts";
 import { BrainsService } from "./services/brains.ts";
 import { BudgetsService } from "./services/budgets.ts";
 import { ConnectionsService } from "./services/connections.ts";
@@ -538,9 +538,9 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       await credentials.stop();
       await runnerChannel.close();
       await runners.closeAll();
-      // What a bot was in the middle of saying finishes, so its `bot_runs` row is not left
-      // `running` for ever (task 2.6's note in ADR-0096, possible again since ADR-0109).
-      await bots.settled();
+      // What a bot was in the middle of saying finishes, or says that it was interrupted, so its
+      // `bot_runs` row is not left `running` for ever (ADR-0096, ADR-0109, ADR-0214).
+      await bots.close();
       // A push already under way finishes its bookkeeping before the database goes (ADR-0173).
       await stopPush.settled();
       await db.close();
@@ -549,9 +549,6 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     },
   };
 }
-
-/** What a session or a bot run left running by a restart is marked with (ADR-0177). */
-export const INTERRUPTED = "interrupted by a restart";
 
 const SYSTEM = { actor: { type: "system" as const }, meta: {} };
 

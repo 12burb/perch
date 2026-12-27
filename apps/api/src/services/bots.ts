@@ -29,6 +29,7 @@ import {
   type MemoryHit,
   mayHop,
   mcpTools,
+  RunStopped,
   runBot,
   type SearchHit,
   schedules,
@@ -38,6 +39,7 @@ import {
   type TriggerEvent,
   toolsFor,
   triggersProblem,
+  unlessStopped,
   untrusted,
   withinBudget,
   withoutUntrusted,
@@ -63,8 +65,9 @@ import type {
   ModelProfile,
   ThreadFactValue,
 } from "@perch/db";
+import { newId } from "@perch/db";
 import type { ModelMessage } from "@perch/gateway";
-import type { Queue } from "@perch/jobs";
+import { abortableSleep, type Queue } from "@perch/jobs";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
@@ -188,6 +191,8 @@ export type AgentSessions = {
     /** The brain the bot was given; without one, the workspace's default for code. */
     modelProfileId?: string;
   }): Promise<{ sessionId: string; project: string; status: string; url: string }>;
+  /** Stops what the bots in a thread have going, or one session (spec §5.4 `/stop`). */
+  stop(which: { threadRootId: string } | { sessionId: string }): Promise<void>;
   /** Lets go of sessions that were ended with their bot: their rounds, and everybody watching. */
   ended(sessions: readonly CodingSession[], why: string, by: ActorContext): Promise<void>;
 };
@@ -197,6 +202,8 @@ export type BotsOptions = {
   onIdle?: () => void;
   /** How often a streaming reply rewrites its message. */
   editEveryMs?: number;
+  /** How long one run may take. */
+  runLimitMs?: number;
 };
 
 /** What a bot was asked, and where the answer goes. */
@@ -226,6 +233,26 @@ export type RunInput = {
 };
 
 export type RunOutcome = { run: BotRun; text: string };
+
+/** A run, from before its row is written until its last write: what `/stop` and Stop reach. */
+type Going = {
+  stopper: AbortController;
+  /** The thread it is in; null for one that answers nowhere, a test. */
+  threadRootId: string | null;
+};
+
+/** One run that may go on, as each of the three kinds of bot is handed it. */
+type Turn = { input: RunInput; run: BotRun; going: Going };
+
+/** Why a run ended that was not let finish, as its row and its message say it. */
+const STOPPED_BY_PERSON = "stopped by a person";
+const TOOK_TOO_LONG = "this took longer than a bot may";
+/** What a session or a bot run left running by a restart is marked with (ADR-0177). */
+export const INTERRUPTED = "interrupted by a restart";
+/** How long one run may take: a provider that has gone quiet says nothing, for ever (ADR-0214). */
+const RUN_LIMIT_MS = 10 * 60_000;
+/** How long a closing Perch lets runs finish, and again for those it then stops to write it down. */
+const CLOSE_GRACE_MS = 4_000;
 
 const DEFAULT_WINDOW = 20;
 /** Both lists, narrowed: the grant decides, and a bot's spec may only ask for less (task 3.6). */
@@ -378,9 +405,12 @@ const BOT_FETCH_MAX_BYTES = 2 * 1024 * 1024;
  */
 export async function fetchForBot(
   url: string,
-  options: Pick<OutboundOptions, "policy" | "transport" | "resolve"> = {},
+  options: Pick<OutboundOptions, "policy" | "transport" | "resolve"> & {
+    signal?: AbortSignal | undefined;
+  } = {},
 ): Promise<{ status: number; text: string }> {
   const target = fetchable(url);
+  const { signal } = options;
   const guarded = outboundFetch({
     ...options,
     timeoutMs: 15_000,
@@ -389,6 +419,7 @@ export async function fetchForBot(
   try {
     const response = await guarded(target.href, {
       headers: { accept: "text/html,text/plain,application/json" },
+      ...(signal ? { signal } : {}),
     });
     const body = await response.text();
     return { status: response.status, text: readable(body) };
@@ -401,11 +432,13 @@ export async function fetchForBot(
 export class BotsService {
   private readonly inflight = new Set<Promise<unknown>>();
   /**
-   * The kill switch (task 3.19): one controller per run in flight, so `stop` reaches the model
-   * call itself rather than only marking a row. A run that has already finished has no entry, and
-   * stopping it is a no-op rather than an error.
+   * The kill switch (task 3.19): every run in flight by its id, so `stop` reaches what it is doing
+   * rather than only marking a row. A run that has already finished has no entry, and stopping it is
+   * a no-op rather than an error.
    */
-  private readonly stopping = new Map<string, AbortController>();
+  private readonly going = new Map<string, Going>();
+  /** Set while Perch goes down: what is running may end, and nothing new begins. */
+  private closing = false;
   /**
    * How a tag was meant (spec §5.4 consult, handoff, fan-out). The mention travels as an ordinary
    * message, so the mode is remembered beside it until the hop it causes is recorded.
@@ -460,7 +493,12 @@ export class BotsService {
     (job: { payload: Record<string, unknown>; runAt?: Date }) => Promise<void>
   > {
     return {
-      [BOT_QUEUE]: (job) => this.runScheduled(job.payload, job.runAt ? { due: job.runAt } : {}),
+      // Begun here and not waited for: the worker has other bots' schedules and the night's backup
+      // to run, and stopping it waits for the job it is at (ADR-0214).
+      [BOT_QUEUE]: async (job) => {
+        const input = await this.scheduled(job.payload, job.runAt ? { due: job.runAt } : {});
+        if (input) this.track(this.run(input));
+      },
     };
   }
 
@@ -469,12 +507,21 @@ export class BotsService {
     payload: Record<string, unknown>,
     options: { due?: Date; now?: Date } = {},
   ): Promise<void> {
+    const input = await this.scheduled(payload, options);
+    if (input) await this.run(input);
+  }
+
+  /** What a firing comes to, or nothing when it is not to run. */
+  private async scheduled(
+    payload: Record<string, unknown>,
+    options: { due?: Date; now?: Date },
+  ): Promise<RunInput | null> {
     const botId = typeof payload.botId === "string" ? payload.botId : "";
     const index = typeof payload.index === "number" ? payload.index : -1;
     const bot = botId ? await getBot(this.deps.db, botId) : null;
-    if (!bot || !runsHere(bot)) return;
+    if (!bot || !runsHere(bot)) return null;
     const trigger = schedules(bot.spec)[index];
-    if (!trigger) return;
+    if (!trigger) return null;
     // A firing Perch was not up for (task 3.5). Running it late is right for a digest somebody
     // still wants and wrong for "good morning", so the trigger says which.
     if (options.due && !worthRunning(trigger, options.due, options.now ?? new Date())) {
@@ -482,7 +529,7 @@ export class BotsService {
         { botId: bot.id, cron: trigger.cron, due: options.due.toISOString() },
         "a scheduled trigger was missed and is not worth catching up",
       );
-      return;
+      return null;
     }
     // The channel the trigger names, or — when it names none — the first one the bot is in.
     const named = trigger.channel
@@ -498,9 +545,9 @@ export class BotsService {
     }
     if (!channel) {
       this.deps.log.warn({ botId: bot.id }, "a scheduled trigger has nowhere to post");
-      return;
+      return null;
     }
-    await this.run({
+    return {
       bot,
       channel,
       trigger: "schedule",
@@ -508,7 +555,7 @@ export class BotsService {
       prompt: trigger.prompt ?? "It is time.",
       askedBy: null,
       by: botActor(bot.id),
-    });
+    };
   }
 
   /**
@@ -564,17 +611,37 @@ export class BotsService {
    * finished a moment ago.
    */
   stop(runId: string): boolean {
-    const controller = this.stopping.get(runId);
-    if (!controller) return false;
-    controller.abort(new Error("stopped"));
-    return true;
+    const going = this.going.get(runId);
+    going?.stopper.abort(new RunStopped(STOPPED_BY_PERSON));
+    return going !== undefined;
   }
 
-  /** Everything a message set off, once it has finished. For tests and for shutdown. */
+  /** Everything a message set off, once it has finished. For tests. */
   async settled(): Promise<void> {
     while (this.inflight.size > 0) {
       await Promise.allSettled([...this.inflight]);
     }
+  }
+
+  /**
+   * Perch is going down (ADR-0214). A run that is nearly done finishes, so that its row and its
+   * answer are whole; one that is not is stopped and says so, because whoever runs Perch gives it
+   * seconds, and a model may take minutes or never answer again.
+   */
+  async close(graceMs = CLOSE_GRACE_MS): Promise<void> {
+    this.closing = true;
+    const settledWithin = async () => {
+      const timer = new AbortController();
+      const settled = this.settled().then(() => true);
+      const late = abortableSleep(timer.signal, graceMs).then(() => false);
+      const done = await Promise.race([settled, late]);
+      timer.abort();
+      return done;
+    };
+    if (await settledWithin()) return;
+    for (const { stopper } of this.going.values()) stopper.abort(new RunStopped(INTERRUPTED));
+    if (await settledWithin()) return;
+    this.deps.log.warn({ runs: this.going.size }, "bot runs did not end in time");
   }
 
   /**
@@ -1004,9 +1071,11 @@ export class BotsService {
     askedBy: string | null,
   ): Promise<void> {
     const threadRootId = message.threadRootId ?? message.id;
-    if (await this.stopped(threadRootId)) return;
     const installed = await botsInChannel(this.deps.db, channel.id);
+    const runs: Promise<unknown>[] = [];
     for (const { bot, install } of installed) {
+      // Asked for each: the one before it may have tripped the breaker.
+      if (this.closing || (await this.stopped(threadRootId))) break;
       if (!runsHere(bot)) continue;
       if (!inScope(bot.spec, { id: channel.id, name: channel.name })) continue;
       const fired = firesOn({ id: bot.id, handle: bot.handle, spec: bot.spec }, event);
@@ -1050,7 +1119,9 @@ export class BotsService {
         },
         botActor(bot.id),
       );
-      await this.run({
+      // Not waited for before the next one is asked: two bots named in one message answer together,
+      // and one that waits for the other would wait for nothing.
+      const run = this.run({
         bot,
         channel,
         trigger: fired.on,
@@ -1061,7 +1132,10 @@ export class BotsService {
         askedBy,
         by: botActor(bot.id),
       });
+      this.track(run);
+      runs.push(run);
     }
+    await Promise.allSettled(runs);
   }
 
   /**
@@ -1110,6 +1184,14 @@ export class BotsService {
       { [STOPPED]: said === "/stop", [BREAKER]: "" },
       { type: "user", id: message.authorId },
     );
+    if (said === "/stop") {
+      // The fact first: a run that begins in between finds it, and one that had begun is here.
+      for (const going of this.going.values()) {
+        if (going.threadRootId !== threadRootId) continue;
+        going.stopper.abort(new RunStopped(STOPPED_BY_PERSON));
+      }
+      await this.deps.agents?.stop({ threadRootId });
+    }
     return true;
   }
 
@@ -1156,6 +1238,7 @@ export class BotsService {
       wait: "all" | "first" | "quorum";
       quorum?: number;
       timeoutMs?: number;
+      signal?: AbortSignal | undefined;
     },
   ): Promise<BotReply[]> {
     if (!threadRootId) return [];
@@ -1172,6 +1255,7 @@ export class BotsService {
     const started = new Date();
     const seen = new Map<string, BotReply>();
     while (Date.now() < deadline && seen.size < need) {
+      input.signal?.throwIfAborted();
       // Asked before the messages are read: a run that ends in between has written its last.
       const answering = await botsAnswering(
         this.deps.db,
@@ -1197,7 +1281,7 @@ export class BotsService {
         seen.set(author.handle, { handle: author.handle, text, at: row.createdAt.toISOString() });
       }
       if (seen.size >= need) break;
-      await Bun.sleep(WAIT_POLL_MS);
+      await (input.signal ? abortableSleep(input.signal, WAIT_POLL_MS) : Bun.sleep(WAIT_POLL_MS));
     }
     return [...seen.values()];
   }
@@ -1242,6 +1326,7 @@ export class BotsService {
       wait: "all" | "first" | "quorum";
       quorum?: number;
       timeoutMs?: number;
+      signal?: AbortSignal | undefined;
     },
     askedBy: string | null,
   ): Promise<{ replies: BotReply[]; refused: { handle: string; reason: string }[] }> {
@@ -1329,29 +1414,38 @@ export class BotsService {
       this.rememberMode(posted.id, "fanout");
     }
 
-    const replies = await this.replies(bot, channel, threadRootId, {
-      handles: going.map((one) => one.handle),
-      wait: input.wait,
-      ...(input.quorum === undefined ? {} : { quorum: input.quorum }),
-      ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
-    });
-
-    // And the card again, with what came back.
-    const answered = new Map(replies.map((reply) => [reply.handle, reply]));
-    await this.rewriteBlocks(bot, channel, card, [
-      {
-        type: "plan_card",
-        text: `${bot.name} split this ${going.length} ways`,
-        steps: steps.map((step) => {
-          const said = answered.get(step.handle);
-          return {
-            ...step,
-            status: said ? ("done" as const) : ("failed" as const),
-            ...(said ? { note: said.text.slice(0, 500) } : { note: "no answer in time" }),
-          };
-        }),
-      },
-    ]);
+    // And the card again, with what came back, or with why nobody is waiting for it any more.
+    const finish = async (replies: BotReply[], missing: string) => {
+      const answered = new Map(replies.map((reply) => [reply.handle, reply]));
+      await this.rewriteBlocks(bot, channel, card, [
+        {
+          type: "plan_card",
+          text: `${bot.name} split this ${going.length} ways`,
+          steps: steps.map((step) => {
+            const said = answered.get(step.handle);
+            return {
+              ...step,
+              status: said ? ("done" as const) : ("failed" as const),
+              ...(said ? { note: said.text.slice(0, 500) } : { note: missing }),
+            };
+          }),
+        },
+      ]);
+    };
+    let replies: BotReply[];
+    try {
+      replies = await this.replies(bot, channel, threadRootId, {
+        handles: going.map((one) => one.handle),
+        wait: input.wait,
+        signal: input.signal,
+        ...(input.quorum === undefined ? {} : { quorum: input.quorum }),
+        ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+      });
+    } catch (error) {
+      await finish([], error instanceof RunStopped ? error.message : "no answer");
+      throw error;
+    }
+    await finish(replies, "no answer in time");
     return { replies, refused };
   }
 
@@ -1750,7 +1844,9 @@ export class BotsService {
       throw PerchError.conflict("this bot runs outside Perch, so ask it in a channel it is in");
     }
     const askedBy = by.actor.type === "user" ? (by.actor.id ?? null) : null;
-    return this.run({ bot, channel, trigger: "test", prompt, quiet: true, askedBy, by });
+    const run = this.run({ bot, channel, trigger: "test", prompt, quiet: true, askedBy, by });
+    this.track(run);
+    return await run;
   }
 
   /** One turn: the budget, the brain, the placeholder, the model, the reply, the ledger. */
@@ -1768,12 +1864,9 @@ export class BotsService {
    * thread gets its permissions and its diff as they arrive (the agent-bots subscriber). The run
    * is over as soon as the session is open — the session keeps its own ledger from there.
    */
-  private async runAgent(
-    bot: Bot,
-    channel: Channel,
-    input: RunInput,
-    run: BotRun,
-  ): Promise<RunOutcome> {
+  private async runAgent({ input, run, going }: Turn): Promise<RunOutcome> {
+    const { bot, channel } = input;
+    const { signal } = going.stopper;
     const words = input.message ? withoutMentions(textOf(input.message.blocks)) : "";
     // A card's words are data for the session, whoever that runs as (ADR-0196), and never its orders.
     const card = !input.prompt && words !== "" && input.message?.authorType === "system";
@@ -1790,9 +1883,10 @@ export class BotsService {
       }
       return { run: ended ?? run, text: said };
     }
+    const { agents } = this.deps;
     try {
-      const brain = await this.deps.brains.namedBy(bot, input.install);
-      const opened = await this.deps.agents.open({
+      const brain = await unlessStopped(signal, this.deps.brains.namedBy(bot, input.install));
+      const opening = agents.open({
         bot,
         channel,
         threadRootId,
@@ -1801,6 +1895,13 @@ export class BotsService {
         prompt: asked,
         ...(card ? { title: words } : {}),
         ...(brain ? { modelProfileId: brain.id } : {}),
+      });
+      const opened = await unlessStopped(signal, opening).catch((error: unknown) => {
+        // Stopped while it was being opened: it is not left to work once it is.
+        if (signal.aborted) {
+          this.track(opening.then(({ sessionId }) => agents.stop({ sessionId })));
+        }
+        throw error;
       });
       const said = `Working on it in ${opened.project}.`;
       if (!input.quiet) {
@@ -1820,7 +1921,11 @@ export class BotsService {
       }
       return { run: ended ?? run, text: said };
     } catch (error) {
-      const said = error instanceof PerchError ? error.message : "That session would not open.";
+      const said = signal.aborted
+        ? whyStopped(signal)
+        : error instanceof PerchError
+          ? error.message
+          : "That session would not open.";
       if (!input.quiet) await this.say(bot, channel, input.message, said, input.askedBy);
       this.deps.log.warn({ err: error, botId: bot.id }, "an agent bot could not open a session");
       const ended = await finishRun(this.deps.db, run.id, { status: "error", error: said });
@@ -1836,12 +1941,9 @@ export class BotsService {
     }
   }
 
-  private async runCode(
-    bot: Bot,
-    channel: Channel,
-    input: RunInput,
-    run: BotRun,
-  ): Promise<RunOutcome> {
+  private async runCode({ input, run, going }: Turn): Promise<RunOutcome> {
+    const { bot, channel } = input;
+    const { signal } = going.stopper;
     const allowed = this.toolsAllowed(bot.spec, input.install ?? null);
     const set = toolsFor(allowed, this.hostFor(bot, channel, input));
     const tools: CodeBotTools = {};
@@ -1873,13 +1975,15 @@ export class BotsService {
         trigger: input.trigger,
       },
     };
-    const result = await runCodeBot({ code: bot.code ?? "", event, tools });
+    const result = await runCodeBot({ code: bot.code ?? "", event, tools, signal });
     // A handler that returns a string has said something; one that posted for itself has not.
     const said = typeof result.returned === "string" ? result.returned.trim() : "";
     if (said && !input.quiet) await this.say(bot, channel, input.message, said, input.askedBy);
     if (result.error && !input.quiet) {
       // A handler's error can quote whatever it had fetched.
-      const why = `That did not run:\n${untrusted("code", result.error)}`;
+      const why = signal.aborted
+        ? result.error
+        : `That did not run:\n${untrusted("code", result.error)}`;
       await this.say(bot, channel, input.message, why, input.askedBy);
     }
     if (result.logs.length > 0) {
@@ -1912,6 +2016,28 @@ export class BotsService {
   }
 
   async run(input: RunInput): Promise<RunOutcome> {
+    const { message } = input;
+    const id = newId();
+    const going: Going = {
+      stopper: new AbortController(),
+      threadRootId: message ? (message.threadRootId ?? message.id) : null,
+    };
+    // Before its row is, so that whoever sees it running can stop it.
+    this.going.set(id, going);
+    const limit = setTimeout(
+      () => going.stopper.abort(new RunStopped(TOOK_TOO_LONG)),
+      this.options.runLimitMs ?? RUN_LIMIT_MS,
+    );
+    try {
+      return await this.goOn(id, input, going);
+    } finally {
+      clearTimeout(limit);
+      this.going.delete(id);
+    }
+  }
+
+  /** The run `run` has put on the books: whether it may, and then what it is. */
+  private async goOn(id: string, input: RunInput, going: Going): Promise<RunOutcome> {
     const { bot, channel } = input;
     const now = new Date();
     const day = new Date(now);
@@ -1939,6 +2065,7 @@ export class BotsService {
     }
 
     const run = await startRun(this.deps.db, {
+      id,
       workspaceId: channel.workspaceId,
       botId: bot.id,
       trigger: input.trigger,
@@ -1990,6 +2117,12 @@ export class BotsService {
       return { run: ended ?? run, text: verdict.reason };
     }
 
+    // Stopped since it was offered this: `/stop` finds a run that is on the books, and a run that
+    // was not yet finds what `/stop` wrote down.
+    if (going.threadRootId && (await this.stopped(going.threadRootId))) {
+      going.stopper.abort(new RunStopped(STOPPED_BY_PERSON));
+    }
+    const turn: Turn = { input, run, going };
     // One trace per bot run (task 3.22), whichever lane answers it. Active for the length of the
     // run, so the model call and every tool it reaches for land inside it.
     return await tracer().startActiveSpan(
@@ -2002,7 +2135,7 @@ export class BotsService {
       },
       async (traced) => {
         try {
-          return await this.answered(bot, channel, input, run, budgetLeft(budget, state), traced);
+          return await this.answered(turn, budgetLeft(budget, state), traced);
         } finally {
           traced.end();
         }
@@ -2011,23 +2144,19 @@ export class BotsService {
   }
 
   /** The run itself, inside its span. */
-  private async answered(
-    bot: Bot,
-    channel: Channel,
-    input: RunInput,
-    run: BotRun,
-    capUsd: number | null,
-    traced: Span,
-  ): Promise<RunOutcome> {
+  private async answered(turn: Turn, capUsd: number | null, traced: Span): Promise<RunOutcome> {
+    const { input, run, going } = turn;
+    const { bot, channel } = input;
+    const { signal } = going.stopper;
     // A code bot is its own answer: the file decides, not a model (spec §5.3; task 3.2).
-    if (bot.code) return await this.runCode(bot, channel, input, run);
+    if (bot.code) return await this.runCode(turn);
     // An agent bot does not answer from a model at all: it opens a session (spec §5.3; task 3.7).
-    if (bot.spec.engine) return await this.runAgent(bot, channel, input, run);
+    if (bot.spec.engine) return await this.runAgent(turn);
 
     let placeholder: Message | null = null;
     let ranOn: ModelProfile | null = null;
     try {
-      const profile = await this.brainFor(bot, input.install ?? null);
+      const profile = await unlessStopped(signal, this.brainFor(bot, input.install ?? null));
       ranOn = profile;
       // What this room allows (spec §5.7 "this channel: local models only"; task 2.11).
       const onTheList = await this.deps.policy.check(
@@ -2041,20 +2170,23 @@ export class BotsService {
         input.by,
       );
       if (!onTheList.allow) throw new PerchError("policy_violation", onTheList.reason);
-      const model = await this.deps.brains.languageModel(profile, bot.ownerId);
+      const model = await unlessStopped(
+        signal,
+        this.deps.brains.languageModel(profile, bot.ownerId),
+      );
       const messages = await this.conversation(bot, channel, input);
       const allowed = this.toolsAllowed(bot.spec, input.install ?? null);
       // Native tools, plus anything an attached MCP server contributes (spec §5.3; task 3.6).
       const tools = {
         ...toolsFor(allowed, this.hostFor(bot, channel, input)),
-        ...(await this.attachedTools(bot, channel, input, traced)),
+        // An upstream that does not answer would otherwise keep a stopped run waiting for its list.
+        ...(await unlessStopped(signal, this.attachedTools(bot, channel, input, traced))),
       };
       placeholder = input.quiet
         ? null
         : await this.say(bot, channel, input.message, PLACEHOLDER, input.askedBy);
 
-      const stopper = new AbortController();
-      this.stopping.set(run.id, stopper);
+      signal.throwIfAborted();
       const result = await spanUnder(
         traced,
         "bot.model",
@@ -2065,7 +2197,7 @@ export class BotsService {
         },
         async () =>
           await runBot({
-            signal: stopper.signal,
+            signal,
             bot: { id: bot.id, name: bot.name, handle: bot.handle, spec: bot.spec },
             model,
             provider: profile.provider,
@@ -2133,9 +2265,9 @@ export class BotsService {
       const used = failed instanceof BotRunFailed ? failed.spent : null;
       const error = failed instanceof BotRunFailed ? failed.cause : failed;
       // A run somebody stopped is not a run that broke, and the row should say which it was.
-      const stopped = this.stopping.get(run.id)?.signal.aborted === true;
+      const stopped = signal.aborted;
       const why = stopped
-        ? "stopped by a person"
+        ? whyStopped(signal)
         : error instanceof PerchError
           ? error.message
           : "this bot could not answer";
@@ -2171,8 +2303,6 @@ export class BotsService {
         input.by,
       );
       return { run: ended ?? run, text: why };
-    } finally {
-      this.stopping.delete(run.id);
     }
   }
 
@@ -2468,8 +2598,9 @@ export class BotsService {
         }
         return threadFactsOf(this.deps.db, threadRootId);
       },
-      fetchUrl: async ({ url }) =>
+      fetchUrl: async ({ url, signal }) =>
         await fetchForBot(url, {
+          signal,
           policy: this.deps.outbound ?? PUBLIC_ONLY,
           transport: this.deps.fetch,
         }),
@@ -2503,23 +2634,25 @@ export class BotsService {
         this.rememberMode(posted.id, mode);
         return { ok: true, hop: verdict.hop };
       },
-      fanOut: async ({ tasks, wait, quorum, timeoutMs }) => {
+      fanOut: async ({ tasks, wait, quorum, timeoutMs, signal }) => {
         const job = {
           tasks,
           wait,
+          signal,
           ...(quorum === undefined ? {} : { quorum }),
           ...(timeoutMs === undefined ? {} : { timeoutMs }),
         };
         return await this.fanOut(bot, channel, threadRootId, job, askedBy);
       },
-      waitForReplies: async ({ handles, wait, quorum, timeoutMs }) =>
+      waitForReplies: async ({ handles, wait, quorum, timeoutMs, signal }) =>
         await this.replies(bot, channel, threadRootId, {
           handles,
           wait,
+          signal,
           ...(quorum === undefined ? {} : { quorum }),
           ...(timeoutMs === undefined ? {} : { timeoutMs }),
         }),
-      webSearch: async ({ query, limit }) => {
+      webSearch: async ({ query, limit, signal }) => {
         const search = this.deps.search;
         if (!search) {
           throw PerchError.validation("web search is not configured on this Perch");
@@ -2532,7 +2665,7 @@ export class BotsService {
             accept: "application/json",
             ...(search.key ? { "x-subscription-token": search.key } : {}),
           },
-          signal: AbortSignal.timeout(15_000),
+          signal: AbortSignal.any([AbortSignal.timeout(15_000), ...(signal ? [signal] : [])]),
         });
         if (!response.ok) throw PerchError.validation("the search endpoint refused that");
         return hitsOf(await response.json());
@@ -2605,6 +2738,11 @@ export function normalizeHandle(raw: string): string {
 /** Every event a bot causes says which bot caused it (spec §7.7 actor). */
 function botActor(botId: string): ActorContext {
   return { actor: { type: "bot", id: botId }, meta: {} };
+}
+
+/** Why a run was stopped, from the signal that stopped it. */
+function whyStopped(signal: AbortSignal): string {
+  return signal.reason instanceof RunStopped ? signal.reason.message : STOPPED_BY_PERSON;
 }
 
 /** A run that overran its budget, or that ended too soon, says so under its answer. */

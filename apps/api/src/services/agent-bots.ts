@@ -22,7 +22,7 @@ import { getChannel } from "../repos/channels.ts";
 import { listConnections } from "../repos/connections.ts";
 import { insertMessage } from "../repos/messages.ts";
 import { listProjects } from "../repos/projects.ts";
-import { getSession, sessionsInWorktree } from "../repos/sessions.ts";
+import { botSessionsOf, getSession, sessionsInWorktree } from "../repos/sessions.ts";
 import { findUserById } from "../repos/users.ts";
 import { findWorkspaceById } from "../repos/workspaces.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
@@ -40,8 +40,12 @@ export const SESSION_PERMISSION_ACTION = "session.permission";
 
 const NOTHING_CHANGED = "Done. Nothing changed on disk.";
 const NOT_SHIPPED = "Done, but not shipped.";
+const STOPPED = "Stopped, and nothing was pushed.";
 const LEFT_BEHIND =
   "this session worked in the project's own directory, where others work too, so committing is left to you: the Git panel does it. A new ask gets a branch and a directory of its own, once the project has a first commit";
+
+/** How long a round may take to be set up, for somebody who is waiting to stop it. */
+const STARTS_WITHIN_MS = 60_000;
 
 export type AgentBotsDeps = {
   db: Db;
@@ -49,7 +53,16 @@ export type AgentBotsDeps = {
   botEvents: BotEvents;
   sessions: Pick<
     SessionService,
-    "create" | "sendTurn" | "respondPermission" | "get" | "waitsFor" | "wasEnded" | "dropWorktree"
+    | "create"
+    | "sendTurn"
+    | "respondPermission"
+    | "get"
+    | "waitsFor"
+    | "wasEnded"
+    | "dropWorktree"
+    | "cancel"
+    | "calledOff"
+    | "running"
   >;
   connections: ConnectionsService;
   policy: PolicyService;
@@ -167,6 +180,28 @@ export class AgentBotsService {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Somebody stopped the bots in a thread, or the one that was just opening this session: its round
+   * is stopped as the Stop button in the session does it.
+   */
+  async stop(which: { threadRootId: string } | { sessionId: string }): Promise<void> {
+    const sessions =
+      "sessionId" in which
+        ? [await getSession(this.deps.db, which.sessionId)]
+        : await botSessionsOf(this.deps.db, which.threadRootId);
+    await Promise.all(
+      sessions.map(async (session) => {
+        if (!session) return;
+        // A round that is still being set up has nothing to stop yet, and will in a moment.
+        for (const until = Date.now() + STARTS_WITHIN_MS; Date.now() < until; ) {
+          if ((await this.deps.sessions.cancel(session)).cancelled) return;
+          if (!this.deps.sessions.running(session.id)) return;
+          await Bun.sleep(50);
+        }
+      }),
+    );
   }
 
   /** The sessions of a bot that was just deleted, which ended with it. */
@@ -300,13 +335,19 @@ export class AgentBotsService {
    * through, secret scan included (task 2.12). A later turn goes to the same branch and the same
    * pull request.
    */
-  private async finished(sessionId: string): Promise<void> {
+  private async finished(sessionId: string, calledOff: boolean): Promise<void> {
     const where = await this.inThread(sessionId);
     if (!where) return;
     const project = (await listProjects(this.deps.db, where.channel.workspaceId)).find(
       (row) => row.id === where.session.projectId,
     );
     if (!project) return;
+    // Somebody said stop, and half a change on its way to a pull request is not that.
+    if (calledOff) {
+      const url = await this.sessionUrl(project, sessionId);
+      await this.post(where, [{ type: "diff_card", sessionId, summary: STOPPED, url }]);
+      return;
+    }
     const ships = where.bot.spec.pullRequest !== false;
     if (!ships && !where.session.worktree) {
       await this.post(where, [
@@ -476,7 +517,9 @@ export class AgentBotsService {
       }),
       this.deps.bus.subscribe("session.done", (event) => {
         const { sessionId } = event.payload;
-        this.next(sessionId, "finishing", () => this.finished(sessionId));
+        // Asked now: by the time its turn comes, the round is off the books.
+        const calledOff = this.deps.sessions.calledOff(sessionId);
+        this.next(sessionId, "finishing", () => this.finished(sessionId, calledOff));
       }),
       this.deps.bus.subscribe("session.status", (event) => {
         const { sessionId, status } = event.payload;

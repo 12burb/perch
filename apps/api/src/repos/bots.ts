@@ -334,7 +334,10 @@ export async function shownTriggerRefs(
   );
 }
 
-/** What this bot has spent since a moment, and how many times it has run since another. */
+/**
+ * What this bot has spent since a moment, and how many times it has run since another. A run that was
+ * refused answered nobody, so it takes nobody's turn.
+ */
 export async function spending(
   db: Db,
   botId: string,
@@ -347,11 +350,30 @@ export async function spending(
   const [hour] = await db
     .select({ runs: sql<number>`count(*)::int` })
     .from(botRuns)
-    .where(and(eq(botRuns.botId, botId), gte(botRuns.startedAt, since.hour)));
+    .where(
+      and(
+        eq(botRuns.botId, botId),
+        gte(botRuns.startedAt, since.hour),
+        ne(botRuns.status, "refused"),
+      ),
+    );
   return {
     spentTodayUsd: Number(today?.total ?? 0),
     runsThisHour: Number(hour?.runs ?? 0),
   };
+}
+
+/** What one of this bot's runs has come to lately, on average, or null when none has finished. */
+export async function usualCost(db: Db, botId: string): Promise<number | null> {
+  const last = db
+    .select({ costUsd: botRuns.costUsd })
+    .from(botRuns)
+    .where(and(eq(botRuns.botId, botId), eq(botRuns.status, "done")))
+    .orderBy(desc(botRuns.startedAt))
+    .limit(20)
+    .as("last");
+  const [row] = await db.select({ usual: sql<string | null>`avg(${last.costUsd})` }).from(last);
+  return row?.usual == null ? null : Number(row.usual);
 }
 
 export async function keepMemory(
