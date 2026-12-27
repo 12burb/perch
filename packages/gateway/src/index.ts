@@ -61,5 +61,7 @@ export {
   type ProviderInfo,
   type ProviderKind,
   providerInfo,
+  sendableKey,
+  UNSENDABLE_KEY,
 } from "./providers.ts";
 export { type CallUsage, NO_USAGE } from "./usage.ts";

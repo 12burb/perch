@@ -89,6 +89,12 @@ describe("the model catalog (task 1.15)", () => {
     await expect(
       listModels({ provider: "custom", baseUrl: "http://x/v1", fetch: dead }),
     ).rejects.toThrow(/could not reach/);
+    // A key with a character of no width in it, copied off a page: no request is made with it, and
+    // Bun's own complaint about the header, which quotes all of it, is not passed on.
+    const pasted = "sk-live-\u200bsecret";
+    const broken = await listModels({ provider: "openai", apiKey: pasted }).catch(String);
+    expect(broken).toMatch(/no request can carry/);
+    expect(broken).not.toContain("secret");
     // A provider whose list is not the OpenAI shape says so instead of guessing.
     expect(providerInfo("anthropic")?.lists).toBe(false);
     await expect(listModels({ provider: "anthropic", apiKey: "k", fetch: dead })).rejects.toThrow(

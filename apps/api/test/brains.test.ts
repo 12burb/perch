@@ -314,6 +314,20 @@ describe("brains (task 1.15)", () => {
       (await call(`/api/invites/${token}/accept`, member.cookie, { method: "POST" })).status,
     ).toBe(200);
 
+    // A key with a character of no width in it, copied off a page, is said to be one and not kept.
+    const damaged = await call(`/api/workspaces/${ws}/credentials`, owner.cookie, {
+      method: "POST",
+      json: {
+        provider: "openai",
+        kind: "api_key",
+        scope: "workspace",
+        label: "Copied off a page",
+        secret: "sk-live-\u200bsecret",
+      },
+    });
+    expect(damaged.status).toBe(422);
+    expect(JSON.stringify(damaged.body)).not.toContain("sk-live");
+
     // A key the provider refuses: the row says invalid, and the message does not repeat the key.
     const bad = (await call(`/api/workspaces/${ws}/credentials`, owner.cookie, {
       method: "POST",

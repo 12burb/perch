@@ -28,6 +28,8 @@ import {
   modelFor,
   PROVIDERS,
   providerInfo,
+  sendableKey,
+  UNSENDABLE_KEY,
 } from "@perch/gateway";
 import type { Vault } from "@perch/vault";
 import type { Logger } from "pino";
@@ -162,6 +164,7 @@ export class BrainsService {
     if (input.kind === "api_key" && !secret) {
       throw PerchError.validation("an API key credential needs a key");
     }
+    if (secret && !sendableKey(secret)) throw PerchError.validation(UNSENDABLE_KEY);
     const baseUrl = input.baseUrl?.trim() || null;
     if (input.kind === "endpoint" && !baseUrl && !info.baseUrl) {
       throw PerchError.validation("an endpoint credential needs a base URL");
@@ -506,8 +509,9 @@ export class BrainsService {
   }
 
   private async secret(row: ProviderCredential): Promise<string> {
+    let secret: string;
     try {
-      return await this.deps.vault.decryptString(row.ciphertext, AAD(row.workspaceId));
+      secret = await this.deps.vault.decryptString(row.ciphertext, AAD(row.workspaceId));
     } catch (error) {
       this.deps.log.error(
         { err: error, credentialId: row.id },
@@ -515,5 +519,8 @@ export class BrainsService {
       );
       throw new PerchError("upstream_failed", "this credential could not be read", undefined, 502);
     }
+    // One kept from before that was asked when it was added.
+    if (secret && !sendableKey(secret)) throw PerchError.upstream(UNSENDABLE_KEY);
+    return secret;
   }
 }
