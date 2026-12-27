@@ -156,7 +156,11 @@ async function nest(input: {
   const original = link.call.bind(link);
   link.call = (...args: unknown[]) => {
     const method = String(args[0]);
-    calls.push({ method, params: args[1] as Record<string, unknown> });
+    // Perch reads a project's own files again by itself when the runner says they changed, which it
+    // looks for every two seconds: nobody asked for that, so it is in no test's way.
+    if (method !== "project.config") {
+      calls.push({ method, params: args[1] as Record<string, unknown> });
+    }
     return standIns.has(method) ? Promise.resolve(standIns.get(method)) : original(...args);
   };
 

@@ -132,7 +132,11 @@ describe("runners api (task 1.3)", () => {
       connected: true,
       platform: process.platform,
     });
-    expect(events.map((e) => e.type)).toEqual(["runner.registered", "runner.online"]);
+    expect(events.map((e) => e.type)).toEqual([
+      "runner.token_created",
+      "runner.registered",
+      "runner.online",
+    ]);
 
     // Another member cannot remove it; an admin (the workspace owner) and its owner can.
     const other = await signUp("Pat", "pat@perch.test");
@@ -178,6 +182,10 @@ describe("runners api (task 1.3)", () => {
     const started = Date.now();
     while (client.status !== "closed" && Date.now() - started < 5_000) await Bun.sleep(20);
     expect(client.status).toBe("closed");
+    expect(events.filter((e) => e.type === "runner.removed").map((e) => e.payload)).toEqual([
+      { workspaceId: ws, runnerId: pats.body.runner.id },
+      { workspaceId: ws, runnerId: connect.body.runner.id },
+    ]);
     const after = (await call(`/api/workspaces/${ws}/runners`, owner.cookie)) as {
       status: number;
       body: { runners: RunnerRow[] };

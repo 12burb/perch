@@ -283,8 +283,8 @@ const W = "/api/workspaces/{ws}";
 const P = `${W}/projects/{project}`;
 
 /**
- * Every route that changes something, and the events it publishes, any of which may be what came of
- * one call. A route that is not here fails the test below: a change nobody hears of is a page that
+ * Every route that changes something, and the events that say so, any of which may be what came of one
+ * call. A route that is not here fails the test below: a change nobody hears of is a page that
  * stays as it was and a log that does not have it (AGENTS.md section 5).
  */
 const CHANGES: Record<string, Told> = {
@@ -337,7 +337,8 @@ const CHANGES: Record<string, Told> = {
   [`POST ${P}/git/commit`]: ["project.updated"],
   [`POST ${P}/git/push`]: ["project.updated"],
   [`POST ${P}/git/branches`]: ["project.updated"],
-  [`POST ${P}/git/message`]: { silent: "it answers with a draft and writes nothing" },
+  // The draft is an agent's, in a session of its own.
+  [`POST ${P}/git/message`]: ["session.created"],
   [`POST ${W}/hub/install`]: ["bot.created", "bot.updated", "project.created"],
   "POST /api/inbox/{id}/resolve": ["inbox.resolved"],
   "POST /api/inbox/{id}/snooze": ["inbox.snoozed"],
