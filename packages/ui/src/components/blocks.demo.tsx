@@ -49,6 +49,7 @@ export function AskedOfDemo(props: { viewerId: string }) {
           type: "approve_deny",
           id: "b-asked",
           text: "Dawn wants to edit notes.txt",
+          detail: `{\n  "path": "notes.txt",\n  "text": "**not bold**"\n}`,
           action: "session.permission",
           only: { id: "ada", name: "Ada" },
         }}

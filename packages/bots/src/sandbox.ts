@@ -32,6 +32,14 @@ export type CodeBotLimits = {
   toolCalls: number;
   /** How many lines `perch.log` keeps. */
   logs: number;
+  /** How many characters one of those lines keeps, and why a run failed. */
+  line: number;
+  /** And all of them together. */
+  logText: number;
+  /** How many characters a returned string keeps. Anything else is returned whole or not at all. */
+  returned: number;
+  /** The most one tool call may be handed. */
+  args: number;
 };
 
 export const CODE_BOT_LIMITS: CodeBotLimits = {
@@ -45,7 +53,14 @@ export const CODE_BOT_LIMITS: CodeBotLimits = {
   toolCalls: 32,
   /** How many lines `perch.log` keeps. */
   logs: 50,
+  line: 2_000,
+  logText: 32_000,
+  // As much as a bot may say over the Bot API.
+  returned: 40_000,
+  args: 256 * 1024,
 };
+
+const CUT = "\n… (cut short)";
 
 /** What set the bot off, handed to the handler as its first argument. */
 export type CodeBotEvent =
@@ -93,9 +108,36 @@ export function prepare(code: string): string {
   return code.replace(/^\s*export\s+default\s+/m, "globalThis.__bot = ");
 }
 
-type Sandbox = { runtime: QuickJSRuntime; ctx: QuickJSContext; dispose: () => void };
+type Sandbox = {
+  runtime: QuickJSRuntime;
+  ctx: QuickJSContext;
+  /** What a handler returned, as `CodeBotRun.returned` has it. */
+  returned: (handle: QuickJSHandle) => unknown;
+  /** The value of a result, or a throw of what went wrong. The result is used up either way. */
+  unwrap: (result: ReturnType<QuickJSContext["evalCode"]>) => QuickJSHandle;
+  dispose: () => void;
+};
+
+/**
+ * What cuts a value down before it leaves the sandbox, with the built-ins it needs taken before the
+ * bot has run: a file that replaces them gets its own back.
+ */
+const CUTTERS = `(() => {
+  const cut = Function.prototype.call.bind(String.prototype.slice);
+  const json = JSON.stringify;
+  const string = String;
+  return {
+    cut: (value, most) => cut(string(value), 0, most),
+    returned: (value, most) => {
+      if (typeof value === "string") return "=" + cut(value, 0, most + 1);
+      const text = json(value);
+      return typeof text === "string" && text.length <= most ? text : "null";
+    },
+  };
+})()`;
+
 /** The preamble the bot is evaluated on top of: `bot()`, `perch`, and nothing else. */
-function preamble(tools: readonly string[]): string {
+function preamble(tools: readonly string[], line: number): string {
   const sugar = tools
     .map(
       (name) => `  ${JSON.stringify(name)}: (args) => __callJson(${JSON.stringify(name)}, args),`,
@@ -107,7 +149,7 @@ globalThis.bot = (handlers) => {
   return handlers;
 };
 globalThis.perch = {
-  log: (...parts) => __log(parts.map((one) => typeof one === "string" ? one : JSON.stringify(one)).join(" ")),
+  log: (...parts) => __log(parts.map((one) => (typeof one === "string" ? one : String(JSON.stringify(one))).slice(0, ${line + 1})).join(" ")),
 ${sugar}
 };
 `;
@@ -118,7 +160,8 @@ async function open(input: {
   limits: CodeBotLimits;
   run: CodeBotRun;
   deadlineAt: number;
-  slice: { until: number };
+  /** `done` once the bot is, and what is left is to read what it came to. */
+  slice: { until: number; done: boolean };
 }): Promise<Sandbox> {
   const QuickJS = await quickJS();
   const runtime = QuickJS.newRuntime();
@@ -127,12 +170,35 @@ async function open(input: {
   // Two ceilings, and the run stops at whichever comes first: one slice of JavaScript, and the
   // whole run. A tool that takes a second is not the bot spinning; a loop after it is.
   runtime.setInterruptHandler(
-    () => Date.now() > input.slice.until || Date.now() > input.deadlineAt,
+    () => Date.now() > input.slice.until || (!input.slice.done && Date.now() > input.deadlineAt),
   );
   const ctx = runtime.newContext();
 
+  const cutters = ctx.unwrapResult(ctx.evalCode(CUTTERS, "cutters.js"));
+  const ask = (name: "cut" | "returned", value: QuickJSHandle, most: number): string | null => {
+    const result = ctx
+      .getProp(cutters, name)
+      .consume((cutter) =>
+        ctx.newNumber(most).consume((max) => ctx.callFunction(cutter, ctx.undefined, value, max)),
+      );
+    if (!result.error) return result.value.consume((text) => ctx.getString(text));
+    result.error.dispose();
+    return null;
+  };
+  /** A value out of the sandbox as a string, turned into one in there: no more than `most` is copied. */
+  const words = (handle: QuickJSHandle, most: number): string => {
+    const text = ask("cut", handle, most + 1) ?? "";
+    return text.length > most ? `${text.slice(0, most)}${CUT}` : text;
+  };
+
+  let logged = 0;
   const log = ctx.newFunction("__log", (handle) => {
-    if (input.run.logs.length < input.limits.logs) input.run.logs.push(ctx.getString(handle));
+    const { logs } = input.run;
+    const most = Math.min(input.limits.line, input.limits.logText - logged) - CUT.length;
+    if (logs.length >= input.limits.logs || most <= 0) return;
+    const line = words(handle, most);
+    logged += line.length;
+    logs.push(line);
   });
   ctx.setProp(ctx.global, "__log", log);
   log.dispose();
@@ -150,21 +216,25 @@ async function open(input: {
   let started = 0;
 
   const call = ctx.newFunction("__call", (nameHandle, argsHandle) => {
-    const name = ctx.getString(nameHandle);
-    const raw = ctx.getString(argsHandle);
+    const name = words(nameHandle, 64);
+    const args = words(argsHandle, input.limits.args);
+    const heavy = args.length > input.limits.args;
     const deferred = ctx.newPromise();
     pending.add(deferred);
     const impl = input.tools[name];
     const over = started >= input.limits.toolCalls;
     started += 1;
     let answer: Promise<unknown>;
-    if (over || !impl) {
-      answer = Promise.reject(
-        new Error(over ? "too many tool calls in one run" : `no tool ${name}`),
-      );
+    if (over || !impl || heavy) {
+      const why = over
+        ? "too many tool calls in one run"
+        : impl
+          ? "those arguments are too long"
+          : `no tool ${name}`;
+      answer = Promise.reject(new Error(why));
     } else {
       try {
-        answer = impl(JSON.parse(raw) as unknown, { signal: ended.signal });
+        answer = impl(JSON.parse(args) as unknown, { signal: ended.signal });
       } catch (error) {
         answer = Promise.reject(error);
       }
@@ -216,11 +286,36 @@ async function open(input: {
     )
     .dispose();
 
+  /** For what is read once the bot is done, which its own ceilings are not to cut into. */
+  const anyway = <T>(read: () => T): T => {
+    input.slice.until = Date.now() + input.limits.cpuMs;
+    input.slice.done = true;
+    return read();
+  };
+  const failure = (error: QuickJSHandle): Error => {
+    const message = ctx.typeof(error) === "object" ? ctx.getProp(error, "message") : error.dup();
+    const said = message.consume((one) =>
+      ctx.typeof(one) === "undefined" ? "" : words(one, input.limits.line),
+    );
+    return new Error(said || "it failed without saying why");
+  };
+
   return {
     runtime,
     ctx,
+    returned: (handle) => {
+      const text = anyway(() => ask("returned", handle, input.limits.returned)) ?? "null";
+      if (!text.startsWith("=")) return JSON.parse(text) as unknown;
+      const said = text.slice(1);
+      return said.length > input.limits.returned ? `${said.slice(0, -1)}${CUT}` : said;
+    },
+    unwrap: (result) => {
+      if (!result.error) return result.value;
+      throw anyway(() => result.error.consume(failure));
+    },
     dispose: () => {
       disposed = true;
+      cutters.dispose();
       ended.abort(new Error("the run has ended"));
       for (const deferred of pending) {
         try {
@@ -253,7 +348,7 @@ export async function runCodeBot(input: {
   const run: CodeBotRun = { returned: null, logs: [], calls: [], error: null };
   const tools = input.tools ?? {};
   const deadlineAt = Date.now() + limits.wallMs;
-  const slice = { until: Date.now() + limits.cpuMs };
+  const slice = { until: Date.now() + limits.cpuMs, done: false };
 
   let prepared: string;
   try {
@@ -268,20 +363,22 @@ export async function runCodeBot(input: {
     input.signal?.throwIfAborted();
     sb = await open({ tools, limits, run, deadlineAt, slice });
     const ctx = sb.ctx;
-    ctx.unwrapResult(ctx.evalCode(preamble(Object.keys(tools)), "perch.js")).dispose();
-    ctx.unwrapResult(ctx.evalCode(prepared, "bot.js")).dispose();
+    ctx.unwrapResult(ctx.evalCode(preamble(Object.keys(tools), limits.line), "perch.js")).dispose();
+    sb.unwrap(ctx.evalCode(prepared, "bot.js")).dispose();
 
     const handler = HANDLER[input.event.kind];
     slice.until = Date.now() + limits.cpuMs;
+    // Parsed in there and not written out as code, where a field called `__proto__` is not a field.
+    const payload = JSON.stringify(JSON.stringify(input.event.payload));
     const started = ctx.evalCode(
       `(() => {
          const handlers = globalThis.__bot;
          if (!handlers || typeof handlers[${JSON.stringify(handler)}] !== "function") return null;
-         return Promise.resolve(handlers[${JSON.stringify(handler)}](${JSON.stringify(input.event.payload)}, globalThis.perch));
+         return Promise.resolve(handlers[${JSON.stringify(handler)}](JSON.parse(${payload}), globalThis.perch));
        })()`,
       "run.js",
     );
-    const handle = ctx.unwrapResult(started);
+    const handle = sb.unwrap(started);
     const settled = ctx.resolvePromise(handle);
     handle.dispose();
     sb.runtime.executePendingJobs();
@@ -299,9 +396,7 @@ export async function runCodeBot(input: {
         ),
       ]),
     );
-    const out = ctx.unwrapResult(value);
-    run.returned = ctx.dump(out) as unknown;
-    out.dispose();
+    run.returned = sb.unwrap(value).consume(sb.returned);
   } catch (error) {
     run.error = reason(error);
   } finally {

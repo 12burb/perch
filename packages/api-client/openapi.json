@@ -6771,6 +6771,12 @@
           "body": {
             "type": "string"
           },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "url": {
             "type": [
               "string",
@@ -6802,6 +6808,7 @@
           "status",
           "title",
           "body",
+          "detail",
           "url",
           "snoozed_until",
           "resolved_at",

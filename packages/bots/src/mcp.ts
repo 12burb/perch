@@ -9,7 +9,7 @@
  * Nothing here can see a credential. An attached server is a pair of functions the api closed over
  * the gateway with; the token stays in the vault and never enters a bot's context (AGENTS.md §1.6).
  */
-import { type ToolSet, tool } from "ai";
+import { jsonSchema, type ToolSet, tool } from "ai";
 import { z } from "zod";
 import { untrusted } from "./tools.ts";
 
@@ -17,7 +17,7 @@ import { untrusted } from "./tools.ts";
 export type AttachedServer = {
   /** What the tools are named after: `mcp__vercel__list_projects`. */
   provider: string;
-  tools: { name: string; description?: string | undefined }[];
+  tools: { name: string; description?: string | undefined; inputSchema?: unknown }[];
   /** Whether this tool needs a person to say yes, every time (spec §3.5). */
   needsPerson: (tool: string) => boolean;
   /** Runs it through the gateway, which carries the connection's own token. */
@@ -47,6 +47,29 @@ export function wrapResult(provider: string, name: string, result: unknown): str
   return untrusted(`${provider}/${name}`, text.slice(0, 8_000));
 }
 
+const anything = z.record(z.string(), z.unknown());
+
+/**
+ * What a tool takes, as its server published it: a model that is not told the names has to guess them.
+ * It is a JSON Schema and not a Zod one, and the server is the one that holds the call to it. One that
+ * published nothing a model can be told takes any object. Model providers refuse the whole request over
+ * a choice between schemas at the top of one, so that part is left to the server.
+ */
+function takes(published: unknown) {
+  const schema = anything.safeParse(published);
+  if (schema.data?.type !== "object") return anything.optional();
+  const { anyOf: _any, oneOf: _one, allOf: _all, ...told } = schema.data;
+  type JsonSchema = Parameters<typeof jsonSchema>[0];
+  return jsonSchema<Record<string, unknown>>({ properties: {}, ...told } as JsonSchema, {
+    validate: (value) => {
+      const args = anything.safeParse(value);
+      return args.success
+        ? { success: true, value: args.data }
+        : { success: false, error: args.error };
+    },
+  });
+}
+
 /** The tools these servers contribute to one turn. */
 export function mcpTools(servers: readonly AttachedServer[]): ToolSet {
   const set: ToolSet = {};
@@ -58,11 +81,7 @@ export function mcpTools(servers: readonly AttachedServer[]): ToolSet {
         description: `${one.description ?? `${server.provider}: ${one.name}`}${
           asks ? " A person has to approve this one, every time." : ""
         }`,
-        /**
-         * The upstream published a JSON Schema, not a Zod one, and a bot may legitimately pass
-         * anything that server accepts. What it may *call* was decided by the grant before this.
-         */
-        inputSchema: z.record(z.string(), z.unknown()).optional(),
+        inputSchema: takes(one.inputSchema),
         execute: async (args: unknown) => {
           const shaped = (args ?? {}) as Record<string, unknown>;
           if (asks) return await server.ask(one.name, shaped);

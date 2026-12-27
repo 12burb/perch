@@ -107,8 +107,15 @@ export async function updateBot(db: Db, id: string, values: Partial<NewBot>): Pr
  *
  * What it spent stays on its owner's budget (ADR-0206). The ledger says whose bot it was; a row from
  * before it did is told here, while there is still a bot to ask.
+ *
+ * Its places in the channels go with it: nothing in the database ties a member to a bot, and one left
+ * behind has no name and nobody can take it out. `channels` are the ones it was in.
  */
-export async function deleteBot(db: Db, id: string, why: string): Promise<CodingSession[]> {
+export async function deleteBot(
+  db: Db,
+  id: string,
+  why: string,
+): Promise<{ sessions: CodingSession[]; channels: string[] }> {
   return db.transaction(async (tx) => {
     const [bot] = await tx
       .select({ ownerId: bots.ownerId, workspaceId: bots.workspaceId })
@@ -127,13 +134,17 @@ export async function deleteBot(db: Db, id: string, why: string): Promise<Coding
           ),
         );
     }
-    const ended = await tx
+    const sessions = await tx
       .update(codingSessions)
       .set(moved("ended", why))
       .where(and(eq(codingSessions.botId, id), mayMove("ended")))
       .returning();
+    const seats = await tx
+      .delete(channelMembers)
+      .where(and(eq(channelMembers.memberType, "bot"), eq(channelMembers.memberId, id)))
+      .returning({ channelId: channelMembers.channelId });
     await tx.delete(bots).where(eq(bots.id, id));
-    return ended;
+    return { sessions, channels: seats.map((seat) => seat.channelId) };
   });
 }
 
@@ -193,8 +204,13 @@ export async function findInstall(
   return row ?? null;
 }
 
+/** Where a bot has been put, the first place first. */
 export async function installsOf(db: Db, botId: string): Promise<BotInstall[]> {
-  return db.select().from(botInstalls).where(eq(botInstalls.botId, botId));
+  return db
+    .select()
+    .from(botInstalls)
+    .where(eq(botInstalls.botId, botId))
+    .orderBy(asc(botInstalls.createdAt), asc(botInstalls.id));
 }
 
 /** Every bot installed in this channel, with the install beside it. */
@@ -417,6 +433,7 @@ export async function keepMemory(
     scope: string;
     content: string;
     embedding?: number[] | null;
+    metadata?: BotMemory["metadata"];
     sourceMessageId?: string | null;
   },
 ): Promise<BotMemory> {
@@ -427,6 +444,7 @@ export async function keepMemory(
       scope: values.scope,
       content: values.content,
       ...(values.embedding ? { embedding: values.embedding } : {}),
+      ...(values.metadata ? { metadata: values.metadata } : {}),
       ...(values.sourceMessageId ? { sourceMessageId: values.sourceMessageId } : {}),
     })
     .returning();
@@ -434,27 +452,22 @@ export async function keepMemory(
   return row;
 }
 
+export type MemoryQuery = {
+  botId: string;
+  query: string;
+  scopes: string[];
+  /** The room the bot is asked in. */
+  channelId: string;
+  limit: number;
+};
+
 /**
- * What the bot kept, nearest first. With an embedding that is cosine distance; without one it is
- * the words themselves, which is what a Perch with no embedding model has (ADR-0096).
+ * What a bot may recall in a room.
  *
  * A `global` memory whose message was said in a room not everybody can open is found only from that
  * room, `channelId` (ADR-0198). They are no longer written; this is for the ones that already were.
  */
-export async function recallMemories(
-  db: Db,
-  input: {
-    botId: string;
-    query: string;
-    scopes: string[];
-    channelId: string;
-    embedding?: number[] | null;
-    limit: number;
-  },
-): Promise<BotMemory[]> {
-  const limit = Math.min(Math.max(input.limit, 1), 20);
-  const where: (SQL | undefined)[] = [eq(botMemories.botId, input.botId)];
-  if (input.scopes.length > 0) where.push(inArray(botMemories.scope, input.scopes));
+function recallable(db: Db, input: MemoryQuery): SQL | undefined {
   const elsewhere = db
     .select({ id: messages.id })
     .from(messages)
@@ -466,37 +479,68 @@ export async function recallMemories(
         ne(channels.id, input.channelId),
       ),
     );
-  where.push(or(ne(botMemories.scope, "global"), notExists(elsewhere)));
-  if (input.embedding) {
-    return db
+  return and(
+    eq(botMemories.botId, input.botId),
+    input.scopes.length > 0 ? inArray(botMemories.scope, input.scopes) : undefined,
+    or(ne(botMemories.scope, "global"), notExists(elsewhere)),
+  );
+}
+
+/** What the bot kept that means the nearest thing, among the facts the same model made a vector of. */
+export async function nearestMemories(
+  db: Db,
+  input: MemoryQuery & { vector: { values: number[]; model: string } },
+): Promise<BotMemory[]> {
+  const { values, model } = input.vector;
+  return (
+    db
       .select()
       .from(botMemories)
-      .where(and(...where, sql`${botMemories.embedding} is not null`))
-      .orderBy(sql`${botMemories.embedding} <=> ${JSON.stringify(input.embedding)}::vector`)
-      .limit(limit);
-  }
-  const words = input.query
-    .toLowerCase()
-    .split(/[^a-z0-9_]+/i)
-    .filter((word) => word.length > 2)
-    .slice(0, 8);
-  if (words.length === 0) {
-    return db
-      .select()
-      .from(botMemories)
-      .where(and(...where))
-      .orderBy(desc(botMemories.createdAt))
-      .limit(limit);
-  }
-  const matches = words.map(
+      .where(
+        and(
+          recallable(db, input),
+          sql`${botMemories.embedding} is not null`,
+          sql`${botMemories.metadata} ->> 'embeddedBy' = ${sql.param(model, botMemories.content)}`,
+        ),
+      )
+      // Added to, so that it is worked out for this bot's facts and not looked up in the index over
+      // everybody's: that one answers with the nearest of all of them, and few or none may be this bot's.
+      .orderBy(sql`(${botMemories.embedding} <=> ${JSON.stringify(values)}::vector) + 0`)
+      .limit(input.limit)
+  );
+}
+
+const WORDS = new Intl.Segmenter("en", { granularity: "word" });
+
+/**
+ * The words of a question that say what it is about. Japanese, Chinese and Thai put no space between
+ * theirs. A short word is in most of what was ever kept, except in a script where two signs are a noun.
+ */
+function wordsOf(query: string): string[] {
+  const words = query
+    .split(/[^\p{L}\p{M}\p{N}_]+/u)
+    .flatMap((part) => [...WORDS.segment(part)].map((one) => one.segment));
+  const telling = words.filter(
+    (word) => word.length > 2 || /^(?=.*[\p{sc=Han}\p{sc=Hangul}\p{sc=Katakana}])../u.test(word),
+  );
+  return telling.length > 0 ? telling : words.filter((word) => word !== "");
+}
+
+/** The same by the words themselves, newest first, in whatever script they are written. */
+export async function recallMemories(db: Db, input: MemoryQuery): Promise<BotMemory[]> {
+  const where = recallable(db, input);
+  const words = wordsOf(input.query).slice(0, 8);
+  // A database may not know which letters outside ASCII are the same one in upper and lower case.
+  const written = new Set(words.flatMap((word) => [word, word.toLowerCase()]));
+  const matches = [...written].map(
     (word) => sql`${botMemories.content} ilike ${sql.param(`%${word}%`, botMemories.content)}`,
   );
   return db
     .select()
     .from(botMemories)
-    .where(and(...where, or(...matches)))
+    .where(and(where, or(...matches)))
     .orderBy(desc(botMemories.createdAt))
-    .limit(limit);
+    .limit(input.limit);
 }
 
 /** Every hop of one thread, oldest first: the chain as it happened (spec §5.4). */
@@ -598,6 +642,26 @@ export async function lastScheduledRuns(
   return out;
 }
 
+/** Whether one of the last `within` firings of a cron was refused for that reason. */
+export async function refusedLately(
+  db: Db,
+  input: { botId: string; cron: string; reason: string; within: number },
+): Promise<boolean> {
+  const rows = await db
+    .select({ status: botRuns.status, error: botRuns.error })
+    .from(botRuns)
+    .where(
+      and(
+        eq(botRuns.botId, input.botId),
+        eq(botRuns.trigger, "schedule"),
+        eq(botRuns.triggerRef, input.cron),
+      ),
+    )
+    .orderBy(desc(botRuns.startedAt))
+    .limit(input.within);
+  return rows.some((row) => row.status === "refused" && row.error === input.reason);
+}
+
 /** A tool call a bot wants to make and a person has to approve (task 3.6). */
 export async function insertBotToolCall(db: Db, values: NewBotToolCall): Promise<BotToolCall> {
   const [row] = await db.insert(botToolCalls).values(values).returning();
@@ -648,6 +712,14 @@ export async function markBotToolCall(
     .where(eq(botToolCalls.id, id))
     .returning();
   return row ?? null;
+}
+
+/** The calls of one bot that nobody has answered. */
+export async function unansweredCallsOf(db: Db, botId: string): Promise<BotToolCall[]> {
+  return await db
+    .select()
+    .from(botToolCalls)
+    .where(and(eq(botToolCalls.botId, botId), eq(botToolCalls.status, "pending")));
 }
 
 /** What is still waiting on somebody, newest first: the workspace's open permission prompts. */

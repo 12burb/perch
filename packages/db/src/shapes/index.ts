@@ -370,6 +370,8 @@ export const messageBlockSchema = z.discriminatedUnion("type", [
       ...interactive,
       type: z.literal("approve_deny"),
       text: z.string(),
+      /** What a yes would do, exactly (ADR-0218): shown as it is written, and never as Markdown. */
+      detail: z.string().optional(),
       action: z.string().min(1),
       /**
        * The one person whose answer it waits for (ADR-0196): an agent asking to act on somebody's
@@ -611,7 +613,10 @@ const botMemorySchema = z
     window: z.number().int().min(1).max(200).optional(),
     /** Whether `remember` and `recall` do anything. */
     longTerm: z.boolean().optional(),
-    /** The model used to embed what it remembers; without one, recall matches on the words. */
+    /**
+     * The brain that embeds what it remembers, by name; the workspace's own for embedding without one.
+     * Where there is neither, recall matches on the words.
+     */
     embedModel: z.string().min(1).optional(),
   })
   .strict();
@@ -758,6 +763,8 @@ export const inboxPayloadSchema = z
   .object({
     title: z.string().max(200).optional(),
     body: z.string().max(1000).optional(),
+    /** What a yes would do, exactly, as the card in the chat has it. */
+    detail: z.string().optional(),
     url: z.string().max(2000).optional(),
   })
   .strict();

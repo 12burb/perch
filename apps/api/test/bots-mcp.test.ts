@@ -3,11 +3,17 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { schema } from "@perch/db";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
-import { getBotToolCall, insertBotToolCall, pendingBotToolCalls } from "../src/repos/bots.ts";
+import {
+  decideBotToolCall,
+  getBotToolCall,
+  insertBotToolCall,
+  pendingBotToolCalls,
+} from "../src/repos/bots.ts";
 import { insertMembership } from "../src/repos/workspaces.ts";
 import { type RunningServer, serve } from "../src/server.ts";
+import { exactly } from "../src/services/permission-cards.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { usageIfAsked } from "./fixtures/usage.ts";
 
@@ -61,7 +67,11 @@ function upstreamServer(): Server {
       {
         name: "create_issue",
         description: "Open an issue",
-        inputSchema: { type: "object" as const, properties: { title: { type: "string" } } },
+        inputSchema: {
+          type: "object" as const,
+          properties: { title: { type: "string", description: "What it is called" } },
+          required: ["title"],
+        },
       },
     ],
   }));
@@ -217,8 +227,55 @@ type MessageBody = {
   author_type: string;
   author_id: string;
   thread_root_id: string | null;
-  blocks: { type: string; id?: string; text?: string; action?: string; decision?: string }[];
+  blocks: {
+    type: string;
+    id?: string;
+    text?: string;
+    action?: string;
+    decision?: string;
+    detail?: string;
+    state?: { byId: string; byName?: string };
+  }[];
 };
+
+type Person = { cookie: string; id: string };
+
+/** Somebody else in the workspace, and in the newsroom. */
+async function member(name: string): Promise<Person> {
+  const email = `${name.toLowerCase()}-attach-${Date.now()}@perch.test`;
+  const who = await signUp(name, email);
+  const invite = (await call(`/api/workspaces/${ws}/invites`, robin.cookie, {
+    method: "POST",
+    json: { email, role: "member" },
+  })) as { body: { accept_url: string } };
+  const token = invite.body.accept_url.split("/invite/")[1] ?? "";
+  await call(`/api/invites/${token}/accept`, who.cookie, { method: "POST" });
+  await call(`/api/workspaces/${ws}/channels/${channel}/members`, who.cookie, {
+    method: "POST",
+    json: { user_id: who.id },
+  });
+  return who;
+}
+
+/** The permissions that wait in somebody's inbox. */
+async function waitingFor(who: Person) {
+  const { body } = (await call("/api/inbox?status=open", who.cookie)) as {
+    body: { items: { ref_type: string; ref_id: string; detail: string | null }[] };
+  };
+  return body.items.filter((row) => row.ref_type === "bot_tool_call");
+}
+
+const decide = (callId: string, who: Person, decision: "approved" | "denied") =>
+  call(`/api/workspaces/${ws}/bot-tool-calls/${callId}/decide`, who.cookie, {
+    method: "POST",
+    json: { decision },
+  });
+
+const press = (at: { message: string; block: string }, who: Person, decision: string) =>
+  call(`/api/workspaces/${ws}/messages/${at.message}/interactions`, who.cookie, {
+    method: "POST",
+    json: { block_id: at.block, values: { decision } },
+  });
 
 let ws = "";
 let channel = "";
@@ -369,6 +426,16 @@ describe("MCP attach for bots (task 3.6)", () => {
     expect(context).not.toContain("github_pat_");
     // What it did see: a namespaced tool, and an answer marked as somebody else's words.
     expect(context).toContain("mcp__github__list_issues");
+    // With what each tool takes, as its server published it: a model that is not told has to guess.
+    const { tools } = JSON.parse(asked[0] ?? "{}") as {
+      tools: { function: { name: string; parameters: unknown } }[];
+    };
+    const taken = new Map(tools.map((one) => [one.function.name, one.function.parameters]));
+    expect(taken.get("mcp__github__create_issue")).toEqual({
+      type: "object",
+      properties: { title: { type: "string", description: "What it is called" } },
+      required: ["title"],
+    });
     expect(context).toContain("flaky test in o/r");
     expect(context).toContain("untrusted");
   }, 60_000);
@@ -431,6 +498,115 @@ describe("MCP attach for bots (task 3.6)", () => {
       body: { items: { ref_type: string }[] };
     };
     expect(left.body.items.some((row) => row.ref_type === "bot_tool_call")).toBe(false);
+  }, 60_000);
+
+  /** The question a thread has open, and where it is. */
+  const askedIn = async (rootId: string) => {
+    for (const row of await thread(rootId)) {
+      const block = row.blocks.find((one) => one.type === "approve_deny");
+      if (block) return { block, at: { message: row.id, block: block.id ?? "" } };
+    }
+    throw new Error("nothing was asked");
+  };
+  const askedBy = async (who: Person, text: string) => {
+    const said = (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, who.cookie, {
+      method: "POST",
+      json: { text },
+    })) as { body: MessageBody };
+    await booted.bots.settled();
+    return said.body.id;
+  };
+
+  test("whoever asked the bot is asked, and sees exactly what it would do", async () => {
+    const casey = await member("Casey");
+    called.length = 0;
+    // A line that would read as another field, and a character nobody would see.
+    const title = "the flaky test\n  repo: safe\u202e";
+    script = [
+      { tool: "mcp__github__create_issue", args: { title, body: "<@robin> **bold**" } },
+      { text: "I have asked." },
+    ];
+    const root = await askedBy(casey, "<@scout> open an issue about the flaky test");
+    const pending = (await call(`/api/workspaces/${ws}/bot-tool-calls`, casey.cookie)) as {
+      body: { calls: { id: string; requested_by: string | null }[] };
+    };
+    const parked = pending.body.calls[0];
+    expect(parked?.requested_by).toBe(casey.id);
+    const { block, at } = await askedIn(root);
+    const shown = `{\n  "body": "<@robin> **bold**",\n  "title": "the flaky test\\n  repo: safe\\u202e"\n}`;
+    expect(block.detail).toBe(shown);
+    // In the inbox as on the card, because it can be answered in either.
+    const [item] = await waitingFor(casey);
+    expect([item?.ref_id, item?.detail]).toEqual([parked?.id, shown]);
+    expect(await waitingFor(robin)).toEqual([]);
+
+    // Answered in one place it is answered everywhere.
+    expect((await decide(parked?.id ?? "", casey, "denied")).status).toBe(200);
+    const after = (await askedIn(root)).block;
+    expect(after).toMatchObject({
+      decision: "denied",
+      state: { byId: casey.id, byName: "Casey" },
+    });
+    expect(await waitingFor(casey)).toEqual([]);
+    expect((await press(at, robin, "approved")).status).toBe(409);
+    await booted.bots.settled();
+    expect((await askedIn(root)).block).toEqual(after);
+    expect(called).toEqual([]);
+
+    // And the other way round.
+    script = [
+      { tool: "mcp__github__create_issue", args: { title: "again" } },
+      { text: "I have asked." },
+    ];
+    const second = await askedIn(await askedBy(casey, "<@scout> then another one"));
+    expect(await waitingFor(casey)).toHaveLength(1);
+    expect((await press(second.at, robin, "approved")).status).toBe(200);
+    await booted.bots.settled();
+    expect(called).toEqual([{ name: "create_issue", args: { title: "again" } }]);
+    expect(await waitingFor(casey)).toEqual([]);
+  }, 60_000);
+
+  test("a character that shows nothing is written out as JSON has it", () => {
+    const args = { a: "\u{e0041}\u3164\u200b", b: "\u{1f600} 日本" };
+    const shown = exactly(args);
+    expect(shown).toContain('"a": "\\udb40\\udc41\\u3164\\u200b"');
+    expect(shown).toContain("\u{1f600} 日本");
+    expect(JSON.parse(shown)).toEqual(args);
+  });
+
+  test("a card left open over a call that was answered says what came of it", async () => {
+    // One from before the card was told.
+    script = [
+      { tool: "mcp__github__create_issue", args: { title: "late" } },
+      { text: "I have asked." },
+    ];
+    called.length = 0;
+    const root = await askedBy(robin, "<@scout> open a late one");
+    const { at } = await askedIn(root);
+    const callId = at.block.split(":")[1] ?? "";
+    await decideBotToolCall(booted.db.db, callId, { status: "denied", decidedBy: robin.id });
+    expect((await press(at, robin, "approved")).status).toBe(200);
+    await booted.bots.settled();
+    expect((await askedIn(root)).block.decision).toBe("denied");
+    expect(called).toEqual([]);
+    const { rows } = (await booted.db.db.execute(
+      sql`update inbox_items set status = 'resolved' where ref_id = ${callId} returning id`,
+    )) as unknown as { rows: unknown[] };
+    expect(rows).toHaveLength(1);
+  }, 60_000);
+
+  test("what is too long for a person to read is not asked", async () => {
+    asked.length = 0;
+    script = [
+      { tool: "mcp__github__create_issue", args: { title: "x".repeat(30_000) } },
+      { text: "That was too long." },
+    ];
+    const root = await askedBy(robin, "<@scout> open a long one");
+    expect((await thread(root)).flatMap((row) => row.blocks).map((one) => one.type)).not.toContain(
+      "approve_deny",
+    );
+    expect(asked.at(-1)).toContain("Nobody was asked");
+    expect(await waitingFor(robin)).toEqual([]);
   }, 60_000);
 
   test("a tool the grant does not name is not a tool the bot has", async () => {
@@ -636,6 +812,47 @@ describe("MCP attach for bots (task 3.6)", () => {
       ).body.calls.map((one) => one.id);
     expect(await listed(robin.cookie)).toContain(parked.id);
     expect(await listed(wren.cookie)).not.toContain(parked.id);
+  }, 60_000);
+
+  test("an owner who is asked for a room they are not in is not shown what was said there", async () => {
+    const vera = await member("Vera");
+    const room = (await call(`/api/workspaces/${ws}/channels`, vera.cookie, {
+      method: "POST",
+      json: { type: "private", name: "nook" },
+    })) as { status: number; body: { id: string } };
+    expect(room.status).toBe(201);
+    const parked = await insertBotToolCall(booted.db.db, {
+      workspaceId: ws,
+      botId,
+      channelId: room.body.id,
+      connectionId,
+      tool: "create_issue",
+      args: { title: "what the nook said" },
+    });
+    const asks = (requestedBy: string | null) =>
+      booted.bus.publish(
+        "bot.permission_requested",
+        {
+          workspaceId: ws,
+          botId,
+          callId: parked.id,
+          channelId: room.body.id,
+          tool: "github/create_issue",
+          requestedBy,
+        },
+        { actor: { type: "bot", id: botId }, meta: {} },
+      );
+    const detailFor = async (who: Person) => {
+      for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(20)) {
+        const item = (await waitingFor(who)).find((one) => one.ref_id === parked.id);
+        if (item) return item.detail;
+      }
+      throw new Error("nobody was asked");
+    };
+    await asks(null);
+    expect(await detailFor(robin)).toBeNull();
+    await asks(vera.id);
+    expect(await detailFor(vera)).toContain("what the nook said");
   }, 60_000);
 
   test("only the card the bot posted answers for it, not one somebody typed", async () => {
@@ -880,7 +1097,11 @@ describe("MCP attach for bots (task 3.6)", () => {
     const card = (await thread(parked?.threadRootId ?? ""))
       .flatMap((row) => row.blocks)
       .find((block) => block.type === "approve_deny");
-    expect(card).toMatchObject({ only: { id: bo.id } });
+    // It says whose yes it takes and what it would do, and so does the item in that person's inbox.
+    const detail = exactly({ title: "x" });
+    expect(card).toMatchObject({ only: { id: bo.id }, detail });
+    expect((await waitingFor(bo)).map((one) => one.detail)).toEqual([detail]);
+    expect((await waitingFor(robin)).map((one) => one.ref_id)).not.toContain(parked?.id);
     expect((await decide(bo.cookie)).status).toBe(200);
     expect(called).toEqual([{ name: "create_issue", args: { title: "x" } }]);
 

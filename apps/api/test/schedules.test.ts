@@ -20,6 +20,7 @@ let ws = "";
 let cookie = "";
 let channelId = "";
 let botId = "";
+let modelCalls = 0;
 
 beforeAll(async () => {
   model = Bun.serve({
@@ -27,6 +28,7 @@ beforeAll(async () => {
     async fetch(request) {
       const url = new URL(request.url);
       if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "stub-1" }] });
+      modelCalls += 1;
       const body = await request.json();
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -98,6 +100,7 @@ type Schedule = {
   next_run_at: string | null;
   last_run_at: string | null;
   last_status: string | null;
+  last_error: string | null;
 };
 type MessageRow = { author_type: string; blocks: { text?: string }[] };
 
@@ -259,6 +262,156 @@ describe("a bot that wakes up on a timer (task 3.5)", () => {
         }
       ).body.messages.length,
     ).toBe(after);
+  }, 60_000);
+
+  const room = async (name: string) =>
+    (
+      (await call(`/api/workspaces/${ws}/channels`, {
+        method: "POST",
+        json: { type: "public", name },
+      })) as { body: Id }
+    ).body.id;
+  /** What was said in a channel, the threads aside. */
+  const saidIn = async (channel: string) =>
+    (
+      (await call(`/api/workspaces/${ws}/channels/${channel}/messages`)) as {
+        body: { messages: MessageRow[] };
+      }
+    ).body.messages.length;
+  const failures = async () =>
+    (
+      (await call("/api/inbox?status=open&kind=bot_failure")) as {
+        body: { items: { title: string; body: string }[] };
+      }
+    ).body.items.map((item) => item.body);
+  const botWith = async (handle: string, triggers: unknown[], rooms: string[]) => {
+    const made = (await call(`/api/workspaces/${ws}/bots`, {
+      method: "POST",
+      json: {
+        handle,
+        name: handle,
+        visibility: "workspace",
+        spec: { brain: { profile: "Nest brain" }, triggers, tools: [] },
+      },
+    })) as { status: number; text: string; body: Id };
+    expect(made.status, made.text).toBe(201);
+    for (const channel_id of rooms) {
+      await call(`/api/workspaces/${ws}/bots/${made.body.id}/install`, {
+        method: "POST",
+        json: { channel_id },
+      });
+    }
+    return made.body.id;
+  };
+  const fire = async (bot: string) => {
+    await booted.bots.runScheduled({ botId: bot, index: 0 });
+    await booted.bots.settled();
+  };
+
+  test("it posts in the channel it names or nowhere, and its owner hears why", async () => {
+    const standup = await room("standup");
+    const lobby = await room("lobby");
+    const cron = "0 8 * * 1-5";
+    const bot = await botWith(
+      "morning",
+      [{ on: "schedule", cron, prompt: "good morning", channel: "standup" }],
+      [lobby, standup],
+    );
+    await fire(bot);
+    expect([await saidIn(standup), await saidIn(lobby)]).toEqual([1, 0]);
+
+    // Taken out of the channel: not in another one, and no model is asked.
+    const before = modelCalls;
+    await call(`/api/workspaces/${ws}/bots/${bot}/install/${standup}`, { method: "DELETE" });
+    await fire(bot);
+    await fire(bot);
+    expect([await saidIn(standup), await saidIn(lobby)]).toEqual([1, 0]);
+    const [row] = (
+      (await call(`/api/workspaces/${ws}/bots/${bot}/schedules`)) as {
+        body: { schedules: Schedule[] };
+      }
+    ).body.schedules;
+    expect(row).toMatchObject({
+      last_status: "refused",
+      last_error: "it is not in #standup, where this schedule posts",
+    });
+    // Once, and not every morning.
+    expect(await failures()).toEqual(["it is not in #standup, where this schedule posts"]);
+
+    // And an archive is not written in.
+    await call(`/api/workspaces/${ws}/bots/${bot}/install`, {
+      method: "POST",
+      json: { channel_id: standup },
+    });
+    const archived = await call(`/api/workspaces/${ws}/channels/${standup}`, {
+      method: "PATCH",
+      json: { archived: true },
+    });
+    expect(archived.status, archived.text).toBe(200);
+    await fire(bot);
+    expect([await saidIn(standup), await saidIn(lobby)]).toEqual([1, 0]);
+    expect(await failures()).toContain("#standup is archived");
+    expect(modelCalls).toBe(before);
+  }, 60_000);
+
+  test("one of two at the same hour that has lost its channel is told of once as well", async () => {
+    const [kept, lost] = [await room("kept"), await room("lost")];
+    const at = { on: "schedule", cron: "0 6 * * *", prompt: "good morning" };
+    const bot = await botWith(
+      "both",
+      [
+        { ...at, channel: "kept" },
+        { ...at, channel: "lost" },
+      ],
+      [kept],
+    );
+    const morning = async () => {
+      for (const index of [0, 1]) await booted.bots.runScheduled({ botId: bot, index });
+      await booted.bots.settled();
+    };
+    const told = async () => (await failures()).filter((why) => why.includes("#lost")).length;
+    await morning();
+    await morning();
+    expect([await saidIn(kept), await saidIn(lost), await told()]).toEqual([2, 0, 1]);
+    // It is news again once it had worked in between.
+    await call(`/api/workspaces/${ws}/bots/${bot}/install`, {
+      method: "POST",
+      json: { channel_id: lost },
+    });
+    await morning();
+    await call(`/api/workspaces/${ws}/bots/${bot}/install/${lost}`, { method: "DELETE" });
+    await morning();
+    expect([await saidIn(kept), await saidIn(lost), await told()]).toEqual([4, 1, 2]);
+  }, 60_000);
+
+  test("one that names no channel posts in the first it was put in, and not in a chat", async () => {
+    const triggers = [{ on: "schedule", cron: "0 7 * * *", prompt: "good morning" }];
+    const bot = await botWith("early", triggers, []);
+    const dm = (await call(`/api/workspaces/${ws}/bots/${bot}/dm`, {
+      method: "POST",
+      json: {},
+    })) as { body: { channel_id: string } };
+    const [first, second] = [await room("first"), await room("second")];
+    for (const channel_id of [first, second]) {
+      await call(`/api/workspaces/${ws}/bots/${bot}/install`, {
+        method: "POST",
+        json: { channel_id },
+      });
+    }
+    const posted = async () => [
+      await saidIn(dm.body.channel_id),
+      await saidIn(first),
+      await saidIn(second),
+    ];
+    await fire(bot);
+    expect(await posted()).toEqual([0, 1, 0]);
+    // The first it is still in, once that one is an archive.
+    await call(`/api/workspaces/${ws}/channels/${first}`, {
+      method: "PATCH",
+      json: { archived: true },
+    });
+    await fire(bot);
+    expect(await posted()).toEqual([0, 1, 1]);
   }, 60_000);
 
   test("a zone this machine has never heard of is refused where it was written", async () => {

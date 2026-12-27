@@ -520,6 +520,8 @@ describe("the ACP adapter (task 1.9)", () => {
     const permission = first[4] as Extract<EngineEvent, { type: "permission" }>;
     expect(permission.id).toMatch(/^p1-/);
     expect(permission.tool).toBe("Edit notes.txt");
+    // What it would do, which this agent said when it announced the call.
+    expect(JSON.stringify(permission.args)).toContain("notes.txt");
     // A wrong id is refused; a round already running is refused.
     await expect(
       manager.permission({ ...ctx, session_id: id, permission_id: "nope", answer: "allow" }),

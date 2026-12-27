@@ -11,6 +11,7 @@ import "../i18n/inbox.ts";
 import { useId, useState } from "react";
 import { t } from "../i18n/index.ts";
 import { EmptyState } from "../shell/empty-state.tsx";
+import { Exactly } from "./exactly.tsx";
 import { Badge, Button } from "./primitives.tsx";
 
 export type InboxKind =
@@ -29,6 +30,8 @@ export type InboxRow = {
   kind: InboxKind;
   title: string;
   body: string;
+  /** For a permission, exactly what a yes would do. */
+  detail?: string | null | undefined;
   /** Where to go to deal with it, when there is somewhere. */
   url: string | null;
   status: "open" | "snoozed" | "resolved";
@@ -173,6 +176,7 @@ export function InboxList(props: InboxListProps) {
                 </label>
               </div>
               <p className="text-sm break-words text-fg-muted">{row.body}</p>
+              {row.detail ? <Exactly label={t("inbox.wouldDo")} text={row.detail} /> : null}
               {row.status === "snoozed" && row.snoozedUntil ? (
                 <p className="text-sm text-fg-subtle">
                   {t("inbox.snoozedUntil", { when: new Date(row.snoozedUntil).toLocaleString() })}

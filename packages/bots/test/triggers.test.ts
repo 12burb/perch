@@ -3,11 +3,13 @@ import type { BotSpec } from "@perch/db";
 import { loadPatternEngine } from "../src/sandbox.ts";
 import {
   firesOn,
+  handlesIn,
   inScope,
   matchesKeyword,
   names,
   patternProblem,
   schedules,
+  withoutHandles,
 } from "../src/triggers.ts";
 
 /** Task 2.6: what sets a bot off (spec §5.3 "Triggers"). */
@@ -52,6 +54,32 @@ describe("triggers (task 2.6)", () => {
     expect(names("morning @Wren", "wren")).toBe(true);
     expect(names("an email@wren.example is not one", "wren")).toBe(false);
     expect(names("<@robin> knows", "wren")).toBe(false);
+  });
+
+  test("a handle is heard at the end of a sentence, in quotes and in Markdown", () => {
+    for (const text of [
+      "thanks @wren.",
+      "**@wren** hi",
+      '"@wren" first',
+      "_@wren_ then",
+      "is it @wren...",
+    ]) {
+      expect(names(text, "wren"), text).toBe(true);
+    }
+    // A handle may end in one of those itself, so both readings are heard.
+    expect(handlesIn("ask @wren_. and @robin")).toEqual(["wren_.", "wren", "robin"]);
+    expect(names("ask @wren_", "wren_")).toBe(true);
+    expect(names("ask @wren.b.", "wren.b")).toBe(true);
+    expect(names("wren@wren.example", "wren")).toBe(false);
+    // Pasted code: a package is not somebody.
+    expect(handlesIn('import { up } from "@wren/nest"; // npm i @wren/nest')).toEqual([]);
+    expect(names("either of @wren/@robin", "wren")).toBe(true);
+  });
+
+  test("what was asked is left when the handles are out of it", () => {
+    expect(withoutHandles("<@wren> add a toggle, @robin.")).toBe("add a toggle,");
+    expect(withoutHandles('**@wren** and "@robin" fix it')).toBe("and fix it");
+    expect(withoutHandles("mail wren@wren.example")).toBe("mail wren@wren.example");
   });
 
   test("a conversation is with a person: what another bot says in it is not one", () => {

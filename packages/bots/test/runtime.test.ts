@@ -345,6 +345,17 @@ describe("what a run used is what it is charged for", () => {
     return { ...outcome, ...written };
   }
 
+  test("what each step says is a paragraph of its own", async () => {
+    const [start, ...calls] = looksItUp;
+    const model = scripted([
+      [start as Part, ...says("Let me check."), { type: "text-end", id: "0" }, ...calls],
+      [...says("- twigs"), { type: "text-end", id: "0" }, ends("stop", tokens(10, 10))],
+    ]);
+    const { result, finished } = await run(model);
+    expect(result?.steps).toBe(2);
+    expect(finished).toBe("Let me check.\n\n- twigs");
+  });
+
   test("a provider that fails half-way fails the run, with what its steps had used", async () => {
     const { error, finished } = await run(
       scripted([

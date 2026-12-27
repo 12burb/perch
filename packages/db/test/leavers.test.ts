@@ -60,10 +60,16 @@ describe("people who had left before leaving meant leaving", () => {
       { id: elsewhere, workspaceId: other, type: "private", name: "payroll" },
     ]);
     const bot = newId();
+    // One that was deleted, whose seat was left behind until migration 0045.
+    const deleted = newId();
+    await handle.db.execute(sql`
+      insert into bots (id, workspace_id, owner_id, handle, name)
+      values (${bot}, ${nest}, ${ada}, 'scout', 'Scout')`);
     await handle.db.insert(schema.channelMembers).values([
       { channelId: payroll, memberType: "user", memberId: ada },
       { channelId: payroll, memberType: "user", memberId: bo },
       { channelId: payroll, memberType: "bot", memberId: bot },
+      { channelId: payroll, memberType: "bot", memberId: deleted },
       { channelId: elsewhere, memberType: "user", memberId: bo },
     ]);
     await handle.db.insert(schema.runners).values([

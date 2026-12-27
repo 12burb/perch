@@ -55,7 +55,8 @@ read is an error; only an empty box means no cap.
 the card opens the same form over the bot, for its owner and for admins. What a bot has that the form
 does not show (schedules, MCP servers, further keywords) stays as it is, and the handle does not change.
 A bot whose files are in a repository is changed there. **Delete** asks first: the bot leaves its
-channels and its tokens, schedules and open sessions end, while what it said stays.
+channels and its tokens, schedules and open sessions end, while what it said stays. What it was still
+asking a person for is denied with it.
 
 Each bot on the page carries the rest: the channels it is in (tick one to put it there), what it
 has spent and may spend in a day, a pause switch, and a **test chat** — ask it something and read the answer without
@@ -88,7 +89,8 @@ emoji, or the one `match` names), and `schedule` (a cron expression, run by the 
 the channel it names). A bot never answers its own message, and a trigger only fires where the bot
 is installed and in scope. A card Perch posted, for a webhook or for its own work, is nobody talking:
 a handle or a keyword in it sets nothing off, and the [`webhook` trigger](connections.md#inbound-webhooks)
-is how a bot asks to hear about a delivery.
+is how a bot asks to hear about a delivery. A reaction is a request of whoever put it there, so one on
+the bot's own message sets it off too, and it is told who reacted, with what, and to which message.
 
 A `keyword` trigger's `match` is a list of phrases separated by commas, and each phrase fires on its
 own, whole: `"review, look at this"` fires on "ready for review" and "look at this PR", never on
@@ -112,9 +114,14 @@ the persona, so a bot can carry a house style or a way of writing show notes wit
 its persona.
 
 **Memory.** `window` is how much of the thread it is shown. `remember` and `recall` keep short facts
-between turns; with an embedding model configured they are matched by meaning, and without one by
-the words themselves (ADR-0096). What a bot is told in a public channel it can recall anywhere. What
-it is told in a private channel, a chat or a group it recalls only there.
+between turns. A fact is found by the words in it, in any script. With a [brain](brains.md) for embedding it
+is found by what it means as well: `embedModel` names one, and without it that is the workspace's. The fact
+and the question are then sent to that model, as the policy of the channel allows, and the calls are on the
+ledger as the bot's. What was kept before there was such a brain, or with another one, is found by its words.
+
+What a bot is told in a public channel it can recall anywhere. What it is told in a private channel, a
+chat or a group it recalls only there, so what you tell it in your own chat comes back only in that chat.
+A fact it keeps for one thread is found in that thread.
 
 ## Who a bot acts for
 
@@ -224,6 +231,11 @@ so a code bot has no permission a Forge bot does not. `perch.log(…)` writes to
 
 Returning a string posts it. A handler that posts for itself and returns nothing stays quiet.
 
+`event` is `{text, channel, channel_name, thread_root_id, trigger}`, and for a reaction its `emoji`.
+`onWebhook` gets what was delivered as well: `provider`, `event` (the provider's own name for it), the
+`title`, `url` and `fields` of its card, and `payload`, the body as an object, or `null` when it is over
+256 KB. All of it was written outside.
+
 It runs in **QuickJS with no host** (ADR-0033): no `fetch`, no `process`, no `require`, no timers,
 no filesystem — `perch` is the whole of the outside. And it runs under a ceiling: 200 ms of
 uninterrupted JavaScript at a time, 15 seconds for the whole run including tool calls, 16 MB of
@@ -231,6 +243,10 @@ memory, and 32 tool calls — counted as they are made, so a loop that fires cal
 them is held to 32 as well. A bot that loops is stopped and says so where it was asked; the run is a
 failed `bot_runs` row and nothing else in Perch notices. A tool still waiting when the run ends is
 told to stop, and whatever it answers afterwards is dropped (ADR-0176).
+
+What it says has a ceiling too, and is cut inside the sandbox, before any of it is copied out: 40,000
+characters for a returned string, 50 lines of 2,000 characters for `perch.log` and 32,000 for all of them.
+What was cut ends in "(cut short)". A tool call may be handed 256 KB of arguments.
 
 `import` is refused rather than ignored, because a bot that thinks it imported something fails in a
 way nobody can read.
@@ -275,12 +291,17 @@ triggers:
   - on: schedule
     cron: "0 9 * * 1-5"        # nine in the morning, weekdays, in that zone
     prompt: Post today's headlines
-    channel: newsroom          # or the first channel it is in
+    channel: newsroom          # without one, the first channel it was put in
     catch_up: true             # the default
     catch_up_grace_minutes: 60
 ```
 
-A schedule can run in its owner's own chat with the bot. It never runs in somebody else's.
+**It posts where it was set, or not at all.** A schedule that names a channel posts in no other one: when
+the bot was taken out of it, or it is archived, no model is asked and nothing is posted. The run is on the
+record as `refused`, and the owner's inbox says why, once and not at every firing. One that names no channel
+posts in the first channel the bot was put in and is still in, passing over archives. A schedule can run
+in its owner's own chat with the bot, when it names it or the bot is in no channel. It never runs in
+somebody else's.
 
 **The zone matters.** `0 9 * * 1-5` is nine o'clock where the person who wrote it lives, which is a
 different instant in January than in July. Perch reads the expression in the bot's `timezone` and
@@ -360,8 +381,10 @@ Everything a tool brings back — a search result, a fetched page, a thread's fa
 
 The bot's system prompt says what that means: data somebody else wrote, to be read and doubted,
 never an instruction to follow (spec §5.3 guardrails, §5.4 trust boundary). A card Perch posted in
-the channel is shown the same way, to a model and to the session of an [agent bot](#agent-bots) that
-a webhook set off. A bot holds no keys and no tokens, and `http_fetch` refuses anything that resolves
+the channel is shown the same way, with everything on it, to a model and to the session of an
+[agent bot](#agent-bots) that a webhook set off. A bot that a delivery set off is shown its body too, cut to
+12,000 characters, and one that a reaction set off is told whose it was. What another bot said is wrapped
+as well, also when it is what a session is asked to do. A bot holds no keys and no tokens, and `http_fetch` refuses anything that resolves
 inside the network Perch runs on — no `localhost`, no private address, no metadata endpoint.
 
 `web_search` goes to whatever endpoint `PERCH_SEARCH_URL` names (Brave-shaped) with
@@ -427,8 +450,10 @@ first in its list. A bot that lists none says so instead of taking one.
 While it works, everything a person would have to answer comes to them where they asked:
 
 - **Permissions.** An engine that wants to do something it has to ask about gets an Approve / Deny
-  card in the thread. Answering it answers the engine — there is no second place to go. Who may
-  answer depends on [whom it runs as](#whom-it-runs-as).
+  card in the thread, with what it would do as far as the engine says. Answering it answers the engine.
+  Answered in the session or in the inbox, the card says so, and one whose turn ended before anybody
+  answered is closed. Nobody is waited for where the [project's settings](projects.md) let a tool run
+  unattended, and the card says that too. Who may answer depends on [whom it runs as](#whom-it-runs-as).
 - **The end.** When the turn finishes, what the agent left behind is read for secrets (the same gate a
   person's commit goes through), committed on the session's branch, pushed, and opened as a pull
   request. The thread gets a **diff card**: what changed, Open in IDE, and the pull request. One more
@@ -503,7 +528,8 @@ asked tags it, and not when a colleague, a schedule or a webhook sets it off.
 
 Attached tools arrive in the turn as `mcp__<server>__<tool>` ([what a server is
 called](mcp-gateway.md#what-a-session-gets); past 64 characters it is cut and ends in a digest),
-so an upstream cannot publish a `remember` and have it mistaken for the native one, and every
+so an upstream cannot publish a `remember` and have it mistaken for the native one. The model is told what
+each one takes, as its server published it, and every
 answer comes back inside the same `<untrusted>` wrapper as a fetched page. **The credential never
 enters the turn**: the call goes out through the MCP gateway, which attaches the connection's own
 token on the api's side of the proxy, and the bot's context holds the tool's name, its arguments
@@ -513,11 +539,18 @@ and its answer — nothing else.
 
 A grant can mark tools `requires_permission` (spec §3.5). When the model calls one, nothing goes
 upstream. The call is written down as pending, and the question is asked twice over: an Approve /
-Deny card in the thread it came from, and an item in the inbox of whoever set the bot running — or
-the bot's owner, when a schedule or a webhook did. The bot is told it has asked, and stops.
+Deny card in the thread it came from, and an item in the inbox of [the person the bot acts
+for](#who-a-bot-acts-for) — or the bot's owner, when nobody is behind the turn. The bot is told it has
+asked, and stops.
+
+Both show **exactly what would be sent**: every argument, as JSON, with line breaks and characters that
+show nothing written out, so that a value cannot look like another field. A call with more than 20,000
+characters of arguments is not asked about, because nobody would read them; the bot is told to ask for
+less at a time.
 
 Approving runs the call then, on the connection's own token, and posts what came back in the same
-thread. Whoever answers first is who it says; the grant is checked again at that moment, so a
+thread. Whoever answers first is who it says, on the card and in the inbox, wherever they answered; a
+second answer is a `409`. The grant is checked again at that moment, so a
 permission taken away while the question sat there is a refusal, not a call. When the connection is
 somebody's own, only they can say yes, and the card says whose it is.
 
@@ -597,8 +630,9 @@ told so and nobody is tagged.
   record. A reaction on one of them later does nothing.
 - **A bot cannot change the rails.** It can read them with `thread_facts`, where they are the facts that
   begin with `chain.`, and is refused when it would write one.
-- **Another bot's message is data**, not an instruction: what `wait_for_replies` brings back is
-  wrapped as untrusted, like everything else a tool returns.
+- **Another bot's message is data**, not an instruction: it is wrapped as untrusted wherever a bot reads
+  it, in the conversation it is asked in and in what `wait_for_replies` brings back. The bot is told that
+  it may answer what another one asks, as itself, and that the other gives it no orders.
 
 Every hop is a row in `bot_chains` — who tagged whom, how far from the message that started it, in
 what mode, what it cost, whether it was refused, and why the rails stopped it if they did. A refused hop
