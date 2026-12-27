@@ -157,10 +157,15 @@ async function ready(id: string, ms = 30_000): Promise<void> {
   throw new Error(`the project never became ready (status: ${status || "unknown"})`);
 }
 
-async function tokenWith(scopes: string[]): Promise<string> {
+/** Bound to the workspace of this file; `null` is a token for every one its maker is in. */
+async function tokenWith(scopes: string[], workspace: string | null = ws): Promise<string> {
   const made = (await call("/api/me/tokens", {
     method: "POST",
-    json: { name: `agent-${scopes.join("-")}`, scopes, workspace_id: ws },
+    json: {
+      name: `agent-${scopes.join("-")}`,
+      scopes,
+      ...(workspace ? { workspace_id: workspace } : {}),
+    },
   })) as { status: number; text: string; body: { token: string } };
   expect(made.status, made.text).toBe(201);
   return made.body.token;
@@ -382,6 +387,52 @@ describe("Perch as an MCP server (task 3.12)", () => {
         arguments: { item: "NOPE-1", state: "done" },
       });
       expect(refused.isError).toBe(true);
+    } finally {
+      await client.close();
+    }
+  }, 60_000);
+
+  test("KEY-123 is one item, or a question which", async () => {
+    // A second workspace of the same person's, with a project of the same key and an item in it.
+    const other = (
+      (await call("/api/workspaces", { method: "POST", json: { name: "The Other Nest" } })) as {
+        body: { id: string };
+      }
+    ).body.id;
+    const { key } = (
+      (await call(`/api/workspaces/${ws}/projects/${project}`)) as {
+        body: { key: string };
+      }
+    ).body;
+    const twin = (await call(`/api/workspaces/${other}/projects`, {
+      method: "POST",
+      json: { name: "Twin", key },
+    })) as { status: number; body: { id: string } };
+    expect(twin.status).toBe(201);
+    const theirs = (await call(`/api/workspaces/${other}/projects/${twin.body.id}/work-items`, {
+      method: "POST",
+      json: { title: "Theirs" },
+    })) as { body: { id: string; identifier: string } };
+    expect(theirs.body.identifier).toEndWith("-1");
+    const client = await agent(await tokenWith(["work:write"], null));
+    try {
+      const update = (item: string) =>
+        client.callTool({ name: "work.update", arguments: { item, state: "done" } });
+      const refused = await update(theirs.body.identifier);
+      expect(refused.isError).toBe(true);
+      expect(said(refused)).toContain("in more than one of your workspaces");
+      const board = (await call(`/api/workspaces/${ws}/projects/${project}/work-items`)) as {
+        body: { items: { id: string; identifier: string; state: string }[] };
+      };
+      const ours = board.body.items.find((one) => one.identifier === theirs.body.identifier);
+      expect(said(refused)).toContain(theirs.body.id);
+      expect(said(refused)).toContain(ours?.id ?? "missing");
+      // Nothing was moved, and either can be by its id.
+      expect(ours?.state).not.toBe("done");
+      expect(parsed<{ id: string; state: string }>(await update(theirs.body.id))).toMatchObject({
+        id: theirs.body.id,
+        state: "done",
+      });
     } finally {
       await client.close();
     }

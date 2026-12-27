@@ -626,10 +626,20 @@ describe("cycles, modules, views and intake (task 3.26)", () => {
     const two = await add("Refill the feeder", { cycle_id: cycle.id, estimate: 2 });
     const three = await add("Paint the feeder", { cycle_id: cycle.id, estimate: 5 });
     // One of them was done by an agent, which is what throughput is about.
-    await call(`/api/work-items/${one.id}`, {
+    const bot = (await call(`/api/workspaces/${ws}/bots`, {
+      method: "POST",
+      json: {
+        handle: "feeder",
+        name: "Feeder",
+        visibility: "workspace",
+        spec: { persona: "You feed things.", triggers: [], tools: [] },
+      },
+    })) as { body: { id: string } };
+    const given = await call(`/api/work-items/${one.id}`, {
       method: "PATCH",
-      json: { assignee: { type: "bot", id: userId } },
+      json: { assignee: { type: "bot", id: bot.body.id } },
     });
+    expect(given.status).toBe(200);
     await finish(one.id);
     await finish(two.id);
 

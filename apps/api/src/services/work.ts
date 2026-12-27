@@ -47,6 +47,7 @@ import {
   workItemForSession,
 } from "../repos/work.ts";
 import type { KeptWork } from "./keep-work.ts";
+import { isHere } from "./model-gateway.ts";
 import type { SessionService } from "./sessions.ts";
 
 export type WorkDeps = {
@@ -299,6 +300,7 @@ export class WorkService {
     const description = described({ text: "" }, { description: input.description ?? "" });
     // Before there is an item: one that is refused has not been made.
     const planned = await this.plan(input.project.id, null, input);
+    await this.requireAssignee(input.project.workspaceId, input.assignee);
     const item = await insertWorkItem(this.db, {
       workspaceId: input.project.workspaceId,
       projectId: input.project.id,
@@ -398,6 +400,16 @@ export class WorkService {
     return { values, changes };
   }
 
+  /** Whoever is to do it is in the workspace: a person who is a member, or a bot of its own. */
+  private async requireAssignee(
+    workspaceId: string,
+    assignee: { type: "user" | "bot"; id: string } | null | undefined,
+  ): Promise<void> {
+    if (assignee && !(await isHere(this.db, workspaceId, assignee))) {
+      throw PerchError.notFound("assignee");
+    }
+  }
+
   private async cycleOf(projectId: string, id: string): Promise<void> {
     const cycle = await getCycle(this.db, id);
     if (!cycle || cycle.projectId !== projectId) throw PerchError.notFound("cycle");
@@ -462,6 +474,7 @@ export class WorkService {
       patch.assignee !== undefined &&
       (patch.assignee?.type !== item.assigneeType || patch.assignee?.id !== item.assigneeId);
     if (reassigned) {
+      await this.requireAssignee(item.workspaceId, patch.assignee);
       values.assigneeType = patch.assignee?.type ?? null;
       values.assigneeId = patch.assignee?.id ?? null;
       changes.push("assignee");
@@ -756,21 +769,23 @@ export class WorkService {
   }
 
   /**
-   * The item a person or an agent named as `KEY-123` (spec §7.8). The key belongs to a project, so
-   * this looks in the workspaces the caller may act in and nowhere else.
+   * What a person or an agent may mean by `KEY-123` (spec §7.8). The key belongs to a project, so
+   * this looks in the workspaces the caller may act in and nowhere else. A key is one project's in a
+   * workspace only, so in several there can be several items.
    */
   async byIdentifier(
     workspaceIds: string[],
     projectKey: string,
     number: number,
-  ): Promise<WorkItem | null> {
+  ): Promise<WorkItem[]> {
+    const found: WorkItem[] = [];
     for (const workspaceId of workspaceIds) {
       const project = await findProjectByKey(this.db, workspaceId, projectKey);
       if (!project) continue;
       const item = await workItemByNumber(this.db, project.id, number);
-      if (item) return item;
+      if (item) found.push(item);
     }
-    return null;
+    return found;
   }
 
   /**

@@ -796,7 +796,8 @@ export class RaceService {
       return;
     }
     const root = await getMessage(this.db, given.threadRootId);
-    if (!root) return;
+    // An item from before its thread was looked at when it was made may name any message there is.
+    if (!root || root.workspaceId !== race.workspaceId) return;
     const card = await postCard(
       this.cards,
       {

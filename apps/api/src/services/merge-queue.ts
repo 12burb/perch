@@ -744,7 +744,8 @@ export class MergeQueueService {
       return;
     }
     const root = await getMessage(this.db, entry.threadRootId);
-    if (!root) return;
+    // An item from before its thread was looked at when it was made may name any message there is.
+    if (!root || root.workspaceId !== entry.workspaceId) return;
     const card = await postCard(
       this.cards,
       {
