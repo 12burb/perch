@@ -5,6 +5,7 @@ import { useState } from "react";
 import { shownRows } from "../lib/paged.ts";
 import { botsQuery } from "../lib/queries.ts";
 import { AppLink } from "./app-link.tsx";
+import { Loaded } from "./loaded.tsx";
 
 const LINK = "text-sm text-accent underline-offset-2 hover:underline";
 
@@ -18,15 +19,10 @@ export default function BotsTab(props: { workspaceId: string; workspaceSlug: str
   const [pages, setPages] = useState(1);
   const forge = `/${props.workspaceSlug}/settings#bots-heading`;
   if (!bots.data) {
-    return bots.isError ? (
-      <div role="alert" className="flex flex-wrap items-center gap-2 p-4 text-sm text-danger">
-        <span>{t("forge.notLoaded")}</span>
-        <Button size="sm" onClick={() => void bots.refetch()}>
-          {t("common.retry")}
-        </Button>
-      </div>
-    ) : (
-      <p className="p-4 text-sm text-fg-subtle">{t("common.loading")}</p>
+    return (
+      <Loaded query={bots} className="p-4">
+        {() => null}
+      </Loaded>
     );
   }
   const shown = shownRows(bots.data, pages);

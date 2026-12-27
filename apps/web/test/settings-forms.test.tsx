@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { AuditSection } from "../src/components/audit-section.tsx";
 import { PolicySection } from "../src/components/policy-section.tsx";
+import { Tokens } from "../src/components/tokens-section.tsx";
 import { UsageSection } from "../src/components/usage-section.tsx";
 import { api } from "../src/lib/api.ts";
 import {
@@ -210,5 +211,17 @@ test("clearing how long the log is kept is not keeping it for ever", async () =>
   await submit(page, 0, { days: "0" });
   expect(patch.mock.calls[0]?.[1]).toEqual({ body: { audit_retention_days: 0 } } as never);
   await settled(queries);
+  await page.unmount();
+});
+
+test("a token that may do nothing is not made, and the form says what is missing", async () => {
+  const post = spyOn(api, "POST");
+  const queries = client();
+  queries.setQueryData(["tokens"], []);
+  const page = await show(queries, <Tokens />);
+  await submit(page, 0, { name: "ci" });
+  expect(post).not.toHaveBeenCalled();
+  expect(page.text()).toContain("Tick at least one thing");
+  post.mockRestore();
   await page.unmount();
 });

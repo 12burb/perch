@@ -13,6 +13,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { useConfirm } from "../components/confirm.tsx";
+import { Loaded } from "../components/loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import {
   cyclesQuery,
@@ -94,7 +96,8 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
   const search = useWorkSearch();
   const { setPanel, shell } = useAppShell();
   const mobile = useIsMobile();
-  const projects = useQuery(projectsQuery(props.workspaceId)).data ?? [];
+  const listed = useQuery(projectsQuery(props.workspaceId));
+  const projects = listed.data ?? [];
   const chosen = search.project || projects[0]?.id || "";
   const layout = layoutOf(search.layout);
   useLiveBoard(props.workspaceId, chosen);
@@ -162,6 +165,8 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
     },
   });
 
+  const { ask, question } = useConfirm();
+
   // The item somebody opened goes in the shell's panel, which is where §4 puts it. Memoised on
   // what it draws, so the effect below runs when the item changes and not on every render.
   const { data: item, error: missing } = opened;
@@ -213,17 +218,22 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
 
   if (projects.length === 0) {
     return (
-      <EmptyState
-        icon={<SquareKanban className="size-8" aria-hidden="true" />}
-        title={t("shell.work.emptyTitle")}
-        hint={t("shell.work.emptyHint")}
-      />
+      <Loaded query={listed} className="p-4">
+        {() => (
+          <EmptyState
+            icon={<SquareKanban className="size-8" aria-hidden="true" />}
+            title={t("shell.work.emptyTitle")}
+            hint={t("shell.work.emptyHint")}
+          />
+        )}
+      </Loaded>
     );
   }
 
   // The one the URL has already is only folded away.
   const onOpen = (one: { id: string }) => (one.id === search.item ? show() : go({ item: one.id }));
   const cycle = cycles.find((one) => one.id === search.cycle) ?? null;
+  const mine = views.find((one) => one.id === view && one.owner_id === me?.id);
 
   return (
     <section aria-labelledby="board-heading" className="flex min-h-0 flex-col gap-3 p-4">
@@ -287,12 +297,19 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
             ))}
           </select>
         </label>
-        {views.some((one) => one.id === view && one.owner_id === me?.id) ? (
+        {mine ? (
           <Button
             size="sm"
             variant="ghost"
             disabled={forget.isPending}
-            onClick={() => view && forget.mutate(view)}
+            onClick={() =>
+              ask({
+                title: t("work.view.deleteTitle", { name: mine.name }),
+                words: t("work.view.deleteWords"),
+                action: t("common.delete"),
+                onConfirm: () => forget.mutate(mine.id),
+              })
+            }
           >
             {t("work.view.delete")}
           </Button>
@@ -308,6 +325,12 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
           filter={filter}
         />
       </div>
+      {forget.error ? (
+        <p role="alert" className="text-sm text-danger">
+          {message(forget.error)}
+        </p>
+      ) : null}
+      {question}
 
       <AddItem
         key={chosen}
@@ -323,16 +346,22 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
       {search.intake === "1" ? (
         <section aria-label={t("work.intake")} className="flex flex-col gap-2">
           <h3 className="text-sm font-medium">
-            {t("work.intake")} ·{" "}
-            {t("work.intake.waiting", { count: intake.data?.pages.at(-1)?.total ?? 0 })}
+            {t("work.intake")}
+            {intake.data
+              ? ` · ${t("work.intake.waiting", { count: intake.data.pages.at(-1)?.total ?? 0 })}`
+              : null}
           </h3>
-          <IntakeQueue
-            items={rowsOf(intake.data)}
-            busy={triage.isPending}
-            onAccept={(item) => triage.mutate({ id: item.id, decision: "accept" })}
-            onDecline={(item) => triage.mutate({ id: item.id, decision: "decline" })}
-            onOpen={onOpen}
-          />
+          <Loaded query={intake}>
+            {(data) => (
+              <IntakeQueue
+                items={rowsOf(data)}
+                busy={triage.isPending}
+                onAccept={(item) => triage.mutate({ id: item.id, decision: "accept" })}
+                onDecline={(item) => triage.mutate({ id: item.id, decision: "decline" })}
+                onOpen={onOpen}
+              />
+            )}
+          </Loaded>
           <ShowMore query={intake} />
           {triage.error ? (
             <p role="alert" className="text-sm text-danger">
@@ -342,12 +371,11 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
         </section>
       ) : null}
 
-      {board.error ? (
-        <p role="alert" className="text-sm text-danger">
-          {message(board.error)}
-        </p>
-      ) : null}
-      {board.data?.total === 0 ? <p className="text-sm text-fg-muted">{t("work.empty")}</p> : null}
+      <Loaded query={board}>
+        {({ total }) =>
+          total === 0 ? <p className="text-sm text-fg-muted">{t("work.empty")}</p> : null
+        }
+      </Loaded>
 
       {layout === "board" ? (
         // Columns scroll sideways on a phone and sit side by side on a desk.
@@ -522,16 +550,19 @@ function Column(props: {
 }) {
   const filter = { ...props.filter, state: props.state };
   const query = useInfiniteQuery(workItemsQuery(props.workspaceId, props.projectId, filter));
-  const count = query.data?.pages.at(-1)?.total ?? 0;
+  // Not known until the column has been read, and then it is not said to be 0.
+  const count = query.data?.pages.at(-1)?.total;
+  const state = t(`work.state.${props.state}`);
   return (
     <section
-      aria-label={t("work.column", { state: t(`work.state.${props.state}`), count })}
+      aria-label={count === undefined ? state : t("work.column", { state, count })}
       className="flex w-64 shrink-0 flex-col gap-2"
     >
       <h3 className="flex items-center gap-2 text-sm font-medium">
-        {t(`work.state.${props.state}`)}
+        {state}
         <span className="text-fg-muted">{count}</span>
       </h3>
+      <Loaded query={query}>{() => null}</Loaded>
       {/* A column scrolls on its own, so a long backlog does not stretch the page. */}
       <ul className="flex max-h-[70vh] flex-col gap-2 overflow-y-auto">
         {rowsOf(query.data).map((item) => (
@@ -726,7 +757,11 @@ export function Card(props: {
           <QueueBranch workspaceId={props.workspaceId} item={props.item} />
         </Suspense>
       ) : null}
-      {error ? <p className="text-sm text-danger">{error}</p> : null}
+      {error ? (
+        <p role="alert" className="text-sm text-danger">
+          {error}
+        </p>
+      ) : null}
     </article>
   );
 }

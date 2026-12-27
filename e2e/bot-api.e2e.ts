@@ -87,6 +87,8 @@ test("a token minted in the Forge lets a program post as the bot", async ({ page
   await page.goto(`/${slug}/settings`);
   await card.getByText("Bot API tokens").click();
   await card.getByRole("button", { name: "Revoke The newsroom script" }).click();
+  const asked = page.getByRole("dialog", { name: "Revoke The newsroom script?" });
+  await asked.getByRole("button", { name: "Revoke" }).click();
   await expect(card.getByTestId("bot-token")).toHaveCount(0, { timeout: 30_000 });
   const after = await page.evaluate(async (bearer) => {
     const res = await fetch("/api/bot/conversations.list", {

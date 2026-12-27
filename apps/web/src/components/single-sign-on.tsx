@@ -4,6 +4,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { authClient } from "../lib/auth-client.ts";
 import { useInstance } from "../lib/instance.ts";
 import { ssoFailure } from "../lib/refused.ts";
+import { Loaded } from "./loaded.tsx";
 
 /** Where the provider sends people back to, whether it went through or not. */
 const HERE = "/settings/security";
@@ -51,12 +52,13 @@ export function SingleSignOn(props: { error?: string }) {
           {failed}
         </p>
       ) : null}
-      {accounts.isError ? <p className="text-sm text-danger">{t("common.error")}</p> : null}
-      {accounts.isSuccess ? (
-        <p className="text-sm text-fg-muted">
-          {connected ? t("security.ssoConnected") : t("security.ssoHint")}
-        </p>
-      ) : null}
+      <Loaded query={accounts}>
+        {() => (
+          <p className="text-sm text-fg-muted">
+            {connected ? t("security.ssoConnected") : t("security.ssoHint")}
+          </p>
+        )}
+      </Loaded>
       {accounts.isSuccess && !connected ? (
         <Button
           variant="primary"

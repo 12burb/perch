@@ -69,6 +69,12 @@ test("clone a public repository and create an empty project", async ({ page }, i
   await expect(page.getByRole("alert")).toContainText("put the token in auth");
 
   await page.getByRole("button", { name: "Delete Scratch" }).click();
+  const asked = page.getByRole("dialog", { name: "Delete Scratch?" });
+  await expect(asked).toHaveAccessibleDescription(/changes nobody pushed/);
+  await asked.getByRole("button", { name: "Cancel" }).click();
+  await expect(scratch).toBeVisible();
+  await page.getByRole("button", { name: "Delete Scratch" }).click();
+  await asked.getByRole("button", { name: "Delete the project" }).click();
   await expect(scratch).toHaveCount(0);
   await expect(hello).toBeVisible();
   test.info().annotations.push({ type: "project", description: info.project.name });

@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { Loaded } from "../components/loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import {
   cyclesQuery,
@@ -165,8 +166,10 @@ function OneItem(props: ItemPanelProps) {
   const [error, setError] = useState<string | null>(null);
   const related = useQuery(relationsQuery(item.id));
   // The item's own project, which is not always the one on the board.
-  const cycles = useQuery(cyclesQuery(workspaceId, item.project_id)).data?.cycles ?? [];
-  const modules = useQuery(modulesQuery(workspaceId, item.project_id)).data?.modules ?? [];
+  const plan = useQuery(cyclesQuery(workspaceId, item.project_id));
+  const parts = useQuery(modulesQuery(workspaceId, item.project_id));
+  const cycles = plan.data?.cycles ?? [];
+  const modules = parts.data?.modules ?? [];
   const parent = useQuery(workItemQuery(item.parent_id ?? "")).data;
   const people = usePeople(workspaceId);
   const refresh = () => refreshWork(queryClient, workspaceId, item);
@@ -340,7 +343,8 @@ function OneItem(props: ItemPanelProps) {
         >
           <option value="">{t("work.assignee.none")}</option>
           {assignee && !assigneeName(people, item) ? (
-            <option value={assignee}>{t("work.assignee.gone")}</option>
+            // Nobody is known yet, or whoever it was has left.
+            <option value={assignee}>{people.length === 0 ? "…" : t("work.assignee.gone")}</option>
           ) : null}
           {(["user", "bot"] as const).map((type) => (
             <optgroup key={type} label={t(`work.assignee.${type}`)}>
@@ -384,6 +388,7 @@ function OneItem(props: ItemPanelProps) {
           onPick={(cycle) => patch.mutate({ cycle_id: cycle || null })}
         >
           <option value="">{t("work.cycle.none")}</option>
+          {item.cycle_id && !plan.data ? <option value={item.cycle_id}>…</option> : null}
           {cycles.map((cycle) => (
             <option key={cycle.id} value={cycle.id}>
               {cycle.name}
@@ -396,6 +401,7 @@ function OneItem(props: ItemPanelProps) {
           onPick={(module) => patch.mutate({ module_id: module || null })}
         >
           <option value="">{t("work.module.none")}</option>
+          {item.module_id && !parts.data ? <option value={item.module_id}>…</option> : null}
           {modules.map((one) => (
             <option key={one.id} value={one.id}>
               {one.name}
@@ -417,6 +423,8 @@ function OneItem(props: ItemPanelProps) {
           onCommit={(day) => patch.mutateAsync({ due_at: day ? `${day}T12:00:00Z` : null })}
         />
       </section>
+      {plan.isError ? <Loaded query={plan}>{() => null}</Loaded> : null}
+      {parts.isError ? <Loaded query={parts}>{() => null}</Loaded> : null}
 
       <Suspense
         fallback={
@@ -441,7 +449,9 @@ function OneItem(props: ItemPanelProps) {
       <section aria-label={t("work.subItems")} className="flex flex-col gap-2">
         <h3 className="text-sm font-medium">{t("work.subItems")}</h3>
         {(related.data?.children ?? []).length === 0 ? (
-          <p className="text-sm text-fg-subtle">{t("work.nothing")}</p>
+          <Loaded query={related}>
+            {() => <p className="text-sm text-fg-subtle">{t("work.nothing")}</p>}
+          </Loaded>
         ) : (
           <ul className="flex flex-col gap-1">
             {(related.data?.children ?? []).map((child) => (
@@ -463,6 +473,7 @@ function OneItem(props: ItemPanelProps) {
 
       <section aria-label={t("work.relations")} className="flex flex-col gap-2">
         <h3 className="text-sm font-medium">{t("work.relations")}</h3>
+        <Loaded query={related}>{() => null}</Loaded>
         <ul className="flex flex-col gap-1">
           {(related.data?.relations ?? []).map((one) => (
             <li key={`${one.kind}:${one.related_id}`} className="flex items-center gap-2 text-sm">

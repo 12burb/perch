@@ -21,6 +21,8 @@ import {
   connectionProvidersQuery,
   connectionsQuery,
 } from "../lib/queries.ts";
+import { useConfirm } from "./confirm.tsx";
+import { Loaded } from "./loaded.tsx";
 
 type Lane = "github_app" | "mcp_oauth" | "oauth2" | "token";
 
@@ -55,12 +57,14 @@ export function ConnectionsSection(props: { workspaceId: string; canAdmin: boole
           {outcome.error}
         </p>
       ) : null}
-      <ConnectionList workspaceId={props.workspaceId} rows={connections.data ?? []} />
-      <Connect
-        workspaceId={props.workspaceId}
-        canAdmin={props.canAdmin}
-        providers={providers.data ?? []}
-      />
+      <Loaded query={connections}>
+        {(rows) => <ConnectionList workspaceId={props.workspaceId} rows={rows} />}
+      </Loaded>
+      <Loaded query={providers}>
+        {(rows) => (
+          <Connect workspaceId={props.workspaceId} canAdmin={props.canAdmin} providers={rows} />
+        )}
+      </Loaded>
     </section>
   );
 }
@@ -109,6 +113,7 @@ export function ConnectionList(props: { workspaceId: string; rows: ConnectionRow
     },
     onError: (err) => setError(message(err)),
   });
+  const { ask, question } = useConfirm();
   if (props.rows.length === 0) {
     // The title says what is missing rather than repeating the section's own heading.
     return <EmptyState title={t("connections.emptyTitle")} hint={t("connections.empty")} />;
@@ -168,7 +173,14 @@ export function ConnectionList(props: { workspaceId: string; rows: ConnectionRow
                 <Button
                   size="sm"
                   variant="danger"
-                  onClick={() => remove.mutate(row)}
+                  onClick={() =>
+                    ask({
+                      title: t("connections.disconnectTitle", { name }),
+                      words: t("connections.disconnectWords"),
+                      action: t("connections.disconnectConfirm"),
+                      onConfirm: () => remove.mutate(row),
+                    })
+                  }
                   disabled={remove.isPending}
                   aria-label={t("connections.disconnect", { name })}
                 >
@@ -180,6 +192,7 @@ export function ConnectionList(props: { workspaceId: string; rows: ConnectionRow
           );
         })}
       </ul>
+      {question}
     </div>
   );
 }
@@ -196,10 +209,12 @@ export function ConnectionList(props: { workspaceId: string; rows: ConnectionRow
 export function Grants(props: { workspaceId: string; row: ConnectionRow }) {
   const queryClient = useQueryClient();
   const id = useId();
-  const grants = useQuery(connectionGrantsQuery(props.workspaceId, props.row.id)).data ?? [];
+  const list = useQuery(connectionGrantsQuery(props.workspaceId, props.row.id));
+  const grants = list.data ?? [];
   const given = grants.filter((one) => one.subject_type !== "session");
   const sessions = grants.length - given.length;
-  const bots = useQuery(botsQuery(props.workspaceId)).data ?? [];
+  const roster = useQuery(botsQuery(props.workspaceId));
+  const bots = roster.data ?? [];
   const [botId, setBotId] = useState("");
   const [obo, setObo] = useState(props.row.owner_type === "user");
   const [error, setError] = useState<string | null>(null);
@@ -247,9 +262,13 @@ export function Grants(props: { workspaceId: string; row: ConnectionRow }) {
       className="flex w-full flex-col gap-2 border-t border-border pt-2"
     >
       <p className="text-sm text-fg-muted">{t("connections.grantsHint")}</p>
-      {grants.length === 0 ? (
-        <p className="text-sm text-fg-subtle">{t("connections.grantsEmpty")}</p>
-      ) : null}
+      <Loaded query={list}>
+        {(rows) =>
+          rows.length === 0 ? (
+            <p className="text-sm text-fg-subtle">{t("connections.grantsEmpty")}</p>
+          ) : null
+        }
+      </Loaded>
       {given.length > 0 ? (
         <ul className="flex flex-col gap-1">
           {given.map((one) => (
@@ -276,7 +295,9 @@ export function Grants(props: { workspaceId: string; row: ConnectionRow }) {
         </p>
       ) : null}
       {bots.length === 0 ? (
-        <p className="text-sm text-fg-subtle">{t("connections.grantNoBots")}</p>
+        <Loaded query={roster}>
+          {() => <p className="text-sm text-fg-subtle">{t("connections.grantNoBots")}</p>}
+        </Loaded>
       ) : (
         <div className="flex flex-wrap items-end gap-2">
           <Field id={`${id}-bot`} label={t("connections.grantSubject")}>

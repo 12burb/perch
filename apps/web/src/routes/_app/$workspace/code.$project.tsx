@@ -14,6 +14,7 @@ import { PortToast } from "../../../code/port-toast.tsx";
 import { RunnerNotice } from "../../../code/runner-notice.tsx";
 import { SessionPane } from "../../../code/session-pane.tsx";
 import { useTerminalQueue } from "../../../code/terminal-store.ts";
+import { Loaded } from "../../../components/loaded.tsx";
 import { api, unwrap } from "../../../lib/api.ts";
 import { useLiveProjects } from "../../../lib/live-projects.ts";
 import { meQuery, projectsQuery, sessionsQuery } from "../../../lib/queries.ts";
@@ -372,7 +373,15 @@ function ProjectCode() {
       </ModePage>
     );
   }
-  if (!project) return null;
+  if (!project) {
+    return (
+      <ModePage title={t("ui.mode.code")} subtitle={workspace.name} shell={shell}>
+        <Loaded query={projects} className="p-4">
+          {() => null}
+        </Loaded>
+      </ModePage>
+    );
+  }
   return (
     <ModePage
       title={project.name}

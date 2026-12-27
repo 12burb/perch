@@ -3,7 +3,8 @@ import { Badge, Button, getLocale, t } from "@perch/ui";
 import { VirtualList } from "@perch/ui/virtual-list";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import type { CSSProperties } from "react";
-import { RequestFailed } from "../lib/api.ts";
+import { Loaded } from "../components/loaded.tsx";
+import { NotLoaded } from "../components/not-loaded.tsx";
 import {
   type CycleRow,
   type ModuleRow,
@@ -56,11 +57,18 @@ export function ShowMore(props: {
     data: { pages: { items: WorkItemRow[]; total: number }[] } | undefined;
     hasNextPage: boolean;
     isFetchingNextPage: boolean;
+    isFetchNextPageError: boolean;
     fetchNextPage: () => unknown;
   };
 }) {
-  const { data, hasNextPage, isFetchingNextPage, fetchNextPage } = props.query;
+  const { data, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } =
+    props.query;
   if (!data || !hasNextPage) return null;
+  if (isFetchNextPageError) {
+    return (
+      <NotLoaded what={t("shell.notRead")} onRetry={() => void fetchNextPage()} className="" />
+    );
+  }
   return (
     <Button
       size="sm"
@@ -123,16 +131,10 @@ export function ItemsView(props: {
   const query = useInfiniteQuery(
     workItemsQuery(props.workspaceId, props.projectId, { ...props.filter, ...about }),
   );
-  if (query.error) {
-    return (
-      <p role="alert" className="text-sm text-danger">
-        {query.error instanceof RequestFailed ? query.error.message : t("common.error")}
-      </p>
-    );
-  }
   const items = rowsOf(query.data);
   // Nothing is said about there being nothing until the api has.
-  if (!query.data && layout !== "calendar") return null;
+  const waiting = query.data ? null : <Loaded query={query}>{() => null}</Loaded>;
+  if (waiting && (query.isError || layout !== "calendar")) return waiting;
   return (
     <>
       {layout === "list" ? <ListView items={items} onOpen={onOpen} /> : null}

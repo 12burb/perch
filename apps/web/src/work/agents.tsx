@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
 import { RaceCard } from "../chat/race-card.tsx";
 import { ENGINES } from "../code/engines.ts";
+import { Loaded } from "../components/loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import {
   itemRacesQuery,
@@ -184,7 +185,8 @@ export function Agents(props: { workspaceId: string; item: WorkItemFull }) {
   const queryClient = useQueryClient();
   const [racing, setRacing] = useState(false);
   const query = itemRacesQuery(workspaceId, item.project_id, item.id);
-  const races = useQuery(query).data ?? [];
+  const ran = useQuery(query);
+  const races = ran.data ?? [];
   return (
     <section aria-label={t("work.agents")} className="flex flex-col gap-2">
       <h3 className="text-sm font-medium">{t("work.agents")}</h3>
@@ -207,6 +209,7 @@ export function Agents(props: { workspaceId: string; item: WorkItemFull }) {
           }}
         />
       ) : null}
+      {ran.isError ? <Loaded query={ran}>{() => null}</Loaded> : null}
       {races.map((race) => (
         <RaceCard
           key={race.id}

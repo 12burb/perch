@@ -6,6 +6,7 @@ import { readAmount } from "../lib/amount.ts";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { budgetsQuery, usageQuery } from "../lib/queries.ts";
 import { useWho } from "../lib/who.ts";
+import { Loaded } from "./loaded.tsx";
 
 /**
  * What the workspace's models have cost, and the ceilings on them (spec §10's Phase 4 line "usage
@@ -48,9 +49,11 @@ export function UsageSection(props: { workspaceId: string; canAdmin: boolean }) 
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
-        <p className="text-sm" data-testid="usage-total">
-          {t("usage.total", { total: money(usage.data?.total_usd ?? 0) })}
-        </p>
+        {usage.data ? (
+          <p className="text-sm" data-testid="usage-total">
+            {t("usage.total", { total: money(usage.data.total_usd) })}
+          </p>
+        ) : null}
         <label className="flex items-center gap-2 text-sm">
           <span className="text-fg-muted">{t("usage.groupBy")}</span>
           <select
@@ -69,9 +72,13 @@ export function UsageSection(props: { workspaceId: string; canAdmin: boolean }) 
       </div>
 
       {slices.length === 0 ? (
-        <p role="status" className="text-sm text-fg-subtle">
-          {t("usage.empty")}
-        </p>
+        <Loaded query={usage}>
+          {() => (
+            <p role="status" className="text-sm text-fg-subtle">
+              {t("usage.empty")}
+            </p>
+          )}
+        </Loaded>
       ) : (
         <>
           {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a region that scrolls on
@@ -237,7 +244,9 @@ function Budgets(props: { workspaceId: string; canAdmin: boolean }) {
         {t("budgets.title")}
       </h3>
       {rows.length === 0 ? (
-        <p className="text-sm text-fg-subtle">{t("budgets.empty")}</p>
+        <Loaded query={budgets}>
+          {() => <p className="text-sm text-fg-subtle">{t("budgets.empty")}</p>}
+        </Loaded>
       ) : (
         // One row per subject, and a workspace has few subjects with ceilings on them.
         <ul className="flex flex-col gap-1" data-testid="budget-list">

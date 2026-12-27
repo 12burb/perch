@@ -3,6 +3,8 @@ import { Badge, Button, EmptyState, Field, Input, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ChangeEvent, type FormEvent, useId, useState } from "react";
+import { useConfirm } from "../components/confirm.tsx";
+import { Loaded } from "../components/loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { useLiveProjects } from "../lib/live-projects.ts";
 import { useLiveRunners } from "../lib/live-runners.ts";
@@ -60,6 +62,7 @@ export function ProjectList(props: {
     },
     onError: (err) => setError(message(err)),
   });
+  const { ask, question } = useConfirm();
   const rows = projects.data ?? [];
   // Which of them are on somebody's own machine, where only that person can open them (ADR-0205).
   const elsewhere = rows.some((row) => row.runner_id !== null);
@@ -68,8 +71,12 @@ export function ProjectList(props: {
     runners.find((one) => one.id === project.runner_id && one.kind !== "hosted");
   const [pages, setPages] = useState(1);
   const shown = shownRows(rows, pages);
-  if (projects.isSuccess && rows.length === 0) {
-    return <EmptyState title={t("projects.empty")} hint={t("projects.emptyHint")} />;
+  if (rows.length === 0) {
+    return (
+      <Loaded query={projects}>
+        {() => <EmptyState title={t("projects.empty")} hint={t("projects.emptyHint")} />}
+      </Loaded>
+    );
   }
   return (
     // Not a named landmark: the sidebar's Projects section already is one (axe landmark-unique).
@@ -148,7 +155,14 @@ export function ProjectList(props: {
                       size="sm"
                       aria-label={t("projects.deleteOf", { name: project.name })}
                       disabled={remove.isPending}
-                      onClick={() => remove.mutate(project.id)}
+                      onClick={() =>
+                        ask({
+                          title: t("projects.deleteTitle", { name: project.name }),
+                          words: t("projects.deleteWords"),
+                          action: t("projects.deleteConfirm"),
+                          onConfirm: () => remove.mutate(project.id),
+                        })
+                      }
                     >
                       {t("projects.delete")}
                     </Button>
@@ -169,6 +183,7 @@ export function ProjectList(props: {
           {t("ui.showMore", { count: shown.hidden })}
         </Button>
       ) : null}
+      {question}
     </section>
   );
 }
@@ -194,6 +209,7 @@ function DeployKeyCard(props: { workspaceId: string; canRotate: boolean }) {
       });
     },
   });
+  const { ask, question } = useConfirm();
   async function copy() {
     if (!key.data) return;
     try {
@@ -206,15 +222,19 @@ function DeployKeyCard(props: { workspaceId: string; canRotate: boolean }) {
   return (
     <div className="flex flex-col gap-2 rounded border border-border bg-raised p-3">
       <h3 className="text-sm font-semibold">{t("projects.deployKeyHeading")}</h3>
-      <pre className="whitespace-pre-wrap break-all text-xs">
-        <code data-testid="deploy-key">{key.data?.public_key ?? t("common.loading")}</code>
-      </pre>
+      <Loaded query={key}>
+        {(data) => (
+          <pre className="whitespace-pre-wrap break-all text-xs">
+            <code data-testid="deploy-key">{data.public_key}</code>
+          </pre>
+        )}
+      </Loaded>
       <p className="text-xs text-fg-muted">
         {t("projects.deployKeyHint")}
         {key.data ? <span className="ml-1 font-mono">{key.data.fingerprint}</span> : null}
       </p>
       <div className="flex items-center gap-2">
-        <Button size="sm" onClick={() => void copy()}>
+        <Button size="sm" disabled={!key.data} onClick={() => void copy()}>
           {t("common.copy")}
         </Button>
         {copied ? (
@@ -227,12 +247,25 @@ function DeployKeyCard(props: { workspaceId: string; canRotate: boolean }) {
             size="sm"
             variant="ghost"
             disabled={rotate.isPending}
-            onClick={() => rotate.mutate()}
+            onClick={() =>
+              ask({
+                title: t("projects.rotateTitle"),
+                words: t("projects.rotateWords"),
+                action: t("projects.rotateKey"),
+                onConfirm: () => rotate.mutate(),
+              })
+            }
           >
             {t("projects.rotateKey")}
           </Button>
         ) : null}
       </div>
+      {rotate.error ? (
+        <p role="alert" className="text-sm text-danger">
+          {message(rotate.error)}
+        </p>
+      ) : null}
+      {question}
     </div>
   );
 }
@@ -556,6 +589,7 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
                 )}
               </Field>
             ) : null}
+            {auth === "connection" ? <Loaded query={connections}>{() => null}</Loaded> : null}
             {auth === "deploy_key" ? (
               <DeployKeyCard workspaceId={props.workspaceId} canRotate={props.canRotateKey} />
             ) : null}
@@ -586,6 +620,7 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
             )}
           </Field>
         ) : null}
+        {source === "template" ? <Loaded query={templates}>{() => null}</Loaded> : null}
         {source === "upload" ? (
           <>
             <Field id="project-folder" label={t("projects.folder")} hint={t("projects.folderHint")}>
@@ -666,7 +701,9 @@ function EnvCard(props: { workspaceId: string }) {
   const ready = projects.filter((one) => one.status === "ready");
   const [chosen, setChosen] = useState("");
   const projectId = chosen || (ready[0]?.id ?? "");
-  const vars = useQuery(projectEnvQuery(props.workspaceId, projectId)).data ?? [];
+  const vars = useQuery(projectEnvQuery(props.workspaceId, projectId));
+  const rows = vars.data ?? [];
+  const { ask, question } = useConfirm();
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -715,11 +752,13 @@ function EnvCard(props: { workspaceId: string }) {
           ))}
         </select>
       </div>
-      {vars.length === 0 ? (
-        <p className="text-sm text-fg-subtle">{t("env.empty")}</p>
+      {rows.length === 0 ? (
+        <Loaded query={vars}>
+          {() => <p className="text-sm text-fg-subtle">{t("env.empty")}</p>}
+        </Loaded>
       ) : (
         <ul aria-label={t("env.title")} className="flex flex-col gap-1">
-          {vars.map((one) => (
+          {rows.map((one) => (
             <li
               key={one.key}
               data-testid="env-var"
@@ -735,7 +774,14 @@ function EnvCard(props: { workspaceId: string }) {
                 className="ml-auto"
                 aria-label={t("env.remove", { key: one.key })}
                 disabled={write.isPending}
-                onClick={() => write.mutate({ vars: [], remove: [one.key] })}
+                onClick={() =>
+                  ask({
+                    title: t("env.removeTitle", { key: one.key }),
+                    words: t("env.removeWords"),
+                    action: t("projects.delete"),
+                    onConfirm: () => write.mutate({ vars: [], remove: [one.key] }),
+                  })
+                }
               >
                 {t("projects.delete")}
               </Button>
@@ -743,6 +789,7 @@ function EnvCard(props: { workspaceId: string }) {
           ))}
         </ul>
       )}
+      {question}
       <form
         aria-label={t("env.title")}
         className="flex flex-wrap items-end gap-2"

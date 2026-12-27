@@ -95,6 +95,8 @@ test("a laptop registers and shows online from a phone", async ({ page, baseURL 
 
   // Removing revokes the token; the row goes.
   await page.getByRole("button", { name: "Remove Laptop" }).click();
+  const asked = page.getByRole("dialog", { name: "Remove Laptop?" });
+  await asked.getByRole("button", { name: "Remove", exact: true }).click();
   await expect(page.getByText("No environments yet")).toBeVisible();
   rmSync(projects, { recursive: true, force: true });
   test.info().annotations.push({ type: "project", description: info.project.name });

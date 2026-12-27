@@ -94,7 +94,7 @@ describe("the Git panel", async () => {
   });
 
   /** The panel with these files changed, and the bodies it sent to the api. */
-  async function shown(paths: string[], pushed: object = {}) {
+  async function shown(paths: string[], pushed: object = {}, refused?: object) {
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
     let changed = paths;
     const status = () => ({
@@ -113,6 +113,9 @@ describe("the Git panel", async () => {
       { body }: { body: object },
     ) => {
       sent.push({ route: route.slice(route.lastIndexOf("/") + 1), body });
+      if (refused) {
+        return { error: { error: refused }, response: new Response(null, { status: 409 }) };
+      }
       return {
         data: route.endsWith("/push") ? pushed : { commit: "abcdef0123", message: "drafted" },
         response: new Response(null, { status: 200 }),
@@ -233,5 +236,32 @@ describe("the Git panel", async () => {
     // Agreed to, so the tab is loaded from the other branch.
     expect(editorFor(useEditorStore.getState(), P).files[0]?.loaded).toBe(false);
     await at.done();
+  });
+
+  test("a push says what preflight found, whether it went or not", async () => {
+    const rows = [
+      { name: "test: bun test", kind: "command", ok: false, detail: "1 failed" },
+      { name: "lint: biome", kind: "command", ok: true },
+    ];
+    const list = (at: Awaited<ReturnType<typeof shown>>) =>
+      at.page
+        .all("li")
+        .filter((one) => one.getAttribute("data-testid") === "preflight-row")
+        .map((one) => one.textContent);
+    const warned = await shown([], { remote: "origin", preflight: { passed: false, rows } });
+    await warned.press("Push");
+    expect(warned.page.text()).toContain("Pushed to origin");
+    expect(warned.page.text()).toContain("pushed anyway");
+    expect(list(warned)).toEqual(["\u2717test: bun test1 failed", "\u2713lint: biome"]);
+    await warned.done();
+
+    const message = "preflight found something, and this project blocks a push on that";
+    const refused = { code: "conflict", message, details: { preflight: rows } };
+    const blocked = await shown([], {}, refused);
+    await blocked.press("Push");
+    expect(blocked.page.text()).toContain(message);
+    expect(blocked.page.text()).toContain("nothing was pushed");
+    expect(list(blocked)).toEqual(["\u2717test: bun test1 failed", "\u2713lint: biome"]);
+    await blocked.done();
   });
 });

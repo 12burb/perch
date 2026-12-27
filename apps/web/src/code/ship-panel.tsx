@@ -11,23 +11,16 @@ import "@perch/ui/i18n/code";
 import { Badge, Button, EmptyState, Field, Input, t } from "@perch/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
+import { Loaded } from "../components/loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { shownRows } from "../lib/paged.ts";
 import { channelsQuery, connectionsQuery, projectsQuery } from "../lib/queries.ts";
+import { type Deployed, type Deployment, useDeploys } from "./deploy-store.ts";
 import { RepoAddressForm } from "./repo-address.tsx";
 
 function message(error: unknown): string {
   return error instanceof RequestFailed ? error.message : t("common.error");
 }
-
-type Deployment = {
-  id: string;
-  state: "queued" | "building" | "ready" | "error" | "canceled";
-  target: "preview" | "production";
-  url: string | null;
-  inspector_url: string | null;
-  message_id: string;
-};
 
 const DONE = new Set(["ready", "error", "canceled"]);
 const TONE: Record<Deployment["state"], "accent" | "neutral" | "danger" | "success"> = {
@@ -48,7 +41,9 @@ export function DeployPanel(props: { workspaceId: string; projectId: string }) {
   const [connectionId, setConnectionId] = useState("");
   const [channelId, setChannelId] = useState("");
   const [target, setTarget] = useState<"preview" | "production">("preview");
-  const [deployment, setDeployment] = useState<Deployment | null>(null);
+  const deployed = useDeploys((store) => store.last[props.projectId] ?? null);
+  const setDeployed = useDeploys((store) => store.set);
+  const deployment = deployed?.deployment ?? null;
   const [error, setError] = useState<string | null>(null);
 
   // Only a connection that can deploy: the rest of the list would be a choice with one right answer.
@@ -58,35 +53,42 @@ export function DeployPanel(props: { workspaceId: string; projectId: string }) {
   const chosenChannel = channelId || (named[0]?.id ?? "");
 
   const start = useMutation({
-    mutationFn: async () =>
-      unwrap(
+    mutationFn: async (connectionId: string) => ({
+      connectionId,
+      deployment: unwrap(
         await api.POST("/api/workspaces/{ws}/projects/{project}/deploys", {
           params: { path: { ws: props.workspaceId, project: props.projectId } },
-          body: { connection_id: chosenConnection, channel_id: chosenChannel, target },
+          body: { connection_id: connectionId, channel_id: chosenChannel, target },
         }),
-      ),
-    onSuccess: (row) => {
+      ) as Deployment,
+    }),
+    onSuccess: (made) => {
       setError(null);
-      setDeployment(row as Deployment);
+      setDeployed(props.projectId, made);
     },
     onError: (err) => setError(message(err)),
   });
 
   const refresh = useMutation({
-    mutationFn: async (row: Deployment) =>
-      unwrap(
+    mutationFn: async ({ connectionId, deployment }: Deployed) => ({
+      connectionId,
+      deployment: unwrap(
         await api.POST("/api/workspaces/{ws}/projects/{project}/deploys/refresh", {
           params: { path: { ws: props.workspaceId, project: props.projectId } },
-          body: { connection_id: chosenConnection, message_id: row.message_id },
+          body: { connection_id: connectionId, message_id: deployment.message_id },
         }),
-      ),
-    onSuccess: (row) => setDeployment(row as Deployment),
+      ) as Deployment,
+    }),
+    onSuccess: (now) => {
+      setError(null);
+      setDeployed(props.projectId, now);
+    },
     onError: (err) => setError(message(err)),
   });
 
-  // A build takes minutes, so the panel asks again until it stops moving. The card in the thread is
-  // rewritten by the same call, which is how chat catches up without anybody watching this tab.
-  const pending = deployment && !DONE.has(deployment.state) ? deployment : null;
+  // A build takes minutes, so the panel asks again until it stops moving. The api follows it too, for
+  // the card in the thread and whoever looks at that (ADR-0223).
+  const pending = deployed && !DONE.has(deployed.deployment.state) ? deployed : null;
   const ask = refresh.mutate;
   useEffect(() => {
     if (!pending) return;
@@ -95,7 +97,11 @@ export function DeployPanel(props: { workspaceId: string; projectId: string }) {
   }, [pending, ask]);
 
   if (deployable.length === 0) {
-    return <EmptyState title={t("deploy.noConnection")} hint={t("deploy.noConnectionHint")} />;
+    return (
+      <Loaded query={connections} className="p-2">
+        {() => <EmptyState title={t("deploy.noConnection")} hint={t("deploy.noConnectionHint")} />}
+      </Loaded>
+    );
   }
 
   // A git-based deploy needs a repository. A project made empty and pushed somewhere later has one
@@ -166,13 +172,14 @@ export function DeployPanel(props: { workspaceId: string; projectId: string }) {
         <Button
           variant="primary"
           disabled={start.isPending || !chosenConnection || !chosenChannel}
-          onClick={() => start.mutate()}
+          onClick={() => start.mutate(chosenConnection)}
         >
           {start.isPending ? t("deploy.starting") : t("deploy.start")}
         </Button>
       </div>
+      {channels.isError ? <Loaded query={channels}>{() => null}</Loaded> : null}
 
-      {deployment ? (
+      {deployed && deployment ? (
         <div
           data-testid="deployment"
           className="flex flex-wrap items-center gap-2 rounded border border-border p-2"
@@ -197,7 +204,7 @@ export function DeployPanel(props: { workspaceId: string; projectId: string }) {
             variant="ghost"
             className="ml-auto"
             disabled={refresh.isPending}
-            onClick={() => refresh.mutate(deployment)}
+            onClick={() => refresh.mutate(deployed)}
           >
             {t("deploy.refresh")}
           </Button>
@@ -211,6 +218,14 @@ export function DeployPanel(props: { workspaceId: string; projectId: string }) {
       ) : null}
     </section>
   );
+}
+
+/** A value of a row as it is: a null is not an empty string, and json is not `[object Object]`. */
+function Cell({ value }: { value: unknown }) {
+  if (value === null || value === undefined) {
+    return <span className="text-fg-subtle italic">{t("db.null")}</span>;
+  }
+  return typeof value === "object" ? JSON.stringify(value) : String(value);
 }
 
 type Table = {
@@ -227,11 +242,6 @@ export function DbPanel(props: { workspaceId: string }) {
   const [connectionId, setConnectionId] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const [sql, setSql] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{
-    columns: string[];
-    rows: Record<string, unknown>[];
-  } | null>(null);
   // Ground rule 7: a schema with thousands of tables, or a `select *` over a big table, is drawn a
   // page at a time, with a page more each time the person asks (ADR-0167's `shownRows`).
   const [tablePages, setTablePages] = useState(1);
@@ -260,22 +270,20 @@ export function DbPanel(props: { workspaceId: string }) {
           body: { sql },
         }),
       ),
-    onSuccess: (rows) => {
-      setError(null);
-      setRowPages(1);
-      setResult(rows as { columns: string[]; rows: Record<string, unknown>[] });
-    },
-    onError: (err) => {
-      setResult(null);
-      setError(message(err));
-    },
+    onMutate: () => setRowPages(1),
   });
 
+  // Of the statement that ran last here: a reset forgets it, and one still on its way with it.
+  const result = run.data ?? null;
   const shownTables = shownRows(tables.data ?? [], tablePages);
   const shownResult = result ? shownRows(result.rows, rowPages) : null;
 
   if (browsable.length === 0) {
-    return <EmptyState title={t("db.noConnection")} hint={t("db.noConnectionHint")} />;
+    return (
+      <Loaded query={connections} className="p-2">
+        {() => <EmptyState title={t("db.noConnection")} hint={t("db.noConnectionHint")} />}
+      </Loaded>
+    );
   }
 
   return (
@@ -290,6 +298,10 @@ export function DbPanel(props: { workspaceId: string }) {
               onChange={(event) => {
                 setConnectionId(event.target.value);
                 setTablePages(1);
+                // All of it is about the database that was picked before.
+                setRowPages(1);
+                setOpen(null);
+                run.reset();
               }}
             >
               {browsable.map((row) => (
@@ -303,14 +315,10 @@ export function DbPanel(props: { workspaceId: string }) {
         <Badge>{t("db.readOnly")}</Badge>
       </div>
 
-      {tables.isError ? (
-        <p role="alert" className="text-sm text-danger">
-          {message(tables.error)}
-        </p>
-      ) : null}
-
-      {(tables.data ?? []).length === 0 && tables.isSuccess ? (
-        <EmptyState title={t("db.empty")} hint={t("db.emptyHint")} className="py-6" />
+      {(tables.data ?? []).length === 0 ? (
+        <Loaded query={tables}>
+          {() => <EmptyState title={t("db.empty")} hint={t("db.emptyHint")} className="py-6" />}
+        </Loaded>
       ) : (
         <ul aria-label={t("db.tables")} className="flex flex-col gap-1">
           {shownTables.rows.map((table) => {
@@ -372,13 +380,18 @@ export function DbPanel(props: { workspaceId: string }) {
         </Button>
       </div>
 
-      {error ? (
+      {run.error ? (
         <p role="alert" className="text-sm text-danger">
-          {error}
+          {message(run.error)}
+        </p>
+      ) : null}
+      {result?.rows.length === 0 ? (
+        <p role="status" className="text-sm text-fg-muted">
+          {t("db.noRows")}
         </p>
       ) : null}
 
-      {result && shownResult ? (
+      {result && shownResult && result.rows.length > 0 ? (
         <div className="overflow-x-auto">
           <table className="w-full text-sm" aria-label={t("db.result")}>
             <thead>
@@ -396,7 +409,7 @@ export function DbPanel(props: { workspaceId: string }) {
                 <tr key={index} className="border-t border-border">
                   {result.columns.map((column) => (
                     <td key={column} className="py-1 pr-3 font-mono text-xs">
-                      {String(row[column] ?? "")}
+                      <Cell value={row[column]} />
                     </td>
                   ))}
                 </tr>

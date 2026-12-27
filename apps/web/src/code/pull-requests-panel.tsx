@@ -10,6 +10,7 @@ import "@perch/ui/i18n/code";
 import { Badge, Button, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { Loaded } from "../components/loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import {
   connectionsQuery,
@@ -34,6 +35,26 @@ function isOver(status: string | undefined): boolean {
 function checkTone(conclusion: string | null, status: string) {
   if (status !== "completed") return "warning" as const;
   return conclusion === "success" ? ("success" as const) : ("danger" as const);
+}
+
+/** Where a reviewer stands, in the provider's word for it: the ones that decide something stand out. */
+const REVIEW_TONE: Record<string, "success" | "danger"> = {
+  APPROVED: "success",
+  CHANGES_REQUESTED: "danger",
+};
+
+const REVIEW_STATES = {
+  APPROVED: "pr.state.APPROVED",
+  CHANGES_REQUESTED: "pr.state.CHANGES_REQUESTED",
+  COMMENTED: "pr.state.COMMENTED",
+  DISMISSED: "pr.state.DISMISSED",
+  PENDING: "pr.state.PENDING",
+} as const;
+
+/** A word of another provider's is shown as it came. */
+function reviewState(state: string): string {
+  const key = REVIEW_STATES[state.toUpperCase() as keyof typeof REVIEW_STATES];
+  return key ? t(key) : state;
 }
 
 export function PullRequestsPanel(props: {
@@ -155,18 +176,14 @@ export function PullRequestsPanel(props: {
           ))}
         </select>
       </label>
+      {connections.isError ? <Loaded query={connections}>{() => null}</Loaded> : null}
 
       {!connectionId ? (
         <p className="text-sm text-fg-subtle">{t("pr.pickConnection")}</p>
       ) : open === null ? (
         <>
-          {list.isPending ? <p className="text-sm text-fg-muted">{t("common.loading")}</p> : null}
           {/* A refusal is not an empty list: without this it read as nothing to review. */}
-          {list.isError ? (
-            <p role="alert" className="break-words text-sm text-danger">
-              {said(list.error)}
-            </p>
-          ) : null}
+          <Loaded query={list}>{() => null}</Loaded>
           {list.data ? (
             <ul aria-label={t("pr.title")} className="flex flex-col gap-1">
               {list.data.pull_requests.length === 0 ? (
@@ -199,9 +216,9 @@ export function PullRequestsPanel(props: {
           <Button size="sm" variant="ghost" onClick={() => show(null)}>
             {t("pr.back")}
           </Button>
-          {one.isPending ? (
-            <p className="text-sm text-fg-muted">{t("common.loading")}</p>
-          ) : pr ? (
+          {!pr ? (
+            <Loaded query={one}>{() => null}</Loaded>
+          ) : (
             <>
               <span className="flex flex-wrap items-center gap-2">
                 <a href={pr.url} className="font-medium hover:underline">
@@ -218,6 +235,28 @@ export function PullRequestsPanel(props: {
                     </Badge>
                   ))}
                 </span>
+              ) : null}
+
+              {pr.reviews.length > 0 ? (
+                <ul aria-label={t("pr.reviews")} className="flex flex-col gap-1">
+                  {pr.reviews.map((one) => (
+                    <li
+                      key={one.id}
+                      data-testid="pr-review"
+                      className="flex flex-col gap-1 rounded border border-border p-2 text-sm"
+                    >
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{one.author}</span>
+                        <Badge tone={REVIEW_TONE[one.state.toUpperCase()] ?? "neutral"}>
+                          {reviewState(one.state)}
+                        </Badge>
+                      </span>
+                      {one.body ? (
+                        <p className="whitespace-pre-wrap break-words">{one.body}</p>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
               ) : null}
 
               <ul aria-label={t("pr.comments")} className="flex flex-col gap-1">
@@ -297,10 +336,6 @@ export function PullRequestsPanel(props: {
                 </span>
               ) : null}
             </>
-          ) : (
-            <p role="alert" className="text-sm text-danger">
-              {said(one.error)}
-            </p>
           )}
         </div>
       )}

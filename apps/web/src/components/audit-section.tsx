@@ -10,6 +10,7 @@ import {
   instanceSettingsQuery,
 } from "../lib/queries.ts";
 import { useWho } from "../lib/who.ts";
+import { Loaded } from "./loaded.tsx";
 
 /**
  * Who did what and when (spec §6, §7.1; task 4.5).
@@ -129,11 +130,15 @@ export function AuditSection(props: { workspaceId: string }) {
       </div>
 
       {rows.length === 0 ? (
-        <EmptyState
-          title={t("settings.auditEmpty")}
-          hint={t("settings.auditEmptyHint")}
-          className="py-6"
-        />
+        <Loaded query={audit}>
+          {() => (
+            <EmptyState
+              title={t("settings.auditEmpty")}
+              hint={t("settings.auditEmptyHint")}
+              className="py-6"
+            />
+          )}
+        </Loaded>
       ) : (
         <>
           {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a region that scrolls on

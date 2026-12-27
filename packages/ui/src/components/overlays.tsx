@@ -75,7 +75,7 @@ export function Dialog(props: DialogProps) {
       <RadixDialog.Portal>
         <RadixDialog.Overlay className="fixed inset-0 z-40 bg-black/40" />
         <RadixDialog.Content
-          aria-describedby={undefined}
+          {...(props.description ? {} : { "aria-describedby": undefined })}
           onCloseAutoFocus={onCloseAutoFocus}
           className={cn(
             "fixed z-50 flex flex-col border border-border bg-overlay text-fg shadow-lg focus:outline-none",
@@ -120,7 +120,7 @@ export function Sheet(
       <RadixDialog.Portal>
         <RadixDialog.Overlay className="fixed inset-0 z-40 bg-black/40" />
         <RadixDialog.Content
-          aria-describedby={undefined}
+          {...(props.description ? {} : { "aria-describedby": undefined })}
           onCloseAutoFocus={onCloseAutoFocus}
           className={cn(
             "fixed z-50 flex flex-col bg-surface text-fg shadow-lg focus:outline-none",

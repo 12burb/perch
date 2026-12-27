@@ -6,10 +6,12 @@
  * the credentials for the last two come from a connection and are minted for that one call.
  */
 import "@perch/ui/i18n/code";
-import { Button, EmptyState, Field, Input, t } from "@perch/ui";
+import { Badge, Button, Field, Input, t } from "@perch/ui";
 import { VirtualList } from "@perch/ui/virtual-list";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useMemo, useState } from "react";
+import { type Checked, Checklist, checkedRows } from "../components/checklist.tsx";
+import { Loaded } from "../components/loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { connectionsQuery, gitBranchesQuery, gitStatusQuery } from "../lib/queries.ts";
 import { type Dropped, useDiscardQuestion } from "./discard.tsx";
@@ -65,6 +67,12 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
   const [blocked, setBlocked] = useState<SecretFinding[]>([]);
   /** Bot directories the last sync could not read (task 3.1). */
   const [botErrors, setBotErrors] = useState<{ handle: string; error: string }[]>([]);
+  /** What preflight said of the last push, whether it went or not (task 3.21). */
+  const [checked, setChecked] = useState<{
+    passed: boolean;
+    went: boolean;
+    rows: Checked[];
+  } | null>(null);
   const [connectionId, setConnectionId] = useState("");
   const [newBranch, setNewBranch] = useState("");
   const [prTitle, setPrTitle] = useState("");
@@ -126,6 +134,23 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
     },
   });
 
+  /** A push that is starting: what the last one said is not about it. */
+  const pushing = () => {
+    setNote(null);
+    setError(null);
+    setChecked(null);
+  };
+  const wentWith = (preflight: { passed: boolean; rows: unknown } | undefined) => {
+    if (preflight) {
+      setChecked({ passed: preflight.passed, went: true, rows: checkedRows(preflight.rows) });
+    }
+  };
+  const refusedWith = (err: unknown) => {
+    setError(message(err));
+    const rows = checkedRows(err instanceof RequestFailed ? err.details?.preflight : null);
+    if (rows.length > 0) setChecked({ passed: false, went: false, rows });
+  };
+
   const push = useMutation({
     mutationFn: async () =>
       unwrap(
@@ -134,7 +159,9 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
           body: connectionId ? { connection_id: connectionId } : {},
         }),
       ),
+    onMutate: pushing,
     onSuccess: async (pushed) => {
+      wentWith(pushed.preflight);
       const { bots } = pushed;
       const synced = bots && bots.added.length + bots.updated.length + bots.removed.length > 0;
       setNote(
@@ -143,10 +170,9 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
         ),
       );
       setBotErrors(bots?.failed ?? []);
-      setError(null);
       await refresh();
     },
-    onError: (err: unknown) => setError(message(err)),
+    onError: refusedWith,
   });
 
   /**
@@ -178,12 +204,13 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
           body: { connection_id: connectionId, title: prTitle.trim() || text.split("\n")[0] || "" },
         }),
       ),
+    onMutate: pushing,
     onSuccess: (pr) => {
+      wentWith(pr.preflight);
       setNote(t("git.prOpened", { number: pr.number }));
-      setError(null);
       setPrTitle("");
     },
-    onError: (err: unknown) => setError(message(err)),
+    onError: refusedWith,
   });
 
   const branch = useMutation({
@@ -210,10 +237,11 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
     if (dropped) branch.mutate({ name, create: false, dropped });
   };
 
-  if (status.isError) {
+  if (status.isError && !status.data) {
     return (
-      <div className="p-3">
-        <EmptyState title={t("git.title")} hint={message(status.error)} />
+      <div className="flex flex-col gap-3 p-3">
+        <h2 className="text-md font-semibold">{t("git.title")}</h2>
+        <Loaded query={status}>{() => null}</Loaded>
         {/* The Pull Requests page needs no checkout, and goes by this address. */}
         <RepoAddress workspaceId={props.workspaceId} projectId={props.projectId} />
       </div>
@@ -291,9 +319,13 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
           ) : null}
         </div>
         {files.length === 0 ? (
-          <p role="status" className="text-sm text-fg-subtle">
-            {t("git.clean")}
-          </p>
+          <Loaded query={status}>
+            {() => (
+              <p role="status" className="text-sm text-fg-subtle">
+                {t("git.clean")}
+              </p>
+            )}
+          </Loaded>
         ) : (
           // A refactor can touch thousands of files; the panel renders the window (ADR-0113).
           <VirtualList
@@ -427,7 +459,9 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
             {t("git.openPr")}
           </Button>
           {usable.length === 0 ? (
-            <p className="text-sm text-fg-subtle">{t("git.noConnection")}</p>
+            <Loaded query={connections}>
+              {() => <p className="text-sm text-fg-subtle">{t("git.noConnection")}</p>}
+            </Loaded>
           ) : null}
         </form>
       </div>
@@ -469,6 +503,26 @@ export function GitPanel(props: { workspaceId: string; projectId: string }) {
         <p role="alert" className="text-sm text-danger">
           {error}
         </p>
+      ) : null}
+      {checked && checked.rows.length > 0 ? (
+        <section
+          aria-label={t("git.preflight")}
+          data-testid="git-preflight"
+          className="flex flex-col gap-1 rounded border border-border bg-raised p-2"
+        >
+          <span className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-medium">{t("git.preflight")}</span>
+            <Badge tone={checked.passed ? "success" : "danger"}>
+              {checked.passed ? t("git.preflight.passed") : t("git.preflight.failed")}
+            </Badge>
+            {checked.passed ? null : (
+              <span className="text-sm text-fg-muted">
+                {t(checked.went ? "git.preflight.warned" : "git.preflight.blocked")}
+              </span>
+            )}
+          </span>
+          <Checklist label={t("git.preflight")} rows={checked.rows} />
+        </section>
       ) : null}
       {question}
     </section>

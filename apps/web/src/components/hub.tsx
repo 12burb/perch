@@ -7,6 +7,7 @@ import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { hubQuery } from "../lib/queries.ts";
 import { useAppShell } from "../shell/app-shell.tsx";
 import { ModePage } from "../shell/mode-page.tsx";
+import { Loaded } from "./loaded.tsx";
 
 type HubItem = {
   kind: "connector" | "bot" | "skill" | "template";
@@ -93,12 +94,16 @@ export function Hub() {
           </div>
         </div>
 
-        <p role="status" className="text-sm text-fg-muted">
-          {t("hub.results", { count: items.length })}
-        </p>
+        {hub.data ? (
+          <p role="status" className="text-sm text-fg-muted">
+            {t("hub.results", { count: items.length })}
+          </p>
+        ) : null}
 
-        {hub.isSuccess && items.length === 0 ? (
-          <EmptyState title={t("hub.empty")} hint={t("hub.emptyHint")} />
+        {items.length === 0 ? (
+          <Loaded query={hub}>
+            {() => <EmptyState title={t("hub.empty")} hint={t("hub.emptyHint")} />}
+          </Loaded>
         ) : (
           <ul aria-label={t("hub.title")} className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {items.map((item) => (

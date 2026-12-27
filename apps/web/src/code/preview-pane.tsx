@@ -13,6 +13,7 @@ import "@perch/ui/i18n/code";
 import { Button, EmptyState, Field, Input, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Loaded } from "../components/loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { channelsQuery, previewReachQuery, previewsQuery } from "../lib/queries.ts";
 import { useContextChips } from "./context-store.ts";
@@ -355,7 +356,13 @@ export function PreviewPane(props: {
     return () => window.removeEventListener("keydown", onKey);
   }, [inspector.toggle]);
 
-  if (previews.isLoading) return <p className="p-4 text-sm text-fg-muted">{t("common.loading")}</p>;
+  if (!previews.data) {
+    return (
+      <Loaded query={previews} className="p-4">
+        {() => null}
+      </Loaded>
+    );
+  }
   if (!chosen) {
     // The same region either way: what changes is whether there is a dev server inside it.
     return (
@@ -672,7 +679,9 @@ function SharePanel(props: { workspaceId: string; projectId: string; port: numbe
       ) : null}
       <ul className="flex flex-col gap-1">
         {shares.length === 0 ? (
-          <li className="text-sm text-fg-subtle">{t("preview.shareEmpty")}</li>
+          <li className="text-sm text-fg-subtle">
+            <Loaded query={previews}>{() => t("preview.shareEmpty")}</Loaded>
+          </li>
         ) : (
           shares.map((share) => (
             <li key={share.id} className="flex items-center justify-between gap-2 text-sm">

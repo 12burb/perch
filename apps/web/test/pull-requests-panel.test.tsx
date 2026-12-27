@@ -4,7 +4,7 @@ import { act } from "react";
 import { PullRequestsPanel } from "../src/code/pull-requests-panel.tsx";
 import { api } from "../src/lib/api.ts";
 import { connectionsQuery } from "../src/lib/queries.ts";
-import { button, fire, mount, settled, typeInto } from "./mini-dom.ts";
+import { button, fire, type Mounted, mount, settled, typeInto } from "./mini-dom.ts";
 
 /** A list that was refused is not an empty one: "nothing to review" is only said when it is true. */
 
@@ -21,6 +21,12 @@ const NONE = "No open pull requests.";
 async function until(check: () => boolean): Promise<void> {
   for (let i = 0; i < 300 && !check(); i++) await act(async () => Bun.sleep(10));
 }
+
+const alerts = (page: Mounted) =>
+  ["p", "div", "span"]
+    .flatMap((tag) => page.all(tag))
+    .filter((one) => one.getAttribute("role") === "alert")
+    .map((one) => one.textContent);
 
 async function opened(answer: Record<string, unknown>, status: number) {
   const client = new QueryClient({
@@ -53,8 +59,7 @@ async function opened(answer: Record<string, unknown>, status: number) {
 test("a refused list shows why, and does not say there is nothing open", async () => {
   const message = "this GitHub connection is for https://github.com, and the repository is not";
   const page = await opened({ error: { error: { code: "validation", message } } }, 422);
-  const alerts = page.all("p").filter((one) => one.getAttribute("role") === "alert");
-  expect(alerts.map((one) => one.textContent)).toEqual([message]);
+  expect(alerts(page)).toEqual([`${message}Try again`]);
   expect(page.text()).not.toContain(NONE);
   await page.unmount();
 });
@@ -62,7 +67,7 @@ test("a refused list shows why, and does not say there is nothing open", async (
 test("an empty list still says so", async () => {
   const page = await opened({ data: { pull_requests: [] } }, 200);
   expect(page.text()).toContain(NONE);
-  expect(page.all("p").filter((one) => one.getAttribute("role") === "alert")).toEqual([]);
+  expect(alerts(page)).toEqual([]);
   await page.unmount();
 });
 
@@ -77,6 +82,7 @@ test("what is written about one pull request stays with it, and so does what wen
     base: { branch: "main" },
     checks: [],
     comments: [],
+    reviews: [],
   });
   const list = { pull_requests: [row(12), row(15)] };
   const page = await opened({ data: list }, 200);
@@ -208,5 +214,38 @@ test("the button says what came of the answer: pushed, or why not", async () => 
   await now({ status: "ended", status_message: "Pushed to perch/answer." });
   expect(answer()?.getAttribute("role")).toBe("status");
   expect(answer()?.textContent).toBe("Pushed to perch/answer.");
+  await page.unmount();
+});
+
+test("a pull request shows who has reviewed it, and what they said", async () => {
+  const page = await opened(
+    { data: { pull_requests: [{ number: 12, title: "Change", head: {}, base: {} }] } },
+    200,
+  );
+  get.mockImplementation((async () => ({
+    data: {
+      number: 12,
+      title: "Change",
+      url: "https://github.com/you/nest/pull/12",
+      head: { branch: "b" },
+      checks: [],
+      comments: [],
+      reviews: [
+        { id: 1, author: "wren", state: "CHANGES_REQUESTED", body: "rename it" },
+        { id: 2, author: "robin", state: "APPROVED", body: "" },
+      ],
+    },
+    response: new Response(null, { status: 200 }),
+  })) as never);
+  await fire(
+    page.all("button").find((one) => one.textContent.startsWith("#12")),
+    "onClick",
+  );
+  await settled(page.client);
+  const reviews = page
+    .all("li")
+    .filter((one) => one.getAttribute("data-testid") === "pr-review")
+    .map((one) => one.textContent);
+  expect(reviews).toEqual(["wrenChanges requestedrename it", "robinApproved"]);
   await page.unmount();
 });

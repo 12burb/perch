@@ -3,6 +3,8 @@ import { Button, Field, Input, SidebarItem, SidebarSection, t } from "@perch/ui"
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
+import { useConfirm } from "../components/confirm.tsx";
+import { Loaded } from "../components/loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import {
   burndownQuery,
@@ -14,6 +16,7 @@ import {
   projectsQuery,
   viewsQuery,
 } from "../lib/queries.ts";
+import { SectionNote } from "../shell/section-note.tsx";
 
 /**
  * Work mode's sidebar (spec §4: "sidebar projects, cycles, modules, views, intake") and the
@@ -78,23 +81,21 @@ function useGo(workspace: MyWorkspace) {
 
 /** The projects a board can be about. Choosing one is what the rest of the sidebar is about. */
 export function WorkProjectsSection(props: { workspace: MyWorkspace }) {
-  const projects = useQuery(projectsQuery(props.workspace.id)).data ?? [];
+  const known = useQuery(projectsQuery(props.workspace.id));
+  const projects = known.data ?? [];
   const { here, search, go } = useGo(props.workspace);
   const chosen = search.project || projects[0]?.id || "";
   return (
     <SidebarSection title={t("shell.work.projects")}>
-      {projects.length === 0 ? (
-        <li className="px-2 py-1 text-sm text-fg-subtle">{t("shell.work.projectsEmpty")}</li>
-      ) : (
-        projects.map((project) => (
-          <SidebarItem
-            key={project.id}
-            label={project.name}
-            active={here && chosen === project.id}
-            onSelect={() => go(toProject(project.id))}
-          />
-        ))
-      )}
+      <SectionNote query={known} count={projects.length} empty={t("shell.work.projectsEmpty")} />
+      {projects.map((project) => (
+        <SidebarItem
+          key={project.id}
+          label={project.name}
+          active={here && chosen === project.id}
+          onSelect={() => go(toProject(project.id))}
+        />
+      ))}
     </SidebarSection>
   );
 }
@@ -102,9 +103,11 @@ export function WorkProjectsSection(props: { workspace: MyWorkspace }) {
 /** A project's cycles, and the form that adds one. Choosing a cycle narrows the board to it. */
 export function CyclesSection(props: { workspace: MyWorkspace }) {
   const { here, search, go } = useGo(props.workspace);
-  const projects = useQuery(projectsQuery(props.workspace.id)).data ?? [];
+  const known = useQuery(projectsQuery(props.workspace.id));
+  const projects = known.data ?? [];
   const projectId = search.project || projects[0]?.id || "";
-  const cycles = useQuery(cyclesQuery(props.workspace.id, projectId)).data?.cycles ?? [];
+  const listed = useQuery(cyclesQuery(props.workspace.id, projectId));
+  const cycles = listed.data?.cycles ?? [];
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
 
@@ -143,20 +146,22 @@ export function CyclesSection(props: { workspace: MyWorkspace }) {
 
   return (
     <SidebarSection title={t("shell.work.cycles")}>
-      {cycles.length === 0 ? (
-        <li className="px-2 py-1 text-sm text-fg-subtle">{t("shell.work.cyclesEmpty")}</li>
-      ) : (
-        cycles.map((cycle) => (
-          <SidebarItem
-            key={cycle.id}
-            label={`${cycle.name} · ${t(`work.cycle.status.${cycle.status}`)}`}
-            active={here && search.cycle === cycle.id}
-            onSelect={() =>
-              go({ cycle: search.cycle === cycle.id ? undefined : cycle.id, item: undefined })
-            }
-          />
-        ))
-      )}
+      {/* With no project there is nothing to ask for, and what is known is the projects. */}
+      <SectionNote
+        query={projectId ? listed : known}
+        count={cycles.length}
+        empty={t("shell.work.cyclesEmpty")}
+      />
+      {cycles.map((cycle) => (
+        <SidebarItem
+          key={cycle.id}
+          label={`${cycle.name} · ${t(`work.cycle.status.${cycle.status}`)}`}
+          active={here && search.cycle === cycle.id}
+          onSelect={() =>
+            go({ cycle: search.cycle === cycle.id ? undefined : cycle.id, item: undefined })
+          }
+        />
+      ))}
       <li className="px-2 py-1">
         <form onSubmit={onSubmit} className="flex flex-col gap-1">
           <Field id="work-cycle-name" label={t("work.cycle.name")} error={error}>
@@ -179,9 +184,11 @@ export function CyclesSection(props: { workspace: MyWorkspace }) {
 /** A project's modules, and the form that adds one. */
 export function ModulesSection(props: { workspace: MyWorkspace }) {
   const { here, search, go } = useGo(props.workspace);
-  const projects = useQuery(projectsQuery(props.workspace.id)).data ?? [];
+  const known = useQuery(projectsQuery(props.workspace.id));
+  const projects = known.data ?? [];
   const projectId = search.project || projects[0]?.id || "";
-  const modules = useQuery(modulesQuery(props.workspace.id, projectId)).data?.modules ?? [];
+  const listed = useQuery(modulesQuery(props.workspace.id, projectId));
+  const modules = listed.data?.modules ?? [];
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
 
@@ -212,20 +219,22 @@ export function ModulesSection(props: { workspace: MyWorkspace }) {
 
   return (
     <SidebarSection title={t("shell.work.modules")}>
-      {modules.length === 0 ? (
-        <li className="px-2 py-1 text-sm text-fg-subtle">{t("shell.work.modulesEmpty")}</li>
-      ) : (
-        modules.map((one) => (
-          <SidebarItem
-            key={one.id}
-            label={one.name}
-            active={here && search.module === one.id}
-            onSelect={() =>
-              go({ module: search.module === one.id ? undefined : one.id, item: undefined })
-            }
-          />
-        ))
-      )}
+      {/* With no project there is nothing to ask for, and what is known is the projects. */}
+      <SectionNote
+        query={projectId ? listed : known}
+        count={modules.length}
+        empty={t("shell.work.modulesEmpty")}
+      />
+      {modules.map((one) => (
+        <SidebarItem
+          key={one.id}
+          label={one.name}
+          active={here && search.module === one.id}
+          onSelect={() =>
+            go({ module: search.module === one.id ? undefined : one.id, item: undefined })
+          }
+        />
+      ))}
       <li className="px-2 py-1">
         <form onSubmit={onSubmit} className="flex items-end gap-1">
           <Field id="work-module-name" label={t("work.module.name")} error={error}>
@@ -243,9 +252,11 @@ export function ModulesSection(props: { workspace: MyWorkspace }) {
 /** The views this person can see: their own, and the ones somebody shared. */
 export function ViewsSection(props: { workspace: MyWorkspace }) {
   const { here, search, go } = useGo(props.workspace);
-  const projects = useQuery(projectsQuery(props.workspace.id)).data ?? [];
+  const known = useQuery(projectsQuery(props.workspace.id));
+  const projects = known.data ?? [];
   const projectId = search.project || projects[0]?.id || "";
-  const views = useQuery(viewsQuery(props.workspace.id, projectId)).data?.views ?? [];
+  const listed = useQuery(viewsQuery(props.workspace.id, projectId));
+  const views = listed.data?.views ?? [];
   return (
     <SidebarSection title={t("shell.work.views")}>
       <SidebarItem
@@ -253,18 +264,20 @@ export function ViewsSection(props: { workspace: MyWorkspace }) {
         active={here && !search.view}
         onSelect={() => go({ view: undefined, item: undefined })}
       />
-      {views.length === 0 ? (
-        <li className="px-2 py-1 text-sm text-fg-subtle">{t("shell.work.viewsEmpty")}</li>
-      ) : (
-        views.map((view) => (
-          <SidebarItem
-            key={view.id}
-            label={view.name}
-            active={here && search.view === view.id}
-            onSelect={() => go({ view: view.id, layout: view.layout, item: undefined })}
-          />
-        ))
-      )}
+      {/* With no project there is nothing to ask for, and what is known is the projects. */}
+      <SectionNote
+        query={projectId ? listed : known}
+        count={views.length}
+        empty={t("shell.work.viewsEmpty")}
+      />
+      {views.map((view) => (
+        <SidebarItem
+          key={view.id}
+          label={view.name}
+          active={here && search.view === view.id}
+          onSelect={() => go({ view: view.id, layout: view.layout, item: undefined })}
+        />
+      ))}
     </SidebarSection>
   );
 }
@@ -272,10 +285,11 @@ export function ViewsSection(props: { workspace: MyWorkspace }) {
 /** What is waiting to be triaged, with how much of it there is. */
 export function IntakeSection(props: { workspace: MyWorkspace }) {
   const { here, search, go } = useGo(props.workspace);
-  const projects = useQuery(projectsQuery(props.workspace.id)).data ?? [];
+  const known = useQuery(projectsQuery(props.workspace.id));
+  const projects = known.data ?? [];
   const projectId = search.project || projects[0]?.id || "";
-  const queue = useInfiniteQuery(intakeQuery(props.workspace.id, projectId)).data;
-  const waiting = queue?.pages.at(-1)?.total ?? 0;
+  const queue = useInfiniteQuery(intakeQuery(props.workspace.id, projectId));
+  const waiting = queue.data?.pages.at(-1)?.total ?? 0;
   return (
     <SidebarSection title={t("shell.work.intake")}>
       <SidebarItem
@@ -284,9 +298,11 @@ export function IntakeSection(props: { workspace: MyWorkspace }) {
         {...(waiting > 0 ? { unread: waiting } : {})}
         onSelect={() => go({ intake: search.intake === "1" ? undefined : "1", item: undefined })}
       />
-      {waiting === 0 ? (
-        <li className="px-2 py-1 text-sm text-fg-subtle">{t("shell.work.intakeEmpty")}</li>
-      ) : null}
+      <SectionNote
+        query={projectId ? queue : known}
+        count={waiting}
+        empty={t("shell.work.intakeEmpty")}
+      />
     </SidebarSection>
   );
 }
@@ -299,7 +315,9 @@ export function IntakeSection(props: { workspace: MyWorkspace }) {
 export function Burndown(props: { workspaceId: string; cycle: CycleRow }) {
   const { cycle } = props;
   const queryClient = useQueryClient();
-  const chart = useQuery(burndownQuery(cycle.id)).data;
+  const burndown = useQuery(burndownQuery(cycle.id));
+  const chart = burndown.data;
+  const { ask, question } = useConfirm();
   const [closed, setClosed] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -320,7 +338,7 @@ export function Burndown(props: { workspaceId: string; cycle: CycleRow }) {
     onError: (err) => setError(message(err)),
   });
 
-  if (!chart) return null;
+  if (!chart) return <Loaded query={burndown}>{() => null}</Loaded>;
   if (chart.scope === 0) {
     return (
       <p role="status" className="text-sm text-fg-subtle">
@@ -348,12 +366,20 @@ export function Burndown(props: { workspaceId: string; cycle: CycleRow }) {
             size="sm"
             variant="ghost"
             disabled={close.isPending}
-            onClick={() => close.mutate()}
+            onClick={() =>
+              ask({
+                title: t("work.cycle.closeTitle", { name: cycle.name }),
+                words: t("work.cycle.closeWords"),
+                action: t("work.cycle.close"),
+                onConfirm: () => close.mutate(),
+              })
+            }
           >
             {close.isPending ? t("work.cycle.closing") : t("work.cycle.close")}
           </Button>
         )}
       </div>
+      {question}
       {closed === null ? null : (
         <p role="status" className="text-sm text-fg-muted" data-testid="work-cycle-closed">
           {t("work.cycle.closed", { count: closed })}
