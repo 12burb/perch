@@ -102,9 +102,11 @@ function Typed(props: {
   placeholder?: string;
 }) {
   const id = useId();
+  const input = useRef<HTMLInputElement | null>(null);
   const [typed, setTyped] = useState<string | null>(null);
   const commit = async () => {
-    if (typed === null) return;
+    // Half a number or half a date reads as nothing, and nothing would take away what is there.
+    if (typed === null || input.current?.validity?.badInput) return;
     // Kept when it is refused: the reason is on the page, and this is what it is about.
     if (typed.trim() !== props.value) await props.onCommit(typed.trim());
     setTyped((now) => (now === typed ? null : now));
@@ -115,6 +117,10 @@ function Typed(props: {
   return (
     <Row id={id} label={props.label}>
       <input
+        ref={(node) => {
+          // Kept when the panel goes, which is when this is asked last.
+          if (node) input.current = node;
+        }}
         id={id}
         type={props.type ?? "text"}
         {...(props.type === "number" ? { min: 0, max: 1000, step: "any" } : {})}

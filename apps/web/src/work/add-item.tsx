@@ -60,7 +60,10 @@ export function AddItem(props: {
     // A line of nothing but `p1` says how urgent, and not what.
     const wordless = readQuickAdd(line, [], []).title === "";
     setEmpty(wordless);
-    if (!wordless) add.mutate(line, { onSuccess: () => setLine("") });
+    if (!wordless) {
+      // The next line may be under way by the time this one is an item.
+      add.mutate(line, { onSuccess: () => setLine((now) => (now === line ? "" : now)) });
+    }
   }
 
   const failed = add.error;

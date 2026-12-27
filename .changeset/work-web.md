@@ -33,6 +33,9 @@ A cycle can have its days when you make it.
 used to go straight onto the board. If you run a bot that calls `work.create`, tell the people who
 look after its project to look in Intake.
 
+Reload Perch in tabs that were open during the update: the page they hold expects descriptions in the list, and
+would show an item as having none.
+
 Also:
 
 - A sub-item, a relation or a link to an item opens it, also when the list on screen does not hold it, and

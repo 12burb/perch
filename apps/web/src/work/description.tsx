@@ -1,8 +1,8 @@
 import "@perch/ui/i18n/work";
 import { Button, t } from "@perch/ui";
-import { type Editor, EditorContent, type JSONContent, useEditor } from "@tiptap/react";
+import { type Editor, EditorContent, getSchema, type JSONContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { WorkItemFull } from "../lib/queries.ts";
 import { type Draft, draftOf, keepDraft, useDrafts } from "./drafts.ts";
 
@@ -39,20 +39,46 @@ export function documentOf(text: string): JSONContent {
   return { type: "doc", content: paragraphs };
 }
 
-const storedIn = (item: DescriptionProps["item"]): JSONContent =>
-  item.description_doc ?? documentOf(item.description);
+const extensions = [StarterKit];
+const schema = getSchema(extensions);
 
+/**
+ * What the editor shows of what is stored. A script can store a document with things in it that this
+ * editor does not have, a table say, and that is shown as its words.
+ */
+export function storedIn(item: Pick<WorkItemFull, "description" | "description_doc">): JSONContent {
+  try {
+    if (item.description_doc) {
+      schema.nodeFromJSON(item.description_doc).check();
+      return item.description_doc;
+    }
+  } catch {}
+  return documentOf(item.description);
+}
+
+/**
+ * Whether the editor shows this, empty lines at the end aside: it adds one of its own after a list or
+ * a heading as soon as somebody clicks in it, and that is not something they wrote.
+ */
 function holds(editor: Editor, content: JSONContent): boolean {
-  return editor.state.doc.eq(editor.schema.nodeFromJSON(content));
+  const written = (doc: Editor["state"]["doc"]) => {
+    let kept = doc;
+    while (kept.lastChild?.type.name === "paragraph" && kept.lastChild.childCount === 0) {
+      kept = kept.cut(0, kept.content.size - kept.lastChild.nodeSize);
+    }
+    return kept;
+  };
+  return written(editor.state.doc).eq(written(editor.schema.nodeFromJSON(content)));
 }
 
 export default function Description(props: DescriptionProps) {
   const { item } = props;
   const draft = useDrafts((state) => state.byItem[item.id]);
   const [saved, setSaved] = useState(false);
+  const stored = useMemo(() => storedIn(item), [item]);
   const editor = useEditor({
-    extensions: [StarterKit],
-    content: draft?.doc ?? storedIn(item),
+    extensions,
+    content: draft?.doc ?? stored,
     // React mounts this twice in development; letting Tiptap render on the effect rather than
     // during the first render is what its React integration asks for.
     immediatelyRender: false,
@@ -61,7 +87,7 @@ export default function Description(props: DescriptionProps) {
       const was = draftOf(item.id);
       // Back to what is stored is nothing unsaved.
       const same = !was || was.version === item.description_version;
-      if (same && holds(now, storedIn(item))) return keepDraft(item.id, null);
+      if (same && holds(now, stored)) return keepDraft(item.id, null);
       const version = was?.version ?? item.description_version;
       keepDraft(item.id, { doc: now.getJSON(), text: now.getText(), version });
     },
@@ -79,9 +105,8 @@ export default function Description(props: DescriptionProps) {
 
   useEffect(() => {
     if (!editor || draft) return;
-    const stored = storedIn(item);
     if (!holds(editor, stored)) editor.commands.setContent(stored, { emitUpdate: false });
-  }, [editor, draft, item]);
+  }, [editor, draft, stored]);
 
   const behind = draft !== undefined && draft.version !== item.description_version;
   return (

@@ -15,6 +15,12 @@ export function hasUnsaved(): boolean {
   );
 }
 
+/** Lets go of all of it, for the person who is signing out: the next one in this tab is somebody else. */
+export function forgetUnsaved(): void {
+  useEditorStore.setState({ byProject: {} });
+  useDrafts.setState({ byItem: {} });
+}
+
 /**
  * Has the browser ask before a page with unsaved typing goes away. The buffers live in this tab's
  * memory only, and more than closing the tab ends them: a reload does, and so does every link that

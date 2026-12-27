@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { CycleRow } from "../src/lib/queries.ts";
+import { documentOf, storedIn } from "../src/work/description.tsx";
 import type { Person } from "../src/work/people.ts";
 import { toProject, type WorkSearch } from "../src/work/planning.tsx";
 import { readQuickAdd } from "../src/work/quick-add.ts";
@@ -43,4 +44,17 @@ test("quick-add reads who, how urgent and which cycle, and leaves the rest a tit
     at: undefined,
   });
   expect(read("p1").title).toBe("");
+});
+
+test("a description the editor cannot draw is shown as its words", () => {
+  const text = (words: string) => ({ type: "text", text: words });
+  const paragraph = { type: "paragraph", content: [text("Twigs")] };
+  const good = { type: "doc" as const, content: [paragraph] };
+  expect(storedIn({ description: "Twigs", description_doc: good })).toBe(good);
+  for (const content of [[{ type: "table", content: [paragraph] }], [text("Twigs")], "Twigs", []]) {
+    const description_doc = { type: "doc" as const, content };
+    const shown = storedIn({ description: "Twigs", description_doc });
+    expect(shown).toEqual(documentOf("Twigs"));
+  }
+  expect(storedIn({ description: "Twigs", description_doc: null })).toEqual(documentOf("Twigs"));
 });

@@ -298,7 +298,7 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
           </Button>
         ) : null}
 
-        <Find key={q ?? ""} q={q ?? ""} onFind={(words) => go({ q: words || undefined })} />
+        <Find q={q ?? ""} onFind={(words) => go({ q: words || undefined })} />
 
         <SaveView
           workspaceId={props.workspaceId}
@@ -392,25 +392,38 @@ export function WorkMain(props: { workspaceId: string; workspaceSlug: string }) 
 
 /** Words that narrow what is on screen, or the `KEY-123` of one item. */
 function Find(props: { q: string; onFind: (words: string) => void }) {
+  const { q } = props;
+  const [words, setWords] = useState(q);
+  // What the URL says when something else has changed it. What was sent from here is in the box
+  // already, or has been typed on since; and the box itself stays, with whoever is typing in it.
+  const sent = useRef(q);
+  useEffect(() => {
+    if (sent.current !== q) setWords(q);
+    sent.current = q;
+  }, [q]);
+  const find = (next: string) => {
+    sent.current = next;
+    props.onFind(next);
+  };
   return (
     <search>
       <form
         className="flex items-end gap-2"
         onSubmit={(event) => {
           event.preventDefault();
-          props.onFind(String(new FormData(event.currentTarget).get("q") ?? "").trim());
+          find(words.trim());
         }}
       >
         <Input
           type="search"
-          name="q"
           aria-label={t("work.find")}
           placeholder={t("work.find.hint")}
-          defaultValue={props.q}
+          value={words}
           maxLength={200}
           // Emptied, by hand or with its own cross, there is nothing left to look for.
           onChange={(event) => {
-            if (!event.currentTarget.value && props.q) props.onFind("");
+            setWords(event.currentTarget.value);
+            if (!event.currentTarget.value && q) find("");
           }}
         />
         <Button type="submit" size="sm">

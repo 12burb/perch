@@ -250,6 +250,22 @@ test("a line that says who, how urgent and which cycle, and two people on one de
   await send("PATCH", path, { description: "One.\n\nTwo <b>." });
   await expect(words.locator("p")).toHaveText(["One.", "Two <b>."]);
 
+  // A script's document: one that ends in a heading is not changed by a click in it, and one with
+  // something this editor does not have is shown as its words.
+  const says = (type: string, text: string) => ({ type, content: [{ type: "text", text }] });
+  const store = (...content: unknown[]) =>
+    send("PATCH", path, { description_doc: { type: "doc", content } });
+  await store(says("heading", "Plan"));
+  await expect(words.locator("h1")).toHaveText("Plan");
+  await fold();
+  await open();
+  await words.locator("h1").click();
+  // The editor adds a line to write on after it, which nobody wrote.
+  await expect(words.locator("p")).toHaveCount(1);
+  await expect(panel.getByText("Not saved yet")).toBeHidden();
+  await store({ type: "table", content: [says("paragraph", "Twigs")] });
+  await expect(words.locator("p")).toHaveText("Twigs");
+
   // Moved out of the cycle on screen, the item that is open stays open; and it can be renamed.
   await panel.getByLabel("Cycle").selectOption({ label: "No cycle" });
   await expect(page.locator('section[aria-label="Backlog, 0 items"]')).toBeAttached();

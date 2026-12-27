@@ -15,6 +15,7 @@ import type { DescriptionProps } from "../src/work/description.tsx";
 import { staleOnBoard } from "../src/work/live.ts";
 import { button, fire, mount, settled, typeInto } from "./mini-dom.ts";
 
+const description = { ...(await import("../src/work/description.tsx")) };
 /** The editor needs a browser; what matters here is that, like it, this keeps what it opened with. */
 mock.module("../src/work/description.tsx", () => ({
   default: function Description(props: DescriptionProps) {
@@ -27,6 +28,7 @@ const router = { ...(await import("@tanstack/react-router")) };
 const appShell = { ...(await import("../src/shell/app-shell.tsx")) };
 // A stand-in for a module is every later file's too, so the real ones go back at the end.
 afterAll(() => {
+  mock.module("../src/work/description.tsx", () => description);
   mock.module("@tanstack/react-router", () => router);
   mock.module("../src/shell/app-shell.tsx", () => appShell);
 });
@@ -204,6 +206,13 @@ test("a field follows the item until somebody types in it, and sends only what t
     { assignee: { type: "bot", id: "b" } },
     { assignee: null },
   ]);
+  // Half a number, or half a date, is nothing a browser can read: what is there stays.
+  const before = sent.length;
+  await typeInto(field("Estimate"), "");
+  Object.assign(field("Estimate") ?? {}, { validity: { badInput: true } });
+  await fire(field("Estimate"), "onBlur");
+  await settled(client);
+  expect(sent).toHaveLength(before);
   // Typed, and the panel folded before the field was left.
   await typeInto(field("Title"), "alpha, folded");
   await page.render(null);
@@ -259,6 +268,14 @@ test("the board asks the api for what it shows, and opens an item no list of it 
     due_from: "2026-03-01T00:00:00.000Z",
     due_to: "2026-04-01T00:00:00.000Z",
   });
+  // The timeline has the latest first: what was due years ago is not in front of what is.
+  search = { project: "p", layout: "timeline" };
+  await page.render(board());
+  await settled(client);
+  expect(lists.at(-1)).toMatchObject({ order: "due", direction: "desc" });
+  search = { project: "p", layout: "calendar", month: "2026-03" };
+  await page.render(board());
+  await settled(client);
   await fire(button(page, "Next month"), "onClick");
   expect(went.at(-1)?.month).toBe("2026-04");
   search = { project: "p", layout: "calendar" };
@@ -269,6 +286,50 @@ test("the board asks the api for what it shows, and opens an item no list of it 
     new Intl.DateTimeFormat("en", { month: "long", year: "numeric" }).format(now),
   );
   await page.unmount();
+  get.mockRestore();
+});
+
+test("what is typed stays typed: the next item's title, and the words to find", async () => {
+  const { get } = anApi([]);
+  const answer = Promise.withResolvers<unknown>();
+  const post = spyOn(api, "POST").mockImplementation((() => answer.promise) as never);
+  const client = new QueryClient();
+  search = { project: "p", q: "roof" };
+  const board = () => (
+    <QueryClientProvider client={client}>
+      <WorkMain workspaceId="w" workspaceSlug="nest" />
+    </QueryClientProvider>
+  );
+  const page = await mount(board());
+  await settled(client);
+  const find = () => page.all("input").find((one) => one.type === "search");
+  const title = () => page.all("input").find((one) => one.getAttribute("id") === "work-title");
+  const box = find();
+  expect(box?.value).toBe("roof");
+  // Emptied and typed on, before the URL has caught up: the same box, with what was typed in it.
+  await typeInto(box, "");
+  expect(went.at(-1)?.q).toBeUndefined();
+  await typeInto(box, "n");
+  search = { project: "p" };
+  await page.render(board());
+  await settled(client);
+  expect(find() === box).toBe(true);
+  expect(box?.value).toBe("n");
+  // Changed from elsewhere, it says what the URL says.
+  search = { project: "p", q: "nest" };
+  await page.render(board());
+  await settled(client);
+  expect(find()?.value).toBe("nest");
+
+  await typeInto(title(), "the first");
+  await fire(page.all("form")[2], "onSubmit");
+  await typeInto(title(), "the second");
+  answer.resolve(answered(item("a", "the first", 1)));
+  await settled(client);
+  expect(page.text()).toContain("Added DEMO-1");
+  expect(title()?.value).toBe("the second");
+  await page.unmount();
+  post.mockRestore();
   get.mockRestore();
 });
 

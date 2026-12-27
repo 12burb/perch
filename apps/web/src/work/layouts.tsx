@@ -117,7 +117,8 @@ export function ItemsView(props: {
           due_to: monthStart(month, 1).toISOString(),
         }
       : layout === "timeline"
-        ? { ...byDate, due_from: new Date(0).toISOString() }
+        ? // The latest first, so that years of what was due are not in front of what is.
+          { ...byDate, direction: "desc", due_from: new Date(0).toISOString() }
         : {};
   const query = useInfiniteQuery(
     workItemsQuery(props.workspaceId, props.projectId, { ...props.filter, ...about }),
