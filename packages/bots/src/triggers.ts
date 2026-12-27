@@ -44,15 +44,34 @@ export type TriggerEvent =
 
 export type TriggerMatch = { on: BotTriggerKind; trigger: BotTrigger };
 
-/** A `<@handle>` in the text, or a bare `@handle` somebody typed without the composer. */
+/**
+ * A `<@handle>`, or a bare `@handle` somebody typed without the composer: at the start of a word, in
+ * quotes or Markdown's emphasis too.
+ */
+const HANDLE = /<@([a-z0-9._-]{1,64})>|(?<=^|[\s(*_"'])@([a-z0-9._-]{1,64})/gi;
+/** The same with the quotes or the emphasis that is around nothing else. */
+const DRESSED = /(?<=^|[\s(])([*_]{1,3}|["'])(?:<@[a-z0-9._-]{1,64}>|@[a-z0-9._-]{1,64})\1/gi;
+
+/**
+ * The handles a text names, lower case and in order. A bare one at the end of a sentence has the full
+ * stop on it, and a handle may end in one too: it is read both ways.
+ */
+export function handlesIn(text: string): string[] {
+  return [...text.matchAll(HANDLE)].flatMap(([, picked, typed]) => {
+    if (picked) return [picked.toLowerCase()];
+    const whole = (typed ?? "").toLowerCase();
+    const bare = whole.replace(/[._-]+$/, "");
+    return bare === "" || bare === whole ? [whole] : [whole, bare];
+  });
+}
+
 export function names(text: string, handle: string): boolean {
-  const wanted = handle.toLowerCase();
-  const pattern = /<@([a-z0-9._-]{1,64})>|(?:^|[\s(])@([a-z0-9._-]{1,64})/gi;
-  for (const match of text.matchAll(pattern)) {
-    const named = (match[1] ?? match[2] ?? "").toLowerCase();
-    if (named === wanted) return true;
-  }
-  return false;
+  return handlesIn(text).includes(handle.toLowerCase());
+}
+
+/** What is said in a text once the handles are out of it. */
+export function withoutHandles(text: string): string {
+  return text.replace(DRESSED, " ").replace(HANDLE, " ").replace(/\s+/g, " ").trim();
 }
 
 /** The longest `regex: true` pattern a bot may carry. */

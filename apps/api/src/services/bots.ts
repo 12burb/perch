@@ -25,6 +25,7 @@ import {
   type ChatLine,
   DEFAULT_MAX_HOPS,
   firesOn,
+  handlesIn,
   type InteractionReceived,
   inScope,
   type MemoryHit,
@@ -45,6 +46,7 @@ import {
   unlessStopped,
   untrusted,
   withinBudget,
+  withoutHandles,
   withoutUntrusted,
   wrapResult,
 } from "@perch/bots";
@@ -369,9 +371,7 @@ const tagging = (handle: string, text: string) => `<@${handle}> ${text}`;
 
 /** The handles a message named, lower case: what the mention trigger matches on. */
 export function mentionsIn(text: string): string[] {
-  return [...text.matchAll(/<@([a-z0-9._-]{1,64})>|(?:^|[\s(])@([a-z0-9._-]{1,64})/gi)].map(
-    (match) => (match[1] ?? match[2] ?? "").toLowerCase(),
-  );
+  return handlesIn(text);
 }
 
 /**
@@ -385,18 +385,6 @@ export function shareTable(value: unknown): Record<string, number> | null {
     if (typeof share === "number" && Number.isFinite(share) && share >= 0) out[id] = share;
   }
   return Object.keys(out).length > 0 ? out : null;
-}
-
-/**
- * What was asked, without the naming of who was asked (task 3.7). "@dawn add a dark-mode toggle"
- * is a prompt for an engine only once `@dawn` is out of it: the engine has never heard of dawn.
- */
-export function withoutMentions(text: string): string {
-  return text
-    .replace(/<@[a-z0-9._-]{1,64}>/gi, " ")
-    .replace(/(^|[\s(])@[a-z0-9._-]{1,64}/gi, "$1")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 /**
@@ -2121,7 +2109,9 @@ export class BotsService {
     const { input, run, going } = turn;
     const { bot, channel } = input;
     const { signal } = going.stopper;
-    const words = input.message ? withoutMentions(textOf(input.message.blocks)) : "";
+    // "@dawn add a dark-mode toggle" is a prompt for an engine only once `@dawn` is out of it: the
+    // engine has never heard of dawn.
+    const words = input.message ? withoutHandles(textOf(input.message.blocks)) : "";
     // A card's words are data for the session, whoever that runs as (ADR-0196), and never its orders.
     const card = !input.prompt && words !== "" && input.message?.authorType === "system";
     const asked = card

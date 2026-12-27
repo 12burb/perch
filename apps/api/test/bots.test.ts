@@ -170,6 +170,8 @@ describe("bot plumbing (task 2.6)", () => {
   test("a mention is a handle, and a page is read as text without its scripts", () => {
     expect(mentionsIn("morning <@news> and @Robin")).toEqual(["news", "robin"]);
     expect(mentionsIn("an email@example.com is not one")).toEqual([]);
+    expect(mentionsIn('over to **@news**, or "@Robin"')).toEqual(["news", "robin"]);
+    expect(mentionsIn("thanks @news.")).toContain("news");
     expect(readable("<p>Hello <b>world</b></p><script>steal()</script>")).toBe("Hello world");
     expect(readable("<STYLE>p{}</style>1 < 2 <> <b>3</b> <script>left open")).toBe("1 3 left open");
     // A page nobody would write by accident: read in one go, not one try per bracket.

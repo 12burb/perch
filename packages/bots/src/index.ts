@@ -83,6 +83,7 @@ export {
 } from "./tools.ts";
 export {
   firesOn,
+  handlesIn,
   inScope,
   matchesKeyword,
   names,
@@ -93,4 +94,5 @@ export {
   type TriggerEvent,
   type TriggerMatch,
   triggersProblem,
+  withoutHandles,
 } from "./triggers.ts";
