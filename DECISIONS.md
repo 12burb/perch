@@ -8524,8 +8524,10 @@ public name itself keeps its scheme.
 *Single sign-on joins an account when its owner says so, or when the operator does.* Signed in, somebody
 connects the provider under Settings, Security. `PERCH_OIDC_LINK_BY_EMAIL` (new, off) joins by address
 when the provider says the address is verified. It is off because sign-up is open and checks no address:
-an account somebody made under a colleague's address would be shared with that colleague. The provider is
-no `trustedProviders` entry of better-auth's, which would join on an unverified address.
+an account somebody made under a colleague's address would be shared with that colleague. Many providers
+vouch for no address (Entra ID says nothing of it), so the provider is one of better-auth's
+`trustedProviders` for the way back of a round trip that was begun from inside an account, which its state
+says, and for no sign-in: that would join on an address anybody may claim.
 
 *Before setup every road to an account is closed*, the provider's callback included.
 

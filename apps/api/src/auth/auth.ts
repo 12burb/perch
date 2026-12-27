@@ -5,9 +5,10 @@
  */
 import { passkey } from "@better-auth/passkey";
 import { authSchema, type DbHandle } from "@perch/db";
-import { betterAuth } from "better-auth";
+import { betterAuth, getAuthStateVerificationIdentifier } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { genericOAuth } from "better-auth/plugins";
+import { eq } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { Env } from "../env.ts";
 import { MAIL, mailerFor } from "../mail.ts";
@@ -27,6 +28,25 @@ export type CreateAuthOptions = {
 
 function viewOf(request: Request) {
   return { header: (name: string) => request.headers.get(name) ?? undefined, url: request.url };
+}
+
+const PROVIDER = "oidc";
+
+/**
+ * Whether somebody comes back from the provider to connect it to the account they are signed in to,
+ * rather than to sign in: better-auth keeps what a round trip was begun for under its `state`.
+ */
+async function comesToConnect(db: DbHandle, request: Request): Promise<boolean> {
+  const { pathname, searchParams } = new URL(request.url);
+  const state = searchParams.get("state");
+  if (!state || !pathname.endsWith(`/callback/${PROVIDER}`)) return false;
+  const { verification } = authSchema;
+  const [begun] = await db.db
+    .select({ value: verification.value })
+    .from(verification)
+    .where(eq(verification.identifier, getAuthStateVerificationIdentifier(state)))
+    .limit(1);
+  return begun !== undefined && Boolean((JSON.parse(begun.value) as { link?: unknown }).link);
 }
 
 export function createAuth(options: CreateAuthOptions) {
@@ -59,7 +79,8 @@ export function createAuth(options: CreateAuthOptions) {
     advanced: { disableOriginCheck: false },
     // What it did not expect is thrown on to Perch's own error handler, which logs it like any other;
     // left to itself its router prints the error as it came, beside the log and its redaction.
-    onAPIError: { throw: true },
+    // A way back from the provider that nobody remembers the start of ends on the sign-in page.
+    onAPIError: { throw: true, errorURL: "/sign-in" },
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 10,
@@ -76,9 +97,12 @@ export function createAuth(options: CreateAuthOptions) {
     account: {
       accountLinking: {
         // Signing in through the provider joins an account that is there already when the provider
-        // says the address is verified and this instance takes its word for it. The provider is no
-        // `trustedProviders` entry: that would join on an address it does not vouch for.
+        // says the address is verified and this instance takes its word for it.
         requireLocalEmailVerified: !env.oidc?.linkByEmail,
+        // Trusted, a provider's address counts though it does not vouch for it, and many never do.
+        // That is for whoever connects the two from inside the account, and never for a sign-in.
+        trustedProviders: async (request) =>
+          env.oidc && request && (await comesToConnect(db, request)) ? [PROVIDER] : [],
       },
     },
     ...(env.authRateLimit ? { rateLimit: { enabled: true } } : {}),
@@ -106,7 +130,7 @@ export function createAuth(options: CreateAuthOptions) {
             genericOAuth({
               config: [
                 {
-                  providerId: "oidc",
+                  providerId: PROVIDER,
                   clientId: env.oidc.clientId,
                   clientSecret: env.oidc.clientSecret,
                   discoveryUrl: `${env.oidc.issuer.replace(/\/$/, "")}/.well-known/openid-configuration`,

@@ -355,6 +355,30 @@ describe("single sign-on and an account that is there already", () => {
     expect((await meOf(cookiesFrom(signedIn))).id).toBe((await meOf(password)).id);
   });
 
+  test("a provider that vouches for no address is connected by the owner, and by nobody else", async () => {
+    const app = await bootTestApp({ ...oidcEnv(), PERCH_OIDC_LINK_BY_EMAIL: "on" });
+    // Entra ID leaves the claim out, and Keycloak says false until somebody clicks a link in a mail.
+    const unverified = { ...admin, email_verified: false };
+    try {
+      const password = await signIn(app);
+      const linked = await throughProvider(unverified, { app, cookie: password });
+      expect(linked.headers.get("location")).toBe("/");
+      const signedIn = await throughProvider(unverified, { app });
+      expect(signedIn.headers.get("location")).toBe("/");
+      expect((await meOf(cookiesFrom(signedIn), app)).id).toBe((await meOf(password, app)).id);
+      // Who only claims the address is still not let in by it.
+      const claims = await throughProvider({ ...unverified, sub: "oidc-claims" }, { app });
+      expect(claims.headers.get("location")).toBe("/sign-in?error=account_not_linked");
+    } finally {
+      await app.close();
+    }
+  }, 60_000);
+
+  test("a way back that is too old ends on Perch's own page", async () => {
+    const stale = await call("/api/auth/callback/oidc?code=x&state=gone");
+    expect(stale.headers.get("location")).toBe("/sign-in?error=state_mismatch");
+  });
+
   test("somebody else's address cannot be connected", async () => {
     const other = { ...admin, sub: "oidc-other", email: "other@example.test" };
     const refused = await throughProvider(other, { cookie: await signIn(booted) });
