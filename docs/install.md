@@ -42,7 +42,7 @@ Would rather not install anything? [One `docker run`](docker.md) is the same Per
 | macOS | Apple silicon or Intel. In a terminal under Rosetta you get the Apple silicon one |
 | Linux | x64 or arm64, with glibc: not Alpine, nor anything else on musl |
 | Windows | Windows 10 1809 or later, x64 |
-| An x64 processor | with AVX2, which every one since about 2013 has, and some virtual machines hide |
+| An x64 processor | with AVX2: most since 2013 have it, and some virtual machines hide it |
 
 On a machine without one of these the installer says that the binary does not run here, and installs
 nothing. [The container image](docker.md) needs neither glibc nor AVX2.

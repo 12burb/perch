@@ -42,6 +42,11 @@ const cliPkg = JSON.parse(readFileSync(join(root, "apps", "cli", "package.json")
   version: string;
 };
 const version = values.version ?? cliPkg.version;
+const runnerPkg = JSON.parse(
+  readFileSync(join(root, "apps", "runner", "package.json"), "utf8"),
+) as {
+  dependencies: Record<string, string>;
+};
 
 function run(cmd: string[], cwd = root): void {
   const proc = Bun.spawnSync(cmd, { cwd, stdout: "inherit", stderr: "inherit" });
@@ -61,11 +66,14 @@ try {
     const npmDir = join(out, "npm");
     rmSync(npmDir, { recursive: true, force: true });
     mkdirSync(npmDir, { recursive: true });
-    // --outdir: the PGlite runtime files (wasm, data, tarballs) are emitted beside the script.
+    // --outdir: the PGlite runtime files (wasm, data, tarballs) are emitted beside the script. bun-pty
+    // stays a dependency: it finds the library for each platform in its own package.
     run([
       "bun",
       "build",
       "--target=bun",
+      "--external",
+      "bun-pty",
       // The same version the binaries get: `npx perch-dev version` says it, and `perch upgrade
       // --check` compares against it rather than against "dev".
       "--define",
@@ -92,7 +100,9 @@ try {
           homepage: "https://github.com/12burb/perch",
           bin: { perch: "./perch.js" },
           engines: { bun: ">=1.3.11" },
-          files: ["*.js", "*.wasm", "*.data", "*.tar.gz", "web", "README.md"],
+          dependencies: { "bun-pty": runnerPkg.dependencies["bun-pty"] },
+          // The tarballs are emitted as vector.tar-<hash>.gz.
+          files: ["*.js", "*.wasm", "*.data", "*.gz", "web", "README.md"],
         },
         null,
         2,

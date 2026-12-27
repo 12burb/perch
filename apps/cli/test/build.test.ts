@@ -1,8 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { COMPILE } from "../../../scripts/compile-flags.ts";
+import { tryPerch, withInstalled } from "../../../scripts/try-release.ts";
 
 /**
  * The compiled perch binary (task 0.15): scripts/build-cli.ts compiles for this platform with the web app
@@ -85,11 +94,21 @@ describe.skipIf(!hasWebBuild)("perch binary (task 0.15)", () => {
       expect(version.exitCode).toBe(0);
       expect(version.stdout.toString().trim()).toBe("0.0.0-test");
       // The npm bundle beside it carries the same version, as a constant: `npx perch-dev version`
-      // says it, and `perch upgrade --check` compares against it rather than against "dev". (It is
-      // read rather than run: the bundle expects its dependencies installed beside it, as npm
-      // does, and this directory has none.)
+      // says it, and `perch upgrade --check` compares against it rather than against "dev".
       expect(bundle).toContain('"0.0.0-test"');
       expect(bundle).not.toContain("process.env.PERCH_VERSION ?? ");
+      // And it runs, as somebody has it: out of its tarball, with what it depends on installed beside
+      // it, started in a directory of theirs, with their own web app two directories up.
+      const packed = Bun.spawnSync(["bun", "pm", "pack", "--quiet"], { cwd: join(out, "npm") });
+      expect(packed.exitCode, packed.stderr.toString()).toBe(0);
+      const tarball = join(out, "npm", "perch-dev-0.0.0-test.tgz");
+      withInstalled(tarball, "perch-dev", (at) => {
+        const theirs = join(at, "..", "..", "web", "dist");
+        mkdirSync(theirs, { recursive: true });
+        writeFileSync(join(theirs, "index.html"), "their own page");
+        const checks = tryPerch(["bun", join(at, "perch.js")], "0.0.0-test");
+        expect(checks).toContain(join(at, "web"));
+      });
 
       // A folder somebody else filled, a cloned repository say. Bun runs a bunfig.toml's preload and
       // loads a .env where a program starts; Perch takes nothing from there (ADR-0200).
