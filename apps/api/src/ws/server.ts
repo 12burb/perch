@@ -21,7 +21,6 @@ import type { Logger } from "pino";
 import type { CredentialWatch, HeldCredential } from "../auth/credential.ts";
 import { type TokenScope, tokenAllows } from "../auth/token-gate.ts";
 import type { AppEnv } from "../context.ts";
-import { audienceOf } from "./audience.ts";
 import { PresenceRegistry } from "./presence.ts";
 import {
   authorizeTopic,
@@ -58,7 +57,6 @@ export function createWsServer(deps: WsServerDeps) {
   const { upgradeWebSocket, websocket } = createBunWebSocket();
   const presence = new PresenceRegistry();
   const connections = new Map<string, Connection>();
-  deps.bus.route(audienceOf(deps.db));
   /** Counts the times anybody was taken out of anything; see `grantFor`. */
   let departures = 0;
 

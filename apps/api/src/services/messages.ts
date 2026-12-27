@@ -13,7 +13,6 @@ import { PerchError } from "../errors.ts";
 import { findMember, isBotChat, unreadCounts } from "../repos/channels.ts";
 import { resolveRef } from "../repos/inbox.ts";
 import {
-  addMentions,
   addReaction,
   alreadySent,
   bookmarkMessage,
@@ -25,14 +24,15 @@ import {
   type MessageRow,
   markRead,
   markThreadRead,
+  membersByHandle,
   newestId,
   pinMessage,
   removeReaction,
   rewriteMessageBlocks,
+  setMentions,
   softDeleteMessage,
   unbookmarkMessage,
   unpinMessage,
-  usersByHandle,
 } from "../repos/messages.ts";
 import { visibleChannelIds } from "../repos/search.ts";
 import { fileIdsIn, filesByIds } from "./files.ts";
@@ -69,6 +69,27 @@ export function mentionedHandles(blocks: MessageBlock[]): string[] {
     }
   }
   return [...found];
+}
+
+/** The people a message is naming: whoever is in its channel, but for its author. */
+export async function namedIn(
+  db: Db,
+  message: Pick<Message, "authorType" | "authorId" | "blocks" | "channelId">,
+): Promise<string[]> {
+  // A card Perch posted is nobody talking, so it names nobody (ADR-0198).
+  if (message.authorType === "system") return [];
+  const handles = mentionedHandles(spokenBlocks(message));
+  const people = await membersByHandle(db, message.channelId, handles);
+  return people.filter((id) => id !== message.authorId);
+}
+
+/**
+ * Writes down whom a message names, whoever wrote it, which is what their count of mentions is made
+ * from. The answer is the people it had not named before: an edit that keeps a mention is not a
+ * second one.
+ */
+export async function noteMentions(db: Db, message: Message): Promise<string[]> {
+  return setMentions(db, message, await namedIn(db, message));
 }
 
 /**
@@ -202,7 +223,7 @@ export type PostInput = {
 };
 
 /**
- * A message, and the mention counts it bumps for everybody it named: all of it or none, so an error
+ * A message, and whom it names: all of it or none, so an error
  * means nothing was said. Sent again with the same client id, because the answer never arrived, it
  * is the message that is already there, and nobody is told twice.
  */
@@ -234,7 +255,7 @@ export async function post(deps: MessageDeps, input: PostInput): Promise<Message
       inChannel: threadRootId !== null && input.inChannel === true,
       clientId,
     });
-    await notifyMentions(within, channel, input.blocks, input.userId);
+    await noteMentions(tx, inserted);
     return { message: inserted, fresh: true };
   });
   if (!fresh) return message;
@@ -253,29 +274,6 @@ export async function post(deps: MessageDeps, input: PostInput): Promise<Message
     input.by,
   );
   return message;
-}
-
-/**
- * Everybody named who is in the channel, except the person doing the naming. `alreadyNamed` is the
- * handles an earlier version of the same message named: an edit that keeps a mention is not a
- * second mention, so only the ones it adds count.
- */
-async function notifyMentions(
-  deps: MessageDeps,
-  channel: Channel,
-  blocks: MessageBlock[],
-  authorId: string,
-  alreadyNamed: readonly string[] = [],
-): Promise<void> {
-  const handles = mentionedHandles(blocks).filter((handle) => !alreadyNamed.includes(handle));
-  if (handles.length === 0) return;
-  const people = await usersByHandle(deps.db.db, handles);
-  const named: string[] = [];
-  for (const person of people) {
-    if (person.id === authorId) continue;
-    if (await findMember(deps.db.db, channel.id, "user", person.id)) named.push(person.id);
-  }
-  if (named.length > 0) await addMentions(deps.db.db, channel.id, named);
 }
 
 /**
@@ -298,26 +296,20 @@ export async function edit(
   }
   if (input.channel.archivedAt) throw PerchError.conflict("this channel is archived");
   await requireOwnFiles(deps, input.channel.workspaceId, input.blocks);
-  // The version this edit replaces is the one in the row when it lands, not the one this request
-  // read: that is what the history keeps, and what decides which mentions are new.
-  let replaced: MessageBlock[] = [];
-  const row = await rewriteMessageBlocks(
-    deps.db.db,
-    input.message.id,
-    (current) => {
-      replaced = current.blocks;
-      return input.blocks;
-    },
-    { type: "user", id: input.userId },
-  );
-  if (!row) throw PerchError.conflict("that message is gone");
-  await notifyMentions(deps, input.channel, input.blocks, input.userId, mentionedHandles(replaced));
+  // The row is locked until both are written, so of two edits at once the names are the last one's.
+  const { row, named } = await deps.db.db.transaction(async (tx) => {
+    const by = { type: "user" as const, id: input.userId };
+    const row = await rewriteMessageBlocks(tx, input.message.id, () => input.blocks, by);
+    if (!row) throw PerchError.conflict("that message is gone");
+    return { row, named: await noteMentions(tx, row) };
+  });
   await deps.bus.publish(
     "message.updated",
     {
       workspaceId: input.channel.workspaceId,
       channelId: input.channel.id,
       messageId: row.id,
+      ...(named.length > 0 ? { named } : {}),
     },
     input.by,
   );
@@ -505,9 +497,10 @@ export async function read(
   const { db } = deps.db;
   const channelId = input.channel.id;
   const chat = await isBotChat(db, input.channel);
+  let moved = false;
   if (chat || message.threadRootId) {
     const threadRootId = message.threadRootId ?? message.id;
-    await markThreadRead(db, { userId, threadRootId, lastReadMessageId: message.id });
+    moved = await markThreadRead(db, { userId, threadRootId, lastReadMessageId: message.id });
     const answered = { kind: "reply", refType: "thread", refId: threadRootId, userId } as const;
     await tellResolved(deps.bus, await resolveRef(db, answered), input.by);
   }
@@ -515,12 +508,16 @@ export async function read(
   if (chat) {
     // Every chat has been read: the room says so too, and what came before is not counted again.
     const left = (await unreadCounts(db, userId, [channelId])).has(channelId);
-    if (!left && newest) await markRead(db, { userId, channelId, lastReadMessageId: newest });
+    if (!left && newest) {
+      moved = (await markRead(db, { userId, channelId, lastReadMessageId: newest })) || moved;
+    }
   } else if (!message.threadRootId || message.inChannel) {
     const atTheEnd = message.id === (await newestId(db, channelId, "flow"));
     const lastReadMessageId = atTheEnd && newest ? newest : message.id;
-    await markRead(db, { userId, channelId, lastReadMessageId });
+    moved = (await markRead(db, { userId, channelId, lastReadMessageId })) || moved;
   }
+  // Read before, on another device or in a tab that was slower: there is nothing to tell anybody.
+  if (!moved) return;
   await deps.bus.publish(
     "read_state.updated",
     {

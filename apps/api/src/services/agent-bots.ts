@@ -27,6 +27,7 @@ import { findUserById } from "../repos/users.ts";
 import { findWorkspaceById } from "../repos/workspaces.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import type { ConnectionsService } from "./connections.ts";
+import { noteMentions } from "./messages.ts";
 import type { PolicyService } from "./policy.ts";
 import type { PreflightService } from "./preflight.ts";
 import { getProject, projectRunnerLink } from "./projects.ts";
@@ -253,6 +254,7 @@ export class AgentBotsService {
       authorId: where.bot.id,
       blocks,
     });
+    await noteMentions(this.deps.db, message);
     await this.deps.bus.publish(
       "message.created",
       {

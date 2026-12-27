@@ -224,11 +224,11 @@ describe("messages (task 2.2)", () => {
         )) as Listing
       ).body.messages;
     // The message goes in before the mention is counted, and here that cannot be.
-    await booted.db.db.execute(sql`alter table read_state rename to read_state_away`);
+    await booted.db.db.execute(sql`alter table message_mentions rename to mentions_away`);
     try {
       expect((await call(path, wren.cookie, { method: "POST", json })).status).toBe(500);
     } finally {
-      await booted.db.db.execute(sql`alter table read_state_away rename to read_state`);
+      await booted.db.db.execute(sql`alter table mentions_away rename to message_mentions`);
     }
     expect((await thread()).map((one) => one.reply_count)).toEqual([0]);
     expect((await call(path, wren.cookie, { method: "POST", json })).status).toBe(201);
@@ -668,6 +668,65 @@ describe("messages (task 2.2)", () => {
       expect(edited.status).toBe(200);
     }
     expect(await mentions()).toBe(before + 1);
+  });
+
+  const weight = async (cookie: string) => {
+    const listed = (await call(`/api/workspaces/${ws}/channels`, cookie)) as Channels;
+    const row = listed.body.channels.find((c) => c.id === channel);
+    return { unread: row?.unread ?? -1, mentions: row?.mentions ?? -1 };
+  };
+  const read = async (cookie: string, messageId: string) => {
+    const path = `/api/workspaces/${ws}/channels/${channel}/read`;
+    const marked = await call(path, cookie, { method: "POST", json: { message_id: messageId } });
+    expect(marked.status).toBe(204);
+  };
+
+  test("a mention counts for as long as it is there and unread, and no longer", async () => {
+    const start = await say(wren.cookie, "from here on");
+    await read(robin.cookie, start.body.id);
+    expect(await weight(robin.cookie)).toEqual({ unread: 0, mentions: 0 });
+
+    // Taken down unread: there is nothing on the other side of the badge any more.
+    const slip = await say(wren.cookie, `<@${robin.handle}> never mind`);
+    expect(await weight(robin.cookie)).toEqual({ unread: 1, mentions: 1 });
+    await call(`/api/workspaces/${ws}/messages/${slip.body.id}`, wren.cookie, { method: "DELETE" });
+    expect(await weight(robin.cookie)).toEqual({ unread: 0, mentions: 0 });
+
+    // Reading what came before a mention is not reading the mention, and neither is reading late.
+    const before = await say(wren.cookie, "one");
+    const named = await say(wren.cookie, `two, <@${robin.handle}>`);
+    await read(robin.cookie, before.body.id);
+    expect(await weight(robin.cookie)).toEqual({ unread: 1, mentions: 1 });
+    await read(robin.cookie, start.body.id);
+    expect(await weight(robin.cookie)).toEqual({ unread: 1, mentions: 1 });
+    // An edit that names nobody any more names nobody any more.
+    const path = `/api/workspaces/${ws}/messages/${named.body.id}`;
+    await call(path, wren.cookie, { method: "PATCH", json: { text: "two" } });
+    expect(await weight(robin.cookie)).toEqual({ unread: 1, mentions: 0 });
+    await call(path, wren.cookie, { method: "PATCH", json: { text: `two <@${robin.handle}>` } });
+    expect(await weight(robin.cookie)).toEqual({ unread: 1, mentions: 1 });
+
+    // In a thread, it has been read when the thread has.
+    await read(robin.cookie, named.body.id);
+    const reply = await say(wren.cookie, `and three <@${robin.handle}>`, named.body.id);
+    expect((await weight(robin.cookie)).mentions).toBe(1);
+    await read(robin.cookie, reply.body.id);
+    expect((await weight(robin.cookie)).mentions).toBe(0);
+  });
+
+  test("a read that comes late changes nothing, and nobody is told of it", async () => {
+    const one = await say(wren.cookie, "older");
+    const two = await say(wren.cookie, "newer");
+    let told = 0;
+    const off = booted.bus.subscribe("read_state.updated", () => {
+      told += 1;
+    });
+    await read(robin.cookie, two.body.id);
+    await read(robin.cookie, one.body.id);
+    await read(robin.cookie, two.body.id);
+    off();
+    expect(await weight(robin.cookie)).toEqual({ unread: 0, mentions: 0 });
+    expect(told).toBe(1);
   });
 
   test("an archived channel is a record: no edits, and only a moderator takes one down (A-sm-28)", async () => {

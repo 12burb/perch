@@ -7,7 +7,8 @@ import { type Channel, type ChannelMember, type ChannelType, type Db, schema } f
 import { and, asc, count, eq, exists, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-const { bots, channels, channelMembers, messages, readState, threadReads, users } = schema;
+const { bots, channels, channelMembers, messageMentions, messages, readState, threadReads, users } =
+  schema;
 
 /** Somebody in a room, by name. */
 export type RoomPerson = { memberType: "user" | "bot"; memberId: string; name: string };
@@ -190,7 +191,10 @@ export async function unreadCounts(
   );
 }
 
-/** How many unread messages named the caller (task 2.2): the weight a mention carries. */
+/**
+ * How many unread messages name the caller (task 2.2): the weight a mention carries. Counted from the
+ * messages that are there, and read as anything else is: up to the channel's mark, or its thread's.
+ */
 export async function mentionCounts(
   db: Db,
   userId: string,
@@ -198,10 +202,31 @@ export async function mentionCounts(
 ): Promise<Map<string, number>> {
   if (channelIds.length === 0) return new Map();
   const rows = await db
-    .select({ channelId: readState.channelId, mentions: readState.mentionCount })
-    .from(readState)
-    .where(and(eq(readState.userId, userId), inArray(readState.channelId, channelIds)));
-  return new Map(rows.map((row) => [row.channelId, row.mentions]));
+    .select({ channelId: messageMentions.channelId, mentions: count() })
+    .from(messageMentions)
+    .innerJoin(messages, eq(messages.id, messageMentions.messageId))
+    .leftJoin(
+      readState,
+      and(eq(readState.channelId, messageMentions.channelId), eq(readState.userId, userId)),
+    )
+    .leftJoin(
+      threadReads,
+      and(
+        eq(threadReads.userId, userId),
+        sql`${threadReads.threadRootId} = coalesce(${messages.threadRootId}, ${messages.id})`,
+      ),
+    )
+    .where(
+      and(
+        eq(messageMentions.userId, userId),
+        inArray(messageMentions.channelId, channelIds),
+        isNull(messages.deletedAt),
+        or(isNull(readState.lastReadMessageId), gt(messages.id, readState.lastReadMessageId)),
+        or(isNull(threadReads.id), gt(messages.id, threadReads.lastReadMessageId)),
+      ),
+    )
+    .groupBy(messageMentions.channelId);
+  return new Map(rows.map((row) => [row.channelId, Number(row.mentions)]));
 }
 
 export async function getChannel(db: Db, id: string): Promise<Channel | null> {

@@ -132,7 +132,7 @@ import { visibleTo } from "./channels.ts";
 import type { ConnectionsService } from "./connections.ts";
 import type { LocalMcpService } from "./local-mcp.ts";
 import type { McpGateway } from "./mcp.ts";
-import { requireWriteable, spokenBlocks } from "./messages.ts";
+import { noteMentions, requireWriteable, spokenBlocks } from "./messages.ts";
 import type { ModelGatewayService } from "./model-gateway.ts";
 import type { PolicyService } from "./policy.ts";
 import type { WebhookTrigger } from "./webhooks.ts";
@@ -2536,7 +2536,8 @@ export class BotsService {
                 if (placeholder) placeholder = await this.rewrite(bot, channel, placeholder, text);
               },
               finish: async (text) => {
-                if (placeholder) placeholder = await this.rewrite(bot, channel, placeholder, text);
+                if (placeholder)
+                  placeholder = await this.rewrite(bot, channel, placeholder, text, "finished");
               },
             },
           }),
@@ -2582,7 +2583,7 @@ export class BotsService {
       // What it had written was already being read: it stays, and says that it is not the whole.
       const partial = failed instanceof BotRunFailed ? failed.text : "";
       const said = partial ? withNote(partial, stopped ? why : "this answer was cut off") : why;
-      if (placeholder) await this.rewrite(bot, channel, placeholder, said);
+      if (placeholder) await this.rewrite(bot, channel, placeholder, said, "finished");
       else if (!input.quiet) await this.say(bot, channel, input.message, said, input.askedBy);
       const ended = await this.settle(turn, { status: "error", error: why, used, profile: ranOn });
       await this.deps.bus.publish(
@@ -2744,6 +2745,7 @@ export class BotsService {
       authorId: bot.id,
       blocks,
     });
+    await noteMentions(this.deps.db, message);
     if (askedBy) keepFor(this.askers, message.id, askedBy);
     return message;
   }
@@ -2768,13 +2770,15 @@ export class BotsService {
   /**
    * The placeholder, rewritten as the answer arrives. Not an edit: nobody rewrote anything. Null
    * once somebody has deleted it, and the stream stops writing there (the callers hold the result
-   * as the placeholder, so a null ends every later rewrite).
+   * as the placeholder, so a null ends every later rewrite). Whom an answer names is known once it is
+   * finished, and they are told then: half a handle is somebody else's.
    */
   private async rewrite(
     bot: Bot,
     channel: Channel,
     message: Message,
     text: string,
+    how: "streaming" | "finished" = "streaming",
   ): Promise<Message | null> {
     const updated = await updateMessageBlocks(this.deps.db, message, [{ type: "text", text }], {
       type: "bot",
@@ -2782,9 +2786,15 @@ export class BotsService {
       history: false,
     });
     if (!updated) return null;
+    const named = how === "finished" ? await noteMentions(this.deps.db, updated) : [];
     await this.deps.bus.publish(
       "message.updated",
-      { workspaceId: channel.workspaceId, channelId: channel.id, messageId: message.id },
+      {
+        workspaceId: channel.workspaceId,
+        channelId: channel.id,
+        messageId: message.id,
+        ...(named.length > 0 ? { named } : {}),
+      },
       botActor(bot.id),
     );
     return updated;
@@ -3083,10 +3093,17 @@ export async function sayInterrupted(deps: { db: Db; bus: Bus }, run: BotRun): P
   const written = textOf(message.blocks);
   const text = written === PLACEHOLDER ? INTERRUPTED : withNote(written, INTERRUPTED);
   const by = { type: "bot" as const, id: run.botId, history: false };
-  if (!(await updateMessageBlocks(deps.db, message, [{ type: "text", text }], by))) return;
+  const updated = await updateMessageBlocks(deps.db, message, [{ type: "text", text }], by);
+  if (!updated) return;
+  const named = await noteMentions(deps.db, updated);
   await deps.bus.publish(
     "message.updated",
-    { workspaceId: run.workspaceId, channelId: message.channelId, messageId: message.id },
+    {
+      workspaceId: run.workspaceId,
+      channelId: message.channelId,
+      messageId: message.id,
+      ...(named.length > 0 ? { named } : {}),
+    },
     botActor(run.botId),
   );
 }

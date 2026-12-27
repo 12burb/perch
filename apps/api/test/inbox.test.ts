@@ -326,6 +326,86 @@ describe("the inbox (task 2.10)", () => {
     expect((await inbox(ada.cookie)).items.filter((row) => row.ref_id === root)).toEqual([]);
   }, 60_000);
 
+  const post = async (cookie: string, text: string, root?: string) =>
+    (
+      (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, cookie, {
+        method: "POST",
+        json: { text, ...(root ? { thread_root_id: root } : {}) },
+      })) as { body: { id: string } }
+    ).body.id;
+  /** What one person's queue is told while something happens. */
+  const told = async (userId: string, during: () => Promise<void>) => {
+    const heard: { type: string; id: string }[] = [];
+    const off = booted.bus.subscribeTopic(`inbox:${userId}`, (event) => {
+      heard.push({
+        type: event.type,
+        id: (event.payload as { inboxItemId: string }).inboxItemId,
+      });
+    });
+    await during();
+    off();
+    return heard;
+  };
+
+  test("a deleted message takes its words out of every inbox, dealt with or not", async () => {
+    const mine = async () =>
+      (await inbox(bo.cookie, "?status=all&limit=200")).items.filter(
+        (row) => row.ref_id === named || row.ref_id === seen || row.ref_id === root,
+      );
+    const root = await post(bo.cookie, "how do I get in?");
+    const named = await post(ada.cookie, `<@${bo.handle}> the password is hunter2`);
+    const seen = await post(ada.cookie, `<@${bo.handle}> or hunter3`);
+    const answer = await post(ada.cookie, "try hunter4", root);
+    const lines = await mine();
+    expect(lines.map((row) => row.body).join()).toContain("hunter2");
+    expect(lines).toHaveLength(3);
+    const done = lines.find((row) => row.ref_id === seen);
+    await call(`/api/inbox/${done?.id}/resolve`, bo.cookie, { method: "POST" });
+
+    const heard = await told(bo.id, async () => {
+      for (const id of [named, seen, answer]) {
+        const path = `/api/workspaces/${ws}/messages/${id}`;
+        expect((await call(path, ada.cookie, { method: "DELETE" })).status).toBe(204);
+      }
+    });
+    const after = await mine();
+    expect(after.map((row) => [row.status, row.body])).toEqual([
+      ["resolved", ""],
+      ["resolved", ""],
+      ["resolved", ""],
+    ]);
+    expect(heard.map((one) => one.type)).toEqual(Array(3).fill("inbox.resolved"));
+    expect(new Set(heard.map((one) => one.id))).toEqual(new Set(lines.map((row) => row.id)));
+  }, 60_000);
+
+  test("a deleted reply leaves a line that is about a later one alone", async () => {
+    const root = await post(ada.cookie, "any news?");
+    const first = await post(bo.cookie, "not yet", root);
+    await post(bo.cookie, "now there is", root);
+    await call(`/api/workspaces/${ws}/messages/${first}`, bo.cookie, { method: "DELETE" });
+    const line = (await inbox(ada.cookie)).items.find((row) => row.ref_id === root);
+    expect(line?.body).toBe("now there is");
+  }, 60_000);
+
+  test("somebody named by an edit has the same line as somebody named at once", async () => {
+    const id = await post(ada.cookie, "who can look at this?");
+    const mine = async () =>
+      (await inbox(bo.cookie)).items.filter((row) => row.ref_id === id && row.kind === "mention");
+    expect(await mine()).toEqual([]);
+    const edit = (text: string) =>
+      call(`/api/workspaces/${ws}/messages/${id}`, ada.cookie, { method: "PATCH", json: { text } });
+    await edit(`<@${bo.handle}> can you look at this?`);
+    const [line] = await mine();
+    expect(line).toMatchObject({
+      title: "Ada named you in #general",
+      body: `@${bo.handle} can you look at this?`,
+    });
+    // Dealt with, and then a typing mistake put right: it is not a second mention.
+    await call(`/api/inbox/${line?.id}/resolve`, bo.cookie, { method: "POST" });
+    await edit(`<@${bo.handle}> can you look at that?`);
+    expect(await mine()).toEqual([]);
+  }, 60_000);
+
   test("every way out of the queue is told to the queue's own topic", async () => {
     const heard: { type: string; id: string }[] = [];
     const off = booted.bus.subscribeTopic(`inbox:${ada.id}`, (event) => {

@@ -64,7 +64,13 @@ export const busEventPayloads = {
     authorType: z.enum(["user", "bot", "system"]),
     authorId: uuid,
   }),
-  "message.updated": z.object({ ...ws, channelId: uuid, messageId: uuid }),
+  "message.updated": z.object({
+    ...ws,
+    channelId: uuid,
+    messageId: uuid,
+    /** The people it names now and did not before: an edit, or a bot's answer that is finished. */
+    named: z.array(uuid).optional(),
+  }),
   "message.deleted": z.object({ ...ws, channelId: uuid, messageId: uuid }),
   "reaction.added": z.object({
     ...ws,

@@ -368,6 +368,32 @@ describe("a native bot (task 2.6)", () => {
     });
   }, 60_000);
 
+  test("somebody a bot's answer names is told once it is finished", async () => {
+    const join = `/api/workspaces/${ws}/channels/${channel}/members`;
+    await call(join, wren.cookie, { method: "POST", json: {} });
+    const me = (await call("/api/me", wren.cookie)) as { body: { handle: string } };
+    reply = `That is one for <@${me.body.handle}>, I think.`;
+    const question = await say(robin.cookie, "<@news> who knows about the printer?");
+    await booted.bots.settled();
+    const inbox = (await call("/api/inbox?kind=mention", wren.cookie)) as {
+      body: { items: { title: string; body: string }[] };
+    };
+    expect(inbox.body.items).toEqual([
+      expect.objectContaining({
+        title: "Newsroom named you in #newsroom",
+        body: `That is one for @${me.body.handle}, I think.`,
+      }),
+    ]);
+    const listed = (await call(`/api/workspaces/${ws}/channels`, wren.cookie)) as {
+      body: { channels: { id: string; mentions: number }[] };
+    };
+    expect(listed.body.channels.find((one) => one.id === channel)?.mentions).toBe(1);
+    // Out of the way of what the tests after this one count.
+    await call(`/api/workspaces/${ws}/messages/${question.body.id}`, robin.cookie, {
+      method: "DELETE",
+    });
+  }, 60_000);
+
   test("the run is a trace: the model call inside it, and what it cost on it (task 3.22)", () => {
     // Scoped to this bot: every file in the suite exports into the one process-wide exporter.
     const made = spans.getFinishedSpans();

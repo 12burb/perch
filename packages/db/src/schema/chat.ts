@@ -199,6 +199,7 @@ export const readState = pgTable(
     lastReadMessageId: uuid("last_read_message_id").references(() => messages.id, {
       onDelete: "set null",
     }),
+    /** Counted by versions before `message_mentions` (ADR-0220); nothing reads or writes it now. */
     mentionCount: integer("mention_count").notNull().default(0),
     ...timestamps(),
   },
@@ -225,6 +226,32 @@ export const threadReads = pgTable(
     ...timestamps(),
   },
   (t) => [uniqueIndex("thread_reads_user_thread_idx").on(t.userId, t.threadRootId)],
+);
+
+/**
+ * Whom a message names (ADR-0220): a row for each person who was in the channel when it did. How many
+ * unread messages name somebody is counted from these, so one that is deleted or edited, or read out
+ * of turn, is counted for what it is.
+ */
+export const messageMentions = pgTable(
+  "message_mentions",
+  {
+    id: id(),
+    messageId: uuid("message_id")
+      .notNull()
+      .references(() => messages.id, { onDelete: "cascade" }),
+    channelId: uuid("channel_id")
+      .notNull()
+      .references(() => channels.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    ...timestamps(),
+  },
+  (t) => [
+    uniqueIndex("message_mentions_message_user_idx").on(t.messageId, t.userId),
+    index("message_mentions_user_channel_idx").on(t.userId, t.channelId, t.messageId),
+  ],
 );
 
 export const threadFacts = pgTable(

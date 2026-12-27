@@ -2,9 +2,9 @@
  * inbox_items (spec §6; task 2.10). One row is one thing waiting for one person; the unique index
  * on (user, kind, ref) is what makes an event arriving twice one item rather than two.
  */
-import type { Db, InboxItem, InboxKind, InboxStatus, NewInboxItem } from "@perch/db";
+import type { Db, InboxItem, InboxKind, InboxStatus, Message, NewInboxItem } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, desc, eq, exists, inArray, like, ne, sql } from "drizzle-orm";
+import { and, desc, eq, exists, inArray, like, ne, or, sql } from "drizzle-orm";
 
 const { inboxItems, memberships } = schema;
 
@@ -128,6 +128,42 @@ export async function resolveRef(
     .update(inboxItems)
     .set({ status: "resolved", resolvedAt: new Date(), updatedAt: new Date() })
     .where(and(...where, ne(inboxItems.status, "resolved")))
+    .returning();
+}
+
+/**
+ * A message was deleted: the lines that quote it say no more what it said, and wait for nobody. Those
+ * that were dealt with already lose the words as well, since they can still be looked up.
+ */
+export async function forgetMessage(
+  db: Db,
+  message: Pick<Message, "id" | "threadRootId">,
+): Promise<InboxItem[]> {
+  const naming = and(
+    eq(inboxItems.kind, "mention"),
+    eq(inboxItems.refType, "message"),
+    eq(inboxItems.refId, message.id),
+  );
+  // A thread has one line, about the last thing said in it, which its link says.
+  const answering =
+    message.threadRootId &&
+    and(
+      eq(inboxItems.kind, "reply"),
+      eq(inboxItems.refType, "thread"),
+      eq(inboxItems.refId, message.threadRootId),
+      sql`${inboxItems.payload}->>'url' like ${`%message=${message.id}`}`,
+    );
+  const now = new Date();
+  return db
+    .update(inboxItems)
+    .set({
+      status: "resolved",
+      payload: sql`${inboxItems.payload} - 'body'`,
+      snoozedUntil: null,
+      resolvedAt: sql`coalesce(${inboxItems.resolvedAt}, ${sql.param(now, inboxItems.resolvedAt)})`,
+      updatedAt: now,
+    })
+    .where(answering ? or(naming, answering) : naming)
     .returning();
 }
 

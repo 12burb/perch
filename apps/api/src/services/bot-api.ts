@@ -51,7 +51,7 @@ import { findMembership } from "../repos/workspaces.ts";
 import { type BotsService, mentionsIn } from "./bots.ts";
 import type { ConnectionsService } from "./connections.ts";
 import type { McpGateway } from "./mcp.ts";
-import { spokenBlocks } from "./messages.ts";
+import { noteMentions, spokenBlocks } from "./messages.ts";
 import { getProject } from "./projects.ts";
 import type { SessionService } from "./sessions.ts";
 import { hashToken } from "./tokens.ts";
@@ -231,6 +231,7 @@ export class BotApiService {
       authorId: caller.bot.id,
       blocks: input.blocks,
     });
+    await noteMentions(this.deps.db, message);
     await this.deps.bus.publish(
       "message.created",
       {
@@ -269,12 +270,14 @@ export class BotApiService {
     });
     // Deleted between the read and the write: there is nothing of the bot's left to change.
     if (!updated) throw PerchError.notFound("message");
+    const named = await noteMentions(this.deps.db, updated);
     await this.deps.bus.publish(
       "message.updated",
       {
         workspaceId: message.workspaceId,
         channelId: message.channelId,
         messageId: message.id,
+        ...(named.length > 0 ? { named } : {}),
       },
       { actor: { type: "bot", id: caller.bot.id }, meta: {} },
     );

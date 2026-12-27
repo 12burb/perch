@@ -20,12 +20,12 @@ import { eq } from "drizzle-orm";
 import type { Logger } from "../logging.ts";
 import type { FetchLike } from "../net/outbound.ts";
 import { getChannel, listMembers } from "../repos/channels.ts";
-import { getMessage, peopleInThread, usersByHandle } from "../repos/messages.ts";
+import { authorNameOf, getMessage, peopleInThread } from "../repos/messages.ts";
 import { findMembership } from "../repos/workspaces.ts";
-import { mentionedHandles, messagePath, spokenBlocks } from "../services/messages.ts";
+import { messagePath, namedIn } from "../services/messages.ts";
 import { notify, type PushDeps, type PushMessage } from "../services/push.ts";
 
-const { users, workspaces } = schema;
+const { workspaces } = schema;
 
 export type PushSubscriberDeps = {
   bus: Bus;
@@ -58,16 +58,16 @@ async function pushFor(
   deps: PushSubscriberDeps,
   messageId: string,
   signal: AbortSignal,
+  /** Of a message that was changed: only those it names now and did not before. */
+  since?: readonly string[],
 ): Promise<void> {
   const message = await getMessage(deps.db.db, messageId);
-  // A card Perch posted is nobody talking, so it names nobody (ADR-0198).
-  if (!message || message.authorType === "system") return;
+  if (!message || message.deletedAt || message.authorType === "system") return;
   const channel = await getChannel(deps.db.db, message.channelId);
   if (!channel) return;
-  const named = await usersByHandle(deps.db.db, mentionedHandles(spokenBlocks(message)));
-  const told = new Set(named.map((person) => person.id));
+  const told = new Set(since ?? (await namedIn(deps.db.db, message)));
   // What a person says: a bot's answer is written after it is posted, and is there when they look.
-  const byPerson = message.authorType === "user";
+  const byPerson = message.authorType === "user" && !since;
   if (byPerson && message.threadRootId) {
     for (const id of await peopleInThread(deps.db.db, message.threadRootId)) told.add(id);
   }
@@ -84,14 +84,7 @@ async function pushFor(
   );
   if (here.length === 0) return;
 
-  const [author] =
-    message.authorType === "user"
-      ? await deps.db.db
-          .select({ name: users.name })
-          .from(users)
-          .where(eq(users.id, message.authorId))
-          .limit(1)
-      : [];
+  const said = await authorNameOf(deps.db.db, message);
   const [workspace] = await deps.db.db
     .select({ slug: workspaces.slug })
     .from(workspaces)
@@ -99,7 +92,7 @@ async function pushFor(
     .limit(1);
 
   const note: PushMessage = {
-    title: `${author?.name ?? "Someone"}${channel.name ? ` in #${channel.name}` : ""}`,
+    title: `${said}${channel.name ? ` in #${channel.name}` : ""}`,
     body: preview(message.blocks),
     url: messagePath(workspace?.slug ?? message.workspaceId, message),
     // One notification per channel: ten mentions in a row replace each other on the phone.
@@ -110,24 +103,28 @@ async function pushFor(
     if (signal.aborted) return;
     // The channel's list is not the last word: the workspace has to know them too (ADR-0199).
     if (!(await findMembership(deps.db.db, channel.workspaceId, memberId))) continue;
-    await notify(
-      { db: deps.db, vault: deps.vault, env: deps.env },
-      memberId,
-      note,
-      deps.fetcher ?? fetch,
-      { signal, ...(deps.timeoutMs ? { timeoutMs: deps.timeoutMs } : {}) },
-    );
+    try {
+      await notify(
+        { db: deps.db, vault: deps.vault, env: deps.env },
+        memberId,
+        note,
+        deps.fetcher ?? fetch,
+        { signal, ...(deps.timeoutMs ? { timeoutMs: deps.timeoutMs } : {}) },
+      );
+    } catch (error) {
+      // What went wrong for one of them is not the others' to miss it for.
+      deps.log.warn({ err: error, messageId, userId: memberId }, "push to one person failed");
+    }
   }
 }
 
 export function startPushSubscriber(deps: PushSubscriberDeps): PushSubscriber {
   const stopping = new AbortController();
   const running = new Set<Promise<void>>();
-  const unsubscribe = deps.bus.subscribe("message.created", (event) => {
-    const messageId = event.payload.messageId;
-    // Detached, with its own catch: a push that fails is a notification somebody misses, never a
-    // message that fails to send, and a slow one never makes the message wait (ADR-0173).
-    const work = pushFor(deps, messageId, stopping.signal)
+  // Detached, with its own catch: a push that fails is a notification somebody misses, never a
+  // message that fails to send, and a slow one never makes the message wait (ADR-0173).
+  const start = (messageId: string, since?: readonly string[]) => {
+    const work = pushFor(deps, messageId, stopping.signal, since)
       .catch((error: unknown) => {
         deps.log.warn({ err: error, messageId }, "push for a message failed");
       })
@@ -135,9 +132,16 @@ export function startPushSubscriber(deps: PushSubscriberDeps): PushSubscriber {
         running.delete(work);
       });
     running.add(work);
-  });
+  };
+  const offs = [
+    deps.bus.subscribe("message.created", (event) => start(event.payload.messageId)),
+    // Named later: in an edit, or by a bot whose answer is finished now (ADR-0220).
+    deps.bus.subscribe("message.updated", ({ payload }) => {
+      if (payload.named?.length) start(payload.messageId, payload.named);
+    }),
+  ];
   const stop = () => {
-    unsubscribe();
+    for (const off of offs) off();
     // Pushes still waiting on a push service are abandoned rather than awaited at shutdown.
     stopping.abort();
   };

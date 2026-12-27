@@ -5,12 +5,28 @@
  */
 import type { Db, Message, MessageBlock, MessageEdit } from "@perch/db";
 import { newId, schema } from "@perch/db";
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, or, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  notInArray,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import { storable } from "./storable.ts";
 
 const {
   messages,
+  channelMembers,
   messageEdits,
+  messageMentions,
   messageReactions,
   pins,
   bookmarks,
@@ -548,46 +564,45 @@ export async function listBookmarks(db: Db, query: BookmarkQuery): Promise<Messa
 }
 
 /**
- * Where somebody has read a channel up to, and how many of the unread ones named them. It only goes
- * forward: a tab that was left open somewhere else has not unread anything.
+ * Where somebody has read a channel up to. It only goes forward: a tab that was left open somewhere
+ * else has not unread anything. Whether it did move is the answer.
  */
 export async function markRead(
   db: Db,
-  values: { userId: string; channelId: string; lastReadMessageId: string; mentionCount?: number },
-): Promise<void> {
-  await db
+  values: { userId: string; channelId: string; lastReadMessageId: string },
+): Promise<boolean> {
+  const { lastReadMessageId } = values;
+  const rows = await db
     .insert(readState)
-    .values({
-      userId: values.userId,
-      channelId: values.channelId,
-      lastReadMessageId: values.lastReadMessageId,
-      mentionCount: values.mentionCount ?? 0,
-    })
+    .values(values)
     .onConflictDoUpdate({
       target: [readState.userId, readState.channelId],
-      set: {
-        lastReadMessageId: sql`greatest(${readState.lastReadMessageId}, excluded.last_read_message_id)`,
-        mentionCount: values.mentionCount ?? 0,
-        updatedAt: new Date(),
-      },
-    });
+      set: { lastReadMessageId, updatedAt: new Date() },
+      setWhere: or(
+        isNull(readState.lastReadMessageId),
+        lt(readState.lastReadMessageId, lastReadMessageId),
+      ),
+    })
+    .returning({ id: readState.id });
+  return rows.length > 0;
 }
 
 /** Where somebody has read one thread up to; it only goes forward as well. */
 export async function markThreadRead(
   db: Db,
   values: { userId: string; threadRootId: string; lastReadMessageId: string },
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  const { lastReadMessageId } = values;
+  const rows = await db
     .insert(threadReads)
     .values(values)
     .onConflictDoUpdate({
       target: [threadReads.userId, threadReads.threadRootId],
-      set: {
-        lastReadMessageId: sql`greatest(${threadReads.lastReadMessageId}, excluded.last_read_message_id)`,
-        updatedAt: new Date(),
-      },
-    });
+      set: { lastReadMessageId, updatedAt: new Date() },
+      setWhere: lt(threadReads.lastReadMessageId, lastReadMessageId),
+    })
+    .returning({ id: threadReads.id });
+  return rows.length > 0;
 }
 
 /** Whether somebody has read a thread as far as this message. */
@@ -641,27 +656,59 @@ export async function peopleInThread(db: Db, rootId: string): Promise<string[]> 
   return rows.map((row) => row.id);
 }
 
-/** One more message naming somebody, for everybody the message named. */
-export async function addMentions(db: Db, channelId: string, userIds: string[]): Promise<void> {
-  for (const userId of userIds) {
-    await db
-      .insert(readState)
-      .values({ userId, channelId, mentionCount: 1 })
-      .onConflictDoUpdate({
-        target: [readState.userId, readState.channelId],
-        set: { mentionCount: sql`${readState.mentionCount} + 1`, updatedAt: new Date() },
-      });
-  }
+/** Who these handles are, of the people in a channel: a name typed in a room is somebody's there. */
+export async function membersByHandle(
+  db: Db,
+  channelId: string,
+  handles: string[],
+): Promise<string[]> {
+  if (handles.length === 0) return [];
+  const rows = await db
+    .select({ id: users.id })
+    .from(users)
+    .innerJoin(
+      channelMembers,
+      and(eq(channelMembers.memberType, "user"), eq(channelMembers.memberId, users.id)),
+    )
+    .where(and(inArray(users.handle, handles), eq(channelMembers.channelId, channelId)));
+  return rows.map((row) => row.id);
 }
 
-/** The people a workspace has, for resolving `<@handle>` and for the composer's autocomplete. */
-export async function usersByHandle(
+/** Whom a message names now; the answer is those it had not named before. */
+export async function setMentions(
   db: Db,
-  handles: string[],
-): Promise<{ id: string; handle: string; name: string }[]> {
-  if (handles.length === 0) return [];
-  return db
-    .select({ id: users.id, handle: users.handle, name: users.name })
-    .from(users)
-    .where(inArray(users.handle, handles));
+  message: Pick<Message, "id" | "channelId">,
+  userIds: string[],
+): Promise<string[]> {
+  const { id: messageId, channelId } = message;
+  await db
+    .delete(messageMentions)
+    .where(
+      and(
+        eq(messageMentions.messageId, messageId),
+        userIds.length > 0 ? notInArray(messageMentions.userId, userIds) : undefined,
+      ),
+    );
+  if (userIds.length === 0) return [];
+  const rows = await db
+    .insert(messageMentions)
+    .values(userIds.map((userId) => ({ messageId, channelId, userId })))
+    .onConflictDoNothing()
+    .returning({ userId: messageMentions.userId });
+  return rows.map((row) => row.userId);
+}
+
+/** Who said something, by the name everybody knows them by; Perch itself for one of its cards. */
+export async function authorNameOf(
+  db: Db,
+  message: Pick<Message, "authorType" | "authorId">,
+): Promise<string> {
+  if (message.authorType === "system") return "Perch";
+  const from = message.authorType === "bot" ? bots : users;
+  const [row] = await db
+    .select({ name: from.name })
+    .from(from)
+    .where(eq(from.id, message.authorId))
+    .limit(1);
+  return row?.name ?? (message.authorType === "bot" ? "A bot" : "Someone");
 }

@@ -71,6 +71,7 @@ import { WebhooksService } from "./services/webhooks.ts";
 import { WorkService } from "./services/work.ts";
 import { requestVolumeBackup } from "./supervisor/queue.ts";
 import { startTracing } from "./telemetry/tracing.ts";
+import { audienceOf } from "./ws/audience.ts";
 import { createWsServer, type WsServer } from "./ws/server.ts";
 
 function packageVersion(): string {
@@ -161,6 +162,8 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     firstSeq: Date.now,
     onError: (error, event) => log.error({ err: error, type: event.type }, "bus subscriber failed"),
   });
+  // Before anything is published: who may hear an event is asked of the database (ADR-0220).
+  bus.route(audienceOf(db.db));
   // Bot API events travel their own seam (spec §7.3): the socket and the signed webhook subscribe
   // here in tasks 2.6 and 2.7, and a subscriber that throws never fails whoever caused the event.
   const botEvents = createBotEvents({

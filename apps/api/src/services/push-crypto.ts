@@ -81,6 +81,21 @@ export type Subscription = {
   auth: string;
 };
 
+/** Whether a subscription's keys are what RFC 8291 says they are: a point of P-256, and 16 bytes. */
+export async function usableKeys(
+  subscription: Pick<Subscription, "p256dh" | "auth">,
+): Promise<boolean> {
+  try {
+    if (base64UrlDecode(subscription.auth).length !== 16) return false;
+    const point = base64UrlDecode(subscription.p256dh);
+    if (point.length !== 65) return false;
+    await crypto.subtle.importKey("raw", point, { name: "ECDH", namedCurve: "P-256" }, false, []);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The encrypted body of a push message (RFC 8291 §3.4, RFC 8188 §2): a header carrying the salt,
  * the record size and the sender's public key, then one AES-128-GCM record.
