@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { Composer } from "@perch/ui/composer";
+import { Composer, draftKeyOf, forgetDrafts, mentionAt } from "@perch/ui/composer";
 import { act } from "react";
 import { fire, mount, typeInto } from "./mini-dom.ts";
 
@@ -10,6 +10,10 @@ const real = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
 Object.defineProperty(globalThis, "localStorage", {
   configurable: true,
   value: {
+    get length() {
+      return store.size;
+    },
+    key: (index: number) => [...store.keys()][index] ?? null,
     getItem: (key: string) => store.get(key) ?? null,
     setItem: (key: string, value: string) => void store.set(key, value),
     removeItem: (key: string) => void store.delete(key),
@@ -129,5 +133,94 @@ test("a refusal goes in front of what was typed since, not away", async () => {
   await typeInto(page.all("textarea")[0], "typed since");
   await act(async () => answers[0]?.reject(new Error("archived")));
   expect(page.all("textarea")[0]?.value).toBe("refused\n\ntyped since");
+  await page.unmount();
+});
+
+test("a draft is its author's: the next person in this browser has an empty box, and sign-out takes it", async () => {
+  const at = (who: string) => (
+    <Composer draftKey={draftKeyOf(who, "channel-1")} onSend={() => {}} />
+  );
+  const dana = await mount(at("dana"));
+  await typeInto(dana.all("textarea")[0], "between you and me");
+  await dana.unmount();
+  const robin = await mount(at("robin"));
+  expect(robin.all("textarea")[0]?.value).toBe("");
+  await typeInto(robin.all("textarea")[0], "mine");
+  await robin.unmount();
+
+  // One from before drafts had an owner, which nobody can say whose it is.
+  store.set("perch.draft.channel-1", "whose?");
+  store.set("perch.shell.home", "{}");
+  forgetDrafts("dana");
+  expect([...store.keys()].sort()).toEqual(["perch.draft.robin/channel-1", "perch.shell.home"]);
+});
+
+test("a name is typed in the letters it has", () => {
+  expect(mentionAt("hi @Zoë", 7)).toEqual({ start: 3, query: { trigger: "@", text: "zoë" } });
+  expect(mentionAt("hi @élo", 7)?.query.text).toBe("élo");
+  expect(mentionAt("@李", 2)?.query.text).toBe("李");
+  expect(mentionAt("zoë@example", 11)).toBeNull();
+});
+
+test("a picture on the clipboard is attached, and copied words stay words", async () => {
+  const got: File[][] = [];
+  const page = await mount(
+    <Composer draftKey="paste" onSend={() => {}} onAttach={(files) => got.push(files)} />,
+  );
+  const paste = (files: File[], text = "") => {
+    let stopped = false;
+    const event = {
+      preventDefault: () => {
+        stopped = true;
+      },
+      clipboardData: { files, getData: () => text },
+    };
+    return fire(page.all("textarea")[0], "onPaste", event).then(() => stopped);
+  };
+  const shot = new File(["png"], "image.png", { type: "image/png" });
+  expect(await paste([shot])).toBe(true);
+  expect(await paste([shot], "a cell of a spreadsheet")).toBe(false);
+  expect(await paste([], "words")).toBe(false);
+  expect(got).toEqual([[shot]]);
+  await page.unmount();
+});
+
+test("what is attached can be sent without words, once it is ready", async () => {
+  const sent: string[] = [];
+  const at = (attaching: boolean) => (
+    <Composer
+      draftKey="with"
+      onSend={(text) => void sent.push(text)}
+      hasAttachments
+      attaching={attaching}
+    />
+  );
+  const page = await mount(at(true));
+  const enter = () => fire(page.all("textarea")[0], "onKeyDown", { key: "Enter", shiftKey: false });
+  await enter();
+  expect(sent).toEqual([]);
+  await page.render(at(false));
+  await enter();
+  expect(sent).toEqual([""]);
+  await page.unmount();
+});
+
+test("the up arrow asks for the last thing said, and only from an empty box", async () => {
+  let asked = 0;
+  const page = await mount(
+    <Composer
+      draftKey="up"
+      onSend={() => {}}
+      onEditLast={() => {
+        asked += 1;
+      }}
+    />,
+  );
+  const up = () => fire(page.all("textarea")[0], "onKeyDown", { key: "ArrowUp" });
+  await up();
+  expect(asked).toBe(1);
+  await typeInto(page.all("textarea")[0], "something");
+  await up();
+  expect(asked).toBe(1);
   await page.unmount();
 });

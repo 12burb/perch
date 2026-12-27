@@ -7,7 +7,7 @@ import { SearchMain } from "../../../chat/search.tsx";
 import { projectOfSession } from "../../../code/links.ts";
 import { ProjectsMain } from "../../../code/projects.tsx";
 import { type InboxFilter, InboxMain, isFilter } from "../../../inbox/inbox.tsx";
-import { membersQuery, meQuery } from "../../../lib/queries.ts";
+import { membersQuery } from "../../../lib/queries.ts";
 import { usePresence } from "../../../lib/ws.ts";
 import { useAppShell } from "../../../shell/app-shell.tsx";
 import { ModePage } from "../../../shell/mode-page.tsx";
@@ -40,17 +40,20 @@ export const Route = createFileRoute("/_app/$workspace/$mode")({
 
 function ModeRoute() {
   const { mode } = Route.useRouteContext();
-  const { shell, workspace } = useAppShell();
+  const { shell, workspace, startMessage } = useAppShell();
   // The Inbox's four sections are the same queue asked for differently, and the ask is in the URL.
   const search = useSearch({ strict: false }) as { filter?: string };
   const filter: InboxFilter = isFilter(search.filter) ? search.filter : "needs-you";
-  const me = useQuery(meQuery);
   if (!workspace) return null;
   return (
     <ModePage title={t(`ui.mode.${mode}`)} subtitle={workspace.name} shell={shell}>
       {mode === "home" ? (
         <>
-          <ChannelsMain workspaceId={workspace.id} workspaceSlug={workspace.slug} />
+          <ChannelsMain
+            workspaceId={workspace.id}
+            workspaceSlug={workspace.slug}
+            onNewMessage={startMessage}
+          />
           <HomeMain workspaceId={workspace.id} />
         </>
       ) : null}
@@ -64,7 +67,7 @@ function ModeRoute() {
       {mode === "search" ? (
         <SearchMain workspaceId={workspace.id} workspaceSlug={workspace.slug} />
       ) : null}
-      {mode === "inbox" ? <InboxMain filter={filter} userId={me.data?.id ?? ""} /> : null}
+      {mode === "inbox" ? <InboxMain filter={filter} /> : null}
       {mode === "work" ? (
         <WorkMain workspaceId={workspace.id} workspaceSlug={workspace.slug} />
       ) : null}
@@ -109,7 +112,7 @@ function HomeMain(props: { workspaceId: string }) {
               </span>
               <span className="text-sm">{member.name}</span>
               <Badge>{t(`home.role.${member.role}`)}</Badge>
-              <span className="sr-only">{status ?? "offline"}</span>
+              <span className="sr-only">{t(`home.presence.${status ?? "offline"}`)}</span>
             </li>
           );
         })}

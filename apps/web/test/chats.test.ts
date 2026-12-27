@@ -14,6 +14,7 @@ const room = (over: Partial<ChannelRow> & { id: string }): ChannelRow => ({
   unread: 0,
   mentions: 0,
   member_count: 2,
+  people: [],
   created_at: "2026-09-15T00:00:00.000Z",
   ...over,
 });

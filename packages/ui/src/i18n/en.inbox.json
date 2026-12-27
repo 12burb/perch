@@ -1,7 +1,8 @@
 {
   "inbox.heading": "What needs you",
   "inbox.empty": "Nothing needs you",
-  "inbox.emptyHint": "Permissions, mentions, paused threads and budget alerts land here.",
+  "inbox.emptyHint": "Permissions, mentions, replies, paused threads and budget alerts land here.",
+  "inbox.notRead": "Your inbox could not be read.",
   "inbox.open": "Needs you",
   "inbox.snoozed": "Later",
   "inbox.resolved": "Done",
@@ -14,6 +15,7 @@
   "inbox.kind.chain": "Chain",
   "inbox.kind.intake": "Intake",
   "inbox.kind.mention": "Mention",
+  "inbox.kind.reply": "Reply",
   "inbox.open_": "Open",
   "inbox.resolve": "Done",
   "inbox.snooze": "Later",

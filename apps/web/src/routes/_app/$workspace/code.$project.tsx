@@ -1,4 +1,5 @@
-import { Button, Drawer, EmptyState, t, useIsMobile } from "@perch/ui";
+import { Button, EmptyState, t, useIsMobile } from "@perch/ui";
+import { Drawer } from "@perch/ui/drawer";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";

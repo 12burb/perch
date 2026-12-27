@@ -12,7 +12,9 @@ import { InboxList, type InboxRow } from "@perch/ui/inbox";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
+import { NotLoaded } from "../components/not-loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
+import { linkOf } from "../lib/push.ts";
 import {
   type InboxItemRow,
   type InboxKindFilter,
@@ -38,7 +40,7 @@ export function askFor(filter: InboxFilter): {
     case "mentions":
       return { status: "open", kind: "mention" };
     case "threads":
-      return { status: "open", kind: "chain" };
+      return { status: "open", kind: "chain,reply" };
     case "later":
       return { status: "snoozed" };
     default:
@@ -81,10 +83,9 @@ export function useLiveInbox(userId: string): void {
   }, [userId, queryClient]);
 }
 
-export function InboxMain(props: { filter: InboxFilter; userId: string }) {
+export function InboxMain(props: { filter: InboxFilter }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  useLiveInbox(props.userId);
   const ask = askFor(props.filter);
   const queue = useQuery(inboxQuery(ask));
   const items = queue.data?.items ?? [];
@@ -132,9 +133,11 @@ export function InboxMain(props: { filter: InboxFilter; userId: string }) {
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex flex-wrap items-center gap-2 border-b border-border p-3">
         <h2 className="text-md font-semibold">{t(headingOf(props.filter))}</h2>
-        <span className="text-sm text-fg-muted" data-testid="inbox-count">
-          {t("inbox.waiting", { count: queue.data?.open ?? 0 })}
-        </span>
+        {queue.data ? (
+          <span className="text-sm text-fg-muted" data-testid="inbox-count">
+            {t("inbox.waiting", { count: queue.data.open })}
+          </span>
+        ) : null}
       </header>
       {last.error ? (
         <p role="alert" className="px-3 pt-2 text-sm text-danger">
@@ -142,17 +145,25 @@ export function InboxMain(props: { filter: InboxFilter; userId: string }) {
         </p>
       ) : null}
       <div className="min-h-0 flex-1 overflow-auto py-2">
-        <InboxList
-          rows={items.map(rowOf)}
-          busy={resolve.isPending || snooze.isPending || answer.isPending}
-          onAnswer={(ids, decision) => answer.mutate({ ids, decision })}
-          onResolve={(ids) => resolve.mutate(ids)}
-          onSnooze={(ids) => snooze.mutate(ids)}
-          onOpen={(row) => {
-            const item = items.find((one) => one.id === row.id);
-            if (item?.url) void navigate({ to: item.url });
-          }}
-        />
+        {queue.isError ? (
+          // Whatever was read before stays up under it, and may be out of date.
+          <NotLoaded what={t("inbox.notRead")} onRetry={() => void queue.refetch()} />
+        ) : null}
+        {queue.data ? (
+          <InboxList
+            rows={items.map(rowOf)}
+            busy={resolve.isPending || snooze.isPending || answer.isPending}
+            onAnswer={(ids, decision) => answer.mutate({ ids, decision })}
+            onResolve={(ids) => resolve.mutate(ids)}
+            onSnooze={(ids) => snooze.mutate(ids)}
+            onOpen={(row) => {
+              const item = items.find((one) => one.id === row.id);
+              if (item?.url) void navigate(linkOf(item.url));
+            }}
+          />
+        ) : queue.isError ? null : (
+          <p className="px-4 text-sm text-fg-subtle">{t("common.loading")}</p>
+        )}
       </div>
     </div>
   );

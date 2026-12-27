@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { BotChat } from "../../../chat/bot-chat.tsx";
 import { ChannelView } from "../../../chat/channels.tsx";
-import { botDmQuery, botsQuery, channelMembersQuery, channelsQuery } from "../../../lib/queries.ts";
+import { botDmQuery, botsQuery, channelsQuery } from "../../../lib/queries.ts";
 import { useAppShell } from "../../../shell/app-shell.tsx";
 import { ModePage } from "../../../shell/mode-page.tsx";
 
@@ -34,11 +34,11 @@ function ChannelRoute() {
   const workspaceId = workspace?.id ?? "";
   // A DM with a bot reads as a chat rather than as a room (spec §5.2 "DM-a-bot"; task 2.9).
   const channels = useQuery(channelsQuery(workspaceId)).data ?? [];
-  const members = useQuery(channelMembersQuery(workspaceId, channel)).data ?? [];
-  const bots = useQuery(botsQuery(workspaceId)).data ?? [];
+  const bots = useQuery(botsQuery(workspaceId));
   const row = channels.find((one) => one.id === channel);
-  const botId = members.find((one) => one.member_type === "bot")?.member_id ?? "";
-  const bot = row?.type === "dm" ? bots.find((one) => one.id === botId) : undefined;
+  const other = row?.type === "dm" ? row.people[0] : undefined;
+  const botId = other?.member_type === "bot" ? other.member_id : "";
+  const bot = bots.data?.find((one) => one.id === botId);
   const chat = useQuery({ ...botDmQuery(workspaceId, bot ? botId : ""), staleTime: 0 });
 
   /** The reader has gone on from where the link led, so the address stops saying it. */
@@ -47,7 +47,10 @@ function ChannelRoute() {
   if (!workspace) return null;
   return (
     <ModePage title={t("ui.mode.home")} subtitle={workspace.name} shell={shell}>
-      {bot ? (
+      {botId && bots.isPending ? (
+        // It is one or the other, and a room that turns into a chat is two pages in a second.
+        <p className="p-4 text-sm text-fg-subtle">{t("common.loading")}</p>
+      ) : bot ? (
         <BotChat
           // Each channel is its own: what was open, typed or scrolled to in one is not the next's.
           key={channel}

@@ -23,8 +23,8 @@ export function forgetUnsaved(): void {
 
 /**
  * Has the browser ask before a page with unsaved typing goes away. The buffers live in this tab's
- * memory only, and more than closing the tab ends them: a reload does, and so does every link that
- * loads a page afresh, which the sidebar's are.
+ * memory only, and more than closing the tab ends them: a reload does, and so does a link that the
+ * browser follows instead of the router.
  */
 export function useUnsavedGuard(): void {
   useEffect(() => {

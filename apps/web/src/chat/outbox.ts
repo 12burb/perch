@@ -21,14 +21,16 @@ export type Unsent = {
   channelId: string;
   /** The message it answers, when it is said in a thread. */
   threadRootId: string | null;
+  /** With a reply: it goes to the channel as well. */
+  inChannel: boolean;
   /**
    * In a new chat with a bot: which one. The first of a chat to arrive is the message the others
    * hang off, and until it has, this is the only name the chat has.
    */
   chat: string | null;
   text: string;
-  /** A file said on its own, already uploaded. */
-  file: MessageRow["files"][number] | null;
+  /** Files said with it, or on their own; already uploaded. */
+  files: MessageRow["files"];
   /** When Send was pressed. */
   at: number;
   /**
@@ -48,8 +50,10 @@ export type Unsent = {
 
 export type SayInput = Pick<
   Unsent,
-  "userId" | "workspaceId" | "channelId" | "threadRootId" | "chat" | "text" | "file"
+  "userId" | "workspaceId" | "channelId" | "threadRootId" | "chat" | "text"
 > & {
+  files?: Unsent["files"];
+  inChannel?: boolean;
   /** Made beforehand by somebody who needs it first: a new chat is named after its first message. */
   clientId?: string;
 };
@@ -165,6 +169,8 @@ export class Outbox {
     const threadRootId = input.threadRootId ?? (input.chat ? this.rootOf(input.chat) : null);
     const message: Unsent = {
       ...input,
+      files: input.files ?? [],
+      inChannel: input.inChannel ?? false,
       clientId,
       threadRootId,
       chat: threadRootId ? null : input.chat,
@@ -412,6 +418,15 @@ export class Outbox {
   }
 }
 
+/** The files of a message in storage. One from before a message could have several has its `file`. */
+function filesOf(one: { files?: unknown; file?: unknown }): Unsent["files"] {
+  const all: unknown[] = Array.isArray(one.files) ? one.files : [one.file];
+  return all.filter(
+    (file): file is Unsent["files"][number] =>
+      typeof file === "object" && file !== null && "id" in file && typeof file.id === "string",
+  );
+}
+
 /** A message as storage had it, checked by hand: Zod is not worth loading for one shape. */
 function parsed(raw: string): Unsent | null {
   try {
@@ -429,7 +444,8 @@ function parsed(raw: string): Unsent | null {
       text: text as string,
       threadRootId: typeof one.threadRootId === "string" ? one.threadRootId : null,
       chat: typeof one.chat === "string" ? one.chat : null,
-      file: one.file && typeof one.file.id === "string" ? one.file : null,
+      inChannel: one.inChannel === true,
+      files: filesOf(one),
       at: typeof at === "number" ? at : 0,
       state: one.state === "refused" ? "refused" : "waiting",
       stuck: false,

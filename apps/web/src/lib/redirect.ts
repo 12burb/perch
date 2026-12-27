@@ -22,6 +22,13 @@ export function redirectSearch(search: Record<string, unknown>): RedirectSearch 
   return redirect ? { redirect } : {};
 }
 
+/** The sign-in page's own address: `still` when signing out was not answered, and is not done. */
+export function signInSearch(
+  search: Record<string, unknown>,
+): RedirectSearch & { still?: "in" | undefined } {
+  return { ...redirectSearch(search), ...(search.still === "in" ? { still: "in" } : {}) };
+}
+
 /** Where somebody signed out goes first: back to the whole address, `?session=` and all, after. */
 export function signInFirst(location: { pathname: string; searchStr: string }) {
   return {

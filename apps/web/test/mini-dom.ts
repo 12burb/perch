@@ -291,7 +291,7 @@ export async function mount(node: ReactNode): Promise<Mounted> {
 /** Calls a control's own handler the way React would, with what a handler reads of the event. */
 export async function fire(
   element: MiniElement | undefined,
-  handler: "onChange" | "onClick" | "onKeyDown" | "onSubmit" | "onBlur",
+  handler: "onChange" | "onClick" | "onKeyDown" | "onPaste" | "onSubmit" | "onBlur",
   event: Record<string, unknown> = {},
 ): Promise<void> {
   if (!element) throw new Error(`nothing to ${handler}`);

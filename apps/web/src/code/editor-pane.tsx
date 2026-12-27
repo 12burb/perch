@@ -1,5 +1,6 @@
 import "@perch/ui/i18n/code";
-import { Button, EditorGroup, type EditorTab, Input, t } from "@perch/ui";
+import { Button, Input, t } from "@perch/ui";
+import { EditorGroup, type EditorTab } from "@perch/ui/editor-group";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";

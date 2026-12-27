@@ -694,6 +694,26 @@ export function channelsQuery(workspaceId: string) {
   });
 }
 
+/** What this person saved for later in a workspace, newest save first, a page at a time (spec §4). */
+export function bookmarksQuery(workspaceId: string) {
+  return infiniteQueryOptions({
+    queryKey: ["workspace", workspaceId, "bookmarks"],
+    queryFn: async ({ pageParam }) =>
+      unwrap(
+        await api.GET("/api/workspaces/{ws}/bookmarks", {
+          params: {
+            path: { ws: workspaceId },
+            query: { limit: LATER_PAGE, ...(pageParam ? { before: pageParam } : {}) },
+          },
+        }),
+      ).messages,
+    initialPageParam: "",
+    getNextPageParam: (last) => (last.length === LATER_PAGE ? last.at(-1)?.id : undefined),
+    enabled: workspaceId !== "",
+  });
+}
+const LATER_PAGE = 30;
+
 /** Who is in one channel (task 2.1). */
 export function channelMembersQuery(workspaceId: string, channelId: string) {
   return queryOptions({

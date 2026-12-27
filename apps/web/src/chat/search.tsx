@@ -13,6 +13,8 @@ import { Link } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { AppLink } from "../components/app-link.tsx";
+import { NotLoaded } from "../components/not-loaded.tsx";
 import { api, unwrap } from "../lib/api.ts";
 import { channelsQuery } from "../lib/queries.ts";
 
@@ -116,8 +118,7 @@ export function SearchMain(props: { workspaceId: string; workspaceSlug: string }
   const messages = (results.data?.messages ?? []) as MessageHit[];
   const files = results.data?.files ?? [];
   const code = results.data?.code ?? [];
-  const nothing =
-    q.length >= 2 && !results.isFetching && messages.length + files.length + code.length === 0;
+  const nothing = messages.length + files.length + code.length === 0;
 
   return (
     <section aria-labelledby="search-heading" className="flex min-h-0 flex-1 flex-col p-4">
@@ -192,6 +193,12 @@ export function SearchMain(props: { workspaceId: string; workspaceSlug: string }
           title={t("shell.search.emptyTitle")}
           hint={t("shell.search.emptyHint")}
         />
+      ) : results.isError ? (
+        <NotLoaded what={t("search.failed")} onRetry={() => void results.refetch()} />
+      ) : !results.data || (nothing && results.isFetching) ? (
+        <p role="status" className="p-4 text-sm text-fg-subtle">
+          {t("search.looking")}
+        </p>
       ) : nothing ? (
         <EmptyState
           icon={<Search className="size-8" aria-hidden="true" />}
@@ -273,13 +280,16 @@ export function SearchMain(props: { workspaceId: string; workspaceSlug: string }
         }}
         title={
           peeked
-            ? t("search.peekTitle", {
-                name: peeked.author_name ?? t("chat.someone"),
-                channel: peeked.channel_name ?? "",
-              })
+            ? peeked.channel_name
+              ? t("search.peekTitle", {
+                  name: peeked.author_name ?? t("chat.someone"),
+                  channel: peeked.channel_name,
+                })
+              : (peeked.author_name ?? t("chat.someone"))
             : ""
         }
         identifier={peeked ? `message:${peeked.id}` : undefined}
+        renderFull={(link) => <AppLink {...link} />}
         fullHref={
           peeked
             ? `/${props.workspaceSlug}/home/${peeked.channel_id}?message=${peeked.id}`

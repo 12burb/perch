@@ -59,10 +59,10 @@ export function EditMessage(props: {
           className="min-h-row resize-none rounded border border-border bg-surface px-2 py-1 text-md"
         />
       </label>
-      <Button type="submit" size="sm" variant="primary">
+      <Button type="submit" size="compact" variant="primary">
         {t("chat.editSave")}
       </Button>
-      <Button size="sm" variant="ghost" onClick={props.onCancel}>
+      <Button size="compact" variant="ghost" onClick={props.onCancel}>
         {t("chat.editCancel")}
       </Button>
     </form>

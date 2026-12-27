@@ -44,7 +44,7 @@ export function SidebarSection(props: {
           aria-expanded={open}
           aria-controls={`${id}-list`}
           onClick={() => setOpen(!open)}
-          className="flex min-h-row flex-1 items-center gap-1 rounded px-1 text-sm font-semibold text-fg-muted uppercase tracking-wide hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-focus"
+          className="flex min-h-row flex-1 items-center gap-1 max-md:min-h-touch rounded px-1 text-sm font-semibold text-fg-muted uppercase tracking-wide hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-focus"
         >
           <ChevronRight
             className={cn("size-3 transition-transform", open && "rotate-90")}
@@ -62,7 +62,16 @@ export function SidebarSection(props: {
   );
 }
 
-export function SidebarItem(props: {
+/** What a sidebar link renders with; an app that routes spreads these on its own Link. */
+export type SidebarLinkProps = {
+  href: string;
+  "aria-current": "page" | undefined;
+  className: string;
+  onClick: (() => void) | undefined;
+  children: ReactNode;
+};
+
+export type SidebarItemProps = {
   label: string;
   icon?: ReactNode;
   active?: boolean;
@@ -71,10 +80,14 @@ export function SidebarItem(props: {
   onSelect?: () => void;
   /** Renders as a link when the app routes; otherwise a button. */
   href?: string;
+  /** How the app follows `href`. Without it the browser does, and loads the page afresh. */
+  renderLink?: (link: SidebarLinkProps) => ReactNode;
   trailing?: ReactNode;
-}) {
+};
+
+export function SidebarItem(props: SidebarItemProps) {
   const className = cn(
-    "flex min-h-row w-full items-center gap-2 rounded px-2 text-md text-fg-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-focus",
+    "flex min-h-row w-full items-center gap-2 rounded px-2 text-md max-md:min-h-touch text-fg-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-focus",
     props.active && "bg-accent-soft text-accent",
     props.unread && !props.active && "font-semibold text-fg",
     props.muted && "opacity-60",
@@ -95,17 +108,19 @@ export function SidebarItem(props: {
       {props.trailing}
     </>
   );
+  const link: SidebarLinkProps | null = props.href
+    ? {
+        href: props.href,
+        "aria-current": props.active ? "page" : undefined,
+        className,
+        onClick: props.onSelect,
+        children: body,
+      }
+    : null;
   return (
     <li>
-      {props.href ? (
-        <a
-          href={props.href}
-          aria-current={props.active ? "page" : undefined}
-          className={className}
-          onClick={props.onSelect}
-        >
-          {body}
-        </a>
+      {link ? (
+        (props.renderLink?.(link) ?? <a {...link} />)
       ) : (
         <button
           type="button"

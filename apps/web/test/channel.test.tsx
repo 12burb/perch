@@ -637,7 +637,7 @@ describe("saying something", () => {
       threadRootId: null,
       chat: null,
       text: "refused",
-      file: null,
+      files: [],
     });
     await until(() => getOutbox().snapshot()[0]?.state === "refused");
     resetOutbox();

@@ -76,10 +76,11 @@ export function BotChat(props: {
       outbox.after(props.channelId, change);
       return change;
     },
+    // Which one the room is on is the api's to say; until it has, what was picked is shown.
     onSuccess: async () => {
       setError(null);
       await queryClient.invalidateQueries({
-        queryKey: ["workspace", props.workspaceId, "channels"],
+        queryKey: ["workspace", props.workspaceId, "bots", props.bot.id, "dm"],
       });
     },
     onError: (err: unknown) =>
@@ -103,8 +104,8 @@ export function BotChat(props: {
               </label>
               <select
                 id={`${id}-brain`}
-                className="h-8 rounded border border-border bg-surface px-2 text-md"
-                value={pick.variables ?? props.brain ?? ""}
+                className="h-8 rounded border border-border bg-surface px-2 text-md max-md:min-h-touch"
+                value={(pick.isPending ? pick.variables : props.brain) ?? ""}
                 disabled={pick.isPending}
                 onChange={(event) => pick.mutate(event.target.value || null)}
               >
@@ -118,7 +119,7 @@ export function BotChat(props: {
             </>
           ) : null}
           <Button
-            size="sm"
+            size="compact"
             variant="primary"
             onClick={() => setChosen({ rootId: null, key: null })}
           >
@@ -133,7 +134,7 @@ export function BotChat(props: {
         </label>
         <select
           id={`${id}-chat`}
-          className="h-8 min-w-0 max-w-full flex-1 rounded border border-border bg-surface px-2 text-md"
+          className="h-8 min-w-0 max-w-full flex-1 rounded border border-border bg-surface px-2 text-md max-md:min-h-touch"
           value={picked}
           onChange={(event) => {
             const { value } = event.target;
@@ -153,7 +154,7 @@ export function BotChat(props: {
           <option value="">{t("chat.newChat")}</option>
           {[...started].reverse().map((one) => (
             <option key={one.clientId} value={one.chat ?? ""}>
-              {titleOf(one.text || (one.file?.name ?? ""), t("chat.chatUntitled"))}
+              {titleOf(one.text || (one.files[0]?.name ?? ""), t("chat.chatUntitled"))}
             </option>
           ))}
           {/* One that a link led to may be older than those that have been read. */}

@@ -13,16 +13,24 @@
  * person has said that has not arrived yet (`outbox.ts`).
  */
 import "@perch/ui/i18n/chat";
-import { Badge, BotBadge, Button, Dialog, t } from "@perch/ui";
-import { type BlockAct, BlockRenderer, type ChatBlock } from "@perch/ui/blocks";
+import { Badge, BotBadge, Button, t } from "@perch/ui";
+import { type BlockAct, type BlockDrafts, BlockRenderer, type ChatBlock } from "@perch/ui/blocks";
 import { ChainHeader, type ChainHop } from "@perch/ui/chain";
-import { Composer, type MentionQuery, putBack, type Suggestion } from "@perch/ui/composer";
+import {
+  Composer,
+  draftKeyOf,
+  type MentionQuery,
+  putBack,
+  type Suggestion,
+} from "@perch/ui/composer";
 import { dayOf, exactly, onSameDay, whenSaid } from "@perch/ui/when";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Ellipsis } from "lucide-react";
 import {
+  lazy,
   type ReactNode,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -31,10 +39,14 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { AppLink } from "../components/app-link.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import {
+  type BotRow,
+  botsQuery,
   channelMembersQuery,
   channelsQuery,
+  type Member,
   type MessageRow,
   membersQuery,
   meQuery,
@@ -42,7 +54,10 @@ import {
 import { usePageVisible } from "../lib/visible.ts";
 import { getSocket } from "../lib/ws.ts";
 import { Announcer } from "./announce.ts";
+import { Attached, attachments, sizeOf, useAttached } from "./attached.tsx";
+import { MOST_FILES } from "./attachments.ts";
 import { internalHref } from "./cards.ts";
+import { Confirm } from "./confirm.tsx";
 import { EditMessage, editable } from "./edit-message.tsx";
 import { Changes, coalesced } from "./live.ts";
 import {
@@ -58,7 +73,15 @@ import { became, clientPart, newClientId, type Unsent } from "./outbox.ts";
 import { RaceCard } from "./race-card.tsx";
 import { CodeBlock, type CodeHome, MessageText } from "./said.tsx";
 import { getOutbox } from "./sending.ts";
+import { useTellTyping, useWriting, WritingLine } from "./typing.tsx";
 import { holds, type MessageWindow, shownIn, withRows } from "./window.ts";
+
+const WorkItemFrom = lazy(async () => ({
+  default: (await import("./from-message.tsx")).WorkItemFrom,
+}));
+const ShareToSession = lazy(async () => ({
+  default: (await import("./from-message.tsx")).ShareToSession,
+}));
 
 function message(error: unknown): string {
   return error instanceof RequestFailed ? error.message : t("common.error");
@@ -122,7 +145,7 @@ function Unfurls(props: { row: MessageRow; cards: Map<string, UnfurlCard> }) {
   return (
     <div className="mt-1 flex flex-col gap-1">
       {found.map((card) => (
-        <a
+        <AppLink
           key={card.identifier}
           href={card.url}
           data-testid="unfurl"
@@ -130,17 +153,10 @@ function Unfurls(props: { row: MessageRow; cards: Map<string, UnfurlCard> }) {
         >
           <span className="font-medium">{card.title}</span>
           {card.subtitle ? <span className="text-fg-subtle"> · {card.subtitle}</span> : null}
-        </a>
+        </AppLink>
       ))}
     </div>
   );
-}
-
-/** Bytes, the way a chat says them. */
-export function sizeOf(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 /** An image is shown; anything else is named, and both are a link to the download. */
@@ -180,6 +196,8 @@ function Blocks(props: {
   /** Who is reading: a question may be for one person only (ADR-0196). */
   viewerId?: string | undefined;
   acting?: string | null;
+  /** Answers that have been begun and not sent. */
+  drafts?: BlockDrafts | undefined;
   home: CodeHome;
 }): ReactNode {
   return (
@@ -194,6 +212,7 @@ function Blocks(props: {
               block={block as ChatBlock}
               {...(props.onAct ? { onAct: props.onAct } : {})}
               viewerId={props.viewerId}
+              drafts={props.drafts}
               pending={props.acting !== null && props.acting === blockId}
             />
           );
@@ -302,6 +321,10 @@ type RowActions = {
   onPin: (message: MessageRow) => void;
   onBookmark: (message: MessageRow) => void;
   onHistory: (message: MessageRow) => void;
+  onWorkItem: (message: MessageRow) => void;
+  onShare: (message: MessageRow) => void;
+  /** The half-made answers to a message's own questions. */
+  draftsOf: (messageId: string) => BlockDrafts;
   canEdit: (message: MessageRow) => boolean;
   canDelete: (message: MessageRow) => boolean;
 };
@@ -376,6 +399,7 @@ function MessageItem(props: {
         {...(actions.onAct ? { onAct: (input: BlockAct) => actions.onAct?.(row, input) } : {})}
         acting={actions.acting ?? null}
         viewerId={actions.viewerId}
+        drafts={actions.draftsOf(row.id)}
         home={props.home}
       />
       <Unfurls row={row} cards={props.cards} />
@@ -389,11 +413,20 @@ function MessageItem(props: {
           {t("chat.edited")}
         </button>
       ) : null}
+      {!props.inThread && row.thread_root_id ? (
+        <button
+          type="button"
+          className="block text-sm text-accent max-md:min-h-touch"
+          onClick={() => actions.onReply(row)}
+        >
+          {t("chat.wasInThread")}
+        </button>
+      ) : null}
       {!props.inThread && row.reply_count > 0 ? (
         <button
           type="button"
           data-testid="reply-count"
-          className="block text-sm text-accent"
+          className="block text-sm text-accent max-md:min-h-touch"
           onClick={() => actions.onReply(row)}
         >
           {t("chat.replies", { count: row.reply_count })}
@@ -437,7 +470,7 @@ function MessageItem(props: {
         className={`items-center gap-1 rounded border border-border bg-surface shadow-sm ${
           menu
             ? "mt-1 flex w-fit max-w-full flex-wrap"
-            : "pointer-events-none absolute top-0 right-1 hidden opacity-0 transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 [@media(hover:hover)]:flex"
+            : "pointer-events-none absolute top-0 right-1 hidden max-w-full flex-wrap justify-end opacity-0 transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 [@media(hover:hover)]:flex"
         }`}
       >
         {props.inThread || !actions.writes ? null : (
@@ -463,6 +496,12 @@ function MessageItem(props: {
         ) : null}
         <Button size={menu ? "touch" : "sm"} variant="ghost" onClick={choose(actions.onBookmark)}>
           {row.bookmarked ? t("chat.unsave") : t("chat.save")}
+        </Button>
+        <Button size={menu ? "touch" : "sm"} variant="ghost" onClick={choose(actions.onWorkItem)}>
+          {t("chat.workItem")}
+        </Button>
+        <Button size={menu ? "touch" : "sm"} variant="ghost" onClick={choose(actions.onShare)}>
+          {t("chat.share")}
         </Button>
         {actions.canEdit(row) ? (
           <Button size={menu ? "touch" : "sm"} variant="ghost" onClick={choose(actions.onEdit)}>
@@ -555,11 +594,10 @@ function UnsentItem(props: {
         <span className="font-semibold">{actions.name || t("chat.someone")}</span>
         <SaidAt at={new Date(unsent.at).toISOString()} />
       </div>
-      {unsent.file ? (
-        <FileBlock file={unsent.file} />
-      ) : (
-        <MessageText text={unsent.text} home={props.home} />
-      )}
+      {unsent.text ? <MessageText text={unsent.text} home={props.home} /> : null}
+      {unsent.files.map((file) => (
+        <FileBlock key={file.id} file={file} />
+      ))}
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className={unsent.state === "refused" ? "text-danger" : "text-fg-muted"}>
           {standingOf(unsent, props.behind)}
@@ -567,16 +605,16 @@ function UnsentItem(props: {
         {waits ? (
           <>
             {props.behind ? null : (
-              <Button size="sm" onClick={() => actions.onAgain(unsent)}>
+              <Button size="compact" onClick={() => actions.onAgain(unsent)}>
                 {t("chat.tryAgain")}
               </Button>
             )}
-            {unsent.file || !actions.onEdit ? null : (
-              <Button size="sm" variant="ghost" onClick={() => actions.onEdit?.(unsent)}>
+            {!actions.onEdit ? null : (
+              <Button size="compact" variant="ghost" onClick={() => actions.onEdit?.(unsent)}>
                 {t("chat.edit")}
               </Button>
             )}
-            <Button size="sm" variant="ghost" onClick={() => actions.onDiscard(unsent)}>
+            <Button size="compact" variant="ghost" onClick={() => actions.onDiscard(unsent)}>
               {t("chat.discard")}
             </Button>
           </>
@@ -776,7 +814,7 @@ function Flow(props: {
     !held && props.onReadAgain ? (
       <div className="p-2 text-center text-sm text-fg-subtle">
         <p role="alert">{t("chat.notRead")}</p>
-        <Button size="sm" className="mt-2" onClick={props.onReadAgain}>
+        <Button size="compact" className="mt-2" onClick={props.onReadAgain}>
           {t("chat.tryAgain")}
         </Button>
       </div>
@@ -859,7 +897,7 @@ function Flow(props: {
       ) : null}
       {items.length > 0 && (!atEnd || newer) ? (
         <Button
-          size="sm"
+          size="compact"
           className="absolute inset-x-0 bottom-2 mx-auto w-fit shadow-sm"
           onClick={() => {
             if (newer) props.onLatest();
@@ -877,35 +915,6 @@ function Flow(props: {
         ))}
       </div>
     </div>
-  );
-}
-
-/** Asks before something is gone for good. */
-function Confirm(props: {
-  open: boolean;
-  title: string;
-  words: string;
-  action: string;
-  onConfirm: () => void;
-  onClose: () => void;
-}) {
-  return (
-    <Dialog
-      open={props.open}
-      onOpenChange={(open) => {
-        if (!open) props.onClose();
-      }}
-      title={props.title}
-      className="w-[min(420px,calc(100vw-32px))]"
-    >
-      <p className="text-md">{props.words}</p>
-      <div className="mt-4 flex justify-end gap-2">
-        <Button onClick={props.onClose}>{t("chat.keep")}</Button>
-        <Button variant="danger" onClick={props.onConfirm}>
-          {props.action}
-        </Button>
-      </div>
-    </Dialog>
   );
 }
 
@@ -948,6 +957,8 @@ export type ChatView = {
 };
 
 const NONE: MessageRow[] = [];
+const NOBODY: Member[] = [];
+const NO_BOTS: BotRow[] = [];
 /** A chat nobody has said anything in: there is nothing to wait for. */
 const NOTHING_YET: MessageWindow = { rows: NONE, older: false, newer: false };
 
@@ -956,6 +967,8 @@ export function ChannelTranscript(props: {
   workspaceSlug: string;
   channelId: string;
   channelName: string;
+  /** A DM or a group: it is called by the people in it, and not by a name behind a `#`. */
+  direct?: boolean | undefined;
   /** The project the channel belongs to, which is where a file somebody names is. */
   projectId?: string | null | undefined;
   canModerate: boolean;
@@ -978,7 +991,8 @@ export function ChannelTranscript(props: {
   const outbox = getOutbox();
   const me = useQuery(meQuery);
   const myId = me.data?.id ?? "";
-  const people = useQuery(membersQuery(workspaceId)).data ?? [];
+  const people = useQuery(membersQuery(workspaceId)).data ?? NOBODY;
+  const bots = useQuery(botsQuery(workspaceId)).data ?? NO_BOTS;
   const inChannel = useQuery(channelMembersQuery(workspaceId, channelId)).data ?? [];
   const channels = useQuery(channelsQuery(workspaceId)).data ?? [];
   const container = useRef<HTMLDivElement>(null);
@@ -999,6 +1013,17 @@ export function ChannelTranscript(props: {
   const [historyOf, setHistoryOf] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<MessageRow | null>(null);
   const [discarding, setDiscarding] = useState<Unsent | null>(null);
+  /** The message that is becoming something else, and what. */
+  const [making, setMaking] = useState<{ what: "work" | "share"; row: MessageRow } | null>(null);
+  /** Whether the next reply goes to the channel as well. */
+  const [alsoHere, setAlsoHere] = useState(false);
+  /** Forms that are half filled in. A row that scrolls away is taken down, and these are not. */
+  const halfMade = useRef(new Map<string, BlockDrafts>());
+  const draftsOf = useCallback((messageId: string): BlockDrafts => {
+    const kept = halfMade.current.get(messageId) ?? new Map();
+    halfMade.current.set(messageId, kept);
+    return kept;
+  }, []);
   const [error, setError] = useState<string | null>(null);
   // In a chat the open thread is the chat itself; elsewhere it is whatever the panel has open.
   const openThread = chat ? chat.rootId : threadRoot;
@@ -1034,7 +1059,7 @@ export function ChannelTranscript(props: {
       return [inIt.filter(missingFrom(thread)), []];
     }
     return [
-      here.filter((one) => one.threadRootId === null).filter(missingFrom(window)),
+      here.filter((one) => one.threadRootId === null || one.inChannel).filter(missingFrom(window)),
       here
         .filter((one) => one.threadRootId !== null && one.threadRootId === threadRoot)
         .filter(missingFrom(thread)),
@@ -1072,9 +1097,8 @@ export function ChannelTranscript(props: {
 
   /**
    * The channel's events, each read for what it names (ADR-0208). Everything else on this
-   * workspace's topic concerns this screen only in part: a message in another channel is a count in
-   * the sidebar, and somebody who just joined has to be in the mention list before anybody names
-   * them.
+   * workspace's topic concerns this screen only in part: somebody who just joined has to be in the
+   * mention list before anybody names them. What is unread elsewhere is the shell's to keep up with.
    */
   useEffect(() => {
     const topic = `ws:${workspaceId}`;
@@ -1082,8 +1106,7 @@ export function ChannelTranscript(props: {
       ["workspace", workspaceId, "messages", channelId],
       ["workspace", workspaceId, "thread"],
     ];
-    const again = (queryKey: string[], exact = false) =>
-      queryClient.invalidateQueries({ queryKey, exact });
+    const again = (queryKey: string[]) => queryClient.invalidateQueries({ queryKey });
     const changes = new Changes<MessageRow>({
       most: MAX_IDS,
       read: async (ids) => {
@@ -1101,7 +1124,6 @@ export function ChannelTranscript(props: {
     changesRef.current = changes;
     const isShown = (id: string) =>
       holds(onScreen.current.window, id) || holds(onScreen.current.thread, id);
-    const counts = coalesced(() => again(["workspace", workspaceId, "channels"], true));
     const chains = coalesced(() => again(["workspace", workspaceId, "chain"]));
     const members = coalesced(() =>
       Promise.all([
@@ -1119,8 +1141,8 @@ export function ChannelTranscript(props: {
           channelId: string;
           messageId: string;
           threadRootId?: string;
+          inChannel?: boolean;
         };
-        if (type === "message.created" || type === "message.deleted") counts.ask();
         if (about.channelId !== channelId) return;
         const { messageId: id, threadRootId: root } = about;
         if (type !== "message.created") {
@@ -1129,7 +1151,7 @@ export function ChannelTranscript(props: {
         } else if (!root) changes.touch(id);
         else {
           if (isShown(root) || changes.expects(root)) changes.touch(root);
-          if (onScreen.current.openThread === root) changes.touch(id);
+          if (about.inChannel || onScreen.current.openThread === root) changes.touch(id);
         }
       }
       // A hop, or the breaker: the thread's header says what the bots have been doing (task 2.7).
@@ -1144,7 +1166,7 @@ export function ChannelTranscript(props: {
     return () => {
       off();
       offArrivals();
-      for (const one of [changes, counts, chains, members]) one.stop();
+      for (const one of [changes, chains, members]) one.stop();
     };
   }, [workspaceId, channelId, queryClient, outbox, land]);
 
@@ -1212,7 +1234,13 @@ export function ChannelTranscript(props: {
 
   // ── Saying something ────────────────────────────────────────────────────────────────────────
   const writes = props.member && !props.archived;
-  const flowDraft = `channel-${channelId}-${chat ? clientPart(chat.key ?? chat.rootId ?? "") : ""}`;
+  const flowDraft = draftKeyOf(
+    myId,
+    `channel-${channelId}-${chat ? clientPart(chat.key ?? chat.rootId ?? "") : ""}`,
+  );
+  const threadDraft = (rootId: string) => draftKeyOf(myId, `thread-${rootId}`);
+  const flowFiles = useAttached(flowDraft);
+  const threadFiles = useAttached(threadDraft(threadRoot ?? ""));
   /** Where the next thing goes. The first thing in a new chat is what the chat is named after. */
   const placeHere = (threadRootId: string | null) => {
     const clientId = newClientId();
@@ -1229,34 +1257,23 @@ export function ChannelTranscript(props: {
   };
   const say = (text: string, threadRootId: string | null = null) => {
     setError(null);
-    outbox.say({ ...placeHere(threadRootId), text, file: null });
+    outbox.say({
+      ...placeHere(threadRootId),
+      text,
+      files: attachments.take(threadRootId ? threadDraft(threadRootId) : flowDraft),
+      inChannel: threadRootId !== null && alsoHere,
+    });
+    setAlsoHere(false);
     // It is said at the end, so that is where the reader is taken.
     if (chat || threadRootId) {
       if (threadAround) toLatest("thread");
     } else if (around) toLatest("channel");
   };
-  const attach = useMutation({
-    mutationFn: async (input: { file: File; place: ReturnType<typeof placeHere> }) => {
-      // Multipart, so this one goes out as a plain fetch rather than through the typed client.
-      const form = new FormData();
-      form.set("file", input.file);
-      const res = await fetch(`/api/workspaces/${workspaceId}/files`, {
-        method: "POST",
-        body: form,
-        credentials: "include",
-      });
-      if (!res.ok) {
-        throw new RequestFailed(res.status, (await res.json().catch(() => undefined)) as never);
-      }
-      return (await res.json()) as NonNullable<Unsent["file"]>;
-    },
-    onSuccess: (file, { place }) => {
-      setError(null);
-      // Uploaded: from here on it is a message like any other, and is kept until it arrives.
-      outbox.say({ ...place, text: "", file });
-    },
-    onError: failed,
-  });
+  /** Files join the words of the box they were given to, and go out with them. */
+  const attachTo = (place: string) => (files: File[]) => {
+    const left = attachments.add(place, workspaceId, files);
+    setError(left > 0 ? t("chat.tooManyFiles", { count: MOST_FILES }) : null);
+  };
   /** The buttons of a message that was not sent go when one is pressed: its flow has the focus then. */
   const backToFlowOf = (one: Unsent) =>
     setTimeout(() =>
@@ -1277,9 +1294,9 @@ export function ChannelTranscript(props: {
     onEdit: writes
       ? (one) => {
           outbox.discard(one.clientId);
-          putBack(one.threadRootId && !chat ? `thread-${one.threadRootId}` : flowDraft, one.text, {
-            focus: true,
-          });
+          const place = one.threadRootId && !chat ? threadDraft(one.threadRootId) : flowDraft;
+          attachments.putBack(place, one.files);
+          putBack(place, one.text, { focus: true });
         }
       : undefined,
     onDiscard: setDiscarding,
@@ -1308,6 +1325,9 @@ export function ChannelTranscript(props: {
       ),
     onSuccess: (row, input) => {
       changed(row);
+      if (input.body.bookmarked !== undefined) {
+        void queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId, "bookmarks"] });
+      }
       // A pin or a bookmark is no end to an edit, and saving one message none to another's.
       if (input.body.text !== undefined) closeEdit(input.id);
     },
@@ -1410,8 +1430,8 @@ export function ChannelTranscript(props: {
         exact: true,
       }),
     // Not said, so it is said again when there is something to say it for.
-    onError: () => {
-      marked.current = "";
+    onError: (_error, id) => {
+      marked.current.delete(id);
     },
   });
 
@@ -1419,16 +1439,24 @@ export function ChannelTranscript(props: {
   const shown = chat ? thread : window;
 
   // What has been on screen, in a page somebody can be looking at, is read (ADR-0092 point 9).
+  // The flow and the thread beside it are each read for themselves: a reply says nothing about what
+  // was said in the channel before it (ADR-0215).
   const visible = usePageVisible();
   const [atEnd, setAtEnd] = useState(false);
-  const lastId = shown && !shown.newer ? (shown.rows.at(-1)?.id ?? shown.root?.id ?? "") : "";
-  const marked = useRef("");
+  const [threadAtEnd, setThreadAtEnd] = useState(false);
+  const reads = visible && !looking && props.member;
+  const lastOf = (part: MessageWindow | undefined) =>
+    part && !part.newer ? (part.rows.at(-1)?.id ?? "") : "";
+  const lastId = reads && atEnd ? lastOf(shown) || (shown?.root?.id ?? "") : "";
+  const lastReply = reads && threadAtEnd && !chat && threadRoot ? lastOf(thread) : "";
+  const marked = useRef(new Set<string>());
   useEffect(() => {
-    if (!visible || !atEnd || looking || !props.member) return;
-    if (!lastId || marked.current === lastId) return;
-    marked.current = lastId;
-    markRead.mutate(lastId);
-  }, [visible, atEnd, looking, lastId, props.member, markRead.mutate]);
+    for (const id of new Set([lastId, lastReply])) {
+      if (!id || marked.current.has(id)) continue;
+      marked.current.add(id);
+      markRead.mutate(id);
+    }
+  }, [lastId, lastReply, markRead.mutate]);
 
   const remember = () => {
     const active = document.activeElement;
@@ -1437,6 +1465,17 @@ export function ChannelTranscript(props: {
   /** The reply a link led to is behind the reader once another thread is opened, or this one closed. */
   const leaveReply = () => setTarget((led) => (led?.inThread ? null : led));
   const isMine = (row: MessageRow) => row.author_type === "user" && row.author_id === myId;
+  const canEdit = (row: MessageRow) =>
+    !props.archived && !row.deleted_at && isMine(row) && editable(row);
+  const edit = (row: MessageRow) => {
+    remember();
+    setEditing(row);
+  };
+  /** ↑ in an empty box: the last thing this person said in that place and may still change. */
+  const editLast = (part: MessageWindow | undefined) => () => {
+    const last = shownIn(part).findLast(canEdit);
+    if (last) edit(last);
+  };
   const actions: RowActions = {
     onReply: (row) => {
       remember();
@@ -1445,10 +1484,16 @@ export function ChannelTranscript(props: {
       setThreadRoot(row.thread_root_id ?? row.id);
     },
     onReact: (row, emoji, on) => reaction.mutate({ id: row.id, emoji, on }),
-    onEdit: (row) => {
+    onEdit: edit,
+    onWorkItem: (row) => {
       remember();
-      setEditing(row);
+      setMaking({ what: "work", row });
     },
+    onShare: (row) => {
+      remember();
+      setMaking({ what: "share", row });
+    },
+    draftsOf,
     onDelete: (row) => {
       remember();
       setDeleting(row);
@@ -1467,7 +1512,7 @@ export function ChannelTranscript(props: {
     viewerId: myId,
     writes,
     notAnswered,
-    canEdit: (row) => !props.archived && isMine(row) && editable(row),
+    canEdit,
     // An archived channel is changed only by whoever answers for it (the api says the same).
     canDelete: (row) => props.canModerate || (!props.archived && isMine(row)),
   };
@@ -1536,10 +1581,20 @@ export function ChannelTranscript(props: {
     [projectId, workspaceSlug],
   );
 
+  const about = (row: MessageRow) => ({
+    workspaceId,
+    workspaceSlug,
+    projectId: projectId ?? null,
+    message: row,
+    onClose: () => setMaking(null),
+  });
   const again = (query: { isError: boolean; refetch: () => Promise<unknown> }) =>
     query.isError ? () => void query.refetch() : undefined;
 
-  /** Who and what the composer offers: the people in this workspace, and the channels you are in. */
+  /**
+   * Who and what the composer offers: the people in this workspace, the bots that are in this
+   * channel, and the channels you are in.
+   */
   const suggest = useMemo(
     () =>
       (query: MentionQuery): Suggestion[] => {
@@ -1547,19 +1602,27 @@ export function ChannelTranscript(props: {
           const inside = new Set(inChannel.map((row) => row.member_id));
           // A handle comes from an email, so it is often not what somebody is called: the list
           // matches either, which is what a person typing a name expects.
-          return people
-            .filter(
-              (person) =>
-                query.text === "" ||
-                person.handle.startsWith(query.text) ||
-                person.name.toLowerCase().includes(query.text),
-            )
-            .map((person) => ({
+          const meant = (one: { handle: string; name: string }) =>
+            query.text === "" ||
+            one.handle.startsWith(query.text) ||
+            one.name.toLowerCase().includes(query.text);
+          return [
+            ...bots
+              .filter((bot) => bot.channels.includes(channelId) && bot.status === "active")
+              .filter(meant)
+              .map((bot) => ({
+                id: bot.id,
+                label: bot.name,
+                hint: `@${bot.handle} · ${t("ui.bot")}`,
+                insert: `<@${bot.handle}>`,
+              })),
+            ...people.filter(meant).map((person) => ({
               id: person.user_id,
               label: person.name,
               hint: `@${person.handle}${inside.has(person.user_id) ? "" : ` · ${t("chat.notHere")}`}`,
               insert: `<@${person.handle}>`,
-            }));
+            })),
+          ];
         }
         return channels
           .filter((row) => row.name && (query.text === "" || row.name.startsWith(query.text)))
@@ -1570,8 +1633,22 @@ export function ChannelTranscript(props: {
             insert: `<#${row.name ?? ""}>`,
           }));
       },
-    [people, channels, inChannel],
+    [people, bots, channels, inChannel, channelId],
   );
+
+  // A chat with a bot has one person in it, and nobody to see them write.
+  const writing = useWriting({ channelId, myId, on: writes && !chat });
+  const writersIn = (rootId: string | null) =>
+    writing
+      .filter((one) => one.threadRootId === rootId)
+      .map(
+        (one) =>
+          people.find((person) => person.user_id === one.memberId)?.name ?? t("chat.someone"),
+      );
+  const tellFlow = useTellTyping(channelId);
+  const tellThread = useTellTyping(channelId, threadRoot);
+  /** Said to people by name, or into a channel. */
+  const to = Boolean(chat) || props.direct;
 
   // Which bots have been in this thread, how far it went and what it cost (task 2.7). A room shows
   // it inside the thread panel; a chat with a bot is the thread, so it goes above the flow.
@@ -1619,7 +1696,7 @@ export function ChannelTranscript(props: {
             : widenChannel(queryClient, { workspaceId, channelId, around }, side)
         }
         label={
-          chat
+          to
             ? t("chat.flowWith", { name: props.channelName })
             : t("chat.flowOf", { name: props.channelName })
         }
@@ -1643,7 +1720,7 @@ export function ChannelTranscript(props: {
               </li>
             ))}
           </ul>
-          <Button size="sm" variant="ghost" onClick={closeHistory}>
+          <Button size="compact" variant="ghost" onClick={closeHistory}>
             {t("chat.historyClose")}
           </Button>
         </section>
@@ -1663,30 +1740,23 @@ export function ChannelTranscript(props: {
         <p className="border-t border-border p-3 text-sm text-fg-muted">{t("chat.archivedHint")}</p>
       ) : null}
       {writes ? (
-        <div className="border-t border-border p-2">
-          <label className="mb-1 flex items-center gap-2 text-sm text-fg-muted">
-            {t("chat.attach")}
-            <input
-              type="file"
-              data-testid="attach"
-              aria-label={t("chat.attach")}
-              className="min-w-0 flex-1 text-sm"
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                event.target.value = "";
-                if (file) attach.mutate({ file, place: placeHere(null) });
-              }}
-            />
-          </label>
+        <div className="border-t border-border px-2 pb-2">
+          {chat ? <div className="h-2" /> : <WritingLine names={writersIn(null)} />}
           <Composer
             draftKey={flowDraft}
+            onTyping={chat ? undefined : tellFlow}
+            onEditLast={editLast(shown)}
+            onAttach={attachTo(flowDraft)}
+            hasAttachments={flowFiles.some((one) => one.file)}
+            attaching={flowFiles.some((one) => one.state === "uploading")}
+            attachments={<Attached place={flowDraft} workspaceId={workspaceId} files={flowFiles} />}
             label={
-              chat
+              to
                 ? t("chat.composerTo", { name: props.channelName })
                 : t("chat.composer", { name: props.channelName })
             }
             placeholder={
-              chat
+              to
                 ? t("chat.composerToPlaceholder", { name: props.channelName })
                 : t("chat.composerPlaceholder", { name: props.channelName })
             }
@@ -1711,7 +1781,7 @@ export function ChannelTranscript(props: {
         >
           <header className="flex items-center gap-2 border-b border-border p-2">
             <h3 className="text-sm font-semibold">{t("chat.threadHeading")}</h3>
-            <Button size="sm" variant="ghost" className="ml-auto" onClick={closeThread}>
+            <Button size="compact" variant="ghost" className="ml-auto" onClick={closeThread}>
               {t("chat.threadClose")}
             </Button>
           </header>
@@ -1727,6 +1797,7 @@ export function ChannelTranscript(props: {
             home={home}
             inThread
             target={target?.inThread ? target.id : null}
+            onEnd={setThreadAtEnd}
             onLatest={() => toLatest("thread")}
             onWiden={(side) =>
               widenThread(
@@ -1738,20 +1809,56 @@ export function ChannelTranscript(props: {
             label={t("chat.threadFlow")}
           />
           {writes ? (
-            <div className="border-t border-border p-2">
+            <div className="border-t border-border px-2 pb-2">
+              <WritingLine names={writersIn(threadRoot)} />
               <Composer
-                draftKey={`thread-${threadRoot}`}
+                draftKey={threadDraft(threadRoot)}
+                onTyping={tellThread}
+                onEditLast={editLast(thread)}
+                onAttach={attachTo(threadDraft(threadRoot))}
+                hasAttachments={threadFiles.some((one) => one.file)}
+                attaching={threadFiles.some((one) => one.state === "uploading")}
+                attachments={
+                  <Attached
+                    place={threadDraft(threadRoot)}
+                    workspaceId={workspaceId}
+                    files={threadFiles}
+                  />
+                }
                 label={t("chat.threadComposer")}
                 placeholder={t("chat.threadComposerPlaceholder")}
                 suggest={suggest}
                 onSend={(text) => say(text, threadRoot)}
                 focusOnMount={hovers && !target?.inThread}
               />
+              <label className="mt-1 flex w-fit items-center gap-2 text-sm text-fg-muted max-md:min-h-touch">
+                <input
+                  type="checkbox"
+                  checked={alsoHere}
+                  onChange={(event) => setAlsoHere(event.target.checked)}
+                />
+                {t("chat.alsoInChannel", {
+                  name: props.direct ? props.channelName : `#${props.channelName}`,
+                })}
+              </label>
             </div>
           ) : null}
         </section>
       ) : null}
 
+      {making ? (
+        <Suspense fallback={null}>
+          {making.what === "work" ? (
+            <WorkItemFrom {...about(making.row)} />
+          ) : (
+            <ShareToSession
+              {...about(making.row)}
+              myId={myId}
+              from={props.direct || chat ? props.channelName : `#${props.channelName}`}
+            />
+          )}
+        </Suspense>
+      ) : null}
       <Confirm
         open={deleting !== null}
         title={t("chat.deleteTitle")}
@@ -1872,9 +1979,9 @@ function WorkCard(props: { kind: "session_card" | "diff_card"; block: Record<str
       {said ? <span className="text-sm text-fg-muted">{said}</span> : null}
       {note ? <span className="w-full text-sm text-fg-subtle">{note}</span> : null}
       {url ? (
-        <a className="ml-auto text-sm text-accent underline" href={url}>
+        <AppLink className="ml-auto text-sm text-accent underline" href={url}>
           {t("chat.sessionOpen")}
-        </a>
+        </AppLink>
       ) : null}
       {prUrl ? (
         <a className="text-sm text-accent underline" href={prUrl} target="_blank" rel="noreferrer">
@@ -2064,9 +2171,9 @@ function BackgroundCard(props: { block: Record<string, unknown> }) {
         </pre>
       ) : null}
       {url ? (
-        <a href={url} className="text-sm text-accent hover:underline">
+        <AppLink href={url} className="text-sm text-accent hover:underline">
           {t("chat.backgroundOpen")}
-        </a>
+        </AppLink>
       ) : null}
     </div>
   );
