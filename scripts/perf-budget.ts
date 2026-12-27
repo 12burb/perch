@@ -328,8 +328,26 @@ export const LIST_SURFACES = [
   },
   {
     file: "apps/web/src/code/pull-requests-panel.tsx",
-    list: "the connection's open pull requests, and one of them with its comments",
-    how: { capped: 50, in: "apps/api/src/services/pull-requests.ts", proof: "per_page=50" },
+    list: "the connection's open pull requests",
+    how: {
+      capped: 100,
+      in: "apps/web/src/code/pull-requests-panel.tsx",
+      proof: "shownRows(list.data.pull_requests, pages).rows",
+    },
+  },
+  {
+    file: "apps/web/src/code/pull-requests-panel.tsx#one",
+    list: "one of them, with its checks, its reviews and its comments",
+    how: {
+      capped: 100,
+      in: "apps/web/src/code/pull-requests-panel.tsx",
+      proof: "shownRows(pr.comments, pages).rows",
+    },
+  },
+  {
+    file: "apps/web/src/components/checklist.tsx",
+    list: "what a preflight checked, on its card and in the Git panel",
+    how: { bounded: "a project's lint, test and build, and the routes its own config names" },
   },
   {
     file: "apps/web/src/shell/agents.tsx",
