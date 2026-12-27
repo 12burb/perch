@@ -14,7 +14,7 @@ import { join, resolve } from "node:path";
 import { createLogger } from "@perch/api/logging";
 import { BackupsService, fingerprintKey } from "@perch/api/services/backups";
 import { createDb, schema } from "@perch/db";
-import { generateMasterKey } from "@perch/vault";
+import { createVault, generateMasterKey } from "@perch/vault";
 import { within } from "../../../scripts/launch-bar.ts";
 import { createBackup, restoreBackup } from "../src/commands/backup.ts";
 import { type Check, collectChecks, formatChecks } from "../src/commands/doctor.ts";
@@ -347,6 +347,36 @@ describe("laptop mode (task 0.14)", () => {
     expect(checks.map((c) => c.name)).toContain("port 7373 (previews)");
     expect(checks.filter((c) => c.required && !c.ok)).toEqual([]);
   }, 60_000);
+
+  test("doctor says when the master key is not the one the credentials here need", async () => {
+    const own = mkdtempSync(join(tmpdir(), "perch-lost-key-"));
+    const about = async () =>
+      (await collectChecks({ dataDir: own, port: 0, host: "127.0.0.1" })).filter(
+        (one) => one.name === "master key",
+      );
+    try {
+      const url = `pglite://${join(own, "data")}`;
+      const made = await createDb({ url });
+      await made.migrate();
+      await made.close();
+      // Nothing is sealed yet, so any key will do.
+      expect(await about()).toMatchObject([{ ok: true }]);
+      const old = createVault({ masterKey: generateMasterKey() });
+      const push = await old.encrypt("the private half", "push:vapid");
+      const used = await createDb({ url });
+      await used.db.insert(schema.instanceSettings).values({
+        key: "push.vapid_private_key",
+        value: Buffer.from(push).toString("base64url"),
+      });
+      await used.close();
+      const [missing] = await about();
+      expect(missing).toMatchObject({ ok: false, required: true });
+      expect(missing?.detail).toContain(old.keyId);
+      expect(missing?.detail).toContain(join(own, "master.key"));
+    } finally {
+      rmSync(own, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 90_000);
 
   test("doctor says what becomes of a taken preview port: a free one, or no start when it was named", async () => {
     const other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("mine") });

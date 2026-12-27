@@ -15,6 +15,7 @@
     "./jobs": "./src/jobs/repo-index.ts",
     "./jobs/workers": "./src/jobs/workers.ts",
     "./services/backups": "./src/services/backups.ts",
+    "./services/sealed": "./src/services/sealed.ts",
     "./services/repo-index": "./src/services/repo-index.ts",
     "./services/demo": "./src/services/demo.ts",
     "./services/setup": "./src/services/setup.ts",

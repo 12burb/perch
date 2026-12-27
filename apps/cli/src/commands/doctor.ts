@@ -5,17 +5,21 @@
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { DEFAULT_PREVIEW_PORT } from "@perch/api/env";
+import { lookAtKey } from "@perch/api/services/sealed";
 import { loadPatternEngine, testPattern } from "@perch/bots/sandbox";
 import { createDb } from "@perch/db";
+import { createVault, generateMasterKey } from "@perch/vault";
 import { DataDirInUse, type LockHolder, lockDataDir } from "../data-lock.ts";
 import { laptopPort } from "../laptop.ts";
 import { CONTAINER_PORT, dataDirFrom, laptopLayout, webDistDir } from "../paths.ts";
 import { pgliteRuntime } from "../pglite-runtime.ts";
 import { webAssets } from "../web-assets.gen.ts";
+import { instanceKey } from "./backup.ts";
 
 export type Check = { name: string; ok: boolean; required: boolean; detail: string };
 
 const MIN_BUN = "1.3.11";
+const KEY_CHECK = "master key";
 
 function compareVersions(a: string, b: string): number {
   const pa = a.split(".").map(Number);
@@ -41,17 +45,29 @@ async function which(binary: string): Promise<string | null> {
   return Bun.which(binary);
 }
 
-/** Opens the database, bringing it up to this build's schema, as `perch dev` would. */
-async function databaseCheck(layout: ReturnType<typeof laptopLayout>): Promise<Check> {
+/**
+ * Opens the database, bringing it up to this build's schema, as `perch dev` would, and asks whether
+ * what is sealed in it opens with the key that is here: `perch dev` does not start when it does not.
+ */
+async function databaseChecks(layout: ReturnType<typeof laptopLayout>): Promise<Check[]> {
   const handle = await createDb({ url: layout.databaseUrl, pglite: await pgliteRuntime() });
   try {
     const result = await handle.migrate();
-    return {
-      name: "database (PGlite)",
-      ok: true,
-      required: true,
-      detail: `${layout.pglite}: ${result.total} migrations, ${result.applied} applied now`,
-    };
+    const key = instanceKey(layout);
+    const { reason } = await lookAtKey({
+      db: handle.db,
+      vault: createVault({ masterKey: key ?? generateMasterKey() }),
+      env: { mode: "laptop", dataDir: layout.dataDir },
+    });
+    return [
+      {
+        name: "database (PGlite)",
+        ok: true,
+        required: true,
+        detail: `${layout.pglite}: ${result.total} migrations, ${result.applied} applied now`,
+      },
+      ...(reason ? [{ name: KEY_CHECK, ok: false, required: true, detail: reason }] : []),
+    ];
   } finally {
     await handle.close();
   }
@@ -103,7 +119,7 @@ export async function collectChecks(options: {
           detail: "not made yet (perch dev makes it on first run)",
         });
       } else {
-        checks.push(await databaseCheck(layout));
+        checks.push(...(await databaseChecks(layout)));
       }
     } catch (error) {
       if (error instanceof DataDirInUse) holder = error.holder;
@@ -127,14 +143,16 @@ export async function collectChecks(options: {
     }
   }
 
-  checks.push({
-    name: "master key",
-    ok: true,
-    required: false,
-    detail: existsSync(layout.masterKey)
-      ? `${layout.masterKey} (${statSync(layout.masterKey).size} bytes)`
-      : "not generated yet (perch dev creates it on first run)",
-  });
+  if (!checks.some((check) => check.name === KEY_CHECK)) {
+    checks.push({
+      name: KEY_CHECK,
+      ok: true,
+      required: false,
+      detail: existsSync(layout.masterKey)
+        ? `${layout.masterKey} (${statSync(layout.masterKey).size} bytes)`
+        : "not generated yet (perch dev creates it on first run)",
+    });
+  }
 
   // The port of the Perch the database check just met is not a problem to report.
   const ownPort =

@@ -12,16 +12,27 @@ export async function findDeployKey(db: Db, workspaceId: string): Promise<Deploy
   return row ?? null;
 }
 
+type NewDeployKey = {
+  workspaceId: string;
+  publicKey: string;
+  fingerprint: string;
+  privateKeyCiphertext: Uint8Array;
+};
+
+/** The workspace's first key, or the one that was there a moment before it. */
+export async function insertDeployKey(db: Db, values: NewDeployKey): Promise<DeployKey> {
+  const [row] = await db
+    .insert(deployKeys)
+    .values(values)
+    .onConflictDoNothing({ target: deployKeys.workspaceId })
+    .returning();
+  const kept = row ?? (await findDeployKey(db, values.workspaceId));
+  if (!kept) throw new Error("insert deploy_keys left no row");
+  return kept;
+}
+
 /** One key per workspace: inserting again replaces it (rotation). */
-export async function upsertDeployKey(
-  db: Db,
-  values: {
-    workspaceId: string;
-    publicKey: string;
-    fingerprint: string;
-    privateKeyCiphertext: Uint8Array;
-  },
-): Promise<DeployKey> {
+export async function upsertDeployKey(db: Db, values: NewDeployKey): Promise<DeployKey> {
   const [row] = await db
     .insert(deployKeys)
     .values(values)

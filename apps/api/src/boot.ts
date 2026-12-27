@@ -15,7 +15,7 @@ import { startAuditSubscriber } from "./audit/subscriber.ts";
 import { createAuth } from "./auth/auth.ts";
 import { CredentialWatch } from "./auth/credential.ts";
 import { API_VERSION, type Deps, type VersionInfo } from "./context.ts";
-import { type Env, loadEnv, previewOriginOf } from "./env.ts";
+import { type Env, keepMasterKey, loadEnv, previewOriginOf } from "./env.ts";
 import { createFlags } from "./flags.ts";
 import { startInboxSubscriber } from "./inbox/subscriber.ts";
 import { createLogger, type Logger } from "./logging.ts";
@@ -60,6 +60,7 @@ import { PullRequestsService } from "./services/pull-requests.ts";
 import { RaceService } from "./services/races.ts";
 import { startRemovals } from "./services/removals.ts";
 import { RepoIndexService } from "./services/repo-index.ts";
+import { requireKey } from "./services/sealed.ts";
 import { SessionService, type SessionServiceOptions } from "./services/sessions.ts";
 import { LeaversShells } from "./services/shells.ts";
 import { ship } from "./services/ship.ts";
@@ -160,6 +161,15 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       log.error({ err: error, type: event.type, botId: event.botId }, "bot event handler failed"),
   });
   const vault = createVault({ masterKey: env.masterKey });
+  // A backup is made and the supervisor works without opening anything; the api does not start on a
+  // key that opens none of what is here.
+  if (options.recover !== false) {
+    await requireKey({ db: db.db, vault, env, log }).catch(async (error: unknown) => {
+      await db.close();
+      throw error;
+    });
+    keepMasterKey(env);
+  }
   const queue = createQueue({ db: db.db });
   // A socket ends with the session or api token that opened it (ADR-0199).
   const credentials = new CredentialWatch({ db: db.db, log });
