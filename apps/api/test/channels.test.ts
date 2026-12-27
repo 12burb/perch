@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { personalTopic } from "@perch/bus";
 import { schema } from "@perch/db";
+import { and, eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import type { PerchError } from "../src/errors.ts";
 import { type RunningServer, serve } from "../src/server.ts";
@@ -462,9 +463,25 @@ describe("channels (task 2.1)", () => {
     const archived = await call(path, owner.cookie, { method: "PATCH", json: { archived: true } });
     expect(archived.status).toBe(200);
     await call(path, owner.cookie, { method: "PATCH", json: { archived: false } });
+    // The other admin sees it as well, until one of them has taken it up.
+    const { db } = booted.db;
+    await db
+      .update(schema.memberships)
+      .set({ role: "admin" })
+      .where(and(eq(schema.memberships.workspaceId, ws), eq(schema.memberships.userId, ops.id)));
+    expect(await names(ops.cookie)).toContain("ops");
+    heard.length = 0;
+    const offAgain = booted.bus.subscribe("channel.updated", (event) => {
+      heard.push(event.topics);
+    });
     expect((await call(`${path}/members`, owner.cookie, { method: "POST", json: {} })).status).toBe(
       200,
     );
+    offAgain();
+    expect(heard.map((topics) => topics.toSorted())).toEqual([
+      [personalTopic(ws, owner.id), personalTopic(ws, ops.id)].toSorted(),
+    ]);
+    expect(await names(ops.cookie)).not.toContain("ops");
     // Somebody is in it again, and lets one back in.
     const back = await call(`${path}/members`, owner.cookie, {
       method: "POST",

@@ -8,6 +8,7 @@
  */
 import type { Bus } from "@perch/bus";
 import type { Channel, ChannelType, Db } from "@perch/db";
+import { ROLE_MATRIX } from "@perch/policy";
 import type { ActorContext } from "../auth/authorize.ts";
 import { orConflict, PerchError } from "../errors.ts";
 import {
@@ -27,7 +28,7 @@ import {
   updateChannel,
 } from "../repos/channels.ts";
 import { findProject } from "../repos/projects.ts";
-import { findMembership } from "../repos/workspaces.ts";
+import { findMembership, membersWithRole } from "../repos/workspaces.ts";
 
 export type ChannelDeps = { db: { db: Db }; bus: Bus };
 
@@ -265,15 +266,17 @@ export async function joinChannel(
   ) {
     throw PerchError.notFound("user");
   }
-  await addMember(deps.db.db, {
-    channelId: channel.id,
-    memberType: "user",
-    memberId: targetId,
-  });
+  // Taken up again by one of those it had been left to: the others no longer have it in their list.
+  const { db } = deps.db;
+  const leftTo =
+    channel.type === "private" && (await isLeftTo(db, channel.id, targetId))
+      ? await membersWithRole(db, channel.workspaceId, ROLE_MATRIX["channels.archive"])
+      : [];
+  await addMember(db, { channelId: channel.id, memberType: "user", memberId: targetId });
   await deps.bus.publish(
     "channel.updated",
     { workspaceId: channel.workspaceId, channelId: channel.id, changes: ["members"] },
-    input.by,
+    { ...input.by, alsoFor: leftTo },
   );
   return listMembers(deps.db.db, channel.id);
 }
