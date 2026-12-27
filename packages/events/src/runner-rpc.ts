@@ -154,6 +154,9 @@ export type SessionMcpServer = z.infer<typeof sessionMcpServerSchema>;
 export const BRANCH_NAME =
   /^(?![-./])(?!.*(?:\.\.|@\{|\/\/|\/\.|\.lock(?:\/|$)))[^\s~^:?*[\\+]+(?<![./])$/;
 const branchName = z.string().min(1).max(200).regex(BRANCH_NAME, "not a branch name");
+/** A tree as git names it, and a change as the two trees it is between (ADR-0227). */
+const treeName = z.string().regex(/^[0-9a-f]{40,64}$/);
+const changeName = z.string().regex(/^[0-9a-f]{40,64}:[0-9a-f]{40,64}$/);
 /**
  * Additive (tasks 1.13, 3.14): the branch whose worktree a snapshot, diff, patch or restore is
  * about. Absent means the project's own directory.
@@ -303,6 +306,12 @@ export const apiToRunnerParams = {
     merge_base: z.boolean().optional(),
     /** Additive (ADR-0203): a longer diff is refused, rather than sent or cut short. */
     max_bytes: z.number().int().positive().optional(),
+    /**
+     * Additive (ADR-0227): the diff is to be looked through before it is committed. The working tree
+     * is then what a commit would hold, whatever is staged or ignored, no attribute leaves a file
+     * out, and the answer has the `tree`.
+     */
+    read: z.boolean().optional(),
     ...inWorktree,
   }),
   /** Additive (ADR-0079): a unified patch applied to the working tree, forward or in reverse. */
@@ -313,11 +322,26 @@ export const apiToRunnerParams = {
     reverse: z.boolean().optional(),
     ...inWorktree,
   }),
+  /**
+   * Additive (ADR-0227): what a commit of these paths, or of everything, would bring, and a name for
+   * exactly that change. The text comes in parts: `from` is the `next` of the answer before, asked
+   * with the `change` it was about. A method of its own rather than a field on `git.diff`: a runner
+   * from before it would drop the field and leave out what this is there to show.
+   */
+  "git.change": z.object({
+    ...ctx,
+    project: z.uuid(),
+    paths: z.array(z.string()).optional(),
+    change: changeName.optional(),
+    from: z.number().int().nonnegative().optional(),
+  }),
   "git.commit": z.object({
     ...ctx,
     project: z.uuid(),
     message: z.string(),
     paths: z.array(z.string()).optional(),
+    /** Additive (ADR-0227): only this change, and a refusal when the files are no longer it. */
+    change: changeName.optional(),
     /** Additive (ADR-0070): the committer identity; the api passes the member's. */
     author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
   }),
@@ -331,6 +355,8 @@ export const apiToRunnerParams = {
     project: z.uuid(),
     branch: branchName,
     message: z.string().min(1),
+    /** Additive (ADR-0227): only if a commit would still have this tree. */
+    tree: treeName.optional(),
     author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
   }),
   "git.push": z.object({
@@ -449,7 +475,7 @@ export const apiToRunnerParams = {
     ...ctx,
     project: z.uuid(),
     branch: branchName,
-    tree: z.string().regex(/^[0-9a-f]{40,64}$/),
+    tree: treeName,
     message: z.string().min(1),
     author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
   }),
@@ -685,6 +711,8 @@ export const gitStatusResultSchema = z
   .strict();
 export const gitDiffResultSchema = z
   .object({
+    /** Additive (ADR-0227): with `read`, the tree a commit of what is there would have. */
+    tree: z.string().optional(),
     diff: z.string(),
     files: z.array(
       z.object({
@@ -703,6 +731,10 @@ export const sessionCheckpointResultSchema = z.object({ git_ref: z.string().min(
 export const sessionRestoreResultSchema = z
   .object({ git_ref: z.string().min(1), files: z.array(z.string()) })
   .strict();
+export const gitChangeResultSchema = z
+  .object({ change: z.string(), diff: z.string(), next: z.number().int().nullable() })
+  .strict();
+export type GitCommitResult = z.infer<typeof gitCommitResultSchema>;
 export const gitCommitResultSchema = z
   .object({
     commit: z.string(),

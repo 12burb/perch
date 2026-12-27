@@ -94,7 +94,11 @@ describe("the Git panel", async () => {
   });
 
   /** The panel with these files changed, and the bodies it sent to the api. */
-  async function shown(paths: string[], pushed: object = {}) {
+  async function shown(
+    paths: string[],
+    pushed: object = {},
+    refuse?: { canAdmin: boolean; details: object },
+  ) {
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
     let changed = paths;
     const status = () => ({
@@ -113,6 +117,13 @@ describe("the Git panel", async () => {
       { body }: { body: object },
     ) => {
       sent.push({ route: route.slice(route.lastIndexOf("/") + 1), body });
+      if (refuse && !("override" in body)) {
+        const { details } = refuse;
+        return {
+          error: { error: { code: "policy_violation", message: "main is protected", details } },
+          response: new Response(null, { status: 451 }),
+        };
+      }
       return {
         data: route.endsWith("/push") ? pushed : { commit: "abcdef0123", message: "drafted" },
         response: new Response(null, { status: 200 }),
@@ -129,7 +140,11 @@ describe("the Git panel", async () => {
       createElement(
         QueryClientProvider,
         { client },
-        createElement(GitPanel, { workspaceId: WS, projectId: P }),
+        createElement(GitPanel, {
+          workspaceId: WS,
+          projectId: P,
+          ...(refuse ? { canAdmin: refuse.canAdmin } : {}),
+        }),
       ),
     );
     const settle = () => settled(client);
@@ -150,6 +165,7 @@ describe("the Git panel", async () => {
         client.setQueryData(gitStatusQuery(WS, P).queryKey, status() as never);
         await settle();
       },
+      settle,
       off: (text: string) => button(page, text)?.hasAttribute("disabled") ?? false,
       write: () => typeInto(page.all("textarea")[0], "fix the port"),
       done: async () => {
@@ -178,6 +194,42 @@ describe("the Git panel", async () => {
       { route: "commit", body: { message: "fix the port", paths: ["b.ts"] } },
     ]);
     await at.done();
+  });
+
+  test("what the policy stopped is an admin's to let past, that once and with a reason", async () => {
+    const finding = { name: "an AWS access key id", path: "a.ts", line: 1, sample: "AKIA…WERT" };
+    const details = { rule: "secrets.scan", findings: [finding], change: "aa:bb" };
+    const reason = "the provider's own sample";
+    const at = await shown(["a.ts"], { remote: "origin" }, { canAdmin: true, details });
+    await at.write();
+    await at.press("Commit");
+    expect(at.page.text()).toContain("an AWS access key id in a.ts");
+    expect(at.off("Commit it anyway")).toBe(true);
+    const say = async () => {
+      await typeInto(at.page.all("input").at(-1), reason);
+      await fire(at.page.all("form").at(-1), "onSubmit");
+      await at.settle();
+    };
+    await say();
+    expect(at.sent.at(-1)).toEqual({
+      route: "commit",
+      body: { message: "fix the port", override: { reason, change: "aa:bb" } },
+    });
+    expect(at.page.text()).not.toContain("an AWS access key id in a.ts");
+
+    await at.press("Push");
+    expect(at.page.text()).toContain("main is protected");
+    await say();
+    expect(at.sent.at(-1)).toEqual({ route: "push", body: { override: { reason } } });
+    expect(at.page.text()).toContain("Pushed to origin");
+    expect(at.page.text()).not.toContain("main is protected");
+    await at.done();
+
+    const member = await shown(["a.ts"], {}, { canAdmin: false, details });
+    await member.press("Push");
+    expect(member.page.text()).toContain("An admin can let this one past");
+    expect(member.page.text()).not.toContain("Push it anyway");
+    await member.done();
   });
 
   test("a push says what became of the bots in the repository", async () => {

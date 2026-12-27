@@ -15921,6 +15921,10 @@ export type components = {
         GitCommitRequest: {
             message: string;
             paths?: string[];
+            override?: {
+                reason: string;
+                change: string;
+            };
         };
         GitPush: {
             pushed: boolean;
@@ -15951,6 +15955,9 @@ export type components = {
             branch?: string;
             /** Format: uuid */
             connection_id?: string;
+            override?: {
+                reason: string;
+            };
         };
         GitBranches: {
             current: string | null;

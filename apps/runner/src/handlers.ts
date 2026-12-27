@@ -5,6 +5,7 @@ import { exec } from "./exec.ts";
 import { fsList, fsRead, fsSearch, fsStat, fsWrite } from "./fs.ts";
 import {
   gitBranch,
+  gitChange,
   gitCommit,
   gitCommitBranch,
   gitDiff,
@@ -187,6 +188,7 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     "git.status": (params) => gitStatus(git, params),
     "git.diff": (params) => gitDiff(git, params),
     "git.apply": (params) => gitApply(git, params),
+    "git.change": (params) => gitChange(git, params),
     "git.commit": (params) => gitCommit(git, params),
     "git.commit_branch": (params) => gitCommitBranch(git, params),
     "git.push": (params) => gitPush(git, params),

@@ -42,13 +42,15 @@ const SPEC_API_TO_RUNNER =
 /**
  * Methods beyond the spec's list, each with an ADR: project.setup / project.remove (ADR-0069),
  * git.apply (ADR-0079), preview.screenshot (ADR-0108), pty.end (ADR-0199), worktree.status /
- * worktree.commit (ADR-0202).
+ * worktree.commit (ADR-0202), git.change (ADR-0227).
  */
 const ADDITIVE_API_TO_RUNNER = [
   "project.setup",
   "project.remove",
   "project.config",
   "git.apply",
+  // What a commit would bring, to be read before it is made (ADR-0227).
+  "git.change",
   // What a session left in its worktree, put on its branch (ADR-0203).
   "git.commit_branch",
   // The merge queue's one new method: rebase and fast-forward as one operation, because two of
@@ -70,7 +72,8 @@ const ADDITIVE_API_TO_RUNNER = [
  * Events beyond the spec's catalog, each with an ADR: session.turn / session.status (ADR-0074),
  * deploy.started (ADR-0106), bot.permission_requested / bot.permission_answered (ADR-0121),
  * merge.* (ADR-0131), race.* (ADR-0132), agent.stopped (ADR-0136), cycle.* / module.* / view.*
- * (ADR-0144), invite.* (ADR-0199), merge.cancelled (ADR-0202), runner.starting (ADR-0205).
+ * (ADR-0144), invite.* (ADR-0199), merge.cancelled (ADR-0202), runner.starting (ADR-0205),
+ * policy.overridden (ADR-0227).
  */
 const ADDITIVE_BUS_EVENTS = [
   "session.turn",
@@ -106,6 +109,8 @@ const ADDITIVE_BUS_EVENTS = [
   // An invite made and withdrawn, so the audit log says who did (ADR-0199).
   "invite.created",
   "invite.cancelled",
+  // One thing an admin let past a rule, and why (ADR-0227).
+  "policy.overridden",
   // A hosted runner is being started because somebody needs it (ADR-0205).
   "runner.starting",
 ];

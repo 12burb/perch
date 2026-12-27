@@ -15,10 +15,11 @@ import {
   RunnerRpcError,
   splitPatches,
 } from "@perch/events";
-import { type GitOptions, worktreeAt } from "./git.ts";
+import { assertNoConflicts, type GitOptions, worktreeAt } from "./git.ts";
 import { asUserFs, type RunAs, userTempDir } from "./identity.ts";
 import { enforce } from "./policy.ts";
 import { cloneEnv, projectDir, runGit } from "./projects.ts";
+import { treeToCommit, whatIsAdded } from "./to-commit.ts";
 
 const REF_BASE = "refs/perch/checkpoints";
 const PERCH_IDENTITY = {
@@ -265,8 +266,12 @@ export async function diffRange(
     /** From where the two parted rather than from the tip of `from`. */
     mergeBase?: boolean;
     maxBytes?: number;
+    /** For a program to look through before it is committed: what a commit would hold, all of it. */
+    read?: boolean;
   },
 ): Promise<{
+  /** With `read`, and when there is anything to commit from: the tree that was read. */
+  tree?: string;
   diff: string;
   files: { path: string; additions: number; deletions: number; binary: boolean }[];
   patches: FileDiff[];
@@ -278,24 +283,38 @@ export async function diffRange(
     !worktreeAt(options.root, params.workspace_id, params.project, params.worktree);
   const dir = repoDir(options.root, gone ? { ...params, worktree: undefined } : params);
   const branch = params.to ?? (gone ? `refs/heads/${params.worktree}` : undefined);
+  if (params.read && !branch) await assertNoConflicts(dir, params.user_id);
   const to =
     branch ??
-    (await snapshotTree(dir, params.user_id, await comparable(dir, params.user_id, params.from)));
+    (params.read
+      ? await treeToCommit(dir, params.user_id)
+      : await snapshotTree(
+          dir,
+          params.user_id,
+          await comparable(dir, params.user_id, params.from),
+        ));
   const parted = ["merge-base", "--end-of-options", params.from, branch ?? "HEAD"];
   const from = params.mergeBase ? (await git(dir, params.user_id, parted)).trim() : params.from;
-  const diff = await git(dir, params.user_id, [
-    "diff",
-    "--no-color",
-    "--no-ext-diff",
-    "--no-textconv",
-    "-M",
-    "--src-prefix=a/",
-    "--dst-prefix=b/",
-    // What follows are revisions: a caller's `--output=…` is a bad revision, not a file written.
-    "--end-of-options",
-    from,
-    to,
-  ]);
+  // What follows are revisions: a caller's `--output=…` is a bad revision, not a file written.
+  const treeOf = async (ref: string) =>
+    (await git(dir, params.user_id, ["rev-parse", "--verify", "--end-of-options", `${ref}^{tree}`]))
+      .trim()
+      .split("\n")
+      .at(-1) ?? "";
+  const diff = params.read
+    ? await whatIsAdded(dir, params.user_id, await treeOf(from), await treeOf(to))
+    : await git(dir, params.user_id, [
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-M",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--end-of-options",
+        from,
+        to,
+      ]);
   if (params.maxBytes !== undefined && Buffer.byteLength(diff) > params.maxBytes) {
     const mb = (bytes: number) => `${Math.ceil(bytes / 100_000) / 10} MB`;
     throw new RunnerRpcError(
@@ -305,6 +324,7 @@ export async function diffRange(
   }
   const patches = splitPatches(diff);
   return {
+    ...(params.read && !branch ? { tree: to } : {}),
     diff,
     files: patches.map((patch) => ({
       path: patch.path,

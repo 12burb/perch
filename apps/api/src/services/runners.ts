@@ -185,6 +185,7 @@ const CALL_GRACE_MS = 30_000;
 const LONG_CALLS: Partial<Record<ApiToRunnerMethod, number>> = {
   "project.setup": 2 * 600_000 + CALL_GRACE_MS,
   "git.push": 600_000 + CALL_GRACE_MS,
+  "git.change": 120_000 + CALL_GRACE_MS,
   "git.commit": 600_000 + CALL_GRACE_MS,
   "git.commit_branch": 600_000 + CALL_GRACE_MS,
   "git.diff": 120_000 + CALL_GRACE_MS,

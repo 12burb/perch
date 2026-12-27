@@ -29,10 +29,21 @@ bots:
   toBots: true                   # whether bots may tag each other at all
   maxHops: 6
   channels: [newsroom]           # where they may
+deploys:
+  preview: members               # who may deploy: admins, unless it says members
+  production: admins
 ```
 
-Anything the document does not mention is allowed: an empty policy refuses nothing, and a document
-that will not parse is treated as empty rather than as a locked door.
+Anything the document does not mention is allowed, with two exceptions: a force push, and
+[a deploy by somebody who is not an admin](./shipping.md#who-may-do-what). A stored document that will
+not parse is treated as empty rather than as a locked door.
+
+In a pattern `*` stops at a slash and `**` does not; `**/` is any folders or none, so `**/test.ts` is
+`test.ts` and `src/a/test.ts`, and not `latest.ts`.
+
+A document with something in it that nobody could be held to is not saved: a wrong key, a regular
+expression that is not one, or, for a project, a rule that would loosen its workspace's secret scan. The
+answer is a `422` that names the line.
 
 ## Where it is enforced
 
@@ -42,6 +53,8 @@ that will not parse is treated as empty rather than as a locked door.
 | `budgets.*` | the bot's own budget, capped to the lower of the two |
 | `bots.*` | a bot tagging another: whether it may here, and how far a chain may go |
 | `git.protectedBranches` | `POST .../git/push`, before the runner is asked |
+| `secrets.*` | before every commit Perch makes: the Git panel's, an agent's work, a race's, a bot's |
+| `deploys.*` | the Deploy button and its route |
 | `commands.deny`, `paths.*` | the dry run, and the runner's own floor underneath it |
 
 A runner enforces a floor of its own whatever the document says — destructive commands, package
@@ -51,6 +64,32 @@ what an agent may do and never loosen it (ADR-0070).
 A refusal is a `451` with the rule in its details, and a `policy.violation` on the bus, which is what
 puts it in the audit log. A bot refused in a channel says so in the channel, in the thread it was
 asked in, rather than answering.
+
+## Letting one thing past
+
+A rule is sometimes wrong about one commit, and a release sometimes cannot wait for the document to be
+changed. An **admin** can let one thing past from the card that refused it, in the Git panel: *Commit it
+anyway* for what the secret scan stopped, *Push it anyway* for a protected branch. It takes a reason,
+and is a `policy.overridden` in the [audit log](./audit.md) with the rule, the reason and who it was. It
+is for that one time:
+
+- a commit is let past for exactly the change that was refused. With another edit in it, it is read and
+  refused like any other;
+- a push is let past for that push. Preflight is not the policy's, and still runs.
+
+A member sees that an admin can do this, there, with their change. A refused model, budget, command or
+path has no such button: an admin changes the document. An agent's or a bot's commit is not let past
+either; a person commits what it left.
+
+Over the API it is `override: { reason, change }` on `POST .../git/commit`, with the `change` the refusal
+gave in its details, and `override: { reason }` on `POST .../git/push`.
+
+## Rules for a channel
+
+A rule under `models.channels` or in `bots.channels` is written with the channel's name and is held by
+the channel itself: renaming it keeps the rule, and the document shows the name it has now. A channel
+that later takes the old name has no rule. A rule for a name no channel has yet is shown as such, and
+is the channel's once there is one. The new name of a private channel is only shown to those in it.
 
 ## Which model a session is asked about
 
@@ -88,11 +127,17 @@ that may not use it is built without vectors and says so
 
 ## Secret scanning
 
-Every commit is read before it is made (spec §5.7). The diff of what is about to be committed —
-including files git has not seen before, because those are the ones an agent has just written — goes
-through a scanner that knows the shapes providers stamp on their own tokens (AWS, GitHub, OpenAI,
-Anthropic, Google, Slack, Stripe, npm, Hugging Face, xAI), private key headers, passwords in
-connection strings, and a name that says secret beside a long value.
+Every commit is read before it is made (spec §5.7). What the commit would add goes through a scanner
+that knows the shapes providers stamp on their own tokens (AWS, GitHub, OpenAI, Anthropic, Google,
+Slack, Stripe, npm, Hugging Face, xAI), private key headers, passwords in connection strings, and a name
+that says secret beside a long value: `SESSION_SECRET=…`, `"clientSecret": "…"`, `DB_PASSWORD: …`, in
+quotes or not.
+
+What is read is what git would commit, so it makes no difference whether a file is new, was staged
+earlier or past `.gitignore`, has accents in its name, or is marked `-diff` in `.gitattributes`. The
+commit is of exactly that: when a file changes in between, it is read again. Only a file that is binary
+in itself is not read. A change with more than 32 MB of text is refused; that is what somebody installed
+or built, and `.gitignore` is the place for it.
 
 A finding stops the commit with a `451` and a card in the Git panel saying what it is, which file it
 is in and which line — with the value masked, because a card that repeats a key has leaked it again.
@@ -106,20 +151,23 @@ snapshots). A repository with more of those says so:
 secrets:
   scan: true                       # the default; only the workspace may turn it off
   ignorePaths: ["docs/samples/**"] # added to the built-in list; a project may add its own
-  allowRules: ["generic.assignment"]
+  allowRules: ["generic.assignment"] # rules to leave out; a project may leave out no others
 ```
+
+A project's `ignorePaths` has to be somewhere: a pattern that matches every file is refused.
 
 ## Reading and writing it
 
 ```
-GET  /api/workspaces/{ws}/policy                     → { yaml, rules, effective }
+GET  /api/workspaces/{ws}/policy                     → { yaml, rules, effective, notes }
 PUT  /api/workspaces/{ws}/policy                     { yaml }         (admin)
-GET  /api/workspaces/{ws}/projects/{p}/policy        → { yaml, rules, effective }
-PUT  /api/workspaces/{ws}/projects/{p}/policy        { yaml }
+GET  /api/workspaces/{ws}/projects/{p}/policy        → { yaml, rules, effective, notes }
+PUT  /api/workspaces/{ws}/projects/{p}/policy        { yaml }         (admin)
 POST /api/workspaces/{ws}/policy/evaluate            { request, project_id? } → { allow, rule, reason }
 ```
 
-`effective` is the workspace's rules with the project's narrowing already applied. Each document is
+`effective` is the workspace's rules with the project's narrowing already applied, for reading; `notes`
+says what in the document holds for nobody, such as a channel there is none of. Each document is
 a row in `policies` (spec §6) carrying both the YAML and what it parsed to, with `version` counting
 up and `updated_by` saying who changed it.
 
@@ -132,9 +180,9 @@ which rule decides.
 The workspace's document is the base; the project's narrows it.
 
 - Lists join: both layers' protected branches are protected, both layers' denied commands are denied.
-- Allow-lists shrink: a project can allow fewer models, never more. A model is asked of the
-  workspace's document first and of the project's own after it, so nothing a project writes lets in
-  what the workspace keeps out (ADR-0196).
+- Allow-lists shrink: a project can allow fewer models and paths, never more. Every question is asked of
+  the workspace's document first and of the project's own after it, so nothing a project writes lets in
+  what the workspace keeps out, and two lists with nothing in common allow nothing (ADR-0227).
 - Ceilings take the lower number.
 - `bots.toBots` stays off once either layer turns it off; `git.allowForcePush` cannot be turned on by
-  a project the workspace did not turn it on for.
+  a project the workspace did not turn it on for, and neither can deploying by members.

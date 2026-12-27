@@ -16,8 +16,10 @@
  */
 import type { Project } from "@perch/db";
 import {
-  fsReadResultSchema,
+  type GitCommitResult,
+  gitChangeResultSchema,
   gitCommitBranchResultSchema,
+  gitCommitResultSchema,
   gitDiffResultSchema,
   gitStatusResultSchema,
   type RunnerLink,
@@ -26,7 +28,7 @@ import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import type { ConnectionsService } from "./connections.ts";
-import { type PolicyService, takes } from "./policy.ts";
+import type { PolicyOverride, PolicyService } from "./policy.ts";
 import { type PreflightResult, type PreflightService, whatFailed } from "./preflight.ts";
 import {
   createPullRequest,
@@ -72,6 +74,23 @@ export async function commitWork(
   deps: { policy: Pick<PolicyService, "secretsIn" | "violated"> },
   input: WorkInput,
 ): Promise<Work> {
+  for (let read = 1; ; read++) {
+    try {
+      return await commitOnce(deps, input);
+    } catch (error) {
+      // Something is still being written there: nobody has read that, so nobody commits it.
+      if (!changedSince(error)) throw error;
+      if (read < READS) continue;
+      const refused = "its files kept changing while they were read, so nothing was committed";
+      return { files: 0, additions: 0, deletions: 0, commit: null, refused };
+    }
+  }
+}
+
+async function commitOnce(
+  deps: { policy: Pick<PolicyService, "secretsIn" | "violated"> },
+  input: WorkInput,
+): Promise<Work> {
   const { project, link, branch } = input;
   const base = {
     workspace_id: project.workspaceId,
@@ -88,6 +107,7 @@ export async function commitWork(
         ref,
         merge_base: true,
         max_bytes: MAX_DIFF_BYTES,
+        read: true,
         worktree: branch,
       }),
     );
@@ -139,7 +159,7 @@ export async function commitWork(
     files: change.files.length,
     additions: total("additions"),
     deletions: total("deletions"),
-    commit: await commitBranch(input, base),
+    commit: await commitBranch(input, base, change.tree),
     refused: null,
   };
 }
@@ -147,6 +167,7 @@ export async function commitWork(
 async function commitBranch(
   input: WorkInput,
   base: { workspace_id: string; user_id: string; project: string },
+  tree: string | undefined,
 ): Promise<string | null> {
   try {
     const raw = await runnerCall(input.link, "git.commit_branch", {
@@ -154,14 +175,11 @@ async function commitBranch(
       branch: input.branch,
       message: input.message,
       author: input.author,
+      ...(tree ? { tree } : {}),
     });
     return gitCommitBranchResultSchema.parse(raw).commit;
   } catch (error) {
-    if (!(error instanceof PerchError) || error.details?.reason !== "method_not_found") throw error;
-    throw PerchError.conflict(
-      "this project's runner is older than Perch and cannot commit a session's own directory; update the runner and ask again",
-      { reason: "runner_outdated" },
-    );
+    throw outdated(error, "commit a session's own directory");
   }
 }
 
@@ -289,48 +307,117 @@ export async function ship(deps: ShipDeps, input: ShipInput): Promise<Shipped> {
   }
 }
 
-/** When a commit takes everything: a new file big enough that reading it is not worth the wait. */
-const SCAN_MAX_BYTES = 512 * 1024;
-/** And how many new files it may bring before the scan stops reading them one by one. */
-const SCAN_MAX_FILES = 200;
+/** How often a commit reads the files again because somebody was writing them, before it says so. */
+const READS = 3;
+
+/** Whether the runner will not commit because the files are no longer the ones that were read. */
+function changedSince(error: unknown): boolean {
+  return error instanceof PerchError && error.details?.reason === "file_changed";
+}
+
+/** An answer from before the runner had the method, as what to do about it. */
+function outdated(error: unknown, what: string): unknown {
+  if (!(error instanceof PerchError) || error.details?.reason !== "method_not_found") return error;
+  return PerchError.conflict(
+    `this project's runner is older than Perch and cannot ${what}; update the runner and ask again`,
+    { reason: "runner_outdated" },
+  );
+}
+
+/** What a scan stopped, and the change it was about: an admin lets exactly that one past. */
+export type CommitOverride = PolicyOverride & { change: string };
 
 /**
- * Everything a commit is about to take, as one diff to read (task 2.12). `git diff` knows about
- * files git already knows about; a file the agent has just written is untracked, so its content is
- * added as if the whole thing were new — which, to history, it is. So is one that is staged in a
- * repository with no commit to compare it with. Files somebody named are all read, up to what the
- * runner gives of one (2 MB).
+ * A commit in the project's own directory, read before it is made (tasks 1.20, 2.12). The runner says
+ * what the commit would bring and gives it a name, and commits only that (ADR-0227): how a file is
+ * called, staged or marked makes no difference to what is read, and what is written in between is
+ * read again.
  */
-export async function wholeChange(
-  link: RunnerLink,
-  input: { ws: string; userId: string; projectId: string; paths?: readonly string[] | undefined },
-): Promise<string> {
-  const base = { workspace_id: input.ws, user_id: input.userId, project: input.projectId };
-  const tracked = gitDiffResultSchema.parse(await runnerCall(link, "git.diff", base));
-  const status = gitStatusResultSchema.parse(await runnerCall(link, "git.status", base));
-  const taken = takes(input.paths);
-  const named = (input.paths?.length ?? 0) > 0;
-  const diffed = new Set(tracked.files.map((file) => file.path));
-  const fresh = status.files
-    .filter((file) => file.index === "?" || (file.index === "A" && !diffed.has(file.path)))
-    .filter((file) => taken(file.path))
-    .slice(0, named ? undefined : SCAN_MAX_FILES);
-  const parts = [tracked.diff];
-  for (const file of fresh) {
+export async function commitRead(
+  deps: { policy: Pick<PolicyService, "secretsIn" | "scansSecrets" | "violated" | "overridden"> },
+  input: {
+    project: Project;
+    link: RunnerLink;
+    userId: string;
+    author: { name: string; email: string };
+    message: string;
+    paths?: readonly string[] | undefined;
+    override?: CommitOverride | undefined;
+    by: ActorContext;
+  },
+): Promise<GitCommitResult> {
+  const { project, link } = input;
+  const scope = {
+    workspaceId: project.workspaceId,
+    project,
+    subject: { type: "user" as const, id: input.userId },
+  };
+  const base = {
+    workspace_id: project.workspaceId,
+    user_id: input.userId,
+    project: project.id,
+    ...(input.paths?.length ? { paths: [...input.paths] } : {}),
+  };
+  const commit = async (change?: string) =>
+    gitCommitResultSchema.parse(
+      await runnerCall(link, "git.commit", {
+        ...base,
+        message: input.message,
+        ...(change ? { change } : {}),
+        // Who committed is the member, not the runner's git config (ADR-0070).
+        author: input.author,
+      }),
+    );
+  if (!(await deps.policy.scansSecrets(scope))) return commit();
+  for (let read = 1; ; read++) {
+    const { change, diff } = await readChange(link, base);
+    const found = await deps.policy.secretsIn(scope, diff);
+    if (found.length > 0) {
+      const request = { kind: "fs.write" as const, path: found[0]?.path ?? "" };
+      const decision = {
+        allow: false as const,
+        rule: "secrets.scan",
+        reason: `${found.length} found`,
+      };
+      if (input.override?.change !== change) {
+        await deps.policy.violated(scope, request, decision, input.by);
+        throw new PerchError(
+          "policy_violation",
+          found.length === 1
+            ? `${found[0]?.name} is in ${found[0]?.path}`
+            : `${found.length} things that look like credentials are in this change`,
+          { rule: decision.rule, findings: found, change },
+        );
+      }
+      await deps.policy.overridden(scope, request, decision, input.override, input.by);
+    }
     try {
-      const read = fsReadResultSchema.parse(
-        await runnerCall(link, "fs.read", { ...base, path: file.path }),
-      );
-      // A binary file has nothing to read, and a huge one is not worth the wait.
-      if (read.encoding !== "utf8" || (!named && read.size > SCAN_MAX_BYTES)) continue;
-      const body = read.content
-        .split(/\r?\n/)
-        .map((line) => `+${line}`)
-        .join("\n");
-      parts.push(`diff --git a/${file.path} b/${file.path}\n+++ b/${file.path}\n@@\n${body}`);
-    } catch {
-      // A file that cannot be read is one the commit will not take either.
+      return await commit(change);
+    } catch (error) {
+      if (!changedSince(error) || read === READS) throw error;
     }
   }
-  return parts.join("\n");
+}
+
+/** Everything a commit would bring, put together from the parts the runner sends it in. */
+async function readChange(
+  link: RunnerLink,
+  base: { workspace_id: string; user_id: string; project: string; paths?: string[] },
+): Promise<{ change: string; diff: string }> {
+  const parts: string[] = [];
+  let change: string | undefined;
+  let from: number | null = 0;
+  while (from !== null) {
+    let raw: unknown;
+    try {
+      raw = await runnerCall(link, "git.change", { ...base, ...(change ? { change, from } : {}) });
+    } catch (error) {
+      throw outdated(error, "say what a commit would bring");
+    }
+    const part = gitChangeResultSchema.parse(raw);
+    change = part.change;
+    parts.push(part.diff);
+    from = part.next;
+  }
+  return { change: change ?? "", diff: parts.join("") };
 }

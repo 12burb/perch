@@ -16,7 +16,7 @@ import { sessionsInWorktree } from "../repos/sessions.ts";
 import { findUserById } from "../repos/users.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import type { ConnectionsService, GitCredential } from "./connections.ts";
-import type { PolicyService } from "./policy.ts";
+import type { PolicyOverride, PolicyService } from "./policy.ts";
 import type { PreflightResult, PreflightService } from "./preflight.ts";
 import { getProject, projectRunnerLink } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
@@ -180,6 +180,8 @@ export async function pushableBranch(
     userId: string;
     by: ActorContext;
     branch?: string | undefined;
+    /** An admin's word that it goes all the same; whoever passes it has asked who they are. */
+    override?: PolicyOverride | undefined;
   },
 ): Promise<string> {
   let branch = input.branch;
@@ -196,6 +198,7 @@ export async function pushableBranch(
     { workspaceId: input.project.workspaceId, project: input.project },
     { kind: "git.push", branch },
     input.by,
+    input.override,
   );
   return branch;
 }

@@ -6,7 +6,6 @@
  * refusal into the two things a refusal has to be: an error the caller can read (451, spec §7.8)
  * and a `policy.violation` on the bus, which is what makes the card and the audit line.
  */
-import { posix } from "node:path";
 import type { Bus } from "@perch/bus";
 import type { Channel, Db, Project } from "@perch/db";
 import {
@@ -39,6 +38,9 @@ import {
 import { visibleTo } from "./channels.ts";
 
 export type PolicyDeps = { db: Db; bus: Bus };
+
+/** An admin's word that a rule does not hold this once. */
+export type PolicyOverride = { reason: string };
 
 /** Who the refusal is about, so the violation says where it happened. */
 export type PolicyScope = {
@@ -211,8 +213,21 @@ export class PolicyService {
     return decision;
   }
 
-  /** The same, but it throws — for handlers, where a refusal is the end of the request. */
-  async enforce(scope: PolicyScope, request: PolicyRequest, by: ActorContext): Promise<void> {
+  /**
+   * The same, but it throws — for handlers, where a refusal is the end of the request. Unless an
+   * admin asks for this one thing all the same, and says why: `override` is only ever theirs.
+   */
+  async enforce(
+    scope: PolicyScope,
+    request: PolicyRequest,
+    by: ActorContext,
+    override?: PolicyOverride | undefined,
+  ): Promise<void> {
+    if (override) {
+      const refused = await this.evaluate(scope, request);
+      if (!refused.allow) await this.overridden(scope, request, refused, override, by);
+      return;
+    }
     const decision = await this.check(scope, request, by);
     if (!decision.allow) {
       throw new PerchError("policy_violation", decision.reason, {
@@ -220,6 +235,32 @@ export class PolicyService {
         kind: request.kind,
       });
     }
+  }
+
+  /** Says that an admin let something past a rule, once, and why (spec §5.7; ADR-0227). */
+  async overridden(
+    scope: PolicyScope,
+    request: PolicyRequest,
+    decision: Extract<PolicyDecision, { allow: false }>,
+    override: PolicyOverride,
+    by: ActorContext,
+  ): Promise<void> {
+    await this.deps.bus.publish(
+      "policy.overridden",
+      {
+        workspaceId: scope.workspaceId,
+        rule: decision.rule,
+        subjectType: scope.subject?.type ?? "user",
+        ...(scope.subject?.id ? { subjectId: scope.subject.id } : {}),
+        details: {
+          kind: request.kind,
+          refused: decision.reason,
+          reason: override.reason,
+          ...(scope.project ? { projectId: scope.project.id } : {}),
+        },
+      },
+      by,
+    );
   }
 
   /** Says a rule refused something, once, wherever it was refused. */
@@ -248,22 +289,21 @@ export class PolicyService {
 
   /**
    * What a diff is about to commit (spec §5.7 "secret scanning on every agent diff before commit";
-   * task 2.12). Findings are where and what, never the secret itself; `paths` narrows the answer to
-   * the files this commit is actually taking.
+   * task 2.12). Findings are where and what, never the secret itself.
    */
-  async secretsIn(
-    scope: PolicyScope,
-    diff: string,
-    paths?: readonly string[] | undefined,
-  ): Promise<SecretFinding[]> {
+  async secretsIn(scope: PolicyScope, diff: string): Promise<SecretFinding[]> {
     const policy = await this.policyFor(scope);
     if (policy.secrets?.scan === false) return [];
     const found = scanDiff(diff, {
       ignorePaths: [...DEFAULT_IGNORED_PATHS, ...(policy.secrets?.ignorePaths ?? [])],
     });
     const allowed = new Set(policy.secrets?.allowRules ?? []);
-    const taken = takes(paths);
-    return found.filter((one) => !allowed.has(one.rule) && taken(one.path));
+    return found.filter((one) => !allowed.has(one.rule));
+  }
+
+  /** Whether what is committed here is read at all, which only a workspace can turn off. */
+  async scansSecrets(scope: PolicyScope): Promise<boolean> {
+    return (await this.policyFor(scope)).secrets?.scan !== false;
   }
 
   private async cached(key: string, read: () => Promise<Policy>): Promise<Policy> {
@@ -273,18 +313,6 @@ export class PolicyService {
     this.cache.set(key, { at: Date.now(), policy });
     return policy;
   }
-}
-
-/**
- * Which files a commit of these paths takes, as git reads them: the file itself, or everything in
- * the folder a path names, however it was spelled. None named is all of them.
- */
-export function takes(paths?: readonly string[] | undefined): (file: string) => boolean {
-  if (!paths || paths.length === 0) return () => true;
-  const named = paths.map((path) => posix.normalize(path).replace(/\/$/, ""));
-  const files = new Set(named);
-  return (file) =>
-    files.has(file) || named.some((one) => one === "." || file.startsWith(`${one}/`));
 }
 
 function cacheKey(key: PolicyKey): string {
