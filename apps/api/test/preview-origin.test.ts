@@ -243,6 +243,23 @@ describe("getting in without Perch's cookie", () => {
     expect((await fetch(`${base}/api/me`, { headers })).status).toBe(403);
   });
 
+  test("Perch opened by this machine's other name shows its previews by that name too", async () => {
+    // To a browser these are two sites: over plain http the frame's cookie would not be kept.
+    for (const name of ["127.0.0.1", "localhost"]) {
+      const headers = { cookie, host: `${name}:${new URL(base).port}` };
+      const { ports } = (await (await fetch(`${base}${world.listing}`, { headers })).json()) as {
+        ports: { port: number; url: string }[];
+      };
+      const at = new URL(ports.find((one) => one.port === devPort)?.url ?? "");
+      expect(at.origin).toBe(`http://${name}:${new URL(previews).port}`);
+      // The inspector answers the page around it, and nobody else.
+      const path = `${previews}/p/${ws}/${devPort}/__perch/inspector.js?nonce=n`;
+      const client = await fetch(path, { headers: { cookie, host: at.host } });
+      const own = new URL(booted.env.publicUrl);
+      expect(await client.text()).toContain(`"${own.protocol}//${name}:${own.port}"`);
+    }
+  });
+
   test("two shared previews open in one browser keep out of each other's way", async () => {
     const link = await world.share(cookie);
     const opened = await fetch(`${previews}/p/${ws}/${devPort}/?perch_share=${link.token}`);

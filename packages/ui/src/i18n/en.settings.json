@@ -1,4 +1,5 @@
 {
+  "security.passkeysElsewhere": "A browser keeps a passkey for a name, not for an address made of numbers. This Perch is also at {url}: sign in there to add one or use it.",
   "invites.pending": "Pending invites",
   "invites.none": "No invites are waiting to be used.",
   "invites.by": "From {name}",

@@ -7,14 +7,15 @@
  * its dev server running. Nothing here is a fixture: it all goes through the services a person's
  * clicks go through, so what the demo shows is what the product does.
  *
- * The account it makes is a real one, printed once. Anyone running this on something other than
+ * The account it makes is a real one, printed once, as soon as there is one: what comes after can fail
+ * or be interrupted, and nobody else knows the password. Anyone running this on something other than
  * their own machine should change the password, and `--email`/`--password` are there for that.
  */
 import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 import { listWorkspacesForUser } from "@perch/api/repos/workspaces";
 import { projectDeps } from "@perch/api/routes/projects";
-import { demoDepsFrom, seedDemo } from "@perch/api/services/demo";
+import { demoDepsFrom, seedDemo, templateProblem } from "@perch/api/services/demo";
 import {
   completeSetup,
   getSetting,
@@ -86,6 +87,16 @@ export async function runDemo(argv: string[]): Promise<number> {
     console.error(`bad preview port: ${values["preview-port"]}`);
     return 2;
   }
+  const problem = values.template ? templateProblem(values.template) : null;
+  if (problem) {
+    console.error(problem);
+    return 2;
+  }
+  // Listened for from before the boot, as `perch dev` does.
+  const signalled = new Promise<null>((resolve) => {
+    process.once("SIGINT", () => resolve(null));
+    process.once("SIGTERM", () => resolve(null));
+  });
   const laptop = await startLaptop({
     dataDir: values["data-dir"] ?? process.env.PERCH_DATA_DIR ?? "~/.perch-demo",
     port,
@@ -98,10 +109,10 @@ export async function runDemo(argv: string[]): Promise<number> {
   const booted = laptop.booted;
   const password = values.password ?? demoPassword();
   const email = values.email ?? "demo@perch.local";
-  let credentials: { email: string; password: string } | null = null;
   try {
     let workspaceId: string | null = null;
     let userId: string | null = null;
+    let signIn = "the account you already have";
     if (!(await isSetupComplete(booted.db.db))) {
       const setup = await completeSetup(
         {
@@ -117,7 +128,7 @@ export async function runDemo(argv: string[]): Promise<number> {
           telemetry: false,
         },
       );
-      credentials = { email, password };
+      signIn = `${email} / ${password}`;
       workspaceId = setup.workspaceId;
       userId = setup.userId;
     } else {
@@ -131,7 +142,8 @@ export async function runDemo(argv: string[]): Promise<number> {
       await laptop.stop();
       return 1;
     }
-    const result = await seedDemo(demoDepsFrom(projectDeps(booted), booted.bots), {
+    console.log(`perch demo: ${laptop.url}\n  data: ${laptop.dataDir}\n  sign in: ${signIn}`);
+    const seeding = seedDemo(demoDepsFrom(projectDeps(booted), booted.bots), {
       workspaceId,
       userId,
       by: { actor: { type: "user", id: userId }, meta: {} },
@@ -141,13 +153,15 @@ export async function runDemo(argv: string[]): Promise<number> {
       preview: values["no-project"] !== true,
       ...(values.template ? { templateId: values.template } : {}),
     });
+    const result = await Promise.race([seeding, signalled]);
+    if (!result) {
+      // What it was in the middle of ends with the instance. The account is there, and has been shown.
+      seeding.catch(() => {});
+      await laptop.stop();
+      return 0;
+    }
     console.log(
       [
-        `perch demo: ${laptop.url}`,
-        `  data: ${laptop.dataDir}`,
-        credentials
-          ? `  sign in: ${credentials.email} / ${credentials.password}`
-          : "  sign in: the account you already have",
         `  channels: ${result.channels.map((one) => `#${one.name}`).join(" ")}`,
         `  bots: ${result.bots.map((one) => `@${one.handle}`).join(" ") || "none"}`,
         result.project
@@ -162,13 +176,7 @@ export async function runDemo(argv: string[]): Promise<number> {
     await laptop.stop();
     return 1;
   }
-  await new Promise<void>((resolve) => {
-    const stop = async () => {
-      await laptop.stop();
-      resolve();
-    };
-    process.once("SIGINT", () => void stop());
-    process.once("SIGTERM", () => void stop());
-  });
+  await signalled;
+  await laptop.stop();
   return 0;
 }

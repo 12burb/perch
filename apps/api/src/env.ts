@@ -4,6 +4,7 @@
  * PERCH_MASTER_KEY.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { generateMasterKey, parseMasterKey } from "@perch/vault";
@@ -13,9 +14,6 @@ const onOff = z
   .enum(["on", "off", "true", "false", "1", "0"])
   .transform((v) => v === "on" || v === "true" || v === "1");
 
-/** An empty value is an unset one, which is how a compose file passes on what nobody set. */
-const blankIsUnset = (value: unknown) => (value === "" ? undefined : value);
-
 const rawEnvSchema = z.object({
   PERCH_PUBLIC_URL: z.url().optional(),
   PERCH_PREVIEW_DOMAIN: z.string().min(1).optional(),
@@ -24,11 +22,8 @@ const rawEnvSchema = z.object({
    * else (7373), and the origin browsers reach it at. Laptop mode works the origin out from the
    * public URL; a team instance names it, and without it (or a preview domain) serves no preview.
    */
-  PERCH_PREVIEW_PORT: z.preprocess(
-    blankIsUnset,
-    z.coerce.number().int().min(1).max(65535).optional(),
-  ),
-  PERCH_PREVIEW_URL: z.preprocess(blankIsUnset, z.url().optional()),
+  PERCH_PREVIEW_PORT: z.coerce.number().int().min(1).max(65535).optional(),
+  PERCH_PREVIEW_URL: z.url().optional(),
   /**
    * The command a runner spawns to give an agent eyes on a preview (spec §5.6 "@playwright/mcp in
    * the runner attached to sessions when a preview is open"; task 3.21, ADR-0139). Unset means the
@@ -231,7 +226,11 @@ function expandHome(p: string): string {
  */
 function resolveMasterKey(mode: PerchMode, provided: string | undefined, dataDir: string): string {
   if (provided) {
-    parseMasterKey(provided);
+    try {
+      parseMasterKey(provided);
+    } catch (error) {
+      throw new EnvError(`PERCH_MASTER_KEY: ${error instanceof Error ? error.message : error}`);
+    }
     return provided;
   }
   if (mode === "team") {
@@ -250,6 +249,51 @@ function deriveSessionSecret(masterKey: string): string {
   return new Bun.CryptoHasher("sha256").update(`perch-session:${masterKey}`).digest("base64");
 }
 
+/** The host of an address for what listens on `host`, as a URL writes it. */
+export function urlHost(host: string): string {
+  if (host === "0.0.0.0" || host === "::") return "localhost";
+  return isIP(host) === 6 ? `[${host}]` : host;
+}
+
+/** The names one machine has for itself. */
+const LOOPBACK = ["localhost", "127.0.0.1"];
+
+/** Whether a public URL is this machine's own, by name or by number. */
+export function isLoopback(publicUrl: string): boolean {
+  const { hostname } = new URL(publicUrl);
+  return LOOPBACK.includes(hostname) || hostname === "[::1]";
+}
+
+/**
+ * The origins Perch's own pages are at: the public URL's, and in laptop mode this machine by its other
+ * name, because people type `localhost` and the desktop app opens it. The port is the same, so both
+ * are this very Perch.
+ */
+export function ownOrigins(env: Pick<Env, "mode" | "publicUrl">): readonly string[] {
+  const { origin, protocol, port } = new URL(env.publicUrl);
+  if (env.mode !== "laptop" || !isLoopback(env.publicUrl)) return [origin];
+  const names = LOOPBACK.map((name) => new URL(`${protocol}//${name}${port && `:${port}`}`).origin);
+  return [...new Set([origin, ...names])];
+}
+
+/**
+ * An address on this machine by the name a request came to it by. To a browser `localhost` and
+ * `127.0.0.1` are two sites, so a page on one gets no cookie into a frame on the other: a preview goes
+ * by the name that the page around it has.
+ */
+export function atSameName(
+  env: Pick<Env, "mode" | "publicUrl">,
+  url: string,
+  host: string | undefined,
+): string {
+  if (env.mode !== "laptop" || !isLoopback(env.publicUrl)) return url;
+  const name = LOOPBACK.find((one) => host === one || host?.startsWith(`${one}:`));
+  const at = new URL(url);
+  if (!name || name === at.hostname || !LOOPBACK.includes(at.hostname)) return url;
+  at.hostname = name;
+  return at.href;
+}
+
 /**
  * PERCH_PREVIEW_URL as an origin. Previews run other people's pages, so an address on Perch's own
  * origin is refused here rather than served: it is the one mistake that hands them the session.
@@ -266,7 +310,7 @@ function parsePreviewUrl(
       `PERCH_PREVIEW_URL is a scheme, a host and a port, with no path (https://perch.example.com:8443): ${value}`,
     );
   }
-  if (url.origin === new URL(publicUrl).origin) {
+  if (ownOrigins({ mode, publicUrl }).includes(url.origin)) {
     throw new EnvError(
       `PERCH_PREVIEW_URL must differ from PERCH_PUBLIC_URL in its host or its port: previews never run on Perch's own origin (${url.origin})`,
     );
@@ -299,7 +343,9 @@ export function previewOriginOf(
 }
 
 export function loadEnv(source: Record<string, string | undefined> = process.env): Env {
-  const parsed = rawEnvSchema.safeParse(source);
+  // An empty value is an unset one, which is how a compose file passes on what nobody set.
+  const set = Object.fromEntries(Object.entries(source).filter(([, value]) => value !== ""));
+  const parsed = rawEnvSchema.safeParse(set);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
     throw new EnvError(`invalid environment: ${issues}`);

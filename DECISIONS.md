@@ -8901,3 +8901,70 @@ paint is what everybody waits for, on a phone too.
 
 **Consequences.** `scripts/perf-budget.ts` and docs/ci.md say 800. A change that adds to the first paint
 has to take something else out of it.
+## ADR-0225: A program that is installed says why it stopped, and ends with everything it started
+
+**Status:** accepted; amends ADR-0048, ADR-0058, ADR-0063 and ADR-0175 · **Task:** code review, programs · **Spec:** §2, §3.1, §4, §8
+
+**Context.** `perch`, the desktop app, `perch init` and the compose files were each tried by somebody with
+a terminal, a clean machine and the documentation. Opened with a click, after a crash, beside an older
+or a newer copy of itself, or with a sample line uncommented, they failed without a word or said something
+that was not so.
+
+**Decision.**
+
+- **The desktop app's server is a process of its own on every platform**, where ADR-0063 had it in the
+  window's on macOS and Linux. It stops when its parent's end of a pipe closes, which the system does
+  however the parent goes. AppKit ends an app for Quit, for the Dock and for a logout without returning to
+  its JavaScript, so nothing that is written there could stop the dev servers and close the database. It
+  costs a second Bun process, and a moment in which the app has gone and its server has not: one that is
+  opened then waits, ten seconds at the most, for a holder of the directory that no longer answers.
+  `PERCH_DESKTOP_SERVER=inprocess` is what the other tests run on.
+- **It has the PATH of the person's login shell** where no terminal started it. The shell is asked for it
+  between two marks, as a login and interactive one, because that is where people's profiles put it; for
+  three seconds at the most, and with the usual places added in any case. In a process of its own that is an
+  environment it is started with: Bun looks programs up by the one a process began with.
+- **A start that fails is a sentence.** What a person can put right (a setting, a port, a directory in use,
+  a database that is newer or does not answer) is said without a stack, by one function for the api,
+  the supervisor and the CLI. The desktop app says it in its own window, and with the platform's message
+  where the webview is what is missing. A fault of the code keeps its stack: there it is what is wanted.
+- **A database with migrations this build does not have is refused**, under the migration lock and before
+  anything is written, by every entrypoint, `perch doctor` included. Most migrations only add, and older
+  code would mostly work on them; which ones do not is known only afterwards. It takes the quick way back
+  after an upgrade away from operators; the backup from before is the way back.
+- **On a machine of one's own, `localhost` and `127.0.0.1` are the same Perch.** Both are its own origins in
+  laptop mode, on its port and scheme, and a preview has the name of the page that shows it: to a browser
+  the two are different sites, and a frame on the other one keeps no cookie. Passkeys are `localhost`'s,
+  since an address cannot have any. The address `perch dev` works out for itself stays `127.0.0.1`:
+  provider callbacks and MCP clients are registered with it.
+- **Where the lock file decides (macOS, Windows, musl), it is believed less.** A lock from before the machine
+  started is a leftover; one leftover is replaced by one process; and the refusal names the file whenever
+  it was the file that said so.
+- **A restore replaces, all or nothing.** Everything is made beside the old data, then renamed into place;
+  the files are replaced with the database they belong to, where they used to be mixed, and so either of
+  the two is reason to ask for `--force`. Only the key that makes way is kept.
+- **The compose file sets what its own profiles need**: where its Ollama is, and that its tunnel's
+  `X-Forwarded-For` is believed. A name that is not running resolves to nothing and costs nothing. The
+  tunnel leads to the api and not to Caddy, which would redirect to https what Cloudflare has already
+  ended. `PERCH_CADDY_IMAGE` is where an image with another DNS module goes; ADR-0058 has one module per
+  image, and still does.
+
+**Rejected.** A menu item of our own for Quit: it leaves the Dock, a logout and a crash as they were.
+Reading `/etc/paths` for the PATH: it does not have what nvm or npm add. Making `localhost` the default public URL:
+it would break callbacks people have registered. Merging a backup's files into the ones there.
+
+**What is left.**
+
+- Signed in at `localhost`, a connection's sign-in still comes back to the public URL, which `perch dev`
+  has at `127.0.0.1`, where that session is not. `--public-url http://localhost:3000` makes it one address
+  throughout; the desktop app does that for its own.
+- A Perch killed on macOS or Windows whose number another program has had since the same boot is still
+  taken for running, and the file has to be removed by hand, as the refusal says.
+- A machine that loses power in the middle of a restore's last renames can be left with the old data beside
+  its place, as `data.old-<time>`.
+- The files of a restore need room twice until it is done.
+
+**Evidence.** `apps/desktop/test/child.test.ts`, `desktop.test.ts`; `apps/cli/test/data-lock.test.ts`,
+`laptop.test.ts`, `init.test.ts`; `apps/api/test/api.test.ts`, `edge.test.ts`; `packages/db/test/schema.test.ts`;
+`scripts/dockerfiles.test.ts`. The window, its failure page and a signal were seen under Xvfb with
+WebKitGTK. `docker compose config` took every sample setting, and `caddy validate` both Caddyfiles. On a Mac
+and on Windows only CI has run it: the click, the message box and the Dock have not been seen there.

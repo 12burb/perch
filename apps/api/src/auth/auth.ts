@@ -1,7 +1,8 @@
 /**
  * better-auth (spec §2, §7.1 /api/auth/*): email + password, passkeys, generic OIDC, with the Drizzle
  * adapter over the auth_* tables. A Perch `users` profile row is created for every auth user
- * (databaseHooks). Passkeys use the instance's public origin as rpID/origin.
+ * (databaseHooks). Passkeys use the instance's public origin as rpID/origin, and `localhost` for a
+ * machine's own address, since a passkey belongs to a name and never to a number.
  */
 import { passkey } from "@better-auth/passkey";
 import { authSchema, type DbHandle } from "@perch/db";
@@ -10,7 +11,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { createAuthMiddleware } from "better-auth/api";
 import { genericOAuth } from "better-auth/plugins";
 import type { Logger } from "pino";
-import type { Env } from "../env.ts";
+import { type Env, isLoopback } from "../env.ts";
 import { MAIL, mailerFor } from "../mail.ts";
 import { ensureProfile } from "../services/users.ts";
 import { trustedOrigins } from "./edge.ts";
@@ -53,6 +54,7 @@ export function createAuth(options: CreateAuthOptions) {
   const { env, db, log } = options;
   const versions = cookieVersions();
   const origin = new URL(env.publicUrl);
+  if (isLoopback(env.publicUrl)) origin.hostname = "localhost";
   const mailer = mailerFor(env, log);
 
   return betterAuth({
@@ -119,7 +121,7 @@ export function createAuth(options: CreateAuthOptions) {
       },
     },
     plugins: [
-      passkey({ rpID: origin.hostname, rpName: "Perch", origin: env.publicUrl }),
+      passkey({ rpID: origin.hostname, rpName: "Perch", origin: origin.origin }),
       ...(env.oidc
         ? [
             genericOAuth({

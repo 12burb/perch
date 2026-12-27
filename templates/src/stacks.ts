@@ -244,15 +244,18 @@ body {
 }
 main { padding: 2rem; max-width: 40rem; }
 `,
-    "serve.ts": `const root = new URL("./", import.meta.url).pathname;
+    "serve.ts": `import { join, sep } from "node:path";
+
+const root = import.meta.dir;
 const port = Number(process.env.PORT ?? 8080);
 
 const server = Bun.serve({
   port,
   async fetch(request) {
-    const path = new URL(request.url).pathname;
-    const file = Bun.file(\`\${root}\${path === "/" ? "index.html" : path.slice(1)}\`);
-    return (await file.exists()) ? new Response(file) : new Response("not found", { status: 404 });
+    const path = join(root, decodeURIComponent(new URL(request.url).pathname));
+    const file = Bun.file(path === root + sep ? join(root, "index.html") : path);
+    const ours = path.startsWith(root + sep) && (await file.exists());
+    return ours ? new Response(file) : new Response("not found", { status: 404 });
   },
 });
 

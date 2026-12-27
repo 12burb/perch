@@ -55,7 +55,8 @@ public address. Remove such a brain and add it again on another credential.
 ### Ollama, in one click
 
 When you open Brains, Perch asks `PERCH_OLLAMA_URL` and then `http://127.0.0.1:11434/v1` whether
-anything is listening. If something answers, the page says so and offers to add it — no typing.
+anything is listening. If something answers, the page says so and offers to add it — no typing. The
+compose file sets that variable to the Ollama of its `local` profile ([deploy.md](deploy.md)).
 
 ## Brains (model profiles)
 

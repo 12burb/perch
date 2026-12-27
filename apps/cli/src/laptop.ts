@@ -8,9 +8,10 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { type Booted, boot } from "@perch/api/boot";
-import { loadEnv } from "@perch/api/env";
+import { loadEnv, urlHost } from "@perch/api/env";
 import { repoIndexJobHandlers } from "@perch/api/jobs";
 import { startWorkers } from "@perch/api/jobs/workers";
+import { createLogger } from "@perch/api/logging";
 import { serve } from "@perch/api/server";
 import { createInProcessRunner } from "@perch/runner";
 import { lockDataDir } from "./data-lock.ts";
@@ -18,6 +19,7 @@ import { dataDirFrom, laptopLayout, webDistDir } from "./paths.ts";
 import { pgliteRuntime } from "./pglite-runtime.ts";
 import { webAssets } from "./web-assets.gen.ts";
 
+export { ownDataDir } from "./data-lock.ts";
 export { dataDirFrom } from "./paths.ts";
 
 export type LaptopOptions = {
@@ -41,6 +43,8 @@ export type LaptopOptions = {
   /** PERCH_PREVIEW_URL when browsers do not find that port at the public URL's own host. */
   previewUrl?: string;
   logLevel?: string;
+  /** Where the log goes when it is not stdout: a line at a time, as JSON. */
+  logTo?: { write(line: string): void };
 };
 
 export type Laptop = {
@@ -60,7 +64,7 @@ export type Laptop = {
 
 /** A port from a flag or the environment; null when it is not a port. */
 export function laptopPort(value: string | number | undefined): number | null {
-  const port = Number(value ?? process.env.PORT ?? 3000);
+  const port = Number(value ?? (process.env.PORT || 3000));
   return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : null;
 }
 
@@ -94,8 +98,7 @@ async function bootLaptop(
   const host = options.host ?? "127.0.0.1";
   // Port 0 asks the OS for a free port; the env needs a real number, so PERCH_PUBLIC_URL is set after.
   const envPort = requestedPort === 0 ? 3000 : requestedPort;
-  const publicUrl =
-    options.publicUrl ?? `http://${host === "0.0.0.0" ? "localhost" : host}:${envPort}`;
+  const publicUrl = options.publicUrl ?? `http://${urlHost(host)}:${envPort}`;
   const env = loadEnv({
     ...process.env,
     DATABASE_URL: layout.databaseUrl,
@@ -119,6 +122,9 @@ async function bootLaptop(
   }
   const booted = await boot({
     env,
+    ...(options.logTo
+      ? { log: createLogger({ level: env.logLevel, destination: options.logTo }) }
+      : {}),
     app: { webDist, ...(embedded ? { webAssets } : {}) },
     pglite: await pgliteRuntime(),
     // The public URL can be a port or a proxy that means nothing on this machine. (A host that is

@@ -186,6 +186,26 @@ describe("the compose file", () => {
     }
   });
 
+  /** A setting's default in the compose file, for a deployment whose .env does not have it. */
+  const byDefault = (setting: string | undefined) => /:-(.*)\}$/.exec(setting ?? "")?.[1] ?? "";
+
+  test("the Ollama and the tunnel of its profiles are where the api looks for them", () => {
+    const { api, ollama } = services;
+    const at = new URL(byDefault(api?.environment?.PERCH_OLLAMA_URL));
+    expect(services[at.hostname]).toBe(ollama as Service);
+    expect(ollama?.expose).toContain(at.port);
+    // Everything in front of the api that says whose request it passes on.
+    const trusted = byDefault(api?.environment?.PERCH_TRUSTED_PROXIES).split(",");
+    expect(trusted).toEqual(["caddy", "cloudflared"]);
+    for (const name of trusted) expect(Object.keys(services)).toContain(name);
+  });
+
+  test("Caddy's image can be another, for the DNS provider that is built into it", () => {
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: compose fills this in, not JavaScript
+    const published = "${PERCH_CADDY_IMAGE:-ghcr.io/12burb/perch-caddy:${PERCH_IMAGE_TAG:-latest}}";
+    expect(services.caddy?.image).toBe(published);
+  });
+
   test("a service that does not run the api is not asked whether the api is well (ADR-0205)", async () => {
     const others = Object.entries(services).filter(
       ([, service]) => service.image?.includes("/perch-api:") && service.command?.[0] !== "api",

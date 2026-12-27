@@ -142,7 +142,11 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     ...(options.pglite ? { pglite: options.pglite } : {}),
   });
   if (options.migrate !== false) {
-    const result = await db.migrate();
+    // One that is refused is let go of: laptop mode's is a directory the right Perch opens next.
+    const result = await db.migrate().catch(async (error: unknown) => {
+      await db.close();
+      throw error;
+    });
     log.info({ applied: result.applied, total: result.total, driver: db.driver }, "migrations");
   }
   const bus = createBus({

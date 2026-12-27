@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./boot": "./src/boot.ts",
     "./server": "./src/server.ts",
+    "./startup": "./src/startup.ts",
     "./env": "./src/env.ts",
     "./logging": "./src/logging.ts",
     "./jobs": "./src/jobs/repo-index.ts",

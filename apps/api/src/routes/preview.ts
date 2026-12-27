@@ -47,6 +47,7 @@ import { askedAddressOf, trustedOrigins } from "../auth/edge.ts";
 import { authenticate } from "../auth/middleware.ts";
 import { tokenAllows } from "../auth/token-gate.ts";
 import type { AppEnv, Deps } from "../context.ts";
+import { atSameName } from "../env.ts";
 import { PerchError } from "../errors.ts";
 import { mayStayQuiet } from "../idle.ts";
 import { Outflow } from "../outflow.ts";
@@ -349,7 +350,8 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
     if (asked === INSPECTOR_PATH) {
       if (!found.inspectable) throw PerchError.forbidden("a shared preview carries no inspector");
       const nonce = new URL(c.req.url).searchParams.get("nonce") ?? "";
-      return new Response(inspectorClient(nonce, new URL(deps.env.publicUrl).origin), {
+      const pane = atSameName(deps.env, deps.env.publicUrl, c.req.header("host"));
+      return new Response(inspectorClient(nonce, new URL(pane).origin), {
         headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" },
       });
     }

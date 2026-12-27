@@ -38,6 +38,7 @@ export {
   type MigrateResult,
   migrateOnOneConnection,
   migrateTo,
+  NewerDatabase,
   runMigrations,
 } from "./migrate.ts";
 export * as schema from "./schema/index.ts";

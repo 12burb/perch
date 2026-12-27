@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { passkeyHome } from "../src/lib/passkeys.ts";
 import { redirectSearch, safeRedirect, signInFirst } from "../src/lib/redirect.ts";
 
 test("signing in comes back to the whole address, not only its path", () => {
@@ -68,4 +69,11 @@ test("the address to go to after signing in is only ever a path of this app", ()
     expect({ value, to: safeRedirect(value) }).toEqual({ value, to: undefined });
     expect(redirectSearch({ redirect: value })).toEqual({});
   }
+});
+
+test("a passkey is added where Perch has a name, which this machine's own address is not", () => {
+  expect(passkeyHome({ hostname: "127.0.0.1", port: "3000" })).toBe("http://localhost:3000");
+  expect(passkeyHome({ hostname: "[::1]", port: "" })).toBe("http://localhost");
+  expect(passkeyHome({ hostname: "localhost", port: "3000" })).toBeNull();
+  expect(passkeyHome({ hostname: "perch.example.com", port: "" })).toBeNull();
 });

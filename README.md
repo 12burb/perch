@@ -47,7 +47,8 @@ docker compose up -d
 
 Open `PERCH_PUBLIC_URL`, finish the setup wizard (admin account, first workspace, telemetry checkbox), sign
 in. Four containers run by default: `caddy`, `api`, `postgres`, `supervisor`. Add `--profile local` for
-Ollama and `--profile tunnel` for a Cloudflare tunnel when you have no public domain.
+Ollama, which Perch then finds by itself, and `--profile tunnel` for a Cloudflare tunnel when you have no
+public address ([what to enter there](docs/deploy.md#upgrades-backups-previews)).
 
 ### Laptop mode (one binary, no Docker)
 

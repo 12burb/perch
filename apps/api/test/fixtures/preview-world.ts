@@ -166,6 +166,8 @@ export async function startPreviewWorld() {
     ws,
     call,
     list,
+    /** The path `list` asks. */
+    listing,
 
     /** Somebody else, in the workspace. */
     async member(name: string): Promise<{ id: string; cookie: string }> {

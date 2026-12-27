@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { projectConfigSchema } from "@perch/db";
 import { STACKS, stackById, stackFiles } from "../src/stacks.ts";
 
@@ -59,6 +62,45 @@ describe("starter stacks (task 4.8)", () => {
       }
     }
   });
+
+  test("the static site is served from any path, a home with a space and an accent included", async () => {
+    const home = mkdtempSync(join(tmpdir(), "José Smith "));
+    const site = join(home, "site");
+    const stack = stackById("static-site");
+    for (const file of stackFiles(stack ?? (STACKS[0] as (typeof STACKS)[number]))) {
+      mkdirSync(dirname(join(site, file.path)), { recursive: true });
+      writeFileSync(join(site, file.path), file.content);
+    }
+    writeFileSync(join(site, "a note.txt"), "hello");
+    writeFileSync(join(home, "outside.txt"), "not the site's");
+    // The stack's own command, on a port that is free here.
+    const [, script = ""] = (stack?.dev ?? "").split(" ");
+    const proc = Bun.spawn([process.execPath, script], {
+      cwd: site,
+      stdout: "pipe",
+      stderr: "inherit",
+      env: { ...process.env, PORT: "0" },
+    });
+    try {
+      const reader = proc.stdout.getReader();
+      const said = new TextDecoder().decode((await reader.read()).value);
+      const at = /http:\/\/\S+/.exec(said)?.[0] ?? "";
+      const get = async (path: string) => {
+        const res = await fetch(`${at}${path}`);
+        return { status: res.status, text: await res.text() };
+      };
+      expect((await get("/")).text).toContain("It runs.");
+      expect((await get("/style.css")).status).toBe(200);
+      expect(await get("/a%20note.txt")).toEqual({ status: 200, text: "hello" });
+      for (const path of ["/nope", "/..%2Foutside.txt", "/%2e%2e%2foutside.txt"]) {
+        expect((await get(path)).status, path).toBe(404);
+      }
+    } finally {
+      proc.kill();
+      await proc.exited;
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 30_000);
 
   test("the project document is one Perch accepts, and names the stack's own port", () => {
     for (const stack of STACKS) {

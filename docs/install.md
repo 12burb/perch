@@ -109,7 +109,10 @@ come up empty is usually that: the old one is still where the file says.
 `perch doctor` is the first thing to run when something is wrong: it says what it found and what to
 do about it, and it never needs an instance to be running. When one is (`perch dev`, the desktop app),
 the database check says which process holds the data directory and leaves the database alone rather
-than opening it a second time.
+than opening it a second time. It makes no database where there is none yet.
+
+When something stops Perch from starting, it says what in one line: a port another program has (`perch
+dev --port 3001`), a setting that cannot be read, a data directory another Perch holds.
 
 ## Upgrading
 
@@ -131,7 +134,10 @@ is removed. If anything fails at the last step the old binary goes back, so a fa
 a working Perch. A pre-release newer than the newest release is left alone unless you pass `--force`. (The rename is also what makes this work on Windows, where a running executable
 cannot be overwritten but can be moved.)
 
-An upgrade never touches `~/.perch`, so your data, projects and workspaces survive it. Stop
+An upgrade never touches `~/.perch`, so your data, projects and workspaces survive it. The first start
+after one can move the database there on to a newer schema, and an older Perch then refuses to open it,
+with nothing changed. The [desktop app](desktop.md) uses the same directory and is updated separately, so
+update both. Stop
 `perch dev` first if it is running, the same as you would for any other program you are replacing.
 
 Installed through a package manager? Upgrade through it instead — `brew upgrade perch`,

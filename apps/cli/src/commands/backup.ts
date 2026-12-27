@@ -225,7 +225,46 @@ export type RestoreOutcome = {
    * when either side does not say (no fingerprint in the backup, or no key here yet).
    */
   keyMatches: boolean | null;
+  /** Where the key this data directory had is kept, when the backup brought another one. */
+  oldKey: string | null;
 };
+
+/** Puts restored things in the place of old ones, and can put every old one back. */
+class Swap {
+  readonly #done: Array<{ place: string; old: string | null }> = [];
+
+  constructor(private readonly stamp: number) {}
+
+  /** Answers where the old one is now; null when there was none. */
+  put(place: string, restored: string): string | null {
+    const old = existsSync(place) ? `${place}.old-${this.stamp}` : null;
+    if (old) renameSync(place, old);
+    this.#done.push({ place, old });
+    renameSync(restored, place);
+    return old;
+  }
+
+  /** Puts the old ones back, answering where any is that would not go. */
+  undo(): string[] {
+    const left: string[] = [];
+    for (const { place, old } of this.#done.splice(0).reverse()) {
+      try {
+        rmSync(place, { recursive: true, force: true });
+        if (old) renameSync(old, place);
+      } catch {
+        left.push(old ?? place);
+      }
+    }
+    return left;
+  }
+
+  /** Removes the old ones, except the one to keep. */
+  forget(kept: string | null): void {
+    for (const { old } of this.#done) {
+      if (old && old !== kept) rmSync(old, { recursive: true, force: true });
+    }
+  }
+}
 
 export async function restoreBackup(
   backupDir: string,
@@ -236,8 +275,11 @@ export async function restoreBackup(
   const layout = laptopLayout(dataDir);
   const lock = lockDataDir(layout.dataDir, "perch restore");
   try {
-    if (existsSync(layout.pglite) && readdirSync(layout.pglite).length > 0 && !options.force) {
-      throw new Error(`${layout.pglite} already holds data; pass --force to replace it`);
+    // The files are somebody's as much as the database is, also where only they are left.
+    for (const place of options.force ? [] : [layout.pglite, layout.files]) {
+      if (existsSync(place) && readdirSync(place).length > 0) {
+        throw new Error(`${place} already holds data; pass --force to replace it`);
+      }
     }
     const runtime = await pgliteRuntime();
     const tarballPath = source.pglite ? join(backupDir, source.pglite) : "";
@@ -256,10 +298,21 @@ export async function restoreBackup(
         `this backup was taken at schema ${source.migrations}, by a newer Perch than this one (schema ${current}); restore it with that release or a later one`,
       );
     }
-    const target = existsSync(layout.pglite)
-      ? `${layout.pglite}.restore-${Date.now()}`
-      : layout.pglite;
+    // Everything is loaded and copied beside what is there first: what can go wrong (a damaged
+    // backup, a full disk) goes wrong here, with nothing of the old data touched.
+    const stamp = Date.now();
+    const staged = (path: string) => `${path}.restore-${stamp}`;
+    const set = new Swap(stamp);
+    const keyFile = join(backupDir, "master.key");
+    const keyRestored = source.key.included && existsSync(keyFile);
+    const key = keyRestored ? readFileSync(keyFile, "utf8").trim() : null;
+    const keyHere = existsSync(layout.masterKey)
+      ? readFileSync(layout.masterKey, "utf8").trim()
+      : null;
+    const files = source.files ? join(backupDir, source.files) : "";
+    let oldKey: string | null = null;
     try {
+      const target = staged(layout.pglite);
       if (portable) {
         // An empty database: the rows go in at the schema they were written at and migrate
         // forward, the same path a team instance takes (ADR-0175).
@@ -285,25 +338,30 @@ export async function restoreBackup(
           await pglite.close();
         }
       }
+      if (files && existsSync(files)) cpSync(files, staged(layout.files), { recursive: true });
+      if (key && key !== keyHere) {
+        writeFileSync(staged(layout.masterKey), `${key}\n`, { mode: 0o600 });
+      }
+      set.put(layout.pglite, target);
+      if (existsSync(staged(layout.files))) set.put(layout.files, staged(layout.files));
+      if (existsSync(staged(layout.masterKey))) {
+        oldKey = set.put(layout.masterKey, staged(layout.masterKey));
+      }
     } catch (error) {
-      // Whichever directory it was: where there was no database before, a half-loaded one left
-      // here is what `perch dev` would open next.
-      rmSync(target, { recursive: true, force: true });
+      const left = set.undo();
+      for (const path of [layout.pglite, layout.files, layout.masterKey]) {
+        rmSync(staged(path), { recursive: true, force: true });
+      }
+      if (left.length > 0) {
+        const why = error instanceof Error ? error.message : String(error);
+        throw new Error(`${why}; what was here before is in ${left.join(" and ")}`, {
+          cause: error,
+        });
+      }
       throw error;
     }
-    if (target !== layout.pglite) {
-      // Swap the restored directory into place only after it opened cleanly.
-      rmSync(layout.pglite, { recursive: true, force: true });
-      renameSync(target, layout.pglite);
-    }
-    if (source.files && existsSync(join(backupDir, source.files))) {
-      cpSync(join(backupDir, source.files), layout.files, { recursive: true, force: true });
-    }
-    const keyFile = join(backupDir, "master.key");
-    const keyRestored = source.key.included && existsSync(keyFile);
-    if (keyRestored) {
-      writeFileSync(layout.masterKey, `${readFileSync(keyFile, "utf8").trim()}\n`, { mode: 0o600 });
-    }
+    // The key that was here opens this machine's earlier backups, and nothing else has it.
+    set.forget(oldKey);
     const here = instanceKey(layout);
     const keyMatches =
       source.key.fingerprint && here ? source.key.fingerprint === fingerprintKey(here) : null;
@@ -312,6 +370,7 @@ export async function restoreBackup(
       from: portable ? "portable" : "exact",
       keyRestored,
       keyMatches,
+      oldKey,
     };
   } finally {
     lock.release();
@@ -375,7 +434,10 @@ export async function runRestore(argv: string[]): Promise<number> {
   });
   if (values.help || !positionals[0]) {
     console.log(
-      "perch restore <backup-dir> [--data-dir <path>] [--force] [--portable]   (stop perch dev first)",
+      "perch restore <backup-dir> [--data-dir <path>] [--force] [--portable]   (stop perch dev first)\n" +
+        "  --force      replace what the data directory holds: the database, the uploaded files, and the\n" +
+        "               master.key when the backup carries one (the old key is kept beside it)\n" +
+        "  --portable   restore from the portable dump even when the exact copy is there",
     );
     return values.help ? 0 : 2;
   }
@@ -388,6 +450,11 @@ export async function runRestore(argv: string[]): Promise<number> {
     console.log(
       `restored the backup from ${outcome.createdAt} into ${dataDir} (${outcome.from} copy)`,
     );
+    if (outcome.oldKey) {
+      console.log(
+        `  the backup's key is now ${laptopLayout(dataDir).masterKey}; the one that was here is ${outcome.oldKey}, and backups made with it need it`,
+      );
+    }
     if (outcome.keyMatches === false) {
       console.error(
         `warning: ${laptopLayout(dataDir).masterKey} is not the key this backup's credentials were sealed with; they will not decrypt until the original key is put back`,

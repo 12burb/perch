@@ -5,8 +5,9 @@
  * that the data volume can be written before anything tries, and stays in this process, so docker
  * stop's SIGTERM is `perch dev`'s own.
  */
-import { accessSync, chmodSync, constants, mkdirSync, statSync } from "node:fs";
+import { accessSync, constants, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { ownDataDir } from "./data-lock.ts";
 import { main } from "./index.ts";
 import { CONTAINER_PORT, CONTAINER_PREVIEW_PORT, dataDirFrom } from "./paths.ts";
 
@@ -45,9 +46,8 @@ export function containerArgv(
  */
 export function dataDirProblem(dir: string): string | null {
   try {
-    mkdirSync(dir, { recursive: true });
+    ownDataDir(dir);
     accessSync(dir, constants.R_OK | constants.W_OK | constants.X_OK);
-    if (statSync(dir).uid === process.getuid?.()) chmodSync(dir, 0o700);
     // The account's own home, where ssh keeps its keys whatever HOME says (the image's /etc/passwd).
     mkdirSync(join(dir, "home"), { recursive: true, mode: 0o700 });
     return null;

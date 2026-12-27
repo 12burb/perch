@@ -1,7 +1,7 @@
 import type { Server } from "bun";
 import type { BunWebSocketData } from "hono/bun";
 import type { Booted } from "./boot.ts";
-import { previewOriginOf, WEB_DEV_PORT } from "./env.ts";
+import { previewOriginOf, urlHost, WEB_DEV_PORT } from "./env.ts";
 import { IDLE_TIMEOUT_S } from "./idle.ts";
 
 export type RunningServer = {
@@ -15,6 +15,18 @@ export type RunningServer = {
   stopListening: () => Promise<void>;
   stop: () => Promise<void>;
 };
+
+/** A listener whose port could not be had, in words. */
+export class PortTaken extends Error {
+  constructor(
+    message: string,
+    readonly listener: "perch" | "previews",
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = "PortTaken";
+  }
+}
 
 /** Whether a listener could not be had because something else is on the port. */
 function isTaken(error: unknown): boolean {
@@ -48,8 +60,9 @@ function listenForPreviews(
   } catch (error) {
     if (!isTaken(error)) throw error;
     if (env.previewPortNamed || env.previewUrl) {
-      throw new Error(
+      throw new PortTaken(
         `port ${port}, which previews are served on, is taken: free it, or name another with PERCH_PREVIEW_PORT`,
+        "previews",
         { cause: error },
       );
     }
@@ -59,6 +72,29 @@ function listenForPreviews(
       "the preview port is taken, so previews are on a free one until the next start; PERCH_PREVIEW_PORT chooses",
     );
     return server;
+  }
+}
+
+function listen(booted: Booted, hostname: string, port: number): Server<BunWebSocketData> {
+  try {
+    return Bun.serve({
+      port,
+      hostname,
+      idleTimeout: IDLE_TIMEOUT_S,
+      fetch: booted.app.fetch,
+      websocket: booted.ws.websocket,
+    });
+  } catch (error) {
+    if (!isTaken(error)) throw error;
+    // Bun says the same of an address that is not one of this machine's.
+    const everywhere = ["localhost", "127.0.0.1", "0.0.0.0", "::", "::1"].includes(hostname);
+    throw new PortTaken(
+      everywhere
+        ? `port ${port} is in use by another program`
+        : `port ${port} on ${hostname} is in use, or ${hostname} is not an address of this machine`,
+      "perch",
+      { cause: error },
+    );
   }
 }
 
@@ -78,13 +114,7 @@ export function serve(
   const { env } = booted;
   const port = options.port ?? env.port;
   const hostname = options.hostname ?? env.host;
-  const server = Bun.serve({
-    port,
-    hostname,
-    idleTimeout: IDLE_TIMEOUT_S,
-    fetch: booted.app.fetch,
-    websocket: booted.ws.websocket,
-  });
+  const server = listen(booted, hostname, port);
   let previews: Server<BunWebSocketData>;
   try {
     previews = listenForPreviews(
@@ -102,7 +132,7 @@ export function serve(
   const previewUrl = previewOriginOf(env, previewPort);
   if (server.port) booted.runners.listening(server.port);
   booted.previews.listening(previewPort, previewUrl);
-  const url = `http://${hostname === "0.0.0.0" ? "localhost" : hostname}:${server.port}`;
+  const url = `http://${urlHost(hostname)}:${server.port}`;
   booted.log.info(
     { url, previews: previewUrl ?? null, mode: env.mode, driver: booted.db.driver },
     "perch api listening",

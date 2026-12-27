@@ -1,10 +1,11 @@
 import { Button, Field, Input, t } from "@perch/ui";
+import "@perch/ui/i18n/settings";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
 import { ChangePassword } from "../../../components/change-password.tsx";
 import { api, RequestFailed, unwrap } from "../../../lib/api.ts";
-import { passkeyAuth } from "../../../lib/passkeys.ts";
+import { passkeyAuth, passkeyHome } from "../../../lib/passkeys.ts";
 import { useAppShell } from "../../../shell/app-shell.tsx";
 import { ModePage } from "../../../shell/mode-page.tsx";
 
@@ -58,6 +59,7 @@ function ConnectAnAgent() {
 
 function Passkeys() {
   const queryClient = useQueryClient();
+  const elsewhere = passkeyHome(window.location);
   const [error, setError] = useState<string | null>(null);
   const passkeys = useQuery({
     queryKey: ["passkeys"],
@@ -123,14 +125,20 @@ function Passkeys() {
           ))}
         </ul>
       ) : null}
-      <form onSubmit={onSubmit} className="flex flex-col gap-3">
-        <Field id="passkey-name" label={t("security.passkeyName")} error={error}>
-          {(control) => <Input {...control} name="name" maxLength={80} autoComplete="off" />}
-        </Field>
-        <Button type="submit" variant="primary" disabled={add.isPending}>
-          {t("security.addPasskey")}
-        </Button>
-      </form>
+      {elsewhere ? (
+        <p className="text-sm text-fg-muted">
+          {t("security.passkeysElsewhere", { url: elsewhere })}
+        </p>
+      ) : (
+        <form onSubmit={onSubmit} className="flex flex-col gap-3">
+          <Field id="passkey-name" label={t("security.passkeyName")} error={error}>
+            {(control) => <Input {...control} name="name" maxLength={80} autoComplete="off" />}
+          </Field>
+          <Button type="submit" variant="primary" disabled={add.isPending}>
+            {t("security.addPasskey")}
+          </Button>
+        </form>
+      )}
     </section>
   );
 }

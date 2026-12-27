@@ -77,7 +77,19 @@ DNS must point the public hostname at the host; Caddy obtains the certificate au
 443 and 8443 have to be open to the people who use it: 8443 is where
 [previews](previews.md#path-modes-address) are, on the same hostname and certificate. With a preview
 domain, `*.<domain>` needs a wildcard DNS record and the DNS-challenge token (`CADDY_DNS_PROVIDER`,
-`CADDY_DNS_TOKEN`; the image is built with the matching `caddy-dns` module, see `deploy/Dockerfile.caddy`).
+`CADDY_DNS_TOKEN`). The published `perch-caddy` image has Cloudflare's DNS module and no other, and Caddy
+does not start with a provider it has no module for, which takes the whole site down and not only previews.
+For another one of [`caddy-dns`](https://github.com/caddy-dns), build the image with its module and name it
+in `.env` as `PERCH_CADDY_IMAGE=perch-caddy:route53`:
+
+```sh
+docker build -t perch-caddy:route53 -f Dockerfile.caddy \
+  --build-arg CADDY_DNS_MODULE=github.com/caddy-dns/route53 \
+  'https://github.com/12burb/perch.git#main:deploy'
+```
+
+The Caddyfile gives the module one token. One that wants more (Route 53 does) takes it in the `tls`
+block of your `Caddyfile`, as its own page describes.
 
 ## 3. Finish setup in the browser
 
@@ -105,6 +117,9 @@ the others for that address, and an invite never gives more than its sender coul
   and the merge queue picks up where it was within a minute (ADR-0165, ADR-0177, ADR-0205). Only the
   `api` entrypoint does this: the `supervisor`, a separate `worker`, and `backup`/`restore` boot beside
   a running api and leave its work alone.
+- Back again: a database does not go back. An older image on one that a newer one has migrated does not
+  start: `docker compose logs api` says so, and nothing is written. Set the newer tag again, or restore the
+  backup from before the upgrade into a new database.
 - Coming from v0.4.0 or earlier: take the new `docker-compose.yml` (`perch init --force --dir .
   --public-url https://<your host>`), whose supervisor has a health check of its own; with the old one it is
   listed as unhealthy, and works. A runner container from before the upgrade says that nothing is going
@@ -132,10 +147,15 @@ the others for that address, and an invite never gives more than its sender coul
   `PERCH_PREVIEW_URL=https://<your host>:8443` in `.env`, publish 8443 on `caddy`, and add the
   `{$PERCH_PREVIEW_URL}` site from [`deploy/Caddyfile`](../deploy/Caddyfile). Share links already sent
   out go on working.
-- Local models: `docker compose --profile local up -d` starts Ollama at `http://ollama:11434`.
-- Cloudflare tunnel: set `TUNNEL_TOKEN` and `docker compose --profile tunnel up -d`. A tunnel carries
-  hostnames and not ports, so give previews one: a second public hostname for `http://api:7373`, and
-  that address as `PERCH_PREVIEW_URL`.
+- Local models: `docker compose --profile local up -d` starts Ollama, and `docker compose --profile
+  local exec ollama ollama pull qwen3` gives it a first model. **Settings → Brains** then finds it and offers to add it. (The
+  compose file sets `PERCH_OLLAMA_URL` to `http://ollama:11434/v1`; an Ollama elsewhere goes there in
+  `.env`.)
+- Cloudflare tunnel: set `TUNNEL_TOKEN` and `docker compose --profile tunnel up -d`. In the tunnel's
+  settings at Cloudflare, `PERCH_PUBLIC_URL`'s hostname leads to the service `http://api:3000`: straight to
+  Perch and not to `caddy`, which would send everybody on to https again and take the tunnel for the
+  visitor. A tunnel carries hostnames and not ports, so give previews one: a second public hostname for
+  `http://api:7373`, and that address as `PERCH_PREVIEW_URL`.
 
 ## Mail, proxies and host names
 
@@ -146,11 +166,12 @@ the others for that address, and an invite never gives more than its sender coul
   which carry tokens, never reach the log. To let somebody back in on a Perch without mail, set up a
   mail server for it and restart; a passkey keeps working without one.
 - **Proxies.** The api believes `X-Forwarded-For` only from the proxies `PERCH_TRUSTED_PROXIES`
-  names (IPs, CIDR ranges or hostnames; loopback always). The compose file names `caddy`, so a
-  runner container that reaches `api:3000` directly is recorded, and rate-limited, as itself. Behind
-  another proxy (nginx, Traefik, a load balancer), set its address. The same proxies are believed about
-  `X-Forwarded-Proto` and `X-Forwarded-Host`, which is how an app under preview learns that its browser is
-  on https.
+  names (IPs, CIDR ranges or hostnames; loopback always). The compose file names its own two,
+  `caddy` and the tunnel's `cloudflared`, so a runner container that reaches `api:3000` directly is
+  recorded, and rate-limited, as itself. Behind another proxy (nginx, Traefik, a load balancer), set its
+  address: without it every visitor is that proxy in the audit log, and they share one sign-in limit.
+  The same proxies are believed about `X-Forwarded-Proto` and `X-Forwarded-Host`, which is how an app
+  under preview learns that its browser is on https.
 - **Host names.** A request whose `Host` is not the public URL's, the preview domain or a name under
   it, `localhost`, an IP address, or one listed in `PERCH_ALLOWED_HOSTS` is refused with 403. The
   preview listener keeps the same rule, and answers to `PERCH_PREVIEW_URL`'s name as well; Perch's own
