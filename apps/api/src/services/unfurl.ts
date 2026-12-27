@@ -2,59 +2,33 @@
  * Unfurls for Perch identifiers (spec §1 "every object has a stable URL, a `perch://` deep link,
  * and an identifier … that unfurls when pasted"; §5.2; task 2.3).
  *
- * An identifier is a kind and a reference — `session:8f2c…`, `project:NEST`, `channel:general`,
- * `message:<id>` — and a `perch://` link is the same thing said longhand. Resolving one is a read
- * like any other: the card comes back only when the caller could have opened the thing itself, and
+ * An identifier is a kind and a reference (`identifiersIn` in @perch/events, which the web app reads
+ * a message with too). Resolving one is a read like any other: the card comes back only when the caller could have opened the thing itself, and
  * a reference to something in another workspace resolves to nothing at all.
  */
 import type { Channel, Db } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, eq, sql } from "drizzle-orm";
+import { type Identifier, type IdentifierKind, identifiersIn } from "@perch/events/identifiers";
+import { and, eq, or, sql } from "drizzle-orm";
 import { findChannelByName, memberChannelIds } from "../repos/channels.ts";
 import { getMessage } from "../repos/messages.ts";
 import { findProject, findProjectByKey } from "../repos/projects.ts";
 import { getSession } from "../repos/sessions.ts";
+import { getWorkItem, workItemByNumber } from "../repos/work.ts";
 import { messagePath } from "./messages.ts";
+import { identifierOf } from "./work.ts";
 
 const { codingSessions, workspaces, users } = schema;
-
-export const UNFURL_KINDS = ["session", "project", "channel", "message"] as const;
-export type UnfurlKind = (typeof UNFURL_KINDS)[number];
 
 export type UnfurlCard = {
   /** Exactly what was written, so the client can put the card beside it. */
   identifier: string;
-  kind: UnfurlKind;
+  kind: IdentifierKind;
   title: string;
   subtitle: string | null;
   /** Where the thing lives in this Perch, as a path. */
   url: string;
 };
-
-/** The grammar, kept in step with `identifiersIn` in the web app's transcript. */
-const IDENTIFIER =
-  /(?:^|[\s(<])(session|project|channel|message):([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})/g;
-const DEEP_LINK = /perch:\/\/(session|project|channel|message)\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})/g;
-
-export type Identifier = { identifier: string; kind: UnfurlKind; ref: string };
-
-/** Every identifier in a piece of text, in the order it was written, without repeats. */
-export function identifiersIn(text: string): Identifier[] {
-  const out: Identifier[] = [];
-  const seen = new Set<string>();
-  for (const pattern of [IDENTIFIER, DEEP_LINK]) {
-    for (const match of text.matchAll(pattern)) {
-      const kind = (match[1] ?? "").toLowerCase() as UnfurlKind;
-      const ref = match[2] ?? "";
-      if (!UNFURL_KINDS.includes(kind) || !ref) continue;
-      const identifier = `${kind}:${ref}`;
-      if (seen.has(identifier)) continue;
-      seen.add(identifier);
-      out.push({ identifier, kind, ref });
-    }
-  }
-  return out;
-}
 
 /** As many identifiers as one request may ask about: a message is not a crawl budget. */
 export const MAX_IDENTIFIERS = 20;
@@ -71,38 +45,66 @@ const isUuid = (ref: string): boolean => UUID.test(ref);
 
 type Who = { workspaceId: string; userId: string };
 
+/** The least of a session's id that is looked up: less than this is hardly ever meant as one. */
+const MIN_SESSION_REF = 4;
+
 /**
- * A session is named by its id or by enough of it to be unmistakable — the "session:8f2" of the
- * spec. Eight characters of a UUIDv7 inside one workspace is not a collision anybody will meet.
+ * A session is named by its id or by enough of it, from either end, to be the only one it could be.
+ * Ids are UUIDv7s: they begin with the time, so sessions opened within a minute of each other begin
+ * alike, and end at random. A part that fits two is nobody's, and gets no card.
  */
+async function sessionByRef(deps: UnfurlDeps, who: Who, ref: string) {
+  if (isUuid(ref)) return getSession(deps.db.db, ref);
+  if (ref.length < MIN_SESSION_REF || !/^[0-9a-f-]+$/.test(ref)) return null;
+  const like = (pattern: string) =>
+    sql`${codingSessions.id}::text like ${sql.param(pattern, codingSessions.title)}`;
+  const [found, another] = await deps.db.db
+    .select()
+    .from(codingSessions)
+    .where(
+      and(eq(codingSessions.workspaceId, who.workspaceId), or(like(`${ref}%`), like(`%${ref}`))),
+    )
+    .limit(2);
+  return found && !another ? found : null;
+}
+
 async function sessionCard(
   deps: UnfurlDeps,
   who: Who,
   found: Identifier,
 ): Promise<UnfurlCard | null> {
-  const ref = found.ref.toLowerCase();
-  const session = isUuid(ref)
-    ? await getSession(deps.db.db, ref)
-    : ((
-        await deps.db.db
-          .select()
-          .from(codingSessions)
-          .where(
-            and(
-              eq(codingSessions.workspaceId, who.workspaceId),
-              sql`${codingSessions.id}::text like ${sql.param(`${ref}%`, codingSessions.title)}`,
-            ),
-          )
-          .limit(2)
-      )[0] ?? null);
+  const session = await sessionByRef(deps, who, found.ref.toLowerCase());
   if (!session || session.workspaceId !== who.workspaceId) return null;
   const slug = await slugOf(deps, who.workspaceId);
   return {
     identifier: found.identifier,
     kind: "session",
-    title: session.title ?? `Session ${session.id.slice(0, 8)}`,
+    title: session.title ?? `Session ${session.id.slice(-8)}`,
     subtitle: `${session.engine} · ${session.status}`,
     url: `/${slug}/code/${session.projectId}?session=${session.id}`,
+  };
+}
+
+/** A work item, by the `KEY-123` it is known by or by its id. */
+async function itemCard(deps: UnfurlDeps, who: Who, found: Identifier): Promise<UnfurlCard | null> {
+  const { db } = deps.db;
+  const [, key = "", number = ""] = /^(.+)-(\d{1,9})$/.exec(found.ref) ?? [];
+  const byId = isUuid(found.ref);
+  const named = !byId && key ? await findProjectByKey(db, who.workspaceId, key) : null;
+  const item = byId
+    ? await getWorkItem(db, found.ref)
+    : named && (await workItemByNumber(db, named.id, Number(number)));
+  if (!item || item.workspaceId !== who.workspaceId) return null;
+  const project = named ?? (await findProject(db, who.workspaceId, item.projectId));
+  if (!project) return null;
+  const slug = await slugOf(deps, who.workspaceId);
+  return {
+    identifier: found.identifier,
+    kind: "item",
+    title: item.title,
+    // The state as the board calls it, so the card and the column agree.
+    subtitle: `${identifierOf(project.key, item.number)} · ${item.state.replaceAll("_", " ")}`,
+    url: `/${slug}/work?project=${project.id}&item=${item.id}`,
   };
 }
 
@@ -217,16 +219,23 @@ export async function unfurl(
 ): Promise<UnfurlCard[]> {
   const cards: UnfurlCard[] = [];
   const asked = identifiers.slice(0, MAX_IDENTIFIERS).flatMap((raw) => identifiersIn(raw));
+  // A link that names a workspace is about that one, whatever the reference would find in this one.
+  const here = asked.some((found) => found.workspace) ? await slugOf(deps, who.workspaceId) : null;
   for (const found of asked) {
-    const card =
-      found.kind === "session"
-        ? await sessionCard(deps, who, found)
-        : found.kind === "project"
-          ? await projectCard(deps, who, found)
-          : found.kind === "channel"
-            ? await channelCard(deps, who, found)
-            : await messageCard(deps, who, found);
+    if (found.workspace && found.workspace !== here) continue;
+    const card = await CARDS[found.kind](deps, who, found);
     if (card) cards.push(card);
   }
   return cards;
 }
+
+const CARDS: Record<
+  IdentifierKind,
+  (deps: UnfurlDeps, who: Who, found: Identifier) => Promise<UnfurlCard | null>
+> = {
+  session: sessionCard,
+  project: projectCard,
+  channel: channelCard,
+  message: messageCard,
+  item: itemCard,
+};

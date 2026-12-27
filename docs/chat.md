@@ -311,16 +311,24 @@ nobody has posted yet is its uploader's alone.
 ## Unfurls
 
 Every Perch object has an identifier (spec §1), and pasting one in a message turns it into a card:
-`session:8f2c`, `project:NEST`, `channel:general`, `message:<id>`, or the same thing longhand as a
-`perch://` link. The client collects the identifiers on screen, the newest twenty, and asks
-`POST /api/workspaces/{ws}/unfurl` once for the page; the api answers with a card for each — a
+`session:<id>`, `project:NEST`, `channel:general`, `message:<id>`, and a work item as `NEST-123`, or
+`item:nest-123` in any case. The longhand is a link that says whose workspace it is about,
+`perch://ws/<slug>/session/<id>` (or `channel`, `item`, `project`, `message`); one that names another
+workspace is not a card in this one. The client collects the identifiers on screen, the newest twenty, and
+asks `POST /api/workspaces/{ws}/unfurl` once for the page; the api answers with a card for each — a
 title, a line under it, and where it lives — and with nothing at all for anything the caller could
 not have opened anyway. A private channel unfurls for the people in it and for nobody else, and an
 identifier from another workspace is not a card. A reference is looked up as an id only when it is
-shaped like a uuid; anything else is a name, a key or a session-id prefix, so a 36-character name is
+shaped like a uuid; anything else is a name, a key or a part of a session's id, so a 36-character name is
 found by its name and a 36-character token that names nothing is simply not a card.
 
-Work items (`NEST-123`) and pull requests (`pr:42`) unfurl when they exist: Phase 3 and task 2.14.
+A part of a session's id works when it can be no other session's: four characters or more from its end,
+which is random, are usually enough. Its beginning is the time, and sessions opened within a minute of
+each other share the first eight characters, so a beginning needs more than that. A part that fits two
+sessions gets no card.
+
+A pull request has no card: it is the provider's, and Perch keeps no copy to answer from
+(ADR-0221).
 
 ## Web push
 
