@@ -200,6 +200,7 @@
   "chat.backgroundFiles": "{files} files, +{additions} \u2212{deletions}",
   "chat.backgroundCost": "${cost}",
   "chat.backgroundElapsed": "{minutes} min",
+  "chat.chatUnread": "Unread in another chat",
   "chat.newMessage": "New message",
   "chat.itemRoom": "Work item thread",
   "chat.nobodyElse": "Nobody else is here",

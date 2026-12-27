@@ -43,6 +43,10 @@ const channelSchema = z
     /** Whether the caller is in it, and what is waiting for them there. */
     member: z.boolean(),
     unread: z.number().int(),
+    unread_thread_id: z.uuid().nullable().openapi({
+      description:
+        "The oldest thread with something unread in it, or an unread message that started none. In a chat with a bot, the chat to open next.",
+    }),
     mentions: z.number().int(),
     member_count: z.number().int(),
     people: z.array(personSchema).openapi({
@@ -213,6 +217,7 @@ function channelBody(row: ChannelWithState) {
     archived: row.archivedAt !== null,
     member: row.member,
     unread: row.unread,
+    unread_thread_id: row.unreadThreadId,
     mentions: row.mentions,
     member_count: row.memberCount,
     people: row.people.map((person) => ({

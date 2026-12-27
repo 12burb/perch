@@ -16464,6 +16464,11 @@ export type components = {
             archived: boolean;
             member: boolean;
             unread: number;
+            /**
+             * Format: uuid
+             * @description The oldest thread with something unread in it, or an unread message that started none. In a chat with a bot, the chat to open next.
+             */
+            unread_thread_id: string | null;
             mentions: number;
             member_count: number;
             /** @description Who else is in a DM or a group, up to eight of them: what it is called. Empty for a room with a name. */

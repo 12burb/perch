@@ -12,6 +12,7 @@ const room = (over: Partial<ChannelRow> & { id: string }): ChannelRow => ({
   archived: false,
   member: true,
   unread: 0,
+  unread_thread_id: null,
   mentions: 0,
   member_count: 2,
   people: [],
@@ -68,6 +69,9 @@ describe("openAtFirst", () => {
       rootId: null,
       key: "k2",
     });
+    // An answer that has not been read is what somebody came for.
+    expect(openAtFirst([], chats, "m0")).toEqual({ rootId: "m0", key: null });
+    expect(openAtFirst([{ chat: "k1" }], chats, "m0")).toEqual({ rootId: null, key: "k1" });
     // Nobody has said anything yet: a new one.
     expect(openAtFirst([], [])).toEqual({ rootId: null, key: null });
   });

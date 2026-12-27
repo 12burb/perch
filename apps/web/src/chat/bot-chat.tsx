@@ -12,7 +12,7 @@ import { BotBadge, Button, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, useSyncExternalStore } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
-import { type BotRow, modelProfilesQuery } from "../lib/queries.ts";
+import { type BotRow, channelsQuery, modelProfilesQuery } from "../lib/queries.ts";
 import { type OpenChat, openAtFirst, titleOf } from "./chats.ts";
 import { messagesQuery, widenChannel } from "./messages-query.ts";
 import { getOutbox, NO_ANSWER_MS } from "./sending.ts";
@@ -43,6 +43,10 @@ export function BotChat(props: {
   const [error, setError] = useState<string | null>(null);
   const known = useQuery(messagesQuery(props.workspaceId, props.channelId)).data;
   const chats = known?.rows ?? [];
+  // Which chat has an answer that has not been read. The number on the room's row does not say.
+  const unread =
+    useQuery(channelsQuery(props.workspaceId)).data?.find((row) => row.id === props.channelId)
+      ?.unread_thread_id ?? null;
   const profiles = useQuery(modelProfilesQuery(props.workspaceId)).data ?? [];
 
   // Chats that have been started here and have not arrived: they are as real as the others, and
@@ -56,7 +60,7 @@ export function BotChat(props: {
       saying.findIndex((other) => other.chat === one.chat) === index,
   );
   // The chat you were last in, until one is chosen; and then that one, whatever arrives elsewhere.
-  if (chosen === null && known) setChosen(openAtFirst(started, chats));
+  if (chosen === null && known) setChosen(openAtFirst(started, chats, unread));
   const open: OpenChat = chosen ?? { rootId: null, key: null };
   const rootId = open.rootId ?? (open.key ? outbox.rootOf(open.key) : null);
   const picked = rootId ?? open.key ?? "";
@@ -171,6 +175,11 @@ export function BotChat(props: {
           ))}
           {known?.older ? <option value={OLDER}>{t("chat.chatsOlder")}</option> : null}
         </select>
+        {unread && unread !== rootId ? (
+          <Button size="compact" onClick={() => setChosen({ rootId: unread, key: null })}>
+            {t("chat.chatUnread")}
+          </Button>
+        ) : null}
       </div>
 
       {picked === "" ? (

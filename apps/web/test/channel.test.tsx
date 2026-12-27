@@ -7,7 +7,7 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type ReactNode } from "react";
 import { Announcer } from "../src/chat/announce.ts";
 import { BotChat } from "../src/chat/bot-chat.tsx";
@@ -302,7 +302,7 @@ async function settled(): Promise<void> {
 async function open(
   tree: ReactNode,
   ...known: (readonly [readonly unknown[], unknown])[]
-): Promise<Mounted> {
+): Promise<Mounted & { client: QueryClient }> {
   const client = newQueryClient();
   client.setDefaultOptions({ queries: { retry: false, staleTime: 60_000 } });
   client.setQueryData(meQuery.queryKey, { id: DANA, name: "Dana" } as never);
@@ -317,7 +317,7 @@ async function open(
   );
   const page = await mount(wrap(tree));
   await settled();
-  return { ...page, render: (node) => page.render(wrap(node)) };
+  return { ...page, client, render: (node) => page.render(wrap(node)) };
 }
 
 const room = (over: Partial<Parameters<typeof ChannelTranscript>[0]> = {}) => (
@@ -874,6 +874,51 @@ describe("saying something", () => {
       expect.stringContaining("and another thing"),
     ]);
     await leave(page);
+  });
+
+  test("an answer in another chat is a press away, and the first thing there is to read", async () => {
+    const chats = ["how many tests?", "who wrote them?", "and when?"].map((text) =>
+      perch.add({ text, author_id: DANA }),
+    );
+    const roomWith = (unread: MessageRow | undefined) =>
+      [{ id: C, unread: unread ? 1 : 0, unread_thread_id: unread?.id ?? null }] as never;
+    const chat = (
+      <BotChat
+        workspaceId={W}
+        workspaceSlug="nest"
+        channelId={C}
+        bot={{ id: GROK, name: "Grok", handle: "grok" } as BotRow}
+        canPickBrain={false}
+        brain={null}
+        archived={false}
+      />
+    );
+    // It opens at what is unread, further up than the chat that was started last.
+    const page = await open(chat, [channelsQuery(W).queryKey, roomWith(chats[1])]);
+    expect(messages(page).map((one) => one.textContent)).toEqual([
+      expect.stringContaining("who wrote them?"),
+    ]);
+    expect(button(page, "Unread in another chat")).toBeUndefined();
+    await leave(page);
+
+    const known = [channelsQuery(W).queryKey, roomWith(undefined)] as const;
+    const { answer } = perch;
+    const later = await open(chat, known);
+    expect(button(later, "Unread in another chat")).toBeUndefined();
+    // The other one is answered while this one is open.
+    perch.answer = async (method, path, init) =>
+      path === "/api/workspaces/{ws}/channels"
+        ? { channels: roomWith(chats[0]) }
+        : answer(method, path, init);
+    await act(async () => later.client.invalidateQueries({ queryKey: channelsQuery(W).queryKey }));
+    await until(() => button(later, "Unread in another chat") !== undefined);
+    await fire(button(later, "Unread in another chat"), "onClick");
+    await settled();
+    expect(messages(later).map((one) => one.textContent)).toEqual([
+      expect.stringContaining("how many tests?"),
+    ]);
+    expect(button(later, "Unread in another chat")).toBeUndefined();
+    await leave(later);
   });
 
   test("a bot answers on the brain that was picked just before it was spoken to", async () => {

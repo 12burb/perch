@@ -58,7 +58,8 @@ unreads nothing.
 A reply counts for those it answers: whoever started its thread or has said something in it. In a DM
 every reply counts, and a bot answers in a thread, so its answer shows on its row. Reading a thread
 reads its replies; reading a channel to its end reads all of it. In a chat with a bot each chat is read
-for itself, and the row is quiet when all of them are.
+for itself, and the row is quiet when all of them are: the room opens at a chat with something unread in
+it, and **Unread in another chat** leads to the next (`unread_thread_id` of the channel).
 
 The number is the api's and is asked for again whenever something is said or taken down, and when you
 have read something on another device, on every screen of the app. Home in the rail and the tab bar

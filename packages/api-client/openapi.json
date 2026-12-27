@@ -4105,6 +4105,14 @@
           "unread": {
             "type": "integer"
           },
+          "unread_thread_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The oldest thread with something unread in it, or an unread message that started none. In a chat with a bot, the chat to open next."
+          },
           "mentions": {
             "type": "integer"
           },
@@ -4131,6 +4139,7 @@
           "archived",
           "member",
           "unread",
+          "unread_thread_id",
           "mentions",
           "member_count",
           "people",

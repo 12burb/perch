@@ -42,13 +42,19 @@ export function titleOf(text: string, untitled: string): string {
  */
 export type OpenChat = { rootId: string | null; key: string | null };
 
-/** The chat a room opens with: one still waiting to be sent, or the one that was started last. */
+/**
+ * The chat a room opens with: one still waiting to be sent, one with something unread in it, or the
+ * one that was started last.
+ */
 export function openAtFirst(
   started: readonly { chat: string | null }[],
   chats: readonly { id: string }[],
+  unread: string | null = null,
 ): OpenChat {
   const waiting = started.at(-1)?.chat;
-  return waiting ? { rootId: null, key: waiting } : { rootId: chats.at(-1)?.id ?? null, key: null };
+  return waiting
+    ? { rootId: null, key: waiting }
+    : { rootId: unread ?? chats.at(-1)?.id ?? null, key: null };
 }
 
 /**

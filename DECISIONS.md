@@ -8905,7 +8905,9 @@ counts as unread, what a DM is called, and who may be in it.
 3. **Unread is one number for each channel, kept by the api.** A reply counts for whoever started its
    thread or said something in it, and in a DM for both, which is how a bot's answer counts. A thread has a
    read mark of its own (`thread_reads`), and a channel read to its end is read with its threads, so every
-   count can be cleared from what is on screen. Marks go forward only. Clients read the number again when
+   count can be cleared from what is on screen. The room says as well which thread is the oldest with
+   something unread in it (`unread_thread_id`), because a bot's room can have hundreds of chats: it opens
+   at that one, and a button leads to the next. Marks go forward only. Clients read the number again when
    something is said, taken down, or read by the same person elsewhere; they do not count.
 4. **The Inbox has one line for a thread that was answered** (kind `reply`), from people and not from bots,
    and it goes when the thread is read. Every way out of the queue is told on the owner's topic; putting
@@ -8927,8 +8929,8 @@ counts as unread, what a DM is called, and who may be in it.
 
 **Spec deviations.** A form in a message (§5.2 "form (modal)") is still answered where it stands. Its
 answers are kept while its message is out of sight, which is what a dialog would have been for. §7.7's list
-of events gains `inbox.snoozed`; §7.1's channel gains `people`, a message `in_channel`, and the inbox's
-`kind` may name several.
+of events gains `inbox.snoozed`; §7.1's channel gains `people` and `unread_thread_id`, a message
+`in_channel`, and the inbox's `kind` may name several.
 
 **Not built.** `@group` and `@channel` mentions, `/` commands, `[[` links, and muting a channel (§4, §5.2):
 each is a feature of its own, and nothing in the app offers them. Typing in a chat with a bot, where nobody

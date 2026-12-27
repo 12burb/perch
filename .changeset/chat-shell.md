@@ -15,8 +15,9 @@ people and take them out, so a private channel can have more than one person in 
 What waits for you shows everywhere: unread counts change as messages arrive and when you read them on
 another device, and Home and Inbox carry a number in every mode. A reply in one of your threads and a
 bot's answer in its own chat now count as unread, and an answered thread has a line under Threads in the
-Inbox. Expect higher counts right after the upgrade; reading the channel clears them. A direct message and
-an answer in your thread reach your phone, as a mention does, and with Perch open you are told once.
+Inbox. A bot's chat opens at the answer you have not read. Expect higher counts right after the upgrade;
+reading the channel clears them. A direct message and an answer in your thread reach your phone, as a
+mention does, and with Perch open you are told once.
 
 Later in the sidebar lists what you saved, and Pinned in a channel's header what is pinned; both lead to
 the message. A message can become a work item or be shared to one of your sessions. A reply can go to the
@@ -34,6 +35,6 @@ that you are signed out, the sign-in page says that this browser still is signed
 message survives scrolling, bold in a description no longer folds the sidebar away, and a running bot in
 the Agents list leads to where it is answering.
 
-For scripts: a channel has `people`, a message `in_channel`, `GET /api/inbox` takes several kinds with
-commas between them, and starting a `dm` or `group` that exists answers with the one that does. A work
-item's `thread_root_id` has to be a message you can read. The bus has `inbox.snoozed`.
+For scripts: a channel has `people` and `unread_thread_id`, a message `in_channel`, `GET /api/inbox` takes
+several kinds with commas between them, and starting a `dm` or `group` that exists answers with the one
+that does. A work item's `thread_root_id` has to be a message you can read. The bus has `inbox.snoozed`.

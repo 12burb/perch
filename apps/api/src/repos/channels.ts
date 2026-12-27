@@ -18,6 +18,8 @@ export type ChannelWithState = Channel & {
   /** Whether the caller is in it, how much they have not read, and how much of it named them. */
   member: boolean;
   unread: number;
+  /** The oldest thread with some of that in it, or a message that started none. */
+  unreadThreadId: string | null;
   mentions: number;
   memberCount: number;
   /** Who else is in a DM or a group, which is what it is called; empty for a room with a name. */
@@ -71,7 +73,8 @@ export async function listChannelsFor(
   return rows.map((row) => ({
     ...row,
     member: mineSet.has(row.id),
-    unread: unread.get(row.id) ?? 0,
+    unread: unread.get(row.id)?.total ?? 0,
+    unreadThreadId: unread.get(row.id)?.threadId ?? null,
     mentions: mentions.get(row.id) ?? 0,
     memberCount: memberCounts.get(row.id) ?? 0,
     people: people.get(row.id) ?? [],
@@ -124,7 +127,7 @@ export async function unreadCounts(
   db: Db,
   userId: string,
   channelIds: string[],
-): Promise<Map<string, number>> {
+): Promise<Map<string, { total: number; threadId: string }>> {
   if (channelIds.length === 0) return new Map();
   // The read mark is a message id, and ids are UUIDv7 (ADR-0025): time-ordered, so "newer than the
   // mark" is `id > mark.id` — which, unlike created_at, cannot tie between two messages written in
@@ -133,7 +136,12 @@ export async function unreadCounts(
   const root = alias(messages, "thread_root");
   const own = alias(messages, "own_reply");
   const rows = await db
-    .select({ channelId: messages.channelId, total: count() })
+    .select({
+      channelId: messages.channelId,
+      total: count(),
+      // As text, which sorts as the id does: Postgres has no min() of a uuid.
+      threadId: sql<string>`min(coalesce(${messages.threadRootId}, ${messages.id})::text)`,
+    })
     .from(messages)
     .innerJoin(channels, eq(channels.id, messages.channelId))
     .leftJoin(root, eq(root.id, messages.threadRootId))
@@ -177,7 +185,9 @@ export async function unreadCounts(
       ),
     )
     .groupBy(messages.channelId);
-  return new Map(rows.map((row) => [row.channelId, Number(row.total)]));
+  return new Map(
+    rows.map((row) => [row.channelId, { total: Number(row.total), threadId: row.threadId }]),
+  );
 }
 
 /** How many unread messages named the caller (task 2.2): the weight a mention carries. */

@@ -514,8 +514,8 @@ export async function read(
   const newest = await newestId(db, channelId, "all");
   if (chat) {
     // Every chat has been read: the room says so too, and what came before is not counted again.
-    const left = (await unreadCounts(db, userId, [channelId])).get(channelId) ?? 0;
-    if (left === 0 && newest) await markRead(db, { userId, channelId, lastReadMessageId: newest });
+    const left = (await unreadCounts(db, userId, [channelId])).has(channelId);
+    if (!left && newest) await markRead(db, { userId, channelId, lastReadMessageId: newest });
   } else if (!message.threadRootId || message.inChannel) {
     const atTheEnd = message.id === (await newestId(db, channelId, "flow"));
     const lastReadMessageId = atTheEnd && newest ? newest : message.id;
