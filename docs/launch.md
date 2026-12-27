@@ -19,7 +19,8 @@ $ bun run launch
 The budgets live in one file, `scripts/launch-bar.ts`, and **each leg asserts its own budget where
 it runs** — so a regression fails the job that caused it, with the number in the log, rather than
 turning up in a report at the end. `bun run launch` with no arguments prints the bar and where each
-leg is proved; with `--from <file>` it reads measurements and exits non-zero on anything over.
+leg is proved; with `--from <file>` it reads measurements and exits non-zero on anything over, on a file
+that is not there, and on a leg named with `--require` that nothing measured.
 
 Ten minutes is the spec's number, and it belongs to the whole loop rather than to one leg: a
 stranger who spends nine minutes pulling images has not arrived in ten. The two ways in are

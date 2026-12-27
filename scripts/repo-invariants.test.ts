@@ -147,6 +147,30 @@ describe("repository invariants", () => {
     expect(orphans).toEqual([]);
   });
 
+  test("the local gate runs what CI runs in the same way, and every variable it names does something", () => {
+    const gate = readFileSync(join(root, "scripts", "gate.sh"), "utf8");
+    const ci = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8");
+    // In the script itself, and not only in what it says about itself.
+    const code = gate.replace(/^#.*$/gm, "");
+    for (const [name] of gate.matchAll(/\b(?:PERCH|PLAYWRIGHT|E2E)_[A-Z_]+\b/g)) {
+      expect(code, name).toContain(name);
+    }
+    expect(code).toContain("E2E_SETUP=wizard");
+    expect(ci).toContain("E2E_SETUP: wizard");
+    expect(code).toContain("PERCH_REQUIRE_BROWSER=1");
+    expect(ci).toContain('PERCH_REQUIRE_BROWSER: "1"');
+    // `bun run check` parses the workflows; CI runs its parts one by one.
+    expect(ci).toContain("- run: bun run workflows\n");
+    for (const both of [
+      "scripts/docs-site.ts",
+      "scripts/build-python-sdk.ts",
+      "--require first-agent-pr",
+    ]) {
+      expect(code, both).toContain(both);
+      expect(ci, both).toContain(both);
+    }
+  });
+
   test("no workspace ships an .env file", () => {
     for (const dir of [root, ...dirs]) {
       expect(existsSync(join(dir, ".env")), `${dir}/.env`).toBe(false);
