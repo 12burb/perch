@@ -3697,7 +3697,7 @@ and carries the outcome to that workspace's Connections card.
 
 ## ADR-0106: A deploy's card is the deploy; the database panel is the MCP gateway
 
-- Status: accepted; amended by ADR-0200 (a read calls only functions known to read; the server's own read-only mode is a second layer)
+- Status: accepted; amended by ADR-0200 (a read calls only functions known to read; the server's own read-only mode is a second layer) and ADR-0227 (who deploys, and what changes a card)
 - Date: 2026-09-15
 - Task: 2.15
 
@@ -7104,7 +7104,7 @@ batch reuses the guard for `http_fetch`, and those call sites should adopt it to
 
 ## ADR-0174: Perch's cards are Perch's to post, a message is changed against the row, and a bookmark is read through today's access
 
-**Status:** accepted · **Task:** code review, batch chat-messages · **Spec:** §5.2, §5.3, §5.7, §6, §7.1, §7.3, §9.1
+**Status:** accepted; amended by ADR-0227 (what a deploy's card is refreshed through) · **Task:** code review, batch chat-messages · **Spec:** §5.2, §5.3, §5.7, §6, §7.1, §7.3, §9.1
 
 Eleven issues from the code review (fourteen finding ids) about messages. Four decisions cover them.
 
@@ -7544,7 +7544,7 @@ it that way.
 
 ## ADR-0196: A session is its owner's, and what it may say, carry and run on is checked where it happens
 
-**Status:** accepted; amends ADR-0074, ADR-0101, ADR-0103, ADR-0122 · **Task:** v0.4.0 review, sessions · **Spec:** §1.6, §3.2, §3.3, §5.3, §5.7, §7.6, ADR-0083, ADR-0171
+**Status:** accepted; amends ADR-0074, ADR-0101, ADR-0103, ADR-0122; amended by ADR-0227 (every question is asked in layers) · **Task:** v0.4.0 review, sessions · **Spec:** §1.6, §3.2, §3.3, §5.3, §5.7, §7.6, ADR-0083, ADR-0171
 
 **Context.** Four rules were written down and held only in the ordinary case. A session's engine runs with
 its owner's uid, home, CLI logins, brain and connections, but every member could send it turns and
@@ -8067,7 +8067,7 @@ place of about 20, and 6 to 14 ms between turns in place of 50 to 100.
 
 ## ADR-0202: What an agent wrote is on its branch before anything is taken away, and only what is there lands
 
-**Status:** accepted; amends ADR-0130, ADR-0131, ADR-0177 and ADR-0196 · **Task:** code review, work queue · **Spec:** §1.6, §4, §5.7, §6 (`work_items`, `merge_queue_entries`), §7.1, §7.6, §7.7
+**Status:** accepted; amends ADR-0130, ADR-0131, ADR-0177 and ADR-0196; amended by ADR-0227 (what is read) · **Task:** code review, work queue · **Spec:** §1.6, §4, §5.7, §6 (`work_items`, `merge_queue_entries`), §7.1, §7.6, §7.7
 
 **Context.** ADR-0130 gives an item's worktree back when the item closes, because "a checkout is a place
 to work, not the work". That holds for what is committed, and an agent edits files and stops: nothing asks
@@ -8169,7 +8169,7 @@ places in 18 of 20 tries without the index, and in none of 20 with it.
 
 ## ADR-0203: What an agent did is on its own branch before anybody else touches it
 
-**Status:** accepted; amends ADR-0087, ADR-0122, ADR-0130, ADR-0132, ADR-0137, ADR-0140 · **Task:** code review, shipping and races · **Spec:** §1.6, §5.1, §5.3, §5.5, §5.6, §5.7, §7.6, §7.7
+**Status:** accepted; amends ADR-0087, ADR-0122, ADR-0130, ADR-0132, ADR-0137, ADR-0140; amended by ADR-0227 (what is read) · **Task:** code review, shipping and races · **Spec:** §1.6, §5.1, §5.3, §5.5, §5.6, §5.7, §7.6, §7.7
 
 **Context.** §5.7 says that every session runs in its own git worktree. Three things that end in a commit or a
 push did not go by it. An agent bot worked in the project's shared directory and shipped whatever was in it. A
