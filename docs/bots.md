@@ -230,6 +230,10 @@ them is held to 32 as well. A bot that loops is stopped and says so where it was
 failed `bot_runs` row and nothing else in Perch notices. A tool still waiting when the run ends is
 told to stop, and whatever it answers afterwards is dropped (ADR-0176).
 
+What it says has a ceiling too, and is cut inside the sandbox, before any of it is copied out: 40,000
+characters for a returned string, 50 lines of 2,000 characters for `perch.log` and 32,000 for all of them.
+What was cut ends in "(cut short)". A tool call may be handed 256 KB of arguments.
+
 `import` is refused rather than ignored, because a bot that thinks it imported something fails in a
 way nobody can read.
 
