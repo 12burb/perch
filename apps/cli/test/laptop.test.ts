@@ -333,7 +333,11 @@ describe("laptop mode (task 0.14)", () => {
         .update(schema.jobs)
         .set({ runAt: new Date("2020-01-01T03:00:00Z") })
         .returning({ key: schema.jobs.key });
-      expect(due.map((row) => row.key).sort()).toEqual(["audit:retention", "backup:nightly"]);
+      expect(due.map((row) => row.key).sort()).toEqual([
+        "audit:retention",
+        "backup:nightly",
+        "housekeeping:daily",
+      ]);
       const done = async () =>
         (await db.select().from(schema.auditLog)).length === 0 &&
         existsSync(backups) &&

@@ -230,7 +230,8 @@ test("an MCP server that registers clients on the spot, and who may use it after
   // What Deputy may do with it is set where it is listed, from the provider's own list of tools,
   // and on a phone as well.
   await page.setViewportSize({ width: 390, height: 844 });
-  // The phone's shell is another one, and nothing in it is open yet.
+  // Opened on the phone, whichever the page was opened on before: nothing in it is open yet.
+  await page.reload();
   await row.getByRole("button", { name: "Who may use it" }).click();
   await granted.getByRole("button", { name: "Limits for Deputy" }).click();
   await granted.getByLabel("Every tool, and any it gets later").uncheck();
