@@ -411,7 +411,9 @@ triggers:
     match: github:push     # only a push
 ```
 
-The bot answers in the card's own thread, so what it says sits under what happened.
+The bot answers in the card's own thread, so what it says sits under what happened. It is shown the card
+and the body of the delivery, marked as data and cut to a sensible size; a bot that is code gets the body
+as an object ([what a bot is told](bots.md#what-a-bot-is-told-and-what-it-is-not)).
 
 That trigger is the only thing about a card that sets a bot off. A card's words are the provider's,
 and often somebody else's before that, such as a commit message from outside the team, so a handle or

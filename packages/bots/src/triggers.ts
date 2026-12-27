@@ -40,6 +40,8 @@ export type TriggerEvent =
       provider: string;
       /** What the provider calls it, which is what `match:` narrows on. */
       event: string | null;
+      /** What it sent, for the bot to read: nothing here matches on it. */
+      payload?: Record<string, unknown> | undefined;
     };
 
 export type TriggerMatch = { on: BotTriggerKind; trigger: BotTrigger };

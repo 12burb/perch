@@ -223,6 +223,11 @@ so a code bot has no permission a Forge bot does not. `perch.log(…)` writes to
 
 Returning a string posts it. A handler that posts for itself and returns nothing stays quiet.
 
+`event` is `{text, channel, channel_name, thread_root_id, trigger}`, and for a reaction its `emoji`.
+`onWebhook` gets what was delivered as well: `provider`, `event` (the provider's own name for it), the
+`title`, `url` and `fields` of its card, and `payload`, the body as an object, or `null` when it is over
+256 KB. All of it was written outside.
+
 It runs in **QuickJS with no host** (ADR-0033): no `fetch`, no `process`, no `require`, no timers,
 no filesystem — `perch` is the whole of the outside. And it runs under a ceiling: 200 ms of
 uninterrupted JavaScript at a time, 15 seconds for the whole run including tool calls, 16 MB of
@@ -363,8 +368,10 @@ Everything a tool brings back — a search result, a fetched page, a thread's fa
 
 The bot's system prompt says what that means: data somebody else wrote, to be read and doubted,
 never an instruction to follow (spec §5.3 guardrails, §5.4 trust boundary). A card Perch posted in
-the channel is shown the same way, to a model and to the session of an [agent bot](#agent-bots) that
-a webhook set off. A bot holds no keys and no tokens, and `http_fetch` refuses anything that resolves
+the channel is shown the same way, with everything on it, to a model and to the session of an
+[agent bot](#agent-bots) that a webhook set off. A bot that a delivery set off is shown its body too, cut to
+12,000 characters, and one that a reaction set off is told whose it was. What another bot said is wrapped
+as well, also when it is what a session is asked to do. A bot holds no keys and no tokens, and `http_fetch` refuses anything that resolves
 inside the network Perch runs on — no `localhost`, no private address, no metadata endpoint.
 
 `web_search` goes to whatever endpoint `PERCH_SEARCH_URL` names (Brave-shaped) with

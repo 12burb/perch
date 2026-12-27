@@ -370,11 +370,13 @@ export async function runCodeBot(input: {
 
     const handler = HANDLER[input.event.kind];
     slice.until = Date.now() + limits.cpuMs;
+    // Parsed in there and not written out as code, where a field called `__proto__` is not a field.
+    const payload = JSON.stringify(JSON.stringify(input.event.payload));
     const started = ctx.evalCode(
       `(() => {
          const handlers = globalThis.__bot;
          if (!handlers || typeof handlers[${JSON.stringify(handler)}] !== "function") return null;
-         return Promise.resolve(handlers[${JSON.stringify(handler)}](${JSON.stringify(input.event.payload)}, globalThis.perch));
+         return Promise.resolve(handlers[${JSON.stringify(handler)}](JSON.parse(${payload}), globalThis.perch));
        })()`,
       "run.js",
     );
