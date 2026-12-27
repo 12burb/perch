@@ -121,9 +121,9 @@ export type Deps = {
   policy: PolicyService;
   connections: ConnectionsService;
   mcp: McpGateway;
-  /** The MCP servers a runner hosts itself (task 3.24). */
   /** The clients that hold a stream open at the MCP gateway, to be told of changes (ADR-0219). */
   mcpListeners: McpListeners;
+  /** The MCP servers a runner hosts itself (task 3.24). */
   localMcp: LocalMcpService;
   previews: PreviewService;
   /** The Deploy button: a provider builds the project, and the card in a thread says so (2.15). */

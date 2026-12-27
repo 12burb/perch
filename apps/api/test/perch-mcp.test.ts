@@ -58,9 +58,11 @@ function standIn(): Server {
       },
     ],
   }));
-  server.setRequestHandler(CallToolRequestSchema, async () => ({
-    content: [{ type: "text" as const, text: "failed_migrations = 1" }],
-  }));
+  server.setRequestHandler(CallToolRequestSchema, async (request) =>
+    request.params.name === "drop_table"
+      ? { isError: true, content: [{ type: "text" as const, text: "read-only" }] }
+      : { content: [{ type: "text" as const, text: "failed_migrations = 1" }] },
+  );
   return server;
 }
 
@@ -318,6 +320,13 @@ describe("Perch as an MCP server (task 3.12)", () => {
           },
         }),
       );
+      // The provider's no is one here too, and not an answer with a no somewhere inside.
+      const refused = await client.callTool({
+        name: "connections.call",
+        arguments: { connection: made.body.id, tool: "drop_table" },
+      });
+      expect(refused.isError).toBe(true);
+      expect(said(refused)).toContain("read-only");
     } finally {
       await client.close();
     }

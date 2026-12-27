@@ -42,7 +42,7 @@ import {
   workPriority,
   workTitle,
 } from "./limits.ts";
-import type { McpGateway } from "./mcp.ts";
+import { answerOutcome, type McpGateway } from "./mcp.ts";
 import { post, textBlocks } from "./messages.ts";
 import { openSession } from "./open-session.ts";
 import type { RepoIndexService } from "./repo-index.ts";
@@ -217,8 +217,15 @@ export type PerchMcpDeps = {
 };
 
 /** A tool's answer: MCP carries text, and everything here carries JSON in it. */
-function json(value: unknown): { content: { type: "text"; text: string }[] } {
+type Answer = { content: { type: "text"; text: string }[]; isError?: boolean };
+
+function json(value: unknown): Answer {
   return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+}
+
+/** Another server's answer. Its no is a no here as well, where an agent looks for one. */
+function passedOn(result: unknown): Answer {
+  return { ...json(result), ...(answerOutcome(result) === "refused" ? { isError: true } : {}) };
 }
 
 export class PerchMcpService {
@@ -234,7 +241,7 @@ export class PerchMcpService {
     name: string,
     args: Record<string, unknown>,
     by: ActorContext,
-  ): Promise<{ content: { type: "text"; text: string }[] }> {
+  ): Promise<Answer> {
     const tool = PERCH_TOOLS.find((one) => one.name === name);
     if (!tool) throw PerchError.validation(`there is no tool called ${name}`);
     if (!allowed(caller, tool.scope)) {
@@ -257,7 +264,7 @@ export class PerchMcpService {
       case "work.update":
         return json(await this.updateWork(caller, understood(name, args), by));
       case "connections.call":
-        return json(await this.callConnection(caller, understood(name, args), by));
+        return passedOn(await this.callConnection(caller, understood(name, args), by));
       default:
         throw PerchError.validation(`there is no tool called ${name}`);
     }
