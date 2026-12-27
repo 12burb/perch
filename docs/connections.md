@@ -319,6 +319,7 @@ Beyond the obvious fields:
 |---|---|
 | `token_scheme: raw` | a provider that wants the token by itself rather than behind `Bearer` — Linear |
 | `token_header` | a provider that wants it somewhere else entirely — HeyGen's `X-Api-Key` |
+| `mcp_token_header`, `mcp_token_scheme` | an `mcp_url` whose server takes the token some other way than `Authorization: Bearer`, which is what MCP says and what it is sent otherwise. The two fields above are for the REST API alone: providers that want a bare key there often want a bearer here — Linear |
 | `headers:` | headers every call needs — Notion refuses a request without `Notion-Version` |
 | `oauth.authorize_params` | what a provider needs on its authorize URL beyond the standard parameters — Google's `access_type=offline`, Atlassian's `audience`. The flow's own parameters (`state`, `redirect_uri`, `code_challenge`, …) are ignored here, so a manifest cannot redirect a person's code somewhere else |
 | `webhook.timestamp_prefix` | a provider whose timestamp rides inside the signature header — Stripe's `t=<ts>,v1=<hex>` |

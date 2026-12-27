@@ -76,10 +76,21 @@ export class McpListeners {
     let release = () => {};
     const body = new ReadableStream<Uint8Array>({
       start: (controller) => {
-        const write = (text: string) => controller.enqueue(encoder.encode(text));
+        const write = (text: string) => {
+          try {
+            controller.enqueue(encoder.encode(text));
+          } catch {
+            // The client went away a moment ago, and nobody else is to miss the news for it.
+            release();
+          }
+        };
         const end = () => {
           release();
-          controller.close();
+          try {
+            controller.close();
+          } catch {
+            // As above: it is closed already.
+          }
         };
         const open: Open = { ...who, tell: () => write(CHANGED), end };
         const beat = setInterval(() => write(":\n\n"), KEEP_ALIVE_MS);
@@ -92,8 +103,9 @@ export class McpListeners {
           clearTimeout(expiry);
           this.listeners.delete(open);
         };
-        who.signal?.addEventListener("abort", () => release(), { once: true });
         this.listeners.add(open);
+        who.signal?.addEventListener("abort", () => release(), { once: true });
+        if (who.signal?.aborted) release();
         // Something to send, so that the client has its answer now and not with the first change.
         write(":\n\n");
       },

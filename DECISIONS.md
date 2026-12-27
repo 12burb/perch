@@ -8471,3 +8471,70 @@ have to learn it.
 `refused-form.test.tsx`. Claude's and Codex' ACP agents, Gemini CLI and both CLIs, at the versions in
 `deploy/agents.json`, were run by hand against stand-in providers on one machine: the model asked for
 was the model called, with the brain's key and at the brain's address.
+
+## ADR-0219: The MCP gateway passes on all a provider offers, waits as long as it takes, and says what came of it
+
+**Status:** accepted; amends ADR-0083, ADR-0142 and ADR-0204, extends ADR-0199 · **Task:** code review, MCP gateway · **Spec:** §1.6, §3.5, §7.1, §7.5, §7.7
+
+**Context.** The gateway was built as a skeleton (ADR-0083), and it held up on stand-ins that answer at
+once, on one page and with a yes. Real providers page their lists, take minutes over a deploy, keep a
+session per client, and say no inside an answer that is otherwise fine. What came of a call was lost in each
+case: to the agent, to the audit log, or to both.
+
+**Decision.**
+
+- **A call has the provider's time, and one limit**, which whoever runs the instance sets:
+  `PERCH_TOOL_CALL_MINUTES`, 10 by default and a day at most. The limits underneath stay out of its way
+  (the MCP SDK's minute, Bun's five minutes for a quiet request). When it is reached, the provider is sent
+  MCP's cancellation, and the connection is held until that is out. Perch cannot know whether the
+  thing was done, so the answer says that it may have been, and to look before asking again.
+- **`tools.called` says what happened** (§7.7, additive): `ok`, `refused` for the provider's no,
+  `unreachable`, `timed_out`, and `denied` for Perch's own no. An answer marked `isError` is a no and
+  reaches the caller as it came. `error` stays in the schema for rows that have it.
+- **The error names the provider**, and for a key that is no longer taken it says where to connect again.
+- **The gateway keeps no session and still lets a client listen.** The stream a client opens with GET
+  stays open and hears `tools/list_changed` when a grant on the connection changes. It ends with the
+  session, the membership, the connection or the token, and is asked about on both sides of the wait
+  (ADR-0199). `/mcp/perch` and a project's own server have nothing to announce and answer 405, which
+  a client takes for "no stream" and does not ask again.
+- **A session's token is worth what the session is.** The row is looked at with every request, as the
+  membership is, so an ended or deleted session's token is a 401. Its grants are removed on
+  `session.status: ended` and, for what nobody heard, at start. They came with the session and have no
+  `grant_added`, so they have no `grant_removed` either: the session's own event stands for both.
+- **A server's name is given once** and kept in the connection's `metadata.serverName`: the provider's id
+  for the first, the account's name with it for one after that. It is given when a list of servers is first
+  made, oldest connection first. The first does not lose the plain name when a second comes, and the second
+  does not get it when the first goes, because a name in somebody's `opencode.json` or a bot's spec would
+  then mean another account. Bots' tools are named the same way.
+- **What a project's own server is called is one server's** in a workspace, checked under the
+  workspace's row lock.
+- **Perch's own tools have a schema each**, which the agent is shown and the arguments are held to. Their
+  limits are the REST routes' (`services/limits.ts`). An unknown argument is refused as an unknown value
+  is: both used to be dropped, and the answer read as if they had been followed.
+- **MCP servers take a bearer unless the manifest says not**: `mcp_token_header` and `mcp_token_scheme`,
+  beside the REST API's own two. MCP prescribes `Authorization: Bearer`, and a provider can want that
+  there and a bare key on its REST API, so taking the REST fields for both would break the ones we ship.
+  `perch connectors check` notes a manifest where this may have been overlooked.
+- **An api token bound to no workspace** works on a project's own server wherever its owner is a member,
+  as it does on `/mcp/perch` and over REST.
+
+**Rejected.** 405 for every GET: the agent would find out about a grant that was taken away by being
+refused. Restarting the limit with every progress message: a tool that reports for ever would never end.
+Working a name out from the connections there are at the moment: it changes with them. Removing a
+session's grants and leaving its token the twelve hours: a bot's session acts on the bot's grant and has
+none of its own to remove.
+
+**Not done.**
+
+- The limit is the instance's, in its environment. There is no setting for one workspace or connection.
+- Perch does not listen to providers: a tool one adds is there with the next list.
+- An agent that gives up on its own does not stop the call at the provider. Its cancellation is a request
+  of its own, and the gateway keeps nothing to match it with.
+- A provider that answers with a stream and hangs up without a result is waited for until the limit.
+- Which names are given out has no unique index behind it, nor do names of a project's own servers:
+  `mcp_servers (workspace_id, lower(name))` would let the second go without the lock.
+- `requires_permission` has no card for a session yet, and there are no rate limits at `/mcp`.
+
+**Evidence.** `packages/connect/test/mcp.test.ts`, `manifests.test.ts`; `apps/api/test/mcp-gateway.test.ts`,
+`local-mcp.test.ts`, `perch-mcp.test.ts`, `bots-mcp.test.ts`, `work.test.ts`. By hand, a tool that took 320
+seconds against a stand-in over HTTP, which came back with its result.
