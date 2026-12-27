@@ -138,7 +138,8 @@ same way they do over REST.
 
 A token made for one workspace acts in that one. A token made for none acts in every workspace you
 are a member of, which is why `channels.list` is the sensible first call: it answers with ids the
-other tools take. Everything goes through the same service the REST handler for it goes through,
+other tools take. When `KEY-123` is an item in more than one of them, nothing is changed and the answer
+has the id of each. Everything goes through the same service the REST handler for it goes through,
 so a channel you cannot see is as invisible here as it is there, and a message you post is a
 message from you — not from a bot, not from Perch.
 

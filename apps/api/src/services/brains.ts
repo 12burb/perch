@@ -102,6 +102,8 @@ export function secretHint(secret: string): string | null {
 const NOT_YOURS =
   "this brain's credential is not yours to use; pick another brain, or ask an admin for one on a workspace key";
 
+const SYSTEM: ActorContext = { actor: { type: "system" }, meta: {} };
+
 const AAD = (workspaceId: string) => `provider_credential:${workspaceId}`;
 
 /** Somebody's own key is nobody else's business, as their own connection is not. */
@@ -258,6 +260,8 @@ export class BrainsService {
    */
   async models(row: ProviderCredential): Promise<CatalogModel[]> {
     const secret = await this.secret(row);
+    const about = { workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider };
+    const topics = topicsOf(row);
     // The catalog request goes through the outbound checks unless the URL is the operator's own.
     const guarded =
       row.baseUrl && !this.operatorConfigured(row.provider, row.baseUrl)
@@ -270,13 +274,22 @@ export class BrainsService {
         apiKey: secret || null,
         ...(guarded ? { fetch: guarded } : {}),
       });
-      if (row.status !== "active") await setCredentialStatus(this.deps.db, row.id, "active");
+      if (row.status !== "active" && (await setCredentialStatus(this.deps.db, row.id, "active"))) {
+        await this.deps.bus.publish("connection.refreshed", about, { ...SYSTEM, topics });
+      }
       return models;
     } catch (error) {
       if (error instanceof CatalogError) {
         // 401/403 means the key is wrong; anything else may be the network, so the row stands.
         if (error.status === 401 || error.status === 403) {
-          await setCredentialStatus(this.deps.db, row.id, "invalid");
+          if (await setCredentialStatus(this.deps.db, row.id, "invalid")) {
+            const why = "the provider refused it";
+            await this.deps.bus.publish(
+              "connection.failed",
+              { ...about, error: why },
+              { ...SYSTEM, topics },
+            );
+          }
         }
         throw new PerchError("upstream_failed", error.message, undefined, 502);
       }
@@ -327,11 +340,21 @@ export class BrainsService {
       if (!isUniqueViolation(error, "model_profiles_workspace_name_idx")) throw error;
       throw PerchError.conflict(`there is already a brain called ${name}`);
     });
-    if (input.defaultFor) {
-      const promoted = await makeDefault(this.deps.db, input.workspaceId, row.id, input.defaultFor);
-      return promoted ?? row;
-    }
-    return row;
+    const promoted = input.defaultFor
+      ? await makeDefault(this.deps.db, input.workspaceId, row.id, input.defaultFor)
+      : null;
+    await this.deps.bus.publish(
+      "model_profile.created",
+      {
+        workspaceId: row.workspaceId,
+        modelProfileId: row.id,
+        provider: row.provider,
+        modelId: row.modelId,
+        ...(promoted?.defaultFor ? { defaultFor: promoted.defaultFor } : {}),
+      },
+      input.by,
+    );
+    return promoted ?? row;
   }
 
   async profileFor(workspaceId: string, id: string): Promise<ModelProfile | null> {
@@ -382,12 +405,30 @@ export class BrainsService {
     return row.kind === "api_key" || row.hint !== null;
   }
 
-  setDefault(workspaceId: string, id: string, kind: ProfileDefault): Promise<ModelProfile | null> {
-    return makeDefault(this.deps.db, workspaceId, id, kind);
+  async setDefault(
+    workspaceId: string,
+    id: string,
+    kind: ProfileDefault,
+    by: ActorContext,
+  ): Promise<ModelProfile | null> {
+    const row = await makeDefault(this.deps.db, workspaceId, id, kind);
+    if (row) {
+      await this.deps.bus.publish(
+        "model_profile.updated",
+        { workspaceId, modelProfileId: row.id, defaultFor: kind },
+        by,
+      );
+    }
+    return row;
   }
 
-  async removeProfile(row: ModelProfile): Promise<void> {
+  async removeProfile(row: ModelProfile, by: ActorContext): Promise<void> {
     await deleteProfile(this.deps.db, row.id);
+    await this.deps.bus.publish(
+      "model_profile.deleted",
+      { workspaceId: row.workspaceId, modelProfileId: row.id },
+      by,
+    );
   }
 
   defaultFor(workspaceId: string, kind: ProfileDefault): Promise<ModelProfile | null> {

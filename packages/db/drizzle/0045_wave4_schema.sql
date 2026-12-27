@@ -7,11 +7,14 @@ CREATE TABLE "message_mentions" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+ALTER TABLE "inbox_items" DROP CONSTRAINT "inbox_items_kind_check";--> statement-breakpoint
+ALTER TABLE "audit_log" ALTER COLUMN "workspace_id" DROP NOT NULL;--> statement-breakpoint
 ALTER TABLE "message_mentions" ADD CONSTRAINT "message_mentions_message_id_messages_id_fk" FOREIGN KEY ("message_id") REFERENCES "public"."messages"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "message_mentions" ADD CONSTRAINT "message_mentions_channel_id_channels_id_fk" FOREIGN KEY ("channel_id") REFERENCES "public"."channels"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "message_mentions" ADD CONSTRAINT "message_mentions_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "message_mentions_message_user_idx" ON "message_mentions" USING btree ("message_id","user_id");--> statement-breakpoint
 CREATE INDEX "message_mentions_user_channel_idx" ON "message_mentions" USING btree ("user_id","channel_id","message_id");--> statement-breakpoint
+ALTER TABLE "inbox_items" ADD CONSTRAINT "inbox_items_kind_check" CHECK ("inbox_items"."kind" in ('permission', 'preflight', 'pr', 'budget', 'bot_failure', 'connection', 'chain', 'intake', 'mention', 'reply'));--> statement-breakpoint
 -- Written by hand from here on (ADR-0220). The mentions that are still unread, from the inbox, which has
 -- a line for each. What was counted and is not there (a mention an edit or a bot had made) is not known.
 INSERT INTO "message_mentions" ("id", "message_id", "channel_id", "user_id")

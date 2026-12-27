@@ -12,7 +12,8 @@ import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import { type BotCaller, textOf } from "../services/bot-api.ts";
 import { storeUpload } from "../services/files.ts";
-import { parseBlocks, textBlocks } from "../services/messages.ts";
+import { messageText } from "../services/limits.ts";
+import { parseBlocks, parseEditedBlocks, textBlocks } from "../services/messages.ts";
 import { identifierOf } from "../services/work.ts";
 import { errorResponses } from "./shared.ts";
 
@@ -78,7 +79,7 @@ const postMessageRoute = createRoute({
           schema: z
             .object({
               channel: z.uuid(),
-              text: z.string().min(1).max(40_000).optional(),
+              text: messageText.min(1).optional(),
               blocks: blocksBody,
               thread_ts: z.uuid().optional(),
             })
@@ -106,7 +107,7 @@ const updateRoute = createRoute({
           schema: z
             .object({
               ts: z.uuid(),
-              text: z.string().min(1).max(40_000).optional(),
+              text: messageText.min(1).optional(),
               blocks: blocksBody,
             })
             .openapi("BotUpdateMessage"),
@@ -431,8 +432,8 @@ export function registerBotApi(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     return caller;
   };
 
-  const blocksOf = (body: { text?: string; blocks?: unknown[] }) => {
-    if (body.blocks && body.blocks.length > 0) return parseBlocks(body.blocks);
+  const blocksOf = (body: { text?: string; blocks?: unknown[] }, parse = parseBlocks) => {
+    if (body.blocks && body.blocks.length > 0) return parse(body.blocks);
     if (body.text) return textBlocks(body.text);
     throw PerchError.validation("a message needs text or blocks");
   };
@@ -460,7 +461,11 @@ export function registerBotApi(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   app.openapi(updateRoute, async (c) => {
     const caller = enter(c, "chat:write");
     const body = c.req.valid("json");
-    const message = await deps.botApi.updateMessage(caller, body.ts, blocksOf(body));
+    const message = await deps.botApi.updateMessage(
+      caller,
+      body.ts,
+      blocksOf(body, parseEditedBlocks),
+    );
     return c.json(
       {
         ok: true as const,

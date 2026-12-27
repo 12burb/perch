@@ -12,6 +12,7 @@
   "inbox.kind.pr": "Pull request",
   "inbox.kind.budget": "Budget",
   "inbox.kind.bot_failure": "Bot",
+  "inbox.kind.connection": "Connection",
   "inbox.kind.chain": "Chain",
   "inbox.kind.intake": "Intake",
   "inbox.kind.mention": "Mention",

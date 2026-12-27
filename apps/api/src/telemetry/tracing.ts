@@ -11,6 +11,7 @@
  * background flush — `span()` still runs the work, because a Perch with tracing off must behave
  * exactly like a Perch with tracing on minus the spans (ADR-0141).
  */
+
 import {
   type Attributes,
   context,
@@ -19,6 +20,7 @@ import {
   type Tracer,
   trace,
 } from "@opentelemetry/api";
+import { errorText } from "@perch/db";
 import type { Logger } from "pino";
 
 /**
@@ -85,7 +87,7 @@ export async function span<T>(
       current.recordException(error instanceof Error ? error : new Error(String(error)));
       current.setStatus({
         code: SpanStatusCode.ERROR,
-        message: error instanceof Error ? error.message : String(error),
+        message: errorText(error),
       });
       throw error;
     } finally {

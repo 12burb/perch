@@ -12,6 +12,7 @@
  */
 
 import type { OpenAPIHono } from "@hono/zod-openapi";
+import { errorText } from "@perch/db";
 import {
   CallFailed,
   type CallUsage,
@@ -65,7 +66,7 @@ function refuse(
 }
 
 function messageOf(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : "the provider failed";
+  return (error instanceof Error && errorText(error)) || "the provider failed";
 }
 
 /** What an answer cost, in the headers §7.4 names, and whether the tokens are an estimate. */

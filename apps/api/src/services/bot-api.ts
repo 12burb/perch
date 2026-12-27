@@ -52,7 +52,7 @@ import { findMembership } from "../repos/workspaces.ts";
 import { type BotsService, mentionsIn } from "./bots.ts";
 import type { ConnectionsService } from "./connections.ts";
 import type { McpGateway } from "./mcp.ts";
-import { noteMentions, requireReadableFiles, spokenBlocks } from "./messages.ts";
+import { keepAnswers, noteMentions, requireReadableFiles, spokenBlocks } from "./messages.ts";
 import { getProject } from "./projects.ts";
 import type { SessionService } from "./sessions.ts";
 import { hashToken } from "./tokens.ts";
@@ -293,7 +293,7 @@ export class BotApiService {
       const current = await lockMessage(tx, message.id);
       if (!current) return null;
       await this.requireFiles(tx, caller, blocks, current.blocks);
-      const row = await updateMessageBlocks(tx, message, blocks, {
+      const row = await updateMessageBlocks(tx, message, keepAnswers(current.blocks, blocks), {
         type: "bot",
         id: caller.bot.id,
       });

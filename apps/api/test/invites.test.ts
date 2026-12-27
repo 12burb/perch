@@ -3,7 +3,7 @@ import { createBus } from "@perch/bus";
 import { newId, schema } from "@perch/db";
 import { createPostgresTestDb } from "@perch/db/testing";
 import type { BusEvent } from "@perch/events";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { insertBot } from "../src/repos/bots.ts";
 import { findMembership, insertMembership } from "../src/repos/workspaces.ts";
@@ -197,6 +197,14 @@ describe("what an invite is good for (ADR-0199)", () => {
       200,
     );
     expect(await handleOf(newcomer)).toBe("robo-2");
+    // Nobody had asked for that one, so the log says when it became theirs.
+    const [renamed] = await booted.db.db
+      .select()
+      .from(schema.auditLog)
+      .where(
+        and(eq(schema.auditLog.action, "user.updated"), eq(schema.auditLog.targetId, newcomer.id)),
+      );
+    expect(renamed).toMatchObject({ actorId: newcomer.id, details: { changes: ["handle"] } });
 
     const { token } = await invite(ws, ada, known.email);
     const refused = await accept(token, known);

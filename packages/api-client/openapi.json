@@ -354,7 +354,10 @@
             "type": "string"
           },
           "workspace_id": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "uuid"
           },
           "actor_type": {
@@ -6332,7 +6335,7 @@
           "text": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 40000
+            "maxLength": 100000
           },
           "blocks": {
             "type": "array",
@@ -6369,7 +6372,7 @@
           "text": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 40000
+            "maxLength": 100000
           },
           "blocks": {
             "type": "array",
@@ -6737,6 +6740,7 @@
               "pr",
               "budget",
               "bot_failure",
+              "connection",
               "chain",
               "intake",
               "mention",

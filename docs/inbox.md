@@ -1,7 +1,7 @@
 # The inbox
 
 One queue of things waiting for you: permission prompts an agent is parked on, mentions, answers in your threads, threads the
-rails paused, budgets a bot has run through, and runs that failed (spec §5.7). It is personal and it
+rails paused, budgets a bot has run through, runs that failed and connections to make again (spec §5.7). It is personal and it
 crosses workspaces — what needs you is what needs you, wherever it happened. Only the workspaces you
 are in: once you have left one, nothing from it is put here or listed here (ADR-0199).
 
@@ -16,6 +16,7 @@ audit log do, and turns what it hears into rows:
 | `bot.chain_breaker` | `chain` | whoever started the thread |
 | `budget.exceeded` (a bot) | `budget` | the bot's owner |
 | `bot.run_failed` | `bot_failure` | the bot's owner |
+| `connection.failed` | `connection` | whoever connected it; it goes when the connection works again or is removed |
 | `message.created` naming you, or `message.updated` that names you now | `mention` | everybody named who is in the channel, by a person or a bot; a card Perch posted names nobody |
 | `message.created` in a thread | `reply` | whoever started the thread or said something in it, unless they were named; what a bot says is in the unread count instead (ADR-0215) |
 

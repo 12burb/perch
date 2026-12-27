@@ -30,6 +30,7 @@ import { cp } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { createGunzip } from "node:zlib";
+import type { Bus } from "@perch/bus";
 import {
   createDb,
   type DbHandle,
@@ -42,6 +43,7 @@ import {
 } from "@perch/db";
 import type { Logger } from "pino";
 import { z } from "zod";
+import type { ActorContext } from "../auth/authorize.ts";
 import { loadEnv } from "../env.ts";
 import { PerchError } from "../errors.ts";
 import { createLogger } from "../logging.ts";
@@ -121,6 +123,8 @@ export type BackupsDeps = {
     backup: { dir: string | undefined; cron: string; keep: number; includeKey: boolean };
   };
   db: DbHandle;
+  /** Says that one was taken. Not there while one is being restored: the instance is not up. */
+  bus?: Bus;
   log: Logger;
   version: { version: string };
   /**
@@ -284,7 +288,9 @@ export class BackupsService {
    * points at a file that has not been copied yet is a broken thumbnail, while a file with no row
    * is nothing at all.
    */
-  async create(options: { dir?: string; keep?: number } = {}): Promise<BackupSummary> {
+  async create(
+    options: { dir?: string; keep?: number; by?: ActorContext } = {},
+  ): Promise<BackupSummary> {
     const root = this.rootOr(options.dir);
     const at = this.now();
     const id = backupId(at);
@@ -348,6 +354,15 @@ export class BackupsService {
       for (const half of [dir, whole]) rmSync(half, { recursive: true, force: true });
       throw error;
     }
+    await this.deps.bus?.publish(
+      "backup.created",
+      {
+        backup: id,
+        rows: summary.manifest.database.rows,
+        masterKeyIncluded: summary.manifest.masterKey.included,
+      },
+      options.by ?? { actor: { type: "system" } },
+    );
     // Outside the try: the backup above is complete, and an older one that will not go away is
     // no reason to delete it (ADR-0175).
     try {

@@ -16,6 +16,7 @@
  * missing and leaves the rest alone.
  */
 import { NEST_AGENTS, type NestAgent } from "@perch/bots/nest";
+import type { Bus } from "@perch/bus";
 import type { Bot, BotSpec, Db } from "@perch/db";
 import type { ActorContext } from "../auth/authorize.ts";
 import { insertBotToken } from "../repos/bot-tokens.ts";
@@ -54,7 +55,7 @@ export type NestResult = {
   taken: string[];
 };
 
-export type NestDeps = { db: Db; bots: BotsService };
+export type NestDeps = { db: Db; bus: Bus; bots: BotsService };
 
 /** The spec a roster entry becomes, with the projects a hermes agent may work on filled in. */
 export function specFor(agent: NestAgent, projects: readonly string[]): BotSpec {
@@ -137,7 +138,7 @@ export class NestService {
     if (agent.door !== "bot_api") return out;
     // The token is the door: shown once here, stored as a hash, and never readable again (§7.3).
     const token = botTokenValue();
-    await insertBotToken(this.deps.db, {
+    const row = await insertBotToken(this.deps.db, {
       botId: bot.id,
       workspaceId: bot.workspaceId,
       name: `${agent.name} (Nest)`,
@@ -146,6 +147,11 @@ export class NestService {
       scopes: [...NEST_TOKEN_SCOPES],
       createdBy: input.ownerId,
     });
+    await this.deps.bus.publish(
+      "bot.token_created",
+      { workspaceId: bot.workspaceId, botId: bot.id, tokenId: row.id, scopes: row.scopes },
+      input.by,
+    );
     return { ...out, token };
   }
 }

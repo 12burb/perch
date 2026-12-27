@@ -60,6 +60,7 @@ import type {
   OauthClient,
   Project,
 } from "@perch/db";
+import { errorText } from "@perch/db";
 import {
   hostnameOf,
   originText,
@@ -604,7 +605,7 @@ export class ConnectionsService {
   private refusedCode(manifest: Manifest, error: unknown): PerchError {
     this.deps.log.warn({ err: error, provider: manifest.id }, "a sign-in could not be finished");
     return PerchError.validation(
-      `${manifest.name} did not finish the sign-in: ${error instanceof Error ? error.message : String(error)}`,
+      `${manifest.name} did not finish the sign-in: ${errorText(error)}`,
     );
   }
 
@@ -797,7 +798,7 @@ export class ConnectionsService {
       ciphertextSecret: secret ? await this.deps.vault.encrypt(secret, AAD(workspaceId)) : kept,
       redirectUri: this.callback(provider),
     });
-    await this.appsChanged(workspaceId, input.by);
+    await this.appsChanged(workspaceId, provider, input.by);
     return row;
   }
 
@@ -809,14 +810,15 @@ export class ConnectionsService {
   /** Forgets the workspace's app. What was signed in to through it can no longer be renewed. */
   async forgetApp(workspaceId: string, provider: string, by: ActorContext): Promise<boolean> {
     const gone = await deleteOauthClient(this.deps.db, workspaceId, provider);
-    if (gone) await this.appsChanged(workspaceId, by);
+    if (gone) await this.appsChanged(workspaceId, `-${provider}`, by);
     return gone;
   }
 
-  private async appsChanged(workspaceId: string, by: ActorContext): Promise<void> {
+  /** Which one, as an environment's change has its key: `oauth_clients:github`, `-github` for one gone. */
+  private async appsChanged(workspaceId: string, which: string, by: ActorContext): Promise<void> {
     await this.deps.bus.publish(
       "workspace.updated",
-      { workspaceId, changes: ["oauth_clients"] },
+      { workspaceId, changes: ["oauth_clients", `oauth_clients:${which}`] },
       by,
     );
   }
@@ -1051,7 +1053,13 @@ export class ConnectionsService {
   async worked(row: Connection, account?: string | null): Promise<void> {
     const named = account && account !== row.metadata.account ? account : undefined;
     if (row.status === "active" && !named) return;
-    await setConnectionStatus(this.deps.db, row.id, "active", named);
+    const known = await setConnectionStatus(this.deps.db, row.id, "active", named);
+    if (!known || (row.status !== "invalid" && row.status !== "expired")) return;
+    await this.deps.bus.publish(
+      "connection.refreshed",
+      { workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider },
+      { ...SYSTEM, topics: topicsOf(row) },
+    );
   }
 
   /** It did not work, and the state says which of the two it was: a no, or no answer. */
@@ -1691,7 +1699,7 @@ export class ConnectionsService {
         signal: AbortSignal.timeout(TEST_MS),
       });
     } catch (error) {
-      const why = error instanceof Error ? error.message : String(error);
+      const why = errorText(error);
       throw no("unreachable", `could not reach ${base}: ${why}`);
     }
     if (!response.ok) {
@@ -1768,7 +1776,7 @@ export class ConnectionsService {
     }
     return new PerchError(
       "upstream_failed",
-      `${manifest.name} refused: ${error instanceof Error ? error.message : String(error)}`,
+      `${manifest.name} refused: ${errorText(error)}`,
       undefined,
       502,
     );

@@ -21,6 +21,7 @@ import type {
   SessionCheckpoint,
   SessionReasoning,
 } from "@perch/db";
+import { errorText } from "@perch/db";
 import {
   type Engine,
   EngineError,
@@ -433,7 +434,7 @@ export function engineFailure(error: unknown): PerchError {
         return new PerchError("upstream_failed", error.message);
     }
   }
-  return new PerchError("upstream_failed", error instanceof Error ? error.message : String(error));
+  return new PerchError("upstream_failed", errorText(error));
 }
 
 /**
@@ -2088,7 +2089,7 @@ export class SessionService {
       next = await this.afterwards(session, round, round.ending ?? outcome);
     } catch (error) {
       this.deps.log.error({ err: error, sessionId: session.id }, "a round's end was not handled");
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorText(error);
       await this.move(session, "failed", message).catch(() => session);
     } finally {
       if (this.rounds.get(session.id) === round) {
@@ -2310,7 +2311,7 @@ export class SessionService {
       return { kind: "finished" };
     } catch (error) {
       this.deps.log.warn({ err: error, sessionId: session.id }, "session round failed");
-      return { kind: "failed", message: error instanceof Error ? error.message : String(error) };
+      return { kind: "failed", message: errorText(error) };
     }
   }
 

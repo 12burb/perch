@@ -10,6 +10,7 @@
  * What may not be committed stays where it is, and whoever asked is told why and where.
  */
 import type { CodingSession, Db, Project, WorkItemUncommitted } from "@perch/db";
+import { errorText } from "@perch/db";
 import {
   type RunnerLink,
   type WorktreeStatusResult,
@@ -185,6 +186,6 @@ function said(error: unknown): string {
   if (error instanceof PerchError && error.details?.reason === "method_not_found") {
     return "its runner is older than this Perch; update it";
   }
-  const text = error instanceof Error ? error.message : String(error);
+  const text = errorText(error);
   return text.length <= 500 ? text : `${text.slice(0, 500)}…`;
 }

@@ -31,7 +31,7 @@ import {
   lockWorkspace,
 } from "../repos/workspaces.ts";
 import { hashToken } from "./tokens.ts";
-import { uniqueHandle } from "./users.ts";
+import { profileChanged, uniqueHandle } from "./users.ts";
 
 export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -167,12 +167,13 @@ const nameOfABot = (user: User) =>
 /**
  * A name means one thing in a workspace, and a bot there may have this person's (ADR-0220). Somebody
  * who is in no workspace yet gets the next free one, since nobody has written to them by theirs. For
- * anybody else it is a name they are known by, and theirs to change.
+ * anybody else it is a name they are known by, and theirs to change. Answers whether it is another one.
  */
-async function takeName(tx: Db, workspaceId: string, user: User): Promise<void> {
-  if (!(await botByHandle(tx, workspaceId, user.handle))) return;
+async function takeName(tx: Db, workspaceId: string, user: User): Promise<boolean> {
+  if (!(await botByHandle(tx, workspaceId, user.handle))) return false;
   if ((await listWorkspacesForUser(tx, user.id)).length > 0) throw nameOfABot(user);
   await updateUser(tx, user.id, { handle: await uniqueHandle(tx, user.handle, workspaceId) });
+  return true;
 }
 
 /**
@@ -212,7 +213,7 @@ export async function acceptInvite(
     if (!workspace) throw PerchError.notFound("workspace");
     const membership = { workspaceId: workspace.id, userId: input.user.id };
     const already = await findMembership(tx, workspace.id, input.user.id);
-    if (!already) await takeName(tx, workspace.id, input.user);
+    const renamed = !already && (await takeName(tx, workspace.id, input.user));
     const created = already
       ? null
       : await insertMembership(tx, { ...membership, role: invite.role });
@@ -224,12 +225,13 @@ export async function acceptInvite(
     // Gone in the meantime, whatever took it: nobody comes in on an invite that is not there.
     if (!(await markInviteAccepted(tx, invite.id, now))) throw PerchError.notFound("invite");
     await deleteInvitesFor(tx, workspace.id, invite.email);
-    return { workspace, role, created: created !== null };
+    return { workspace, role, created: created !== null, renamed };
   });
   // A bot that was given their name while they were joining is found by the database.
   const joined = await joining.catch((error: unknown) => {
     throw isHandleTaken(error) ? nameOfABot(input.user) : error;
   });
+  if (joined.renamed) await profileChanged(bus, input.user.id, ["handle"], input.by);
   if (joined.created) {
     await bus.publish(
       "member.added",

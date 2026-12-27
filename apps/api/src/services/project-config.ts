@@ -7,6 +7,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Unsubscribe } from "@perch/bus";
 import type { Project, ProjectConfig } from "@perch/db";
+import { errorText } from "@perch/db";
 import {
   DEVCONTAINER_FILES,
   PROJECT_CONFIG_FILE,
@@ -188,8 +189,7 @@ async function runPostCreate(
   };
   // The runner went away, for one: what the project needs may not be there, and nobody waits to hear it.
   const note = await ran().catch(
-    (error: unknown) =>
-      `postCreateCommand did not finish: ${error instanceof Error ? error.message : String(error)}`,
+    (error: unknown) => `postCreateCommand did not finish: ${errorText(error)}`,
   );
   if (note === undefined) return;
   await updateProject(deps.db, project.id, {

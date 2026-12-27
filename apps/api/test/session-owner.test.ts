@@ -899,7 +899,10 @@ describe("a session on a hosted runner (ADR-0196)", () => {
     await testsItsWork(ws, project);
     const brain = (await booted.brains.profiles(ws)).find((one) => one.name === "Team");
     if (!brain) throw new Error("no brain");
-    await booted.brains.setDefault(ws, brain.id, "code");
+    await booted.brains.setDefault(ws, brain.id, "code", {
+      actor: { type: "system" },
+      meta: {},
+    });
     const room = await buildRoom(ws);
     const idle = await mention(ws, room, bob, "hello");
     await untilDone(bob, idle.sessionId);

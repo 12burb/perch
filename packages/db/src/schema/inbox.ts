@@ -21,6 +21,7 @@ export const INBOX_KINDS = [
   "pr",
   "budget",
   "bot_failure",
+  "connection",
   "chain",
   "intake",
   "mention",
@@ -60,7 +61,7 @@ export const inboxItems = pgTable(
     uniqueIndex("inbox_items_ref_idx").on(t.userId, t.kind, t.refType, t.refId),
     check(
       "inbox_items_kind_check",
-      sql`${t.kind} in ('permission', 'preflight', 'pr', 'budget', 'bot_failure', 'chain', 'intake', 'mention', 'reply')`,
+      sql`${t.kind} in ('permission', 'preflight', 'pr', 'budget', 'bot_failure', 'connection', 'chain', 'intake', 'mention', 'reply')`,
     ),
     check("inbox_items_status_check", sql`${t.status} in ('open', 'snoozed', 'resolved')`),
   ],

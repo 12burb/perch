@@ -88,24 +88,54 @@ export class BudgetsService {
     limitUsd: number;
     period: BudgetPeriod;
     warnAt?: number;
+    by: ActorContext;
   }): Promise<Budget> {
     if (input.subjectType !== "workspace" && !input.subjectId) {
       throw PerchError.validation(`a ${input.subjectType} budget needs a subject`);
     }
     const warnAt = input.warnAt ?? 0.8;
     if (warnAt < 0 || warnAt > 1) throw PerchError.validation("warn_at is a fraction of the limit");
-    return await setBudget(this.db, {
-      workspaceId: input.workspaceId,
-      subjectType: input.subjectType,
-      subjectId: idOf(input.workspaceId, { type: input.subjectType, id: input.subjectId }),
+    const { workspaceId, subjectType } = input;
+    const subjectId = idOf(workspaceId, { type: subjectType, id: input.subjectId });
+    const was = await budgetFor(this.db, workspaceId, { type: subjectType, id: subjectId });
+    const row = await setBudget(this.db, {
+      workspaceId,
+      subjectType,
+      subjectId,
       limitUsd: input.limitUsd,
       period: input.period,
       warnAt,
     });
+    await this.deps.bus.publish(
+      "budget.set",
+      {
+        workspaceId,
+        budgetId: row.id,
+        subjectType,
+        subjectId,
+        limitUsd: Number(row.limitUsd),
+        period: row.period,
+        ...(was ? { previousUsd: Number(was.limitUsd) } : {}),
+      },
+      input.by,
+    );
+    return row;
   }
 
-  async remove(workspaceId: string, id: string): Promise<void> {
-    if (!(await deleteBudget(this.db, workspaceId, id))) throw PerchError.notFound("budget");
+  async remove(workspaceId: string, id: string, by: ActorContext): Promise<void> {
+    const row = await deleteBudget(this.db, workspaceId, id);
+    if (!row) throw PerchError.notFound("budget");
+    await this.deps.bus.publish(
+      "budget.removed",
+      {
+        workspaceId,
+        budgetId: row.id,
+        subjectType: row.subjectType,
+        subjectId: row.subjectId,
+        limitUsd: Number(row.limitUsd),
+      },
+      by,
+    );
   }
 
   /**

@@ -40,6 +40,7 @@ import {
 import { canReadFile, visibleChannelIds } from "../repos/search.ts";
 import { channelFor } from "./channels.ts";
 import { tellResolved } from "./inbox.ts";
+import { MESSAGE_CHARS } from "./limits.ts";
 
 export type MessageDeps = { db: { db: Db }; bus: Bus };
 
@@ -135,11 +136,23 @@ export const SYSTEM_CARD_TYPES: ReadonlySet<string> = new Set([
   "plan_card",
 ]);
 
-/**
- * Blocks sent by a person (`POST`/`PATCH` a message) or a bot over the Bot API, checked against
- * the schema and against the cards only Perch's own services write (ADR-0174).
- */
-export function parseBlocks(blocks: unknown): MessageBlock[] {
+/** How much there is to read in a value, and to download with it: every text in it, args and all. */
+function charsIn(value: unknown): number {
+  if (typeof value === "string") return value.length;
+  if (typeof value !== "object" || value === null) return 1;
+  let sum = 0;
+  for (const [key, one] of Object.entries(value)) {
+    sum += Array.isArray(value) ? 1 + charsIn(one) : charsIn(one) + key.length;
+  }
+  return sum;
+}
+
+/** A block, without the words every one of its type has. */
+function charsOf({ type: _type, ...block }: MessageBlock): number {
+  return Object.values(block).reduce<number>((sum, one) => sum + charsIn(one), 0);
+}
+
+function readBlocks(blocks: unknown): MessageBlock[] {
   const parsed = messageBlocksSchema.safeParse(blocks);
   if (!parsed.success) throw PerchError.validation("those blocks are not a message");
   if (parsed.data.length === 0) throw PerchError.validation("a message needs something in it");
@@ -149,7 +162,62 @@ export function parseBlocks(blocks: unknown): MessageBlock[] {
       type: card.type,
     });
   }
+  if (parsed.data.reduce((sum, block) => sum + charsOf(block), 0) > MESSAGE_CHARS) {
+    throw PerchError.validation(
+      `a message has at most ${MESSAGE_CHARS} characters, all its blocks together; send more than that as a file`,
+      { max: MESSAGE_CHARS },
+    );
+  }
   return parsed.data;
+}
+
+/** Whether a block says what somebody answered, which is Perch's to write when they do. */
+function saysAnswered(block: MessageBlock): boolean {
+  return (
+    ("state" in block && block.state !== undefined) ||
+    ("decision" in block && block.decision !== undefined)
+  );
+}
+
+const NOT_ANSWERED =
+  "who answered a question, and what, is written by Perch when they do; send the block without it";
+
+/**
+ * Blocks sent by a person (`POST` a message) or a bot over the Bot API, checked against the schema,
+ * against the cards only Perch's own services write (ADR-0174), and against the size every message
+ * has. A question arrives unanswered: the answer has somebody's name on it (ADR-0228).
+ */
+export function parseBlocks(blocks: unknown): MessageBlock[] {
+  const read = readBlocks(blocks);
+  if (read.some(saysAnswered)) throw PerchError.validation(NOT_ANSWERED);
+  return read;
+}
+
+/** The same for an edit, which may send back the answers it read: `keepAnswers` looks at them. */
+export function parseEditedBlocks(blocks: unknown): MessageBlock[] {
+  return readBlocks(blocks);
+}
+
+/**
+ * An edit, with every question in it that was answered as it was when it was: what it asked, too,
+ * because the answer is to those words. An edit may leave such a block out, as it may take the
+ * message down. An answer the message does not have is refused.
+ */
+export function keepAnswers(stored: MessageBlock[], sent: MessageBlock[]): MessageBlock[] {
+  return sent.map((block) => {
+    const was = block.id ? stored.find((one) => one.id === block.id) : undefined;
+    if (was && saysAnswered(was)) return was;
+    if (saysAnswered(block)) throw PerchError.validation(NOT_ANSWERED);
+    return block;
+  });
+}
+
+const CUT = "\n… (cut here: a message has at most 100,000 characters)";
+
+/** What a bot has to say, as much of it as a message has: nobody is there to send it as a file. */
+export function cutToMessage(text: string): string {
+  if (text.length <= MESSAGE_CHARS) return text;
+  return `${text.slice(0, MESSAGE_CHARS - CUT.length)}${CUT}`;
 }
 
 /** Everybody writes in a channel they are in, and nobody writes in one that is archived. */
@@ -340,7 +408,12 @@ export async function edit(
       author: by,
       channels: () => visibleChannelIds(tx, input.channel.workspaceId, input.userId),
     });
-    const row = await rewriteMessageBlocks(tx, input.message.id, () => input.blocks, by);
+    const row = await rewriteMessageBlocks(
+      tx,
+      input.message.id,
+      (now) => keepAnswers(now.blocks, input.blocks),
+      by,
+    );
     if (!row) throw PerchError.conflict("that message is gone");
     return { row, mentions: await noteMentions(tx, row) };
   });

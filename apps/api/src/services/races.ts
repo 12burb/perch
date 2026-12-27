@@ -26,6 +26,7 @@ import type {
   RaceEntrant,
   WorkItem,
 } from "@perch/db";
+import { errorText } from "@perch/db";
 import { execResultSchema, type RunnerLink, worktreeCreateResultSchema } from "@perch/events";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
@@ -258,7 +259,7 @@ export class RaceService {
         // is a result and belongs on the card with the others.
         await finishEntrant(this.db, entrant.id, {
           state: "failed",
-          detail: message(error),
+          detail: errorText(error),
           finishedAt: new Date(),
         });
       }
@@ -472,7 +473,7 @@ export class RaceService {
       const link = await this.linkTo(project, session.userId);
       return (await this.commit(project, link, race, entrant, session.userId)).refused;
     } catch (error) {
-      return message(error);
+      return errorText(error);
     }
   }
 
@@ -552,7 +553,7 @@ export class RaceService {
     try {
       work = await this.commit(project, link, race, entrant, userId);
     } catch (error) {
-      return failed(fell ? session.statusMessage : message(error));
+      return failed(fell ? session.statusMessage : errorText(error));
     }
     if (work.refused) return failed(work.refused);
     const out: EntrantPatch = {
@@ -795,7 +796,8 @@ export class RaceService {
       return;
     }
     const root = await getMessage(this.db, given.threadRootId);
-    if (!root) return;
+    // An item from before its thread was looked at when it was made may name any message there is.
+    if (!root || root.workspaceId !== race.workspaceId) return;
     const card = await postCard(
       this.cards,
       {
@@ -810,10 +812,6 @@ export class RaceService {
     );
     await updateRace(this.db, race.id, { cardMessageId: card.id });
   }
-}
-
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function tail(text: string, max = 2_000): string {

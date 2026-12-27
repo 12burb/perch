@@ -30,6 +30,8 @@ export const busEventPayloads = {
    */
   "invite.created": z.object({ ...ws, inviteId: uuid, role: z.string() }),
   "invite.cancelled": z.object({ ...ws, inviteId: uuid }),
+  /** What somebody is called, or by which name, changed. The instance's: one has a name everywhere. */
+  "user.updated": z.object({ userId: uuid, changes: z.array(z.string()) }),
   "project.created": z.object({ ...ws, projectId: uuid }),
   "project.updated": z.object({ ...ws, projectId: uuid, changes: z.array(z.string()).optional() }),
   "project.deleted": z.object({ ...ws, projectId: uuid }),
@@ -45,6 +47,14 @@ export const busEventPayloads = {
     runnerId: uuid.optional(),
     state: z.enum(["starting", "pulling"]),
   }),
+  /** A machine of somebody's own may connect from here on, with a token only they were shown (ADR-0228). */
+  "runner.token_created": z.object({
+    ...ws,
+    runnerId: uuid,
+    ownerId: uuid,
+    kind: z.enum(["local", "remote"]),
+  }),
+  "runner.removed": z.object({ ...ws, runnerId: uuid }),
   "runner.online": z.object({ workspaceId: uuid.nullable(), runnerId: uuid }),
   "runner.offline": z.object({
     workspaceId: uuid.nullable(),
@@ -119,6 +129,13 @@ export const busEventPayloads = {
     memberType,
     memberId: uuid,
   }),
+  /**
+   * A bot made, changed or taken away (ADR-0228): ids, and the names of what changed. A private bot's
+   * go to its owner's topic, since that there is one is nobody else's to know.
+   */
+  "bot.created": z.object({ ...ws, botId: uuid, level: z.string() }),
+  "bot.updated": z.object({ ...ws, botId: uuid, changes: z.array(z.string()) }),
+  "bot.deleted": z.object({ ...ws, botId: uuid }),
   "bot.installed": z.object({ ...ws, botId: uuid, channelId: uuid }),
   "bot.uninstalled": z.object({ ...ws, botId: uuid, channelId: uuid }),
   /** A bearer that speaks as the bot, minted or revoked (ADR-0221): its id and scopes, never its name. */
@@ -249,6 +266,7 @@ export const busEventPayloads = {
     gitRef: z.string(),
   }),
   "connection.created": z.object({ ...ws, connectionId: uuid, provider: z.string() }),
+  /** A new token, or one that works again after it did not. */
   "connection.refreshed": z.object({ ...ws, connectionId: uuid, provider: z.string() }),
   "connection.revoked": z.object({ ...ws, connectionId: uuid, provider: z.string() }),
   /** Refused by its provider, or run out: somebody has to connect it again. Not one that is only down. */
@@ -271,6 +289,14 @@ export const busEventPayloads = {
     obo: z.boolean().optional(),
   }),
   "connection.grant_removed": z.object({ ...ws, connectionId: uuid, grantId: uuid }),
+  /** A stdio server a project's runner hosts. Not its command, which can have a key in it. */
+  "mcp_server.created": z.object({ ...ws, mcpServerId: uuid, projectId: uuid, name: z.string() }),
+  "mcp_server.deleted": z.object({
+    ...ws,
+    mcpServerId: uuid,
+    projectId: uuid.nullable(),
+    name: z.string(),
+  }),
   /** A deploy asked for from the IDE (spec §5.5; task 2.15); the card in the thread is its record. */
   "deploy.started": z.object({
     ...ws,
@@ -422,6 +448,15 @@ export const busEventPayloads = {
   "inbox.snoozed": z.object({ ...ws, userId: uuid, inboxItemId: uuid }),
   /** Its time has come, and it is in the queue again (ADR-0220). */
   "inbox.returned": z.object({ ...ws, userId: uuid, inboxItemId: uuid }),
+  /**
+   * A policy document was saved. `changes` are its settings, `secrets.scan=false` for one that is a
+   * value, `git.protectedBranches` for a list and `-bots.maxHops` for one that was taken out.
+   */
+  "policy.updated": z.object({
+    ...ws,
+    projectId: uuid.optional(),
+    changes: z.array(z.string()),
+  }),
   "policy.violation": z.object({
     ...ws,
     rule: z.string(),
@@ -449,6 +484,41 @@ export const busEventPayloads = {
     costUsd: z.number().nonnegative(),
     /** The provider did not say, and the tokens are Perch's estimate (ADR-0206). */
     estimated: z.boolean().optional(),
+  }),
+  /** What money is spent with and by (ADR-0228): ids and amounts, never a key or a hint of one. */
+  "virtual_key.created": z.object({
+    ...ws,
+    virtualKeyId: uuid,
+    subjectType: z.string(),
+    subjectId: uuid.optional(),
+    limitUsd: z.number().optional(),
+  }),
+  "virtual_key.revoked": z.object({ ...ws, virtualKeyId: uuid }),
+  "model_profile.created": z.object({
+    ...ws,
+    modelProfileId: uuid,
+    provider: z.string(),
+    modelId: z.string(),
+    defaultFor: z.string().optional(),
+  }),
+  "model_profile.updated": z.object({ ...ws, modelProfileId: uuid, defaultFor: z.string() }),
+  "model_profile.deleted": z.object({ ...ws, modelProfileId: uuid }),
+  "budget.set": z.object({
+    ...ws,
+    budgetId: uuid,
+    subjectType: z.string(),
+    subjectId: uuid,
+    limitUsd: z.number(),
+    period: z.string(),
+    /** What it was, for one that was there. */
+    previousUsd: z.number().optional(),
+  }),
+  "budget.removed": z.object({
+    ...ws,
+    budgetId: uuid,
+    subjectType: z.string(),
+    subjectId: uuid,
+    limitUsd: z.number(),
   }),
   "budget.warning": z.object({
     ...ws,
@@ -493,6 +563,28 @@ export const busEventPayloads = {
     url: z.string().optional(),
     provider: z.string().optional(),
     error: z.string(),
+  }),
+  /**
+   * The instance's own, which belong to no workspace (ADR-0228): the audit log has them, and no topic
+   * does. An api token is its maker's; one that is bound to a workspace is in that one's log.
+   */
+  "api_token.created": z.object({
+    workspaceId: uuid.nullable(),
+    apiTokenId: uuid,
+    scopes: z.array(z.string()),
+    expiresAt: z.string().optional(),
+  }),
+  "api_token.revoked": z.object({ workspaceId: uuid.nullable(), apiTokenId: uuid }),
+  "instance.settings_changed": z.object({
+    setting: z.string(),
+    value: z.number(),
+    previous: z.number(),
+  }),
+  /** `backup` is its directory's name, with the time it was taken at. */
+  "backup.created": z.object({
+    backup: z.string(),
+    rows: z.number().int(),
+    masterKeyIncluded: z.boolean(),
   }),
   "audit.logged": z.object({
     ...ws,

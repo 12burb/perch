@@ -371,7 +371,7 @@ export function registerBrains(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { ws, id } = c.req.valid("param");
     const body = c.req.valid("json");
     await authorize(c, deps, "brains.admin", { type: "workspace", id: ws });
-    const row = await brains.setDefault(ws, id, body.for);
+    const row = await brains.setDefault(ws, id, body.for, actorOf(c));
     if (!row) throw PerchError.notFound("model profile");
     return c.json(toProfile(row, await brains.removed(ws)), 200);
   });
@@ -381,7 +381,7 @@ export function registerBrains(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     await authorize(c, deps, "brains.admin", { type: "workspace", id: ws });
     const row = await brains.profileFor(ws, id);
     if (!row) throw PerchError.notFound("model profile");
-    await brains.removeProfile(row);
+    await brains.removeProfile(row, actorOf(c));
     return c.body(null, 204);
   });
 }

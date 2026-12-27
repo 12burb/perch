@@ -27,6 +27,7 @@ import {
 import type { Logger } from "pino";
 import { z } from "zod";
 import type { ActorContext } from "../auth/authorize.ts";
+import { zeroByteError, zeroByteIn } from "../boundary.ts";
 import { PerchError } from "../errors.ts";
 import { getChannel, listChannelsFor } from "../repos/channels.ts";
 import { findProject } from "../repos/projects.ts";
@@ -193,7 +194,13 @@ export const PERCH_TOOLS: PerchTool[] = [
 /** A tool's arguments, or a refusal that says which of them is wrong and what would be right. */
 function understood<T extends ToolName>(name: T, args: Record<string, unknown>): ArgsOf<T> {
   const read = ARGS[name].safeParse(args);
-  if (read.success) return read.data as ArgsOf<T>;
+  if (read.success) {
+    // The same as a REST route answers (boundary.ts), but for what is looked for and what is said.
+    const { query: _lookedFor, text: _said, ...kept } = read.data as Record<string, unknown>;
+    const field = zeroByteIn(kept);
+    if (field !== null) throw zeroByteError(field);
+    return read.data as ArgsOf<T>;
+  }
   const wrong = read.error.issues.map((issue) => {
     if (issue.code === "unrecognized_keys") {
       return `it does not take ${issue.keys.join(", ")}, only ${Object.keys(ARGS[name].shape).join(", ")}`;
@@ -415,7 +422,14 @@ export class PerchMcpService {
     const named = /^([A-Za-z][\w-]*)-(\d+)$/.exec(ref);
     if (named?.[1] && named[2]) {
       const found = await this.deps.work.byIdentifier(workspaces, named[1], Number(named[2]));
-      if (found) return found;
+      if (found.length > 1) {
+        const each = found.map((one) => `${one.id} (${one.title})`).join(", ");
+        throw PerchError.validation(
+          `${ref} is an item in more than one of your workspaces: say which by its id, ${each}`,
+          { items: found.map((one) => ({ id: one.id, workspace_id: one.workspaceId })) },
+        );
+      }
+      if (found[0]) return found[0];
     }
     throw PerchError.notFound("work item");
   }

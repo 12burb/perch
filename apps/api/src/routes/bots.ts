@@ -763,14 +763,18 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     if (input.visibility === "workspace" && bot.visibility !== "workspace") {
       await authorize(c, deps, "bots.admin", { type: "workspace", id: ws });
     }
-    const updated = await deps.bots.update(bot, {
-      ...(input.name === undefined ? {} : { name: input.name }),
-      ...(input.spec === undefined ? {} : { spec: input.spec }),
-      ...(input.visibility === undefined ? {} : { visibility: input.visibility }),
-      ...(input.budget === undefined ? {} : { budget: input.budget }),
-      ...(input.status === undefined ? {} : { status: input.status }),
-      ...(input.orchestrator === undefined ? {} : { orchestrator: input.orchestrator }),
-    });
+    const updated = await deps.bots.update(
+      bot,
+      {
+        ...(input.name === undefined ? {} : { name: input.name }),
+        ...(input.spec === undefined ? {} : { spec: input.spec }),
+        ...(input.visibility === undefined ? {} : { visibility: input.visibility }),
+        ...(input.budget === undefined ? {} : { budget: input.budget }),
+        ...(input.status === undefined ? {} : { status: input.status }),
+        ...(input.orchestrator === undefined ? {} : { orchestrator: input.orchestrator }),
+      },
+      actorOf(c),
+    );
     return c.json(await body(updated, await roomsOf(ws, currentUser(c).id)), 200);
   });
 

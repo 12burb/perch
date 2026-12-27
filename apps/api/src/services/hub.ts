@@ -290,7 +290,7 @@ async function installSkill(
   }
   // Everything the bot had, plus the one skill: a skill is an addition, never a replacement.
   const spec = botSpecSchema.parse({ ...bot.spec, skills: [...skills, skill] });
-  await deps.bots.update(bot, { spec });
+  await deps.bots.update(bot, { spec }, input.by);
   return {
     item,
     installed: true,

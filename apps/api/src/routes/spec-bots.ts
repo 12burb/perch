@@ -6,7 +6,7 @@
  * runner to read it on.
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
-import { authorize } from "../auth/authorize.ts";
+import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
@@ -51,6 +51,6 @@ export function registerSpecBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     if (!project) throw PerchError.notFound("project");
     const user = currentUser(c);
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
-    return c.json(await deps.specBots.sync(link, project, user.id), 200);
+    return c.json(await deps.specBots.sync(link, project, user.id, actorOf(c)), 200);
   });
 }

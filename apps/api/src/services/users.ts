@@ -1,4 +1,6 @@
+import type { Bus } from "@perch/bus";
 import type { Db, User } from "@perch/db";
+import type { ActorContext } from "../auth/authorize.ts";
 import { isHandleTaken, PerchError } from "../errors.ts";
 import { botByHandle } from "../repos/bots.ts";
 import {
@@ -75,9 +77,10 @@ export async function ensureProfile(
 }
 
 export async function updateProfile(
-  db: Db,
+  { db, bus }: { db: Db; bus: Bus },
   user: User,
   patch: { name?: string; handle?: string; locale?: string; tz?: string },
+  by: ActorContext,
 ): Promise<User> {
   if (patch.handle !== undefined && patch.handle !== user.handle) {
     if (!HANDLE_PATTERN.test(patch.handle)) {
@@ -91,5 +94,18 @@ export async function updateProfile(
     throw isHandleTaken(error) ? PerchError.conflict("handle is taken") : error;
   });
   if (!updated) throw PerchError.notFound("user");
+  const fields = ["name", "handle", "locale", "tz"] as const;
+  const changes = fields.filter((one) => updated[one] !== user[one]);
+  if (changes.length > 0) await profileChanged(bus, user.id, changes, by);
   return updated;
+}
+
+/** What somebody is called is another name now, which is told to them alone. */
+export async function profileChanged(
+  bus: Bus,
+  userId: string,
+  changes: string[],
+  by: ActorContext,
+): Promise<void> {
+  await bus.publish("user.updated", { userId, changes }, { ...by, topics: [`inbox:${userId}`] });
 }

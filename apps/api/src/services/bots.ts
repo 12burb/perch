@@ -11,6 +11,7 @@
  * as a message that fills in rather than a response somebody waited for.
  */
 
+import { isDeepStrictEqual } from "node:util";
 import type { Span } from "@opentelemetry/api";
 import {
   type AttachedServer,
@@ -70,9 +71,10 @@ import type {
   ModelProfile,
   ThreadFactValue,
 } from "@perch/db";
-import { newId } from "@perch/db";
+import { errorText, newId } from "@perch/db";
 import type { ModelMessage } from "@perch/gateway";
 import { abortableSleep, type Queue } from "@perch/jobs";
+import type { PolicyDecision } from "@perch/policy";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { isHandleTaken, PerchError } from "../errors.ts";
@@ -137,7 +139,7 @@ import type { ConnectionsService } from "./connections.ts";
 import { tellResolved } from "./inbox.ts";
 import type { LocalMcpService } from "./local-mcp.ts";
 import type { McpGateway } from "./mcp.ts";
-import { noteMentions, requireWriteable, spokenBlocks } from "./messages.ts";
+import { cutToMessage, noteMentions, requireWriteable, spokenBlocks } from "./messages.ts";
 import type { ModelGatewayService } from "./model-gateway.ts";
 import { exactly, MOST_ASKED, settleCard } from "./permission-cards.ts";
 import type { PolicyService } from "./policy.ts";
@@ -475,6 +477,40 @@ export async function fetchForBot(
     if (error instanceof OutboundRefused) throw PerchError.validation(error.message);
     throw error;
   }
+}
+
+/** A bot of somebody's own is news to them alone; one the workspace can talk to is news to it. */
+function topicsOf(bot: Pick<Bot, "visibility" | "ownerId" | "workspaceId">): string[] {
+  return [bot.visibility === "private" ? `inbox:${bot.ownerId}` : `ws:${bot.workspaceId}`];
+}
+
+export async function botCreated(bus: Bus, bot: Bot, by: ActorContext): Promise<void> {
+  await bus.publish(
+    "bot.created",
+    { workspaceId: bot.workspaceId, botId: bot.id, level: bot.level },
+    { ...by, topics: topicsOf(bot) },
+  );
+}
+
+/** Says what is different about a bot, by name, when anything is. */
+export async function botUpdated(bus: Bus, was: Bot, bot: Bot, by: ActorContext): Promise<void> {
+  const fields = [
+    "handle",
+    "name",
+    "spec",
+    "code",
+    "visibility",
+    "status",
+    "budget",
+    "orchestrator",
+  ] as const;
+  const changes = fields.filter((one) => !isDeepStrictEqual(bot[one], was[one]));
+  if (changes.length === 0) return;
+  await bus.publish(
+    "bot.updated",
+    { workspaceId: bot.workspaceId, botId: bot.id, changes },
+    { ...by, topics: topicsOf(bot) },
+  );
 }
 
 export class BotsService {
@@ -1149,7 +1185,7 @@ export class BotsService {
       });
       return await answered(wrapResult(connection.provider, call.tool, result), "done");
     } catch (error) {
-      const said = error instanceof Error ? error.message : String(error);
+      const said = errorText(error);
       // As much the provider's words as an answer is.
       const why = untrusted(`${connection.provider}/${call.tool}`, said);
       return await answered(`${call.tool} failed:\n${why}`, "error", said);
@@ -1327,6 +1363,16 @@ export class BotsService {
         return tag.hop;
       }
       if (stopped) return null;
+      // One that a tool tagged was asked before the message was there; this is a handle in an answer. A
+      // reaction to what a bot said tags nobody, and neither does a keyword in it.
+      const named = kind === "message" && event.mentions.includes(bot.handle.toLowerCase());
+      if (message.authorType === "bot" && named) {
+        const rails = await this.mayTag(channel, message.authorId);
+        if (!rails.allow) {
+          await this.post(channel, threadRootId, bot, [{ type: "text", text: rails.reason }]);
+          return null;
+        }
+      }
       const state = await this.chainState(threadRootId, bot, channel);
       const verdict = mayHop(state, from);
       if (!verdict.ok) {
@@ -1344,6 +1390,23 @@ export class BotsService {
       await this.setAsideFor(chain, bot, verdict.leftUsd, shareLeft(state, bot.id));
       return chain;
     });
+  }
+
+  /**
+   * Whether bots talk to each other here at all, which is the workspace's to say (spec §5.7). A no is
+   * in the audit log, under the bot that tried, unless somebody else is asking the same.
+   */
+  private mayTag(channel: Channel, botId: string, quiet = false): Promise<PolicyDecision> {
+    const { policy } = this.deps;
+    const scope = {
+      workspaceId: channel.workspaceId,
+      subject: { type: "bot" as const, id: botId },
+    };
+    const request = {
+      kind: "bot.mention" as const,
+      ...(channel.name ? { channel: channel.name, channelId: channel.id } : {}),
+    };
+    return quiet ? policy.evaluate(scope, request) : policy.check(scope, request, botActor(botId));
   }
 
   /** What a hop is expected to cost its thread, or as much of that as it may. */
@@ -1427,15 +1490,8 @@ export class BotsService {
       card: null,
     });
     if (input.quiet) return none("there is no thread to tag anybody in");
-    // Whether bots talk to each other here at all is the workspace's to say (spec §5.7).
-    const rails = await this.deps.policy.evaluate(
-      { workspaceId: channel.workspaceId },
-      {
-        kind: "bot.mention",
-        ...(channel.name ? { channel: channel.name, channelId: channel.id } : {}),
-      },
-    );
-    if (!rails.allow) return none(rails.reason ?? "not here");
+    const rails = await this.mayTag(channel, bot.id);
+    if (!rails.allow) return none(rails.reason);
     const reached = await this.reached(
       bot,
       channel,
@@ -1903,6 +1959,11 @@ export class BotsService {
         const { hop, mode } = tag.hop;
         return { ok: true, hop, mode, budgetRemaining: tag.leftUsd };
       }
+      if (message.authorType === "bot") {
+        // The native path says so for its own.
+        const rails = await this.mayTag(channel, message.authorId, native);
+        if (!rails.allow) return { ok: false, reason: rails.reason };
+      }
       const state = await this.chainState(threadRootId, bot, channel);
       // Nothing it does is paid for here, so what others have set aside is not in its way.
       const hops = state.hops.map((hop) => ({ ...hop, heldUsd: 0 }));
@@ -2068,6 +2129,7 @@ export class BotsService {
       throw isHandleTaken(error) ? PerchError.conflict("that handle is taken") : error;
     });
     await this.reschedule(bot);
+    await botCreated(this.deps.bus, bot, input.by);
     return bot;
   }
 
@@ -2076,6 +2138,7 @@ export class BotsService {
     values: Partial<
       Pick<Bot, "name" | "spec" | "visibility" | "status" | "budget" | "orchestrator">
     >,
+    by: ActorContext,
   ): Promise<Bot> {
     if (values.spec !== undefined) checkTriggers(values.spec);
     const updated = await updateBot(this.deps.db, bot.id, {
@@ -2084,6 +2147,7 @@ export class BotsService {
     });
     if (!updated) throw PerchError.notFound("bot");
     if (values.spec !== undefined || values.status !== undefined) await this.reschedule(updated);
+    await botUpdated(this.deps.bus, bot, updated, by);
     return updated;
   }
 
@@ -2103,6 +2167,11 @@ export class BotsService {
     const { sessions, items, channels } = await deleteBot(this.deps.db, bot.id, why);
     await tellResolved(this.deps.bus, items, by);
     for (const channelId of channels) await this.saidLeft(bot, channelId, by);
+    await this.deps.bus.publish(
+      "bot.deleted",
+      { workspaceId: bot.workspaceId, botId: bot.id },
+      { ...by, topics: topicsOf(bot) },
+    );
     await this.deps.agents?.ended(sessions, why, by);
   }
 
@@ -2928,7 +2997,9 @@ export class BotsService {
       threadRootId,
       authorType: "bot",
       authorId: bot.id,
-      blocks,
+      blocks: blocks.map((block) =>
+        block.type === "text" ? { ...block, text: cutToMessage(block.text) } : block,
+      ),
     });
     await noteMentions(this.deps.db, message);
     if (askedBy) keepFor(this.askers, message.id, askedBy);
@@ -2965,7 +3036,8 @@ export class BotsService {
     text: string,
     how: "streaming" | "finished" = "streaming",
   ): Promise<Message | null> {
-    const updated = await updateMessageBlocks(this.deps.db, message, [{ type: "text", text }], {
+    const blocks: MessageBlock[] = [{ type: "text", text: cutToMessage(text) }];
+    const updated = await updateMessageBlocks(this.deps.db, message, blocks, {
       type: "bot",
       id: bot.id,
       history: false,

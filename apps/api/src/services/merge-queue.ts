@@ -38,6 +38,7 @@ import type {
   Project,
   WorkItem,
 } from "@perch/db";
+import { errorText } from "@perch/db";
 import {
   execResultSchema,
   gitBranchResultSchema,
@@ -340,7 +341,7 @@ export class MergeQueueService {
         userId,
       );
     } catch (error) {
-      await this.failed(entry, "runner", message(error), by);
+      await this.failed(entry, "runner", errorText(error), by);
       return;
     }
 
@@ -355,7 +356,7 @@ export class MergeQueueService {
       });
       branches = gitBranchResultSchema.parse(raw);
     } catch (error) {
-      await this.failed(entry, "runner", message(error), by);
+      await this.failed(entry, "runner", errorText(error), by);
       return;
     }
     for (const name of [entry.branch, entry.base]) {
@@ -401,7 +402,7 @@ export class MergeQueueService {
     } catch (error) {
       // A runner from before there was such a question lands as it did.
       if (!(error instanceof PerchError && error.details?.reason === "method_not_found")) {
-        await this.failed(entry, "runner", message(error), by);
+        await this.failed(entry, "runner", errorText(error), by);
         return;
       }
     }
@@ -453,7 +454,7 @@ export class MergeQueueService {
       }
       await this.landed(entry, project, result.head ?? "", by);
     } catch (error) {
-      await this.failed(entry, "runner", message(error), by);
+      await this.failed(entry, "runner", errorText(error), by);
     }
   }
 
@@ -500,7 +501,7 @@ export class MergeQueueService {
     try {
       worktree = await this.worktreeOf(link, project, entry, userId);
     } catch (error) {
-      await this.failed(entry, "runner", `its checks could not run: ${message(error)}`, by);
+      await this.failed(entry, "runner", `its checks could not run: ${errorText(error)}`, by);
       return false;
     }
     try {
@@ -535,7 +536,7 @@ export class MergeQueueService {
       });
       return true;
     } catch (error) {
-      await this.failed(entry, "runner", message(error), by);
+      await this.failed(entry, "runner", errorText(error), by);
       return false;
     }
   }
@@ -743,7 +744,8 @@ export class MergeQueueService {
       return;
     }
     const root = await getMessage(this.db, entry.threadRootId);
-    if (!root) return;
+    // An item from before its thread was looked at when it was made may name any message there is.
+    if (!root || root.workspaceId !== entry.workspaceId) return;
     const card = await postCard(
       this.cards,
       {
@@ -758,11 +760,6 @@ export class MergeQueueService {
     );
     await updateEntry(this.db, entry.id, { cardMessageId: card.id });
   }
-}
-
-function message(error: unknown): string {
-  if (error instanceof PerchError) return error.message;
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** Enough of a command's output for a card and a turn, from the end where the failure is. */

@@ -1,5 +1,5 @@
 {
-  "id": "ef520711-41a7-4ad4-89e6-d6d5cf70123f",
+  "id": "5046f001-d95d-4485-812c-88dc57540cbb",
   "prevId": "21d57ab8-4b49-4446-9d11-45ff0e83555c",
   "version": "7",
   "dialect": "postgresql",
@@ -18,7 +18,7 @@
           "name": "workspace_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "actor_type": {
           "name": "actor_type",
@@ -5588,7 +5588,7 @@
       "checkConstraints": {
         "inbox_items_kind_check": {
           "name": "inbox_items_kind_check",
-          "value": "\"inbox_items\".\"kind\" in ('permission', 'preflight', 'pr', 'budget', 'bot_failure', 'chain', 'intake', 'mention', 'reply')"
+          "value": "\"inbox_items\".\"kind\" in ('permission', 'preflight', 'pr', 'budget', 'bot_failure', 'connection', 'chain', 'intake', 'mention', 'reply')"
         },
         "inbox_items_status_check": {
           "name": "inbox_items_status_check",

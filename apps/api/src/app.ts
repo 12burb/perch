@@ -19,8 +19,9 @@ import {
 } from "./auth/edge.ts";
 import { authenticate, requireUser } from "./auth/middleware.ts";
 import { bodyLimit } from "./body-limit.ts";
+import { shapeAndText } from "./boundary.ts";
 import { API_VERSION, type AppEnv, type Deps, SUPPORTED_API_VERSIONS } from "./context.ts";
-import { errorHandler, fromZodError, PerchError } from "./errors.ts";
+import { errorHandler, PerchError } from "./errors.ts";
 import { requestLogger } from "./logging.ts";
 import { registerAdmin } from "./routes/admin.ts";
 import { registerAgents } from "./routes/agents.ts";
@@ -95,15 +96,7 @@ const anonymousLimit = bodyLimit(MAX_ANONYMOUS_BYTES, () =>
 );
 
 export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<AppEnv> {
-  const app = new OpenAPIHono<AppEnv>({
-    defaultHook: (result, c) => {
-      if (!result.success) {
-        const requestId = c.get("requestId") ?? "unknown";
-        const error = fromZodError(result.error, "request");
-        return c.json(error.toBody(requestId), 422);
-      }
-    },
-  });
+  const app = new OpenAPIHono<AppEnv>({ defaultHook: shapeAndText });
 
   app.use("*", requestLogger(deps.log));
   // The edge (ADR-0172): a Host this instance answers to (against DNS rebinding), and the client's

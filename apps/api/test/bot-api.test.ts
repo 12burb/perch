@@ -447,6 +447,24 @@ describe("the Bot API (task 2.19)", () => {
     expect(presses[0]?.values).toEqual({ decision: "approved" });
     expect(presses[0]?.message_id).toBe(asked.message_id);
 
+    // What was answered is not the bot's to say, before or after somebody did.
+    const claimed = {
+      type: "approve_deny" as const,
+      id: "ship",
+      action: "deploy.ship",
+      text: "Delete everything?",
+      decision: "denied" as const,
+    };
+    await expect(bot.chat.postMessage({ channel: channelId, blocks: [claimed] })).rejects.toThrow(
+      "is written by Perch",
+    );
+    await bot.chat.update({ ts: asked.message_id, blocks: [claimed] });
+    const [stored] = await booted.db.db
+      .select()
+      .from(schema.messages)
+      .where(eq(schema.messages.id, asked.message_id));
+    expect(stored?.blocks).toMatchObject([{ text: "Ship it?", decision: "approved" }]);
+
     // And it closes the loop by rewriting what it said, rather than saying it twice.
     const rewritten = await bot.chat.update({
       ts: asked.message_id,
@@ -1196,6 +1214,24 @@ describe("app_mention and the chain rails", () => {
     });
     await Bun.sleep(500);
     expect(two.heard).toHaveLength(1);
+
+    // Where bots do not tag each other, one outside is not told that another named it.
+    const policy = (yaml: string) =>
+      call(`/api/workspaces/${ws}/policy`, { method: "PUT", json: { yaml } });
+    const refused: string[] = [];
+    const stop = booted.bus.subscribe("policy.violation", ({ payload }) => {
+      refused.push(payload.rule);
+    });
+    try {
+      expect((await policy("bots:\n  toBots: false\n")).status).toBe(200);
+      await one.bot.chat.postMessage({ channel: channelId, text: "<@relay-two> a new thread" });
+      await until(refused, 1);
+      expect(refused).toEqual(["bots.toBots"]);
+      expect(two.heard).toHaveLength(1);
+    } finally {
+      stop();
+      await policy("");
+    }
 
     one.bot.disconnect();
     two.bot.disconnect();

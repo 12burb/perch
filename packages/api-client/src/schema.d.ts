@@ -16101,7 +16101,7 @@ export type components = {
             id: string;
             ts: string;
             /** Format: uuid */
-            workspace_id: string;
+            workspace_id: string | null;
             /** @enum {string} */
             actor_type: "user" | "bot" | "system" | "runner";
             /** Format: uuid */
@@ -17662,7 +17662,7 @@ export type components = {
             /** Format: uuid */
             workspace_id: string;
             /** @enum {string} */
-            kind: "permission" | "preflight" | "pr" | "budget" | "bot_failure" | "chain" | "intake" | "mention" | "reply";
+            kind: "permission" | "preflight" | "pr" | "budget" | "bot_failure" | "connection" | "chain" | "intake" | "mention" | "reply";
             ref_type: string;
             ref_id: string;
             /** @enum {string} */

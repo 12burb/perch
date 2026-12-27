@@ -197,7 +197,16 @@ describe("auth (task 0.8)", () => {
 
     // And the same handle asked for by two of them goes to one.
     const both = await Promise.allSettled(
-      made.slice(0, 2).map((user) => updateProfile(db, user, { handle: "samwise" })),
+      made
+        .slice(0, 2)
+        .map((user) =>
+          updateProfile(
+            { db, bus: booted.bus },
+            user,
+            { handle: "samwise" },
+            { actor: { type: "user", id: user.id }, meta: {} },
+          ),
+        ),
     );
     expect(both.map((one) => one.status).sort()).toEqual(["fulfilled", "rejected"]);
     const refused = both.find((one) => one.status === "rejected");

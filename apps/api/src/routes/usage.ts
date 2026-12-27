@@ -6,7 +6,7 @@
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import { BUDGET_PERIODS, BUDGET_SUBJECTS, type Budget } from "@perch/db";
-import { authorize } from "../auth/authorize.ts";
+import { actorOf, authorize } from "../auth/authorize.ts";
 import { requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { USAGE_GROUPS } from "../repos/virtual-keys.ts";
@@ -196,6 +196,7 @@ export function registerUsage(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       limitUsd: body.limit_usd,
       period: body.period,
       ...(body.warn_at === undefined ? {} : { warnAt: body.warn_at }),
+      by: actorOf(c),
     });
     return c.json(await view(ws, row), 200);
   });
@@ -203,7 +204,7 @@ export function registerUsage(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   app.openapi(deleteBudgetRoute, async (c) => {
     const { ws, id } = c.req.valid("param");
     await authorize(c, deps, "brains.admin", { type: "workspace", id: ws });
-    await deps.budgets.remove(ws, id);
+    await deps.budgets.remove(ws, id, actorOf(c));
     return c.body(null, 204);
   });
 }

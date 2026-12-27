@@ -103,6 +103,12 @@ the api makes the one text block it is; a bot sends blocks itself, which is how 
 tool card or a button arrives in the same column as "morning". The blocks a client may send are
 the discriminated union in `packages/db/src/shapes`; anything else is refused before it is stored.
 
+A message has at most 100,000 characters however it is sent: as `text`, or as blocks with everything in
+them that is text counted together, a tool card's output and arguments and a question's options included.
+More is a `422`, for an edit too; send it as a file. What a bot of Perch's own has to say beyond that is
+cut, and says so. A zero byte or half an emoji in a message is kept as `�`; in every other route a zero
+byte is a `422` that names the field it is in.
+
 The cards Perch posts about its own work — `session_card`, `diff_card`, `race_card`,
 `deploy_card`, `queue_card`, `background_card`, `preflight_card`, `plan_card`, `webhook_card` —
 are in the same union but are **not** a client's to send: the transcript draws them as records
@@ -339,6 +345,11 @@ is where the Bot API's socket subscribes; it goes to the bot that posted the blo
 (a block a person posted belongs to no bot). Spec §7.3's HMAC-signed webhook is not built: the socket
 is the one transport (ADR-0176). A bot is told what happened and by whom — never a token, a key, or
 anything it could reach something else with.
+
+Only Perch writes an answer. A block that is sent with `state`, or an `approve_deny` with a `decision`, is
+a `422`: it would put somebody's name to something they never said. An edit may send back the blocks as it
+read them; a question that was answered stays as it was when it was answered, its words included, whatever
+the edit says of it, and may be left out altogether (ADR-0228).
 
 A question is answered once. Whoever gets there first is who it says; a second press is refused
 (409) and the block still reads as the first answer. "First" is decided against the row, which is

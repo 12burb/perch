@@ -20,6 +20,7 @@ export type InboxKind =
   | "pr"
   | "budget"
   | "bot_failure"
+  | "connection"
   | "chain"
   | "intake"
   | "mention"
@@ -60,6 +61,7 @@ const TONE: Record<InboxKind, "accent" | "warning" | "danger" | undefined> = {
   pr: undefined,
   budget: "warning",
   bot_failure: "danger",
+  connection: "warning",
   chain: "warning",
   intake: undefined,
   mention: undefined,

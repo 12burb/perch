@@ -15,9 +15,8 @@ export const auditLog = pgTable(
   "audit_log",
   {
     id: id(),
-    workspaceId: uuid("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
+    /** Null for what belongs to the instance: a setting, a backup, an api token for every workspace. */
+    workspaceId: uuid("workspace_id").references(() => workspaces.id, { onDelete: "cascade" }),
     actorType: text("actor_type").$type<AuditActorType>().notNull(),
     actorId: uuid("actor_id"),
     action: text("action").notNull(),

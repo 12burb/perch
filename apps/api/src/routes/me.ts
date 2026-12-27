@@ -1,5 +1,6 @@
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import { API_TOKEN_SCOPES } from "@perch/db";
+import { actorOf } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import { requireSession, tokenGate } from "../auth/token-gate.ts";
 import type { AppEnv, Deps } from "../context.ts";
@@ -175,7 +176,12 @@ function tokenBody(row: {
   };
 }
 
-export function registerMe(app: OpenAPIHono<AppEnv>, deps: Pick<Deps, "db" | "credentials">): void {
+export function registerMe(
+  app: OpenAPIHono<AppEnv>,
+  deps: Pick<Deps, "db" | "bus" | "credentials">,
+): void {
+  const services = { db: deps.db.db, bus: deps.bus };
+
   app.openapi(getMe, async (c) => {
     const user = currentUser(c);
     return c.json(
@@ -198,7 +204,7 @@ export function registerMe(app: OpenAPIHono<AppEnv>, deps: Pick<Deps, "db" | "cr
     const user = currentUser(c);
     // The profile is the person's across every workspace: a session, or a wide admin token.
     tokenGate(c, "admin", null);
-    const updated = await updateProfile(deps.db.db, user, c.req.valid("json"));
+    const updated = await updateProfile(services, user, c.req.valid("json"), actorOf(c));
     return c.json(
       {
         id: updated.id,
@@ -237,12 +243,13 @@ export function registerMe(app: OpenAPIHono<AppEnv>, deps: Pick<Deps, "db" | "cr
         workspace_id: body.workspace_id,
       });
     }
-    const created = await createApiToken(deps.db.db, {
+    const created = await createApiToken(services, {
       userId: user.id,
       name: body.name,
       scopes: body.scopes,
       workspaceId: body.workspace_id ?? null,
       expiresAt: body.expires_at ? new Date(body.expires_at) : null,
+      by: actorOf(c),
     });
     return c.json({ ...tokenBody(created.row), token: created.token }, 201);
   });
@@ -252,7 +259,7 @@ export function registerMe(app: OpenAPIHono<AppEnv>, deps: Pick<Deps, "db" | "cr
     // Revoking reaches every token the person holds: a session, or a wide admin token.
     tokenGate(c, "admin", null);
     const { id } = c.req.valid("param");
-    await revokeApiToken(deps.db.db, user.id, id);
+    await revokeApiToken(services, user.id, id, actorOf(c));
     deps.credentials.ended("token", id);
     return c.body(null, 204);
   });

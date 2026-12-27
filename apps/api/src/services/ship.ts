@@ -15,6 +15,7 @@
  * reaches the runner's disk or a log line (AGENTS.md §1.6).
  */
 import type { Project } from "@perch/db";
+import { errorText } from "@perch/db";
 import {
   type GitCommitResult,
   gitChangeResultSchema,
@@ -265,7 +266,7 @@ export async function ship(deps: ShipDeps, input: ShipInput): Promise<Shipped> {
   } catch (error) {
     // The work is pushed either way; a provider that would not open the PR is worth saying, not
     // worth losing the branch over.
-    const said = error instanceof Error ? error.message : String(error);
+    const said = errorText(error);
     deps.log.warn({ err: error, projectId: input.project.id }, "a shipped branch got no PR");
     return say(`pushed, but the pull request did not open: ${said}`);
   }

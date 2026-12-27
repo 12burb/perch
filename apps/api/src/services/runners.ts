@@ -5,6 +5,7 @@
  * `perch runner connect` for local ones (task 1.3).
  */
 import type { Db, Runner, RunnerCapabilities, RunnerToken } from "@perch/db";
+import { errorText } from "@perch/db";
 import {
   type ApiToRunnerMethod,
   JSON_RPC_ERRORS,
@@ -155,7 +156,7 @@ export type RunnerView = {
 /** A runner's JSON-RPC refusal as the §7.8 error it means to the caller. */
 export function runnerError(error: unknown): PerchError {
   const code = (error as { code?: unknown } | null)?.code;
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorText(error);
   switch (code) {
     case JSON_RPC_ERRORS.policyViolation:
       return new PerchError("policy_violation", message);

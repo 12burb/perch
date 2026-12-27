@@ -77,7 +77,7 @@ const ADDITIVE_API_TO_RUNNER = [
  * merge.* (ADR-0131), race.* (ADR-0132), agent.stopped (ADR-0136), cycle.* / module.* / view.*
  * (ADR-0144), invite.* (ADR-0199), merge.cancelled (ADR-0202), runner.starting (ADR-0205), inbox.snoozed
  * (ADR-0215), webhook.created|updated|deleted and bot.token_created|token_revoked (ADR-0221),
- * policy.overridden (ADR-0227).
+ * policy.overridden (ADR-0227), and what administers an instance and a workspace (ADR-0228).
  */
 const ADDITIVE_BUS_EVENTS = [
   "inbox.snoozed",
@@ -125,6 +125,28 @@ const ADDITIVE_BUS_EVENTS = [
   "webhook.deleted",
   "bot.token_created",
   "bot.token_revoked",
+  // What money is spent with, what holds whom to what, and who may come in: each is a line in the
+  // audit log, and the ones without a workspace are in the instance's (ADR-0228).
+  "virtual_key.created",
+  "virtual_key.revoked",
+  "model_profile.created",
+  "model_profile.updated",
+  "model_profile.deleted",
+  "budget.set",
+  "budget.removed",
+  "mcp_server.created",
+  "mcp_server.deleted",
+  "policy.updated",
+  "bot.created",
+  "bot.updated",
+  "bot.deleted",
+  "runner.token_created",
+  "runner.removed",
+  "api_token.created",
+  "api_token.revoked",
+  "user.updated",
+  "instance.settings_changed",
+  "backup.created",
 ];
 
 describe("bus event catalog (spec §7.7)", () => {

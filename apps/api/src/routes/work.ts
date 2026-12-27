@@ -545,7 +545,7 @@ export function registerWork(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     let threadRootId: string | undefined;
     if (body.thread_root_id) {
       const said = await getMessage(deps.db.db, body.thread_root_id);
-      if (!said) throw PerchError.notFound("message");
+      if (!said || said.deletedAt) throw PerchError.notFound("message");
       await channelFor(deps, ws, said.channelId, currentUser(c).id);
       threadRootId = said.threadRootId ?? said.id;
     }

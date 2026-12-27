@@ -136,6 +136,10 @@ Three rules hold everywhere:
   (`session_card`, `diff_card`, `race_card`, `deploy_card`, `queue_card`, `background_card`,
   `preflight_card`, `plan_card`, `webhook_card`) are written only by the service that did the work,
   and `chat.postMessage`/`chat.update` answer `422` for them (ADR-0174).
+- **A bot asks, and Perch writes the answer.** A block sent with `state` or `decision` is a `422`. In a
+  `chat.update` a question somebody has answered stays as it was answered; leave it out to replace it with
+  words (ADR-0228).
+- **A message has at most 100,000 characters**, as `text` or in all its blocks together. More is a `422`.
 
 A message in `conversations.history` or `conversations.replies` says who wrote it: `author_type`
 (`user`, `bot` or `system`) and `author_id`. A `system` one is a card Perch posted, for a webhook

@@ -6,7 +6,9 @@ import { PerchBot } from "@perch/bot-sdk";
 import { schema } from "@perch/db";
 import { echoScript, FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { enqueue } from "../src/repos/merge.ts";
 import { insertRace } from "../src/repos/races.ts";
 import { sessionsForWorkItem } from "../src/repos/sessions.ts";
 import { claimWorkItem, insertWorkItem, listIntake, updateWorkItem } from "../src/repos/work.ts";
@@ -239,6 +241,139 @@ describe("work items and the board (task 3.13)", () => {
     // Urgent first: priority 1 beats the one with none, whichever was made first.
     expect(board.body.items[0]?.id).toBe(itemId);
   }, 60_000);
+
+  test("an item hangs on a thread its maker can open, and is for somebody who is here", async () => {
+    const stamp = Date.now();
+    const paige = await fetch(`${base}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({
+        name: "Paige",
+        email: `paige-work-${stamp}@perch.test`,
+        password: "correct horse battery staple",
+      }),
+    });
+    const robins = cookie;
+    const theirs = cookiesFrom(paige);
+    const invite = (await call(`/api/workspaces/${ws}/invites`, {
+      method: "POST",
+      json: { email: `paige-work-${stamp}@perch.test`, role: "member" },
+    })) as { body: { accept_url: string } };
+    const token = invite.body.accept_url.split("/invite/")[1] ?? "";
+    cookie = theirs;
+    let paigeId = "";
+    const said: string[] = [];
+    let elsewhere = "";
+    try {
+      expect((await call(`/api/invites/${token}/accept`, { method: "POST" })).status).toBe(200);
+      paigeId = ((await call("/api/me")) as { body: { id: string } }).body.id;
+      elsewhere = (
+        (await call("/api/workspaces", { method: "POST", json: { name: "Paige's" } })) as {
+          body: { id: string };
+        }
+      ).body.id;
+      // One message in a private channel of this workspace, one in a workspace of Paige's own.
+      for (const at of [ws, elsewhere]) {
+        const room = (await call(`/api/workspaces/${at}/channels`, {
+          method: "POST",
+          json: { type: "private", name: `private-${stamp}` },
+        })) as { body: { id: string } };
+        const message = (await call(`/api/workspaces/${at}/channels/${room.body.id}/messages`, {
+          method: "POST",
+          json: { text: "between us" },
+        })) as { body: { id: string } };
+        said.push(message.body.id);
+      }
+    } finally {
+      cookie = robins;
+    }
+    const items = `/api/workspaces/${ws}/projects/${project}/work-items`;
+    const make = (json: Record<string, unknown>) =>
+      call(items, { method: "POST", json: { title: "Listening in", ...json } });
+    for (const thread_root_id of said) expect((await make({ thread_root_id })).status).toBe(404);
+    // Nor on one that was taken down.
+    const gone = (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, {
+      method: "POST",
+      json: { text: "never mind" },
+    })) as { body: { id: string } };
+    await call(`/api/workspaces/${ws}/messages/${gone.body.id}`, { method: "DELETE" });
+    expect((await make({ thread_root_id: gone.body.id })).status).toBe(404);
+
+    // For a member, or a bot of this workspace: not a stranger, and not a person said to be a bot.
+    const nobodies = [
+      { type: "user", id: crypto.randomUUID() },
+      { type: "bot", id: paigeId },
+      { type: "user", id: botId },
+    ];
+    for (const assignee of nobodies) {
+      expect((await make({ assignee })).status).toBe(404);
+      const patched = await call(`/api/work-items/${itemId}`, {
+        method: "PATCH",
+        json: { assignee, title: "Renamed on the way" },
+      });
+      expect(patched.status).toBe(404);
+    }
+    expect((await itemNow(itemId)).title).toBe("Fix the login redirect");
+    const hers = (await make({ assignee: { type: "user", id: paigeId } })) as {
+      status: number;
+      body: Item;
+    };
+    expect(hers.status).toBe(201);
+    expect(hers.body.assignee_id).toBe(paigeId);
+
+    // A race or a branch from before the thread was looked at says nothing in another workspace.
+    const [, foreign = ""] = said;
+    const values = { workspaceId: ws, projectId: project, threadRootId: foreign };
+    const race = await insertRace(booted.db.db, { ...values, prompt: "ring it" });
+    expect((await call(`/api/races/${race.id}/cancel`, { method: "POST" })).status).toBe(200);
+    const entry = await enqueue(booted.db.db, { ...values, branch: "perch/words", base: "main" });
+    const queue = `/api/workspaces/${ws}/projects/${project}/merge-queue`;
+    expect((await call(`${queue}/${entry.id}`, { method: "DELETE" })).status).toBeLessThan(300);
+    const [root] = await booted.db.db
+      .select()
+      .from(schema.messages)
+      .where(eq(schema.messages.id, foreign));
+    expect(root?.replyCount).toBe(0);
+
+    const all = (await call(items)) as { body: { items: Item[] } };
+    for (const one of all.body.items.filter((item) => item.title === "Listening in")) {
+      await booted.db.db.delete(schema.workItems).where(eq(schema.workItems.id, one.id));
+    }
+  }, 60_000);
+
+  test("a zero byte is refused where it was written, and replaced in what Perch writes itself", async () => {
+    const items = `/api/workspaces/${ws}/projects/${project}/work-items`;
+    const send = (path: string, method: string, json: unknown) => call(path, { method, json });
+    const inTitle = await send(items, "POST", { title: "cut \u0000 here" });
+    expect(inTitle.status).toBe(422);
+    expect(inTitle.text).toContain("title has a zero byte in it");
+    const inText = await send(items, "POST", { title: "fine", description: "GIF89a\u0000" });
+    expect(inText.status).toBe(422);
+    expect(inText.text).toContain("description has a zero byte in it");
+    const patched = await send(`/api/work-items/${itemId}`, "PATCH", { labels: ["a\u0000"] });
+    expect(patched.status).toBe(422);
+    const cycles = `/api/workspaces/${ws}/projects/${project}/cycles`;
+    const cycle = await send(cycles, "POST", {
+      name: "wk\u0000",
+      starts_on: "2026-01-05",
+      ends_on: "2026-01-09",
+    });
+    expect(cycle.status).toBe(422);
+    expect(cycle.text).toContain("name has a zero byte in it");
+    // In an address as well, where it is no name of anything.
+    expect((await call(`/api/workspaces/${ws}/projects/a%00b`)).status).toBe(422);
+    // A provider's words, or a bot's: nobody is there to be told.
+    const own = await insertWorkItem(booted.db.db, {
+      workspaceId: ws,
+      projectId: project,
+      title: "from a hook \u0000",
+      source: "bot",
+    });
+    expect(own.title).toBe("from a hook \ufffd");
+    const renamed = await updateWorkItem(booted.db.db, own.id, { title: "again \u0000" });
+    expect(renamed?.title).toBe("again \ufffd");
+    await booted.db.db.delete(schema.workItems).where(eq(schema.workItems.id, own.id));
+  });
 
   test("the board and the intake inbox run from urgent to low, and unset comes last", async () => {
     const made = (await call(`/api/workspaces/${ws}/projects`, {

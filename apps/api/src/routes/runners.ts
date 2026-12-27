@@ -5,7 +5,7 @@
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import { portsListResultSchema } from "@perch/events";
-import { authorize } from "../auth/authorize.ts";
+import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
@@ -181,6 +181,11 @@ export function registerRunners(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       name: body.name,
       kind: body.kind,
     });
+    await deps.bus.publish(
+      "runner.token_created",
+      { workspaceId: ws, runnerId: runner.id, ownerId: user.id, kind: body.kind ?? "local" },
+      actorOf(c),
+    );
     const [view] = (await listRunnersForWorkspace(deps.db.db, deps.runners, ws)).filter(
       (r) => r.id === runner.id,
     );
@@ -212,7 +217,13 @@ export function registerRunners(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     } else {
       await authorize(c, deps, "runners.remove", { type: "workspace", id: ws });
     }
-    await removeRunner(deps.db.db, deps.runners, runner.id);
+    if (await removeRunner(deps.db.db, deps.runners, runner.id)) {
+      await deps.bus.publish(
+        "runner.removed",
+        { workspaceId: ws, runnerId: runner.id },
+        actorOf(c),
+      );
+    }
     return c.body(null, 204);
   });
 }

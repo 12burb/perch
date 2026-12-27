@@ -1077,7 +1077,7 @@ separate, later concept and is not modelled as a workspace role.
 
 ## ADR-0052: The audit log is an in-process bus subscriber with a workspace-scoped read endpoint
 
-- Status: accepted
+- Status: accepted; amended by ADR-0228 (what belongs to no workspace is in the log too)
 - Date: 2026-09-13
 - Task: 0.9
 
@@ -3124,7 +3124,7 @@ search that finds nothing saying so.
 
 ## ADR-0095: An answer lives in the block, and reaches a bot off the bus
 
-- Status: accepted
+- Status: accepted; amended by ADR-0228 (only Perch writes an answer, and an edit keeps it)
 - Date: 2026-09-15
 - Task: 2.5
 
@@ -7104,7 +7104,7 @@ batch reuses the guard for `http_fetch`, and those call sites should adopt it to
 
 ## ADR-0174: Perch's cards are Perch's to post, a message is changed against the row, and a bookmark is read through today's access
 
-**Status:** accepted; amended by ADR-0227 (what a deploy's card is refreshed through) · **Task:** code review, batch chat-messages · **Spec:** §5.2, §5.3, §5.7, §6, §7.1, §7.3, §9.1
+**Status:** accepted; amended by ADR-0227 (what a deploy's card is refreshed through) and ADR-0228 (answers, and how long a message is) · **Task:** code review, batch chat-messages · **Spec:** §5.2, §5.3, §5.7, §6, §7.1, §7.3, §9.1
 
 Eleven issues from the code review (fourteen finding ids) about messages. Four decisions cover them.
 
@@ -9465,7 +9465,7 @@ Postgres too; `apps/web/test/ws.test.ts` and `home.test.tsx`.
 
 ## ADR-0221: A provider's secret goes in as it is, an event goes out signed, and a file is there while a message has it
 
-**Status:** accepted; amends ADR-0093, ADR-0094, ADR-0119 and ADR-0143 · **Task:** review, webhooks and files · **Spec:** §1, §3.5, §5.2, §5.4, §6 (`outbound_webhooks`, `files`), §7.1, §7.3, §7.7, §7.8, ADR-0112, ADR-0133, ADR-0173
+**Status:** accepted; amends ADR-0093, ADR-0094, ADR-0119 and ADR-0143; amended by ADR-0228 (which changes have an event) · **Task:** review, webhooks and files · **Spec:** §1, §3.5, §5.2, §5.4, §6 (`outbound_webhooks`, `files`), §7.1, §7.3, §7.7, §7.8, ADR-0112, ADR-0133, ADR-0173
 
 **Context.** ADR-0143 took every provider without a key pair for one that accepts a secret of Perch's.
 Most make their own and only show it, so endpoints for Stripe, Slack, Clerk, Vercel, Linear, Sentry and
@@ -9556,7 +9556,7 @@ what was waiting. Following redirects: the event would go where nobody sent it.
 
 ## ADR-0222: A connection's state is what the provider said, its owner's is theirs alone, and a key that opens nothing starts nothing
 
-**Status:** accepted; amends ADR-0009, ADR-0082, ADR-0105, ADR-0127, ADR-0150 and ADR-0173, extends ADR-0198 and ADR-0199 · **Task:** code review, connections and vault · **Spec:** §1.6, §3.5, §5.3, §5.5, §6 (`connections`), §7.1, §7.7, §8
+**Status:** accepted; amends ADR-0009, ADR-0082, ADR-0105, ADR-0127, ADR-0150 and ADR-0173, extends ADR-0198 and ADR-0199; amended by ADR-0228 (the inbox says when to connect again) · **Task:** code review, connections and vault · **Spec:** §1.6, §3.5, §5.3, §5.5, §6 (`connections`), §7.1, §7.7, §8
 
 **Context.** A connection had two states that matter, and any trouble at all led to the second: a provider
 that was down for a minute, a test that asked the wrong server, a GitHub App whose tokens speak as no user.
@@ -10020,6 +10020,73 @@ runners have older ones. Making `deploys.create` an action of the role matrix: a
 **Evidence.** `packages/policy/test/document.test.ts` and `secrets.test.ts`; `apps/runner/test/git.test.ts` and
 `policy.test.ts`; `apps/api/test/policy.test.ts`, `git-panel.test.ts` and `deploys.test.ts`;
 `apps/web/test/git-refresh.test.ts` and `repo-address.test.tsx`.
+
+## ADR-0228: Who changed what is in the log whatever it was, and an answer has only the name of who gave it
+
+**Status:** accepted; amends ADR-0052, ADR-0095, ADR-0174, ADR-0221 and ADR-0222 · **Task:** code review, audit and messages · **Spec:** §1.6, §5.2, §5.4, §5.7, §6 (`audit_log`, `inbox_items`), §7.1, §7.7, §9.1
+
+**Context.** docs/audit.md said that nothing happens without being recorded. Keys, brains, budgets, MCP
+servers, policies, api tokens, bots, the retention and backups were changed without an event, so the
+question an audit log is opened for ("who raised that?") had no answer. In messages, two promises were kept
+at one door and not at the others: how large one may be, and that an answer is Perch's to write down.
+
+**Decision.**
+
+- **Every route that changes something names its events, and a test holds the list.** `audit.test.ts` has each
+  route of the OpenAPI document that is not a `GET`, with what it publishes, or why it is silent. A route that
+  is not on it fails. The list is written by hand: what a route publishes cannot be read off its source
+  without a type checker, and TypeScript 7 has no API for one. The changes that administer something are made
+  over HTTP and their rows are looked at.
+- **What belongs to no workspace is in the log without one.** `audit_log.workspace_id` may be null, for a
+  setting of the instance, a backup, somebody's profile, and an api token that is good everywhere. Only the
+  instance's own page shows these. No socket hears `instance.*` or `backup.*`, and there is no
+  `audit.logged` for them, which is a workspace's event.
+- **An event says as much as whoever hears it may know.** A workspace's topic gets ids, amounts and names of
+  settings; not the name of a key, a hint of it, or the command of an MCP server, whose arguments can be
+  a token. A private bot, an api token and a profile go to their owner's topic. `audit.logged` goes to those
+  who may read the log (ADR-0220), and there is none for what only its owner was told of.
+- **A policy's event has the settings that changed**, with the value where it is one (`secrets.scan=false`).
+  The document is there for every member to read, but only as it is now.
+- **Whoever changed the retention is not pruned.** It is the reason the rest is gone.
+- **Refusals of the bot rails are violations of the bot that tried.** A handle in an answer is a tag as the
+  `mention` tool is one, and `bots.toBots` and `bots.channels` are asked about both; only the tool was.
+- **A connection that has to be connected again is in its owner's inbox**, a new kind, `connection`, until it
+  works or is gone.
+- **A message has 100,000 characters, all its blocks together.** Counted is what is text in it, arguments of a
+  tool card included, and not the JSON, so that the same words are as long as `text` and as a block.
+- **An answered question stays as it was.** An edit gets its own words for everything else. The answer was
+  given to those words, so they stay with it; what an author can always do is take the block out.
+- **A zero byte is refused at the boundary**, by what every route's schema has read, with the name of the
+  field; it was a 500. What Perch writes itself is replaced (`storable`), since nobody is there to be told.
+  Four things have a rule of their own: a message is said with the byte replaced, as it was before, since it
+  is what somebody pasted or a bot's tool printed and one that waits in an outbox could never be sent; what
+  somebody looks for has it taken out, a project's file may have it, an environment variable is refused by
+  its own name.
+- **An error's words come from `errorText`**, wherever a route or a service keeps or repeats them.
+
+**Rejected.** A table of its own for what belongs to the instance: two logs to read for one question. Naming a
+workspace of the admin's for it: it would be wrong, and show it to people it is not for. Cutting a message
+that is too long: somebody would find out later. Letting an edit drop an answer from a block it keeps:
+that is the same as asking again under an answer somebody remembers giving. Taking the event of a change from
+the database's own log: it knows no actor.
+
+**Not built.**
+
+- An open settings page does not listen for these events. It shows somebody else's change when it is opened
+  or comes back into view.
+- Renaming a session, and which of somebody's devices ring, publish nothing. Signing in, a new password and
+  passkeys are better-auth's and are in no audit log.
+- The instance's page is the API's (`GET /api/admin/audit`); the app shows a workspace's.
+- A connection's inbox line is not sent to the phone.
+
+**Spec deviations.** Additive to §7.7: `virtual_key.created|revoked`, `model_profile.created|updated|deleted`,
+`budget.set|removed`, `mcp_server.created|deleted`, `policy.updated`, `bot.created|updated|deleted`,
+`runner.token_created|removed`, `api_token.created|revoked`, `user.updated`, `instance.settings_changed`,
+`backup.created`. §6: `audit_log.workspace_id` is nullable, and `inbox_items.kind` has `connection`.
+
+**Evidence.** `apps/api/test/audit.test.ts`, `connections-oauth.test.ts`, `chains.test.ts`, `bot-api.test.ts`,
+`messages.test.ts`, `interactions.test.ts`, `work.test.ts`, `perch-mcp.test.ts`, `projects-api.test.ts` and
+`logging.test.ts`; `packages/events/test/events.test.ts`.
 
 ## ADR-0229: The app may be larger, its first paint may not
 

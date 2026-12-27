@@ -241,6 +241,11 @@ export function registerPullRequests(app: OpenAPIHono<AppEnv>, deps: Deps): void
       number,
       { verdict: body.verdict, ...(body.body ? { body: body.body } : {}) },
     );
+    await deps.bus.publish(
+      "project.updated",
+      { workspaceId: ws, projectId: project.id, changes: [`review:${number}:${body.verdict}`] },
+      actorOf(c),
+    );
     return c.json(done, 201);
   });
 

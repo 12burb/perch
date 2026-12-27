@@ -3,14 +3,18 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Writable } from "node:stream";
-import type { ConnectionMetadata } from "@perch/db";
+import { type ConnectionMetadata, schema } from "@perch/db";
 import type { BusEvent } from "@perch/events";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { createLogger, silentLogger } from "../src/logging.ts";
 import { getConnection, insertConnection } from "../src/repos/connections.ts";
+import { listItems } from "../src/repos/inbox.ts";
+import { insertOutboundWebhook } from "../src/repos/outbound-webhooks.ts";
 import { insertMembership } from "../src/repos/workspaces.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { ConnectionsService } from "../src/services/connections.ts";
+import { OUTBOUND_QUEUE } from "../src/services/outbound-webhooks.ts";
 import { removeMember } from "../src/services/workspaces.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { generateAppKey } from "./fixtures/github.ts";
@@ -874,6 +878,14 @@ describe("a connection's state is what the provider said", () => {
       });
     const shared = await add("workspace");
     const own = await add("user");
+    const { db } = booted.db;
+    const endpoint = await insertOutboundWebhook(db, {
+      workspaceId: ws,
+      url: "https://hooks.example.com/perch",
+      events: ["connection.failed"],
+      ciphertext: new Uint8Array([1]),
+      createdBy: userId,
+    });
     const ask = async (id: string, now: () => Response) => {
       answer = now;
       await service.test(await read(id)).catch(() => undefined);
@@ -907,6 +919,32 @@ describe("a connection's state is what the provider said", () => {
         topics: [`inbox:${userId}`],
       },
     ]);
+    // Once in the audit log for each, once for the endpoint that asked, and that only of the shared one.
+    const logged = await db
+      .select()
+      .from(schema.auditLog)
+      .where(eq(schema.auditLog.action, "connection.failed"));
+    expect(
+      logged.map((one) => one.targetId).filter((id) => heard.some((one) => one.id === id)),
+    ).toEqual(heard.map((one) => one.id));
+    const sent = await db.select().from(schema.jobs).where(eq(schema.jobs.queue, OUTBOUND_QUEUE));
+    const events = sent.map((job) => job.payload as { webhookId: string; event: BusEvent });
+    expect(events.filter((one) => one.webhookId === endpoint.id).map((one) => one.event)).toEqual([
+      expect.objectContaining({
+        type: "connection.failed",
+        payload: { workspaceId: ws, connectionId: shared.id, provider: "github", error: refused },
+      }),
+    ]);
+    // Whoever connected it finds it in their inbox, until it works again.
+    const waiting = async () =>
+      (await listItems(db, userId, { kinds: ["connection"] }))
+        .map((item) => item.refId)
+        .filter((id) => heard.some((one) => one.id === id));
+    expect(await waiting()).toEqual([ran.id, own.id, shared.id]);
+    await ask(shared.id, () => Response.json({ login: "ada" }));
+    expect((await read(shared.id)).status).toBe("active");
+    expect(await waiting()).toEqual([ran.id, own.id]);
+    await db.delete(schema.outboundWebhooks).where(eq(schema.outboundWebhooks.id, endpoint.id));
   }, 30_000);
 
   /** An MCP server that takes one token, and a REST API that takes none of its tokens. */
@@ -1022,7 +1060,10 @@ describe("a connection's state is what the provider said", () => {
     expect(await remove()).toBe(204);
     expect(await listed()).toEqual([]);
     expect(await remove()).toBe(404);
-    expect(told).toEqual(Array.from({ length: 4 }, () => ["oauth_clients"]));
+    expect(told).toEqual([
+      ...Array.from({ length: 3 }, () => ["oauth_clients", "oauth_clients:jira"]),
+      ["oauth_clients", "oauth_clients:-jira"],
+    ]);
     stop();
   }, 30_000);
 
