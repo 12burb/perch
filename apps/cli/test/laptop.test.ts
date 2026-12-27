@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -437,6 +437,98 @@ describe("laptop mode (task 0.14)", () => {
       rmSync(restored, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   }, 120_000);
+
+  test("a restore that fails leaves everything as it was, and one that works keeps the old key", async () => {
+    const there = mkdtempSync(join(tmpdir(), "perch-replaced-"));
+    const layout = laptopLayout(there);
+    const backup = join(dataDir, "backup-with-key");
+    const now = spyOn(Date, "now");
+    try {
+      await createBackup(dataDir, backup, { includeKey: true });
+      const other = generateMasterKey();
+      const workspaces = async () => {
+        const handle = await createDb({ url: layout.databaseUrl });
+        try {
+          return (await handle.db.select().from(schema.workspaces)).map((one) => one.slug);
+        } finally {
+          await handle.close();
+        }
+      };
+      const handle = await createDb({ url: layout.databaseUrl });
+      await handle.migrate();
+      await handle.db.insert(schema.workspaces).values({ name: "Here", slug: "here" });
+      await handle.close();
+      mkdirSync(layout.files);
+      writeFileSync(join(layout.files, "mine.txt"), "mine");
+      writeFileSync(layout.masterKey, `${other}\n`);
+      const asItWas = async () => {
+        expect(await workspaces()).toEqual(["here"]);
+        expect(readdirSync(layout.files)).toEqual(["mine.txt"]);
+        expect(readFileSync(layout.masterKey, "utf8").trim()).toBe(other);
+      };
+
+      // The last step fails, with the database and the files already in their places: the name the old
+      // key is to be kept under is taken by a directory.
+      const stamp = Date.now();
+      const inTheWay = `${layout.masterKey}.old-${stamp}`;
+      mkdirSync(join(inTheWay, "something"), { recursive: true });
+      now.mockReturnValue(stamp);
+      await expect(restoreBackup(backup, there, { force: true })).rejects.toThrow();
+      now.mockRestore();
+      rmSync(inTheWay, { recursive: true });
+      await asItWas();
+      const names = () =>
+        readdirSync(there)
+          .filter((name) => name !== "perch.flock")
+          .sort();
+      expect(names()).toEqual(["data", "files", "master.key"]);
+
+      const outcome = await restoreBackup(backup, there, { force: true });
+      expect(await workspaces()).toEqual([]);
+      expect(readFileSync(layout.masterKey, "utf8")).toBe(
+        readFileSync(join(backup, "master.key"), "utf8"),
+      );
+      // Nothing else opens the backups this directory has made so far.
+      expect(readFileSync(outcome.oldKey ?? "", "utf8").trim()).toBe(other);
+      expect(names()).toHaveLength(4);
+      if (process.platform !== "win32") {
+        expect(statSync(layout.masterKey).mode & 0o777).toBe(0o600);
+      }
+      // With the same key again there is no other to keep.
+      expect((await restoreBackup(backup, there, { force: true })).oldKey).toBeNull();
+    } finally {
+      now.mockRestore();
+      for (const dir of [there, backup]) {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      }
+    }
+  }, 120_000);
+
+  test("looking at a directory with no database makes none, so a backup restores into it", async () => {
+    const fresh = mkdtempSync(join(tmpdir(), "perch-fresh-"));
+    const backup = join(dataDir, "backup-for-fresh");
+    try {
+      const checks = await collectChecks({ dataDir: fresh, port: 0, host: "127.0.0.1" });
+      expect(checks.find((c) => c.name === "database (PGlite)")).toMatchObject({
+        ok: true,
+        detail: "not made yet (perch dev makes it on first run)",
+      });
+      expect(existsSync(laptopLayout(fresh).pglite)).toBe(false);
+      await createBackup(dataDir, backup);
+      await restoreBackup(backup, fresh);
+      const error = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        expect(await main(["doctor", "--data-dir", fresh, "--port", "abc"])).toBe(2);
+        expect(error.mock.calls).toEqual([["bad port: abc"]]);
+      } finally {
+        error.mockRestore();
+      }
+    } finally {
+      for (const dir of [fresh, backup]) {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      }
+    }
+  }, 90_000);
 
   test("a laptop backup restores into a team instance, and a team backup into laptop mode", async () => {
     // The README's promise: `perch backup` carries a laptop into the compose stack and back.

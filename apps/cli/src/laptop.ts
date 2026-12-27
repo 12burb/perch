@@ -64,7 +64,7 @@ export type Laptop = {
 
 /** A port from a flag or the environment; null when it is not a port. */
 export function laptopPort(value: string | number | undefined): number | null {
-  const port = Number(value ?? process.env.PORT ?? 3000);
+  const port = Number(value ?? (process.env.PORT || 3000));
   return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : null;
 }
 
