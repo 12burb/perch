@@ -424,8 +424,8 @@ triggers:
     match: stripe:invoice.payment_failed
 ```
 
-What follows the first colon is the event as the provider calls it, so Jira's is
-`jira:jira:issue_updated`.
+What follows the first colon is the event as the provider calls it. Jira's own names begin with `jira:`, so
+`jira:issue_updated` is enough for those.
 
 The bot answers in the card's own thread, so what it says sits under what happened.
 
