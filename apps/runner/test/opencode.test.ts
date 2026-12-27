@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -74,7 +75,9 @@ function open(id: string, extra: Partial<Parameters<SessionManager["create"]>[0]
 }
 
 beforeAll(() => {
-  root = mkdtempSync(join(tmpdir(), "perch-opencode-"));
+  // By its own name: macOS reaches its temporary directory through a link, and a path that goes that
+  // way is outside of the project to OpenCode, which asks before it writes there.
+  root = realpathSync(mkdtempSync(join(tmpdir(), "perch-opencode-")));
   const dir = projectDir(root, WS, PROJECT);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "README.md"), "# Project\n");
