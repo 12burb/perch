@@ -216,14 +216,14 @@ Once some of an answer has been sent, a failure ends it rather than starting ove
 Every model call Perch makes writes a row in `usage_events`: the workspace, who made it, which key,
 the provider and model, the tokens (with how many of them came from the provider's cache), and what it
 cost. That is `/v1`, chat and embeddings, a bot's runs, and embedding a repository for `@codebase`.
-`usage.recorded` goes out on the bus with the same facts. Budgets are counted from it, and the usage
+What a bot spent has its owner on it as well. `usage.recorded` goes out on the bus with the same facts. Budgets are counted from it, and the usage
 dashboard is drawn from it.
 
 **What was used is recorded however the call ended** (ADR-0206): finished, broken off in the middle,
 stopped by a person, or given up for the next brain in a chain. One the provider refused used nothing
 and has no row. Perch asks every provider to report the usage of a stream. For an endpoint that does
 not say, and for the part of an answer that was cut off before the count came, the tokens are estimated
-at four characters each, and the answer and the event say that they are.
+at four characters each, and the answer, the event and the row (`estimated`) say that they are.
 
 The price is from a small table in `packages/gateway`, with the lower rate a provider charges for cached
 input where it has one. A model nobody has priced there costs nothing on paper, and so does anything on
@@ -247,9 +247,10 @@ spec says so in the room each time it is asked, and on the bus once a day.
 
 Every ceiling above a spender applies, and the tightest one wins: a bot inside its own budget is
 still inside its owner's, and both are inside the workspace's. So a person's budget counts what their
-bots spend as well as what they spend themselves, and goes on counting it when a bot is deleted: what it
-spent is its owner's in the ledger from then on. What a budget stops is the **next** call, not the one
-in flight:
+bots spend as well as what they spend themselves, and goes on counting it when a bot is deleted, with what
+its last answer was still spending then. What a budget stops is the **next** call, not the one in flight.
+A bot's run sets aside what it may cost while it is going on, so runs that begin together do not all find
+the budget unspent ([`bots.md`](bots.md#budgets-and-rate-limits)):
 
 - a `/v1` request gets `402 budget_exceeded` before any provider is called;
 - a bot says so in the thread where it was asked, because silence looks like a broken bot;
@@ -266,8 +267,12 @@ question over REST:
 
 ```
 GET /api/workspaces/{ws}/usage?from&to&group_by=model|provider|actor|day|key
-→ {group_by, total_usd, slices: [{key, calls, input_tokens, output_tokens, cost_usd}], truncated}
+→ {group_by, total_usd, slices: [{key, calls, estimated_calls, input_tokens, output_tokens, cost_usd}], truncated}
 ```
+
+A cost that rests on Perch's own count of the tokens is marked *estimated* there, or *partly estimated*
+when only some of the calls behind it are (`estimated_calls`). Calls from before Perch wrote that down
+are not marked.
 
 The 200 most expensive slices come back, and `truncated` says when there were more. `total_usd` is
 everything in the window either way, so it is the same whichever way it is grouped.
@@ -277,6 +282,5 @@ everything in the window either way, so it is the same whichever way it is group
 Per-brain parameters (temperature and the rest) and tool policy have columns in the schema and
 nothing reading them. `/v1` does not run tools for a caller — a request with `tools` is answered as
 if it had none, and so are the settings it does not know, such as `seed`. Images, JSON mode and several
-answers at once are refused by name. An estimate is marked in the answer and on the bus, but not in the
-ledger or on the Spending screen. Coding sessions do not write to the ledger yet: an engine runs on the provider's own
-credential and reports its own usage, which task 4.10's reliability work folds in.
+answers at once are refused by name. Coding sessions do not write to the ledger yet: an engine runs on
+the provider's own credential and reports its own usage, which task 4.10's reliability work folds in.

@@ -99,10 +99,12 @@ the others for that address, and an invite never gives more than its sender coul
   cannot be held to the connection's host (ADR-0200). `docker compose logs supervisor` says `runner image
   fetched`; without a route to the registry, `docker load` or `docker pull` the image yourself. Migrations run
   on boot under an advisory lock (ADR-0039). On `SIGTERM` the api stops taking requests first, gives
-  the ones already running up to five seconds, then stops its jobs worker and closes. The api that
-  starts next settles what the restart cut off: a project setup is failed, a coding session or bot
-  reply that was mid-flight is marked as an error ("interrupted by a restart") and stopped on its runner,
-  and the merge queue picks up where it was within a minute (ADR-0165, ADR-0177, ADR-0205). Only the
+  the ones already running up to five seconds, then stops its jobs worker and closes. Bots that are
+  answering get four seconds to finish, and then their messages say they were interrupted, so a provider
+  that has gone quiet does not hold it up (ADR-0214). The api that starts next settles what the restart
+  cut off: a project setup is failed, a coding session or bot reply that was mid-flight is marked as an
+  error ("interrupted by a restart") and stopped on its runner, half an answer says so under itself, and
+  the merge queue picks up where it was within a minute (ADR-0165, ADR-0177, ADR-0205). Only the
   `api` entrypoint does this: the `supervisor`, a separate `worker`, and `backup`/`restore` boot beside
   a running api and leave its work alone.
 - Coming from v0.4.0 or earlier: take the new `docker-compose.yml` (`perch init --force --dir .
