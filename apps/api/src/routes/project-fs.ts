@@ -226,7 +226,7 @@ export function registerProjectFs(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       user_id: userId,
       project: project.id,
       query: lookedFor(query.q),
-      ...(query.glob ? { glob: query.glob } : {}),
+      ...(query.glob ? { glob: lookedFor(query.glob) } : {}),
       ...(query.limit ? { limit: query.limit } : {}),
       regex: query.regex,
       ignoreCase: query.ignore_case,
