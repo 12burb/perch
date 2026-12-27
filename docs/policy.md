@@ -89,7 +89,8 @@ gave in its details, and `override: { reason }` on `POST .../git/push`.
 A rule under `models.channels` or in `bots.channels` is written with the channel's name and is held by
 the channel itself: renaming it keeps the rule, and the document shows the name it has now. A channel
 that later takes the old name has no rule. A rule for a name no channel has yet is shown as such, and
-is the channel's once there is one. The new name of a private channel is only shown to those in it.
+is the channel's once there is one. The new name of a private channel is only shown to those in it. A channel
+that is given a name the document has another rule for keeps the rule it had, and a note says so.
 
 ## Which model a session is asked about
 

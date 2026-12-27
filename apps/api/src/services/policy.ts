@@ -7,7 +7,7 @@
  * and a `policy.violation` on the bus, which is what makes the card and the audit line.
  */
 import type { Bus } from "@perch/bus";
-import type { Channel, Db, Project } from "@perch/db";
+import type { Channel, Db, Policy as PolicyRow, Project } from "@perch/db";
 import {
   bindChannels,
   channelNames,
@@ -28,12 +28,12 @@ import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import { findChannelByName, getChannel } from "../repos/channels.ts";
 import {
+  addPolicyChannel,
   findPolicy,
   listPolicies,
   type PolicyChannels,
   type PolicyKey,
   savePolicy,
-  savePolicyChannels,
 } from "../repos/policy.ts";
 import { visibleTo } from "./channels.ts";
 
@@ -72,7 +72,7 @@ export class PolicyService {
   async documentFor(key: PolicyKey, readerId: string): Promise<{ yaml: string; notes: string[] }> {
     const row = await findPolicy(this.deps.db, key);
     if (!row?.yaml) return { yaml: "", notes: [] };
-    const shown = await this.shownNames(row.channels, readerId);
+    const { shown, twice } = await this.shownNames(row, readerId);
     const policy = parse(row.yaml);
     const notes = policyProblems(
       policy,
@@ -84,20 +84,36 @@ export class PolicyService {
       }
       notes.push(`there is no channel called ${name}, so its rule holds for nobody yet`);
     }
+    for (const [name, now] of twice) {
+      notes.push(
+        `${name} is called ${now} now, which has a rule of its own here: the one for ${name} holds`,
+      );
+    }
     return { yaml: renameChannels(row.yaml, shown), notes };
   }
 
-  /** What each name a document has for a channel is shown to somebody as. */
-  private async shownNames(channels: PolicyChannels, readerId: string): Promise<PolicyChannels> {
-    const out: PolicyChannels = {};
-    for (const [written, id] of Object.entries(channels)) {
+  /**
+   * What each name a document has for a channel is shown to somebody as. One whose name of today is in
+   * the document already keeps the old one, and is in `twice`: a document has a name once.
+   */
+  private async shownNames(
+    row: Pick<PolicyRow, "channels" | "yaml">,
+    readerId: string,
+  ): Promise<{ shown: PolicyChannels; twice: [string, string][] }> {
+    const shown: PolicyChannels = {};
+    for (const [written, id] of Object.entries(row.channels)) {
       const channel = await getChannel(this.deps.db, id);
       const seen =
         channel?.name &&
         (await visibleTo({ db: { db: this.deps.db }, bus: this.deps.bus }, channel, readerId));
-      out[written] = seen && channel.name ? channel.name : written;
+      shown[written] = seen && channel.name ? channel.name : written;
     }
-    return out;
+    const others = channelNames(parse(row.yaml ?? "")).map((name) => shown[name] ?? name);
+    const twice = Object.entries(shown).filter(
+      ([written, now]) => written !== now && others.filter((one) => one === now).length > 1,
+    );
+    for (const [written] of twice) shown[written] = written;
+    return { shown, twice };
   }
 
   /**
@@ -122,10 +138,14 @@ export class PolicyService {
         problems,
       });
     }
-    const before = (await findPolicy(this.deps.db, key))?.channels ?? {};
-    const shown = Object.entries(await this.shownNames(before, userId));
+    const row = await findPolicy(this.deps.db, key);
+    const before = row?.channels ?? {};
+    const shown = row ? Object.entries((await this.shownNames(row, userId)).shown) : [];
     const channels: PolicyChannels = {};
-    for (const name of channelNames(policy)) {
+    // Those that go by what they were shown as first: a channel has one rule, and it is that one.
+    const known = (name: string) => shown.some(([, now]) => now === name);
+    const names = channelNames(policy).sort((a, b) => Number(known(b)) - Number(known(a)));
+    for (const name of names) {
       // What this person was shown under that name, then whatever has it, then what had it when
       // the document was last written: a page that was open during the rename still says that.
       const written = shown.find(([, now]) => now === name)?.[0];
@@ -133,7 +153,7 @@ export class PolicyService {
         (written ? before[written] : undefined) ??
         (await findChannelByName(this.deps.db, key.workspaceId, name))?.id ??
         before[name];
-      if (id) channels[name] = id;
+      if (id && !Object.values(channels).includes(id)) channels[name] = id;
     }
     await savePolicy(this.deps.db, key, {
       yaml,
@@ -153,7 +173,9 @@ export class PolicyService {
     if (!name) return;
     for (const row of await listPolicies(this.deps.db, channel.workspaceId)) {
       if (row.channels[name] || !channelNames(parse(row.yaml ?? "")).includes(name)) continue;
-      await savePolicyChannels(this.deps.db, row.id, { ...row.channels, [name]: channel.id });
+      // It has a rule already, from under another name: this one is for whoever is called that next.
+      if (Object.values(row.channels).includes(channel.id)) continue;
+      await addPolicyChannel(this.deps.db, row.id, name, channel.id);
       this.forget(cacheKey(row));
     }
   }

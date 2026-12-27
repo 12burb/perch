@@ -9070,7 +9070,8 @@ The spec's admin override for a refusal did not exist, and nothing said so.
 - **A rule for a channel is held by the channel.** `policies.channels` (migration, additive) has the id for
   each name in the document. The text stays as it was typed, and is shown with the names of today: rewriting
   what an admin wrote because a member renamed a channel would be a change nobody made. A private channel's
-  new name is shown to those in it. A rule that has only a name is given its channel before a rename.
+  new name is shown to those in it. A rule that has only a name is given its channel before a rename. A
+  channel has one rule: renamed to a name that has another, it keeps its own, and that one stays by its name.
 - **The runner says what a commit would bring** (`git.change`, additive to §7.6): the tree git would commit,
   from a copy of the real index, against the one before. The comparison runs in an empty repository that
   borrows the objects, because `.gitattributes`, a diff driver and the repository's own config can each make

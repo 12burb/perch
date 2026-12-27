@@ -469,6 +469,43 @@ models:
     expect(await ask("legal")).toBe(true);
   }, 60_000);
 
+  test("a channel renamed to a name with a rule of its own keeps the one it had", async () => {
+    const id = await nest("Two Rules Nest");
+    const at = `/api/workspaces/${id}/policy`;
+    const legal = await room(id, bo.cookie, "legal");
+    const written = `models:
+  channels:
+    legal: { allow: ["ollama/*"] }
+    law: { allow: ["openai/*"] }
+`;
+    expect((await write(at, ada.cookie, written)).status).toBe(200);
+    const rename = async (name: string) => {
+      const json = { name };
+      const path = `/api/workspaces/${id}/channels/${legal}`;
+      expect((await call(path, bo.cookie, { method: "PATCH", json })).status).toBe(200);
+    };
+    const ask = async (channel: string, ref: string) => {
+      const json = { request: { kind: "model", ref, channel } };
+      const asked = await call(`${at}/evaluate`, bo.cookie, { method: "POST", json });
+      return (asked.body as Decision).allow;
+    };
+    await rename("law");
+    // One name for both would be a document that does not parse, so it says so instead.
+    const read = (await call(at, ada.cookie)) as Doc;
+    expect(read.body.yaml).toBe(written);
+    expect(read.body.notes).toEqual([expect.stringContaining("legal is called law now")]);
+    expect((await write(at, ada.cookie, `${written}# looked at\n`)).status).toBe(200);
+    expect(await ask("law", "openai/gpt-5")).toBe(false);
+
+    await rename("counsel");
+    expect(((await call(at, ada.cookie)) as Doc).body.yaml).toContain("counsel:");
+    expect(await ask("counsel", "openai/gpt-5")).toBe(false);
+    // The other rule is still for whoever is called that.
+    await room(id, bo.cookie, "law");
+    expect(await ask("law", "openai/gpt-5")).toBe(true);
+    expect(await ask("law", "ollama/llama3.2")).toBe(false);
+  }, 60_000);
+
   test("a private channel's new name is shown to those who are in it", async () => {
     const id = await nest("Private Nest");
     const at = `/api/workspaces/${id}/policy`;

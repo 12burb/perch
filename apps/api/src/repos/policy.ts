@@ -30,13 +30,21 @@ export async function listPolicies(db: Db, workspaceId: string): Promise<PolicyR
   return db.select().from(policies).where(eq(policies.workspaceId, workspaceId));
 }
 
-/** Which channels a document's names are, when that is found out after it was written. */
-export async function savePolicyChannels(
+/**
+ * Which channel one of a document's names is, when that is found out after it was written. Added to
+ * what is there, and not written over it: the document may be saved in the same moment.
+ */
+export async function addPolicyChannel(
   db: Db,
   id: string,
-  channels: PolicyChannels,
+  name: string,
+  channelId: string,
 ): Promise<void> {
-  await db.update(policies).set({ channels }).where(eq(policies.id, id));
+  const added = sql.param({ [name]: channelId }, policies.channels);
+  await db
+    .update(policies)
+    .set({ channels: sql`${policies.channels} || ${added}` })
+    .where(eq(policies.id, id));
 }
 
 /**
