@@ -1144,6 +1144,24 @@ describe("app_mention and the chain rails", () => {
     await Bun.sleep(500);
     expect(two.heard).toHaveLength(1);
 
+    // Where bots do not tag each other, one outside is not told that another named it.
+    const policy = (yaml: string) =>
+      call(`/api/workspaces/${ws}/policy`, { method: "PUT", json: { yaml } });
+    const refused: string[] = [];
+    const stop = booted.bus.subscribe("policy.violation", ({ payload }) => {
+      refused.push(payload.rule);
+    });
+    try {
+      expect((await policy("bots:\n  toBots: false\n")).status).toBe(200);
+      await one.bot.chat.postMessage({ channel: channelId, text: "<@relay-two> a new thread" });
+      await until(refused, 1);
+      expect(refused).toEqual(["bots.toBots"]);
+      expect(two.heard).toHaveLength(1);
+    } finally {
+      stop();
+      await policy("");
+    }
+
     one.bot.disconnect();
     two.bot.disconnect();
   }, 60_000);

@@ -13,6 +13,7 @@ import { eq } from "drizzle-orm";
 import type { Logger } from "../logging.ts";
 import { getBot, getBotToolCall } from "../repos/bots.ts";
 import { findMember, getChannel } from "../repos/channels.ts";
+import { getConnection } from "../repos/connections.ts";
 import { addItem, resolveRef, resolveSessionPermissions } from "../repos/inbox.ts";
 import { getMessage, hasReadThread, peopleInThread, usersByHandle } from "../repos/messages.ts";
 import { getSession } from "../repos/sessions.ts";
@@ -239,6 +240,36 @@ export function startInboxSubscriber(deps: InboxSubscriberDeps): Unsubscribe {
           },
         });
       }),
+    ),
+    // A connection its provider no longer takes is whoever connected it to sign in to again.
+    deps.bus.subscribe("connection.failed", (event) =>
+      guard("a failed connection", async () => {
+        const { workspaceId, connectionId, error } = event.payload;
+        const connection = await getConnection(db, connectionId);
+        // Somebody's own model key has events of the same names, and says so where it is used.
+        if (!connection) return;
+        const { account } = connection.metadata;
+        await put({
+          workspaceId,
+          userId: connection.ownerId,
+          kind: "connection",
+          refType: "connection",
+          refId: connectionId,
+          payload: {
+            title: `${account ? `${connection.provider} (${account})` : connection.provider} has to be connected again`,
+            body: error,
+            url: `/${await slugOf(workspaceId)}/settings`,
+          },
+        });
+      }),
+    ),
+    ...(["connection.refreshed", "connection.revoked"] as const).map((over) =>
+      deps.bus.subscribe(over, (event) =>
+        guard("a connection that is over it", async () => {
+          const refId = event.payload.connectionId;
+          await resolved({ kind: "connection", refType: "connection", refId });
+        }),
+      ),
     ),
     // Being named, and being answered, are what a person puts there themselves, by talking (spec §5.2).
     deps.bus.subscribe("message.created", (event) =>

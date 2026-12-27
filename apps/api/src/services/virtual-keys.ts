@@ -68,9 +68,16 @@ export class VirtualKeysService {
       ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
       createdBy: input.createdBy,
     });
-    this.deps.log.info(
-      { workspaceId: input.workspaceId, virtualKeyId: row.id, subject: input.subjectType },
-      "a virtual key was minted",
+    await this.deps.bus.publish(
+      "virtual_key.created",
+      {
+        workspaceId: row.workspaceId,
+        virtualKeyId: row.id,
+        subjectType: row.subjectType,
+        ...(row.subjectId ? { subjectId: row.subjectId } : {}),
+        ...(row.budget.limitUsd === undefined ? {} : { limitUsd: row.budget.limitUsd }),
+      },
+      input.by,
     );
     return { key, row };
   }
@@ -114,11 +121,13 @@ export class VirtualKeysService {
   }
 
   /** Revoking is a one-way door, and the ledger keeps what the key spent. */
-  async revoke(workspaceId: string, id: string, _by: ActorContext): Promise<VirtualKey> {
+  async revoke(workspaceId: string, id: string, by: ActorContext): Promise<VirtualKey> {
     const row = await getVirtualKey(this.db, id);
     if (!row || row.workspaceId !== workspaceId) throw PerchError.notFound("virtual key");
     const revoked = await revokeVirtualKey(this.db, id, new Date());
     // Already revoked is not an error: the caller wanted it gone and it is gone.
-    return revoked ?? row;
+    if (!revoked) return row;
+    await this.deps.bus.publish("virtual_key.revoked", { workspaceId, virtualKeyId: id }, by);
+    return revoked;
   }
 }

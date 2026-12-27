@@ -451,6 +451,47 @@ describe("bots tagging bots (task 2.7)", () => {
     }
   }, 60_000);
 
+  test("a workspace whose bots do not tag each other holds them to it, and has each try in its log", async () => {
+    const policy = (yaml: string) =>
+      call(`/api/workspaces/${ws}/policy`, robin.cookie, { method: "PUT", json: { yaml } });
+    const tagger = await makeBot("tagger", "Tagger", { spec: { tools: ["mention"] } });
+    const told: unknown[] = [];
+    const stop = booted.bus.subscribe("policy.violation", ({ payload, actor }) => {
+      told.push({ rule: payload.rule, by: payload.subjectId, actor: actor?.type });
+    });
+    SAYS.set("gamma", "Gamma is here.");
+    try {
+      expect((await policy("bots:\n  toBots: false\n")).status).toBe(200);
+      const refused = { rule: "bots.toBots", by: tagger, actor: "bot" };
+      // By the tool that tags, and by a handle in what it says.
+      CALLS.set("tagger", [{ tool: "mention", args: { handle: "gamma", text: "your turn" } }]);
+      SAYS.set("tagger", "I could not ask.");
+      const byTool = await say("<@tagger> ask gamma");
+      await booted.bots.settled();
+      expect(told).toEqual([refused]);
+      SAYS.set("tagger", "<@gamma> your turn");
+      const byName = await say("<@tagger> ask gamma again");
+      await booted.bots.settled();
+      expect(told).toEqual([refused, refused]);
+      for (const asked of [byTool, byName]) {
+        expect(await heard(asked.body.id)).not.toContain("Gamma is here.");
+      }
+      // A person asks whom they like.
+      const asked = await say("<@gamma> hello");
+      await booted.bots.settled();
+      expect(await heard(asked.body.id)).toEqual(["Gamma is here."]);
+      expect(told).toHaveLength(2);
+      const log = (await call(
+        `/api/workspaces/${ws}/audit?action=policy.violation&actor_type=bot`,
+        robin.cookie,
+      )) as { body: { rows: unknown[] } };
+      expect(log.body.rows).toHaveLength(2);
+    } finally {
+      stop();
+      await policy("");
+    }
+  }, 60_000);
+
   test("two bots in one group each answer the person, and not each other", async () => {
     const members = await Promise.all(
       ["Wren", "Lark"].map(async (name) => {
@@ -881,6 +922,7 @@ describe("bots tagging bots (task 2.7)", () => {
       subjectType: "workspace",
       limitUsd: spent + 0.4,
       period: "total",
+      by: { actor: { type: "system" }, meta: {} },
     });
     try {
       const both = await askAtOnce(["heads", "tails"]);
@@ -888,7 +930,7 @@ describe("bots tagging bots (task 2.7)", () => {
       expect(both.refused[0]).toContain("what is left of this workspace's budget is set aside");
       expect((await askAtOnce(["tails"])).done).toBe(1);
     } finally {
-      await booted.budgets.remove(ws, set.id);
+      await booted.budgets.remove(ws, set.id, { actor: { type: "system" }, meta: {} });
     }
 
     // And in one thread, where nothing is paused for it: the money is there, a moment later.

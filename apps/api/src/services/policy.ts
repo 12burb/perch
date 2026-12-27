@@ -6,6 +6,7 @@
  * refusal into the two things a refusal has to be: an error the caller can read (451, spec §7.8)
  * and a `policy.violation` on the bus, which is what makes the card and the audit line.
  */
+import { isDeepStrictEqual } from "node:util";
 import type { Bus } from "@perch/bus";
 import type { Channel, Db, Policy as PolicyRow, Project } from "@perch/db";
 import {
@@ -120,7 +121,7 @@ export class PolicyService {
    * Saves a document, or says what in it cannot be held to. The channels it names are kept beside it
    * by what they are: a name is only what one is called today (ADR-0227).
    */
-  async write(key: PolicyKey, yaml: string, userId: string): Promise<void> {
+  async write(key: PolicyKey, yaml: string, userId: string, by: ActorContext): Promise<void> {
     let policy: Policy;
     try {
       policy = parsePolicy(yaml);
@@ -162,6 +163,16 @@ export class PolicyService {
       userId,
     });
     this.forget(cacheKey(key));
+    if (yaml === (row?.yaml ?? "")) return;
+    await this.deps.bus.publish(
+      "policy.updated",
+      {
+        workspaceId: key.workspaceId,
+        ...(key.projectId ? { projectId: key.projectId } : {}),
+        changes: policyChanges(parse(row?.yaml ?? ""), policy),
+      },
+      by,
+    );
   }
 
   /**
@@ -336,6 +347,30 @@ export class PolicyService {
     this.cache.set(key, { at: Date.now(), policy });
     return policy;
   }
+}
+
+/**
+ * What one document says that the other did not, by the names of its settings: `secrets.scan=false`,
+ * `git.protectedBranches` for a list, `-bots.maxHops` for one that was taken out.
+ */
+export function policyChanges(before: Policy, after: Policy): string[] {
+  const settings = (policy: Policy) =>
+    new Map(
+      Object.entries(policy).flatMap(([section, rules]) =>
+        typeof rules === "object"
+          ? Object.entries(rules).map(([name, value]): [string, unknown] => [
+              `${section}.${name}`,
+              value,
+            ])
+          : [[section, rules] as [string, unknown]],
+      ),
+    );
+  const [was, is] = [settings(before), settings(after)];
+  const changed = [...is].filter(([name, value]) => !isDeepStrictEqual(value, was.get(name)));
+  return [
+    ...changed.map(([name, value]) => (typeof value === "object" ? name : `${name}=${value}`)),
+    ...[...was.keys()].filter((name) => !is.has(name)).map((name) => `-${name}`),
+  ];
 }
 
 function cacheKey(key: PolicyKey): string {

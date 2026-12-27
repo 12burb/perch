@@ -1,6 +1,7 @@
 /**
- * The audit log subscriber (spec §7.7): every workspace-scoped bus event becomes an audit_log row, and
- * `audit.logged` is published for it. Features never write the audit log directly. High-frequency
+ * The audit log subscriber (spec §7.7): every bus event becomes an audit_log row, in its workspace's log
+ * or, for what belongs to none, in the instance's alone, and `audit.logged` is published for a
+ * workspace's. Features never write the audit log directly. High-frequency
  * ephemeral events (typing, presence, read state, session deltas, usage ticks) are not audited.
  */
 import type { Bus, Unsubscribe } from "@perch/bus";
@@ -43,11 +44,10 @@ export function startAuditSubscriber(deps: { bus: Bus; db: DbHandle; log: Logger
     if (UNAUDITED_EVENTS.has(event.type)) return;
     const payload = event.payload as Record<string, unknown>;
     const workspaceId = asId(payload.workspaceId);
-    if (!workspaceId) return;
     const { workspaceId: _omit, ...details } = payload;
     const target = auditTarget(event.type, payload);
     const row = await insertAudit(deps.db.db, {
-      workspaceId,
+      workspaceId: workspaceId ?? null,
       actorType: event.actor?.type ?? "system",
       actorId: event.actor?.id ?? null,
       action: event.type,
@@ -60,6 +60,7 @@ export function startAuditSubscriber(deps: { bus: Bus; db: DbHandle; log: Logger
       ip: event.meta?.ip ?? null,
       ts: new Date(event.ts),
     });
+    if (!workspaceId) return;
     await deps.bus.publish("audit.logged", {
       workspaceId,
       auditId: row.id,

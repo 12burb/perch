@@ -110,10 +110,14 @@ export async function lastBudgetEvent(
   return row?.ts ?? null;
 }
 
-export async function deleteBudget(db: Db, workspaceId: string, id: string): Promise<boolean> {
-  const rows = await db
+export async function deleteBudget(
+  db: Db,
+  workspaceId: string,
+  id: string,
+): Promise<Budget | null> {
+  const [row] = await db
     .delete(budgets)
     .where(and(eq(budgets.workspaceId, workspaceId), eq(budgets.id, id)))
     .returning();
-  return rows.length > 0;
+  return row ?? null;
 }

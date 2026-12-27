@@ -1,4 +1,6 @@
+import type { Bus } from "@perch/bus";
 import type { ApiToken, ApiTokenScopes, Db } from "@perch/db";
+import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import {
   deleteToken,
@@ -23,13 +25,14 @@ export type CreatedToken = { token: string; row: ApiToken };
 
 /** Creates an api token; the plaintext is returned exactly once and only its hash is stored. */
 export async function createApiToken(
-  db: Db,
+  { db, bus }: { db: Db; bus: Bus },
   input: {
     userId: string;
     name: string;
     scopes: ApiTokenScopes;
     workspaceId?: string | null;
     expiresAt?: Date | null;
+    by: ActorContext;
   },
 ): Promise<CreatedToken> {
   const token = randomToken();
@@ -41,6 +44,16 @@ export async function createApiToken(
     scopes: input.scopes,
     expiresAt: input.expiresAt ?? null,
   });
+  await bus.publish(
+    "api_token.created",
+    {
+      workspaceId: row.workspaceId,
+      apiTokenId: row.id,
+      scopes: [...row.scopes],
+      ...(row.expiresAt ? { expiresAt: row.expiresAt.toISOString() } : {}),
+    },
+    { ...input.by, topics: [`inbox:${row.userId}`] },
+  );
   return { token, row };
 }
 
@@ -48,8 +61,19 @@ export function listApiTokens(db: Db, userId: string): Promise<ApiToken[]> {
   return listTokensForUser(db, userId);
 }
 
-export async function revokeApiToken(db: Db, userId: string, id: string): Promise<void> {
-  if (!(await deleteToken(db, userId, id))) throw PerchError.notFound("token");
+export async function revokeApiToken(
+  { db, bus }: { db: Db; bus: Bus },
+  userId: string,
+  id: string,
+  by: ActorContext,
+): Promise<void> {
+  const row = await deleteToken(db, userId, id);
+  if (!row) throw PerchError.notFound("token");
+  await bus.publish(
+    "api_token.revoked",
+    { workspaceId: row.workspaceId, apiTokenId: row.id },
+    { ...by, topics: [`inbox:${row.userId}`] },
+  );
 }
 
 export type ResolvedToken = {

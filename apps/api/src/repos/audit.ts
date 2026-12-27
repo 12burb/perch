@@ -1,6 +1,6 @@
 import { isIP } from "node:net";
 import { type AuditActorType, type AuditRow, type Db, type NewAuditRow, schema } from "@perch/db";
-import { and, desc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lt, lte, ne, sql } from "drizzle-orm";
 import { storable } from "./storable.ts";
 
 const { auditLog } = schema;
@@ -87,7 +87,8 @@ export async function auditActions(db: Db, workspaceId: string): Promise<string[
 }
 
 /**
- * Retention (task 4.5): everything older than `before` goes. Returns how many rows went.
+ * Retention (task 4.5): everything older than `before` goes, but for what says that the retention was
+ * changed. Returns how many rows went.
  *
  * In batches, because a year of an instance's audit log is not a row count anybody should hold in
  * one transaction — and a prune that times out deletes nothing at all.
@@ -98,7 +99,12 @@ export async function pruneAudit(db: Db, before: Date, batch = 5_000): Promise<n
     const older = db
       .select({ id: auditLog.id })
       .from(auditLog)
-      .where(lt(auditLog.ts, sql.param(before, auditLog.ts)))
+      .where(
+        and(
+          lt(auditLog.ts, sql.param(before, auditLog.ts)),
+          ne(auditLog.action, "instance.settings_changed"),
+        ),
+      )
       .limit(batch);
     const deleted = await db
       .delete(auditLog)

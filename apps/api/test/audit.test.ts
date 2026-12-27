@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { schema } from "@perch/db";
+import { BUS_EVENT_NAMES, type BusEvent, type BusEventName } from "@perch/events";
 import { eq, sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { auditPage } from "../src/repos/audit.ts";
@@ -20,6 +24,7 @@ let base = "";
 let cookie = "";
 let ws = "";
 let me = "";
+let backups = "";
 
 function cookiesFrom(res: Response): string {
   return res.headers
@@ -47,7 +52,8 @@ async function call(path: string, init: { method?: string; json?: unknown; as?: 
 }
 
 beforeAll(async () => {
-  booted = await bootTestApp({});
+  backups = mkdtempSync(join(tmpdir(), "perch-audit-"));
+  booted = await bootTestApp({ PERCH_BACKUP_DIR: backups });
   running = serve(booted, { port: 0, hostname: "127.0.0.1" });
   base = running.url;
   const signIn = await fetch(`${base}/api/auth/sign-in/email`, {
@@ -80,6 +86,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await running?.stop();
+  rmSync(backups, { recursive: true, force: true });
 });
 
 describe("the audit page (task 4.5)", () => {
@@ -267,4 +274,419 @@ describe("the audit page (task 4.5)", () => {
       "ts,workspace_id,actor_type,actor_id,action,target_type,target_id,ip,details\n",
     );
   });
+});
+
+/** What a changing route tells the bus, or why it tells it nothing. */
+type Told = readonly BusEventName[] | { silent: string };
+
+const W = "/api/workspaces/{ws}";
+const P = `${W}/projects/{project}`;
+
+/**
+ * Every route that changes something, and the events it publishes, any of which may be what came of
+ * one call. A route that is not here fails the test below: a change nobody hears of is a page that
+ * stays as it was and a log that does not have it (AGENTS.md section 5).
+ */
+const CHANGES: Record<string, Told> = {
+  "POST /api/admin/backup": ["backup.created"],
+  "PATCH /api/admin/settings": ["instance.settings_changed"],
+  [`POST ${W}/agents/{kind}/{id}/stop`]: ["agent.stopped"],
+  "POST /api/bot/chat.postMessage": ["message.created"],
+  "POST /api/bot/chat.update": ["message.updated"],
+  "POST /api/bot/chat.delete": ["message.deleted"],
+  "POST /api/bot/tools.call": ["tools.called"],
+  "POST /api/bot/files.upload": { silent: "a file is nobody's until a message has it" },
+  "POST /api/bot/work.create": ["work_item.created", "intake.received"],
+  "POST /api/bot/sessions.open": ["session.created"],
+  [`POST ${W}/bots`]: ["bot.created"],
+  [`PATCH ${W}/bots/{bot}`]: ["bot.updated"],
+  [`DELETE ${W}/bots/{bot}`]: ["bot.deleted"],
+  [`POST ${W}/bots/{bot}/install`]: ["bot.installed", "channel.updated"],
+  [`DELETE ${W}/bots/{bot}/install/{channel}`]: ["bot.uninstalled", "channel.updated"],
+  [`PATCH ${W}/bots/{bot}/install/{channel}`]: ["channel.updated"],
+  [`POST ${W}/bots/{bot}/dm`]: ["channel.created", "bot.installed"],
+  [`POST ${W}/bots/{bot}/test`]: ["bot.run_started", "bot.run_finished", "bot.run_failed"],
+  [`POST ${W}/bots/{bot}/tokens`]: ["bot.token_created"],
+  [`DELETE ${W}/bots/{bot}/tokens/{token}`]: ["bot.token_revoked"],
+  [`POST ${W}/bot-tool-calls/{call}/decide`]: ["bot.permission_answered"],
+  [`POST ${W}/nest`]: ["bot.created", "bot.token_created"],
+  [`POST ${W}/credentials`]: ["connection.created"],
+  [`DELETE ${W}/credentials/{id}`]: ["connection.revoked"],
+  [`POST ${W}/model-profiles`]: ["model_profile.created"],
+  [`POST ${W}/model-profiles/{id}/default`]: ["model_profile.updated"],
+  [`DELETE ${W}/model-profiles/{id}`]: ["model_profile.deleted"],
+  [`POST ${W}/channels`]: ["channel.created"],
+  [`PATCH ${W}/channels/{channel}`]: ["channel.updated", "channel.archived"],
+  [`POST ${W}/channels/{channel}/members`]: ["channel.updated"],
+  [`DELETE ${W}/channels/{channel}/members/{user}`]: ["channel.updated"],
+  [`POST ${W}/connections`]: ["connection.created"],
+  [`POST ${W}/connections/start`]: {
+    silent: "nothing is there until the provider sends somebody back (connection.created)",
+  },
+  [`POST ${W}/connections/{id}/grants`]: ["connection.grant_added"],
+  [`DELETE ${W}/connections/{id}/grants/{grant}`]: ["connection.grant_removed"],
+  [`POST ${W}/connections/{id}/test`]: ["connection.failed", "connection.refreshed"],
+  [`DELETE ${W}/connections/{id}`]: ["connection.revoked"],
+  [`POST ${W}/oauth-clients`]: ["workspace.updated"],
+  [`DELETE ${W}/oauth-clients/{provider}`]: ["workspace.updated"],
+  [`POST ${P}/pull-request`]: ["project.updated"],
+  [`POST ${P}/deploys`]: ["deploy.started", "message.created"],
+  [`POST ${P}/deploys/refresh`]: ["message.updated"],
+  [`POST ${W}/connections/{id}/db/query`]: ["tools.called"],
+  [`POST ${W}/files`]: { silent: "a file is nobody's until a message has it" },
+  [`POST ${P}/git/commit`]: ["project.updated"],
+  [`POST ${P}/git/push`]: ["project.updated"],
+  [`POST ${P}/git/branches`]: ["project.updated"],
+  [`POST ${P}/git/message`]: { silent: "it answers with a draft and writes nothing" },
+  [`POST ${W}/hub/install`]: ["bot.created", "bot.updated", "project.created"],
+  "POST /api/inbox/{id}/resolve": ["inbox.resolved"],
+  "POST /api/inbox/{id}/snooze": ["inbox.snoozed"],
+  [`POST ${W}/mcp-servers`]: ["mcp_server.created"],
+  [`DELETE ${W}/mcp-servers/{id}`]: ["mcp_server.deleted"],
+  "PATCH /api/me": ["user.updated"],
+  "POST /api/me/tokens": ["api_token.created"],
+  "DELETE /api/me/tokens/{id}": ["api_token.revoked"],
+  "POST /api/me/push-subscriptions": { silent: "which of their own devices ring is theirs alone" },
+  "DELETE /api/me/push-subscriptions": {
+    silent: "which of their own devices ring is theirs alone",
+  },
+  [`POST ${P}/merge-queue`]: ["merge.queued"],
+  [`DELETE ${P}/merge-queue/{entry}`]: ["merge.cancelled"],
+  [`POST ${W}/channels/{channel}/messages`]: ["message.created"],
+  [`PATCH ${W}/messages/{message}`]: ["message.updated"],
+  [`DELETE ${W}/messages/{message}`]: ["message.deleted"],
+  [`POST ${W}/messages/{message}/reactions`]: ["reaction.added"],
+  [`DELETE ${W}/messages/{message}/reactions/{emoji}`]: ["reaction.removed"],
+  [`POST ${W}/messages/{message}/interactions`]: ["message.updated"],
+  [`POST ${W}/channels/{channel}/read`]: ["read_state.updated"],
+  [`POST ${W}/webhooks/outbound`]: ["webhook.created"],
+  [`PATCH ${W}/webhooks/outbound/{id}`]: ["webhook.updated"],
+  [`DELETE ${W}/webhooks/outbound/{id}`]: ["webhook.deleted"],
+  [`POST ${P}/cycles`]: ["cycle.created"],
+  "PATCH /api/cycles/{id}": ["cycle.updated"],
+  "DELETE /api/cycles/{id}": ["cycle.updated", "work_item.updated"],
+  "POST /api/cycles/{id}/close": ["cycle.closed", "work_item.updated"],
+  [`POST ${P}/modules`]: ["module.created"],
+  "PATCH /api/modules/{id}": ["module.updated"],
+  "DELETE /api/modules/{id}": ["module.updated", "work_item.updated"],
+  [`POST ${W}/views`]: ["view.saved"],
+  "PATCH /api/views/{id}": ["view.saved"],
+  "DELETE /api/views/{id}": ["view.removed"],
+  "POST /api/work-items/{id}/intake/accept": ["intake.accepted", "work_item.updated"],
+  "POST /api/work-items/{id}/intake/decline": ["intake.declined", "work_item.state_changed"],
+  [`PUT ${W}/policy`]: ["policy.updated"],
+  [`PUT ${P}/policy`]: ["policy.updated"],
+  [`POST ${W}/policy/evaluate`]: { silent: "it asks what would happen, and nothing does" },
+  [`POST ${P}/screenshot`]: ["message.created"],
+  [`POST ${P}/previews/{port}/share`]: ["preview.share_created"],
+  "DELETE /api/preview-shares/{id}": ["preview.share_revoked"],
+  [`POST ${P}/element-edit`]: ["project.updated"],
+  [`POST ${P}/preflight`]: ["message.created"],
+  [`POST ${P}/previews/start`]: ["project.updated"],
+  [`POST ${P}/previews/stop`]: ["project.updated"],
+  [`PUT ${P}/env`]: ["project.updated"],
+  [`PUT ${P}/fs/write`]: ["project.updated"],
+  [`POST ${W}/projects`]: ["project.created", "project.updated"],
+  [`POST ${W}/projects/template`]: ["project.created", "project.updated"],
+  [`POST ${W}/projects/clone`]: ["project.created", "project.updated"],
+  [`PATCH ${P}`]: ["project.updated"],
+  [`POST ${P}/config/reload`]: ["project.updated"],
+  [`DELETE ${P}`]: ["project.deleted"],
+  [`POST ${P}/files`]: ["project.updated"],
+  [`POST ${W}/deploy-key/rotate`]: ["workspace.updated"],
+  [`POST ${P}/pull-requests/{number}/reviews`]: ["project.updated"],
+  [`POST ${P}/pull-requests/{number}/address`]: ["session.created"],
+  [`POST ${P}/races`]: ["race.started"],
+  "POST /api/races/{id}/pick/{entrant}": ["race.decided"],
+  "POST /api/races/{id}/cancel": ["race.cancelled"],
+  [`POST ${P}/index`]: ["project.updated"],
+  [`POST ${P}/agents-draft`]: ["project.updated"],
+  [`POST ${W}/runners/connect`]: ["runner.token_created"],
+  [`DELETE ${W}/runners/{runner}`]: ["runner.removed"],
+  [`POST ${P}/sessions`]: ["session.created"],
+  [`POST ${P}/sessions/background`]: ["session.created", "message.created"],
+  "POST /api/sessions/{s}/turns": ["session.turn"],
+  "POST /api/sessions/{s}/permissions/{id}": ["session.permission_answered"],
+  "POST /api/sessions/{s}/cancel": ["session.status", "session.done"],
+  "PATCH /api/sessions/{s}": {
+    silent: "its owner's name for it and how hard it thinks; a list reads them when it is opened",
+  },
+  "POST /api/sessions/{s}/fork": ["session.created"],
+  [`POST ${P}/inline-edit`]: ["session.created"],
+  "POST /api/sessions/{s}/diff/apply": ["diff.applied"],
+  "POST /api/sessions/{s}/checkpoints/{turn}/restore": ["checkpoint.restored"],
+  "POST /api/setup": ["member.added"],
+  [`POST ${P}/bots/reload`]: ["bot.created", "bot.updated"],
+  [`POST ${W}/unfurl`]: { silent: "it reads what links are to" },
+  [`PUT ${W}/budgets`]: ["budget.set"],
+  [`DELETE ${W}/budgets/{id}`]: ["budget.removed"],
+  [`POST ${W}/virtual-keys`]: ["virtual_key.created"],
+  [`DELETE ${W}/virtual-keys/{id}`]: ["virtual_key.revoked"],
+  [`POST ${W}/webhooks`]: ["webhook.created"],
+  [`DELETE ${W}/webhooks/{id}`]: ["webhook.deleted"],
+  [`POST ${P}/work-items`]: ["work_item.created"],
+  "PATCH /api/work-items/{id}": ["work_item.updated"],
+  "POST /api/work-items/{id}/relations": ["work_item.updated"],
+  "DELETE /api/work-items/{id}/relations/{kind}/{related}": ["work_item.updated"],
+  "POST /api/work-items/{id}/start-session": ["session.created", "work_item.state_changed"],
+  "POST /api/workspaces": ["member.added"],
+  [`PATCH ${W}`]: ["workspace.updated"],
+  [`PATCH ${W}/members/{user}`]: ["member.role_changed"],
+  [`DELETE ${W}/members/{user}`]: ["member.removed"],
+  [`POST ${W}/invites`]: ["invite.created"],
+  [`DELETE ${W}/invites/{invite}`]: ["invite.cancelled"],
+  "POST /api/invites/{token}/accept": ["member.added"],
+};
+
+describe("nothing changes without being recorded", () => {
+  type Row = { action: string; actor_id: string | null; workspace_id: string | null };
+
+  /** What the log has of one request, by the id its answer carried. */
+  async function recorded(res: { headers: Headers }) {
+    return booted.db.db
+      .select()
+      .from(schema.auditLog)
+      .where(sql`${schema.auditLog.details}->>'requestId' = ${res.headers.get("x-request-id")}`);
+  }
+
+  /**
+   * Makes a change and holds it to what the list above says of its route: one of those events is in
+   * the log, under whoever did it, and everything the request put there is on the list.
+   */
+  async function change<T>(
+    route: string,
+    at: Record<string, string>,
+    json?: unknown,
+  ): Promise<T & { logged: Awaited<ReturnType<typeof recorded>> }> {
+    const [method = "", template = ""] = route.split(" ");
+    const path = template.replace(/\{(\w+)\}/g, (_, name: string) => at[name] ?? "missing");
+    const res = await call(path, { method, ...(json === undefined ? {} : { json }) });
+    expect(res.status, `${route}: ${res.text}`).toBeLessThan(300);
+    const told = CHANGES[route];
+    if (!Array.isArray(told)) throw new Error(`${route} is not on the list`);
+    const logged = await recorded(res);
+    expect(
+      logged.map((row) => row.action),
+      route,
+    ).not.toEqual([]);
+    for (const row of logged) {
+      expect(told, route).toContain(row.action);
+      expect(row.actorId, route).toBe(me);
+      expect(row.ip, route).not.toBeNull();
+    }
+    return { ...((res.body ?? {}) as T), logged };
+  }
+
+  test("every changing route of the api says what it tells the bus", async () => {
+    const document = (await call("/api/openapi.json")).body as {
+      paths: Record<string, Record<string, unknown>>;
+    };
+    const routes = Object.entries(document.paths).flatMap(([path, methods]) =>
+      Object.keys(methods)
+        .filter((method) => ["post", "put", "patch", "delete"].includes(method))
+        .map((method) => `${method.toUpperCase()} ${path}`),
+    );
+    expect(routes.length).toBeGreaterThan(120);
+    // Written down in CHANGES: what a new route publishes, or why it is silent.
+    expect(routes.filter((route) => !(route in CHANGES))).toEqual([]);
+    expect(Object.keys(CHANGES).filter((route) => !routes.includes(route))).toEqual([]);
+  });
+
+  test("every event on the list is one somebody publishes, and so is every other in the catalog", () => {
+    const root = join(import.meta.dir, "..", "src");
+    const code = readdirSync(root, { recursive: true, encoding: "utf8" })
+      .filter((name) => name.endsWith(".ts"))
+      .map((name) => readFileSync(join(root, name), "utf8"))
+      .join("\n");
+    // Handed to something as what happened, which a subscription, a type and a list of names are not.
+    const published = new Set<string>();
+    for (const [, by, name = ""] of code.matchAll(
+      /\b(\w+)\((?:\w+,)?\s*"([a-z_]+\.[a-z_]+|typing)",/g,
+    )) {
+      if (by !== "subscribe") published.add(name);
+    }
+    for (const [, name = ""] of code.matchAll(/[?:] "([a-z_]+\.[a-z_]+)"/g)) published.add(name);
+    expect(BUS_EVENT_NAMES.filter((name) => !published.has(name))).toEqual([]);
+  });
+
+  test("keys, brains, budgets, servers, policy, tokens, bots and machines leave a line with who, and no secret", async () => {
+    const secret = "sk-live-0123456789abcdefSECRET";
+    const at = { ws };
+    const { id: credential } = await change<{ id: string }>(`POST ${W}/credentials`, at, {
+      provider: "openai",
+      label: "Ours",
+      scope: "workspace",
+      secret,
+    });
+    const profile = await change<{ id: string }>(`POST ${W}/model-profiles`, at, {
+      name: "Fast",
+      provider: "openai",
+      model_id: "gpt-small",
+      credential_id: credential,
+    });
+    expect(profile.logged[0]).toMatchObject({ targetType: "model_profile", targetId: profile.id });
+    await change(`POST ${W}/model-profiles/{id}/default`, { ws, id: profile.id }, { for: "chat" });
+    await change(`DELETE ${W}/model-profiles/{id}`, { ws, id: profile.id });
+
+    const key = await change<{ key: string; virtual_key: { id: string } }>(
+      `POST ${W}/virtual-keys`,
+      at,
+      { name: "ci", subject_type: "user", subject_id: me, budget: { limit_usd: 5 } },
+    );
+    expect(key.logged[0]).toMatchObject({
+      targetId: key.virtual_key.id,
+      details: { subjectType: "user", subjectId: me, limitUsd: 5 },
+    });
+    const revoke = [`DELETE ${W}/virtual-keys/{id}`, { ws, id: key.virtual_key.id }] as const;
+    await change(...revoke);
+    // Again is nothing new.
+    const again = await call(`/api/workspaces/${ws}/virtual-keys/${key.virtual_key.id}`, {
+      method: "DELETE",
+    });
+    expect(again.status).toBe(204);
+    expect(await recorded(again)).toEqual([]);
+
+    const budget = { subject_type: "workspace", period: "month" };
+    const first = await change<{ id: string }>(`PUT ${W}/budgets`, at, {
+      ...budget,
+      limit_usd: 10,
+    });
+    const raised = await change(`PUT ${W}/budgets`, at, { ...budget, limit_usd: 100 });
+    expect(raised.logged[0]?.details).toMatchObject({ limitUsd: 100, previousUsd: 10 });
+    await change(`DELETE ${W}/budgets/{id}`, { ws, id: first.id });
+
+    const project = await change<{ id: string }>(`POST ${W}/projects`, at, { name: "Watched too" });
+    const server = await change<{ id: string }>(`POST ${W}/mcp-servers`, at, {
+      name: "files",
+      project_id: project.id,
+      command: "npx",
+      args: ["--token", secret],
+    });
+    expect(server.logged[0]).toMatchObject({ targetId: server.id, details: { name: "files" } });
+    await change(`DELETE ${W}/mcp-servers/{id}`, { ws, id: server.id });
+
+    await change(`PUT ${W}/policy`, at, {
+      yaml: "secrets:\n  scan: true\ngit:\n  protectedBranches: [main]\n",
+    });
+    const off = await change(`PUT ${W}/policy`, at, { yaml: "secrets:\n  scan: false\n" });
+    expect(off.logged[0]?.details.changes).toEqual([
+      "secrets.scan=false",
+      "-git.protectedBranches",
+    ]);
+    const narrowed = await change(
+      `PUT ${P}/policy`,
+      { ws, project: project.id },
+      { yaml: "bots:\n  maxHops: 2\n" },
+    );
+    expect(narrowed.logged[0]?.details).toMatchObject({
+      projectId: project.id,
+      changes: ["bots.maxHops=2"],
+    });
+    await change(`PUT ${W}/policy`, at, { yaml: "" });
+
+    const app = await change(`POST ${W}/oauth-clients`, at, {
+      provider: "github",
+      client_id: "app-1",
+      client_secret: secret,
+    });
+    expect(app.logged[0]?.details.changes).toEqual(["oauth_clients", "oauth_clients:github"]);
+    const gone = await change(`DELETE ${W}/oauth-clients/{provider}`, { ws, provider: "github" });
+    expect(gone.logged[0]?.details.changes).toEqual(["oauth_clients", "oauth_clients:-github"]);
+
+    const bot = await change<{ id: string }>(`POST ${W}/bots`, at, {
+      handle: "clerk",
+      name: "Clerk",
+      visibility: "private",
+    });
+    const renamed = await change(`PATCH ${W}/bots/{bot}`, { ws, bot: bot.id }, { name: "Clark" });
+    expect(renamed.logged[0]).toMatchObject({ targetId: bot.id, details: { changes: ["name"] } });
+    await change(`DELETE ${W}/bots/{bot}`, { ws, bot: bot.id });
+
+    const machine = await change<{ token: string; runner: { id: string } }>(
+      `POST ${W}/runners/connect`,
+      at,
+      { name: "laptop" },
+    );
+    await change(`DELETE ${W}/runners/{runner}`, { ws, runner: machine.runner.id });
+
+    const token = await change<{ id: string; token: string }>("POST /api/me/tokens", at, {
+      name: "script",
+      scopes: ["read"],
+      workspace_id: ws,
+    });
+    expect(token.logged[0]).toMatchObject({ workspaceId: ws, details: { scopes: ["read"] } });
+    await change("DELETE /api/me/tokens/{id}", { id: token.id });
+
+    // In the workspace's own page and export, and not one of the things that must not be.
+    const listed = (await call(`/api/workspaces/${ws}/audit?limit=200`)) as {
+      text: string;
+      body: { rows: Row[]; actions: string[] };
+    };
+    expect(listed.body.actions).toEqual(
+      expect.arrayContaining(["virtual_key.created", "budget.set", "policy.updated"]),
+    );
+    const rows = await booted.db.db.select().from(schema.auditLog);
+    const everything = JSON.stringify(rows);
+    for (const never of [secret, "0123456789abcdef", key.key, token.token, machine.token]) {
+      expect(everything).not.toContain(never);
+    }
+    // The bus tells everybody in the workspace no more than the log does, and of a private bot and
+    // somebody's own api token it tells their owner only.
+    const { events } = booted.bus.replay(`ws:${ws}`, 0) as { events: { event: BusEvent }[] };
+    const types = events.map(({ event }) => event.type);
+    expect(types).toContain("virtual_key.created");
+    expect(types).not.toContain("bot.created");
+    expect(types).not.toContain("api_token.created");
+  }, 60_000);
+
+  test("what belongs to the instance is in the instance's log, and in no workspace's", async () => {
+    const wide = await change<{ id: string }>(
+      "POST /api/me/tokens",
+      {},
+      {
+        name: "everywhere",
+        scopes: ["read"],
+      },
+    );
+    expect(wide.logged[0]?.workspaceId).toBeNull();
+    await change("DELETE /api/me/tokens/{id}", { id: wide.id });
+    await change("PATCH /api/me", {}, { name: "Robin of the audit" });
+    const kept = await change("PATCH /api/admin/settings", {}, { audit_retention_days: 30 });
+    expect(kept.logged[0]?.details).toMatchObject({ value: 30, previous: 0 });
+    // The same again is no change.
+    const same = await call("/api/admin/settings", {
+      method: "PATCH",
+      json: { audit_retention_days: 30 },
+    });
+    expect(await recorded(same)).toEqual([]);
+    const backup = await change("POST /api/admin/backup", {});
+    expect(backup.logged[0]?.details).toMatchObject({ masterKeyIncluded: false });
+
+    const everywhere = (await call("/api/admin/audit?limit=200")) as { body: { rows: Row[] } };
+    const own = everywhere.body.rows.filter((row) => row.workspace_id === null);
+    expect(own.map((row) => row.action)).toEqual(
+      expect.arrayContaining([
+        "api_token.created",
+        "api_token.revoked",
+        "backup.created",
+        "instance.settings_changed",
+        "user.updated",
+      ]),
+    );
+    const here = (await call(`/api/workspaces/${ws}/audit?limit=200`)) as { body: { rows: Row[] } };
+    expect(here.body.rows.filter((row) => row.action === "backup.created")).toEqual([]);
+
+    // Retention takes what is old, and leaves who set it.
+    await booted.db.db
+      .update(schema.auditLog)
+      .set({ ts: new Date(Date.now() - 60 * 24 * 60 * 60 * 1000) })
+      .where(sql`${schema.auditLog.workspaceId} is null`);
+    expect((await booted.audit.prune()).removed).toBeGreaterThan(0);
+    const left = await booted.db.db
+      .select()
+      .from(schema.auditLog)
+      .where(sql`${schema.auditLog.workspaceId} is null`);
+    expect([...new Set(left.map((row) => row.action))]).toEqual(["instance.settings_changed"]);
+    await call("/api/admin/settings", { method: "PATCH", json: { audit_retention_days: 0 } });
+  }, 60_000);
 });

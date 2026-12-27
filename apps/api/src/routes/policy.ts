@@ -8,7 +8,7 @@
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import { mergePolicies, type Policy, type PolicyRequest, parsePolicy } from "@perch/policy";
-import { authorize } from "../auth/authorize.ts";
+import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
@@ -197,7 +197,7 @@ export function registerPolicy(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { yaml } = c.req.valid("json");
     await authorize(c, deps, "workspace.update", { type: "workspace", id: ws });
     const { id } = currentUser(c);
-    await deps.policy.write({ workspaceId: ws }, yaml, id);
+    await deps.policy.write({ workspaceId: ws }, yaml, id, actorOf(c));
     return c.json(await workspaceView(ws, id), 200);
   });
 
@@ -215,7 +215,7 @@ export function registerPolicy(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     await authorize(c, deps, "workspace.update", { type: "workspace", id: ws });
     const project = await projectOf(ws, key);
     const { id } = currentUser(c);
-    await deps.policy.write({ workspaceId: ws, projectId: project.id }, yaml, id);
+    await deps.policy.write({ workspaceId: ws, projectId: project.id }, yaml, id, actorOf(c));
     return c.json(await projectView(ws, project.id, id), 200);
   });
 

@@ -28,6 +28,7 @@ import {
   SpecBotError,
   type SpecBotFiles,
 } from "@perch/bots/spec";
+import type { Bus } from "@perch/bus";
 import type { Bot, Db, NewBot, Project } from "@perch/db";
 import { errorText } from "@perch/db";
 import {
@@ -37,12 +38,13 @@ import {
   type RunnerLink,
 } from "@perch/events";
 import { can } from "@perch/policy";
+import type { ActorContext } from "../auth/authorize.ts";
 import { isUniqueViolation, PerchError } from "../errors.ts";
 import type { Logger } from "../logging.ts";
 import { findBotByHandle, insertBot, listSpecBots, updateBot } from "../repos/bots.ts";
 import { handleTaken } from "../repos/users.ts";
 import { findMembership } from "../repos/workspaces.ts";
-import type { BotsService } from "./bots.ts";
+import { type BotsService, botCreated, botUpdated } from "./bots.ts";
 import { runnerCall } from "./runners.ts";
 
 /** A skill bigger than this is not one; a repository is not asked to prove it. */
@@ -54,6 +56,7 @@ const MAX_SKILLS = 20;
 
 export type SpecBotsDeps = {
   db: Db;
+  bus: Bus;
   /** A synced bot's `schedule` triggers become cron jobs like any other bot's (task 2.6). */
   bots: Pick<BotsService, "reschedule">;
   log: Logger;
@@ -69,7 +72,7 @@ export type SpecBotSync = {
   failed: { handle: string; error: string }[];
 };
 
-type Ctx = { workspaceId: string; userId: string; projectId: string };
+type Ctx = { workspaceId: string; userId: string; projectId: string; by: ActorContext };
 
 type Entry = { name: string; type: "file" | "dir" | "symlink" | "other"; size: number };
 
@@ -224,9 +227,10 @@ export class SpecBotsService {
     project: Project,
     userId: string,
     pushed: string,
+    by: ActorContext,
   ): Promise<SpecBotSync | null> {
     if (pushed !== project.defaultBranch) return null;
-    const ctx: Ctx = { workspaceId: project.workspaceId, userId, projectId: project.id };
+    const ctx: Ctx = { workspaceId: project.workspaceId, userId, projectId: project.id, by };
     try {
       const branch = await this.branchOf(link, ctx);
       return branch === pushed ? await this.syncFrom(link, ctx, project, branch) : null;
@@ -241,8 +245,13 @@ export class SpecBotsService {
    * Makes the workspace's spec bots match what is in the repository. Idempotent: syncing twice
    * without a change to the files changes nothing and says so.
    */
-  async sync(link: RunnerLink, project: Project, userId: string): Promise<SpecBotSync> {
-    const ctx: Ctx = { workspaceId: project.workspaceId, userId, projectId: project.id };
+  async sync(
+    link: RunnerLink,
+    project: Project,
+    userId: string,
+    by: ActorContext,
+  ): Promise<SpecBotSync> {
+    const ctx: Ctx = { workspaceId: project.workspaceId, userId, projectId: project.id, by };
     return await this.syncFrom(link, ctx, project, await this.branchOf(link, ctx));
   }
 
@@ -280,7 +289,7 @@ export class SpecBotsService {
         const was = byPath.get(path);
         report.failed.push({ handle: path.slice(SPEC_BOTS_DIR.length + 1), error: one.error });
         // A bot whose files stopped making sense stops answering, and says why on its row.
-        if (one.kind === "wrong" && was && mine(was)) await this.switchOff(was, one.error);
+        if (one.kind === "wrong" && was && mine(was)) await this.switchOff(was, one.error, ctx.by);
         continue;
       }
       const parsed = one.bot;
@@ -335,7 +344,7 @@ export class SpecBotsService {
         was?.handle.toLowerCase() === parsed.handle
           ? null
           : await this.takenBy(project.workspaceId, parsed.handle);
-      const saved = taken ? null : await this.save(was, values, project.workspaceId, userId);
+      const saved = taken ? null : await this.save(was, values, ctx);
       if (!saved) {
         report.failed.push({
           handle: parsed.handle,
@@ -369,7 +378,7 @@ export class SpecBotsService {
           error: `@${bot.handle} is somebody else's: their sync or an admin's switches it off`,
         });
       } else {
-        await this.switchOff(bot, why);
+        await this.switchOff(bot, why, ctx.by);
         report.removed.push(bot.handle);
       }
     }
@@ -396,13 +405,19 @@ export class SpecBotsService {
   private async save(
     was: Bot | undefined,
     values: Partial<NewBot> & Pick<NewBot, "handle" | "name">,
-    workspaceId: string,
-    ownerId: string,
+    ctx: Ctx,
   ): Promise<Bot | null> {
+    const { db, bus } = this.deps;
+    const { workspaceId, userId: ownerId, by } = ctx;
     try {
-      return was
-        ? await updateBot(this.deps.db, was.id, values)
-        : await insertBot(this.deps.db, { ...values, workspaceId, ownerId });
+      if (!was) {
+        const made = await insertBot(db, { ...values, workspaceId, ownerId });
+        await botCreated(bus, made, by);
+        return made;
+      }
+      const saved = await updateBot(db, was.id, values);
+      if (saved) await botUpdated(bus, was, saved, by);
+      return saved;
     } catch (error) {
       if (!isUniqueViolation(error, "bots_workspace_handle_idx")) throw error;
       return null;
@@ -410,10 +425,12 @@ export class SpecBotsService {
   }
 
   /** Switches a bot off and keeps why: its channels, tokens, memories and runs stay with it. */
-  private async switchOff(bot: Bot, why: string): Promise<void> {
+  private async switchOff(bot: Bot, why: string, by: ActorContext): Promise<void> {
     if (!onForSync(bot, why)) return;
     const row = await updateBot(this.deps.db, bot.id, { status: "paused", sourceError: why });
-    if (row) await this.deps.bots.reschedule(row);
+    if (!row) return;
+    await botUpdated(this.deps.bus, bot, row, by);
+    await this.deps.bots.reschedule(row);
   }
 }
 

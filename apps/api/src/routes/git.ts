@@ -8,7 +8,9 @@
  * take.
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
+import type { Project } from "@perch/db";
 import { gitBranchResultSchema, gitDiffResultSchema, gitStatusResultSchema } from "@perch/events";
+import type { Context } from "hono";
 import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
@@ -284,6 +286,14 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     return project;
   }
 
+  /** What was done with the history, for the audit log: a commit, or a branch the remote has now. */
+  const did = (c: Context<AppEnv>, project: Project, what: string) =>
+    deps.bus.publish(
+      "project.updated",
+      { workspaceId: project.workspaceId, projectId: project.id, changes: [what] },
+      actorOf(c),
+    );
+
   app.openapi(statusRoute, async (c) => {
     const { ws } = c.req.valid("param");
     await authorize(c, deps, "projects.read", { type: "workspace", id: ws });
@@ -353,6 +363,7 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       override: body.override,
       by: actorOf(c),
     });
+    await did(c, project, `commit:${made.commit}`);
     return c.json(made, 201);
   });
 
@@ -379,8 +390,9 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const at = { project, link, userId: user.id };
     const credentials = await pushCredentials(deps, { ...at, connectionId: body.connection_id });
     const pushed = await pushOn(credentials, { ...at, branch });
+    await did(c, project, `push:${pushed.branch}`);
     // Spec §5.3: a bot that lives in this repository hot-reloads on push.
-    const bots = await deps.specBots.afterPush(link, project, user.id, pushed.branch);
+    const bots = await deps.specBots.afterPush(link, project, user.id, pushed.branch, actorOf(c));
     return c.json(
       {
         pushed: true,

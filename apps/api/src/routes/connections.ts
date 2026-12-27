@@ -725,6 +725,15 @@ export function registerConnections(app: OpenAPIHono<AppEnv>, deps: Deps): void 
         ...(body.base ? { base: body.base } : {}),
       },
     );
+    await deps.bus.publish(
+      "project.updated",
+      {
+        workspaceId: ws,
+        projectId: project.id,
+        changes: [`push:${opened.branch}`, `pull_request:${opened.number}`],
+      },
+      actorOf(c),
+    );
     return c.json(
       {
         ...opened,

@@ -89,16 +89,27 @@ export async function getCredential(db: Db, id: string): Promise<ProviderCredent
   return row ?? null;
 }
 
-/** What a test of the key said. One that was removed meanwhile stays removed. */
+/**
+ * What a test of the key said. One that was removed meanwhile stays removed. Answers whether that is
+ * news, so that whoever noticed first is the one to say so.
+ */
 export async function setCredentialStatus(
   db: Db,
   id: string,
   status: CredentialStatus,
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  const rows = await db
     .update(providerCredentials)
     .set({ status, updatedAt: new Date() })
-    .where(and(eq(providerCredentials.id, id), ne(providerCredentials.status, "revoked")));
+    .where(
+      and(
+        eq(providerCredentials.id, id),
+        ne(providerCredentials.status, "revoked"),
+        ne(providerCredentials.status, status),
+      ),
+    )
+    .returning({ id: providerCredentials.id });
+  return rows.length > 0;
 }
 
 /**

@@ -330,10 +330,11 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   // The instance's own backups (task 4.4): the database, the files beside it, and the vault key's
   // fingerprint, in a directory that can be carried somewhere else.
   // Who did what and when, and for how long it is remembered (task 4.5).
-  const audit = new AuditService({ db, log });
+  const audit = new AuditService({ db, bus, log });
   const backups = new BackupsService({
     env,
     db,
+    bus,
     log,
     version: { version: versionInfo(env).version },
     // Only a docker-mode instance has a supervisor to ask for the project volumes; in laptop mode
@@ -366,10 +367,10 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
   });
   // The Nest as members (spec §5.3; task 3.9): a roster an admin installs, each entry becoming an
   // ordinary bot — external with its own token, or an agent bot on the hermes engine.
-  const nest = new NestService({ db: db.db, bots });
+  const nest = new NestService({ db: db.db, bus, bots });
   // Bots that live in a project's repository (spec §5.3; task 3.1): the sync needs the bot service
   // for the cron triggers a synced bot brings with it.
-  const specBots = new SpecBotsService({ db: db.db, bots, log });
+  const specBots = new SpecBotsService({ db: db.db, bus, bots, log });
   // What a provider posts when something happens (spec §3.5; task 3.4): checked against the
   // manifest's own scheme, refused if it is a replay, and posted as a card.
   const webhooks = new WebhooksService({ db: db.db, bus, vault, connections, bots, log });

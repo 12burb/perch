@@ -32,12 +32,12 @@ export async function findTokenByHash(db: Db, tokenHash: string): Promise<ApiTok
   return row ?? null;
 }
 
-export async function deleteToken(db: Db, userId: string, id: string): Promise<boolean> {
-  const deleted = await db
+export async function deleteToken(db: Db, userId: string, id: string): Promise<ApiToken | null> {
+  const [deleted] = await db
     .delete(apiTokens)
     .where(and(eq(apiTokens.id, id), eq(apiTokens.userId, userId)))
-    .returning({ id: apiTokens.id });
-  return deleted.length > 0;
+    .returning();
+  return deleted ?? null;
 }
 
 export async function touchToken(db: Db, id: string, at: Date): Promise<void> {
