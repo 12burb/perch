@@ -298,7 +298,7 @@ export function summary(options: {
     `### What v${version} published`,
     "",
     line(
-      "name",
+      "names",
       "Images",
       `\`ghcr.io/${owner}/perch\` and \`perch-{api,runner,caddy}\` at \`${version}\`${moving}`,
       rest,
@@ -330,6 +330,14 @@ export function summary(options: {
   ].join("\n")}\n`;
 }
 
+/** The digests a directory's files are called by, which is how one job hands them to another. */
+const digestsIn = (dir: string) => readdirSync(dir).map((name) => `sha256:${name}`);
+
+const linesIn = (dir: string) =>
+  readdirSync(dir)
+    .sort()
+    .flatMap((name) => readFileSync(join(dir, name), "utf8").trim().split("\n"));
+
 function output(name: string, value: string | boolean): void {
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
   console.log(`${name}: ${value}`);
@@ -348,7 +356,7 @@ if (import.meta.main) {
       registry: { type: "string" },
     },
   });
-  const [command, ...rest] = positionals;
+  const [command] = positionals;
   const { version: asked, sha, repo, dir, image: images, registry } = values;
   try {
     switch (command) {
@@ -359,13 +367,13 @@ if (import.meta.main) {
         break;
       }
       case "join":
-        output("digest", joinImage(images[0] ?? "", rest));
+        output("digest", joinImage(images[0] ?? "", digestsIn(dir)));
         break;
       case "draft":
         console.log(`drafted: ${draft({ asked, sha, repo, dir })}`);
         break;
       case "name":
-        console.log(nameImages(asked, rest).join("\n"));
+        console.log(nameImages(asked, linesIn(dir)).join("\n"));
         break;
       case "publish":
         console.log(`${publish({ asked, sha, repo })} is released`);

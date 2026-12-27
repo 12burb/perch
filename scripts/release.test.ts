@@ -1,7 +1,8 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { parse } from "yaml";
 import {
   check,
   draft,
@@ -397,7 +398,7 @@ describe("the summary", () => {
   const say = (results: Record<string, Result>, asked = "0.5.0") =>
     summary({ asked, owner: "o", results });
   const ALL = {
-    name: "success",
+    names: "success",
     publish: "success",
     npm: "success",
     manifests: "success",
@@ -424,11 +425,182 @@ describe("the summary", () => {
     expect(failed).toContain("nix and Homebrew: **not done (failure)**");
     expect(failed).toContain("GitHub release: binaries");
     const early = say({
-      ...{ name: "failure", publish: "skipped", npm: "skipped" },
+      ...{ names: "failure", publish: "skipped", npm: "skipped" },
       ...{ manifests: "skipped", docs: "skipped" },
     });
     expect(early).toContain("GitHub release: **not done (skipped)**");
     expect(early).toContain("npm: **not done (skipped)**");
     expect(early).toContain("The version is not released.");
+  });
+});
+
+/**
+ * release.yml itself. GitHub is the only place it runs, so what is held here is its shape: what waits for
+ * what, and who is given which key.
+ */
+describe("the release workflow (ADR-0226)", () => {
+  type Step = {
+    name?: string;
+    uses?: string;
+    run?: string;
+    with?: Record<string, string | boolean>;
+    env?: Record<string, string>;
+  };
+  type Job = {
+    needs?: string | string[];
+    if?: string;
+    env?: Record<string, string>;
+    permissions?: Record<string, string>;
+    strategy?: { matrix: { include?: Record<string, string>[] } };
+    steps: Step[];
+  };
+  const root = resolve(import.meta.dir, "..");
+  const workflow = (name: string) =>
+    parse(readFileSync(join(root, ".github", "workflows", name), "utf8")) as {
+      on: { workflow_dispatch?: { inputs?: Record<string, unknown> } };
+      env?: Record<string, string>;
+      concurrency?: { group: string; "cancel-in-progress": boolean };
+      jobs: Record<string, Job>;
+    };
+  const release = workflow("release.yml");
+  const { jobs } = release;
+  const steps = Object.entries(jobs).flatMap(([job, { steps }]) =>
+    steps.map((step) => ({ job, ...step })),
+  );
+
+  /** Every job that has ended well before this one starts. */
+  const before = (job: string): Set<string> => {
+    const direct = [jobs[job]?.needs ?? []].flat();
+    return new Set(direct.flatMap((one) => [one, ...before(one)]));
+  };
+  const jobOf = (words: string): string => {
+    const found = steps.filter((one) => one.run?.includes(words)).map((one) => one.job);
+    expect(found, words).toHaveLength(1);
+    return found[0] ?? "";
+  };
+  const position = (job: string, is: (step: Step) => boolean): number => {
+    const at = jobs[job]?.steps.findIndex(is) ?? -1;
+    expect(at, job).toBeGreaterThan(-1);
+    return at;
+  };
+
+  test("nothing is built before the version is known to be free, and one release runs at a time", () => {
+    const check = jobOf("release.ts check");
+    for (const job of Object.keys(jobs)) {
+      if (job !== check) expect([...before(job)], job).toContain(check);
+    }
+    expect(release.concurrency).toEqual({ group: "release", "cancel-in-progress": false });
+  });
+
+  test("everything is built, tried, scanned and signed before anything has a name people use", () => {
+    const names = jobOf("release.ts name");
+    const made = [
+      "artifacts",
+      "try",
+      "desktop",
+      "image-builds",
+      "images",
+      jobOf("release.ts draft"),
+    ];
+    for (const job of made) expect([...before(names)], job).toContain(job);
+    // In this order: the images a new perch asks for, the release, and what points at it.
+    const publish = jobOf("release.ts publish");
+    expect([...before(publish)]).toContain(names);
+    for (const words of ["release.ts npm", "git push origin", "gh workflow run"]) {
+      expect([...before(jobOf(words))], words).toContain(publish);
+    }
+    // No other step names an image or makes a release.
+    for (const { run = "", uses = "", job } of steps) {
+      expect(run, job).not.toMatch(/imagetools create|docker push|gh release/);
+      expect(uses, job).not.toContain("gh-release");
+    }
+  });
+
+  test("an image is built without a cache, pushed without a name, started and scanned", () => {
+    const build = position(
+      "image-builds",
+      (one) => one.uses?.includes("build-push-action") === true,
+    );
+    const given = jobs["image-builds"]?.steps[build]?.with ?? {};
+    expect(given.outputs).toContain("push-by-digest=true");
+    expect(Object.keys(given)).not.toContain("tags");
+    expect(Object.keys(given)).not.toContain("cache-from");
+    expect(given["no-cache"]).toBe(true);
+    const digest = "steps.build.outputs.digest";
+    const tried = position("image-builds", (one) =>
+      /try-release\.ts .*--image/.test(one.run ?? ""),
+    );
+    const scanned = position(
+      "image-builds",
+      (one) =>
+        one.uses?.includes("trivy-action") === true &&
+        String(one.with?.["image-ref"]).includes(digest),
+    );
+    const handedOver = position(
+      "image-builds",
+      (one) => one.env?.DIGEST?.includes(digest) === true,
+    );
+    expect(tried).toBeGreaterThan(build);
+    expect(scanned).toBeGreaterThan(build);
+    expect(handedOver).toBeGreaterThan(Math.max(tried, scanned));
+  });
+
+  test("each binary build-cli.ts makes is run on a machine of its own kind, and so are the npm packages", () => {
+    const list = /export const TARGETS = \[([^\]]*)\]/.exec(
+      readFileSync(join(root, "scripts", "build-cli.ts"), "utf8"),
+    )?.[1];
+    const targets = [...(list ?? "").matchAll(/"bun-([^"]+)"/g)].map((one) => one[1] ?? "");
+    expect(targets).toHaveLength(5);
+    const tried = jobs.try?.strategy?.matrix.include ?? [];
+    expect(tried.map((one) => one.binary?.replace(/^perch-|\.exe$/g, "")).sort()).toEqual(
+      targets.sort(),
+    );
+    const machines = tried.map((one) => one.os ?? "");
+    expect(new Set(machines).size).toBe(tried.length);
+    expect(steps.filter((one) => one.run?.includes("--npm release/npm"))).toHaveLength(1);
+    expect([...before(jobOf("release.ts npm"))]).toContain("try");
+  });
+
+  test("a secret is given to the step that uses it, and to no other", () => {
+    // A yes or no about one is not the secret.
+    const reads = (env: Record<string, string> = {}) =>
+      Object.values(env).filter((one) => /secrets\./.test(one) && !/secrets\.\w+ != ''/.test(one));
+    expect(reads(release.env)).toEqual([]);
+    for (const [name, job] of Object.entries(jobs)) expect(reads(job.env), name).toEqual([]);
+    const npm = steps.filter((one) => JSON.stringify(one).includes("secrets.NPM_TOKEN }}"));
+    expect(npm.map((one) => one.run?.split(" --")[0])).toEqual(["bun scripts/release.ts npm"]);
+    // Whoever can write to the repository's packages or contents runs no action from outside
+    // GitHub's, Docker's, Bun's and Sigstore's, once there is something to publish.
+    for (const job of ["draft", "names", "publish", "npm", "manifests", "docs"]) {
+      for (const { uses } of jobs[job]?.steps ?? []) {
+        if (uses) expect(uses, job).toMatch(/^(actions|docker|oven-sh|sigstore)\//);
+      }
+    }
+  });
+
+  test("the summary goes by how every job after the draft ended", () => {
+    const last = jobOf("release.ts summary");
+    expect([...before(last)]).toEqual(
+      expect.arrayContaining(["draft", "names", "publish", "npm", "manifests", "docs"]),
+    );
+    expect(jobs[last]?.if).toContain("always()");
+    expect(JSON.stringify(jobs[last]?.steps)).toContain("toJSON(needs)");
+  });
+
+  test("the docs are deployed from the default branch, and are told which release they are for", () => {
+    const start = steps.find((one) => one.run?.includes("gh workflow run docs.yml"))?.run ?? "";
+    expect(start).toMatch(/--ref \$\{\{ github\.event\.repository\.default_branch \}\}/);
+    expect(start).toMatch(/-f version=v\$\{\{ needs\.check\.outputs\.version \}\}/);
+    const docs = workflow("docs.yml");
+    expect(Object.keys(docs.on.workflow_dispatch?.inputs ?? {})).toContain("version");
+    const build = docs.jobs.deploy?.steps.find((one) => one.env?.PERCH_DOCS_VERSION !== undefined);
+    expect(build?.env?.PERCH_DOCS_VERSION).toMatch(/^\$\{\{ inputs\.version \}\}$/);
+  });
+
+  test("the Python SDK is generated and is one of the files (ADR-0022)", () => {
+    expect(jobOf("build-python-sdk.ts")).toBe("artifacts");
+    expect(steps.find((one) => one.run?.includes("build-python-sdk.ts"))?.run).toContain(
+      "--out dist/assets",
+    );
   });
 });

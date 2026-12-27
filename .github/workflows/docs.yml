@@ -3,13 +3,20 @@ name: Docs site
 # The docs site (task 4.7) is built on every push by CI and attached to every release as a
 # tarball — and until now it was hosted nowhere, so there was no URL where anyone could read it.
 #
-# This publishes it to GitHub Pages: on every push to main that changes the docs, on every release,
-# and by hand. It does nothing until one setting is made, and needs no secret:
+# This publishes it to GitHub Pages: on every push to main that changes the docs, on every full release,
+# and by hand. The release workflow starts it on the default branch and says which version it was, which
+# is then in the site's title until the docs change again. (There is no `release:` trigger: a release made
+# with the workflow's own token sets none off, and Pages takes no deploy from a tag.) It does nothing until one setting is made, and needs no secret:
 #   Settings → Pages → Build and deployment → Source: **GitHub Actions**
 # Until then the first job says so and the second is skipped rather than failed, so neither a push
 # nor a release goes red over a site nobody has enabled yet.
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "The release these docs are for (e.g. v0.5.0), for the site's title; empty for none"
+        type: string
+        default: ""
   push:
     branches: [main]
     paths:
@@ -17,8 +24,6 @@ on:
       - "!docs/screenshots/**"
       - "scripts/docs-site.ts"
       - ".github/workflows/docs.yml"
-  release:
-    types: [published]
 
 concurrency:
   group: docs-site
@@ -83,7 +88,7 @@ jobs:
           # link and asset on the site points at the domain root.
           PERCH_DOCS_SITE: ${{ vars.DOCS_SITE || format('https://{0}.github.io', github.repository_owner) }}
           PERCH_DOCS_BASE: ${{ vars.DOCS_BASE || format('/{0}/', github.event.repository.name) }}
-          PERCH_DOCS_VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+          PERCH_DOCS_VERSION: ${{ inputs.version }}
         run: |
           bun install --frozen-lockfile
           bun run build

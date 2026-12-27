@@ -5,7 +5,7 @@
  * container image. The release signs and names nothing before this has passed for all of them, each on a
  * machine of its own kind; `apps/cli/test/build.test.ts` holds every push to the same.
  *
- *   bun scripts/try-release.ts --version 1.2.3 --dir dist/cli          # this platform's binary
+ *   bun scripts/try-release.ts --version 1.2.3 --binary dist/cli/perch-linux-x64
  *   bun scripts/try-release.ts --version 1.2.3 --npm dist/npm          # the packages' .tgz files
  *   bun scripts/try-release.ts --version 1.2.3 --image api --ref ghcr.io/12burb/perch-api@sha256:…
  */
@@ -13,14 +13,6 @@ import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-
-/** What the release calls the binary for this machine (`scripts/build-cli.ts`). */
-export function ownBinary(
-  platform: string = process.platform,
-  arch: string = process.arch,
-): string {
-  return platform === "win32" ? "perch-windows-x64.exe" : `perch-${platform}-${arch}`;
-}
 
 function run(command: string[], cwd: string): string {
   const proc = Bun.spawnSync(command, { cwd, stdout: "pipe", stderr: "pipe" });
@@ -126,18 +118,18 @@ if (import.meta.main) {
     args: process.argv.slice(2),
     options: {
       version: { type: "string" },
-      dir: { type: "string" },
+      binary: { type: "string" },
       npm: { type: "string" },
       image: { type: "string" },
       ref: { type: "string" },
     },
   });
-  const { version, dir, npm, image, ref } = values;
-  if (!version || !(dir || npm || (image && ref))) {
-    throw new Error("--version, and --dir, --npm, or --image with --ref, are required");
+  const { version, npm, image, ref } = values;
+  if (!version || !(values.binary || npm || (image && ref))) {
+    throw new Error("--version, and --binary, --npm, or --image with --ref, are required");
   }
-  if (dir) {
-    const binary = resolve(dir, ownBinary());
+  if (values.binary) {
+    const binary = resolve(values.binary);
     // An artifact does not carry the mode it was uploaded with.
     chmodSync(binary, 0o755);
     console.log(`${binary}:\n${tryPerch([binary], version)}`);

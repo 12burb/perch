@@ -109,7 +109,7 @@ export const STEPS: DrillStep[] = [
         "security.yml does not scan the repository's lockfiles",
         "",
       );
-      return "security.yml scans every lockfile and the published images on a schedule";
+      return "security.yml scans every lockfile, and the images this commit builds, on a schedule";
     },
   },
   {
@@ -144,16 +144,29 @@ export const STEPS: DrillStep[] = [
     phase: "fix",
     name: "Every image Perch publishes is scanned before it is published",
     check: (repo) => {
-      const ci = read(repo, ".github/workflows/ci.yml");
-      const images = [...ci.matchAll(/image-ref:\s*(\S+)/g)].map((one) => one[1] ?? "");
+      const release = read(repo, ".github/workflows/release.yml");
+      const published = [
+        ...new Set([...release.matchAll(/^\s*repository:\s*(\S+)/gm)].map((one) => one[1] ?? "")),
+      ];
+      must(published.length > 0, "release.yml publishes no images this drill can find", "");
+      // What goes out is scanned itself, by its digest, before anything can have named it.
       must(
-        images.some((one) => one.includes("api")) &&
-          images.some((one) => one.includes("runner")) &&
-          images.some((one) => /\/perch:/.test(one)),
-        `CI scans ${images.join(", ") || "no images"}; it must scan the api, the runner and the one-container image`,
+        /image-ref: \$\{\{ env\.IMAGE \}\}@\$\{\{ steps\.build\.outputs\.digest \}\}/.test(release),
+        "release.yml does not scan the images it builds",
         "",
       );
-      return `CI scans ${images.length} images: ${images.join(", ")}`;
+      // And on every push, so an advisory is not news on the day of a release. The runner's agents
+      // layer stands for the runner: what is behind it is in the one-container image.
+      const ci = read(repo, ".github/workflows/ci.yml");
+      const scanned = [...ci.matchAll(/image-ref:\s*(\S+)/g)].map((one) => one[1] ?? "");
+      for (const name of published) {
+        must(
+          scanned.some((one) => new RegExp(`(^|/)${name}(-agents)?:`).test(one)),
+          `CI scans ${scanned.join(", ") || "no images"}, and not ${name}, which release.yml publishes`,
+          "",
+        );
+      }
+      return `the release scans what it builds, and CI all ${published.length}: ${published.join(", ")}`;
     },
   },
   {
@@ -171,14 +184,17 @@ export const STEPS: DrillStep[] = [
     name: "What a stranger downloads is signed, and the SBOM is under the same signature",
     check: (repo) => {
       const release = read(repo, ".github/workflows/release.yml");
-      must(/cosign sign-blob/.test(release), "SHA256SUMS is not signed", "");
-      const sums = /sha256sum ([^\n>]+)>/.exec(release)?.[1] ?? "";
+      must(/cosign sign-blob [^\n]*SHA256SUMS$/m.test(release), "SHA256SUMS is not signed", "");
+      // Everything in the directory the release is made of, whatever is put there: the binaries, the
+      // desktop apps, the SBOMs.
+      const [, dir = ""] = /release\.ts draft [^\n]*--dir (\S+)/.exec(release) ?? [];
+      must(dir !== "", "the release is not made of one directory", "");
       must(
-        sums.includes("perch-") && sums.includes("sbom-"),
-        `SHA256SUMS covers "${sums.trim()}"; it must cover the binaries and the SBOM`,
+        release.includes(`(cd ${dir} && sha256sum -- *) >`),
+        `SHA256SUMS does not cover every file in ${dir}, which is what the release attaches`,
         "",
       );
-      return "cosign signs SHA256SUMS, which covers the binaries and the SBOM";
+      return "cosign signs SHA256SUMS, which covers every file the release attaches";
     },
   },
   {
