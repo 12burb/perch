@@ -26,12 +26,14 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   new compose file and `Caddyfile`, and the runner image together with the api's.
 - **The rest of the list lands in rounds**, each a set of branches that were fixed by one engineer and
   corrected by another, joined by a third and searched for what the join lost by a fourth, and then put
-  through CI as one commit. Two have landed. The first (ADR-0202 to ADR-0209, ADR-0229): the work board
+  through CI as one commit. Three have landed. The first (ADR-0202 to ADR-0209, ADR-0229): the work board
   and the merge queue, races and bots that ship, the engines, hosted runners, the model gateway, the
   editor, chat messages, and previews. The second (ADR-0210 to 0212, 0216, 0217, 0219 and 0224 to 0226):
   passwords and settings, Work mode, repository bots and the codebase index, the runner's connection, the
   inspector, tool servers, jobs, backups and single sign-on, the programs people install, and the release.
-  The numbers between belong to the rounds after it. `.review/README.md` says how a round is run, and
+  The third (ADR-0213 to 0215, 0221, 0222 and 0227): how a session ends, bots that work together, the chat
+  and its threads, webhooks and files, connections, and policy with what it takes to ship. The numbers
+  between belong to the round after it. `.review/README.md` says how a round is run, and
   `.review/build.py` which findings are done.
 - **The release workflow is new and has not run for real** (ADR-0226): it builds, signs, scans and tries
   everything before it moves a tag anybody uses. Make its first run a pre-release, such as `0.5.0-rc.1`.
