@@ -13,5 +13,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "bun test"
+  },
+  "dependencies": {
+    "@babel/parser": "7.29.8"
   }
 }

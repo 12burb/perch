@@ -270,7 +270,8 @@ export const busEventPayloads = {
   }),
   "preview.port_detected": z.object({
     ...ws,
-    runnerId: uuid,
+    /** Absent for laptop mode's own runner, which has no row and so no id to give. */
+    runnerId: uuid.optional(),
     projectId: uuid.optional(),
     port: z.number().int().min(1).max(65535),
   }),

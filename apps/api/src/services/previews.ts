@@ -510,6 +510,8 @@ export type PreviewRunDeps = Pick<PreviewDeps, "db" | "registry"> & {
 
 /** How long Start waits for the port to answer before it reports what the log says instead. */
 export const PREVIEW_START_MS = 45_000;
+/** And when the project names no port: long enough to see a command that fails at once do so. */
+const NO_PORT_MS = 1_500;
 
 export type PreviewRunState = PreviewProcess & { port: number | null; serving: boolean };
 
@@ -634,19 +636,18 @@ export async function startPreview(
     { workspaceId: project.workspaceId, projectId: project.id, changes: ["preview"] },
     by,
   );
-  // Wait for the port, so "Start" means the preview is there when the button comes back.
-  const deadline = Date.now() + (options.waitMs ?? PREVIEW_START_MS);
-  for (;;) {
-    if ((await onPort(deps, link, project, userId)).serving) break;
-    if (Date.now() >= deadline) break;
+  // Wait for the port, so "Start" means the preview is there when the button comes back; but not for
+  // the port of a dev server that has ended, nor for one that nobody has named.
+  const patience = Math.min(
+    options.waitMs ?? PREVIEW_START_MS,
+    port === null ? NO_PORT_MS : Infinity,
+  );
+  const deadline = Date.now() + patience;
+  let after = await previewStatus(deps, project, userId);
+  while (after.running && !after.serving && Date.now() < deadline) {
     await Bun.sleep(400);
+    after = await previewStatus(deps, project, userId);
   }
-  const latest = await runnerCall(link, "preview.status", {
-    workspace_id: project.workspaceId,
-    user_id: userId,
-    project: project.id,
-  });
-  const after = await runState(deps, link, project, userId, previewProcessSchema.parse(latest));
   return { ...after, started: process.started };
 }
 

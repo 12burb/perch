@@ -60,6 +60,14 @@ function startDevServer(asked: string[]) {
           { headers: { "content-type": "text/event-stream" } },
         );
       }
+      if (url.pathname === "/strict") {
+        return new Response(PAGE, {
+          headers: {
+            "content-type": "text/html",
+            "content-security-policy": "script-src 'unsafe-inline'",
+          },
+        });
+      }
       if (url.pathname === "/whoami") {
         return Response.json({ cookie: request.headers.get("cookie") });
       }

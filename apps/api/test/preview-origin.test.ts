@@ -257,6 +257,13 @@ describe("getting in without Perch's cookie", () => {
       const client = await fetch(path, { headers: { cookie, host: at.host } });
       const own = new URL(booted.env.publicUrl);
       expect(await client.text()).toContain(`"${own.protocol}//${name}:${own.port}"`);
+      // And a page whose policy allows inline scripts lets it in by the address the browser has for it.
+      const strict = await fetch(`${previews}/p/${ws}/${devPort}/strict`, {
+        headers: { cookie, host: at.host },
+      });
+      expect(strict.headers.get("content-security-policy")).toContain(
+        `script-src 'unsafe-inline' ${at.origin}/p/${ws}/${devPort}/__perch/inspector.js`,
+      );
     }
   });
 

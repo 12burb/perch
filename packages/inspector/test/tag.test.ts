@@ -66,6 +66,60 @@ describe("tagging elements with where they came from", () => {
     expect(tagSource("<>\n  <p>hi</p>\n</>\n", { file: "a.tsx" }).tagged).toBe(1);
   });
 
+  test("a type argument is not an element, and what comes out still compiles", () => {
+    const jsx = new Bun.Transpiler({ loader: "tsx" });
+    const untouched = [
+      "const a = useRef<HTMLDivElement>(null);",
+      "const b = useState<User>(null);",
+      "const c = useState<Map<string, User>>(new Map());",
+      "async function d(): Promise<Response> { return new Response(); }",
+      "const e = forwardRef<HTMLButtonElement, Props>(f);",
+      "class G extends Component<Props, State> {}",
+      "const h = <T,>(x: T) => x;",
+      "const i = <T extends object>(x: T): Array<T> => [x];",
+      "const j = createContext<Ctx | null>(null);",
+      "const k = a <B && c > d;",
+      "const l = /<div>/.test(s) ? 1 : 2;",
+      "const m = value as Array<Foo>;",
+    ];
+    for (const code of untouched) {
+      expect(() => jsx.transformSync(code)).not.toThrow();
+      expect(tagSource(code, { file: "a.tsx" })).toEqual({ code, tagged: 0 });
+    }
+    // And beside them, in the file a team really has, the elements are found.
+    const code = [
+      "export function Card<T>({ items }: { items: T[] }) {",
+      "  const box = useRef<HTMLDivElement>(null);",
+      "  // don't lose count over an apostrophe",
+      "  return <div ref={box}>it's {items.map((one) => <Row<T> item={one} />)}</div>;",
+      "}",
+    ].join("\n");
+    const { code: out, tagged } = tagSource(code, { file: "a.tsx" });
+    expect(tagged).toBe(2);
+    expect(() => jsx.transformSync(out)).not.toThrow();
+    expect(out).toContain("useRef<HTMLDivElement>(null)");
+    expect(out).toContain(`<div ${SOURCE_ATTRIBUTE}="a.tsx:4:10" ref={box}>`);
+    // After the type argument, which belongs to the name.
+    expect(out).toContain(`<Row<T> ${SOURCE_ATTRIBUTE}="a.tsx:4:50" item={one} />`);
+  });
+
+  test("a fragment by name is not an element, and a file that does not parse is left alone", () => {
+    // React refuses a fragment any prop but its key, and says so in the page's console.
+    const code =
+      "const a = <React.Fragment key={1}><Fragment><Foo.Fragment /></Fragment></React.Fragment>;";
+    expect(tagSource(code, { file: "a.tsx" })).toEqual({ code, tagged: 0 });
+    const broken = "const a = <div><b></div>;";
+    expect(tagSource(broken, { file: "a.tsx" })).toEqual({ code: broken, tagged: 0 });
+  });
+
+  test("lines are counted as an editor counts them, and decorators are no obstacle", () => {
+    const code =
+      "@observer\r\nclass A extends B { @state accessor x = 1;\r\n  render = () => <p>é</p>;\r\n}\r\n";
+    expect(tagSource(code, { file: "a.tsx" }).code).toContain(
+      `=> <p ${SOURCE_ATTRIBUTE}="a.tsx:3:18">`,
+    );
+  });
+
   test("which names and which files", () => {
     expect(taggable("div")).toBe(true);
     expect(taggable("Button")).toBe(true);

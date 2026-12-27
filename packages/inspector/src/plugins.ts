@@ -4,17 +4,18 @@
  * from, in development only, in the project's own files only.
  *
  * Nothing here imports Vite, Next or webpack. A plugin is a plain object with the hooks those tools
- * call, so `@perch/inspector` has no dependencies and cannot drag a second copy of anybody's
- * toolchain into a project (ADR-0107).
+ * call, and the parser comes inside the built package (`scripts/build-inspector.ts`), so a project that
+ * takes this in takes in nothing else (ADR-0107, ADR-0217).
  */
 import { relative } from "node:path";
 import { taggableFile, tagSource } from "./tag.ts";
 
+/** What the package is called outside this repository, where it is built JavaScript. */
+export const NPM_NAME = "perch-inspector";
+
 export type InspectorOptions = {
   /** The project root, so the attribute carries a path an agent can open. */
   root?: string;
-  /** Off in a production build by default; `true` forces it on. */
-  enabled?: boolean;
 };
 
 /** The path as the agent should see it: relative to the project, forward slashes, no query. */
@@ -79,7 +80,13 @@ export function perchInspectorLoader(
   );
 }
 
-type WebpackRule = { test: RegExp; exclude: RegExp; use: { loader: string }[] };
+type WebpackRule = {
+  test: RegExp;
+  exclude: RegExp;
+  /** On what somebody wrote, before any other loader has made something else of it. */
+  enforce: "pre";
+  use: { loader: string }[];
+};
 type WebpackConfig = { module?: { rules?: unknown[] } };
 
 /**
@@ -91,6 +98,7 @@ export function withPerchInspectorWebpack(config: WebpackConfig, loader: string)
   const rule: WebpackRule = {
     test: /\.(jsx|tsx)$/,
     exclude: /node_modules/,
+    enforce: "pre",
     use: [{ loader }],
   };
   const module = config.module ?? {};
@@ -98,22 +106,24 @@ export function withPerchInspectorWebpack(config: WebpackConfig, loader: string)
 }
 
 type NextConfig = {
-  webpack?: (config: WebpackConfig, context: { dev: boolean }) => WebpackConfig;
+  webpack?: ((config: WebpackConfig, context: { dev: boolean }) => WebpackConfig) | null;
 };
 
 /**
  * `withPerchInspector(nextConfig)` in next.config. Development only: a production build of a Next
- * app must be the app, not the app with Perch's attributes in it.
+ * app must be the app, not the app with Perch's attributes in it. Whatever type the config has it
+ * keeps, which is Next's own to say.
  */
-export function withPerchInspector(
-  nextConfig: NextConfig = {},
-  loader = "@perch/inspector/webpack",
-): NextConfig {
-  return {
-    ...nextConfig,
+export function withPerchInspector<Config extends object>(
+  nextConfig: Config = {} as Config,
+  loader = `${NPM_NAME}/webpack`,
+): Config {
+  const { webpack } = nextConfig as NextConfig;
+  const wrapped: NextConfig = {
     webpack(config, context) {
-      const base = nextConfig.webpack ? nextConfig.webpack(config, context) : config;
+      const base = webpack ? webpack(config, context) : config;
       return context.dev ? withPerchInspectorWebpack(base, loader) : base;
     },
   };
+  return { ...nextConfig, ...wrapped };
 }

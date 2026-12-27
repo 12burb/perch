@@ -4,7 +4,7 @@
  */
 export { type AskOptions, ask, asUnpacked, ConnectionFailed } from "./ask.ts";
 export {
-  allowNonce,
+  allowScript,
   INSPECTOR_PATH,
   type InjectOptions,
   injectInspector,

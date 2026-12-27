@@ -63,7 +63,9 @@ Start runs the project's own `preview.command` — Perch never sends a command, 
 project can only be asked to run what it already said it runs. A project with no `preview.command`
 is a 422 saying so.
 
-The answer waits for the port to answer (up to 45 seconds) and then says what happened:
+The answer waits for the port to answer (up to 45 seconds), or for the dev server to end, and then says
+what happened. Without a `preview.port` there is nothing to wait for: the answer comes after a second or
+two, with `port` null.
 
 ```json
 {"running": true, "started": true, "serving": true, "port": 3000, "pid": 4711,

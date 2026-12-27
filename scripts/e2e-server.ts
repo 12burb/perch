@@ -243,9 +243,9 @@ writeFileSync(
   join(viteDir, "index.html"),
   '<!doctype html><html lang="en"><head><title>Preview app</title></head><body>' +
     '<h1 id="app">booting</h1>' +
-    // Tagged the way the @perch/inspector dev plugin tags JSX (task 2.16). The transform itself is
-    // covered by packages/inspector's unit tests; what the browser spec needs is an element that
-    // says where it came from, so the inspector's chip can name a file the agent then edits.
+    // Tagged the way the dev plugin tags JSX (task 2.16), by hand: this page has none. What the browser
+    // spec needs of it is an element that says where it came from, so the inspector's chip can name a
+    // file the agent then edits.
     '<button id="cta" data-perch-src="src/App.tsx:12:5">Subscribe</button>' +
     '<script type="module" src="/src/main.js"></script></body></html>\n',
 );
@@ -260,10 +260,55 @@ writeFileSync(
   ].join("\n"),
 );
 writeFileSync(join(viteDir, "src", "message.js"), 'export const message = "version one";\n');
+/**
+ * And a page made of JSX, which the dev plugin itself tags (packages/inspector), for writing a tweak
+ * back to the file it names. Eight lines stand in for React, which this directory has none of; the type
+ * arguments are there because a component has them.
+ */
+writeFileSync(
+  join(viteDir, "card.html"),
+  '<!doctype html><html lang="en"><head><title>Card</title></head><body>' +
+    '<script type="module" src="/src/card.tsx"></script></body></html>\n',
+);
+writeFileSync(
+  join(viteDir, "src", "card.tsx"),
+  `/** @jsxRuntime classic */
+/** @jsx h */
+const h = (tag: string, props: object | null, ...inside: (Node | string)[]) => {
+  const made = document.createElement(tag);
+  for (const [name, value] of Object.entries(props ?? {})) {
+    made.setAttribute(name === "className" ? "class" : name, String(value));
+  }
+  made.append(...inside);
+  return made;
+};
+const seen = new Map<HTMLElement, Array<string>>();
+
+const card = (
+  <main>
+    <h1>Newsletter</h1>
+    <button
+      // The one that is changed.
+      className="p-1"
+      type="button"
+    >
+      Subscribe
+    </button>
+  </main>
+);
+seen.set(card, []);
+document.body.append(card);
+`,
+);
 writeFileSync(
   join(viteDir, "vite.config.mjs"),
   // No allowedHosts: Perch asks a dev server by the name it has on its own machine (ADR-0209).
-  `export default { server: { host: "127.0.0.1", port: ${vitePort}, strictPort: true } };\n`,
+  `import { perchInspector } from ${JSON.stringify(join(root, "packages/inspector/src/plugins.ts"))};
+export default {
+  plugins: [perchInspector()],
+  server: { host: "127.0.0.1", port: ${vitePort}, strictPort: true },
+};
+`,
 );
 writeFileSync(join(viteDir, "package.json"), '{ "name": "perch-e2e-preview", "type": "module" }\n');
 /**

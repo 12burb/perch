@@ -8,6 +8,7 @@ import { EditorPane } from "../../../code/editor-pane.tsx";
 import { useEditorStore } from "../../../code/editor-store.ts";
 import { projectNamed } from "../../../code/links.ts";
 import { useOpenInEditor } from "../../../code/open-in-editor.ts";
+import { PortToast } from "../../../code/port-toast.tsx";
 import { RunnerNotice } from "../../../code/runner-notice.tsx";
 import { SessionPane } from "../../../code/session-pane.tsx";
 import { useTerminalQueue } from "../../../code/terminal-store.ts";
@@ -382,7 +383,13 @@ function ProjectCode() {
           {project.runner_id ? (
             <RunnerNotice workspaceId={workspace.id} runnerId={project.runner_id} />
           ) : null}
-          <div className="min-h-0 flex-1">
+          <div className="relative min-h-0 flex-1">
+            <PortToast
+              workspaceId={workspace.id}
+              projectId={project.id}
+              previewing={view === "preview"}
+              onOpen={(detected) => showPreview(true, detected)}
+            />
             {view === "preview" ? (
               <div className="flex h-full min-h-0 flex-col">
                 <div className="flex items-center justify-between gap-2 px-2 pt-2">
@@ -400,6 +407,7 @@ function ProjectCode() {
                     projectName={project.name}
                     port={port ?? null}
                     onPort={(next) => showPreview(true, next)}
+                    onOpenPath={openInEditor}
                   />
                 </Suspense>
               </div>

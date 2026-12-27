@@ -107,7 +107,11 @@ function readOpeningTag(code: string, start: number): OpeningTag | null {
       continue;
     }
     if (ch === "/") {
-      at += 1;
+      // The slash of `/>`, or a comment beside the attributes.
+      const close = { "/": "\n", "*": "*/" }[code[at + 1] ?? ""];
+      const end = close ? code.indexOf(close, at + 2) : at;
+      if (end === -1) return null;
+      at = end + (close ?? "/").length;
       continue;
     }
     if (ch === "{") {

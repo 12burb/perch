@@ -380,6 +380,7 @@ function previewDoor(deps: Deps, wsServer?: WsServer): Door {
         ? await withInspector(proxied, {
             nonce: crypto.randomUUID(),
             scriptUrl: `${found.prefix ?? ""}${INSPECTOR_PATH}`,
+            origin: `${found.address.proto}://${found.address.host}`,
           })
         : proxied;
       const answer = await handedOut(c, page, endless ? found.by : null);
