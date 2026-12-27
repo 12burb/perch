@@ -162,6 +162,7 @@ test("an element edit asks before it writes to a file with unsaved typing", asyn
     id: "",
     classes: [],
     text: "Hello",
+    editable: "Hello",
     source: "src/app.tsx:42:7",
     attributes: [],
     box: { width: 1, height: 1, top: 0, left: 0 },
@@ -176,13 +177,19 @@ test("an element edit asks before it writes to a file with unsaved typing", asyn
     failures: [],
     toggle() {},
     reveal() {},
+    select() {},
     tweak() {},
     clearStrip() {},
   };
-  const panel = createElement(InspectorPanel, { workspaceId: "w", projectId: "p", state });
+  const panel = createElement(InspectorPanel, {
+    workspaceId: "w",
+    projectId: "p",
+    state,
+    onOpenPath() {},
+  });
   const client = new QueryClient();
   const page = await mount(createElement(QueryClientProvider, { client }, panel));
-  await typeInto(page.all("input")[0], "Good morning");
+  await typeInto(page.all("textarea")[0], "Good morning");
   const press = async (text: string) => {
     await fire(button(page, text), "onClick");
     await settled(client);

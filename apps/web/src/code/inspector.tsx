@@ -12,7 +12,7 @@
 import "@perch/ui/i18n/code";
 import { Badge, Button, t } from "@perch/ui";
 import { useMutation } from "@tanstack/react-query";
-import { type RefObject, useCallback, useEffect, useState } from "react";
+import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { type ContextChip, useContextChips } from "./context-store.ts";
 import { type Dropped, replaceable, useDiscardQuestion } from "./discard.tsx";
@@ -35,7 +35,10 @@ export type Selection = {
   tag: string;
   id: string;
   classes: string[];
+  /** What it reads, tidied and cut short: for saying which element is meant. */
   text: string;
+  /** Its text as the page holds it, when that is one piece of text and nothing else. */
+  editable: string | null;
   source: string | null;
   attributes: { name: string; value: string }[];
   box: { width: number; height: number; top: number; left: number };
@@ -77,6 +80,8 @@ export type InspectorState = {
   failures: FailedRequest[];
   toggle: () => void;
   reveal: (path: number[]) => void;
+  /** Pick an element by its row in the tree, as a click in the page does. */
+  select: (path: number[]) => void;
   /** Change the selected element where it stands (task 3.21); the file catches up afterwards. */
   tweak: (path: number[], change: { className?: string; text?: string }) => void;
   clearStrip: () => void;
@@ -107,6 +112,7 @@ export function useInspector(
   const [lines, setLines] = useState<ConsoleLine[]>([]);
   const [failures, setFailures] = useState<FailedRequest[]>([]);
   const [nonce, setNonce] = useState("");
+  const [loads, setLoads] = useState(0);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `key` is the signal, not a value read
   useEffect(() => {
@@ -137,7 +143,9 @@ export function useInspector(
       if (data.type === "ready") {
         setNonce(data.nonce);
         setReady(true);
-      } else if (data.type === "tree" && data.tree) setTree(data.tree);
+        setLoads((count) => count + 1);
+      } else if (data.type === "toggle") setOn((value) => !value);
+      else if (data.type === "tree" && data.tree) setTree(data.tree);
       else if (data.type === "select" && data.selection) setSelection(data.selection);
       else if (data.type === "console" && data.line) {
         const line = data.line;
@@ -167,13 +175,16 @@ export function useInspector(
 
   const toggle = useCallback(() => setOn((value) => !value), []);
   // Said to every page that loads, not only when the button is pressed: a reload, the dev server's
-  // own included, brings a new client that starts switched off under a button that still says on.
+  // own included, brings a new client that starts switched off under a button that still says on. The
+  // loads are counted because a page the browser had kept comes back with the nonce it had.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `loads` is the signal, not a value read
   useEffect(() => {
     post({ type: on ? "enable" : "disable" });
     if (on) post({ type: "tree" });
-  }, [on, post]);
+  }, [on, post, loads]);
 
   const reveal = useCallback((path: number[]) => post({ type: "reveal", path }), [post]);
+  const select = useCallback((path: number[]) => post({ type: "select", path }), [post]);
   /** A tweak in the page, before anybody writes it to source (task 3.21). */
   const tweak = useCallback(
     (path: number[], change: { className?: string; text?: string }) =>
@@ -185,7 +196,7 @@ export function useInspector(
     setFailures([]);
   }, []);
 
-  return { on, ready, tree, selection, lines, failures, toggle, reveal, tweak, clearStrip };
+  return { on, ready, tree, selection, lines, failures, toggle, reveal, select, tweak, clearStrip };
 }
 
 /** The Elements tree, the selected element, and the strip — the panel §5.6 describes. */
@@ -193,6 +204,8 @@ export function InspectorPanel(props: {
   workspaceId: string;
   projectId: string;
   state: InspectorState;
+  /** Shows a file in the editor, at a line. */
+  onOpenPath: (path: string, line: number) => void;
 }) {
   const add = useContextChips((store) => store.add);
   const { state } = props;
@@ -209,7 +222,7 @@ export function InspectorPanel(props: {
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone="accent">{state.selection.tag}</Badge>
             {state.selection.source ? (
-              <code className="break-all text-xs">{state.selection.source}</code>
+              <SourceLink source={state.selection.source} onOpenPath={props.onOpenPath} />
             ) : (
               <span className="text-fg-muted">{t("inspect.noSource")}</span>
             )}
@@ -254,7 +267,13 @@ export function InspectorPanel(props: {
           {/* A label, not a heading: the Preview region has no h2 for an h3 to follow. */}
           <p className="mb-1 font-medium">{t("inspect.elements")}</p>
           <ul aria-label={t("inspect.elements")} className="flex flex-col">
-            <Node node={state.tree} depth={0} onReveal={state.reveal} />
+            <Node
+              node={state.tree}
+              depth={0}
+              picked={state.selection?.path.join(".") ?? null}
+              onReveal={state.reveal}
+              onSelect={state.select}
+            />
           </ul>
         </div>
       ) : null}
@@ -313,6 +332,35 @@ export function InspectorPanel(props: {
   );
 }
 
+/** Where an element was written, which opens there. */
+function SourceLink(props: { source: string; onOpenPath: (path: string, line: number) => void }) {
+  const { source } = props;
+  // `src/app.tsx:42:7`: the file, the line and the column.
+  const [, path, line] = /^(.+):(\d+):\d+$/.exec(source) ?? [];
+  if (!path || !line) return <code className="break-all text-xs">{source}</code>;
+  return (
+    <button
+      type="button"
+      aria-label={t("inspect.openSource", { source })}
+      className="break-all text-left font-mono text-xs underline underline-offset-2"
+      onClick={() => props.onOpenPath(path, Number(line))}
+    >
+      {source}
+    </button>
+  );
+}
+
+type Edit = { source: string; class_name?: string; text?: string };
+
+/** What a tweak starts from: which element, and what it says while nothing has been typed. */
+function asPicked(selection: Selection) {
+  return {
+    where: `${selection.path.join(".")} ${selection.source}`,
+    text: selection.editable ?? "",
+    classes: selection.classes.join(" "),
+  };
+}
+
 /**
  * A direct tweak (spec §5.6; task 3.21): change the text or the classes here, watch the page
  * change, and press Write to source to make it true in the repository.
@@ -327,52 +375,65 @@ function Tweak(props: {
   onTweak: (path: number[], change: { className?: string; text?: string }) => void;
 }) {
   const { selection } = props;
-  const [text, setText] = useState(selection.text);
-  const [classes, setClasses] = useState(selection.classes.join(" "));
+  /** What the file is taken to say. The page says what has been typed, which is not the same. */
+  const [saved, setSaved] = useState(() => asPicked(selection));
+  const [text, setText] = useState(saved.text);
+  const [classes, setClasses] = useState(saved.classes);
   const [applied, setApplied] = useState<{ path: string; diff: string } | null>(null);
-  const key = selection.path.join(".");
+  const changed = text !== saved.text || classes !== saved.classes;
+  const typed = useRef({ where: saved.where, changed });
+  typed.current = { where: saved.where, changed };
 
-  // A new element is a new pair of fields; the page's own words, not the last element's.
+  // A new element is a new pair of fields; the page's own words, not the last element's. The same one
+  // picked again keeps what was typed: the page already shows it, and the file does not have it yet.
   useEffect(() => {
-    setText(selection.text);
-    setClasses(selection.classes.join(" "));
+    const picked = asPicked(selection);
+    if (typed.current.changed && typed.current.where === picked.where) return;
+    setSaved(picked);
+    setText(picked.text);
+    setClasses(picked.classes);
     setApplied(null);
-  }, [selection.text, selection.classes]);
+  }, [selection]);
 
   const { ask, question } = useDiscardQuestion(props.projectId);
   const write = useMutation({
-    mutationFn: async (_dropped: Dropped) =>
+    mutationFn: async ({ body }: { now: typeof saved; body: Edit; dropped: Dropped }) =>
       unwrap(
         await api.POST("/api/workspaces/{ws}/projects/{project}/element-edit", {
           params: { path: { ws: props.workspaceId, project: props.projectId } },
-          body: {
-            source: selection.source ?? "",
-            ...(classes === selection.classes.join(" ") ? {} : { class_name: classes }),
-            ...(text === selection.text ? {} : { text }),
-          },
+          body,
         }),
       ),
-    onSuccess: (result, dropped) => {
+    onSuccess: (result, { now, dropped }) => {
       setApplied({ path: result.path, diff: result.diff });
+      setSaved((current) => (current.where === now.where ? now : current));
       const stale = replaceable(props.projectId, [result.path], dropped);
       useEditorStore.getState().reload(props.projectId, stale);
     },
   });
   const press = async () => {
+    const source = selection.source ?? "";
+    const now = { where: saved.where, text, classes };
+    const body = {
+      source,
+      ...(classes === saved.classes ? {} : { class_name: classes }),
+      ...(text === saved.text ? {} : { text }),
+    };
     // `src/app.tsx:42:7`: the file, and where in it.
-    const dropped = await ask([(selection.source ?? "").replace(/(:\d+)+$/, "")]);
-    if (dropped) write.mutate(dropped);
+    const dropped = await ask([source.replace(/(:\d+)+$/, "")]);
+    if (dropped) write.mutate({ now, body, dropped });
   };
-
-  const changed = text !== selection.text || classes !== selection.classes.join(" ");
 
   return (
     <div data-testid="inspector-tweak" className="flex flex-col gap-1">
       <label className="flex items-center gap-2">
         <span className="w-14 shrink-0 text-fg-muted">{t("inspect.text")}</span>
-        <input
+        <textarea
+          rows={text.length > 60 ? 3 : 1}
           className="min-w-0 flex-1 rounded border border-border bg-surface px-1 py-0.5"
           value={text}
+          disabled={selection.editable === null}
+          placeholder={selection.editable === null ? t("inspect.noText") : undefined}
           onChange={(event) => {
             setText(event.target.value);
             props.onTweak(selection.path, { text: event.target.value });
@@ -400,9 +461,7 @@ function Tweak(props: {
           {t("inspect.write")}
         </Button>
         {applied ? (
-          <span key={key} className="truncate font-mono text-xs text-success">
-            {applied.path}
-          </span>
+          <span className="truncate font-mono text-xs text-success">{applied.path}</span>
         ) : null}
         {write.error ? (
           <span role="alert" className="truncate text-xs text-danger">
@@ -424,8 +483,15 @@ function Tweak(props: {
   );
 }
 
-function Node(props: { node: ElementNode; depth: number; onReveal: (path: number[]) => void }) {
-  const { node } = props;
+function Node(props: {
+  node: ElementNode;
+  depth: number;
+  /** The path of the element that is selected. */
+  picked: string | null;
+  onReveal: (path: number[]) => void;
+  onSelect: (path: number[]) => void;
+}) {
+  const { node, picked, onReveal, onSelect } = props;
   const label = `${node.tag}${node.id ? `#${node.id}` : ""}${
     node.classes.length > 0 ? `.${node.classes[0]}` : ""
   }`;
@@ -434,10 +500,12 @@ function Node(props: { node: ElementNode; depth: number; onReveal: (path: number
       <li>
         <button
           type="button"
-          className="w-full truncate text-left font-mono text-xs hover:bg-raised"
+          aria-pressed={picked === node.path.join(".")}
+          className="w-full truncate text-left font-mono text-xs hover:bg-raised aria-pressed:bg-raised aria-pressed:font-semibold"
           style={{ paddingLeft: `${props.depth * 10}px` }}
-          onMouseEnter={() => props.onReveal(node.path)}
-          onFocus={() => props.onReveal(node.path)}
+          onMouseEnter={() => onReveal(node.path)}
+          onFocus={() => onReveal(node.path)}
+          onClick={() => onSelect(node.path)}
         >
           {label}
           {node.text ? <span className="text-fg-muted"> {node.text.slice(0, 30)}</span> : null}
@@ -448,7 +516,9 @@ function Node(props: { node: ElementNode; depth: number; onReveal: (path: number
           key={child.path.join("-")}
           node={child}
           depth={props.depth + 1}
-          onReveal={props.onReveal}
+          picked={picked}
+          onReveal={onReveal}
+          onSelect={onSelect}
         />
       ))}
     </>

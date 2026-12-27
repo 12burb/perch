@@ -44,6 +44,25 @@ test("a page that reloads while the inspector is on is told so again", async () 
   expect(pane.text()).toBe("on");
   expect(enabled("second")).toBe(1);
 
+  // And one it had kept, which comes back with the nonce it had.
+  await loads("second");
+  expect(enabled("second")).toBe(2);
+
+  // The shortcut pressed inside the page: the pane is what knows whether it is on.
+  const shortcut = () =>
+    act(async () =>
+      hear({
+        source: page,
+        origin: ORIGIN,
+        data: { source: "perch-inspector", nonce: "second", type: "toggle" },
+      }),
+    );
+  await shortcut();
+  expect(pane.text()).toBe("off");
+  expect(told.at(-1)).toMatchObject({ type: "disable", nonce: "second" });
+  await shortcut();
+  expect(pane.text()).toBe("on");
+
   await fire(pane.all("button")[0], "onClick");
   expect(told.at(-1)).toMatchObject({ type: "disable", nonce: "second" });
   await pane.unmount();

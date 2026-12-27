@@ -42,6 +42,27 @@ describe("applyElementEdit (task 3.21)", () => {
     expect(result.changed).toEqual(["className"]);
   });
 
+  test("a comment beside the attributes is passed over, whatever is in it", () => {
+    const code = [
+      "const A = () => (",
+      "  <p",
+      "    // it's >new<, and",
+      '    /* so is this: className="no" */',
+      '    className="a"',
+      "  >",
+      "    hi",
+      "  </p>",
+      ");",
+      "",
+    ].join("\n");
+    const result = applyElementEdit(code, taggedAt(code), { className: "b", text: "ho" });
+    expect(result).toEqual({
+      ok: true,
+      code: code.replace('"a"', '"b"').replace("    hi", "    ho"),
+      changed: ["className", "text"],
+    });
+  });
+
   test("a class list on an element that had none", () => {
     const code = `const A = () => <span id="x">hi</span>;\n`;
     const result = applyElementEdit(code, taggedAt(code), { className: "font-bold" });

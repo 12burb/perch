@@ -400,6 +400,7 @@ function ProjectCode() {
                     projectName={project.name}
                     port={port ?? null}
                     onPort={(next) => showPreview(true, next)}
+                    onOpenPath={openInEditor}
                   />
                 </Suspense>
               </div>
