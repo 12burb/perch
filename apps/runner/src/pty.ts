@@ -6,8 +6,9 @@
  * (`-L`): tmux copies the environment of whoever starts a server into it once, and every session
  * on that server starts from it, so one shared server gave the second person the first one's HOME,
  * PERCH_USER and project environment (ADR-0171). Output goes to the stream the api opens for the stream token;
- * a shell whose stream closes stays alive for a grace period so a reload or a closed drawer
- * reattaches to it, scrollback replayed. Somebody who has left the workspace gets no such grace:
+ * a shell whose last stream closes stays alive for a grace period so a reload or a closed drawer
+ * reattaches to it, scrollback replayed. A second tab on the same shell has a stream of its own: both
+ * see it and both type in it, and its size is what the last of them asked for (ADR-0216). Somebody who has left the workspace gets no such grace:
  * `end` finishes every shell they have in it, tmux and all (ADR-0199).
  */
 import { createHash } from "node:crypto";
@@ -47,8 +48,8 @@ type Shell = {
   scrollback: string;
   /** Output not yet folded into scrollback (a query might be split across chunks). */
   carry: () => string;
-  stream: RunnerStream | null;
-  detachStream: (() => void) | null;
+  /** Who has it open, each with how to stop listening to them. */
+  streams: Map<RunnerStream, () => void>;
   graceTimer: Timer | null;
   exited: boolean;
   exitCode: number | null;
@@ -225,7 +226,7 @@ export class PtyManager {
     }
     // Until its stream is there, and that may be never: one nobody can reach is not kept, or the
     // runner would say for good that it has a terminal open (ADR-0205).
-    if (!shell.stream) this.startGrace(shell);
+    if (shell.streams.size === 0) this.startGrace(shell);
     const token = crypto.randomUUID();
     const timer = setTimeout(() => {
       this.pending.delete(token);
@@ -289,8 +290,7 @@ export class PtyManager {
       pty,
       scrollback: "",
       carry: () => carry,
-      stream: null,
-      detachStream: null,
+      streams: new Map(),
       graceTimer: null,
       exited: false,
       exitCode: null,
@@ -300,7 +300,7 @@ export class PtyManager {
     };
     const cap = this.options.scrollbackBytes ?? 64 * 1024;
     pty.onData((data) => {
-      shell.stream?.send(data);
+      for (const stream of shell.streams.keys()) stream.send(data);
       // Queries may be split across chunks: keep a short tail unscanned until the next chunk.
       const scan = carry + data;
       const keep = Math.min(scan.length, 64);
@@ -315,7 +315,6 @@ export class PtyManager {
         method: "pty.exit",
         params: { pty_id: shell.id, code: event.exitCode },
       });
-      shell.stream?.close();
       this.dispose(shell);
     });
     this.shells.set(shell.id, shell);
@@ -329,25 +328,19 @@ export class PtyManager {
   }
 
   private attach(shell: Shell, stream: RunnerStream): void {
-    shell.detachStream?.();
     if (shell.graceTimer) clearTimeout(shell.graceTimer);
     shell.graceTimer = null;
-    shell.stream = stream;
     const replay = shell.scrollback + stripTerminalQueries(shell.carry());
     if (replay) stream.send(replay);
     const offMessage = stream.onMessage((data) => shell.pty.write(data));
     const offClose = stream.onClose(() => {
-      if (shell.stream !== stream) return;
-      shell.stream = null;
-      shell.detachStream = null;
       // Keep the shell for a while: a reload or a closed drawer comes back for it.
-      this.startGrace(shell);
+      if (shell.streams.delete(stream) && shell.streams.size === 0) this.startGrace(shell);
     });
-    shell.detachStream = () => {
+    shell.streams.set(stream, () => {
       offMessage();
       offClose();
-      shell.detachStream = null;
-    };
+    });
   }
 
   write(id: string, data: string): boolean {
@@ -365,9 +358,11 @@ export class PtyManager {
   }
 
   /** Ends a shell: the stream closes and the process is killed (a tmux session lives on). */
-  close(id: string): boolean {
+  close(id: string, why?: "away"): boolean {
     const shell = this.shells.get(id);
     if (!shell) return false;
+    // Before the kill, whose exit is heard at once and would be the shell's own.
+    this.dispose(shell, why);
     if (!shell.exited) {
       shell.exited = true;
       try {
@@ -376,8 +371,6 @@ export class PtyManager {
         // already gone
       }
     }
-    shell.stream?.close();
-    this.dispose(shell);
     return true;
   }
 
@@ -459,12 +452,15 @@ export class PtyManager {
     return said;
   }
 
-  private dispose(shell: Shell): void {
-    shell.detachStream?.();
+  private dispose(shell: Shell, why?: "away"): void {
     if (shell.graceTimer) clearTimeout(shell.graceTimer);
     shell.graceTimer = null;
-    shell.stream = null;
     this.shells.delete(shell.id);
+    for (const [stream, detach] of shell.streams) {
+      detach();
+      stream.close(why);
+    }
+    shell.streams.clear();
   }
 
   has(id: string): boolean {
@@ -476,9 +472,10 @@ export class PtyManager {
     return this.shells.size;
   }
 
-  /** Every shell down (runner shutdown). */
+  /** Every shell down (runner shutdown). What runs in tmux goes on, and is found again. */
   closeAll(): void {
-    for (const id of [...this.shells.keys()]) this.close(id);
+    const why = this.options.tmux !== false && tmux() ? "away" : undefined;
+    for (const id of [...this.shells.keys()]) this.close(id, why);
     for (const [token, entry] of this.pending) {
       clearTimeout(entry.timer);
       this.pending.delete(token);

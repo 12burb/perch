@@ -19,7 +19,10 @@ per person, that survives a reload, a closed drawer, and a dropped connection. S
 - **Reload keeps the shell.** The browser remembers the shell's `pty_id` per project (session
   storage); reopening the drawer or reloading the page reattaches to it and replays the last
   64 KiB of output. **Reconnect** appears after a dropped connection and reattaches the same way,
-  running process and scrollback included; only **New shell** discards the shell and starts another.
+  running process and scrollback included, whichever connection it was: yours, or the runner's.
+  "Shell ended" is said only when it has. **New shell** discards the shell and starts another.
+- **Two tabs, one shell.** A duplicated tab has the same shell: both show what it writes and both type
+  in it. Its size is the one the last of them asked for.
 - **It ends with your access.** Signing out, or revoking the api token it was opened with, closes the
   terminal and keeps the shell for the usual while, so you find it again when you sign in. Leaving the
   workspace, or being removed, ends the shell and everything running in it at once (ADR-0199).
@@ -49,9 +52,11 @@ browser ──ws /api/workspaces/{ws}/projects/{p}/terminal──▶ api ──J
    in-process runner pairs the two ends in memory.
 3. Frames on the browser socket: to the api `{t:"i", d}` (input) and `{t:"r", cols, rows}`; from the
    api `{t:"open", pty_id, reattached}`, `{t:"o", d}` (output), `{t:"x"}` (the shell ended), and
-   `{t:"e", message, code?}` (a failure; the socket closes).
+   `{t:"e", message, code?}` (a failure; the socket closes). The runner closes a stream with 1000 when
+   its shell has ended; any other end of it is a connection that was lost, and the browser's socket
+   closes with `1012` and no `x` (ADR-0216).
 4. When the browser socket closes the api closes its end of the stream; the runner keeps the shell
-   for the grace period and replays scrollback to the next stream. Terminal query sequences (device
+   for the grace period after its last stream and replays scrollback to the next one. Terminal query sequences (device
    attributes, cursor position, colour queries) are stripped from the replay so a reattaching xterm
    does not answer them into the shell as keystrokes.
 
@@ -85,12 +90,15 @@ Query parameters: `cols` and `rows` (2–500 / 2–300, default 80×24) and `pty
 ## Tests
 
 - `apps/runner/test/pty.test.ts`: open, talk, resize, detach, reattach with scrollback, close, exit;
+  two streams on one shell;
   bad cwd, unknown token; tmux persistence (the same session comes back); the environment; ending
   everything one person has in one workspace, tmux included.
 - `apps/api/test/terminal.test.ts`: the route in laptop mode (reattach after a reconnect, resize,
-  exit → `x`), a stranger gets 404, a local runner over a real stream socket; removal, sign-out and a
+  exit → `x`), a stranger gets 404, a local runner over a real stream socket, and one whose connections
+  are cut; removal, sign-out and a
   revoked token while a terminal is open or opening; typing while the database is away; a removal
   while the runner is.
+- `apps/web/test/terminal.test.tsx`: which ends the drawer offers Reconnect for, and which a new shell.
 - `apps/api/test/leavers-shells.test.ts`: what a runner still has to end when it registers, across a
   restart of the api and calls that fail.
 - `e2e/terminal.e2e.ts`: the acceptance criterion at both viewports — run a command, reload, see the

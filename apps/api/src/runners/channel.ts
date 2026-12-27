@@ -508,8 +508,8 @@ export function createRunnerChannel(
       onMessage(evt) {
         if (typeof evt.data === "string") stream?.deliver(evt.data);
       },
-      onClose() {
-        stream?.markClosed();
+      onClose(evt) {
+        stream?.markClosed(evt.code === 1000);
       },
     };
   });
