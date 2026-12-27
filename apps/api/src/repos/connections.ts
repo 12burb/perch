@@ -15,7 +15,7 @@ import {
   type OauthClient,
   schema,
 } from "@perch/db";
-import { and, asc, desc, eq, isNull, ne, notExists, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, isNull, ne, notExists, or, sql } from "drizzle-orm";
 
 const { codingSessions, connectionGrants, connections, memberships, oauthClients } = schema;
 
@@ -360,13 +360,39 @@ export function listOauthClients(db: Db, workspaceId: string): Promise<OauthClie
     .orderBy(asc(oauthClients.provider));
 }
 
-/** Every workspace-owned connection here (task 3.6): what a bot may be granted. */
-export function workspaceConnections(db: Db, workspaceId: string): Promise<Connection[]> {
+/**
+ * What a bot's spec may mean: every connection of the workspace, and people's own that one of them
+ * lent to this bot. Whether it may use one is the grant's to say, each time (`mayUse`).
+ */
+export function connectionsForBot(
+  db: Db,
+  workspaceId: string,
+  botId: string,
+): Promise<Connection[]> {
+  const lent = db
+    .select({ id: connectionGrants.id })
+    .from(connectionGrants)
+    .where(
+      and(
+        eq(connectionGrants.connectionId, connections.id),
+        eq(connectionGrants.subjectType, "bot"),
+        eq(connectionGrants.subjectId, botId),
+      ),
+    );
   return db
     .select()
     .from(connections)
-    .where(and(eq(connections.workspaceId, workspaceId), eq(connections.ownerType, "workspace")))
-    .orderBy(asc(connections.provider), asc(connections.createdAt));
+    .where(
+      and(
+        eq(connections.workspaceId, workspaceId),
+        or(eq(connections.ownerType, "workspace"), exists(lent)),
+      ),
+    )
+    .orderBy(
+      desc(eq(connections.ownerType, "workspace")),
+      asc(connections.provider),
+      asc(connections.createdAt),
+    );
 }
 
 /** When this connection's token was last swapped for a new one (task 3.11). */

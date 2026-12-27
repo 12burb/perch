@@ -2,8 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { schema } from "@perch/db";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
-import { getBotToolCall, insertBotToolCall } from "../src/repos/bots.ts";
+import { getBotToolCall, insertBotToolCall, pendingBotToolCalls } from "../src/repos/bots.ts";
+import { insertMembership } from "../src/repos/workspaces.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { usageIfAsked } from "./fixtures/usage.ts";
@@ -135,7 +138,7 @@ beforeAll(async () => {
       const url = new URL(request.url);
       const auth = request.headers.get("authorization");
       seen.push({ path: url.pathname, auth });
-      if (url.pathname === "/user") {
+      if (["/user", "/v2/user", "/user/tokens/verify"].includes(url.pathname)) {
         if (auth !== `Bearer ${PAT}`) return Response.json({ message: "no" }, { status: 401 });
         return Response.json({ login: "octocat" });
       }
@@ -754,5 +757,180 @@ describe("MCP attach for bots (task 3.6)", () => {
     const shared = await connect("workspace");
     const names = await booted.connections.serverNames(other.body.id);
     expect([names.get(shared), names.get(own)]).toEqual(["github", "github-octocat"]);
+  }, 30_000);
+
+  /** A shared bot in the newsroom that names one connection, and what it was offered and did. */
+  async function reporter(handle: string, connection: string) {
+    const made = (await call(`/api/workspaces/${ws}/bots`, robin.cookie, {
+      method: "POST",
+      json: {
+        handle,
+        name: handle,
+        visibility: "workspace",
+        spec: {
+          persona: "You look things up.",
+          brain: { profile: "Stub brain" },
+          triggers: [{ on: "mention" }],
+          tools: [],
+          mcp: [{ connection }],
+        },
+      },
+    })) as { status: number; text: string; body: { id: string } };
+    expect(made.status, made.text).toBe(201);
+    const id = made.body.id;
+    const install = await call(`/api/workspaces/${ws}/bots/${id}/install`, robin.cookie, {
+      method: "POST",
+      json: { channel_id: channel },
+    });
+    expect(install.status).toBe(200);
+    const ask = async (cookie: string, steps: typeof script) => {
+      asked.length = 0;
+      called.length = 0;
+      seen.length = 0;
+      script = steps;
+      const res = await call(`/api/workspaces/${ws}/channels/${channel}/messages`, cookie, {
+        method: "POST",
+        json: { text: `<@${handle}> what is open?` },
+      });
+      expect(res.status).toBe(201);
+      await booted.bots.settled();
+      expect(asked.length).toBeGreaterThan(0);
+      return { offered: asked[0]?.includes("mcp__") ?? false };
+    };
+    return { id, ask };
+  }
+
+  const connect = async (cookie: string, json: Record<string, unknown>) => {
+    const made = (await call(`/api/workspaces/${ws}/connections`, cookie, {
+      method: "POST",
+      json: {
+        kind: "token",
+        token: PAT,
+        api_base: upstreamUrl,
+        mcp_url: `${upstreamUrl}/mcp`,
+        ...json,
+      },
+    })) as { status: number; text: string; body: { id: string } };
+    expect(made.status, made.text).toBe(201);
+    return made.body.id;
+  };
+
+  const grant = (cookie: string, connection: string, json: Record<string, unknown>) =>
+    call(`/api/workspaces/${ws}/connections/${connection}/grants`, cookie, {
+      method: "POST",
+      json: { subject_type: "bot", ...json },
+    }) as Promise<{ status: number; text: string; body: { id: string; obo: boolean } }>;
+
+  test("a bot that names a provider gets the connection it was granted, not the first one", async () => {
+    const provider = { provider: "vercel", token: PAT, owner_type: "workspace" };
+    await connect(robin.cookie, provider);
+    const second = await connect(robin.cookie, provider);
+    const bot = await reporter("namer", "vercel");
+    expect((await grant(robin.cookie, second, { subject_id: bot.id })).status).toBe(201);
+    const { offered } = await bot.ask(robin.cookie, [{ text: "Right." }]);
+    expect(offered).toBe(true);
+  }, 60_000);
+
+  test("somebody's own connection works in a shared bot for them, and for nobody else", async () => {
+    const bo = await signUp("Bo", `bo-attach-${Date.now()}@perch.test`);
+    await insertMembership(booted.db.db, { workspaceId: ws, userId: bo.id, role: "member" });
+    await booted.db.db
+      .insert(schema.channelMembers)
+      .values({ channelId: channel, memberType: "user", memberId: bo.id });
+    const own = await connect(bo.cookie, {
+      provider: "cloudflare",
+      token: PAT,
+      owner_type: "user",
+    });
+    const bot = await reporter("lender", "cloudflare");
+    // Only on their behalf, whatever is asked for.
+    expect((await grant(bo.cookie, own, { subject_id: bot.id, obo: false })).status).toBe(403);
+    const lent = await grant(bo.cookie, own, {
+      subject_id: bot.id,
+      requires_permission: ["create_issue"],
+    });
+    expect(lent.body.obo).toBe(true);
+
+    const look = [
+      { tool: "mcp__cloudflare__list_issues", args: { repo: "bo/r" } },
+      { text: "One." },
+    ];
+    expect((await bot.ask(bo.cookie, look)).offered).toBe(true);
+    expect(called).toEqual([{ name: "list_issues", args: { repo: "bo/r" } }]);
+    expect((await bot.ask(robin.cookie, [{ text: "No." }])).offered).toBe(false);
+    expect(seen).toEqual([]);
+
+    // What it has to ask first, it asks the person whose connection it is, and takes from them only.
+    const open = [
+      { tool: "mcp__cloudflare__create_issue", args: { title: "x" } },
+      { text: "Asked." },
+    ];
+    await bot.ask(bo.cookie, open);
+    const [parked] = (await pendingBotToolCalls(booted.db.db, ws, 10)).filter(
+      (one) => one.botId === bot.id,
+    );
+    expect(parked?.requestedBy).toBe(bo.id);
+    const decide = (cookie: string) =>
+      call(`/api/workspaces/${ws}/bot-tool-calls/${parked?.id}/decide`, cookie, {
+        method: "POST",
+        json: { decision: "approved" },
+      });
+    expect((await decide(robin.cookie)).status).toBe(403);
+    expect(called).toEqual([]);
+    const card = (await thread(parked?.threadRootId ?? ""))
+      .flatMap((row) => row.blocks)
+      .find((block) => block.type === "approve_deny");
+    expect(card).toMatchObject({ only: { id: bo.id } });
+    expect((await decide(bo.cookie)).status).toBe(200);
+    expect(called).toEqual([{ name: "create_issue", args: { title: "x" } }]);
+
+    // A grant from when the bot was private says nothing about it now that everybody can ask it.
+    await booted.db.db
+      .update(schema.connectionGrants)
+      .set({ obo: false })
+      .where(eq(schema.connectionGrants.id, lent.body.id));
+    expect((await bot.ask(robin.cookie, [{ text: "No." }])).offered).toBe(false);
+  }, 60_000);
+
+  test("a grant given again keeps the limits it is not told to change", async () => {
+    const bot = await reporter("limited", connectionId);
+    type Limits = {
+      allowed_tools: string[] | null;
+      requires_permission: string[] | null;
+      channels: string[] | null;
+    };
+    const again = async (json: Partial<Limits>) => {
+      const given = await grant(robin.cookie, connectionId, { subject_id: bot.id, ...json });
+      expect(given.status, given.text).toBe(201);
+      const { allowed_tools, requires_permission, channels } = given.body as unknown as Limits;
+      return { allowed_tools, requires_permission, channels };
+    };
+    const limits: Limits = {
+      allowed_tools: ["list_issues", "create_issue"],
+      requires_permission: ["create_issue"],
+      channels: ["ops"],
+    };
+    const told: unknown[] = [];
+    const stop = booted.bus.subscribe("connection.grant_added", (event) => {
+      told.push(event.payload);
+    });
+    expect(await again(limits)).toEqual(limits);
+    expect(await again({})).toEqual(limits);
+    // Null is what takes one away, and what came of it is in the event, so in the audit log.
+    expect(await again({ channels: null })).toEqual({ ...limits, channels: null });
+    stop();
+    expect(told.at(-1)).toMatchObject({
+      allowedTools: ["list_issues", "create_issue"],
+      requiresPermission: ["create_issue"],
+      channels: null,
+      obo: false,
+    });
+  }, 60_000);
+
+  test("only a bot is asked in a channel, so only a bot's grant can be for some", async () => {
+    const session = { subject_type: "session", subject_id: crypto.randomUUID() };
+    const limited = await grant(robin.cookie, connectionId, { ...session, channels: ["ops"] });
+    expect(limited.status).toBe(422);
+    expect((await grant(robin.cookie, connectionId, session)).status).toBe(201);
   }, 30_000);
 });

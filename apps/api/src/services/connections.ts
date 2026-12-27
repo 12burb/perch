@@ -81,6 +81,7 @@ import {
   requireReachable,
   sameUrl,
 } from "../net/outbound.ts";
+import { getBot } from "../repos/bots.ts";
 import {
   allConnections,
   deleteConnection,
@@ -1262,6 +1263,9 @@ export class ConnectionsService {
    * spending somebody else's access without either of them saying so. Such a bot may use it only
    * on that person's behalf (`obo`), and only when they are the one who invoked it; anything shared
    * that wants more runs on a workspace connection, which is what admins grant explicitly.
+   *
+   * Granting again changes what is named and keeps the rest: a limit somebody set is taken away by
+   * saying so (`null`), never by somebody who did not know it was there.
    */
   async grant(input: {
     connection: Connection;
@@ -1273,12 +1277,21 @@ export class ConnectionsService {
     channels?: string[] | null;
     obo?: boolean;
     grantedBy: string;
-    /** Whether the subject is something more than one person can reach (a workspace-visible bot). */
+    /** Whether the subject is anything but the connection's owner's own private bot. */
     shared: boolean;
     by: ActorContext;
   }): Promise<ConnectionGrant> {
     const personal = input.connection.ownerType === "user";
-    const obo = input.obo ?? personal;
+    if (input.channels && input.subjectType !== "bot") {
+      throw PerchError.validation("only a bot's grant can be for some channels", {
+        field: "channels",
+      });
+    }
+    const { id } = input.connection;
+    const before = await findGrant(this.deps.db, id, input.subjectType, input.subjectId);
+    const kept = <T>(said: T | null | undefined, was: T | null | undefined) =>
+      said === undefined ? (was ?? null) : said;
+    const obo = input.obo ?? before?.obo ?? personal;
     if (personal && input.shared && !obo) {
       throw PerchError.forbidden(
         "this connection is one person's; a shared bot may use it only on their behalf",
@@ -1295,9 +1308,9 @@ export class ConnectionsService {
       connectionId: input.connection.id,
       subjectType: input.subjectType,
       subjectId: input.subjectId,
-      allowedTools: input.allowedTools ?? null,
-      requiresPermission: input.requiresPermission ?? null,
-      channels: input.channels ?? null,
+      allowedTools: kept(input.allowedTools, before?.allowedTools),
+      requiresPermission: kept(input.requiresPermission, before?.requiresPermission),
+      channels: kept(input.channels, before?.channels),
       obo,
       grantedBy: input.grantedBy,
     });
@@ -1309,6 +1322,10 @@ export class ConnectionsService {
         grantId: row.id,
         subjectType: input.subjectType,
         subjectId: input.subjectId,
+        allowedTools: row.allowedTools ?? null,
+        requiresPermission: row.requiresPermission ?? null,
+        channels: row.channels ?? null,
+        obo: row.obo,
       },
       { ...input.by, topics: topicsOf(input.connection) },
     );
@@ -1336,9 +1353,11 @@ export class ConnectionsService {
   }
 
   /**
-   * Whether this subject may use this connection right now (task 2.14). An `obo` grant is only good
-   * for the person the connection belongs to: a shared bot invoked by somebody else is refused,
-   * which is the rule §3.5 asks for, checked where it is used rather than only where it is given.
+   * Whether this subject may use this connection right now (task 2.14). Somebody's own connection is
+   * good for that person's turn: a bot invoked by anybody else is refused, which is the rule §3.5
+   * asks for, checked where it is used rather than only where it is given. The one exception is their
+   * own private bot when nobody invoked it (its schedule), if that is what they granted; a bot that
+   * has been shared since is not that any more, whatever the grant says.
    */
   async mayUse(input: {
     connection: Connection;
@@ -1366,7 +1385,7 @@ export class ConnectionsService {
       input.subjectId,
     );
     if (!granted) return { ok: false, reason: "this connection has not been granted to it" };
-    if (granted.obo && input.connection.ownerId !== input.invokedBy) {
+    if (input.connection.ownerType === "user" && !(await this.isTheirs(granted, input))) {
       return {
         ok: false,
         reason: "this connection is one person's, and they are not the one asking",
@@ -1380,6 +1399,17 @@ export class ConnectionsService {
       allowedTools: granted.allowedTools ?? null,
       requiresPermission: granted.requiresPermission ?? null,
     };
+  }
+
+  /** Whether the use of somebody's own connection is their own. */
+  private async isTheirs(
+    granted: ConnectionGrant,
+    use: { connection: Connection; subjectId: string; invokedBy: string | null },
+  ): Promise<boolean> {
+    const { ownerId } = use.connection;
+    if (use.invokedBy !== null || granted.obo) return use.invokedBy === ownerId;
+    const bot = granted.subjectType === "bot" ? await getBot(this.deps.db, use.subjectId) : null;
+    return bot?.visibility === "private" && bot.ownerId === ownerId;
   }
 
   /**

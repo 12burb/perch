@@ -168,6 +168,10 @@ const grantBody = z
   .object({
     subject_type: z.enum(GRANT_SUBJECTS),
     subject_id: z.uuid(),
+    /**
+     * The limits. One that is left out stays as the grant had it, and `null` takes it away: every
+     * tool, none that a person is asked about, every channel. Only a bot's can name channels.
+     */
     allowed_tools: z.array(z.string().min(1).max(200)).max(200).nullable().optional(),
     requires_permission: z.array(z.string().min(1).max(200)).max(200).nullable().optional(),
     channels: z.array(z.string().min(1).max(200)).max(200).nullable().optional(),
@@ -641,11 +645,11 @@ export function registerConnections(app: OpenAPIHono<AppEnv>, deps: Deps): void 
     if (row.ownerType === "workspace") {
       await authorize(c, deps, "connections.admin", { type: "workspace", id: ws });
     }
-    // A bot the whole workspace can talk to is what the on-behalf-of rule is about (spec §3.5).
-    const shared =
-      body.subject_type === "bot"
-        ? (await botFor(deps.db.db, ws, body.subject_id)).visibility === "workspace"
-        : body.subject_type === "automation";
+    // A bot somebody else can talk to is what the on-behalf-of rule is about (spec §3.5).
+    const bot = body.subject_type === "bot" ? await botFor(deps.db.db, ws, body.subject_id) : null;
+    const shared = bot
+      ? bot.visibility === "workspace" || bot.ownerId !== row.ownerId
+      : body.subject_type === "automation";
     const grant = await connections.grant({
       connection: row,
       subjectType: body.subject_type,
