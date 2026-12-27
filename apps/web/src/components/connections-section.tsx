@@ -182,11 +182,16 @@ function ConnectionList(props: { workspaceId: string; rows: ConnectionRow[] }) {
  * belongs to one person can be given to a bot the whole workspace talks to only on that person's
  * behalf, and the api refuses anything else — so the box here is a statement of that, not a choice
  * that could quietly widen it.
+ *
+ * A session is given its owner's connections when it opens and loses them when it ends. Nobody chose
+ * those one by one and they have no name to go by, so they are a number under the ones somebody did.
  */
-function Grants(props: { workspaceId: string; row: ConnectionRow }) {
+export function Grants(props: { workspaceId: string; row: ConnectionRow }) {
   const queryClient = useQueryClient();
   const id = useId();
   const grants = useQuery(connectionGrantsQuery(props.workspaceId, props.row.id)).data ?? [];
+  const given = grants.filter((one) => one.subject_type !== "session");
+  const sessions = grants.length - given.length;
   const bots = useQuery(botsQuery(props.workspaceId)).data ?? [];
   const [botId, setBotId] = useState("");
   const [obo, setObo] = useState(props.row.owner_type === "user");
@@ -237,9 +242,10 @@ function Grants(props: { workspaceId: string; row: ConnectionRow }) {
       <p className="text-sm text-fg-muted">{t("connections.grantsHint")}</p>
       {grants.length === 0 ? (
         <p className="text-sm text-fg-subtle">{t("connections.grantsEmpty")}</p>
-      ) : (
+      ) : null}
+      {given.length > 0 ? (
         <ul className="flex flex-col gap-1">
-          {grants.map((one) => (
+          {given.map((one) => (
             <li key={one.id} data-testid="grant" className="flex items-center gap-2 text-sm">
               <span>{nameOf(one.subject_id)}</span>
               {one.obo ? <Badge>{t("connections.grantObo")}</Badge> : null}
@@ -256,7 +262,12 @@ function Grants(props: { workspaceId: string; row: ConnectionRow }) {
             </li>
           ))}
         </ul>
-      )}
+      ) : null}
+      {sessions > 0 ? (
+        <p data-testid="grant-sessions" className="text-sm text-fg-muted">
+          {t("connections.grantSessions", { count: sessions })}
+        </p>
+      ) : null}
       {bots.length === 0 ? (
         <p className="text-sm text-fg-subtle">{t("connections.grantNoBots")}</p>
       ) : (

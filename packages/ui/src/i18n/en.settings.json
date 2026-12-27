@@ -166,6 +166,7 @@
   "connections.grantAdd": "Grant",
   "connections.grantRemove": "Take {name} off",
   "connections.grantsEmpty": "Nothing may use it yet.",
+  "connections.grantSessions": "Open coding sessions that have it: {count}. Each loses it when it ends.",
   "connections.grantNoBots": "Make a bot first.",
   "connections.connected": "Connected {name}.",
   "forge.tokens": "Bot API tokens",
