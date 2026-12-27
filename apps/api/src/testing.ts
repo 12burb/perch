@@ -1,7 +1,9 @@
 /**
  * Test wiring: a booted app on an in-memory PGlite with a silent logger and a throwaway master key.
  */
+import type { Db } from "@perch/db";
 import { generateMasterKey } from "@perch/vault";
+import { type SQLWrapper, sql } from "drizzle-orm";
 import { type Booted, type BootOptions, boot } from "./boot.ts";
 import { loadEnv } from "./env.ts";
 import { silentLogger } from "./logging.ts";
@@ -54,4 +56,16 @@ export async function bootTestApp(
     );
   }
   return booted;
+}
+
+type PlanNode = { [field: string]: unknown; Plans?: PlanNode[] };
+
+/** How Postgres runs a query: every step of its plan, outermost first, with what it really read. */
+export async function planOf(db: Db, query: SQLWrapper): Promise<PlanNode[]> {
+  const result = await db.execute(sql`explain (analyze, format json) ${query}`);
+  const rows = (
+    Array.isArray(result) ? result : ((result as { rows?: unknown[] }).rows ?? [])
+  ) as Array<{ "QUERY PLAN": Array<{ Plan: PlanNode }> }>;
+  const walk = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(walk)];
+  return (rows[0]?.["QUERY PLAN"] ?? []).flatMap((one) => walk(one.Plan));
 }

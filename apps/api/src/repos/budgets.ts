@@ -3,7 +3,8 @@
  */
 import type { Budget, BudgetPeriod, BudgetSubject, Db } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, asc, desc, eq, gte, sql } from "drizzle-orm";
+import { and, asc, eq, gte, sql } from "drizzle-orm";
+import { newestAudit } from "./audit.ts";
 
 const { auditLog, budgets } = schema;
 
@@ -104,7 +105,7 @@ export async function lastBudgetEvent(
         sql`(${auditLog.details}->>'limitUsd')::numeric = ${String(ceiling.limitUsd)}::numeric`,
       ),
     )
-    .orderBy(desc(auditLog.ts))
+    .orderBy(newestAudit)
     .limit(1);
   return row?.ts ?? null;
 }

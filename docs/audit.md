@@ -3,7 +3,8 @@
 Every state change in a workspace emits a bus event, and the audit subscriber turns each one into a
 row: who did it, what they did, to what, when, and from where (spec §6, §7.7). Features never write
 the log themselves, so nothing can do something without being recorded — the recording is not the
-feature's to remember.
+feature's to remember. Characters the database cannot hold (a NUL, half an emoji) are kept as `�`, and
+an address that is not one is left out, rather than the row.
 
 ## Reading it
 

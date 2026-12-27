@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { schema } from "@perch/db";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { auditPage } from "../src/repos/audit.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { csvField, toCsv } from "../src/services/audit.ts";
-import { bootTestApp, TEST_ADMIN } from "../src/testing.ts";
+import { bootTestApp, planOf, TEST_ADMIN } from "../src/testing.ts";
 
 /**
  * The audit page, its export, and how long the log is kept (task 4.5).
@@ -203,6 +204,59 @@ describe("the audit page (task 4.5)", () => {
       ).status,
     ).toBe(403);
     await call("/api/admin/settings", { method: "PATCH", json: { audit_retention_days: 0 } });
+  }, 60_000);
+
+  test("records what happened, whatever characters are in it", async () => {
+    const by = { actor: { type: "user" as const, id: me }, topics: [`ws:${ws}`] };
+    const sessionId = crypto.randomUUID();
+    const said = (message: string, ip?: string) =>
+      booted.bus.publish(
+        "session.error",
+        { workspaceId: ws, sessionId, seq: 1, message },
+        { ...by, meta: ip ? { ip } : {} },
+      );
+    // A binary file read as text, an emoji cut in half, and an address on one of several networks.
+    await said("a NUL: \u0000.");
+    await said("half of one: \ud83d");
+    await said("from a link-local address", "fe80::1%eth0");
+    await said("from nowhere that is an address", "unknown");
+    const rows = await booted.db.db
+      .select()
+      .from(schema.auditLog)
+      .where(eq(schema.auditLog.action, "session.error"))
+      .orderBy(schema.auditLog.id);
+    expect(rows.map((row) => row.details.message)).toEqual([
+      "a NUL: \ufffd.",
+      "half of one: \ufffd",
+      "from a link-local address",
+      "from nowhere that is an address",
+    ]);
+    expect(rows.map((row) => row.ip)).toEqual([null, null, "fe80::1", null]);
+  });
+
+  test("a page is read off an index, for one workspace and for the whole instance", async () => {
+    const { db } = booted.db;
+    await db.execute(sql`
+      insert into audit_log (id, workspace_id, actor_type, action, target_type, ts)
+      select gen_random_uuid(), w.id, 'system', 'message.created', 'message',
+             now() - (n * 20 + case when w.id = ${ws} then 0 else 1 end) * interval '1 minute'
+      from workspaces w, generate_series(1, 20000) n
+      where w.id <> ${ws} or n % 20 = 0`);
+    await db.execute(sql`analyze audit_log`);
+    try {
+      for (const [workspace, index] of [
+        [ws, "audit_log_workspace_ts_idx"],
+        [undefined, "audit_log_ts_idx"],
+      ] as const) {
+        const plan = await planOf(db, auditPage(db, workspace, { limit: 100 }));
+        expect(plan.map((step) => step["Node Type"])).not.toContain("Seq Scan");
+        const scan = plan.find((step) => step["Index Name"] === index);
+        expect(scan, JSON.stringify(plan.map((step) => step["Node Type"]))).toBeDefined();
+        expect(Number(scan?.["Actual Rows"])).toBeLessThan(200);
+      }
+    } finally {
+      await db.execute(sql`delete from audit_log where action = 'message.created' and ip is null`);
+    }
   }, 60_000);
 
   test("a CSV field cannot become a formula in somebody's spreadsheet", () => {
