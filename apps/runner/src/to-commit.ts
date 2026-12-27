@@ -8,7 +8,16 @@
  * files, so that nothing the project says about its files (`-diff`, a driver of its own) is there to
  * leave one of them out.
  */
-import { copyFileSync, existsSync, lstatSync, rmSync } from "node:fs";
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  rmSync,
+} from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { JSON_RPC_ERRORS, RunnerRpcError } from "@perch/events";
 import { asUserFs, type RunAs, userTempDir } from "./identity.ts";
@@ -20,7 +29,6 @@ export function plain(
   user: RunAs,
   args: string[],
   env: Record<string, string> = {},
-  max?: number,
 ): Promise<string> {
   return runGit(["-c", "core.quotePath=false", ...args], {
     cwd: dir,
@@ -28,7 +36,6 @@ export function plain(
     timeoutMs: 120_000,
     user,
     raw: true,
-    ...(max === undefined ? {} : { max }),
   });
 }
 
@@ -142,16 +149,18 @@ export async function treeOfHead(dir: string, user: RunAs): Promise<string> {
 /**
  * What one tree has that another had not, as a diff to be read by a program: no lines around the
  * changes, and no file left out for what `.gitattributes` or the repository's own config says of it.
- * Only one that is binary in itself, by git's own look at its bytes, is named and not shown. With
- * `max`, no more than that many characters and one.
+ * Only one that is binary in itself, by git's own look at its bytes, is named and not shown.
+ *
+ * git writes it to a file: `size` is known before any of it is in memory, nothing that is larger than
+ * `max` ever is, and a `part` of so many bytes is read by itself, up to the end of a line.
  */
 export async function whatIsAdded(
   dir: string,
   user: RunAs,
   from: string,
   to: string,
-  options: { paths?: readonly string[]; max?: number } = {},
-): Promise<string> {
+  options: { paths?: readonly string[]; max?: number; at?: number; part?: number } = {},
+): Promise<{ size: number; diff: string; next: number | null }> {
   const ask = async (...args: string[]) => (await plain(dir, user, args)).trim();
   const objects = resolve(dir, await ask("rev-parse", "--git-path", "objects"));
   const format = await ask("rev-parse", "--show-object-format");
@@ -164,12 +173,14 @@ export async function whatIsAdded(
   const settings = ["-c", `core.attributesFile=${join(scratch, "none")}`];
   try {
     await plain(scratch, user, ["init", "--quiet", "--bare", "--template="], env);
-    return await plain(
+    const file = join(scratch, "diff");
+    await plain(
       scratch,
       user,
       [
         ...settings,
         "diff",
+        `--output=${file}`,
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
@@ -183,9 +194,39 @@ export async function whatIsAdded(
         ...(options.paths ?? []).map(literal),
       ],
       { ...env, GIT_OBJECT_DIRECTORY: objects },
-      options.max,
     );
+    return asUserFs(user, () => readPart(file, options));
   } finally {
     asUserFs(user, () => rmSync(scratch, { recursive: true, force: true }));
+  }
+}
+
+function readPart(
+  file: string,
+  { max = Number.POSITIVE_INFINITY, at = 0, part }: { max?: number; at?: number; part?: number },
+): { size: number; diff: string; next: number | null } {
+  const fd = openSync(file, "r");
+  try {
+    const { size } = fstatSync(fd);
+    if (size > max) return { size, diff: "", next: null };
+    // One byte more than is asked for, to see whether a letter goes on in it.
+    const bytes = Buffer.alloc(Math.max(0, Math.min(size - at, (part ?? size) + 1)));
+    let read = 0;
+    while (read < bytes.length) {
+      const more = readSync(fd, bytes, read, bytes.length - read, at + read);
+      if (more === 0) break;
+      read += more;
+    }
+    let end = Math.min(read, part ?? size);
+    if (at + end < size) {
+      // At the end of a line; in one longer than a part, not in the middle of a letter at least.
+      const line = bytes.lastIndexOf(10, end - 1) + 1;
+      if (line > 0) end = line;
+      else while (end > 1 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+    }
+    const next = at + end;
+    return { size, diff: bytes.toString("utf8", 0, end), next: next < size ? next : null };
+  } finally {
+    closeSync(fd);
   }
 }

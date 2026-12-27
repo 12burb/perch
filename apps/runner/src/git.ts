@@ -200,18 +200,18 @@ export async function gitChange(
   }
   const change = params.change ?? (await changeOf(dir, user, paths));
   const [from = "", to = ""] = change.split(":");
-  const diff = await whatIsAdded(dir, user, from, to, {
+  const { size, diff, next } = await whatIsAdded(dir, user, from, to, {
     ...(paths ? { paths: (await namedFiles(dir, user, paths)).only } : {}),
     max: CHANGE_LIMIT,
+    at: params.from ?? 0,
+    part: CHANGE_PART,
   });
-  if (diff.length > CHANGE_LIMIT) {
+  if (size > CHANGE_LIMIT) {
     throw refusal(
       `there is more than ${CHANGE_LIMIT / 1024 / 1024} MB of text in this change, too much to look through for credentials; have .gitignore name what was installed or built, or commit fewer files at a time`,
     );
   }
-  const at = params.from ?? 0;
-  const end = at + CHANGE_PART;
-  return { change, diff: diff.slice(at, end), next: end < diff.length ? end : null };
+  return { change, diff, next };
 }
 
 export async function gitCommit(options: GitOptions, params: RunnerRequestParams<"git.commit">) {
@@ -642,8 +642,8 @@ export async function worktreeStatus(
   const repos = await reposOfTheirOwn(path, params.user_id, tree);
   if (repos.length > 0) throw refusal(`${REPOS_OF_THEIR_OWN}: ${some(repos)}`);
   const head = await treeOfHead(path, params.user_id);
-  const diff = await whatIsAdded(path, params.user_id, head, tree, { max: DIFF_LIMIT });
-  if (diff.length > DIFF_LIMIT) {
+  const { size, diff } = await whatIsAdded(path, params.user_id, head, tree, { max: DIFF_LIMIT });
+  if (size > DIFF_LIMIT) {
     throw refusal(
       `there is more than ${DIFF_LIMIT / 1024 / 1024} MB of it, too much to look through for credentials (${some(files)}); have .gitignore name what was installed or built`,
     );

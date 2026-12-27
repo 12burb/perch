@@ -301,25 +301,31 @@ export async function diffRange(
       .trim()
       .split("\n")
       .at(-1) ?? "";
-  const diff = params.read
-    ? await whatIsAdded(dir, params.user_id, await treeOf(from), await treeOf(to))
-    : await git(dir, params.user_id, [
-        "diff",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "-M",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
-        "--end-of-options",
-        from,
-        to,
-      ]);
-  if (params.maxBytes !== undefined && Buffer.byteLength(diff) > params.maxBytes) {
+  const added = params.read
+    ? await whatIsAdded(dir, params.user_id, await treeOf(from), await treeOf(to), {
+        ...(params.maxBytes === undefined ? {} : { max: params.maxBytes }),
+      })
+    : null;
+  const diff =
+    added?.diff ??
+    (await git(dir, params.user_id, [
+      "diff",
+      "--no-color",
+      "--no-ext-diff",
+      "--no-textconv",
+      "-M",
+      "--src-prefix=a/",
+      "--dst-prefix=b/",
+      "--end-of-options",
+      from,
+      to,
+    ]));
+  const size = added?.size ?? Buffer.byteLength(diff);
+  if (params.maxBytes !== undefined && size > params.maxBytes) {
     const mb = (bytes: number) => `${Math.ceil(bytes / 100_000) / 10} MB`;
     throw new RunnerRpcError(
       JSON_RPC_ERRORS.invalidParams,
-      `the change is ${mb(Buffer.byteLength(diff))} of text, more than the ${mb(params.maxBytes)} that is read at once`,
+      `the change is ${mb(size)} of text, more than the ${mb(params.maxBytes)} that is read at once`,
     );
   }
   const patches = splitPatches(diff);

@@ -318,13 +318,16 @@ describe("what a commit would bring (ADR-0227)", () => {
 
   test("comes in parts, and is refused when it is more than anybody wrote", async () => {
     const { root, dir } = await project();
-    writeFileSync(join(dir, "long.txt"), `${"a line of it\n".repeat(400_000)}the end\n`);
+    // Lines, and one that is longer than a part and has no letter where a part could end.
+    const line = `x${"é".repeat(1_500_000)}`;
+    writeFileSync(join(dir, "long.txt"), `${"a line of it\n".repeat(400_000)}${line}\nthe end\n`);
     const { diff } = await readAndCommit(root);
-    expect(added(diff)).toHaveLength(400_001);
+    expect(added(diff)).toHaveLength(400_002);
+    expect(added(diff).at(-2) === line).toBe(true);
     expect(added(diff).at(-1)).toBe("the end");
     writeFileSync(join(dir, "longer.txt"), "a line of what was built\n".repeat(1_500_000));
     await expect(readAndCommit(root)).rejects.toThrow(/more than 32 MB.*fewer files/);
-    expect(added((await readAndCommit(root, ["long.txt"])).diff)).toHaveLength(400_001);
+    expect(added((await readAndCommit(root, ["long.txt"])).diff)).toHaveLength(400_002);
   }, 60_000);
 });
 
