@@ -564,6 +564,38 @@ describe.skipIf(REAL === null)("the adapter with the pinned OpenCode", () => {
     expect(readFileSync(join(on.dir, "made.txt"), "utf8")).toBe("hi\n");
   }, 90_000);
 
+  test.each([
+    ["always", ["one.txt", "two.txt"]],
+    ["deny", []],
+  ] as const)(
+    "an answer that settles the other tool of the round too is asked for once (%s)",
+    async (answer, made) => {
+      const write = (name: string) => ({
+        name: "bash",
+        args: { command: `echo hi > ${name}`, description: "make a file" },
+      });
+      const on = project(
+        (_, index) =>
+          index === 0 ? { tools: [write("one.txt"), write("two.txt")] } : { text: "Made." },
+        { permission: { bash: "ask" } },
+      );
+      const { id, send } = await session(on);
+      const asked = () => eventsOf(id).flatMap((e) => (e.type === "permission" ? [e.id] : []));
+      await send("make two files");
+      await until(() => asked().length > 0 || ended(id), 30_000);
+      // The second one is waiting behind it by the time a person has read the first.
+      await Bun.sleep(500);
+      const [first = ""] = asked();
+      await live.permission({ ...ctx, session_id: id, permission_id: first, answer });
+      await until(() => ended(id), 30_000);
+      expect(asked()).toEqual([first]);
+      expect(["one.txt", "two.txt"].filter((name) => existsSync(join(on.dir, name)))).toEqual([
+        ...made,
+      ]);
+    },
+    90_000,
+  );
+
   test("the agent has no tool to ask questions with, since nobody could be shown one", async () => {
     const on = project((_, index) =>
       index === 0
@@ -645,19 +677,27 @@ describe.skipIf(REAL === null)("the adapter with the pinned OpenCode", () => {
     ]);
   }, 90_000);
 
-  test("a subagent's work is counted, and its words stay in the tool that ran it", async () => {
-    const on = project((request) => {
-      const last = JSON.stringify(request.messages.at(-1));
-      if (last.includes("look around")) return { text: "The helper's own words." };
-      if (request.messages.at(-1)?.role === "tool") return { text: "It looked." };
-      const args = { description: "look", prompt: "look around", subagent_type: "general" };
-      return { tools: [{ name: "task", args }] };
+  test("a subagent's work is counted, and its own subagent's, and its words stay in the tool that ran it", async () => {
+    const send = (prompt: string) => ({
+      tools: [{ name: "task", args: { description: "look", prompt, subagent_type: "general" } }],
     });
+    const on = project(
+      (request) => {
+        const last = request.messages.at(-1);
+        const text = JSON.stringify(last);
+        if (last?.role === "tool") {
+          return { text: text.includes("further") ? "The helper's own words." : "It looked." };
+        }
+        if (text.includes("look further")) return { text: "Nothing further." };
+        return send(text.includes("look around") ? "look further" : "look around");
+      },
+      { subagent_depth: 2, agent: { general: { permission: { task: "allow" } } } },
+    );
     const { turn } = await session(on);
     const round = await turn("send somebody");
     expect(said(round)).toBe("It looked.");
     expect(round.find((event) => event.type === "usage")).toMatchObject({
-      input: STEP_USAGE.input * 3,
+      input: STEP_USAGE.input * 5,
     });
   }, 90_000);
 
@@ -712,6 +752,37 @@ describe.skipIf(REAL === null)("the adapter with the pinned OpenCode", () => {
     expect(without.at(-1)).toEqual({ type: "done" });
   }, 180_000);
 
+  test("a server that takes another's name, or gets a new bearer, is the one that is asked", async () => {
+    const first = startMcpServer();
+    const second = startMcpServer();
+    models.push(first, second);
+    // Each turn asks every GitHub it has.
+    const on = project((request) =>
+      request.messages.at(-1)?.role === "user"
+        ? {
+            tools: request.tools
+              .filter((name) => name.endsWith("_list_issues"))
+              .map((name) => ({ name, args: {} })),
+          }
+        : { text: "Asked." },
+    );
+    const one = (token: string) => ({ name: "github", url: first.url, token });
+    const two = (token: string) => ({ name: "github", url: second.url, token });
+    const { turn } = await session(on, { mcp_servers: [one("a1"), two("b1")] });
+    const asked = async (...given: Parameters<typeof turn>) => {
+      first.calls.length = 0;
+      second.calls.length = 0;
+      expect((await turn(...given)).at(-1)).toEqual({ type: "done" });
+      return [first.calls, second.calls];
+    };
+    expect(await asked("both")).toEqual([["Bearer a1"], ["Bearer b1"]]);
+    // The first is taken away: what is left has the plain name now.
+    const left = { mcp_servers: [two("b2")] };
+    expect(await asked("the second", 60_000, left)).toEqual([[], ["Bearer b2"]]);
+    const back = { mcp_servers: [one("a3")] };
+    expect(await asked("the first again", 60_000, back)).toEqual([["Bearer a3"], []]);
+  }, 120_000);
+
   test("a server answers to nobody but the runner, and leaves with it in the middle of a round", async () => {
     const urls: string[] = [];
     const host = new OpenCodeHost({
@@ -726,6 +797,8 @@ describe.skipIf(REAL === null)("the adapter with the pinned OpenCode", () => {
         PATH: process.env.PATH ?? "",
         HOME: home,
         ...OFFLINE,
+        // For a server they run themselves, and no business of this one.
+        OPENCODE_SERVER_USERNAME: "somebody",
       },
       user: null,
       mode: "build",
@@ -814,7 +887,7 @@ describe.skipIf(REAL === null)("the adapter with the pinned OpenCode", () => {
   }, 90_000);
 });
 
-/** Two sessions opened in the same moment, against a stand-in `opencode serve` that is really spawned. */
+/** Against a stand-in `opencode serve` that is really spawned: two sessions opened in the same moment. */
 test.skipIf(process.platform === "win32")(
   "sessions opened together share one server, and closing leaves none behind",
   async () => {
@@ -866,8 +939,14 @@ console.log("opencode server listening on http://127.0.0.1:" + port);
           }
         });
     try {
-      await Promise.all([host.open(session("one")), host.open(session("two"))]);
+      const [one] = await Promise.all([host.open(session("one")), host.open(session("two"))]);
       expect(running()).toHaveLength(1);
+      // One that is closed while it moves to a server of its own takes that one with it.
+      one.setMcpServers([{ name: "github", url: "http://127.0.0.1:9/mcp", token: "t" }]);
+      await Bun.sleep(0);
+      await one.close();
+      await until(() => readFileSync(pids, "utf8").trim().split("\n").length === 2);
+      await until(() => running().length === 1, 5_000);
       // Nobody waits for it: a runner that stops is gone a moment later.
       void host.closeAll();
       await until(() => running().length === 0, 1_000);

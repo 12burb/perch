@@ -11,6 +11,7 @@ import { existsSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { createOpencodeClient, type OpencodeClient } from "@opencode-ai/sdk/client";
+import { createOpencodeClient as createClientV2 } from "@opencode-ai/sdk/v2/client";
 import type {
   AssistantMessage,
   Event,
@@ -136,6 +137,8 @@ type Server = {
   url: string;
   proc: ChildProcess | null;
   client: OpencodeClient;
+  /** The permissions it is waiting for an answer to, of every session on it: only `v2` lists them. */
+  permissions: ReturnType<typeof createClientV2>["permission"];
   events: ServerEvents;
   sessions: Set<string>;
   /** Of one session alone, because it was handed that session's tools; it goes when the session does. */
@@ -279,7 +282,14 @@ async function serve(
     env: run.env,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const clear = () => asUserFs(user, () => rmSync(scratch, { recursive: true, force: true }));
+  const clear = () => {
+    try {
+      asUserFs(user, () => rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    } catch (error) {
+      // Nobody is there to catch it, and a directory left behind is not worth the runner.
+      log?.(`${scratch} could not be removed: ${String(error)}`);
+    }
+  };
   proc.once("exit", clear);
   proc.once("error", clear);
   const url = await new Promise<string>((resolve, reject) => {
@@ -414,7 +424,13 @@ export class OpenCodeHost {
       const started = await serve(
         binary,
         cwd,
-        { ...env, ...(this.options.env ?? {}), OPENCODE_SERVER_PASSWORD: password },
+        {
+          ...env,
+          ...(this.options.env ?? {}),
+          // Both: a name the person has set for a server of their own would be asked for here.
+          OPENCODE_SERVER_USERNAME: "perch",
+          OPENCODE_SERVER_PASSWORD: password,
+        },
         user,
         this.options.startTimeoutMs ?? 60_000,
         this.options.log,
@@ -433,11 +449,13 @@ export class OpenCodeHost {
         }
       });
     }
-    const client = createOpencodeClient({
+    const reach = {
       baseUrl: url,
       directory: cwd,
-      ...(proc ? { headers: { authorization: `Basic ${btoa(`opencode:${password}`)}` } } : {}),
-    });
+      ...(proc ? { headers: { authorization: `Basic ${btoa(`perch:${password}`)}` } } : {}),
+    };
+    // Each takes what it is given and adds to it, so each gets its own.
+    const client = createOpencodeClient({ ...reach });
     const events = new ServerEvents(client, this.options.log);
     events.start();
     const server: Server = {
@@ -446,6 +464,7 @@ export class OpenCodeHost {
       url,
       proc,
       client,
+      permissions: createClientV2({ ...reach }).permission,
       events,
       sessions: new Set(),
       own,
@@ -644,8 +663,8 @@ export class OpenCodeSession {
   /** Permissions asked while one was already waiting (parallel tools): shown one at a time. */
   private readonly queued: EventPermissionAsked["properties"][] = [];
   private readonly children = new Set<string>();
-  /** The MCP servers this session's OpenCode was told of, and the telling still going on. */
-  private readonly tools = new Set<string>();
+  /** The MCP servers this session's OpenCode was told of, as it was told, and the telling still going on. */
+  private readonly tools = new Map<string, string>();
   private handing: Promise<EngineEvent[]> = Promise.resolve([]);
   private closed = false;
 
@@ -688,10 +707,16 @@ export class OpenCodeSession {
   }
 
   private async hand(servers: SessionMcpServer[]): Promise<EngineEvent[]> {
-    if (servers.length === 0 && this.tools.size === 0) return [];
+    if (this.closed || (servers.length === 0 && this.tools.size === 0)) return [];
     if (!this.server.own) {
       const before = this.server;
-      this.server = await this.hosting.own();
+      const own = await this.hosting.own();
+      // Closed while it came up: nobody is left to stop it for.
+      if (this.closed) {
+        this.hosting.left(own);
+        return [];
+      }
+      this.server = own;
       this.server.sessions.add(this.engineSessionId);
       before.sessions.delete(this.engineSessionId);
       before.lastUsed = Date.now();
@@ -705,18 +730,23 @@ export class OpenCodeSession {
       for (let n = 2; wanted.has(name); n++) name = `${server.name}-${n}`;
       wanted.set(name, server);
     }
-    for (const name of this.tools) {
+    for (const name of this.tools.keys()) {
       if (wanted.has(name)) continue;
       await mcp.disconnect({ path: { name } });
       this.tools.delete(name);
     }
     await Promise.all(
       [...wanted].map(async ([name, server]) => {
-        if (this.tools.has(name)) return;
-        const added = await mcp.add({ body: { name, config: mcpConfig(server) } });
+        // By what it is and not by its name: another connection may have that one now, and a bearer
+        // does not last for ever.
+        const config = mcpConfig(server);
+        const as = JSON.stringify(config);
+        if (this.tools.get(name) === as) return;
+        this.tools.delete(name);
+        const added = await mcp.add({ body: { name, config } });
         const status = added.data?.[name];
         if (status?.status === "connected") {
-          this.tools.add(name);
+          this.tools.set(name, as);
           return;
         }
         const why = status && "error" in status ? status.error : describeError(added.error);
@@ -893,7 +923,8 @@ export class OpenCodeSession {
     switch (event.type) {
       case "session.created": {
         const info = event.properties.info;
-        if (info.parentID === this.engineSessionId) this.children.add(info.id);
+        // A subagent may have its own, whose questions and costs are this session's too.
+        if (this.ownsEvent(info.parentID)) this.children.add(info.id);
         return;
       }
       case "message.updated": {
@@ -1042,9 +1073,22 @@ export class OpenCodeSession {
       if (result.error) throw new Error(describeError(result.error));
       return true;
     } finally {
+      if (answer !== "allow") await this.dropSettled();
       const next = this.queued.shift();
       if (next && this.turn) this.onPermission(next);
     }
+  }
+
+  /**
+   * "Always" lets through what else it covers, and a refusal takes the session's others with it.
+   * The stream says so, and may be behind the answer: a person would be asked about what is over.
+   */
+  private async dropSettled(): Promise<void> {
+    if (this.queued.length === 0) return;
+    const answer = await this.server.permissions.list().catch(() => null);
+    if (!answer?.data) return;
+    const waiting = new Set(answer.data.map((one) => one.id));
+    this.queued.splice(0, Infinity, ...this.queued.filter((one) => waiting.has(one.id)));
   }
 
   /** Aborts the running round; the prompt then answers with an aborted message. */
