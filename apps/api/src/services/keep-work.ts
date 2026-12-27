@@ -122,10 +122,29 @@ export async function commitRead(
   );
 }
 
-export async function keepWork(
+/** How often a commit reads the files again because somebody was writing them, before it says so. */
+export const READS = 3;
+
+/** Whether the runner will not commit because the files are no longer the ones that were read. */
+export function changedSince(error: unknown): boolean {
+  return error instanceof PerchError && error.details?.reason === "file_changed";
+}
+
+type KeepInput = { session: CodingSession; project: Project; link: RunnerLink };
+
+export async function keepWork(deps: KeepWorkDeps, input: KeepInput): Promise<KeptWork> {
+  for (let read = 1; ; read++) {
+    const kept = await keepOnce(deps, input, read === READS);
+    if (kept) return kept;
+  }
+}
+
+/** Null when something was written while it was read, and there is still a try left. */
+async function keepOnce(
   deps: KeepWorkDeps,
-  input: { session: CodingSession; project: Project; link: RunnerLink },
-): Promise<KeptWork> {
+  input: KeepInput,
+  last: boolean,
+): Promise<KeptWork | null> {
   const { session, project, link } = input;
   const branch = session.worktree;
   if (!branch) return { kind: "nothing" };
@@ -157,6 +176,7 @@ export async function keepWork(
     );
     return { kind: "committed", branch: made.branch, commit: made.commit };
   } catch (error) {
+    if (!last && changedSince(error)) return null;
     return left("refused", said(error));
   }
 }

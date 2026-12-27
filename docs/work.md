@@ -105,14 +105,15 @@ worktree is committed to the branch, under the name of whoever handed the item o
 title as the message. It goes through the same check for secrets as every other commit Perch makes, and
 through the project's own git hooks.
 
-When it cannot be committed (something looks like a credential, a hook says no, the runner is away), it
-stays where it is and the item says so: the card and the panel give the reason and the directory, which
-a terminal reaches from the project's own (`cd ../<project>.worktrees/perch-key-123`), and the API has it
-as `uncommitted: {branch, path, reason, detail}`. Put it right there, or hand the item to an agent again.
-Two reasons need more than a commit. **More than 4 MB** of changes is usually something that was installed
-or built: name it in `.gitignore`. And **a git repository inside the worktree** (some generators make one)
-would be committed as a pointer and not as files: delete its `.git` if the files are the project's, or push
-it somewhere if it is a project of its own.
+Files that something is still writing are read again, three times at the most. When it cannot be committed
+(something looks like a credential, a hook says no, the runner is away), it stays where it is and the item
+says so: the card and the panel give the reason and the directory, which a terminal reaches from the
+project's own (`cd ../<project>.worktrees/perch-key-123`), and the API has it as `uncommitted: {branch,
+path, reason, detail}`. Put it right there, or hand the item to an agent again. Two reasons need more than a
+commit. **More than 4 MB** of changes is usually something that was installed or built: name it in
+`.gitignore`. And **a git repository inside the worktree** (some generators make one) would be committed as
+a pointer and not as files: delete its `.git` if the files are the project's, or push it somewhere if it is
+a project of its own.
 
 Closing an item gives the directory back. The **branch stays**: a checkout is a place to work, not
 the work, and a branch with commits on it is still there when somebody wants it. What is in the
