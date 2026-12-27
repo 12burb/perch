@@ -171,6 +171,44 @@ test("what a grant allows is on the page, and is set and changed there", async (
   await page.unmount();
 });
 
+test("a tool that is only asked about is not one the grant allows, and saving does not make it one", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: 60_000, retry: false } },
+  });
+  client.setQueryData(botsQuery("w").queryKey, [{ id: "b1", name: "Deputy" }] as never);
+  client.setQueryData(channelsQuery("w").queryKey, [] as never);
+  client.setQueryData(connectionToolsQuery("w", "c").queryKey, [
+    { name: "execute_sql", description: null },
+    { name: "list_tables", description: null },
+  ]);
+  const grant = {
+    id: "g1",
+    subject_type: "bot",
+    subject_id: "b1",
+    obo: false,
+    allowed_tools: ["list_tables"],
+    requires_permission: ["execute_sql"],
+    channels: null,
+  };
+  client.setQueryData(connectionGrantsQuery("w", "c").queryKey, [grant] as never);
+  get.mockImplementation((async () => answers({ grants: [grant] })) as never);
+  post.mockImplementation((async () => answers({})) as never);
+  const page = await mount(
+    <QueryClientProvider client={client}>
+      <Grants workspaceId="w" row={{ id: "c", owner_type: "workspace" } as ConnectionRow} />
+    </QueryClientProvider>,
+  );
+  expect(page.text()).toContain("Tools: list_tables");
+  expect(page.text()).not.toContain("Asks a person first");
+  await fire(labelled(page, "button", "Limits for Deputy"), "onClick");
+  await fire(button(page, "Save"), "onClick");
+  await settled(client);
+  expect(post.mock.calls.at(-1)?.[1]).toMatchObject({
+    body: { allowed_tools: ["list_tables"], requires_permission: null },
+  });
+  await page.unmount();
+});
+
 test("a connection says what became of it, and is tested only where there is a test", async () => {
   const row = (id: string, more: Record<string, unknown>) => ({
     id,

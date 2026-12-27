@@ -27,19 +27,24 @@ function channelOf(said: string, channels: readonly ChannelRow[]): ChannelRow | 
   return channels.find((one) => one.id === said || one.name?.toLowerCase() === name);
 }
 
+/** The tools a person is asked about. Asking is a limit on what is allowed, and allows nothing itself. */
+function asksOf(grant: ConnectionGrantRow): string[] {
+  const { allowed_tools: allowed, requires_permission: asks } = grant;
+  return (asks ?? []).filter((name) => !allowed || allowed.includes(name));
+}
+
 /** A grant's limits in words, one line each. */
 export function limitsOf(grant: ConnectionGrantRow, channels: readonly ChannelRow[]): string[] {
   const names = (grant.channels ?? []).map((said) => {
     const found = channelOf(said, channels);
     return found?.name ? `#${found.name}` : said;
   });
+  const asks = asksOf(grant);
   return [
     grant.allowed_tools
       ? t("connections.limitTools", { names: grant.allowed_tools.join(", ") })
       : t("connections.limitNoTools"),
-    ...(grant.requires_permission?.length
-      ? [t("connections.limitAsks", { names: grant.requires_permission.join(", ") })]
-      : []),
+    ...(asks.length > 0 ? [t("connections.limitAsks", { names: asks.join(", ") })] : []),
     ...(grant.channels ? [t("connections.limitChannels", { names: names.join(", ") })] : []),
   ];
 }
@@ -66,7 +71,7 @@ export function GrantForm(props: {
     () =>
       new Map<string, Leave>([
         ...(grant?.allowed_tools ?? []).map((name) => [name, "yes"] as const),
-        ...(grant?.requires_permission ?? []).map((name) => [name, "ask"] as const),
+        ...(grant ? asksOf(grant) : []).map((name) => [name, "ask"] as const),
       ]),
   );
   const [everywhere, setEverywhere] = useState(!grant?.channels);
