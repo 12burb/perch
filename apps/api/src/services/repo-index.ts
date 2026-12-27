@@ -343,8 +343,11 @@ export class RepoIndexService {
     if (!(await this.mayRead(project, profile))) {
       return { count: 0, skipped: "the policy keeps that embedding model out of this project" };
     }
-    if (!(await this.deps.brains.usable(profile, userId))) {
-      return { count: 0, skipped: "that embedding brain's credential is not this caller's to use" };
+    try {
+      await this.deps.brains.credentialOf(profile, userId);
+    } catch (error) {
+      if (!(error instanceof PerchError)) throw error;
+      return { count: 0, skipped: error.message };
     }
     let count = 0;
     for (let at = 0; at < chunks.length; at += EMBED_BATCH) {

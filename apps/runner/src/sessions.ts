@@ -25,6 +25,7 @@ import {
   describeError,
   resolveAgentLaunch,
 } from "./acp.ts";
+import { endpointOf, modelOf, openCodeModel, refusal } from "./brain.ts";
 import { CLI_HARNESS, CliHarnessSession, type CliHarnessSpec } from "./cli-harness.ts";
 import { worktreeAt } from "./git.ts";
 import { HERMES_AGENT, hermesEnv, hermesInstalled, resolveHermes } from "./hermes.ts";
@@ -91,6 +92,8 @@ export interface HostedSession {
     mode?: RunnerRequestParams<"session.send">["mode"],
     reasoning?: RunnerRequestParams<"session.send">["reasoning"],
   ): Promise<void>;
+  /** Perch's MCP servers from the next round on (ADR-0139). */
+  setMcpServers(servers: SessionMcpServer[]): void;
   answerPermission(
     permissionId: string,
     answer: RunnerRequestParams<"session.permission">["answer"],
@@ -185,7 +188,24 @@ export class SessionManager {
         `${spec.name} is not installed on this runner (needs ${spec.command ?? spec.npx?.package ?? "a command"} on PATH${spec.npx ? " or npx" : ""})`,
       );
     }
-    return await this.openAcp(params, { id: agentId, name: spec.name }, launch, spec.env ?? {});
+    const model = modelOf(params, agentId);
+    const endpoint = endpointOf(params);
+    const refused = refusal(spec, model, endpoint);
+    if (refused) throw new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, refused);
+    return await this.openAcp(
+      params,
+      { id: agentId, name: spec.name },
+      launch,
+      {
+        ...spec.env,
+        ...(model && spec.modelEnv ? { [spec.modelEnv]: model.modelId } : {}),
+        ...(model ? spec.startEnv?.(model, endpoint) : {}),
+      },
+      {
+        ...(model && !spec.modelEnv ? { model } : {}),
+        ...(endpoint ? { endpoint } : {}),
+      },
+    );
   }
 
   /**
@@ -212,6 +232,8 @@ export class SessionManager {
     agent: { id: string; name: string },
     launch: AgentLaunch,
     extraEnv: Record<string, string>,
+    /** What the agent is told over ACP; a model its environment already names is not in it. */
+    told: Pick<AcpSessionOptions, "model" | "endpoint"> = {},
   ): Promise<SessionCreateResult> {
     const agentId = agent.id;
     const cwd = this.cwdOf(params);
@@ -226,6 +248,8 @@ export class SessionManager {
       user: params.user_id,
       mode: params.mode,
       policy: this.options.policy,
+      agent: agent.name,
+      ...told,
       ...(params.mcp_servers?.length ? { mcpServers: acpMcpServers(params.mcp_servers) } : {}),
       emit: (event) => this.emitEvent(sessionId, event),
       ...(this.options.notify ? { notify: this.options.notify } : {}),
@@ -239,6 +263,7 @@ export class SessionManager {
         },
         engineSessionId: acp.agentSessionId,
         runTurn: (text, mode, reasoning) => acp.runTurn(text, mode, reasoning),
+        setMcpServers: (servers) => acp.setMcpServers(acpMcpServers(servers) ?? []),
         answerPermission: (id, answer) => acp.answerPermission(id, answer),
         cancel: () => acp.cancel(),
         close: () => acp.close(),
@@ -264,11 +289,7 @@ export class SessionManager {
     const cwd = this.cwdOf(params);
     const env = this.envOf(params);
     const sessionId = params.session_id;
-    const provider = params.model.provider;
-    const model =
-      provider === "engine" || provider === "default"
-        ? undefined
-        : { providerID: provider, modelID: params.model.modelId };
+    const model = openCodeModel(params);
     let session: HostedSession & { engineSessionId: string };
     try {
       session = await this.opencode.open({
@@ -278,6 +299,8 @@ export class SessionManager {
         user: params.user_id,
         mode: params.mode,
         ...(model ? { model } : {}),
+        ...(params.env ? { brain: params.env } : {}),
+        ...(params.mcp_servers?.length ? { mcpServers: params.mcp_servers } : {}),
         emit: (event) => this.emitEvent(sessionId, event),
       });
     } catch (error) {
@@ -340,12 +363,19 @@ export class SessionManager {
     }
     const cwd = this.cwdOf(params);
     const sessionId = params.session_id;
+    const model = modelOf(params, cliId);
+    const endpoint = endpointOf(params);
+    const refused = refusal(spec, model, endpoint);
+    if (refused) throw new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, refused);
     const session = new CliHarnessSession({
       sessionId,
       cwd,
       env: this.envOf(params),
       user: params.user_id,
       mode: params.mode,
+      ...(model ? { model: model.modelId } : {}),
+      ...(endpoint ? { endpoint } : {}),
+      mcpServers: params.mcp_servers ?? [],
       spec: { ...spec, command: binary },
       emit: (event) => this.emitEvent(sessionId, event),
       log: (line) => this.options.log?.(`[${cliId} ${sessionId.slice(0, 8)}] ${line}`),
@@ -360,6 +390,7 @@ export class SessionManager {
           return session.engineSessionId;
         },
         runTurn: (text, mode) => session.runTurn(text, mode),
+        setMcpServers: (servers) => session.setMcpServers(servers),
         answerPermission: () => session.answerPermission(),
         cancel: () => session.cancel(),
         close: () => session.close(),
@@ -427,6 +458,7 @@ export class SessionManager {
       throw new RunnerRpcError(JSON_RPC_ERRORS.internal, "a round is already running");
     }
     live.lastUsed = Date.now();
+    if (params.mcp_servers) live.session.setMcpServers(params.mcp_servers);
     void live.session
       .runTurn(params.turn.text, params.mode, params.reasoning)
       .catch((error: unknown) => {
@@ -475,8 +507,10 @@ export class SessionManager {
 
   async closeAll(): Promise<void> {
     clearInterval(this.reaper);
+    // First, and before anything is waited for: a runner that is stopping does not wait for this.
+    const servers = this.opencode.closeAll();
     for (const id of [...this.sessions.keys()]) await this.close(id);
-    this.opencode.closeAll();
+    await servers;
   }
 }
 

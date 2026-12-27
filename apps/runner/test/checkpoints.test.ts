@@ -1,5 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type RunnerNotification, selectHunks } from "@perch/events";
@@ -135,6 +145,32 @@ describe("checkpoints, diffs, and restores (task 1.13)", () => {
       /no checkpoint for turn 9/,
     );
   }, 30_000);
+
+  test("rejecting one edit of a file that was renamed, or made executable, leaves it so", async () => {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy() };
+    writeFileSync(join(dir, "old name.ts"), lines(30));
+    writeFileSync(join(dir, "run.sh"), lines(30));
+    const { git_ref } = await checkpoint(opts, { ...ctx, session_id: SESSION, turn: 1 });
+    const edited = lines(30)
+      .replace("line 2\n", "line 2 (edited)\n")
+      .replace("line 28\n", "line 28 (edited)\n");
+    renameSync(join(dir, "old name.ts"), join(dir, "new name.ts"));
+    for (const name of ["new name.ts", "run.sh"]) writeFileSync(join(dir, name), edited);
+    chmodSync(join(dir, "run.sh"), 0o755);
+    const { patches } = await gitDiff(opts, { ...ctx, ref: git_ref });
+    const renamed = patches.find((one) => one.path === "new name.ts");
+    expect(renamed).toMatchObject({ status: "renamed", oldPath: "old name.ts" });
+    const patch = patches.map((one) => selectHunks(one.patch, [0])).join("");
+    const applied = await gitApply(opts, { ...ctx, patch, reverse: true });
+    expect(applied.files.sort()).toEqual(["new name.ts", "run.sh"]);
+    expect(existsSync(join(dir, "old name.ts"))).toBe(false);
+    const left = lines(30).replace("line 28\n", "line 28 (edited)\n");
+    for (const name of ["new name.ts", "run.sh"]) {
+      expect(readFileSync(join(dir, name), "utf8")).toBe(left);
+    }
+    expect(statSync(join(dir, "run.sh")).mode & 0o111).not.toBe(0);
+  });
 
   test("paths with spaces and unicode, and files with CRLF, survive the whole round trip", async () => {
     const { root, dir } = await project();

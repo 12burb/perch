@@ -2853,6 +2853,9 @@
             ],
             "format": "uuid"
           },
+          "credential_removed": {
+            "type": "boolean"
+          },
           "default_for": {
             "type": [
               "string",
@@ -2881,6 +2884,7 @@
           "provider",
           "model_id",
           "credential_id",
+          "credential_removed",
           "default_for",
           "fallbacks",
           "created_at"

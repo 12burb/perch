@@ -106,6 +106,10 @@ export class FakeEngine implements Engine {
     session.cancelled = false;
     session.round += 1;
     const mode = options?.mode ?? session.params.mode;
+    // As a real one is: on the servers it was last given.
+    if (options?.mcpServers) {
+      session.params = { ...session.params, mcpServers: options.mcpServers };
+    }
     try {
       const script = this.options.script ?? echoScript;
       const events = script(input, {

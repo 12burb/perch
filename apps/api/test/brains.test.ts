@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CreateSessionParams, Engine, EngineSession } from "@perch/engines";
 import type { EngineEvent } from "@perch/events";
+import { PROVIDERS } from "@perch/gateway";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
+import { setCredentialStatus } from "../src/repos/brains.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -389,5 +391,184 @@ describe("brains (task 1.15)", () => {
       (await call(`/api/workspaces/${ws}/models?credential=${bad.body.id}`, stranger.cookie))
         .status,
     ).toBe(404);
+  }, 60_000);
+
+  test("an engine gets the key and the address in the variables its provider has for them", async () => {
+    const owner = await signUp("Eve", "eve-brains@perch.test");
+    const ws = (
+      (await call("/api/workspaces", owner.cookie, {
+        method: "POST",
+        json: { name: "Env Nest" },
+      })) as { body: { id: string } }
+    ).body.id;
+    const [me] = await booted.db.db.query.memberships.findMany({
+      where: (row, { eq }) => eq(row.workspaceId, ws),
+    });
+    const envOf = async (provider: string, secret: string, url?: string) => {
+      const info = PROVIDERS.find((one) => one.id === provider);
+      const credential = (await call(`/api/workspaces/${ws}/credentials`, owner.cookie, {
+        method: "POST",
+        json: {
+          provider,
+          kind: info?.kind,
+          scope: "workspace",
+          label: provider,
+          ...(secret ? { secret } : {}),
+          ...(url ? { base_url: url } : {}),
+        },
+      })) as { status: number; text: string; body: Credential };
+      expect(credential.status, credential.text).toBe(201);
+      const profile = await booted.brains.addProfile({
+        workspaceId: ws,
+        userId: me?.userId ?? "",
+        name: `${provider} ${url} ${secret}`,
+        provider,
+        modelId: "m",
+        credentialId: credential.body.id,
+        by: { actor: { type: "system" }, meta: {} },
+      });
+      return booted.brains.engineEnv(profile, me?.userId ?? "");
+    };
+    // An endpoint of one's own with a key: the key goes along.
+    expect(await envOf("custom", "sk-of-the-endpoint", `${providerUrl}/v1/`)).toEqual({
+      OPENAI_API_KEY: "sk-of-the-endpoint",
+      OPENAI_BASE_URL: `${providerUrl}/v1`,
+    });
+    expect(await envOf("custom", "", `${providerUrl}/v1`)).toEqual({
+      OPENAI_BASE_URL: `${providerUrl}/v1`,
+    });
+    // A proxy's key never goes to the provider the proxy stands in front of.
+    expect(await envOf("anthropic", "sk-of-the-proxy", `${providerUrl}/v1`)).toEqual({
+      ANTHROPIC_API_KEY: "sk-of-the-proxy",
+      ANTHROPIC_BASE_URL: providerUrl,
+    });
+    expect(await envOf("google", "g-of-the-proxy", `${providerUrl}/v1beta`)).toEqual({
+      GEMINI_API_KEY: "g-of-the-proxy",
+      GOOGLE_GEMINI_BASE_URL: providerUrl,
+    });
+    expect(await envOf("groq", "gsk-1", `${providerUrl}/v1`)).toEqual({
+      GROQ_API_KEY: "gsk-1",
+      OPENAI_BASE_URL: `${providerUrl}/v1`,
+    });
+    // An OpenAI key says where it is for, so a runner can tell it from a project's own.
+    expect(await envOf("openai", "sk-1")).toEqual({
+      OPENAI_API_KEY: "sk-1",
+      OPENAI_BASE_URL: "https://api.openai.com/v1",
+    });
+    expect(await envOf("anthropic", "sk-ant-1")).toEqual({ ANTHROPIC_API_KEY: "sk-ant-1" });
+    // And an Ollama behind a key is never told that the key is its address.
+    expect(await envOf("ollama", "ollama-key")).toEqual({ OLLAMA_API_KEY: "ollama-key" });
+    expect(await envOf("ollama", "ollama-key", `${providerUrl}/v1`)).toEqual({
+      OLLAMA_API_KEY: "ollama-key",
+      OLLAMA_HOST: providerUrl,
+    });
+  }, 60_000);
+
+  test("a brain whose credential was removed runs nowhere, and says why", async () => {
+    const owner = await signUp("Fay", "fay-brains@perch.test");
+    const ws = (
+      (await call("/api/workspaces", owner.cookie, {
+        method: "POST",
+        json: { name: "Removal Nest" },
+      })) as { body: { id: string } }
+    ).body.id;
+    const credential = async (label: string) =>
+      (
+        (await call(`/api/workspaces/${ws}/credentials`, owner.cookie, {
+          method: "POST",
+          json: {
+            provider: "openai",
+            kind: "api_key",
+            scope: "workspace",
+            label,
+            secret: KEY,
+            base_url: `${providerUrl}/key/v1`,
+          },
+        })) as { body: Credential }
+      ).body.id;
+    const brain = async (name: string, credentialId: string) =>
+      (
+        (await call(`/api/workspaces/${ws}/model-profiles`, owner.cookie, {
+          method: "POST",
+          json: { name, provider: "openai", model_id: "gpt-test", credential_id: credentialId },
+        })) as { body: Profile & { credential_removed: boolean } }
+      ).body;
+    const old = await credential("Old key");
+    const cloud = await brain("Cloud", old);
+    const twin = await brain("Twin", old);
+    expect(cloud.credential_removed).toBe(false);
+    const project = await readyProject(owner.cookie, ws, "Removed");
+    const start = async () =>
+      (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, owner.cookie, {
+        method: "POST",
+        json: { engine: "recorder", model_profile_id: cloud.id, prompt: "hello" },
+      })) as { status: number; body: { status: string } };
+    expect((await start()).status).toBe(201);
+
+    const removed = await call(`/api/workspaces/${ws}/credentials/${old}`, owner.cookie, {
+      method: "DELETE",
+    });
+    expect(removed.body).toEqual({ profiles: ["Cloud", "Twin"] });
+    // It is gone from every list, and so is the key itself.
+    const left = (await call(`/api/workspaces/${ws}/credentials`, owner.cookie)) as {
+      body: { credentials: Credential[] };
+    };
+    expect(left.body.credentials).toEqual([]);
+    const again = await call(`/api/workspaces/${ws}/credentials/${old}`, owner.cookie, {
+      method: "DELETE",
+    });
+    expect(again.status).toBe(404);
+    const row = await booted.db.db.query.providerCredentials.findFirst({
+      where: (one, { eq }) => eq(one.id, old),
+    });
+    expect(row?.ciphertext.length).toBe(0);
+    expect(row).toMatchObject({ hint: null, baseUrl: null });
+
+    // A test of the key that was under way when it went does not bring it back.
+    await setCredentialStatus(booted.db.db, old, "invalid");
+
+    // Its brains are still there, and say so; no session and no call runs on one.
+    const listed = (await call(`/api/workspaces/${ws}/model-profiles`, owner.cookie)) as {
+      body: { profiles: { name: string; credential_removed: boolean }[] };
+    };
+    expect(listed.body.profiles).toMatchObject([
+      { name: "Cloud", credential_removed: true },
+      { name: "Twin", credential_removed: true },
+    ]);
+    opened.length = 0;
+    const refused = await start();
+    expect(refused.body).toMatchObject({
+      status: "error",
+      status_message: expect.stringContaining("the credential of the brain Cloud was removed"),
+    });
+    expect(opened).toEqual([]);
+    const minted = (await call(`/api/workspaces/${ws}/virtual-keys`, owner.cookie, {
+      method: "POST",
+      json: { name: "ci", subject_type: "external" },
+    })) as { body: { key: string } };
+    for (const [path, body] of [
+      ["/v1/chat/completions", { messages: [{ role: "user", content: "hi" }] }],
+      ["/v1/embeddings", { input: ["hi"] }],
+    ] as const) {
+      const answer = await fetch(`${base}${path}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${minted.body.key}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: "Cloud", ...body }),
+      });
+      expect(await answer.text(), path).toContain("the credential of the brain Cloud was removed");
+      expect(answer.status, path).toBeGreaterThanOrEqual(400);
+    }
+
+    // Made again on another credential it works, and nothing of the old one is kept for it.
+    for (const id of [cloud.id, twin.id]) {
+      await call(`/api/workspaces/${ws}/model-profiles/${id}`, owner.cookie, { method: "DELETE" });
+    }
+    expect(
+      await booted.db.db.query.providerCredentials.findFirst({
+        where: (one, { eq }) => eq(one.id, old),
+      }),
+    ).toBeUndefined();
+    const fresh = await brain("Cloud", await credential("New key"));
+    expect(fresh.credential_removed).toBe(false);
   }, 60_000);
 });

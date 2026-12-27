@@ -13,7 +13,7 @@ import {
   type ProviderCredential,
   schema,
 } from "@perch/db";
-import { and, asc, eq, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, ne, notExists, or, sql } from "drizzle-orm";
 
 const { modelProfiles, providerCredentials } = schema;
 
@@ -36,7 +36,7 @@ export async function insertCredential(
   return row;
 }
 
-/** Everything the person may use here: the workspace's shared credentials plus their own. */
+/** Everything the person may use here: the workspace's shared credentials plus their own, none removed. */
 export function listCredentials(
   db: Db,
   workspaceId: string,
@@ -48,6 +48,7 @@ export function listCredentials(
     .where(
       and(
         eq(providerCredentials.workspaceId, workspaceId),
+        ne(providerCredentials.status, "revoked"),
         or(
           eq(providerCredentials.scope, "workspace"),
           and(eq(providerCredentials.scope, "user"), eq(providerCredentials.ownerId, userId)),
@@ -88,6 +89,7 @@ export async function getCredential(db: Db, id: string): Promise<ProviderCredent
   return row ?? null;
 }
 
+/** What a test of the key said. One that was removed meanwhile stays removed. */
 export async function setCredentialStatus(
   db: Db,
   id: string,
@@ -96,15 +98,57 @@ export async function setCredentialStatus(
   await db
     .update(providerCredentials)
     .set({ status, updatedAt: new Date() })
-    .where(eq(providerCredentials.id, id));
+    .where(and(eq(providerCredentials.id, id), ne(providerCredentials.status, "revoked")));
 }
 
-export async function deleteCredential(db: Db, id: string): Promise<boolean> {
+/**
+ * Takes a credential away, and answers with the profiles that named it. A profile without one is on
+ * the engine's own login, so while any names it the row stays, `revoked` and with nothing in it but
+ * its name: the brain can then say what happened to it (ADR-0204). The lock keeps a profile from
+ * being made on it meanwhile.
+ */
+export function removeCredential(db: Db, id: string): Promise<ModelProfile[]> {
+  return db.transaction(async (tx) => {
+    await tx
+      .select({ id: providerCredentials.id })
+      .from(providerCredentials)
+      .where(eq(providerCredentials.id, id))
+      .for("update");
+    const using = await tx
+      .select()
+      .from(modelProfiles)
+      .where(eq(modelProfiles.credentialId, id))
+      .orderBy(asc(modelProfiles.name));
+    if (using.length === 0) {
+      await tx.delete(providerCredentials).where(eq(providerCredentials.id, id));
+      return using;
+    }
+    await tx
+      .update(providerCredentials)
+      .set({
+        status: "revoked",
+        ciphertext: new Uint8Array(0),
+        hint: null,
+        baseUrl: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(providerCredentials.id, id));
+    return using;
+  });
+}
+
+/** Which of a workspace's credentials were removed from under a brain. */
+export async function removedCredentials(db: Db, workspaceId: string): Promise<Set<string>> {
   const rows = await db
-    .delete(providerCredentials)
-    .where(eq(providerCredentials.id, id))
-    .returning({ id: providerCredentials.id });
-  return rows.length > 0;
+    .select({ id: providerCredentials.id })
+    .from(providerCredentials)
+    .where(
+      and(
+        eq(providerCredentials.workspaceId, workspaceId),
+        eq(providerCredentials.status, "revoked"),
+      ),
+    );
+  return new Set(rows.map((row) => row.id));
 }
 
 export async function insertProfile(
@@ -138,12 +182,28 @@ export async function getProfile(db: Db, id: string): Promise<ModelProfile | nul
   return row ?? null;
 }
 
+/** Removes a profile, and what was left of its credential when it was the last to name it. */
 export async function deleteProfile(db: Db, id: string): Promise<boolean> {
-  const rows = await db
-    .delete(modelProfiles)
-    .where(eq(modelProfiles.id, id))
-    .returning({ id: modelProfiles.id });
-  return rows.length > 0;
+  return db.transaction(async (tx) => {
+    const [row] = await tx.delete(modelProfiles).where(eq(modelProfiles.id, id)).returning();
+    if (row?.credentialId) {
+      const { credentialId } = row;
+      const others = tx
+        .select({ id: modelProfiles.id })
+        .from(modelProfiles)
+        .where(eq(modelProfiles.credentialId, credentialId));
+      await tx
+        .delete(providerCredentials)
+        .where(
+          and(
+            eq(providerCredentials.id, credentialId),
+            eq(providerCredentials.status, "revoked"),
+            notExists(others),
+          ),
+        );
+    }
+    return row !== undefined;
+  });
 }
 
 /**
@@ -193,11 +253,6 @@ export async function defaultProfile(
     )
     .limit(1);
   return row ?? null;
-}
-
-/** Profiles that point at a credential about to go away, so the caller can say what breaks. */
-export function profilesUsing(db: Db, credentialId: string): Promise<ModelProfile[]> {
-  return db.select().from(modelProfiles).where(eq(modelProfiles.credentialId, credentialId));
 }
 
 /** Profiles with no credential run on whatever the engine is configured with (spec §3.6 lanes B, C). */

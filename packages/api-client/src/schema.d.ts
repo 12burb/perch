@@ -15963,6 +15963,7 @@ export type components = {
             model_id: string;
             /** Format: uuid */
             credential_id: string | null;
+            credential_removed: boolean;
             /** @enum {string|null} */
             default_for: "chat" | "code" | "embedding" | null;
             fallbacks: string[];

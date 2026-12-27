@@ -198,9 +198,10 @@ function AddCredential(props: {
           body,
         }),
       ),
-    onSuccess: async () => {
+    // Not waited for: the form is emptied after this, and by then somebody may be typing the next.
+    onSuccess: () => {
       setError(null);
-      await queryClient.invalidateQueries({ queryKey: ["workspace", props.workspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ["workspace", props.workspaceId] });
     },
     onError: (err) => setError(message(err)),
   });
@@ -264,13 +265,21 @@ function AddCredential(props: {
       <Field id={`${formId}-label`} label={t("brains.label")}>
         {(control) => <Input {...control} name="label" required maxLength={120} />}
       </Field>
-      {wantsKey ? (
-        <Field id={`${formId}-secret`} label={t("brains.secret")}>
-          {(control) => (
-            <Input {...control} name="secret" type="password" required autoComplete="off" />
-          )}
-        </Field>
-      ) : null}
+      <Field
+        id={`${formId}-secret`}
+        label={t(wantsKey ? "brains.secret" : "brains.secretOptional")}
+        {...(wantsKey ? {} : { hint: t("brains.secretOptionalHint") })}
+      >
+        {(control) => (
+          <Input
+            {...control}
+            name="secret"
+            type="password"
+            required={wantsKey}
+            autoComplete="off"
+          />
+        )}
+      </Field>
       <Field id={`${formId}-base`} label={t("brains.baseUrl")} hint={chosen?.base_url || undefined}>
         {(control) => (
           <Input
@@ -400,6 +409,9 @@ function ProfileList(props: {
             >
               <span className="font-medium">{row.name}</span>
               <span className="text-sm text-fg-muted">{row.model_id}</span>
+              {row.credential_removed ? (
+                <Badge tone="danger">{t("brains.credentialRemoved")}</Badge>
+              ) : null}
               {row.default_for ? (
                 <Badge tone="accent">
                   {t("brains.isDefault", { what: t(DEFAULT_LABELS[row.default_for]) })}

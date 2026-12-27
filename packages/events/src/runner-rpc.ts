@@ -150,6 +150,12 @@ export const apiToRunnerParams = {
     mode: sessionModeSchema.optional(),
     /** How hard to think (task 2.18, ADR-0111): additive, and an engine that cannot say so ignores it. */
     reasoning: reasoningLevelSchema.optional(),
+    /**
+     * What the session's MCP servers are from this turn on, when that is not what it was last told
+     * (ADR-0139, ADR-0204): additive. Absent means nothing changed, and an empty list that there
+     * are none any more.
+     */
+    mcp_servers: z.array(sessionMcpServerSchema).optional(),
   }),
   "session.permission": z.object({
     ...ctx,

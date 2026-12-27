@@ -92,7 +92,7 @@ export const PROVIDERS: readonly ProviderInfo[] = [
     name: "Ollama",
     kind: "endpoint",
     baseUrl: "http://127.0.0.1:11434/v1",
-    envVar: "OLLAMA_HOST",
+    envVar: "OLLAMA_API_KEY",
     lists: true,
     local: true,
   },
@@ -101,6 +101,7 @@ export const PROVIDERS: readonly ProviderInfo[] = [
     name: "OpenAI-compatible endpoint",
     kind: "endpoint",
     baseUrl: "",
+    envVar: "OPENAI_API_KEY",
     lists: true,
   },
 ];

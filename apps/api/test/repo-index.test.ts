@@ -435,6 +435,42 @@ describe("repo intelligence (task 2.17)", () => {
     }
   }, 60_000);
 
+  test("an embedding brain whose credential was removed is the reason there are no vectors", async () => {
+    const at = `/api/workspaces/${ws}`;
+    const embedder = async (name: string) => {
+      const credential = (await call(`${at}/credentials`, {
+        method: "POST",
+        json: {
+          provider: "ollama",
+          kind: "endpoint",
+          scope: "workspace",
+          label: name,
+          base_url: `${embedderUrl}/v1`,
+        },
+      })) as { body: { id: string } };
+      const id = credential.body.id;
+      const json = { name, provider: "ollama", model_id: "embed-test", credential_id: id };
+      await call(`${at}/model-profiles`, {
+        method: "POST",
+        json: { ...json, default_for: "embedding" },
+      });
+      return id;
+    };
+    const reindex = async () =>
+      (
+        (await call(`${at}/projects/${project}/index`, {
+          method: "POST",
+          json: { wait: true },
+        })) as { body: Indexed }
+      ).body;
+    await call(`${at}/credentials/${await embedder("Going")}`, { method: "DELETE" });
+    const without = await reindex();
+    expect(without.embedded).toBe(0);
+    expect(without.embedding_skipped).toContain("credential of the brain Going was removed");
+    await embedder("Staying");
+    expect((await reindex()).embedded).toBeGreaterThan(0);
+  }, 60_000);
+
   test("a reindex forgets a file that was deleted since the last one", async () => {
     // The commit an index is keyed by does not move between passes (it is the setup-time head,
     // or "working"), so the pass itself has to replace what the project had.

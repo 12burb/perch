@@ -84,15 +84,27 @@ async function until(check: () => boolean | Promise<boolean>, ms = 60_000): Prom
   throw new Error("it never happened");
 }
 
-/** One round on a fresh session, and what the engine was handed for it. */
-async function round(): Promise<SessionMcpServer[]> {
+let latest = "";
+
+/** One round on a fresh session, or on one that is open, and what the engine had for it. */
+async function round(session?: string): Promise<SessionMcpServer[]> {
   const before = handed.length;
-  const made = (await call(`/api/workspaces/${ws}/projects/${project}/sessions`, {
-    method: "POST",
-    json: { engine: "watcher", prompt: "look at it" },
-  })) as { status: number; text: string };
-  expect(made.status, made.text).toBe(201);
+  const made = (await call(
+    session
+      ? `/api/sessions/${session}/turns`
+      : `/api/workspaces/${ws}/projects/${project}/sessions`,
+    {
+      method: "POST",
+      json: session ? { text: "look again" } : { engine: "watcher", prompt: "look at it" },
+    },
+  )) as { status: number; text: string; body: { id: string } };
+  expect(made.status, made.text).toBeLessThan(300);
+  if (!session) latest = made.body.id;
   await until(() => handed.length > before);
+  await until(async () => {
+    const row = (await call(`/api/sessions/${latest}`)) as { body: { status: string } };
+    return row.body.status === "idle";
+  });
   return handed[before] ?? [];
 }
 
@@ -137,6 +149,7 @@ describe("the agent's eyes (task 3.21)", () => {
   }, 120_000);
 
   test("the acceptance: the project's preview comes up, and the next session can see it", async () => {
+    const early = latest;
     devServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("hi") });
     const port = devServer.port;
     mkdirSync(join(projectsDir, ws, project, ".perch"), { recursive: true });
@@ -165,5 +178,17 @@ describe("the agent's eyes (task 3.21)", () => {
     expect(eyes && "args" in eyes ? eyes.args : []).toEqual(["-y", "@playwright/mcp"]);
     // And it carries nothing that could be a credential.
     expect(JSON.stringify(eyes)).not.toContain("token");
+
+    // The session that was open before there was a page sees it from its next turn, and no longer
+    // than there is one.
+    expect((await round(early)).map((one) => one.name)).toEqual(["playwright"]);
+    devServer.stop(true);
+    await until(async () => {
+      const seen = (await call(`/api/workspaces/${ws}/projects/${project}/previews`)) as {
+        body: { ports: { runner_id: string; configured: boolean }[] };
+      };
+      return !seen.body.ports.some((one) => one.configured && one.runner_id !== "");
+    }, 60_000);
+    expect(await round(early)).toEqual([]);
   }, 180_000);
 });

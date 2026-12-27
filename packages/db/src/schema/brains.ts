@@ -30,6 +30,7 @@ export type CredentialScope = (typeof CREDENTIAL_SCOPES)[number];
 export const CREDENTIAL_KINDS = ["api_key", "endpoint", "oauth_ref"] as const;
 export type CredentialKind = (typeof CREDENTIAL_KINDS)[number];
 
+/** revoked: removed while brains still named it. The row is what they are told that by; it holds no secret. */
 export const CREDENTIAL_STATUSES = ["active", "invalid", "revoked"] as const;
 export type CredentialStatus = (typeof CREDENTIAL_STATUSES)[number];
 
