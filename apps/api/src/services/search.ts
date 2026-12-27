@@ -17,6 +17,7 @@ import {
   visibleChannelIds,
 } from "../repos/search.ts";
 import { channelFor } from "./channels.ts";
+import { lookedFor } from "./limits.ts";
 
 /** `channelFor` refuses a channel the way the channel routes do, so the bus comes with it. */
 export type SearchDeps = { db: { db: Db }; bus: Bus };
@@ -38,7 +39,7 @@ export type SearchResults = { messages: MessageHit[]; files: FileHit[]; code: Co
 
 /** A query has to be something: one character is a scan of everything, not a search. */
 export function parseQuery(raw: string): string {
-  const q = raw.trim();
+  const q = lookedFor(raw).trim();
   if (q.length < 2) throw PerchError.validation("search for at least two characters");
   if (q.length > 200) throw PerchError.validation("that search is too long");
   return q;

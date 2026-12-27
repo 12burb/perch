@@ -6,16 +6,17 @@
  * caller's own text, not a URL to cache. Nothing comes back that the caller could not have opened.
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
+import { IDENTIFIER_KINDS } from "@perch/events/identifiers";
 import { authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
-import { MAX_IDENTIFIERS, UNFURL_KINDS, unfurl } from "../services/unfurl.ts";
+import { MAX_IDENTIFIERS, unfurl } from "../services/unfurl.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 
 const cardSchema = z
   .object({
     identifier: z.string(),
-    kind: z.enum(UNFURL_KINDS),
+    kind: z.enum(IDENTIFIER_KINDS),
     title: z.string(),
     subtitle: z.string().nullable(),
     url: z.string(),

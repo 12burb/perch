@@ -6,6 +6,7 @@ import { authClient } from "../lib/auth-client.ts";
 import { startFresh } from "../lib/fresh-start.ts";
 import { instanceQuery } from "../lib/queries.ts";
 import { redirectSearch } from "../lib/redirect.ts";
+import { refused } from "../lib/refused.ts";
 
 export const Route = createFileRoute("/sign-up")({
   validateSearch: redirectSearch,
@@ -25,16 +26,18 @@ function SignUp() {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     setBusy(true);
-    const result = await authClient.signUp.email({
-      name: String(form.get("name") ?? ""),
-      email: String(form.get("email") ?? ""),
-      password: String(form.get("password") ?? ""),
-    });
+    const problem = await refused(
+      () =>
+        authClient.signUp.email({
+          name: String(form.get("name") ?? ""),
+          email: String(form.get("email") ?? ""),
+          password: String(form.get("password") ?? ""),
+        }),
+      (refusal) => refusal.message ?? t("auth.signUpFailed"),
+    );
     setBusy(false);
-    if (result.error) {
-      setError(result.error.message ?? t("auth.signUpFailed"));
-      return;
-    }
+    setError(problem);
+    if (problem) return;
     // A full load: nothing a previous person left in this tab's memory is shown to this one.
     startFresh(redirect ?? "/");
   }

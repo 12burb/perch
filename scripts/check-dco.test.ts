@@ -53,6 +53,23 @@ describe("DCO check", () => {
     expect(result.failures[0]).toContain("missing a Signed-off-by trailer");
   });
 
+  test("a sign-off is the author's own, and a trailer: somebody else's or one in the prose is neither", () => {
+    git(repo, "checkout", "-q", "-b", "borrowed", "base");
+    const commit = (...paragraphs: string[]) => {
+      git(repo, "commit", "-q", "--allow-empty", ...paragraphs.flatMap((one) => ["-m", one]));
+      return checkDco("HEAD^..HEAD", repo);
+    };
+    const other = "Signed-off-by: Somebody Else <other@example.test>";
+    const own = "Signed-off-by: Test Author <Author@example.test>";
+    expect(commit("feat: a", other).failures[0]).toContain(
+      "is signed off by other@example.test only",
+    );
+    expect(commit("feat: b", own, "And more about it.").failures[0]).toContain(
+      "missing a Signed-off-by trailer",
+    );
+    expect(commit("feat: c", `${other}\n${own}`).ok).toBe(true);
+  });
+
   // Two git calls for the whole history, however long it gets; the budget is for a loaded machine.
   test("this repository's own history is signed off", () => {
     const result = checkDco("HEAD");

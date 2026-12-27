@@ -18,7 +18,7 @@ bun run build:bot-sdk -- --out ./perch-bot-sdk   # in a Perch checkout: one ESM 
 npm install ./perch-bot-sdk                       # in your bot's project (or bun add ./perch-bot-sdk)
 ```
 
-Each release run also keeps the same staged package as its `bot-sdk` workflow artifact. Once it is
+Each release run also keeps the package, as npm would get it, in its `npm` workflow artifact. Once it is
 published, this is one line:
 
 ```bash
@@ -78,7 +78,7 @@ DELETE /api/workspaces/{ws}/bots/{bot}/tokens/{token}   # revoke
 | `files:write` | `files.upload` | nothing |
 | `tools:call` | `tools.call` — a connection's tools through the MCP gateway | nothing |
 | `sessions:open` | `sessions.open` — an agent session on a project | sessions ending |
-| `work:write` | `work.create` — an item on a project's board in the bot's workspace | items changing |
+| `work:write` | `work.create` — an item in the intake of a project in the bot's workspace | items changing |
 
 A scope that was not minted is **refused**, not quietly narrowed: the call answers `403` and says
 which scope it wanted. On the socket there is no call to refuse, so an event the token has no scope
@@ -96,16 +96,29 @@ All under `/api/bot/`, all with `Authorization: Bearer pbot_…`.
 | POST | `chat.delete` `{ts}` | `chat:write` |
 | GET | `conversations.list` | `channels:read` |
 | GET | `conversations.history?channel&oldest&latest&limit` | `chat:read` |
-| GET | `conversations.replies?ts&limit` | `chat:read` |
+| GET | `conversations.replies?ts&oldest&latest&limit` | `chat:read` |
 | GET | `users.info?user` | `channels:read` |
 | POST | `files.upload` (multipart, field `file`) | `files:write` |
 | POST | `tools.call` `{connection_id, tool, args}` | `tools:call` |
 | POST | `sessions.open` `{project, engine?, prompt?}` | `sessions:open` |
 | POST | `work.create` `{project, title, description?, type?, state?, priority?, thread_ts?}` | `work:write` |
 
+`conversations.history` and `conversations.replies` answer a page, oldest first: the newest 50
+messages, or `limit` of them (200 at most), before `latest` or after `oldest`, both a message's `ts`.
+`has_more` says whether there are more that way. `conversations.replies` takes the `ts` of any message of
+a thread and puts the message it began with in front of every page; the SDK's
+`bot.conversations.thread({ts})` reads all of one.
+
+A `file` block names a file the bot uploaded itself, or one said in a channel it is in; anything else is a
+`422`.
+
+A session that `sessions.open` was given a `prompt` for ends when that is done, and `session.completed`
+says so on the socket. Without a prompt it stays open, for whoever owns the bot to go on in.
+
 `work.create` answers `{ok, item: {id, identifier, project_id, title, type, state, priority,
-thread_ts}}`. The project is one of the bot's workspace (anything else is a `404`), `thread_ts`
-must be a message in a channel the bot is in, and the item's source is `bot`; the SDK has it as
+thread_ts}}`. The item waits in the project's [intake](./work.md#intake) and is on the board once
+somebody accepts it. The project is one of the bot's workspace (anything else is a `404`), `thread_ts`
+must be a message in a channel the bot is in, and the item's source is `intake`; the SDK has it as
 `bot.work.create(…)`.
 
 Three rules hold everywhere:
@@ -123,6 +136,10 @@ Three rules hold everywhere:
   (`session_card`, `diff_card`, `race_card`, `deploy_card`, `queue_card`, `background_card`,
   `preflight_card`, `plan_card`, `webhook_card`) are written only by the service that did the work,
   and `chat.postMessage`/`chat.update` answer `422` for them (ADR-0174).
+- **A bot asks, and Perch writes the answer.** A block sent with `state` or `decision` is a `422`. In a
+  `chat.update` a question somebody has answered stays as it was answered; leave it out to replace it with
+  words (ADR-0228).
+- **A message has at most 100,000 characters**, as `text` or in all its blocks together. More is a `422`.
 
 A message in `conversations.history` or `conversations.replies` says who wrote it: `author_type`
 (`user`, `bot` or `system`) and `author_id`. A `system` one is a card Perch posted, for a webhook
@@ -192,7 +209,8 @@ bot meant its tag (`consult` unless it said otherwise; `null` for a person's), a
 it. A mention of an outside bot is recorded as a hop, so a chain through outside bots meets the hop
 limit and the repeat-pair breaker too; a hop the rails refuse, or any mention in a thread somebody
 has `/stop`ped, is not delivered at all. What an outside bot spends it spends outside, so its hops
-cost the thread nothing.
+cost the thread nothing. A bot Perch runs writes its answer into a message that is there first, as `…`:
+whom the answer names gets the `app_mention` when it is written, with all of its text.
 
 ### When a handler fails, or the socket drops
 

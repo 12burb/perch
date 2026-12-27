@@ -4,7 +4,9 @@
  *
  * The Git panel does this in four presses — branch, commit, push, Open PR — and each one is its own
  * endpoint, because a person wants to stop between them. An agent bot has nobody to press anything,
- * so the same four steps run here in one go.
+ * so the same steps run here in one go, for the worktree its session worked in and no other
+ * directory (ADR-0203): the project's own is everybody's, and what is in it is not the bot's to
+ * commit.
  *
  * The gates are the same gates. Nothing is committed before it has been read for secrets (task
  * 2.12): history is the one place a key cannot be taken back out of, and an agent writing the file
@@ -12,48 +14,162 @@
  * exactly as a person's would be. The push credential is minted for that one push and never
  * reaches the runner's disk or a log line (AGENTS.md §1.6).
  */
-import type { Db, Project } from "@perch/db";
+import type { Project } from "@perch/db";
+import { errorText } from "@perch/db";
 import {
-  fsReadResultSchema,
-  gitBranchResultSchema,
+  type GitCommitResult,
+  gitChangeResultSchema,
   gitCommitResultSchema,
-  gitDiffResultSchema,
-  gitStatusResultSchema,
   type RunnerLink,
+  splitPatches,
 } from "@perch/events";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
-import type { ConnectionsService, GitCredential } from "./connections.ts";
-import type { PolicyService } from "./policy.ts";
-import { openPullRequest, type PullRequest, pushBranch, pushCredential } from "./pull-requests.ts";
+import type { ConnectionsService } from "./connections.ts";
+import { changedSince, commitRead, READS, readWork } from "./keep-work.ts";
+import type { PolicyOverride, PolicyService } from "./policy.ts";
+import { type PreflightResult, type PreflightService, whatFailed } from "./preflight.ts";
+import {
+  createPullRequest,
+  type PullRequest,
+  type PushCredential,
+  pushCredentials,
+  pushOn,
+} from "./pull-requests.ts";
 import { runnerCall } from "./runners.ts";
 
-export type ShipDeps = {
-  db: Db;
-  policy: Pick<PolicyService, "secretsIn" | "violated" | "enforce">;
-  connections: Pick<ConnectionsService, "connectionFor" | "gitCredential">;
-  log: Logger;
-};
-
-export type ShipInput = {
+/** What a session left in its worktree, and whose name it is committed under. */
+export type WorkInput = {
   project: Project;
   link: RunnerLink;
-  /** Whom it runs as on the runner, and whose connections it may push with: a person, or a bot. */
+  /** Whom it runs as on the runner: a person, or a bot. */
   userId: string;
-  author: { name: string; email: string };
-  /** The branch to put the work on; it is created when it is not there. */
+  /** The session's branch, which its worktree is named for. */
   branch: string;
+  author: { name: string; email: string };
   message: string;
-  /** Without one, the work is committed on its branch and left for somebody to push. */
-  connectionId?: string | undefined;
-  title?: string | undefined;
-  body?: string | undefined;
   by: ActorContext;
 };
 
+export type Work = {
+  /** What the branch changes: since the remote last had it, or since it left the default branch. */
+  files: number;
+  additions: number;
+  deletions: number;
+  /** The commit made just now; null when the worktree had nothing left to commit. */
+  commit: string | null;
+  /** Why it was not committed, when it was not. */
+  refused: string | null;
+};
+
+/**
+ * Puts what a session left in its worktree on its branch: everything the branch would bring is read
+ * for secrets, what the agent committed itself included, and then what is not committed yet is.
+ */
+export async function commitWork(
+  deps: { policy: Pick<PolicyService, "secretsIn" | "violated"> },
+  input: WorkInput,
+): Promise<Work> {
+  for (let read = 1; ; read++) {
+    try {
+      return await commitOnce(deps, input);
+    } catch (error) {
+      // Something is still being written there: nobody has read that, so nobody commits it.
+      if (!changedSince(error)) throw error;
+      if (read < READS) continue;
+      const refused = "its files kept changing while they were read, so nothing was committed";
+      return { files: 0, additions: 0, deletions: 0, commit: null, refused };
+    }
+  }
+}
+
+async function commitOnce(
+  deps: { policy: Pick<PolicyService, "secretsIn" | "violated"> },
+  input: WorkInput,
+): Promise<Work> {
+  const { project, branch } = input;
+  const none = { files: 0, additions: 0, deletions: 0, commit: null };
+  const { actor } = input.by;
+  let read: Awaited<ReturnType<typeof readWork>>;
+  try {
+    read = await readWork(deps, input, {
+      // What the remote has of this branch went through here already. A remote that has forgotten it
+      // (merged, and deleted there) leaves the default branch to compare with.
+      since: [`origin/${branch}`, project.defaultBranch],
+      subject:
+        actor.type === "bot" && actor.id
+          ? { type: "bot", id: actor.id }
+          : { type: "user", id: input.userId },
+      by: input.by,
+    });
+  } catch (error) {
+    if (!(error instanceof PerchError)) throw error;
+    if (error.code !== "validation") throw outdated(error, "commit a session's own directory");
+    return {
+      ...none,
+      refused: `${error.message}, so it could not be checked and is not committed`,
+    };
+  }
+  const { status, secrets } = read;
+  if (!status.own) {
+    throw PerchError.validation(`${branch} has no directory of its own on the runner any more`);
+  }
+  // Which could be anybody's.
+  if (status.branch !== branch) {
+    throw PerchError.validation(
+      `the worktree of ${branch} is on ${status.branch ?? "no branch"} now; switch it back to ${branch} first`,
+    );
+  }
+  // Task 2.12: the last gate before a key reaches history.
+  if (secrets.length > 0) {
+    const what =
+      secrets.length === 1
+        ? `${secrets[0]?.name} is in ${secrets[0]?.path}`
+        : `${secrets.length} things that look like credentials are in this change`;
+    return { ...none, refused: `${what}, so nothing was committed` };
+  }
+
+  const files = splitPatches(status.diff ?? "");
+  const total = (of: "additions" | "deletions") => files.reduce((sum, file) => sum + file[of], 0);
+  const made =
+    status.changed > 0
+      ? await commitRead(input, status.tree ?? "", input.message, input.author)
+      : null;
+  return {
+    files: files.length,
+    additions: total("additions"),
+    deletions: total("deletions"),
+    commit: made?.commit ?? null,
+    refused: null,
+  };
+}
+
+export type ShipDeps = {
+  policy: Pick<PolicyService, "secretsIn" | "violated" | "enforce">;
+  preflight: Pick<PreflightService, "gate">;
+  connections: ConnectionsService;
+  log: Logger;
+};
+
+export type ShipInput = WorkInput & {
+  /** Without one, the work is committed on its branch and left for somebody to push. */
+  connectionId?: string | undefined;
+  /** False leaves the work on its branch, for somebody to take from there. */
+  push?: boolean;
+  /** What to open the pull request with; null when the branch is one's already. */
+  pullRequest: { title: string; body?: string | undefined } | null;
+  /**
+   * Whether a machine that is not given the connection's token may push with its own git sign-in:
+   * for its owner, who asked, as Open PR does. Never for a bot, which anybody may have asked.
+   */
+  signIn?: boolean;
+  /** Somebody who wants no more of it: what is not on its way by then is not pushed. */
+  stop?: AbortSignal;
+};
+
 export type Shipped = {
-  /** How many files the session left changed. Zero means there was nothing to ship. */
+  /** How many files the branch changes. Zero means there was nothing to ship. */
   changed: number;
   branch: string;
   commit: string | null;
@@ -61,6 +177,8 @@ export type Shipped = {
   pullRequest: PullRequest | null;
   /** Why it stopped where it did, when it stopped short of a pull request. */
   note: string | null;
+  /** Whether that was before the commit, so that the work is still only in the worktree. */
+  refused: boolean;
 };
 
 /** A branch name a git will take: what somebody asked, with everything else turned into a dash. */
@@ -74,171 +192,189 @@ export function branchName(prefix: string, said: string): string {
 }
 
 /**
- * Branch, scan, commit, push, open the pull request — stopping at the first step that has nothing
- * to do, and saying which one that was. A project with no repository or no connection still gets
- * its commit; what it does not get is a link, and the card says so rather than pretending.
+ * Scan, commit, push, open the pull request — stopping at the first step that has nothing to do,
+ * and saying which one that was. A project with no repository or no connection still gets its
+ * commit; what it does not get is a link, and the card says so rather than pretending. A branch
+ * that was shipped before gets the new commit, and its pull request is the one it has.
  */
 export async function ship(deps: ShipDeps, input: ShipInput): Promise<Shipped> {
-  const base = {
-    workspace_id: input.project.workspaceId,
-    user_id: input.userId,
-    project: input.project.id,
-  };
-  const status = gitStatusResultSchema.parse(await runnerCall(input.link, "git.status", base));
+  const work = await commitWork(deps, input);
   const out: Shipped = {
-    changed: status.files.length,
-    branch: status.branch ?? input.branch,
-    commit: null,
+    changed: work.files,
+    branch: input.branch,
+    commit: work.commit,
     pushed: false,
     pullRequest: null,
-    note: null,
+    note: work.refused,
+    refused: work.refused !== null,
   };
-  if (status.files.length === 0) return { ...out, note: "nothing changed" };
-
-  // A branch of its own, so nobody's default branch grows a commit they did not ask for.
-  const branched = gitBranchResultSchema.parse(
-    await runnerCall(input.link, "git.branch", { ...base, name: input.branch, create: true }),
-  );
-  out.branch = branched.current ?? input.branch;
-
-  // Task 2.12: the last gate before a key reaches history.
-  const change = await wholeChange(input.link, {
-    ws: input.project.workspaceId,
-    userId: input.userId,
-    projectId: input.project.id,
-  });
-  const found = await deps.policy.secretsIn(
-    { workspaceId: input.project.workspaceId, project: input.project },
-    change,
-  );
-  if (found.length > 0) {
-    await deps.policy.violated(
-      {
-        workspaceId: input.project.workspaceId,
-        project: input.project,
-        subject: {
-          type: input.by.actor.type === "bot" ? "bot" : "user",
-          id: input.by.actor.type === "bot" ? input.by.actor.id : input.userId,
-        },
-      },
-      { kind: "fs.write", path: found[0]?.path ?? "" },
-      { allow: false, rule: "secrets.scan", reason: `${found.length} found` },
-      input.by,
-    );
+  if (out.refused) return out;
+  if (work.files === 0 && work.commit === null) return { ...out, note: "nothing changed" };
+  if (input.push === false) {
     return {
       ...out,
-      note:
-        found.length === 1
-          ? `${found[0]?.name} is in ${found[0]?.path}, so nothing was committed`
-          : `${found.length} things that look like credentials are in this change, so nothing was committed`,
+      note: `on its branch and not pushed, as this bot is set up; git merge ${out.branch} in the project's terminal brings it in`,
     };
   }
-
-  const committed = gitCommitResultSchema.parse(
-    await runnerCall(input.link, "git.commit", {
-      ...base,
-      message: input.message,
-      author: input.author,
-    }),
-  );
-  out.commit = committed.commit;
-  if (!input.connectionId)
-    return { ...out, note: "committed on its branch; no connection to push with" };
-  if (!input.project.repoUrl) {
-    return { ...out, note: "committed on its branch; this project has no repository" };
-  }
-
-  await deps.policy.enforce(
-    { workspaceId: input.project.workspaceId, project: input.project },
-    { kind: "git.push", branch: out.branch },
-    input.by,
-  );
-  let credential: GitCredential | null;
+  let checked: PreflightResult | null;
+  let credentials: PushCredential[];
   try {
-    credential = await pushCredential(deps, {
-      project: input.project,
-      link: input.link,
-      userId: input.userId,
-      connectionId: input.connectionId,
-    });
+    credentials = (await pushCredentials(deps, input)).filter((one) => one || input.signIn);
+    if (credentials.length === 0) {
+      return { ...out, note: "committed on its branch; no connection to push with" };
+    }
+    if (!input.project.repoUrl) {
+      return { ...out, note: "committed on its branch; this project has no repository" };
+    }
+    await deps.policy.enforce(
+      { workspaceId: input.project.workspaceId, project: input.project },
+      { kind: "git.push", branch: out.branch },
+      input.by,
+    );
+    checked = await deps.preflight.gate(input);
   } catch (error) {
-    // A connection that is not for this repository's host, or not for this runner: the work is on
-    // its branch, and whoever reads the card can push it with one that is.
+    // The project's own checks stop it, or a connection that is not for this repository's host or
+    // not for this runner: the work is on its branch, and whoever reads the card takes it on.
     if (!(error instanceof PerchError)) throw error;
-    if (error.code !== "validation" && error.code !== "forbidden") throw error;
+    if (!["conflict", "validation", "forbidden"].includes(error.code)) throw error;
     return { ...out, note: `committed on its branch, not pushed: ${error.message}` };
   }
-  const pushed = await pushBranch({
+  if (input.stop?.aborted) return { ...out, note: "committed on its branch, not pushed: stopped" };
+  const pushed = await pushOn(credentials, {
     project: input.project,
     link: input.link,
     userId: input.userId,
     branch: out.branch,
-    credential,
   });
   out.pushed = true;
   out.branch = pushed.branch;
+  if (checked && !checked.passed) out.note = `preflight found something: ${whatFailed(checked)}`;
+  const say = (note: string) => ({ ...out, note: [note, out.note].filter(Boolean).join("\n") });
+  if (!input.pullRequest) return out;
+  if (!input.connectionId) return say("pushed; no connection to open a pull request with");
 
   try {
-    out.pullRequest = await openPullRequest(
-      { connections: deps.connections as ConnectionsService, policy: deps.policy },
-      {
-        project: input.project,
-        link: input.link,
-        userId: input.userId,
-        by: input.by,
-        connectionId: input.connectionId,
-        title: input.title ?? input.message.split("\n")[0] ?? "A change from Perch",
-        ...(input.body ? { body: input.body } : {}),
-        head: out.branch,
-      },
-    );
+    out.pullRequest = await createPullRequest(deps, {
+      project: input.project,
+      userId: input.userId,
+      connectionId: input.connectionId,
+      title: input.pullRequest.title,
+      ...(input.pullRequest.body ? { body: input.pullRequest.body } : {}),
+      head: out.branch,
+    });
     return out;
   } catch (error) {
     // The work is pushed either way; a provider that would not open the PR is worth saying, not
     // worth losing the branch over.
-    const said = error instanceof Error ? error.message : String(error);
+    const said = errorText(error);
     deps.log.warn({ err: error, projectId: input.project.id }, "a shipped branch got no PR");
-    return { ...out, note: `pushed, but the pull request did not open: ${said}` };
+    return say(`pushed, but the pull request did not open: ${said}`);
   }
 }
 
-/** A file big enough that reading it to look for a key is not worth the wait. */
-const SCAN_MAX_BYTES = 512 * 1024;
-/** How many new files one commit may bring before the scan stops reading them one by one. */
-const SCAN_MAX_FILES = 200;
+/** An answer from before the runner had the method, as what to do about it. */
+function outdated(error: unknown, what: string): unknown {
+  if (!(error instanceof PerchError) || error.details?.reason !== "method_not_found") return error;
+  return PerchError.conflict(
+    `this project's runner is older than Perch and cannot ${what}; update the runner and ask again`,
+    { reason: "runner_outdated" },
+  );
+}
+
+/** What a scan stopped, and the change it was about: an admin lets exactly that one past. */
+export type CommitOverride = PolicyOverride & { change: string };
 
 /**
- * Everything a commit is about to take, as one diff to read (task 2.12). `git diff` knows about
- * files git already knows about; a file the agent has just written is untracked, so its content is
- * added as if the whole thing were new — which, to history, it is.
+ * A commit in the project's own directory, read before it is made (tasks 1.20, 2.12). The runner says
+ * what the commit would bring and gives it a name, and commits only that (ADR-0227): how a file is
+ * called, staged or marked makes no difference to what is read, and what is written in between is
+ * read again.
  */
-export async function wholeChange(
-  link: RunnerLink,
-  input: { ws: string; userId: string; projectId: string; paths?: readonly string[] | undefined },
-): Promise<string> {
-  const base = { workspace_id: input.ws, user_id: input.userId, project: input.projectId };
-  const tracked = gitDiffResultSchema.parse(await runnerCall(link, "git.diff", base));
-  const status = gitStatusResultSchema.parse(await runnerCall(link, "git.status", base));
-  const wanted = input.paths && input.paths.length > 0 ? new Set(input.paths) : null;
-  const fresh = status.files
-    .filter((file) => file.index === "?" && (!wanted || wanted.has(file.path)))
-    .slice(0, SCAN_MAX_FILES);
-  const parts = [tracked.diff];
-  for (const file of fresh) {
+export async function commitInProject(
+  deps: { policy: Pick<PolicyService, "secretsIn" | "scansSecrets" | "violated" | "overridden"> },
+  input: {
+    project: Project;
+    link: RunnerLink;
+    userId: string;
+    author: { name: string; email: string };
+    message: string;
+    paths?: readonly string[] | undefined;
+    override?: CommitOverride | undefined;
+    by: ActorContext;
+  },
+): Promise<GitCommitResult> {
+  const { project, link } = input;
+  const scope = {
+    workspaceId: project.workspaceId,
+    project,
+    subject: { type: "user" as const, id: input.userId },
+  };
+  const base = {
+    workspace_id: project.workspaceId,
+    user_id: input.userId,
+    project: project.id,
+    ...(input.paths?.length ? { paths: [...input.paths] } : {}),
+  };
+  const commit = async (change?: string) =>
+    gitCommitResultSchema.parse(
+      await runnerCall(link, "git.commit", {
+        ...base,
+        message: input.message,
+        ...(change ? { change } : {}),
+        // Who committed is the member, not the runner's git config (ADR-0070).
+        author: input.author,
+      }),
+    );
+  if (!(await deps.policy.scansSecrets(scope))) return commit();
+  for (let read = 1; ; read++) {
+    const { change, diff } = await readChange(link, base);
+    const found = await deps.policy.secretsIn(scope, diff);
+    if (found.length > 0) {
+      const request = { kind: "fs.write" as const, path: found[0]?.path ?? "" };
+      const decision = {
+        allow: false as const,
+        rule: "secrets.scan",
+        reason: `${found.length} found`,
+      };
+      if (input.override?.change !== change) {
+        await deps.policy.violated(scope, request, decision, input.by);
+        throw new PerchError(
+          "policy_violation",
+          found.length === 1
+            ? `${found[0]?.name} is in ${found[0]?.path}`
+            : `${found.length} things that look like credentials are in this change`,
+          { rule: decision.rule, findings: found, change },
+        );
+      }
+      await deps.policy.overridden(scope, request, decision, input.override, input.by);
+    }
     try {
-      const read = fsReadResultSchema.parse(
-        await runnerCall(link, "fs.read", { ...base, path: file.path }),
-      );
-      // A binary file has nothing to read, and a huge one is not worth the wait.
-      if (read.encoding !== "utf8" || read.size > SCAN_MAX_BYTES) continue;
-      const body = read.content
-        .split(/\r?\n/)
-        .map((line) => `+${line}`)
-        .join("\n");
-      parts.push(`diff --git a/${file.path} b/${file.path}\n+++ b/${file.path}\n@@\n${body}`);
-    } catch {
-      // A file that cannot be read is one the commit will not take either.
+      return await commit(change);
+    } catch (error) {
+      if (!changedSince(error) || read === READS) throw error;
     }
   }
-  return parts.join("\n");
+}
+
+/** Everything a commit would bring, put together from the parts the runner sends it in. */
+async function readChange(
+  link: RunnerLink,
+  base: { workspace_id: string; user_id: string; project: string; paths?: string[] },
+): Promise<{ change: string; diff: string }> {
+  const parts: string[] = [];
+  let change: string | undefined;
+  let from: number | null = 0;
+  while (from !== null) {
+    let raw: unknown;
+    try {
+      raw = await runnerCall(link, "git.change", { ...base, ...(change ? { change, from } : {}) });
+    } catch (error) {
+      throw outdated(error, "say what a commit would bring");
+    }
+    const part = gitChangeResultSchema.parse(raw);
+    change = part.change;
+    parts.push(part.diff);
+    from = part.next;
+  }
+  return { change: change ?? "", diff: parts.join("") };
 }

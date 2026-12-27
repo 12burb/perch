@@ -1,7 +1,7 @@
 import type { Bus } from "@perch/bus";
 import type { Db, MembershipRole, Workspace, WorkspaceSettings } from "@perch/db";
 import type { ActorContext } from "../auth/authorize.ts";
-import { PerchError } from "../errors.ts";
+import { isUniqueViolation, orConflict, PerchError } from "../errors.ts";
 import { leaveEveryChannel } from "../repos/channels.ts";
 import { deleteInvitesBeyond, deleteInvitesOf } from "../repos/invites.ts";
 import { deleteRunnersOf, listRunnersVisibleTo } from "../repos/runners.ts";
@@ -79,6 +79,25 @@ async function uniqueSlug(db: Db, base: string): Promise<string> {
   return `${base.slice(0, 30)}-${Bun.randomUUIDv7().slice(-8)}`;
 }
 
+const SLUG_INDEX = "workspaces_slug_unique";
+const slugTaken = (slug: string) => PerchError.conflict("slug is taken", { slug });
+
+/** Made under the first free slug like this one, and the next when somebody else was quicker. */
+async function derived(
+  db: Db,
+  base: string,
+  make: (slug: string) => Promise<Workspace>,
+): Promise<Workspace> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await make(await uniqueSlug(db, base));
+    } catch (error) {
+      if (!isUniqueViolation(error, SLUG_INDEX)) throw error;
+      if (tries >= 20) throw slugTaken(base);
+    }
+  }
+}
+
 export async function createWorkspace(
   db: Db,
   bus: Bus,
@@ -91,11 +110,21 @@ export async function createWorkspace(
   else if (!SLUG_PATTERN.test(requested)) {
     throw PerchError.validation("slug must be 1-40 lowercase letters, digits, or dashes");
   }
-  // An explicit slug must be free; a slug derived from the name gets a numeric suffix instead.
-  const slug = input.slug ? requested : await uniqueSlug(db, requested);
-  if (await findWorkspaceBySlug(db, slug)) throw PerchError.conflict("slug is taken", { slug });
-  const workspace = await insertWorkspace(db, { slug, name: input.name.trim() });
-  await insertMembership(db, { workspaceId: workspace.id, userId, role: "owner" });
+  // A workspace and its owner, or neither: one with nobody in it is nobody's to find again.
+  const make = (slug: string) =>
+    db.transaction(async (tx) => {
+      const made = await insertWorkspace(tx, { slug, name: input.name.trim() });
+      await insertMembership(tx, { workspaceId: made.id, userId, role: "owner" });
+      return made;
+    });
+  let workspace: Workspace;
+  if (input.slug) {
+    // An explicit slug must be free; a slug derived from the name gets a numeric suffix instead.
+    if (await findWorkspaceBySlug(db, requested)) throw slugTaken(requested);
+    workspace = await orConflict(make(requested), SLUG_INDEX, () => slugTaken(requested));
+  } else {
+    workspace = await derived(db, requested, make);
+  }
   await bus.publish("member.added", { workspaceId: workspace.id, userId, role: "owner" }, input.by);
   return workspace;
 }
@@ -126,14 +155,18 @@ export async function updateWorkspace(
     checkSlug(input.patch.slug);
     const holder = await findWorkspaceBySlug(db, input.patch.slug);
     if (holder && holder.id !== input.workspaceId) {
-      throw PerchError.conflict("slug is taken", { slug: input.patch.slug });
+      throw slugTaken(input.patch.slug);
     }
     patch.slug = input.patch.slug;
   }
   const changes = Object.keys(patch);
   const current = await getWorkspace(db, input.workspaceId);
   if (changes.length === 0) return current;
-  const updated = await updateWorkspaceRow(db, input.workspaceId, patch);
+  const updated = await orConflict(
+    updateWorkspaceRow(db, input.workspaceId, patch),
+    SLUG_INDEX,
+    () => slugTaken(input.patch.slug ?? ""),
+  );
   if (!updated) throw PerchError.notFound("workspace");
   await bus.publish("workspace.updated", { workspaceId: updated.id, changes }, input.by);
   return updated;

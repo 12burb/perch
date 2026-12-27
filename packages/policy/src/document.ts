@@ -8,7 +8,7 @@
  *
  * Pure: no database, no HTTP, no filesystem. The caller reads the documents and asks.
  */
-import { parse as parseYaml } from "yaml";
+import { isMap, isScalar, isSeq, parseDocument, parse as parseYaml, type Scalar } from "yaml";
 import { z } from "zod";
 
 const pattern = z.string().min(1).max(500);
@@ -105,6 +105,15 @@ export const policySchema = z
       })
       .strict()
       .optional(),
+    deploys: z
+      .object({
+        /** Who may deploy to production. Admins, unless this says members too. */
+        production: z.enum(["admins", "members"]).optional(),
+        /** Who may deploy a preview. The same default. */
+        preview: z.enum(["admins", "members"]).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -118,12 +127,53 @@ export function parsePolicy(text: string): Policy {
   return policySchema.parse(raw ?? {});
 }
 
+/** Names no document has in mind: a file at the top, and one far down in folders of its own. */
+const ANY_FILE = ["zq7zq7", "zq7/zq7.d/zq7zq7.zq7"];
+
 /**
- * Layers a project's policy over its workspace's. The first layer is what it says; every layer
- * after it narrows and never widens — lists join, allow-lists shrink to the tighter one, ceilings
- * take the lower number, a switch that is off stays off, and one that is off by default cannot be
- * turned on further down. A project can tighten what it inherits, which is the only merge that
- * makes a policy mean anything.
+ * What a document says that Perch could not hold anybody to, in words for whoever is saving it: a
+ * rule that is stored and then does nothing is worse than one that was never written. `workspace`
+ * is given for a project's document, which may only narrow it.
+ */
+export function policyProblems(policy: Policy, workspace?: Policy): string[] {
+  const out: string[] = [];
+  for (const one of policy.commands?.deny ?? []) {
+    const source = REGEX_PATTERN.exec(one);
+    if (!source) continue;
+    try {
+      asRegExp(source);
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      out.push(
+        `commands.deny: ${one} is in slashes, so it is read as a regular expression, and it is not one (${why})`,
+      );
+    }
+  }
+  if (!workspace) return out;
+  for (const one of everything(policy.secrets?.ignorePaths)) {
+    out.push(
+      `secrets.ignorePaths: ${one} matches every file, and only the workspace may turn the secret scan off`,
+    );
+  }
+  const allowed = new Set(workspace.secrets?.allowRules ?? []);
+  for (const one of policy.secrets?.allowRules ?? []) {
+    if (allowed.has(one)) continue;
+    out.push(`secrets.allowRules: ${one} is not left out by the workspace, so a project may not`);
+  }
+  return out;
+}
+
+function everything(globs: readonly string[] | undefined): string[] {
+  return (globs ?? []).filter((glob) => ANY_FILE.some((path) => globToRegExp(glob).test(path)));
+}
+
+/**
+ * Layers a project's policy over its workspace's, for somebody to read. The first layer is what it
+ * says; every layer after it narrows and never widens — lists join, allow-lists shrink to what both
+ * have, ceilings take the lower number, a switch that is off stays off, and one that is off by
+ * default cannot be turned on further down. A project can tighten what it inherits, which is the
+ * only merge that makes a policy mean anything. What may happen is asked of each document in turn
+ * (`evaluateLayers`): two lists of patterns are only compared here as far as patterns can be.
  */
 export function mergePolicies(...layers: readonly Policy[]): Policy {
   const [first, ...rest] = layers;
@@ -147,8 +197,8 @@ function narrowWith(base: Policy, layer: Policy): Policy {
     models: {
       allow: narrow(base.models?.allow, layer.models?.allow),
       deny: join(base.models?.deny, layer.models?.deny),
-      channels: { ...base.models?.channels, ...layer.models?.channels },
-      projects: { ...base.models?.projects, ...layer.models?.projects },
+      channels: narrowEach(base.models, layer.models, "channels"),
+      projects: narrowEach(base.models, layer.models, "projects"),
     },
     budgets: {
       dailyUsd: lower(base.budgets?.dailyUsd, layer.budgets?.dailyUsd),
@@ -158,9 +208,12 @@ function narrowWith(base: Policy, layer: Policy): Policy {
     secrets: {
       // Only the workspace may turn scanning off: a project narrows, and this would loosen.
       scan: base.secrets?.scan,
-      // Its own fixtures, though, a project does know about.
-      ignorePaths: join(base.secrets?.ignorePaths, layer.secrets?.ignorePaths),
-      allowRules: narrow(base.secrets?.allowRules, layer.secrets?.allowRules),
+      // Its own fixtures, though, a project does know about. Not that everything is one.
+      ignorePaths: join(base.secrets?.ignorePaths, somewhere(layer.secrets?.ignorePaths)),
+      // A list of rules to leave out, so the workspace's is the longest there is.
+      allowRules: layer.secrets?.allowRules
+        ? base.secrets?.allowRules?.filter((one) => layer.secrets?.allowRules?.includes(one))
+        : base.secrets?.allowRules,
     },
     bots: {
       // On by default (spec §5.4): any layer saying no is what counts.
@@ -169,7 +222,44 @@ function narrowWith(base: Policy, layer: Policy): Policy {
       maxHops: lower(base.bots?.maxHops, layer.bots?.maxHops),
       channels: narrow(base.bots?.channels, layer.bots?.channels),
     },
+    deploys: {
+      production: fewer(base.deploys?.production, layer.deploys?.production),
+      preview: fewer(base.deploys?.preview, layer.deploys?.preview),
+    },
   };
+}
+
+type Who = "admins" | "members" | undefined;
+
+/** Members only where the workspace says so and the project does not take it back. */
+function fewer(base: Who, layer: Who): Who {
+  return base === "members" ? (layer ?? base) : (base ?? (layer && "admins"));
+}
+
+function somewhere(globs: string[] | undefined): string[] | undefined {
+  const all = new Set(everything(globs));
+  return globs?.filter((one) => !all.has(one));
+}
+
+/** The rules of each channel or project two layers name, each held to what holds in the other. */
+function narrowEach(
+  base: Policy["models"],
+  layer: Policy["models"],
+  of: "channels" | "projects",
+): Record<string, ModelRule> {
+  const out: Record<string, ModelRule> = {};
+  for (const name of Object.keys({ ...base?.[of], ...layer?.[of] })) {
+    const above = base?.[of]?.[name];
+    const below = layer?.[of]?.[name];
+    // A list of its own stands in place of the layer's general one, so each brings what it has.
+    const allow =
+      above?.allow || below?.allow
+        ? narrow(above?.allow ?? base?.allow, below?.allow ?? layer?.allow)
+        : undefined;
+    const deny = join(above?.deny, below?.deny);
+    out[name] = { ...(allow ? { allow } : {}), ...(deny ? { deny } : {}) };
+  }
+  return out;
 }
 
 function join(a: string[] | undefined, b: string[] | undefined): string[] | undefined {
@@ -177,13 +267,29 @@ function join(a: string[] | undefined, b: string[] | undefined): string[] | unde
   return [...new Set([...(a ?? []), ...(b ?? [])])];
 }
 
-/** Two allow-lists narrow to what both allow; one allow-list is that one. */
+/** Two allow-lists narrow to what both allow, which may be nothing; one allow-list is that one. */
 function narrow(a: string[] | undefined, b: string[] | undefined): string[] | undefined {
-  if (!a) return b ? [...b] : undefined;
-  if (!b) return [...a];
-  const both = a.filter((one) => b.includes(one));
-  // Patterns that are not the same string still narrow: keep the tighter layer's list.
-  return both.length > 0 ? both : [...b];
+  // An empty list is not a list of nothing: it is one nobody filled in.
+  if (!a?.length) return b?.length ? [...b] : undefined;
+  if (!b?.length) return [...a];
+  const both = [
+    ...a.filter((one) => b.some((wider) => covers(wider, one))),
+    ...b.filter((one) => a.some((wider) => covers(wider, one))),
+  ];
+  return both.length > 0 ? [...new Set(both)] : [NOTHING];
+}
+
+/** What is left of two lists that have nothing in common: a pattern no name and no path has. */
+const NOTHING = "(nothing both lists allow)";
+
+/** Whether everything one pattern matches is matched by another, as far as the two show it. */
+function covers(wider: string, one: string): boolean {
+  if (wider === one) return true;
+  const star = "\u0001";
+  const named = (between: string) =>
+    one.replaceAll("**/", between).replaceAll("**", `${star}/${star}`).replace(/[*?]/g, star);
+  const re = globToRegExp(wider);
+  return [`${star}/${star}/`, ""].every((between) => re.test(named(between)));
 }
 
 function lower(a: number | undefined, b: number | undefined): number | undefined {
@@ -223,10 +329,18 @@ export type PolicyRequest =
       ref: string;
       profile?: string;
       channel?: string;
+      /** The channel itself, for a rule that is held by it and not by a name (`bindChannels`). */
+      channelId?: string;
       project?: string;
     }
   | { kind: "budget"; of: "dailyUsd" | "perRunUsd" | "perThreadUsd"; usd: number }
-  | { kind: "bot.mention"; channel?: string; hop?: number };
+  | { kind: "bot.mention"; channel?: string; channelId?: string; hop?: number }
+  | {
+      kind: "deploy";
+      target: "preview" | "production";
+      /** Whether whoever asks is an owner or an admin of the workspace. */
+      admin: boolean;
+    };
 
 export type PolicyDecision = { allow: true } | { allow: false; rule: string; reason: string };
 
@@ -239,10 +353,13 @@ export function globToRegExp(glob: string): RegExp {
     const char = glob[i] ?? "";
     if (char === "*") {
       if (glob[i + 1] === "*") {
-        source += ".*";
+        const starts = i === 0 || glob[i - 1] === "/";
         i += 1;
-        // `**/` also matches nothing at all, so `**/x` matches `x`.
-        if (glob[i + 1] === "/") i += 1;
+        // `**/` is whole folders, or none: `**/x` matches `x` and `a/b/x`, and not `latex`.
+        if (starts && glob[i + 1] === "/") {
+          source += "(?:.*/)?";
+          i += 1;
+        } else source += ".*";
         continue;
       }
       source += "[^/]*";
@@ -254,7 +371,7 @@ export function globToRegExp(glob: string): RegExp {
     }
     source += char.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   }
-  return new RegExp(`^${source}$`, "i");
+  return new RegExp(`^${source}$`, "is");
 }
 
 export function matchesAny(value: string, patterns: readonly string[] | undefined): boolean {
@@ -262,17 +379,78 @@ export function matchesAny(value: string, patterns: readonly string[] | undefine
   return patterns.some((glob) => globToRegExp(glob).test(value));
 }
 
+const REGEX_PATTERN = /^\/(.*)\/([a-z]*)$/;
+
+function asRegExp(pattern: RegExpExecArray): RegExp {
+  return new RegExp(pattern[1] ?? "", pattern[2] || "i");
+}
+
 /** A denied command is a plain substring, or `/…/` for a regular expression. */
 function commandMatches(command: string, pattern: string): boolean {
-  const asRegex = /^\/(.*)\/([a-z]*)$/.exec(pattern);
+  const asRegex = REGEX_PATTERN.exec(pattern);
   if (asRegex) {
     try {
-      return new RegExp(asRegex[1] ?? "", asRegex[2] || "i").test(command);
+      return asRegExp(asRegex).test(command);
     } catch {
-      return false;
+      // Stored before it was refused (`policyProblems`): it is at least what it says, as text.
+      return command.toLowerCase().includes((asRegex[1] ?? "").toLowerCase());
     }
   }
   return command.toLowerCase().includes(pattern.toLowerCase());
+}
+
+/** How a rule names a channel it is held by; no channel can be called this. */
+const heldBy = (channelId: string) => `id:${channelId}`;
+
+/** Every channel a document names, as it is written: the keys of one list, the entries of another. */
+export function channelNames(policy: Policy): string[] {
+  return [
+    ...new Set([
+      ...Object.keys(policy.models?.channels ?? {}),
+      ...(policy.bots?.channels ?? []).filter((one) => !/[*?]/.test(one)),
+    ]),
+  ];
+}
+
+/**
+ * The document with the channels it names in place of their names, so that a rule stays with its
+ * channel when somebody renames it, and is not taken over by the next one of that name (ADR-0227).
+ */
+export function bindChannels(policy: Policy, channels: Readonly<Record<string, string>>): Policy {
+  const bound = (name: string) => {
+    const id = Object.hasOwn(channels, name) ? channels[name] : undefined;
+    return id ? heldBy(id) : name;
+  };
+  const out = structuredClone(policy);
+  if (out.models?.channels) {
+    out.models.channels = Object.fromEntries(
+      Object.entries(out.models.channels).map(([name, rule]) => [bound(name), rule]),
+    );
+  }
+  if (out.bots?.channels) out.bots.channels = out.bots.channels.map(bound);
+  return out;
+}
+
+/** The text of a document with some of its channels under another name, and nothing else touched. */
+export function renameChannels(text: string, names: Readonly<Record<string, string>>): string {
+  const doc = parseDocument(text);
+  if (doc.errors.length > 0) return text;
+  const models = doc.getIn(["models", "channels"], true);
+  const bots = doc.getIn(["bots", "channels"], true);
+  const said = [
+    ...(isMap(models) ? models.items.map((pair) => pair.key) : []),
+    ...(isSeq(bots) ? bots.items : []),
+  ].filter((node): node is Scalar => isScalar(node));
+  let out = text;
+  for (const node of said.sort((a, b) => (b.range?.[0] ?? 0) - (a.range?.[0] ?? 0))) {
+    const was = String(node.value);
+    const now = Object.hasOwn(names, was) ? names[was] : undefined;
+    if (!now || now === was || !node.range) continue;
+    // A name that is all digits, or a word YAML has a meaning for, is a name only in quotes.
+    const plain = /^[a-z]/.test(now) && typeof parseYaml(now) === "string";
+    out = `${out.slice(0, node.range[0])}${plain ? now : JSON.stringify(now)}${out.slice(node.range[1])}`;
+  }
+  return out;
 }
 
 type ModelRule = { allow?: string[] | undefined; deny?: string[] | undefined };
@@ -288,7 +466,7 @@ function modelRules(
   request: Extract<PolicyRequest, { kind: "model" }>,
 ): (ModelRule & { where: string; whose: "workspace" | "channel" | "project" })[] {
   const { models } = policy;
-  const channel = request.channel ? models?.channels?.[request.channel] : undefined;
+  const channel = ofChannel(models?.channels, request);
   const project = request.project ? ofProject(models?.projects, request.project) : undefined;
   const own = channel?.allow ?? project?.allow;
   return [
@@ -307,6 +485,19 @@ function modelRules(
   ];
 }
 
+/** A channel's rule: the one it is held by, else one that has only a name. */
+function ofChannel(
+  rules: Readonly<Record<string, ModelRule>> | undefined,
+  request: { channel?: string; channelId?: string },
+): ModelRule | undefined {
+  const keys = [
+    ...(request.channelId ? [heldBy(request.channelId)] : []),
+    ...(request.channel ? [request.channel] : []),
+  ];
+  const key = keys.find((one) => rules && Object.hasOwn(rules, one));
+  return key === undefined ? undefined : rules?.[key];
+}
+
 /** What a session is asked about when nobody told its agent what to run on (ADR-0196). */
 const OWN_LOGIN = "engine/default";
 const ON_ITS_OWN_LOGIN = "this would run on the agent's own sign-in, whose model Perch cannot see";
@@ -318,6 +509,30 @@ function ofProject(
 ): ModelRule | undefined {
   const wanted = key.toLowerCase();
   return Object.entries(rules ?? {}).find(([one]) => one.toLowerCase() === wanted)?.[1];
+}
+
+/** What a project leaves to its workspace: silence about these is not the default, it is no answer. */
+function leftToTheWorkspace(project: Policy): Policy {
+  return {
+    ...project,
+    git: { ...project.git, allowForcePush: project.git?.allowForcePush ?? true },
+    deploys: { production: "members", preview: "members", ...project.deploys },
+  };
+}
+
+/**
+ * Asks the workspace's document, and then the project's own: whatever either refuses is refused.
+ * One after the other rather than the two merged, because two lists of patterns cannot be compared
+ * as text, and a project may narrow what it inherits and never widen it (ADR-0196, ADR-0227).
+ */
+export function evaluateLayers(
+  workspace: Policy,
+  project: Policy | undefined,
+  request: PolicyRequest,
+): PolicyDecision {
+  const decision = evaluate(workspace, request);
+  if (!decision.allow || !project) return decision;
+  return evaluate(leftToTheWorkspace(project), request);
 }
 
 /** Allow or deny, with the rule that said so. Anything the document is silent about is allowed. */
@@ -408,6 +623,7 @@ export function evaluate(policy: Policy, request: PolicyRequest): PolicyDecision
         request.channel &&
         policy.bots?.channels &&
         policy.bots.channels.length > 0 &&
+        !(request.channelId && policy.bots.channels.includes(heldBy(request.channelId))) &&
         !matchesAny(request.channel, policy.bots.channels)
       ) {
         return {
@@ -428,6 +644,18 @@ export function evaluate(policy: Policy, request: PolicyRequest): PolicyDecision
         };
       }
       return ALLOWED;
+    }
+    case "deploy": {
+      // The one rule with a default that refuses, beside the force push (docs/shipping.md).
+      if (request.admin || policy.deploys?.[request.target] === "members") return ALLOWED;
+      return {
+        allow: false,
+        rule: `deploys.${request.target}`,
+        reason:
+          request.target === "production"
+            ? "deploying to production is an admin's here"
+            : "deploying a preview is an admin's here",
+      };
     }
     default:
       return ALLOWED;

@@ -15,7 +15,7 @@ import {
   RunnerRpcError,
   splitPatches,
 } from "@perch/events";
-import { type GitOptions, worktreeAt } from "./git.ts";
+import { fitting, type GitOptions, worktreeAt } from "./git.ts";
 import { asUserFs, type RunAs, userTempDir } from "./identity.ts";
 import { enforce } from "./policy.ts";
 import { cloneEnv, projectDir, runGit } from "./projects.ts";
@@ -80,6 +80,9 @@ const PLUMBING = [
   "core.safecrlf=false",
 ];
 
+/** The same with the line endings git itself would store, for a comparison with what it did store. */
+const AS_COMMITTED = ["-c", "core.quotePath=false", "-c", "core.safecrlf=false"];
+
 /** A scratch directory of `user`'s, removed with their credentials, never root's (ADR-0171). */
 function removeScratch(user: RunAs, dir: string): void {
   asUserFs(user, () => rmSync(dir, { recursive: true, force: true }));
@@ -91,8 +94,9 @@ function git(
   user: RunAs,
   args: string[],
   env: Record<string, string> = {},
+  settings: readonly string[] = PLUMBING,
 ): Promise<string> {
-  return runGit([...PLUMBING, ...args], {
+  return runGit([...settings, ...args], {
     cwd: dir,
     env: cloneEnv(process.env, env),
     timeoutMs: 120_000,
@@ -105,12 +109,16 @@ function git(
  * The working tree as a tree object: everything `git add -A` would stage, into a scratch index the
  * member's git can write.
  */
-export async function snapshotTree(dir: string, user: RunAs = null): Promise<string> {
+export async function snapshotTree(
+  dir: string,
+  user: RunAs = null,
+  settings: readonly string[] = PLUMBING,
+): Promise<string> {
   const scratch = userTempDir(user, "perch-index-");
   const env = { GIT_INDEX_FILE: join(scratch, "index") };
   try {
-    await git(dir, user, ["add", "-A", "--", "."], env);
-    return (await git(dir, user, ["write-tree"], env)).trim();
+    await git(dir, user, ["add", "-A", "--", "."], env, settings);
+    return (await git(dir, user, ["write-tree"], env, settings)).trim();
   } finally {
     removeScratch(user, scratch);
   }
@@ -130,6 +138,19 @@ export async function checkpoint(
   ).trim();
   await git(dir, user, ["update-ref", checkpointRef(params.session_id, params.turn), commit]);
   return { git_ref: commit };
+}
+
+/**
+ * How a snapshot to compare with `from` is taken. A checkpoint is bytes, and is compared with bytes.
+ * A branch is what git stored, which on Windows is not what it wrote into the directory: byte for
+ * byte, every line of every file would be a change.
+ */
+async function comparable(dir: string, user: RunAs, from: string): Promise<readonly string[]> {
+  const commit = ["rev-parse", "--verify", "--quiet", "--end-of-options", `${from}^{commit}`];
+  const at = (await git(dir, user, commit).catch(() => "")).trim();
+  if (!at) return PLUMBING;
+  const found = ["for-each-ref", "--count=1", "--points-at", at, REF_BASE];
+  return (await git(dir, user, found)).trim() ? PLUMBING : AS_COMMITTED;
 }
 
 /**
@@ -233,7 +254,7 @@ export async function restore(
  * ignores honored): the unified text, a per-file summary, and one FileDiff per file.
  */
 export async function diffRange(
-  options: Pick<GitOptions, "root">,
+  options: Pick<GitOptions, "root" | "shown">,
   params: {
     workspace_id: string;
     user_id: string;
@@ -241,11 +262,14 @@ export async function diffRange(
     from: string;
     to?: string;
     worktree?: string | undefined;
+    /** Whether the files that do not fit in one answer may be left out of it. */
+    cut?: boolean;
   },
 ): Promise<{
   diff: string;
   files: { path: string; additions: number; deletions: number; binary: boolean }[];
   patches: FileDiff[];
+  truncated?: boolean;
 }> {
   // A worktree goes back when its work is over (task 3.14) and its branch stays: what is left to
   // compare with then is the branch, read from the project's repository.
@@ -253,8 +277,10 @@ export async function diffRange(
     params.worktree !== undefined &&
     !worktreeAt(options.root, params.workspace_id, params.project, params.worktree);
   const dir = repoDir(options.root, gone ? { ...params, worktree: undefined } : params);
+  const branch = params.to ?? (gone ? `refs/heads/${params.worktree}` : undefined);
   const to =
-    params.to ?? (gone ? `refs/heads/${params.worktree}` : await snapshotTree(dir, params.user_id));
+    branch ??
+    (await snapshotTree(dir, params.user_id, await comparable(dir, params.user_id, params.from)));
   const diff = await git(dir, params.user_id, [
     "diff",
     "--no-color",
@@ -278,6 +304,7 @@ export async function diffRange(
       binary: /\nBinary files .* differ\n?$/.test(patch.patch),
     })),
     patches,
+    ...(params.cut ? fitting(patches, options) : {}),
   };
 }
 

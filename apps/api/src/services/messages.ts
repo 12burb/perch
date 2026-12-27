@@ -10,28 +10,37 @@ import type { Channel, Db, Message, MessageBlock } from "@perch/db";
 import { messageBlocksSchema } from "@perch/db";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
-import { findMember } from "../repos/channels.ts";
+import { findMember, isBotChat, unreadCounts } from "../repos/channels.ts";
+import { fileIdsIn, holdFiles } from "../repos/files.ts";
+import { resolveRef } from "../repos/inbox.ts";
 import {
-  addMentions,
   addReaction,
+  alreadySent,
   bookmarkMessage,
   getMessage,
   insertMessage,
   listBookmarks,
   listEdits,
   listMessages,
+  lockMessage,
+  type MentionChanges,
   type MessageRow,
   markRead,
+  markThreadRead,
+  membersByHandle,
+  newestId,
   pinMessage,
   removeReaction,
   rewriteMessageBlocks,
+  setMentions,
   softDeleteMessage,
   unbookmarkMessage,
   unpinMessage,
-  usersByHandle,
 } from "../repos/messages.ts";
-import { visibleChannelIds } from "../repos/search.ts";
-import { fileIdsIn, filesByIds } from "./files.ts";
+import { canReadFile, visibleChannelIds } from "../repos/search.ts";
+import { channelFor } from "./channels.ts";
+import { tellResolved } from "./inbox.ts";
+import { MESSAGE_CHARS } from "./limits.ts";
 
 export type MessageDeps = { db: { db: Db }; bus: Bus };
 
@@ -66,6 +75,40 @@ export function mentionedHandles(blocks: MessageBlock[]): string[] {
   return [...found];
 }
 
+/** The people a message is naming: whoever is in its channel, but for its author. */
+export async function namedIn(
+  db: Db,
+  message: Pick<Message, "authorType" | "authorId" | "blocks" | "channelId">,
+): Promise<string[]> {
+  // A card Perch posted is nobody talking, so it names nobody (ADR-0198).
+  if (message.authorType === "system") return [];
+  const handles = mentionedHandles(spokenBlocks(message));
+  const people = await membersByHandle(db, message.channelId, handles);
+  return people.filter((id) => id !== message.authorId);
+}
+
+/**
+ * Writes down whom a message names, whoever wrote it, which is what their count of mentions is made
+ * from. The answer is what that changed, for the event: an edit that keeps a mention is not a second
+ * one.
+ */
+export async function noteMentions(db: Db, message: Message): Promise<MentionChanges> {
+  return setMentions(db, message, await namedIn(db, message));
+}
+
+/**
+ * Where a message is in the web app: its channel, opened at it. A reply opens in its thread, which
+ * the page finds out from the message itself.
+ */
+export function messagePath(slug: string, message: Pick<Message, "id" | "channelId">): string {
+  return `/${slug}/home/${message.channelId}?message=${message.id}`;
+}
+
+/** The same for a whole thread: its channel, with the thread open beside it. */
+export function threadPath(slug: string, channelId: string, rootId: string): string {
+  return `/${slug}/home/${channelId}?thread=${rootId}`;
+}
+
 /** Text typed into the composer, as the one block it is. Empty text is not a message. */
 export function textBlocks(text: string): MessageBlock[] {
   const trimmed = text.trim();
@@ -93,11 +136,23 @@ export const SYSTEM_CARD_TYPES: ReadonlySet<string> = new Set([
   "plan_card",
 ]);
 
-/**
- * Blocks sent by a person (`POST`/`PATCH` a message) or a bot over the Bot API, checked against
- * the schema and against the cards only Perch's own services write (ADR-0174).
- */
-export function parseBlocks(blocks: unknown): MessageBlock[] {
+/** How much there is to read in a value, and to download with it: every text in it, args and all. */
+function charsIn(value: unknown): number {
+  if (typeof value === "string") return value.length;
+  if (typeof value !== "object" || value === null) return 1;
+  let sum = 0;
+  for (const [key, one] of Object.entries(value)) {
+    sum += Array.isArray(value) ? 1 + charsIn(one) : charsIn(one) + key.length;
+  }
+  return sum;
+}
+
+/** A block, without the words every one of its type has. */
+function charsOf({ type: _type, ...block }: MessageBlock): number {
+  return Object.values(block).reduce<number>((sum, one) => sum + charsIn(one), 0);
+}
+
+function readBlocks(blocks: unknown): MessageBlock[] {
   const parsed = messageBlocksSchema.safeParse(blocks);
   if (!parsed.success) throw PerchError.validation("those blocks are not a message");
   if (parsed.data.length === 0) throw PerchError.validation("a message needs something in it");
@@ -107,7 +162,62 @@ export function parseBlocks(blocks: unknown): MessageBlock[] {
       type: card.type,
     });
   }
+  if (parsed.data.reduce((sum, block) => sum + charsOf(block), 0) > MESSAGE_CHARS) {
+    throw PerchError.validation(
+      `a message has at most ${MESSAGE_CHARS} characters, all its blocks together; send more than that as a file`,
+      { max: MESSAGE_CHARS },
+    );
+  }
   return parsed.data;
+}
+
+/** Whether a block says what somebody answered, which is Perch's to write when they do. */
+function saysAnswered(block: MessageBlock): boolean {
+  return (
+    ("state" in block && block.state !== undefined) ||
+    ("decision" in block && block.decision !== undefined)
+  );
+}
+
+const NOT_ANSWERED =
+  "who answered a question, and what, is written by Perch when they do; send the block without it";
+
+/**
+ * Blocks sent by a person (`POST` a message) or a bot over the Bot API, checked against the schema,
+ * against the cards only Perch's own services write (ADR-0174), and against the size every message
+ * has. A question arrives unanswered: the answer has somebody's name on it (ADR-0228).
+ */
+export function parseBlocks(blocks: unknown): MessageBlock[] {
+  const read = readBlocks(blocks);
+  if (read.some(saysAnswered)) throw PerchError.validation(NOT_ANSWERED);
+  return read;
+}
+
+/** The same for an edit, which may send back the answers it read: `keepAnswers` looks at them. */
+export function parseEditedBlocks(blocks: unknown): MessageBlock[] {
+  return readBlocks(blocks);
+}
+
+/**
+ * An edit, with every question in it that was answered as it was when it was: what it asked, too,
+ * because the answer is to those words. An edit may leave such a block out, as it may take the
+ * message down. An answer the message does not have is refused.
+ */
+export function keepAnswers(stored: MessageBlock[], sent: MessageBlock[]): MessageBlock[] {
+  return sent.map((block) => {
+    const was = block.id ? stored.find((one) => one.id === block.id) : undefined;
+    if (was && saysAnswered(was)) return was;
+    if (saysAnswered(block)) throw PerchError.validation(NOT_ANSWERED);
+    return block;
+  });
+}
+
+const CUT = "\n… (cut here: a message has at most 100,000 characters)";
+
+/** What a bot has to say, as much of it as a message has: nobody is there to send it as a file. */
+export function cutToMessage(text: string): string {
+  if (text.length <= MESSAGE_CHARS) return text;
+  return `${text.slice(0, MESSAGE_CHARS - CUT.length)}${CUT}`;
 }
 
 /** Everybody writes in a channel they are in, and nobody writes in one that is archived. */
@@ -121,42 +231,78 @@ export async function requireWriteable(
   if (!inside) throw PerchError.conflict("join this channel before writing in it");
 }
 
-/**
- * A `file` block may only point at a file of this workspace (task 2.3). Ids are guessable in the
- * sense that any uuid is; the check is what stops one workspace naming another's upload.
- */
-export async function requireOwnFiles(
+/** The channel a card goes into: one the caller may open, and write in as they would a message. */
+export async function channelToWriteIn(
   deps: MessageDeps,
   workspaceId: string,
-  blocks: MessageBlock[],
+  channelId: string,
+  userId: string,
+): Promise<Channel> {
+  const channel = await channelFor(deps, workspaceId, channelId, userId);
+  await requireWriteable(deps, channel, userId);
+  return channel;
+}
+
+/**
+ * A `file` block points at a file its author can read, in this workspace (task 2.3, ADR-0094). A file
+ * is as private as where it was said, so saying one again would otherwise hand it to whoever knows its
+ * id. What the message has already is its own to keep. Within the transaction that writes the message,
+ * which holds the files until it is there.
+ */
+export async function requireReadableFiles(
+  tx: Db,
+  input: {
+    workspaceId: string;
+    blocks: MessageBlock[];
+    /** What the message says now, when it is being changed: read under its lock (`lockMessage`). */
+    already?: MessageBlock[] | undefined;
+    author: { type: "user" | "bot"; id: string };
+    /** The channels its author can read. */
+    channels: () => Promise<string[]>;
+  },
 ): Promise<void> {
-  const ids = fileIdsIn([{ blocks }]);
+  const had = fileIdsIn([{ blocks: input.already ?? [] }]);
+  const ids = fileIdsIn([{ blocks: input.blocks }]).filter((id) => !had.includes(id));
   if (ids.length === 0) return;
-  const found = await filesByIds(deps.db.db, ids);
+  const found = await holdFiles(tx, input.workspaceId, ids);
+  const scope = await input.channels();
   for (const id of ids) {
     const file = found.get(id);
-    if (!file || file.workspaceId !== workspaceId) {
-      throw PerchError.validation("that file is not in this workspace");
+    // One answer for all of them: which it was would say that a file with this id exists.
+    if (!file || !(await canReadFile(tx, file, input.author, scope))) {
+      throw PerchError.validation("that file is not one you can post here");
     }
   }
 }
+
+type PageOptions = {
+  before?: string | undefined;
+  after?: string | undefined;
+  limit?: number | undefined;
+};
 
 export async function messages(
   deps: MessageDeps,
   channel: Channel,
   userId: string,
-  options: { before?: string | undefined; after?: string | undefined; limit?: number | undefined },
+  options: PageOptions & { ids?: string[] | undefined },
 ): Promise<MessageRow[]> {
   return listMessages(deps.db.db, channel.id, userId, options);
 }
 
+/** A page of a thread's replies: the newest ones, or those before or after one of them. */
 export async function thread(
   deps: MessageDeps,
   channel: Channel,
   rootId: string,
   userId: string,
+  options: PageOptions = {},
 ): Promise<MessageRow[]> {
-  return listMessages(deps.db.db, channel.id, userId, { threadRootId: rootId, limit: 200 });
+  return listMessages(deps.db.db, channel.id, userId, {
+    ...options,
+    threadRootId: rootId,
+    limit: options.limit ?? 200,
+  });
 }
 
 export type PostInput = {
@@ -164,65 +310,70 @@ export type PostInput = {
   userId: string;
   blocks: MessageBlock[];
   threadRootId?: string | undefined;
+  /** "Also send to channel" (spec §5.2): the reply is in the flow as well as in its thread. */
+  inChannel?: boolean | undefined;
+  /** The id the author's client gave it, a UUIDv7: sent twice, it is one message. */
+  clientId?: string | undefined;
   by: ActorContext;
 };
 
-/** A message, and the mention counts it bumps for everybody it named. */
+/**
+ * A message, and whom it names: all of it or none, so an error
+ * means nothing was said. Sent again with the same client id, because the answer never arrived, it
+ * is the message that is already there, and nobody is told twice.
+ */
 export async function post(deps: MessageDeps, input: PostInput): Promise<Message> {
-  await requireWriteable(deps, input.channel, input.userId);
-  await requireOwnFiles(deps, input.channel.workspaceId, input.blocks);
-  let threadRootId: string | null = null;
-  if (input.threadRootId) {
-    const root = await getMessage(deps.db.db, input.threadRootId);
-    if (!root || root.channelId !== input.channel.id) throw PerchError.notFound("message");
-    // A thread is one deep: replying to a reply joins the same thread (spec §5.2).
-    threadRootId = root.threadRootId ?? root.id;
-  }
-  const message = await insertMessage(deps.db.db, {
-    workspaceId: input.channel.workspaceId,
-    channelId: input.channel.id,
-    threadRootId,
-    authorType: "user",
-    authorId: input.userId,
-    blocks: input.blocks,
+  const { channel, clientId } = input;
+  const { message, fresh } = await deps.db.db.transaction(async (tx) => {
+    const within = { ...deps, db: { db: tx } };
+    // First, because what has changed since (an archive, somebody leaving) does not unsay it.
+    const sent = clientId
+      ? await alreadySent(tx, { channelId: channel.id, userId: input.userId, clientId })
+      : null;
+    if (sent) return { message: sent, fresh: false };
+    await requireWriteable(within, channel, input.userId);
+    await requireReadableFiles(tx, {
+      workspaceId: channel.workspaceId,
+      blocks: input.blocks,
+      author: { type: "user", id: input.userId },
+      channels: () => visibleChannelIds(tx, channel.workspaceId, input.userId),
+    });
+    let threadRootId: string | null = null;
+    if (input.threadRootId) {
+      const root = await getMessage(tx, input.threadRootId);
+      if (!root || root.channelId !== channel.id) throw PerchError.notFound("message");
+      // A thread is one deep: replying to a reply joins the same thread (spec §5.2).
+      threadRootId = root.threadRootId ?? root.id;
+    }
+    const inserted = await insertMessage(tx, {
+      workspaceId: channel.workspaceId,
+      channelId: channel.id,
+      threadRootId,
+      authorType: "user",
+      authorId: input.userId,
+      blocks: input.blocks,
+      inChannel: threadRootId !== null && input.inChannel === true,
+      clientId,
+    });
+    await noteMentions(tx, inserted);
+    return { message: inserted, fresh: true };
   });
-  await notifyMentions(deps, input.channel, input.blocks, input.userId);
+  if (!fresh) return message;
+  const { threadRootId, inChannel } = message;
   await deps.bus.publish(
     "message.created",
     {
-      workspaceId: input.channel.workspaceId,
-      channelId: input.channel.id,
+      workspaceId: channel.workspaceId,
+      channelId: channel.id,
       messageId: message.id,
       ...(threadRootId ? { threadRootId } : {}),
+      ...(inChannel ? { inChannel } : {}),
       authorType: "user" as const,
       authorId: input.userId,
     },
     input.by,
   );
   return message;
-}
-
-/**
- * Everybody named who is in the channel, except the person doing the naming. `alreadyNamed` is the
- * handles an earlier version of the same message named: an edit that keeps a mention is not a
- * second mention, so only the ones it adds count.
- */
-async function notifyMentions(
-  deps: MessageDeps,
-  channel: Channel,
-  blocks: MessageBlock[],
-  authorId: string,
-  alreadyNamed: readonly string[] = [],
-): Promise<void> {
-  const handles = mentionedHandles(blocks).filter((handle) => !alreadyNamed.includes(handle));
-  if (handles.length === 0) return;
-  const people = await usersByHandle(deps.db.db, handles);
-  const named: string[] = [];
-  for (const person of people) {
-    if (person.id === authorId) continue;
-    if (await findMember(deps.db.db, channel.id, "user", person.id)) named.push(person.id);
-  }
-  if (named.length > 0) await addMentions(deps.db.db, channel.id, named);
 }
 
 /**
@@ -244,27 +395,35 @@ export async function edit(
     throw PerchError.forbidden("only the person who wrote a message edits it");
   }
   if (input.channel.archivedAt) throw PerchError.conflict("this channel is archived");
-  await requireOwnFiles(deps, input.channel.workspaceId, input.blocks);
-  // The version this edit replaces is the one in the row when it lands, not the one this request
-  // read: that is what the history keeps, and what decides which mentions are new.
-  let replaced: MessageBlock[] = [];
-  const row = await rewriteMessageBlocks(
-    deps.db.db,
-    input.message.id,
-    (current) => {
-      replaced = current.blocks;
-      return input.blocks;
-    },
-    { type: "user", id: input.userId },
-  );
-  if (!row) throw PerchError.conflict("that message is gone");
-  await notifyMentions(deps, input.channel, input.blocks, input.userId, mentionedHandles(replaced));
+  // The row is locked until all of it is written, so of two edits at once the names are the last
+  // one's, and what the history keeps is the version this one replaced.
+  const { row, mentions } = await deps.db.db.transaction(async (tx) => {
+    const current = await lockMessage(tx, input.message.id);
+    if (!current) throw PerchError.conflict("that message is gone");
+    const by = { type: "user" as const, id: input.userId };
+    await requireReadableFiles(tx, {
+      workspaceId: input.channel.workspaceId,
+      blocks: input.blocks,
+      already: current.blocks,
+      author: by,
+      channels: () => visibleChannelIds(tx, input.channel.workspaceId, input.userId),
+    });
+    const row = await rewriteMessageBlocks(
+      tx,
+      input.message.id,
+      (now) => keepAnswers(now.blocks, input.blocks),
+      by,
+    );
+    if (!row) throw PerchError.conflict("that message is gone");
+    return { row, mentions: await noteMentions(tx, row) };
+  });
   await deps.bus.publish(
     "message.updated",
     {
       workspaceId: input.channel.workspaceId,
       channelId: input.channel.id,
       messageId: row.id,
+      ...mentions,
     },
     input.by,
   );
@@ -436,18 +595,43 @@ export async function bookmarks(
   });
 }
 
-/** Where somebody has read up to. Reading clears what named them there. */
+/**
+ * Where somebody has read up to (ADR-0215). Reading a channel to its end reads all of it: what named
+ * them there, and the replies that have come in their threads. A reply that was read is its thread's
+ * alone, and so is every message in a chat with a bot, where each chat is a thread and the one that
+ * is open says nothing about the others. A thread that was read is off the inbox as well.
+ */
 export async function read(
   deps: MessageDeps,
   input: { channel: Channel; userId: string; messageId: string; by: ActorContext },
 ): Promise<void> {
   const message = await getMessage(deps.db.db, input.messageId);
   if (!message || message.channelId !== input.channel.id) throw PerchError.notFound("message");
-  await markRead(deps.db.db, {
-    userId: input.userId,
-    channelId: input.channel.id,
-    lastReadMessageId: input.messageId,
-  });
+  const { userId } = input;
+  const { db } = deps.db;
+  const channelId = input.channel.id;
+  const chat = await isBotChat(db, input.channel);
+  let moved = false;
+  if (chat || message.threadRootId) {
+    const threadRootId = message.threadRootId ?? message.id;
+    moved = await markThreadRead(db, { userId, threadRootId, lastReadMessageId: message.id });
+    const answered = { kind: "reply", refType: "thread", refId: threadRootId, userId } as const;
+    await tellResolved(deps.bus, await resolveRef(db, answered), input.by);
+  }
+  const newest = await newestId(db, channelId, "all");
+  if (chat) {
+    // Every chat has been read: the room says so too, and what came before is not counted again.
+    const left = (await unreadCounts(db, userId, [channelId])).has(channelId);
+    if (!left && newest) {
+      moved = (await markRead(db, { userId, channelId, lastReadMessageId: newest })) || moved;
+    }
+  } else if (!message.threadRootId || message.inChannel) {
+    const atTheEnd = message.id === (await newestId(db, channelId, "flow"));
+    const lastReadMessageId = atTheEnd && newest ? newest : message.id;
+    moved = (await markRead(db, { userId, channelId, lastReadMessageId })) || moved;
+  }
+  // Read before, on another device or in a tab that was slower: there is nothing to tell anybody.
+  if (!moved) return;
   await deps.bus.publish(
     "read_state.updated",
     {

@@ -1,11 +1,19 @@
 #!/usr/bin/env bun
 /**
  * A registry-shaped ACP agent for the adapter's tests (task 1.9), built on the official SDK over
- * stdio: modes (build, plan), text chunks, tool calls with results and a diff, a permission request
- * before an edit, the client's fs capabilities, usage in the prompt response, cancellation, and a
- * prompt that fails. What it does depends on the prompt's first word.
+ * stdio: modes (build, plan), a model to choose, text chunks, tool calls with results and a diff, a
+ * permission request before an edit, the client's fs capabilities, usage in the prompt response,
+ * cancellation, resuming with other MCP servers, and a prompt that fails. What it does depends on
+ * the prompt's first word. Where the agents Perch ships were run to see (ADR-0204), it does as they
+ * do: a prompt's tokens are its own while the cost is the session's so far, and a model it does not
+ * have is refused. `FAKE_AGENT=plain` is one that can do neither of the optional things.
+ *
+ * With `FAKE_STORE`, a directory, its sessions outlive it, as they do with the real ones: another
+ * process resumes them, or loads them with `FAKE_AGENT=loads`, playing back what was said.
+ * `FAKE_START_MS` is how long it takes to open one.
  */
-import { readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -18,9 +26,49 @@ type Session = {
   turns: number;
   /** What session/new handed us: Perch's gateway, never a provider (task 1.17). */
   mcpServers: acp.McpServer[];
+  model: string;
+  /** Dollars, since the session was opened. */
+  cost: number;
 };
 const sessions = new Map<string, Session>();
-const usage = { input: 0, output: 0 };
+/** Where the client said a provider is (`providers/set`), and with what. */
+let endpoint = "its own";
+
+const plain = process.env.FAKE_AGENT === "plain";
+const loads = process.env.FAKE_AGENT === "loads";
+const store = process.env.FAKE_STORE;
+const stored = (id: string) => `${store}/${id}.json`;
+/** A session of an earlier process, as it was put away. */
+function fromStore(id: string): Session | undefined {
+  if (!store || !existsSync(stored(id))) return undefined;
+  const session = { ...(JSON.parse(readFileSync(stored(id), "utf8")) as Session), pending: null };
+  sessions.set(id, session);
+  return session;
+}
+const MODELS = ["gpt-5", "gpt-test", "gpt-test-mini", "llama-test", "small-cheap-model"];
+/** Started on a model it does not list, it lists that one too. */
+const startedOn = process.env.FAKE_MODEL;
+if (startedOn) MODELS.push(startedOn);
+const configOptions = (session: Session): acp.SessionConfigOption[] =>
+  plain
+    ? []
+    : [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: session.model,
+          options: [
+            { group: "own", name: "Its own", options: [{ value: "default", name: "Default" }] },
+            {
+              group: "others",
+              name: "Others",
+              options: MODELS.map((value) => ({ value, name: value })),
+            },
+          ],
+        },
+      ];
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -47,6 +95,17 @@ async function runTurn(
         .pop()
         ?.replace(/\.[^.]+$/, "") ?? "project";
     await say(`feat(${scope}): update ${touched}\n\nWritten by the fake agent from the diff.`);
+    return;
+  }
+  // A file larger than one message to the api can be, written whole (ADR-0216).
+  if (text.startsWith("Write a very large file")) {
+    const call = { toolCallId: "call_large" };
+    notify({ sessionUpdate: "tool_call", ...call, title: "Write big.json", kind: "edit" });
+    const newText = `${"x".repeat(16 * 1024 * 1024)}\n`;
+    const path = `${session.cwd}/big.json`;
+    const content = [{ type: "diff" as const, path, oldText: null, newText }];
+    notify({ sessionUpdate: "tool_call_update", ...call, status: "completed", content });
+    await say("Written.");
     return;
   }
   // Task 1.14: the api's ⌘K prompt asks for a replacement and nothing else.
@@ -276,8 +335,31 @@ async function runTurn(
         "Here is a note to apply:\n```txt path=snippet.txt\nhello from a code block\n```\n",
       );
       return;
+    // Everything it was given, a line of it at a time.
+    case "echo":
+      await say(text);
+      return;
     case "mode?":
       await say(session.mode);
+      return;
+    case "model?":
+      await say(`model: ${session.model}, at ${endpoint}`);
+      return;
+    // A dollar a turn, told the way Claude's agent tells it: the session's total, twice.
+    case "spend":
+      session.cost += 1;
+      for (const amount of [session.cost - 0.5, session.cost]) {
+        await notify({
+          sessionUpdate: "usage_update",
+          used: 100,
+          size: 200_000,
+          cost: { amount, currency: "USD" },
+        });
+      }
+      await say("Spent a dollar.");
+      return;
+    case "servers?":
+      await say(`servers: ${session.mcpServers.map((server) => server.name).join(", ")}`);
       return;
     // Task 1.15: which provider variables the engine was started with — names only, never values,
     // because a key must not reach a model context or a transcript (AGENTS.md §1.6).
@@ -348,6 +430,44 @@ async function runTurn(
     }
     case "fail":
       throw new Error("the model is unavailable");
+    // Gone without a word, as one that has run out of memory is.
+    case "crash":
+      process.exit(9);
+      return;
+    // At it for good, and nothing it is told reaches it.
+    case "deaf":
+      await say("Working");
+      await new Promise(() => {});
+      return;
+    // A tool that puts a program in the background: under nobody, in a group of its own. "late" is one
+    // that runs before the runner hears of it, and an agent that started a helper of its own meanwhile.
+    case "background": {
+      const announce = () =>
+        notify({
+          sessionUpdate: "tool_call",
+          toolCallId: "call_background",
+          title: "sleep",
+          kind: "execute",
+          status: "in_progress",
+          rawInput: {},
+        });
+      const late = text.includes("late");
+      const helper = late ? spawn("sh", ["-c", "sleep 4712; true"], { stdio: "ignore" }) : null;
+      if (!late) await announce();
+      const shell = spawn("sh", ["-c", "sleep 4711 >/dev/null 2>&1 & echo $!"], {
+        stdio: ["ignore", "pipe", "ignore"],
+        detached: true,
+      });
+      let pid = "";
+      for await (const chunk of shell.stdout) pid += String(chunk);
+      if (late) await announce();
+      await say(`pid ${pid.trim()}${helper ? ` ${helper.pid}` : ""}`);
+      while (text.includes("and stay") && !signal.aborted) await sleep(20);
+      return;
+    }
+    case "pid?":
+      await say(`pid ${process.pid}`);
+      return;
     default:
       await say("Hello from the fake agent");
       await say(` (turn ${session.turns}).`);
@@ -360,21 +480,38 @@ acp
   .agent({ name: "perch-fake-agent" })
   .onRequest("initialize", () => ({
     protocolVersion: acp.PROTOCOL_VERSION,
-    agentCapabilities: { loadSession: false },
+    agentCapabilities: {
+      loadSession: loads,
+      promptCapabilities: { image: !plain },
+      ...(plain || loads ? {} : { providers: {}, sessionCapabilities: { resume: {} } }),
+    },
     authMethods: [],
   }))
+  .onRequest("providers/list", () => ({
+    providers: [{ providerId: "openai", supported: ["openai"], required: false }],
+  }))
+  .onRequest("providers/set", (ctx) => {
+    endpoint = `${ctx.params.baseUrl} with ${ctx.params.headers?.Authorization ?? "no key"}`;
+    return {};
+  })
   .onRequest("authenticate", () => ({}))
-  .onRequest("session/new", (ctx) => {
+  .onRequest("session/new", async (ctx) => {
+    await sleep(Number(process.env.FAKE_START_MS ?? 0));
+    if (store) appendFileSync(`${store}/opened`, `${process.pid}\n`);
     const sessionId = `fake-${crypto.randomUUID().slice(0, 8)}`;
-    sessions.set(sessionId, {
+    const session: Session = {
       cwd: ctx.params.cwd,
       mode: "build",
       pending: null,
       turns: 0,
       mcpServers: ctx.params.mcpServers ?? [],
-    });
+      model: startedOn ?? "default",
+      cost: 0,
+    };
+    sessions.set(sessionId, session);
     return {
       sessionId,
+      configOptions: configOptions(session),
       modes: {
         currentModeId: "build",
         availableModes: [
@@ -389,30 +526,60 @@ acp
     if (session) session.mode = ctx.params.modeId;
     return {};
   })
+  .onRequest("session/set_config_option", (ctx) => {
+    const session = sessions.get(ctx.params.sessionId);
+    const value = String(ctx.params.value);
+    if (!session || ctx.params.configId !== "model" || !["default", ...MODELS].includes(value)) {
+      throw new Error(`Invalid value for config option ${ctx.params.configId}: ${value}`);
+    }
+    session.model = value;
+    return { configOptions: configOptions(session) };
+  })
+  // The conversation goes on, with the servers it is resumed with and no others.
+  .onRequest("session/load", async (ctx) => {
+    const { sessionId } = ctx.params;
+    const session = fromStore(sessionId);
+    if (!session) throw new Error(`unknown session ${sessionId}`);
+    await ctx.client.notify("session/update", {
+      sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "what was said before" },
+      },
+    });
+    return { configOptions: configOptions(session) };
+  })
+  .onRequest("session/resume", (ctx) => {
+    const session = sessions.get(ctx.params.sessionId) ?? fromStore(ctx.params.sessionId);
+    if (!session) throw new Error(`unknown session ${ctx.params.sessionId}`);
+    session.mcpServers = ctx.params.mcpServers ?? [];
+    return { configOptions: configOptions(session) };
+  })
   .onRequest("session/prompt", async (ctx) => {
     const session = sessions.get(ctx.params.sessionId);
     if (!session) throw new Error(`unknown session ${ctx.params.sessionId}`);
     const text = ctx.params.prompt
-      .map((block) => (block.type === "text" ? block.text : ""))
+      .map((block) =>
+        block.type === "text"
+          ? block.text
+          : block.type === "image"
+            ? ` [${block.mimeType}, ${block.data.length}]`
+            : "",
+      )
       .join("");
     session.pending?.abort();
     session.pending = new AbortController();
     session.turns += 1;
-    try {
-      await runTurn(ctx.params.sessionId, session, text, session.pending.signal, ctx.client);
-    } finally {
-      // usage is cumulative across the session, as ACP specifies
-      usage.input += text.length;
-      usage.output += 7;
-    }
+    if (store) writeFileSync(stored(ctx.params.sessionId), JSON.stringify(session));
+    await runTurn(ctx.params.sessionId, session, text, session.pending.signal, ctx.client);
     const stopReason = session.pending.signal.aborted ? "cancelled" : "end_turn";
     session.pending = null;
     return {
       stopReason,
       usage: {
-        inputTokens: usage.input,
-        outputTokens: usage.output,
-        totalTokens: usage.input + usage.output,
+        inputTokens: text.length,
+        outputTokens: 7,
+        totalTokens: text.length + 7,
       },
     };
   })

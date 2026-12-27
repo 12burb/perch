@@ -1,5 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { evaluate, globToRegExp, mergePolicies, parsePolicy } from "../src/document.ts";
+import {
+  bindChannels,
+  channelNames,
+  evaluate,
+  evaluateLayers,
+  globToRegExp,
+  mergePolicies,
+  type PolicyRequest,
+  parsePolicy,
+  policyProblems,
+  renameChannels,
+} from "../src/document.ts";
 
 /** Task 2.11 (spec §5.7): the policy document, what it means, and what two of them mean together. */
 
@@ -36,6 +47,20 @@ describe("the policy document", () => {
     expect(globToRegExp("secrets/**").test("secrets/deep/key.pem")).toBe(true);
     expect(globToRegExp("ollama/*").test("ollama/llama3.2")).toBe(true);
     expect(globToRegExp("ollama/*").test("openai/gpt-5")).toBe(false);
+  });
+
+  test("`**/` is whole folders or none, and never the end of a name", () => {
+    const table: [string, string[], string[]][] = [
+      ["**/test.ts", ["test.ts", "a/test.ts", "a/b/test.ts"], ["latest.ts", "a/latest.ts"]],
+      ["**/.env", [".env", "apps/api/.env"], ["prod.env"]],
+      ["**/docs/**", ["docs/a.md", "x/docs/y/a.md"], ["internal-docs/a.md"]],
+      ["src/**/a.ts", ["src/a.ts", "src/b/c/a.ts"], ["src/aa.ts", "srca.ts"]],
+      ["src/**", ["src/a.ts", "src/b/c.ts"], ["src2/a.ts"]],
+    ];
+    for (const [glob, yes, no] of table) {
+      for (const path of yes) expect(globToRegExp(glob).test(path), `${glob} ${path}`).toBe(true);
+      for (const path of no) expect(globToRegExp(glob).test(path), `${glob} ${path}`).toBe(false);
+    }
   });
 
   test("git: protected branches and force pushes", () => {
@@ -181,5 +206,129 @@ bots:
     // And what only the workspace said still holds.
     expect(evaluate(merged, { kind: "fs.write", path: ".env" }).allow).toBe(false);
     expect(mergePolicies()).toEqual({});
+  });
+
+  test("nothing a project writes lets in what its workspace keeps out", () => {
+    const asked = (workspace: string, project: string, request: PolicyRequest) => {
+      const layers = [parsePolicy(workspace), parsePolicy(project)] as const;
+      const decision = evaluateLayers(...layers, request);
+      // What is shown as in force says the same.
+      expect(evaluate(mergePolicies(...layers), request).allow).toBe(decision.allow);
+      return decision.allow;
+    };
+    const gpt: PolicyRequest = { kind: "model", ref: "openai/gpt-5", channel: "general" };
+    const llama: PolicyRequest = { kind: "model", ref: "ollama/llama3.2", channel: "general" };
+    const local = 'models: { allow: ["ollama/*"] }';
+    expect(asked(local, 'models: { allow: ["**"] }', gpt)).toBe(false);
+    expect(asked(local, 'models: { allow: ["**"] }', llama)).toBe(true);
+    expect(asked(local, 'models: { allow: ["ollama/llama*"] }', llama)).toBe(true);
+    // Two lists with nothing in common allow nothing, the second no more than the first.
+    expect(asked(local, 'models: { allow: ["openai/*"] }', gpt)).toBe(false);
+    expect(asked(local, 'models: { allow: ["openai/*"] }', llama)).toBe(false);
+    // Naming a channel again is not taking its rule off.
+    const pinned = 'models: { channels: { general: { allow: ["ollama/*"] } } }';
+    expect(asked(pinned, "models: { channels: { general: {} } }", gpt)).toBe(false);
+    expect(asked(pinned, 'models: { channels: { general: { allow: ["**"] } } }', gpt)).toBe(false);
+
+    const write = (path: string): PolicyRequest => ({ kind: "fs.write", path });
+    expect(asked('paths: { allow: ["src/**"] }', 'paths: { allow: ["**"] }', write("x"))).toBe(
+      false,
+    );
+    expect(
+      asked('paths: { allow: ["src/**"] }', 'paths: { allow: ["src/api/**"] }', write("src/a")),
+    ).toBe(false);
+
+    const force: PolicyRequest = { kind: "git.push", branch: "topic", force: true };
+    const forced = "git: { allowForcePush: true }";
+    expect(asked("", forced, force)).toBe(false);
+    // What a project does not speak of is the workspace's to say.
+    expect(asked(forced, "budgets: { dailyUsd: 1 }", force)).toBe(true);
+    expect(asked(forced, "git: { allowForcePush: false }", force)).toBe(false);
+  });
+
+  test("deploys: an admin's, until the workspace says members may, and a project takes it back", () => {
+    const deploy = (target: "preview" | "production", admin: boolean): PolicyRequest => ({
+      kind: "deploy",
+      target,
+      admin,
+    });
+    const open = parsePolicy("deploys: { production: members, preview: members }");
+    for (const target of ["preview", "production"] as const) {
+      expect(evaluate({}, deploy(target, true)).allow).toBe(true);
+      expect(evaluate({}, deploy(target, false))).toMatchObject({
+        allow: false,
+        rule: `deploys.${target}`,
+      });
+      expect(evaluate(open, deploy(target, false)).allow).toBe(true);
+    }
+    const may = (workspace: string, project: string) =>
+      evaluateLayers(parsePolicy(workspace), parsePolicy(project), deploy("production", false))
+        .allow;
+    expect(may("", "deploys: { production: members }")).toBe(false);
+    expect(may("deploys: { production: members }", "")).toBe(true);
+    expect(may("deploys: { production: members }", "deploys: { production: admins }")).toBe(false);
+    expect(mergePolicies({}, open).deploys).toEqual({ production: "admins", preview: "admins" });
+    expect(() => parsePolicy("deploys: { production: everybody }")).toThrow();
+  });
+
+  test("a rule nobody could be held to is named, and one stored before that is still text", () => {
+    const broken = parsePolicy('commands: { deny: ["/(npm|yarn publish/", "npm publish"] }');
+    const [problem, ...more] = policyProblems(broken);
+    expect(problem).toContain("/(npm|yarn publish/");
+    expect(more).toEqual([]);
+    expect(evaluate(broken, { kind: "exec", command: "x (npm|yarn publish" }).allow).toBe(false);
+    expect(policyProblems(parsePolicy(DOC))).toEqual([]);
+  });
+
+  test("a project cannot leave everything out of the secret scan, nor a rule its workspace keeps", () => {
+    const workspace = parsePolicy("secrets: { allowRules: [generic.assignment] }");
+    for (const glob of ["**", "**/*", "**/*.*", "*"]) {
+      const project = parsePolicy(`secrets: { ignorePaths: ["${glob}", "docs/**"] }`);
+      expect(policyProblems(project, workspace), glob).toHaveLength(1);
+      expect(mergePolicies(workspace, project).secrets?.ignorePaths, glob).toEqual(["docs/**"]);
+    }
+    const project = parsePolicy("secrets: { allowRules: [generic.assignment, aws.access_key] }");
+    expect(policyProblems(project, workspace)).toHaveLength(1);
+    expect(mergePolicies(workspace, project).secrets?.allowRules).toEqual(["generic.assignment"]);
+    expect(mergePolicies({}, project).secrets?.allowRules).toBeUndefined();
+    // For the workspace itself, all of it is its own to say.
+    expect(policyProblems(parsePolicy('secrets: { ignorePaths: ["**"] }'))).toEqual([]);
+  });
+
+  test("a rule stays with its channel, whatever that is called by now", () => {
+    const written = `
+# who may use what
+models:
+  channels:
+    legal: { allow: ["ollama/*"] }   # local only
+    "2024": { allow: ["ollama/*"] }
+bots:
+  channels: [legal, "news*"]
+`;
+    const policy = parsePolicy(written);
+    expect(channelNames(policy).sort()).toEqual(["2024", "legal"]);
+    const bound = bindChannels(policy, { legal: "id-1" });
+    const ask = (channel: string, channelId: string) =>
+      evaluate(bound, { kind: "model", ref: "openai/gpt-5", channel, channelId });
+    expect(ask("legal-team", "id-1")).toMatchObject({
+      allow: false,
+      rule: "models.channels.legal-team.allow",
+    });
+    // Another channel that has taken the name has not taken the rule, nor what the rule allows.
+    expect(ask("legal", "id-2").allow).toBe(true);
+    expect(ask("2024", "id-3").allow).toBe(false);
+    const tag = (channel: string, channelId: string) =>
+      evaluate(bound, { kind: "bot.mention", channel, channelId }).allow;
+    expect(tag("legal-team", "id-1")).toBe(true);
+    expect(tag("legal", "id-2")).toBe(false);
+    expect(tag("newsroom", "id-4")).toBe(true);
+
+    expect(renameChannels(written, { legal: "legal-team", "2024": "2025" })).toBe(
+      written
+        .replace("legal: {", "legal-team: {")
+        .replace("[legal,", "[legal-team,")
+        .replace('"2024"', '"2025"'),
+    );
+    expect(renameChannels("models: [", { legal: "x" })).toBe("models: [");
   });
 });

@@ -12,11 +12,13 @@ import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { fileIdsIn, filesByIds } from "../repos/files.ts";
 import type { MessageRow } from "../repos/messages.ts";
 import { getMessage, getMessageRow, listPinned } from "../repos/messages.ts";
-import { channelFor } from "../services/channels.ts";
-import { fileIdsIn, filesByIds } from "../services/files.ts";
+import { sharedFacts } from "../repos/threads.ts";
+import { channelFor, channelToOpen } from "../services/channels.ts";
 import { act } from "../services/interactions.ts";
+import { messageText } from "../services/limits.ts";
 import {
   bookmark,
   bookmarks,
@@ -24,6 +26,7 @@ import {
   history,
   messages as listChannelMessages,
   parseBlocks,
+  parseEditedBlocks,
   pin,
   post,
   react,
@@ -48,6 +51,9 @@ const messageSchema = z
     id: z.uuid(),
     channel_id: z.uuid(),
     thread_root_id: z.uuid().nullable(),
+    in_channel: z
+      .boolean()
+      .openapi({ description: "A reply that was also sent to the channel, which shows it too" }),
     author_type: z.enum(["user", "bot", "system"]),
     author_id: z.uuid(),
     author_name: z.string().nullable(),
@@ -82,16 +88,23 @@ const editSchema = z
 const postBody = z
   .object({
     /** What the composer types. Either this or `blocks`. */
-    text: z.string().max(100_000).optional(),
+    text: messageText.optional(),
     blocks: z.array(blockSchema).max(50).optional(),
     /** Replying: the message this hangs off, or any message already in that thread. */
     thread_root_id: z.uuid().optional(),
+    in_channel: z.boolean().optional().openapi({
+      description: "With a reply: it is in the channel's own flow as well as in its thread",
+    }),
+    client_id: z.uuidv7().optional().openapi({
+      description:
+        "An id you make for this message, a UUIDv7, so that sending it again is safe: the answer is the message already stored under it. The stored message's id ends with this id's last two groups.",
+    }),
   })
   .openapi("PostMessage");
 
 const patchBody = z
   .object({
-    text: z.string().max(100_000).optional(),
+    text: messageText.optional(),
     blocks: z.array(blockSchema).max(50).optional(),
     pinned: z.boolean().optional(),
     bookmarked: z.boolean().optional(),
@@ -113,6 +126,16 @@ const interactionBody = z
   })
   .openapi("Interaction");
 
+/** Which page: older than a message, newer than one, and how many. */
+const pageQuery = z.object({
+  before: z.uuid().optional(),
+  after: z.uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+
+/** How many messages may be named in one read. */
+const MAX_IDS = 100;
+
 const listRoute = createRoute({
   method: "get",
   path: "/api/workspaces/{ws}/channels/{channel}/messages",
@@ -122,10 +145,16 @@ const listRoute = createRoute({
   security: SESSION_OR_BEARER,
   request: {
     params: channelParam,
-    query: z.object({
-      before: z.uuid().optional(),
-      after: z.uuid().optional(),
-      limit: z.coerce.number().int().min(1).max(200).optional(),
+    query: pageQuery.extend({
+      ids: z
+        .string()
+        .transform((list) => list.split(","))
+        .pipe(z.array(z.uuid()).max(MAX_IDS))
+        .optional()
+        .openapi({
+          type: "string",
+          description: `In place of a page: these messages, by id and separated by commas (at most ${MAX_IDS}), replies in threads included. Whatever is not in this channel is left out.`,
+        }),
     }),
   },
   responses: {
@@ -155,12 +184,46 @@ const threadRoute = createRoute({
   method: "get",
   path: "/api/workspaces/{ws}/messages/{message}/thread",
   tags: ["messages"],
-  summary: "A thread: its root and everything hanging off it",
+  summary: "A thread: its root and the newest replies",
+  description:
+    "The newest `limit` replies (200 by default), oldest first, after the message they answer. With `before` or `after` it is that page of the replies alone.",
   middleware: [requireUser] as const,
   security: SESSION_OR_BEARER,
-  request: { params: messageParam },
+  request: { params: messageParam, query: pageQuery },
   responses: {
     200: { description: "The thread", content: { "application/json": { schema: messagesSchema } } },
+    ...errorResponses(403, 404),
+  },
+});
+
+const factsRoute = createRoute({
+  method: "get",
+  path: "/api/threads/{root}/facts",
+  tags: ["messages"],
+  summary: "What the bots working in a thread have written down for each other",
+  middleware: [requireUser] as const,
+  security: SESSION_OR_BEARER,
+  request: { params: z.object({ root: z.uuid() }) },
+  responses: {
+    200: {
+      description: "The facts, by key",
+      content: {
+        "application/json": {
+          schema: z.object({
+            facts: z.array(
+              z
+                .object({
+                  key: z.string(),
+                  value: z.unknown(),
+                  updated_by: z.object({ type: z.enum(["user", "bot"]), id: z.uuid() }),
+                  updated_at: z.string(),
+                })
+                .openapi("ThreadFact"),
+            ),
+          }),
+        },
+      },
+    },
     ...errorResponses(403, 404),
   },
 });
@@ -307,6 +370,8 @@ const readRoute = createRoute({
   path: "/api/workspaces/{ws}/channels/{channel}/read",
   tags: ["messages"],
   summary: "Mark a channel read up to a message",
+  description:
+    "The last message of the channel's flow reads the whole channel. A reply reads its thread, and any message of a chat with a bot reads that chat.",
   middleware: [requireUser] as const,
   security: SESSION_OR_BEARER,
   request: {
@@ -321,6 +386,7 @@ function messageBody(row: MessageRow, files: Map<string, FileRow>) {
     id: row.id,
     channel_id: row.channelId,
     thread_root_id: row.threadRootId,
+    in_channel: row.inChannel,
     author_type: row.authorType,
     author_id: row.authorId,
     author_name: row.authorName,
@@ -351,16 +417,23 @@ function editBody(row: MessageEdit) {
 
 export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   /** The channel a message is in, refused the same way the channel itself would be. */
-  const channelOfMessage = async (ws: string, messageId: string, userId: string) => {
+  const channelOfMessage = async (
+    ws: string,
+    messageId: string,
+    userId: string,
+    through: typeof channelFor = channelFor,
+  ) => {
     const message = await getMessage(deps.db.db, messageId);
     if (!message || message.workspaceId !== ws) throw PerchError.notFound("message");
-    const channel: Channel = await channelFor(deps, ws, message.channelId, userId);
+    const channel: Channel = await through(deps, ws, message.channelId, userId);
     return { message, channel };
   };
 
-  /** A page, with the files its blocks point at fetched once for the whole page. */
+  /** A page of one workspace, with the files its blocks point at fetched once for the whole page. */
   const bodies = async (rows: MessageRow[]) => {
-    const files = await filesByIds(deps.db.db, fileIdsIn(rows));
+    const [first] = rows;
+    if (!first) return [];
+    const files = await filesByIds(deps.db.db, first.workspaceId, fileIdsIn(rows));
     return rows.map((row) => messageBody(row, files));
   };
 
@@ -377,12 +450,8 @@ export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const query = c.req.valid("query");
     await authorize(c, deps, "messages.read", { type: "workspace", id: ws });
     const user = currentUser(c);
-    const channel = await channelFor(deps, ws, channelId, user.id);
-    const rows = await listChannelMessages(deps, channel, user.id, {
-      ...(query.before ? { before: query.before } : {}),
-      ...(query.after ? { after: query.after } : {}),
-      ...(query.limit ? { limit: query.limit } : {}),
-    });
+    const channel = await channelToOpen(deps, ws, channelId, user.id);
+    const rows = await listChannelMessages(deps, channel, user.id, query);
     return c.json({ messages: await bodies(rows) }, 200);
   });
 
@@ -398,19 +467,43 @@ export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       userId: user.id,
       blocks,
       ...(body.thread_root_id ? { threadRootId: body.thread_root_id } : {}),
+      inChannel: body.in_channel,
+      clientId: body.client_id,
       by: actorOf(c),
     });
     return c.json(await rowOf(message.id, user.id), 201);
+  });
+
+  app.openapi(factsRoute, async (c) => {
+    const root = await getMessage(deps.db.db, c.req.valid("param").root);
+    if (!root) throw PerchError.notFound("thread");
+    await authorize(c, deps, "messages.read", { type: "workspace", id: root.workspaceId });
+    // As the messages of the thread are read: by whoever may see the channel.
+    await channelToOpen(deps, root.workspaceId, root.channelId, currentUser(c).id);
+    const facts = await sharedFacts(deps.db.db, root.threadRootId ?? root.id);
+    return c.json(
+      {
+        facts: facts.map((row) => ({
+          key: row.key,
+          value: row.value as unknown,
+          updated_by: { type: row.updatedByType, id: row.updatedById },
+          updated_at: row.updatedAt.toISOString(),
+        })),
+      },
+      200,
+    );
   });
 
   app.openapi(threadRoute, async (c) => {
     const { ws, message: messageId } = c.req.valid("param");
     await authorize(c, deps, "messages.read", { type: "workspace", id: ws });
     const user = currentUser(c);
-    const { message, channel } = await channelOfMessage(ws, messageId, user.id);
+    const { message, channel } = await channelOfMessage(ws, messageId, user.id, channelToOpen);
     const rootId = message.threadRootId ?? message.id;
-    const root = await getMessageRow(deps.db.db, rootId, user.id);
-    const replies = await thread(deps, channel, rootId, user.id);
+    const query = c.req.valid("query");
+    const replies = await thread(deps, channel, rootId, user.id, query);
+    const root =
+      query.before || query.after ? null : await getMessageRow(deps.db.db, rootId, user.id);
     return c.json({ messages: await bodies([...(root ? [root] : []), ...replies]) }, 200);
   });
 
@@ -421,7 +514,7 @@ export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const user = currentUser(c);
     const { message, channel } = await channelOfMessage(ws, messageId, user.id);
     if (body.text !== undefined || body.blocks !== undefined) {
-      const blocks = body.blocks ? parseBlocks(body.blocks) : textBlocks(body.text ?? "");
+      const blocks = body.blocks ? parseEditedBlocks(body.blocks) : textBlocks(body.text ?? "");
       await edit(deps, { channel, message, userId: user.id, blocks, by: actorOf(c) });
     }
     if (body.pinned !== undefined) {
@@ -459,7 +552,7 @@ export function registerMessages(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { ws, channel: channelId } = c.req.valid("param");
     await authorize(c, deps, "messages.read", { type: "workspace", id: ws });
     const user = currentUser(c);
-    const channel = await channelFor(deps, ws, channelId, user.id);
+    const channel = await channelToOpen(deps, ws, channelId, user.id);
     const rows = await listPinned(deps.db.db, channel.id, user.id);
     return c.json({ messages: await bodies(rows) }, 200);
   });

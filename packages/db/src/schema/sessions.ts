@@ -24,14 +24,25 @@ import { id, timestamps, timestamptz } from "../columns.ts";
 import { bots } from "./bots.ts";
 import { modelProfiles } from "./brains.ts";
 import { channels } from "./chat.ts";
+import { connections } from "./connections.ts";
 import { users } from "./identity.ts";
 import { projects, runners } from "./projects.ts";
 import { workspaces } from "./tenancy.ts";
 
 export const SESSION_MODES = ["plan", "build"] as const;
 export type SessionModeValue = (typeof SESSION_MODES)[number];
-/** idle between rounds → running → needs_you (a permission waits) → idle | error; ended once closed. */
-export const CODING_SESSION_STATUSES = ["idle", "running", "needs_you", "error", "ended"] as const;
+/**
+ * idle between rounds → running → needs_you (a permission waits) → idle | stopped | error; ended once
+ * closed. Which goes to which is `apps/api/src/session-state.ts`.
+ */
+export const CODING_SESSION_STATUSES = [
+  "idle",
+  "running",
+  "needs_you",
+  "stopped",
+  "error",
+  "ended",
+] as const;
 export type CodingSessionStatus = (typeof CODING_SESSION_STATUSES)[number];
 
 /** What a session is for: one a person drives, or the editor's ⌘K lane (task 1.14, ADR-0080). */
@@ -110,6 +121,14 @@ export const codingSessions = pgTable(
     channelId: uuid("channel_id").references(() => channels.id, { onDelete: "set null" }),
     /** The agent bot that opened it, so its answer is posted as that bot rather than as a person. */
     botId: uuid("bot_id").references(() => bots.id, { onDelete: "set null" }),
+    /**
+     * The pull request whose review this session answers, and the connection the answer is pushed
+     * with (ADR-0203, ADR-0213). On the row, because the answer may be written after a restart.
+     */
+    reviewPrNumber: integer("review_pr_number"),
+    reviewConnectionId: uuid("review_connection_id").references(() => connections.id, {
+      onDelete: "set null",
+    }),
     /** The session this one was forked from (task 1.12): its transcript was copied at the fork. */
     forkedFromId: uuid("forked_from_id"),
     costUsd: numeric("cost_usd", { precision: 12, scale: 6, mode: "number" }).notNull().default(0),
@@ -119,6 +138,11 @@ export const codingSessions = pgTable(
     lastSeq: bigint("last_seq", { mode: "number" }).notNull().default(0),
     /** Why the session is in error, when it is; never a credential. */
     statusMessage: text("status_message"),
+    /**
+     * When somebody stopped the round it was last in; null again with its next turn (ADR-0213). A
+     * session nobody watches ends with its round, and then this is what says that it was not done.
+     */
+    stoppedAt: timestamptz("stopped_at"),
     startedAt: timestamptz("started_at").notNull().defaultNow(),
     endedAt: timestamptz("ended_at"),
     ...timestamps(),

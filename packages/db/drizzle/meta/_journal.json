@@ -295,6 +295,34 @@
       "when": 1798256944775,
       "tag": "0041_leavers",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1798322954746,
+      "tag": "0042_merge_queue_branch",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1798361779042,
+      "tag": "0043_wave2_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1798371805624,
+      "tag": "0044_wave3_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1798381005538,
+      "tag": "0045_wave4_schema",
+      "breakpoints": true
     }
   ]
 }

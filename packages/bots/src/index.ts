@@ -10,7 +10,10 @@ export {
   DEFAULT_MAX_HOPS,
   type Hop,
   mayHop,
+  setAside,
+  shareLeft,
   spent,
+  spentBy,
   summarize,
 } from "./chains.ts";
 export {
@@ -54,8 +57,10 @@ export {
   nestAgent,
 } from "./nest.ts";
 export {
+  BotRunFailed,
   type BotRunInput,
   type BotRunResult,
+  type BotRunSpent,
   type BudgetState,
   type BudgetVerdict,
   budgetLeft,
@@ -64,6 +69,7 @@ export {
   systemPrompt,
   withinBudget,
 } from "./runtime.ts";
+export { RunStopped, unlessStopped } from "./stop.ts";
 export {
   type BotHost,
   type BotReply,
@@ -77,6 +83,7 @@ export {
 } from "./tools.ts";
 export {
   firesOn,
+  handlesIn,
   inScope,
   matchesKeyword,
   names,
@@ -87,4 +94,5 @@ export {
   type TriggerEvent,
   type TriggerMatch,
   triggersProblem,
+  withoutHandles,
 } from "./triggers.ts";

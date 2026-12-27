@@ -9,6 +9,7 @@ import "@perch/ui/i18n/code";
 import { Button, Field, Input, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
+import { Loaded } from "../components/loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { projectsQuery } from "../lib/queries.ts";
 
@@ -100,7 +101,9 @@ export function RepoAddress(props: { workspaceId: string; projectId: string }) {
   const project = (projects.data ?? []).find((row) => row.id === props.projectId);
   // Null until it was opened once: closing it hands the focus back to the button it came from.
   const [editing, setEditing] = useState<boolean | null>(null);
-  if (!project) return null;
+  if (!project) {
+    return projects.isError ? <Loaded query={projects}>{() => null}</Loaded> : null;
+  }
   if (editing) {
     return (
       <RepoAddressForm

@@ -2,19 +2,24 @@
  * `perch doctor`: checks a laptop-mode installation and its surroundings and prints one line per
  * check (or JSON with --json). Exit 1 when a required check fails.
  */
-import { accessSync, constants, existsSync, mkdirSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { DEFAULT_PREVIEW_PORT } from "@perch/api/env";
+import { lookAtKey } from "@perch/api/services/sealed";
 import { loadPatternEngine, testPattern } from "@perch/bots/sandbox";
-import { createDb } from "@perch/db";
+import { createDb, errorText } from "@perch/db";
+import { createVault, generateMasterKey } from "@perch/vault";
 import { DataDirInUse, type LockHolder, lockDataDir } from "../data-lock.ts";
+import { laptopPort } from "../laptop.ts";
 import { CONTAINER_PORT, dataDirFrom, laptopLayout, webDistDir } from "../paths.ts";
 import { pgliteRuntime } from "../pglite-runtime.ts";
 import { webAssets } from "../web-assets.gen.ts";
+import { instanceKey } from "./backup.ts";
 
 export type Check = { name: string; ok: boolean; required: boolean; detail: string };
 
 const MIN_BUN = "1.3.11";
+const KEY_CHECK = "master key";
 
 function compareVersions(a: string, b: string): number {
   const pa = a.split(".").map(Number);
@@ -38,6 +43,41 @@ async function portFree(port: number, host: string): Promise<boolean> {
 
 async function which(binary: string): Promise<string | null> {
   return Bun.which(binary);
+}
+
+/**
+ * Opens the database, bringing it up to this build's schema, as `perch dev` would, and asks whether
+ * what is sealed in it opens with the key that is here: `perch dev` does not start when it does not.
+ * Where there is none yet it makes one in memory, so that a build which left the database's files
+ * behind is found out, and none on the disk: an empty one is what `perch restore` would not replace.
+ */
+async function databaseChecks(layout: ReturnType<typeof laptopLayout>): Promise<Check[]> {
+  const made = existsSync(layout.pglite) && readdirSync(layout.pglite).length > 0;
+  const handle = await createDb({
+    url: made ? layout.databaseUrl : "pglite://memory",
+    pglite: await pgliteRuntime(),
+  });
+  try {
+    const result = await handle.migrate();
+    const { reason } = await lookAtKey({
+      db: handle.db,
+      vault: createVault({ masterKey: instanceKey(layout) ?? generateMasterKey() }),
+      env: { mode: "laptop", dataDir: layout.dataDir },
+    });
+    return [
+      {
+        name: "database (PGlite)",
+        ok: true,
+        required: true,
+        detail: made
+          ? `${layout.pglite}: ${result.total} migrations, ${result.applied} applied now`
+          : `not made yet (perch dev makes it on first run); a trial one in memory took all ${result.total} migrations`,
+      },
+      ...(reason ? [{ name: KEY_CHECK, ok: false, required: true, detail: reason }] : []),
+    ];
+  } finally {
+    await handle.close();
+  }
 }
 
 export async function collectChecks(options: {
@@ -77,18 +117,7 @@ export async function collectChecks(options: {
     let lock: ReturnType<typeof lockDataDir> | null = null;
     try {
       lock = lockDataDir(layout.dataDir, "perch doctor");
-      const handle = await createDb({ url: layout.databaseUrl, pglite: await pgliteRuntime() });
-      try {
-        const result = await handle.migrate();
-        checks.push({
-          name: "database (PGlite)",
-          ok: true,
-          required: true,
-          detail: `${layout.pglite}: ${result.total} migrations, ${result.applied} applied now`,
-        });
-      } finally {
-        await handle.close();
-      }
+      checks.push(...(await databaseChecks(layout)));
     } catch (error) {
       if (error instanceof DataDirInUse) holder = error.holder;
       checks.push(
@@ -103,7 +132,7 @@ export async function collectChecks(options: {
               name: "database (PGlite)",
               ok: false,
               required: true,
-              detail: error instanceof Error ? error.message : String(error),
+              detail: errorText(error),
             },
       );
     } finally {
@@ -111,14 +140,16 @@ export async function collectChecks(options: {
     }
   }
 
-  checks.push({
-    name: "master key",
-    ok: true,
-    required: false,
-    detail: existsSync(layout.masterKey)
-      ? `${layout.masterKey} (${statSync(layout.masterKey).size} bytes)`
-      : "not generated yet (perch dev creates it on first run)",
-  });
+  if (!checks.some((check) => check.name === KEY_CHECK)) {
+    checks.push({
+      name: KEY_CHECK,
+      ok: true,
+      required: false,
+      detail: existsSync(layout.masterKey)
+        ? `${layout.masterKey} (${statSync(layout.masterKey).size} bytes)`
+        : "not generated yet (perch dev creates it on first run)",
+    });
+  }
 
   // The port of the Perch the database check just met is not a problem to report.
   const ownPort =
@@ -213,12 +244,16 @@ export async function runDoctor(argv: string[]): Promise<number> {
     console.log("perch doctor [--data-dir <path>] [--port <n>] [--host <addr>] [--json]");
     return 0;
   }
+  const port = laptopPort(
+    values.port ?? (process.env.PERCH_CONTAINER_IMAGE ? CONTAINER_PORT : undefined),
+  );
+  if (port === null) {
+    console.error(`bad port: ${values.port ?? process.env.PORT}`);
+    return 2;
+  }
   const checks = await collectChecks({
     dataDir: dataDirFrom(values["data-dir"]),
-    port: Number(
-      values.port ??
-        (process.env.PERCH_CONTAINER_IMAGE ? CONTAINER_PORT : (process.env.PORT ?? 3000)),
-    ),
+    port,
     host: values.host ?? "127.0.0.1",
     previewPort: Number(process.env.PERCH_PREVIEW_PORT || DEFAULT_PREVIEW_PORT),
     // The one-container image names it whatever the environment says (container.ts).

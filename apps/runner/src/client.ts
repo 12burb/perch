@@ -6,6 +6,15 @@
  * or expired token) gives up after a few tries so a supervisor sees the exit. An api that is merely
  * down — restarting, upgrading, a proxy answering 502 for it — is not a refusal: a runner that has
  * registered once keeps trying until it is back.
+ *
+ * A heartbeat says what is going on here, and one goes out as soon as something starts after there was
+ * nothing: a hosted runner's container is stopped once there has been nothing for long enough
+ * (ADR-0205). A connect token is for one machine, so a connection whose place another machine has
+ * taken ends, and says so.
+ *
+ * Every message is measured before it is sent: one that is too large would close the connection, with
+ * what everybody else has under way on it, so it becomes an error for the call that asked. An answer
+ * goes back on the connection its request came on, or nowhere (ADR-0216).
  */
 import { cpus, freemem, hostname, loadavg, totalmem } from "node:os";
 import type { RunnerCapabilities } from "@perch/db";
@@ -17,23 +26,29 @@ import {
   type JsonRpcRequest,
   type JsonRpcResponse,
   jsonRpcMessageSchema,
+  RUNNER_MESSAGE_LIMIT,
+  RUNNER_REPLACED_CLOSE,
   type RunnerInfo,
+  type RunnerNotification,
   type RunnerNotificationParams,
   type RunnerRegisterResult,
   type RunnerToApiMethod,
   runnerRegisterResultSchema,
   verifyCap,
 } from "@perch/events";
+import { z } from "zod";
 import { localCapabilities } from "./capabilities.ts";
 import {
   createServices,
   errorCode,
   type HandlerOptions,
+  type RunnerActivity,
   type RunnerHandlers,
   type RunnerServices,
 } from "./handlers.ts";
 import { createNotifier } from "./notify.ts";
 import { watchPorts } from "./ports.ts";
+import { megabytes, shortened } from "./round-log.ts";
 import { streamOverSocket } from "./streams.ts";
 
 export type RunnerClientStatus =
@@ -124,6 +139,9 @@ export function runnerStreamUrl(apiUrl: string, token: string): string {
 type SocketCtor = new (url: string, options: { headers: Record<string, string> }) => WebSocket;
 type RunnerStreamHandle = ReturnType<typeof streamOverSocket>;
 
+/** The part of an error body (spec §7.8) that says why a token was turned away. */
+const refusalSchema = z.object({ error: z.object({ message: z.string().min(1) }) });
+
 export function measureLoad(): RunnerNotificationParams<"runner.heartbeat">["load"] {
   const cores = Math.max(1, cpus().length);
   const oneMinute = loadavg()[0] ?? 0;
@@ -168,6 +186,8 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     kind,
     capabilities: options.capabilities ?? localCapabilities(),
     versions: { bun: Bun.version, ...options.versions },
+    // This process, whatever socket it is on: how the api tells it from another machine.
+    instance: crypto.randomUUID(),
     // Previews (task 1.18): a hosted runner shares a network with the api, so it says where it is.
     // A laptop does not, and saying so would only send the api somewhere it cannot go — that lane
     // is the tunnel of task 1.19.
@@ -181,21 +201,26 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
   let everRegistered = false;
 
   /**
-   * Whether the api is there and turned the token away. A WebSocket that never opened says only
-   * that it did not (1006 for a dead port, a 502 and a 403 alike), so the same address is asked
-   * over plain HTTP, where the api checks the token before it looks at the upgrade.
+   * What the api says when it turns the token away, and null when it does not or is not there. A
+   * WebSocket that never opened says only that it did not (1006 for a dead port, a 502 and a 403
+   * alike), so the same address is asked over plain HTTP, where the api checks the token before it
+   * looks at the upgrade.
    */
-  async function tokenRefused(): Promise<boolean> {
+  async function tokenRefused(): Promise<string | null> {
     try {
       const answer = await fetch(url.replace(/^ws/, "http"), {
         headers: { authorization: `Bearer ${options.token}` },
         redirect: "manual",
         signal: AbortSignal.timeout(10_000),
       });
-      await answer.body?.cancel();
-      return answer.status === 401 || answer.status === 403;
+      if (answer.status !== 401 && answer.status !== 403) {
+        await answer.body?.cancel();
+        return null;
+      }
+      const refusal = refusalSchema.safeParse(await answer.json().catch(() => null));
+      return refusal.success ? refusal.data.error.message : "check the connect token";
     } catch {
-      return false;
+      return null;
     }
   }
 
@@ -208,7 +233,12 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
   let closedByUs = false;
   let refusals = 0;
   let attempt = 0;
-  const sessions: string[] = [];
+  /** Calls being answered, ports something listens on, and whether the last heartbeat had anything. */
+  let calls = 0;
+  let ports = 0;
+  let saidBusy = false;
+  /** The api's clock when it answered the registration, and this machine's steady one just then. */
+  let apiClock: { ms: number; at: number } | null = null;
   let ownerUserId = options.ownerUserId;
   const statusHandlers = new Set<(status: RunnerClientStatus) => void>();
   let firstRegistration: {
@@ -228,14 +258,34 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     for (const handler of statusHandlers) handler(next);
   }
 
-  function send(message: JsonRpcMessage): void {
-    if (socket?.readyState === OPEN) socket.send(JSON.stringify(message));
+  /** Sends a message, unless it is too large: then nothing is sent, and its size is the answer. */
+  function send(message: JsonRpcMessage, on = socket): number | null {
+    const text = JSON.stringify(message);
+    // A character is three bytes at the most: only a long one has to be looked through.
+    const bytes = text.length * 3 > RUNNER_MESSAGE_LIMIT ? Buffer.byteLength(text) : 0;
+    if (bytes > RUNNER_MESSAGE_LIMIT) return bytes;
+    if (on?.readyState === OPEN) on.send(text);
+    return null;
+  }
+
+  function tell(notification: RunnerNotification): void {
+    const { method, params } = notification;
+    const bytes = send({ jsonrpc: "2.0", method, params });
+    if (bytes === null) return;
+    const event = method === "session.event" ? shortened(params.event, bytes) : null;
+    if (!event) {
+      log("error", "a message was too large to send", { method, bytes });
+      return;
+    }
+    // With its number: without one the api would take what follows for another round's (ADR-0213).
+    send({ jsonrpc: "2.0", method, params: { ...params, event } });
   }
 
   // Handler-originated notifications (fs.changed) and the ports watcher go out on the socket.
-  notifier.subscribe((notification) =>
-    send({ jsonrpc: "2.0", method: notification.method, params: notification.params }),
-  );
+  notifier.subscribe((notification) => {
+    if (notification.method === "ports.changed") ports = notification.params.ports.length;
+    tell(notification);
+  });
   let stopPorts: (() => void) | null = null;
 
   function request(method: RunnerToApiMethod, params: unknown): Promise<unknown> {
@@ -247,11 +297,29 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
   }
 
   function heartbeat(): void {
+    const held: RunnerActivity = services?.activity(ports) ?? {
+      sessions: [],
+      terminals: 0,
+      servers: ports,
+      calls: 0,
+    };
+    const { sessions, ...others } = held;
+    const activity = { ...others, calls: others.calls + calls };
+    saidBusy = sessions.length + activity.terminals + activity.servers + activity.calls > 0;
     send({
       jsonrpc: "2.0",
       method: "runner.heartbeat",
-      params: { load: measureLoad(), sessions },
+      params: { load: measureLoad(), sessions, activity },
     });
+  }
+
+  /**
+   * The api's time, which is what a capability token's expiry is in: this machine's clock may be
+   * minutes off it. Carried on by the steady clock, so setting this one changes nothing. An api from
+   * before ADR-0205 does not say, and then the two are taken to agree.
+   */
+  function apiNow(): number {
+    return apiClock ? apiClock.ms + (performance.now() - apiClock.at) : Date.now();
   }
 
   function stopTimers(): void {
@@ -281,6 +349,8 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     runnerId = result.runner_id;
     capSecret = result.cap_secret;
     ownerUserId = options.ownerUserId ?? result.owner_user_id ?? undefined;
+    apiClock =
+      result.api_time_ms === undefined ? null : { ms: result.api_time_ms, at: performance.now() };
     attempt = 0;
     refusals = 0;
     everRegistered = true;
@@ -289,8 +359,13 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     heartbeatTimer = setInterval(heartbeat, result.heartbeat_ms);
     heartbeatTimer.unref?.();
     log("info", "registered", { runnerId, heartbeatMs: result.heartbeat_ms });
-    if (!stopPorts && options.portsIntervalMs !== 0) {
+    services?.watch.again();
+    if (options.portsIntervalMs !== 0) {
+      // Begun again with every registration: the api knows nothing of the ports until it is told,
+      // and a watch says what there is once and then only what changes.
+      stopPorts?.();
       stopPorts = watchPorts(notifier.emit, {
+        ...(services ? { list: () => services.ports.look() } : {}),
         ...(options.portsIntervalMs ? { intervalMs: options.portsIntervalMs } : {}),
       });
     }
@@ -298,11 +373,16 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     firstRegistration = null;
   }
 
-  function refuse(id: JsonRpcRequest["id"], code: number, message: string, data?: unknown): void {
-    send({ jsonrpc: "2.0", id, error: { code, message, ...(data === undefined ? {} : { data }) } });
-  }
-
-  async function dispatch(message: JsonRpcRequest): Promise<void> {
+  async function dispatch(message: JsonRpcRequest, from: WebSocket): Promise<void> {
+    const refuse = (
+      id: JsonRpcRequest["id"],
+      code: number,
+      message: string,
+      data?: unknown,
+    ): void => {
+      const error = { code, message, ...(data === undefined ? {} : { data }) };
+      send({ jsonrpc: "2.0", id, error }, from);
+    };
     const method = message.method;
     if (!Object.hasOwn(apiToRunnerParams, method)) {
       refuse(message.id, JSON_RPC_ERRORS.methodNotFound, `unknown method ${method}`);
@@ -317,15 +397,19 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
       return;
     }
     const params = parsed.data;
-    const verdict = await verifyCap(capSecret, params.cap, {
-      ws: params.workspace_id,
-      user: params.user_id,
-      method,
-    });
+    const verdict = await verifyCap(
+      capSecret,
+      params.cap,
+      { ws: params.workspace_id, user: params.user_id, method },
+      apiNow(),
+    );
     if (!verdict.ok) {
-      refuse(message.id, JSON_RPC_ERRORS.unauthorized, "capability token refused", {
-        reason: verdict.reason,
-      });
+      refuse(
+        message.id,
+        JSON_RPC_ERRORS.unauthorized,
+        `the runner refused the api's capability token (${verdict.reason})`,
+        { reason: verdict.reason },
+      );
       return;
     }
     if (kind !== "hosted" && ownerUserId && params.user_id !== ownerUserId) {
@@ -347,13 +431,25 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
       );
       return;
     }
+    calls += 1;
+    // At once, not at the next beat: a container about to be stopped for having nothing to do has.
+    if (!saidBusy) heartbeat();
     try {
       const result = await handler(params);
-      send({ jsonrpc: "2.0", id: message.id, result: result ?? null });
+      const bytes = send({ jsonrpc: "2.0", id: message.id, result: result ?? null }, from);
+      if (bytes !== null) {
+        refuse(
+          message.id,
+          JSON_RPC_ERRORS.tooLarge,
+          `the answer to ${method} is ${megabytes(bytes)}, more than the ${megabytes(RUNNER_MESSAGE_LIMIT)} one can be`,
+        );
+      }
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       log("error", "handler failed", { method, error: err.message });
       refuse(message.id, errorCode(err, JSON_RPC_ERRORS.internal), err.message);
+    } finally {
+      calls -= 1;
     }
   }
 
@@ -372,7 +468,7 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     } else entry.resolve(response.result);
   }
 
-  function onMessage(text: string): void {
+  function onMessage(text: string, from: WebSocket): void {
     let message: JsonRpcMessage;
     try {
       message = jsonRpcMessageSchema.parse(JSON.parse(text));
@@ -382,7 +478,7 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     }
     if ("method" in message) {
       if ("id" in message) {
-        dispatch(message).catch((error: unknown) =>
+        dispatch(message, from).catch((error: unknown) =>
           log("error", "dispatch failed", { error: String(error) }),
         );
       }
@@ -432,7 +528,7 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
       });
     };
     ws.onmessage = (event) => {
-      onMessage(typeof event.data === "string" ? event.data : "");
+      onMessage(typeof event.data === "string" ? event.data : "", ws);
     };
     ws.onerror = () => {
       // The close event that follows carries the outcome.
@@ -450,20 +546,31 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
         setStatus("closed");
         return;
       }
+      if (event.code === RUNNER_REPLACED_CLOSE) {
+        // Opening it again would only push the other one off in turn, for ever.
+        closedByUs = true;
+        giveUp(
+          new Error(
+            `${event.reason || "another machine connected with this token"}; a connect token is for one machine, so connect this one from the Environments page to give it its own`,
+          ),
+        );
+        return;
+      }
       // Before the first registration every failure counts, so a mistyped URL or a dead host is
       // said within seconds; after it, only the api saying no to the token does.
-      if (!opened && (!everRegistered || (await tokenRefused()))) {
-        if (closedByUs) return;
+      const refused = !opened && everRegistered ? await tokenRefused() : null;
+      if (!opened && (!everRegistered || refused)) {
         refusals += 1;
         if (refusals >= maxRefusals) {
-          giveUp(
-            new Error(
-              `the api refused the connection ${refusals} time(s) (${event.code}${event.reason ? `: ${event.reason}` : ""}); check the connect token`,
-            ),
-          );
+          const why =
+            refused ?? (await tokenRefused()) ?? "check the address and the connect token";
+          if (closedByUs) return;
+          const code = `${event.code}${event.reason ? `: ${event.reason}` : ""}`;
+          giveUp(new Error(`the api refused the connection ${refusals} time(s) (${code}); ${why}`));
           return;
         }
       }
+      if (closedByUs) return;
       scheduleReconnect(event.reason || `code ${event.code}`);
     };
   }

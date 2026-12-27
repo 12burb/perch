@@ -22,9 +22,10 @@ export const BUDGETS = {
    * since the terminal (task 1.7, ADR-0073) xterm.js, loaded with the drawer. Raised to 600 in
    * task 2.14 (ADR-0104): this number grows with the number of screens, which is the wrong thing
    * for a budget to fight; `initialGzipKb` is the one that guards the first paint. Raised to 700 in
-   * task 3.26 (ADR-0145) for Tiptap, which arrives with a work item's panel and with nothing else.
+   * task 3.26 (ADR-0145) for Tiptap, which arrives with a work item's panel and with nothing else,
+   * and to 800 for the screens and the states of screens that were missing (ADR-0229).
    */
-  appJsGzipKb: 700,
+  appJsGzipKb: 800,
   /**
    * On-demand library packs (gzip): chunks a library loads lazily on its own, one per file type
    * (CodeMirror's ~40 language grammars behind @codemirror/language-data); a user downloads only
@@ -208,7 +209,11 @@ export function sampleEnvelopes(): Array<{ type: string; bytes: number }> {
  * forget: a file with a scroll container and a `.map(` that is not registered fails the audit.
  */
 export const LIST_SURFACES = [
-  { file: "apps/web/src/chat/transcript.tsx", list: "a channel's messages", how: "virtualized" },
+  {
+    file: "apps/web/src/chat/transcript.tsx",
+    list: "a channel's messages, and a thread's",
+    how: "virtualized",
+  },
   {
     file: "apps/web/src/chat/search.tsx",
     list: "search results, in every lane",
@@ -218,6 +223,28 @@ export const LIST_SURFACES = [
     file: "apps/web/src/chat/channels.tsx",
     list: "every channel in the workspace, in Home",
     how: "virtualized",
+  },
+  {
+    file: "apps/web/src/chat/home-people.tsx",
+    list: "the people in the workspace, in Home",
+    how: "virtualized",
+  },
+  {
+    file: "apps/web/src/chat/members.tsx",
+    list: "who is in a channel",
+    how: "virtualized",
+  },
+  {
+    file: "apps/web/src/chat/people-picker.tsx",
+    list: "the people to write to, or to add to a channel",
+    how: "virtualized",
+  },
+  { file: "apps/web/src/chat/pins.tsx", list: "what is pinned in a channel", how: "virtualized" },
+  {
+    file: "apps/web/src/chat/later.tsx",
+    list: "what somebody saved, in the sidebar",
+    // A page, and another each time somebody asks for it.
+    how: { capped: 30, in: "apps/web/src/lib/queries.ts", proof: "LATER_PAGE = 30" },
   },
   { file: "apps/web/src/code/file-tree.tsx", list: "a project's files", how: "virtualized" },
   {
@@ -243,12 +270,24 @@ export const LIST_SURFACES = [
   {
     file: "packages/ui/src/components/inbox-list.tsx",
     list: "what needs you",
-    how: { capped: 100, in: "apps/web/src/lib/queries.ts", proof: "limit: 100" },
+    // A page, and another each time somebody asks for it.
+    how: { capped: 100, in: "apps/web/src/lib/queries.ts", proof: "INBOX_PAGE = 100" },
   },
   {
     file: "apps/web/src/work/board.tsx",
     list: "a project's work items, one scrolling column per state",
-    how: { capped: 200, in: "apps/web/src/lib/queries.ts", proof: "limit: 200" },
+    // A page, and another each time somebody asks for it.
+    how: { capped: 50, in: "apps/web/src/lib/queries.ts", proof: "WORK_PAGE = 50" },
+  },
+  {
+    file: "apps/web/src/work/agents.tsx",
+    list: "the races run on one item",
+    how: { capped: 50, in: "apps/api/src/repos/races.ts", proof: "limit(50)" },
+  },
+  {
+    file: "apps/web/src/work/description.tsx",
+    list: "one item's description, and somebody else's version of it",
+    how: { bounded: "one text, which the api limits to 100,000 characters" },
   },
   {
     file: "apps/web/src/work/layouts.tsx",
@@ -276,12 +315,13 @@ export const LIST_SURFACES = [
   {
     file: "apps/web/src/components/usage-section.tsx",
     list: "what the workspace spent, by model, provider, person or day",
-    how: { capped: 200, in: "apps/api/src/repos/virtual-keys.ts", proof: "limit(200)" },
+    how: { capped: 200, in: "apps/api/src/repos/virtual-keys.ts", proof: "USAGE_SLICES = 200" },
   },
   {
     file: "apps/web/src/inbox/inbox.tsx",
     list: "the inbox's own scroller around that list",
-    how: { capped: 100, in: "apps/web/src/lib/queries.ts", proof: "limit: 100" },
+    // A page, and another each time somebody asks for it.
+    how: { capped: 100, in: "apps/web/src/lib/queries.ts", proof: "INBOX_PAGE = 100" },
   },
   {
     file: "apps/web/src/code/sessions-list.tsx",
@@ -290,8 +330,26 @@ export const LIST_SURFACES = [
   },
   {
     file: "apps/web/src/code/pull-requests-panel.tsx",
-    list: "the connection's open pull requests, and one of them with its comments",
-    how: { capped: 50, in: "apps/api/src/services/pull-requests.ts", proof: "per_page=50" },
+    list: "the connection's open pull requests",
+    how: {
+      capped: 100,
+      in: "apps/web/src/code/pull-requests-panel.tsx",
+      proof: "shownRows(list.data.pull_requests, pages).rows",
+    },
+  },
+  {
+    file: "apps/web/src/code/pull-requests-panel.tsx#one",
+    list: "one of them, with its checks, its reviews and its comments",
+    how: {
+      capped: 100,
+      in: "apps/web/src/code/pull-requests-panel.tsx",
+      proof: "shownRows(pr.comments, pages).rows",
+    },
+  },
+  {
+    file: "apps/web/src/components/checklist.tsx",
+    list: "what a preflight checked, on its card and in the Git panel",
+    how: { bounded: "a project's lint, test and build, and the routes its own config names" },
   },
   {
     file: "apps/web/src/shell/agents.tsx",

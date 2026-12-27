@@ -9,9 +9,11 @@
 import { Badge, Button, SidebarSection, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
+import { AppLink } from "../components/app-link.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { agentsQuery, meQuery } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
+import { SectionNote } from "./section-note.tsx";
 
 /** What a row's state is called, and how loudly. */
 const TONE: Record<string, "success" | "warning" | "danger" | "neutral"> = {
@@ -57,46 +59,43 @@ export function AgentsSection(props: { workspaceId: string }) {
 
   return (
     <SidebarSection title={t("shell.bots.agents")}>
-      {rows.length === 0 ? (
-        <li className="px-2 py-1 text-sm text-fg-subtle">{t("shell.bots.agentsEmpty")}</li>
-      ) : (
-        rows.map((row) => (
-          <li
-            key={`${row.kind}:${row.id}`}
-            data-testid="agent-row"
-            className="flex items-center gap-2 px-2 py-1"
+      <SectionNote query={agents} count={rows.length} empty={t("shell.bots.agentsEmpty")} />
+      {rows.map((row) => (
+        <li
+          key={`${row.kind}:${row.id}`}
+          data-testid="agent-row"
+          className="flex items-center gap-2 px-2 py-1"
+        >
+          <AppLink
+            href={row.url}
+            className="flex min-w-0 flex-1 flex-col gap-0.5 hover:underline"
+            title={row.title}
           >
-            <a
-              href={row.url}
-              className="flex min-w-0 flex-1 flex-col gap-0.5 hover:underline"
-              title={row.title}
-            >
-              <span className="truncate text-sm">{row.title}</span>
-              <span className="flex items-center gap-1 text-xs text-fg-subtle">
-                <Badge tone={TONE[row.state] ?? "neutral"}>
-                  {row.state === "needs_you" && row.user_id && me.data && row.user_id !== me.data.id
-                    ? t("agents.state.waiting")
-                    : t(`agents.state.${row.state}` as "agents.state.running")}
-                </Badge>
-                <span className="truncate">
-                  {row.kind === "session"
-                    ? (row.project?.key ?? row.engine ?? "")
-                    : (row.bot?.handle ?? "")}
-                </span>
+            <span className="truncate text-sm">{row.title}</span>
+            <span className="flex items-center gap-1 text-xs text-fg-subtle">
+              <Badge tone={TONE[row.state] ?? "neutral"}>
+                {row.state === "needs_you" && row.user_id && me.data && row.user_id !== me.data.id
+                  ? t("agents.state.waiting")
+                  : t(`agents.state.${row.state}` as "agents.state.running")}
+              </Badge>
+              <span className="truncate">
+                {row.kind === "session"
+                  ? (row.project?.key ?? row.engine ?? "")
+                  : (row.bot?.handle ?? "")}
               </span>
-            </a>
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-label={t("agents.stopOne", { name: row.title })}
-              disabled={stop.isPending}
-              onClick={() => stop.mutate({ kind: row.kind, id: row.id })}
-            >
-              {t("agents.stop")}
-            </Button>
-          </li>
-        ))
-      )}
+            </span>
+          </AppLink>
+          <Button
+            size="compact"
+            variant="ghost"
+            aria-label={t("agents.stopOne", { name: row.title })}
+            disabled={stop.isPending}
+            onClick={() => stop.mutate({ kind: row.kind, id: row.id })}
+          >
+            {t("agents.stop")}
+          </Button>
+        </li>
+      ))}
       {stop.error ? (
         <li role="alert" className="px-2 py-1 text-sm text-danger">
           {stop.error instanceof RequestFailed ? stop.error.message : t("common.error")}

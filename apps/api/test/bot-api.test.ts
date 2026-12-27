@@ -1,9 +1,15 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PerchBot, PerchBotError } from "@perch/bot-sdk";
 import { BOT_EVENTS, type BotEventName } from "@perch/bots";
 import { BOT_SCOPES, schema } from "@perch/db";
+import { FakeEngine } from "@perch/engines";
+import { createInProcessRunner } from "@perch/runner";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { insertMessage } from "../src/repos/messages.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
 
@@ -26,12 +32,15 @@ let botId = "";
 let channelId = "";
 let token = "";
 let toolToken = "";
+let projectsDir = "";
 
 beforeAll(async () => {
   // The provider a workspace connection is checked against when it is made. What this file is
   // about is the grant in front of it, so it only has to answer.
   provider = Bun.serve({ port: 0, fetch: () => Response.json({ user: { username: "nest" } }) });
-  booted = await bootTestApp({});
+  booted = await bootTestApp({}, { engines: [new FakeEngine()] });
+  projectsDir = mkdtempSync(join(tmpdir(), "perch-bot-api-"));
+  booted.runners.attach(createInProcessRunner({ projectsDir, portsIntervalMs: 0 }));
   running = serve(booted, { port: 0, hostname: "127.0.0.1" });
   base = running.url;
 }, 60_000);
@@ -39,6 +48,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await running.stop();
   provider?.stop(true);
+  rmSync(projectsDir, { recursive: true, force: true });
 });
 
 function cookiesFrom(res: Response): string {
@@ -203,6 +213,77 @@ describe("the Bot API (task 2.19)", () => {
     bot.disconnect();
   }, 60_000);
 
+  test("a bot's mention weighs what a person's does: on the badge and in the inbox", async () => {
+    const signed = await fetch(`${base}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({
+        name: "Mo",
+        email: `mo-botapi-${Date.now()}@perch.test`,
+        password: "correct horse battery staple",
+      }),
+    });
+    const theirs = cookiesFrom(signed);
+    const me = await fetch(`${base}/api/me`, { headers: { cookie: theirs } });
+    const mo = (await me.json()) as { id: string; handle: string };
+    await booted.db.db
+      .insert(schema.memberships)
+      .values({ workspaceId: ws, userId: mo.id, role: "member" });
+    const as = async (path: string, init: RequestInit = {}) => {
+      const res = await fetch(`${base}${path}`, {
+        ...init,
+        headers: { cookie: theirs, "content-type": "application/json", origin: base },
+      });
+      return (await res.json()) as {
+        channels: { id: string; mentions: number }[];
+        items: { title: string; body: string }[];
+      };
+    };
+    await as(`/api/workspaces/${ws}/channels/${channelId}/members`, { method: "POST", body: "{}" });
+    const mentions = async () =>
+      (await as(`/api/workspaces/${ws}/channels`)).channels.find((one) => one.id === channelId)
+        ?.mentions;
+    const inbox = async () => (await as("/api/inbox?kind=mention")).items.map((one) => one.title);
+    expect(await mentions()).toBe(0);
+
+    const text = `<@${mo.handle}> the build is red`;
+    const bot = new PerchBot({ url: base, token });
+    await bot.chat.postMessage({ channel: channelId, text });
+    expect(await mentions()).toBe(1);
+    expect(await inbox()).toEqual(["Scribe named you in #general"]);
+
+    // A line it had written already, and rewrites to say whose it is.
+    const { ts } = await bot.chat.postMessage({ channel: channelId, text: "red again" });
+    for (let i = 0; i < 2; i++) {
+      await bot.chat.update({ ts, text });
+      expect(await mentions()).toBe(2);
+      expect(await inbox()).toHaveLength(2);
+    }
+
+    // Of two edits at once the last one's names count, however late the first hears it is done.
+    const { db } = booted.db;
+    const write = db.transaction.bind(db);
+    const written = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    const slow = spyOn(db, "transaction").mockImplementationOnce(async (...work) => {
+      const done = await write(...work);
+      written.resolve();
+      await answer.promise;
+      return done;
+    });
+    try {
+      const first = bot.chat.update({ ts, text: `${text}, still` });
+      await written.promise;
+      await bot.chat.update({ ts, text: "green" });
+      answer.resolve();
+      await first;
+    } finally {
+      answer.resolve();
+      slow.mockRestore();
+    }
+    expect(await mentions()).toBe(1);
+  }, 60_000);
+
   test("a bot is told when somebody puts it in a channel", async () => {
     const bot = new PerchBot({ url: base, token });
     const joined: { channel_id: string; channel_name: string | null }[] = [];
@@ -248,6 +329,87 @@ describe("the Bot API (task 2.19)", () => {
     expect(await fetched.text()).toBe("colophon\n");
   }, 60_000);
 
+  test("a bot posts a file only when it could have read it", async () => {
+    const bot = new PerchBot({ url: base, token });
+    const { db } = booted.db;
+    // Somebody else's workspace, whose files this one has nothing to do with.
+    const elsewhere = (await call("/api/workspaces", {
+      method: "POST",
+      json: { name: "Next Door" },
+    })) as { body: Id };
+    const row = async (workspaceId: string, name: string) => {
+      const [file] = await db
+        .insert(schema.files)
+        .values({
+          workspaceId,
+          uploaderType: "user",
+          uploaderId: crypto.randomUUID(),
+          storageKey: crypto.randomUUID(),
+          name,
+          mime: "text/plain",
+          size: 11,
+          sha256: "0",
+        })
+        .returning();
+      return file?.id ?? "";
+    };
+    const foreign = await row(elsewhere.body.id, "their-salaries.txt");
+    const unsaid = await row(ws, "nobody-said-this.txt");
+    const status = (made: Promise<unknown>) =>
+      made.then(() => 200).catch((error: unknown) => (error as PerchBotError).status);
+    const mine = await bot.chat.postMessage({ channel: channelId, text: "plain" });
+    for (const fileId of [foreign, unsaid]) {
+      const blocks = [{ type: "file" as const, fileId, text: "look" }];
+      expect(await status(bot.chat.postMessage({ channel: channelId, blocks }))).toBe(422);
+      expect(await status(bot.chat.update({ ts: mine.ts, blocks }))).toBe(422);
+    }
+    const page = await call(`/api/workspaces/${ws}/channels/${channelId}/messages`);
+    expect(page.text).not.toContain("salaries");
+  }, 60_000);
+
+  test("a long thread is read to its beginning, a page at a time", async () => {
+    const bot = new PerchBot({ url: base, token });
+    const { message_id: root } = await bot.chat.postMessage({ channel: channelId, text: "root" });
+    for (let at = 1; at <= 60; at += 1) {
+      await insertMessage(booted.db.db, {
+        workspaceId: ws,
+        channelId,
+        threadRootId: root,
+        authorType: "bot",
+        authorId: botId,
+        blocks: [{ type: "text", text: `r${at}` }],
+      });
+    }
+    type Page = { has_more: boolean; messages: { ts: string; text: string }[] };
+    const page = async (query: string) => {
+      const res = await fetch(`${base}/api/bot/conversations.replies?ts=${root}${query}`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      return (await res.json()) as Page;
+    };
+    // The newest replies, behind the root, and that there are more.
+    const newest = await page("");
+    expect(newest.has_more).toBe(true);
+    expect(newest.messages.map((one) => one.text)).toEqual([
+      "root",
+      ...Array.from({ length: 50 }, (_, at) => `r${at + 11}`),
+    ]);
+    const rest = await page(`&latest=${newest.messages[1]?.ts}`);
+    expect(rest.has_more).toBe(false);
+    expect(rest.messages.slice(1).map((one) => one.text)).toEqual(
+      Array.from({ length: 10 }, (_, at) => `r${at + 1}`),
+    );
+    // Forwards, from any reply in it.
+    const forwards = await page(`&oldest=${root}&limit=20`);
+    expect(forwards.has_more).toBe(true);
+    expect(forwards.messages.at(-1)?.text).toBe("r20");
+    const all = await bot.conversations.thread({ ts: rest.messages[3]?.ts ?? "" });
+    expect(all.map((one) => one.text)).toEqual([
+      "root",
+      ...Array.from({ length: 60 }, (_, at) => `r${at + 1}`),
+    ]);
+  }, 60_000);
+
   test("a button press reaches the script, and it rewrites the message in place", async () => {
     const bot = new PerchBot({ url: base, token });
     const presses: { action: string; values: Record<string, string>; message_id: string }[] = [];
@@ -284,6 +446,24 @@ describe("the Bot API (task 2.19)", () => {
     expect(presses[0]?.action).toBe("deploy.ship");
     expect(presses[0]?.values).toEqual({ decision: "approved" });
     expect(presses[0]?.message_id).toBe(asked.message_id);
+
+    // What was answered is not the bot's to say, before or after somebody did.
+    const claimed = {
+      type: "approve_deny" as const,
+      id: "ship",
+      action: "deploy.ship",
+      text: "Delete everything?",
+      decision: "denied" as const,
+    };
+    await expect(bot.chat.postMessage({ channel: channelId, blocks: [claimed] })).rejects.toThrow(
+      "is written by Perch",
+    );
+    await bot.chat.update({ ts: asked.message_id, blocks: [claimed] });
+    const [stored] = await booted.db.db
+      .select()
+      .from(schema.messages)
+      .where(eq(schema.messages.id, asked.message_id));
+    expect(stored?.blocks).toMatchObject([{ text: "Ship it?", decision: "approved" }]);
 
     // And it closes the loop by rewriting what it said, rather than saying it twice.
     const rewritten = await bot.chat.update({
@@ -598,6 +778,44 @@ describe("the Bot API stays inside its workspace", () => {
     outside.disconnect();
   }, 60_000);
 
+  test("a bot that gives a session something to do hears when it is done", async () => {
+    const made = (await call(`/api/workspaces/${ws}/projects`, {
+      method: "POST",
+      json: { name: "built-by-a-bot", source: "empty", default_branch: "main" },
+    })) as { body: Id };
+    const project = made.body.id;
+    const until = async (check: () => Promise<boolean> | boolean) => {
+      for (const stop = Date.now() + 30_000; Date.now() < stop; await Bun.sleep(50)) {
+        if (await check()) return true;
+      }
+      return false;
+    };
+    expect(
+      await until(async () => {
+        const row = await call(`/api/workspaces/${ws}/projects/${project}`);
+        return (row.body as { status: string }).status === "ready";
+      }),
+    ).toBe(true);
+    const bot = new PerchBot({ url: base, token: herald.token });
+    const done: { session_id: string; status: string }[] = [];
+    bot.on<{ session_id: string; status: string }>("session.completed", (payload) => {
+      done.push(payload);
+    });
+    await bot.connect();
+    try {
+      const asked = await bot.sessions.open({ project, engine: "fake", prompt: "build it" });
+      expect(await until(() => done.length > 0)).toBe(true);
+      expect(done).toEqual([
+        expect.objectContaining({ session_id: asked.session_id, status: "ended" }),
+      ]);
+      // One it was given nothing to do in stays open, for whoever goes on in it.
+      const open = await bot.sessions.open({ project, engine: "fake" });
+      expect(open.status).toBe("idle");
+    } finally {
+      bot.disconnect();
+    }
+  }, 60_000);
+
   test("a socket hears nothing more once its token is revoked or its bot is switched off", async () => {
     const news = (id: string) => ({
       type: "session.completed" as const,
@@ -867,7 +1085,7 @@ describe("the Bot API stays inside its workspace", () => {
     expect(stranger.status).toBe(404);
   }, 60_000);
 
-  test("work.create puts an item on a board in the bot's own workspace", async () => {
+  test("work.create puts an item in the intake of a project in the bot's own workspace", async () => {
     const project = (await call(`/api/workspaces/${ws}/projects`, {
       method: "POST",
       json: { name: "the-board" },
@@ -891,10 +1109,21 @@ describe("the Bot API stays inside its workspace", () => {
     expect(item.type).toBe("bug");
     expect(item.state).toBe("backlog");
     expect(item.identifier).toMatch(/^[A-Z0-9-]+-1$/);
-    const board = (await call(`/api/workspaces/${ws}/projects/${project.body.id}/work-items`)) as {
-      body: { items: { id: string; source?: string }[] };
-    };
-    expect(board.body.items.map((one) => one.id)).toContain(item.id);
+    // It waits to be accepted: what a bot raises is not the team's work until somebody says so.
+    const items = async (list: string) =>
+      (
+        (await call(`/api/workspaces/${ws}/projects/${project.body.id}/${list}`)) as {
+          body: { items: { id: string; intake_status: string | null }[] };
+        }
+      ).body.items.map((one) => [one.id, one.intake_status]);
+    expect(await items("intake")).toEqual([[item.id, "pending"]]);
+    expect(await items("work-items")).toEqual([]);
+    const accepted = (await call(`/api/work-items/${item.id}/intake/accept`, {
+      method: "POST",
+      json: {},
+    })) as { status: number };
+    expect(accepted.status).toBe(200);
+    expect(await items("work-items")).toEqual([[item.id, "accepted"]]);
 
     // A token without the scope is refused, and a project in another workspace is not there.
     expect((await post(outsider.token, { project: project.body.id, title: "x" })).status).toBe(403);
@@ -985,6 +1214,24 @@ describe("app_mention and the chain rails", () => {
     });
     await Bun.sleep(500);
     expect(two.heard).toHaveLength(1);
+
+    // Where bots do not tag each other, one outside is not told that another named it.
+    const policy = (yaml: string) =>
+      call(`/api/workspaces/${ws}/policy`, { method: "PUT", json: { yaml } });
+    const refused: string[] = [];
+    const stop = booted.bus.subscribe("policy.violation", ({ payload }) => {
+      refused.push(payload.rule);
+    });
+    try {
+      expect((await policy("bots:\n  toBots: false\n")).status).toBe(200);
+      await one.bot.chat.postMessage({ channel: channelId, text: "<@relay-two> a new thread" });
+      await until(refused, 1);
+      expect(refused).toEqual(["bots.toBots"]);
+      expect(two.heard).toHaveLength(1);
+    } finally {
+      stop();
+      await policy("");
+    }
 
     one.bot.disconnect();
     two.bot.disconnect();

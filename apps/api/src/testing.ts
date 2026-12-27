@@ -1,7 +1,9 @@
 /**
  * Test wiring: a booted app on an in-memory PGlite with a silent logger and a throwaway master key.
  */
+import { type CodingSessionStatus, type Db, schema } from "@perch/db";
 import { generateMasterKey } from "@perch/vault";
+import { eq, type SQLWrapper, sql } from "drizzle-orm";
 import { type Booted, type BootOptions, boot } from "./boot.ts";
 import { loadEnv } from "./env.ts";
 import { silentLogger } from "./logging.ts";
@@ -24,6 +26,8 @@ export async function bootTestApp(
     runnerChannel?: BootOptions["runnerChannel"];
     engines?: BootOptions["engines"];
     sessions?: BootOptions["sessions"];
+    /** For a test that reads what would have been logged; silent otherwise. */
+    log?: BootOptions["log"];
   } = {},
 ): Promise<Booted> {
   const env = loadEnv({
@@ -35,7 +39,7 @@ export async function bootTestApp(
   });
   const booted = await boot({
     env,
-    log: silentLogger(),
+    log: options.log ?? silentLogger(),
     runnerChannel: options.runnerChannel,
     ...(options.engines ? { engines: options.engines } : {}),
     ...(options.sessions ? { sessions: options.sessions } : {}),
@@ -52,4 +56,29 @@ export async function bootTestApp(
     );
   }
   return booted;
+}
+
+type PlanNode = { [field: string]: unknown; Plans?: PlanNode[] };
+
+/** How Postgres runs a query: every step of its plan, outermost first, with what it really read. */
+export async function planOf(db: Db, query: SQLWrapper): Promise<PlanNode[]> {
+  const result = await db.execute(sql`explain (analyze, format json) ${query}`);
+  const rows = (
+    Array.isArray(result) ? result : ((result as { rows?: unknown[] }).rows ?? [])
+  ) as Array<{ "QUERY PLAN": Array<{ Plan: PlanNode }> }>;
+  const walk = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(walk)];
+  return (rows[0]?.["QUERY PLAN"] ?? []).flatMap((one) => walk(one.Plan));
+}
+
+/** Puts a session's row in a state, whatever it was in: what a test starts from, and no move of its life. */
+export async function sessionIs(
+  db: Db,
+  id: string,
+  status: CodingSessionStatus,
+  statusMessage: string | null = null,
+): Promise<void> {
+  await db
+    .update(schema.codingSessions)
+    .set({ status, statusMessage })
+    .where(eq(schema.codingSessions.id, id));
 }

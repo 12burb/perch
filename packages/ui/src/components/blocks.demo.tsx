@@ -42,13 +42,14 @@ const START: ChatBlock[] = [
 export function AskedOfDemo(props: { viewerId: string }) {
   const [acted, setActed] = useState("");
   return (
-    <main className="flex flex-col gap-2 bg-canvas p-4 text-fg">
+    <main className="flex flex-col gap-2 bg-base p-4 text-fg">
       <h1 className="text-lg font-semibold">Blocks</h1>
       <BlockRenderer
         block={{
           type: "approve_deny",
           id: "b-asked",
           text: "Dawn wants to edit notes.txt",
+          detail: `{\n  "path": "notes.txt",\n  "text": "**not bold**"\n}`,
           action: "session.permission",
           only: { id: "ada", name: "Ada" },
         }}
@@ -89,7 +90,7 @@ export function BlocksDemo(props: { readOnly?: boolean }) {
   };
 
   return (
-    <main className="flex flex-col gap-2 bg-canvas p-4 text-fg">
+    <main className="flex flex-col gap-2 bg-base p-4 text-fg">
       <h1 className="text-lg font-semibold">Blocks</h1>
       {blocks.map((block) => (
         <BlockRenderer

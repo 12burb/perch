@@ -23,7 +23,7 @@ jobs:
   check:
     name: Biome, typecheck, unit tests, SDK drift
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     services:
       postgres:
         image: pgvector/pgvector:0.8.6-pg16
@@ -50,6 +50,7 @@ jobs:
       # The fs.search acceptance benchmark (task 1.5) runs on ripgrep, the runner image's engine.
       - run: sudo apt-get update && sudo apt-get install -y ripgrep
       - run: bun run lint
+      - run: bun run workflows
       - run: bun run typecheck
       - name: Unit tests (PGlite in memory and the Postgres service)
         run: bun run test
@@ -57,6 +58,9 @@ jobs:
           PERCH_TEST_DATABASE_URL: postgres://perch:perch@localhost:5432/perch_test
       - name: SDK drift (openapi.json and the generated client are committed)
         run: bun run sdk:generate && git diff --exit-code -- packages/api-client
+      # What the release attaches is generated from the same document, by another tool.
+      - name: The Python SDK is generated, installs and loads
+        run: bun scripts/build-python-sdk.ts --version 0.0.0
 
   e2e:
     name: Playwright, component tests, axe, perf budgets
@@ -100,7 +104,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 5
       - name: The launch bar (task 4.13) — the legs this job measured
-        run: bun scripts/launch-bar.ts --from test-results/launch-bar.json
+        run: bun scripts/launch-bar.ts --from test-results/launch-bar.json --require first-agent-pr
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
@@ -136,8 +140,17 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install ripgrep
       - run: bun run --filter @perch/web build
-      - name: perch dev, doctor, backup, restore, and the compiled binary
+      - name: perch dev, doctor, backup, restore, the compiled binary, and the installer for this system
         run: bun test apps/cli apps/runner
+      # What keeps the members of a hosted runner out of each other's files switches uids for real, so
+      # it needs root, and everywhere else it is skipped (ADR-0171).
+      - name: Members kept apart, as root
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y tmux
+          # The other uids have to reach Bun and the checkout, which are both in this one's home.
+          chmod o+x "$HOME"
+          sudo env "PATH=$PATH" PERCH_REQUIRE_ROOT=1 bun test apps/runner/test/identity.test.ts
       - name: Desktop prerequisites (WebKitGTK, libxdo, xvfb)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0 libxdo3 xvfb
@@ -239,7 +252,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The release builds arm64 under emulation and runs none of it; here it is started and used.
+        # Each architecture on a machine of its own kind, as the release builds them (ADR-0195).
         os: [ubuntu-latest, ubuntu-24.04-arm]
     env:
       IMAGE: ghcr.io/12burb/perch:ci
@@ -354,7 +367,14 @@ jobs:
         run: |
           # The launch bar's clock for this leg starts here (task 4.13).
           echo "COMPOSE_STARTED_AT=$(date +%s000)" >> "$GITHUB_ENV"
-          docker compose up -d caddy api postgres supervisor
+          # Some of GitHub's machines run a proxy of their own on 127.0.0.2:443, and then nothing can have
+          # 443 on every address. The ports are the compose file's own, on 127.0.0.1.
+          ports=$(docker compose config --format json | jq -c '[.services.caddy.ports[] | .host_ip = "127.0.0.1"]')
+          printf 'services:\n  caddy:\n    ports: !override %s\n' "$ports" > docker-compose.override.yml
+          docker compose up -d caddy api postgres supervisor || {
+            sudo ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 )'
+            exit 1
+          }
           for i in $(seq 1 60); do
             if curl -fsS http://localhost/api/health >/dev/null; then break; fi
             sleep 3
@@ -384,7 +404,7 @@ jobs:
           docker compose exec -T postgres psql -U perch -d perch -c "create database perch_restore"
           docker compose exec -T \
             -e DATABASE_URL="postgres://perch:$password@postgres:5432/perch_restore" \
-            api bun apps/api/src/index.ts restore "/data/backups/$id"
+            api bun apps/api/src/index.ts restore "/data/backups/$id" --without-projects
           workspaces=$(docker compose exec -T postgres psql -U perch -d perch_restore -tAc "select count(*) from workspaces")
           users=$(docker compose exec -T postgres psql -U perch -d perch_restore -tAc "select count(*) from users")
           echo "restored $workspaces workspaces and $users users into an empty database"
@@ -403,6 +423,15 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ghcr.io/12burb/perch-api:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          trivyignores: .trivyignore.yaml
+      - name: Trivy (caddy, the one that faces the network)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ghcr.io/12burb/perch-caddy:ci
           format: table
           exit-code: "1"
           ignore-unfixed: true

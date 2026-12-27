@@ -18,6 +18,8 @@ import {
   modelProfilesQuery,
   providersQuery,
 } from "../lib/queries.ts";
+import { useConfirm } from "./confirm.tsx";
+import { Loaded } from "./loaded.tsx";
 
 function message(err: unknown): string {
   return err instanceof RequestFailed ? err.message : t("common.error");
@@ -56,17 +58,21 @@ export function BrainsSection(props: { workspaceId: string; canAdmin: boolean })
         </h2>
         <p className="max-w-prose text-sm text-fg-muted">{t("brains.hint")}</p>
       </div>
-      <CredentialList
-        workspaceId={props.workspaceId}
-        canAdmin={props.canAdmin}
-        rows={credentials.data ?? []}
-      />
-      <AddCredential
-        workspaceId={props.workspaceId}
-        canAdmin={props.canAdmin}
-        providers={providers.data?.providers ?? []}
-        ollama={providers.data?.ollama ?? null}
-      />
+      <Loaded query={credentials}>
+        {(rows) => (
+          <CredentialList workspaceId={props.workspaceId} canAdmin={props.canAdmin} rows={rows} />
+        )}
+      </Loaded>
+      <Loaded query={providers}>
+        {({ providers, ollama }) => (
+          <AddCredential
+            workspaceId={props.workspaceId}
+            canAdmin={props.canAdmin}
+            providers={providers}
+            ollama={ollama}
+          />
+        )}
+      </Loaded>
       <ProfileList
         workspaceId={props.workspaceId}
         canAdmin={props.canAdmin}
@@ -92,7 +98,12 @@ function CredentialList(props: { workspaceId: string; canAdmin: boolean; rows: C
       setTested((seen) => ({ ...seen, [row.id]: t("brains.tested", { count: models.length }) }));
       void invalidate();
     },
-    onError: (err) => setError(message(err)),
+    onError: (err, row) => {
+      setError(message(err));
+      // What it said the last time is over, and the api may have marked the row.
+      setTested(({ [row.id]: _over, ...others }) => others);
+      void invalidate();
+    },
   });
   const remove = useMutation({
     mutationFn: async (row: CredentialRow) =>
@@ -111,6 +122,7 @@ function CredentialList(props: { workspaceId: string; canAdmin: boolean; rows: C
     },
     onError: (err) => setError(message(err)),
   });
+  const { ask, question } = useConfirm();
   if (props.rows.length === 0) {
     return <EmptyState title={t("brains.credentials")} hint={t("brains.credentialsEmpty")} />;
   }
@@ -154,7 +166,14 @@ function CredentialList(props: { workspaceId: string; canAdmin: boolean; rows: C
                 <Button
                   size="sm"
                   variant="danger"
-                  onClick={() => remove.mutate(row)}
+                  onClick={() =>
+                    ask({
+                      title: t("brains.removeTitle", { label: row.label }),
+                      words: t("brains.removeWords"),
+                      action: t("settings.removeShort"),
+                      onConfirm: () => remove.mutate(row),
+                    })
+                  }
                   disabled={remove.isPending}
                   aria-label={t("brains.remove", { label: row.label })}
                 >
@@ -165,6 +184,7 @@ function CredentialList(props: { workspaceId: string; canAdmin: boolean; rows: C
           </li>
         ))}
       </ul>
+      {question}
     </div>
   );
 }
@@ -198,9 +218,10 @@ function AddCredential(props: {
           body,
         }),
       ),
-    onSuccess: async () => {
+    // Not waited for: the form is emptied after this, and by then somebody may be typing the next.
+    onSuccess: () => {
       setError(null);
-      await queryClient.invalidateQueries({ queryKey: ["workspace", props.workspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ["workspace", props.workspaceId] });
     },
     onError: (err) => setError(message(err)),
   });
@@ -264,13 +285,21 @@ function AddCredential(props: {
       <Field id={`${formId}-label`} label={t("brains.label")}>
         {(control) => <Input {...control} name="label" required maxLength={120} />}
       </Field>
-      {wantsKey ? (
-        <Field id={`${formId}-secret`} label={t("brains.secret")}>
-          {(control) => (
-            <Input {...control} name="secret" type="password" required autoComplete="off" />
-          )}
-        </Field>
-      ) : null}
+      <Field
+        id={`${formId}-secret`}
+        label={t(wantsKey ? "brains.secret" : "brains.secretOptional")}
+        {...(wantsKey ? {} : { hint: t("brains.secretOptionalHint") })}
+      >
+        {(control) => (
+          <Input
+            {...control}
+            name="secret"
+            type="password"
+            required={wantsKey}
+            autoComplete="off"
+          />
+        )}
+      </Field>
       <Field id={`${formId}-base`} label={t("brains.baseUrl")} hint={chosen?.base_url || undefined}>
         {(control) => (
           <Input
@@ -362,6 +391,7 @@ function ProfileList(props: {
     onSuccess: () => void invalidate(),
     onError: (err) => setError(message(err)),
   });
+  const { ask, question } = useConfirm();
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -390,7 +420,9 @@ function ProfileList(props: {
         </p>
       ) : null}
       {rows.length === 0 ? (
-        <EmptyState title={t("brains.profiles")} hint={t("brains.profilesEmpty")} />
+        <Loaded query={profiles}>
+          {() => <EmptyState title={t("brains.profiles")} hint={t("brains.profilesEmpty")} />}
+        </Loaded>
       ) : (
         <ul className="flex flex-col gap-2">
           {rows.map((row) => (
@@ -400,6 +432,9 @@ function ProfileList(props: {
             >
               <span className="font-medium">{row.name}</span>
               <span className="text-sm text-fg-muted">{row.model_id}</span>
+              {row.credential_removed ? (
+                <Badge tone="danger">{t("brains.credentialRemoved")}</Badge>
+              ) : null}
               {row.default_for ? (
                 <Badge tone="accent">
                   {t("brains.isDefault", { what: t(DEFAULT_LABELS[row.default_for]) })}
@@ -423,7 +458,14 @@ function ProfileList(props: {
                   <Button
                     size="sm"
                     variant="danger"
-                    onClick={() => remove.mutate(row.id)}
+                    onClick={() =>
+                      ask({
+                        title: t("brains.removeProfileTitle", { name: row.name }),
+                        words: t("brains.removeProfileWords"),
+                        action: t("settings.removeShort"),
+                        onConfirm: () => remove.mutate(row.id),
+                      })
+                    }
                     aria-label={t("brains.removeProfile", { name: row.name })}
                   >
                     {t("settings.removeShort")}
@@ -434,6 +476,7 @@ function ProfileList(props: {
           ))}
         </ul>
       )}
+      {question}
       {props.canAdmin ? (
         <form
           onSubmit={onSubmit}

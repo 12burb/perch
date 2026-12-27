@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
+import { PerchBot } from "../packages/bot-sdk/src/index.ts";
 import { createWorkspace, signUp, uniqueEmail } from "./helpers.ts";
+import { serveVite, stopVite } from "./vite.ts";
 
 /**
  * Phase 3's exit criterion, as one spec (task 3.23; spec §2 "Phase 3 … Exit"):
@@ -70,6 +72,8 @@ async function api<T>(
     { method, path, body },
   );
 }
+
+test.afterEach(stopVite);
 
 test("the loop: a mention ships a pull request, three agents share a repo, and nothing ships unseen", async ({
   page,
@@ -246,15 +250,6 @@ test("the loop: a mention ships a pull request, three agents share a repo, and n
           triggers: [{ on: "mention" }],
         },
       });
-      await patch(kimi, {
-        spec: {
-          persona: "You say what the data says.",
-          brain: { profile: "Aviary brain" },
-          triggers: [{ on: "mention" }],
-          tools: [],
-          mcp: [{ connection: input.supabaseConnection }],
-        },
-      });
       await install(dawn);
       await install(kimi);
       return { dawn, kimi, how, handles: listed.map((one) => one.handle).join(",") };
@@ -263,7 +258,6 @@ test("the loop: a mention ships a pull request, three agents share a repo, and n
       ws: ids.workspaceId,
       ship: ids.ship,
       githubConnection: ids.githubConnection,
-      supabaseConnection: ids.supabaseConnection,
     },
   );
   expect(bots.dawn, `${bots.how}: ${bots.handles}`).not.toBe("");
@@ -291,7 +285,12 @@ test("the loop: a mention ships a pull request, three agents share a repo, and n
   await expect(permission).toBeVisible({ timeout: 120_000 });
   await expect(permission).toContainText("Dawn wants to");
   await sweep(page, "a thread with a session card");
-  await permission.getByRole("button", { name: "Approve" }).click();
+  // This repository's own settings let edits run unattended, so nobody is waited for, and the card
+  // says that it was answered and how. One that waits for a person is pressed in
+  // interactive-blocks.e2e.ts, and in agent-bots.test.ts of the api.
+  await expect(permission).toContainText("Approved", { timeout: 60_000 });
+  await expect(permission).toContainText("Project settings");
+  await expect(permission.getByRole("button")).toHaveCount(0);
 
   // And the end of it: what changed, and the pull request it became.
   const diff = thread.getByTestId("diff-card");
@@ -475,6 +474,35 @@ test("the loop: a mention ships a pull request, three agents share a repo, and n
   );
   expect([200, 201]).toContain(granted.status);
 
+  // Kimi joins through the Bot API, so it is a process of its own that answers, and Perch never does
+  // in its place: here that process is this one, with a token and nothing else.
+  const minted = await api<{ token: string }>(
+    page,
+    "POST",
+    `/api/workspaces/${ids.workspaceId}/bots/${bots.kimi}/tokens`,
+    { name: "e2e", scopes: ["chat:read", "chat:write", "tools:call"] },
+  );
+  expect(minted.status).toBe(201);
+  const failed: unknown[] = [];
+  const kimi = new PerchBot({
+    // Node does not look names under `localhost` up the way a browser does.
+    url: `http://127.0.0.1:${new URL(page.url()).port}`,
+    token: minted.body.token,
+    onError: (error) => failed.push(error),
+  });
+  kimi.on<{ channel_id: string; root_id: string }>("app_mention", async (mention) => {
+    const { result } = await kimi.tools.call({
+      connection_id: ids.supabaseConnection,
+      tool: "list_tables",
+    });
+    await kimi.chat.postMessage({
+      channel: mention.channel_id,
+      thread_ts: mention.root_id,
+      text: `What the database says: ${JSON.stringify(result)}`,
+    });
+  });
+  await kimi.connect();
+
   await composer.fill("@kimi what tables are in the database?");
   await composer.press("Enter");
   const askedKimi = flow.getByTestId("message").filter({ hasText: "what tables are in the" });
@@ -485,10 +513,13 @@ test("the loop: a mention ships a pull request, three agents share a repo, and n
     timeout: 180_000,
   });
   await expect(thread.getByTestId("message").last()).toContainText("birds", { timeout: 60_000 });
+  kimi.disconnect();
+  expect(failed).toEqual([]);
   // The Supabase token did the reading and is in none of the page.
   expect(await page.content()).not.toContain(stand.supabase.token);
 
   // ------------------------------- the agent looks at its own change before it ships it (3.21)
+  await serveVite(page, slug, ids.projectId);
   const looked = await page.evaluate(
     async (input) => {
       const write = async (content: unknown) => {

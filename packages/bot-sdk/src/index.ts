@@ -170,6 +170,9 @@ export class PerchBotError extends Error {
   }
 }
 
+/** Before every message there is: ids are in the order they were made. */
+const ZERO_ID = "00000000-0000-0000-0000-000000000000";
+
 export class PerchBot {
   private readonly base: string;
   private readonly token: string;
@@ -216,8 +219,25 @@ export class PerchBot {
       limit?: number;
     }): Promise<BotHistoryMessage[]> =>
       (await this.get<{ messages: BotHistoryMessage[] }>("conversations.history", input)).messages,
+    /** The message a thread began with, then its newest replies: `limit` of them, 50 unless said. */
     replies: async (input: { ts: string; limit?: number }): Promise<BotHistoryMessage[]> =>
       (await this.get<{ messages: BotHistoryMessage[] }>("conversations.replies", input)).messages,
+    /** The whole thread, oldest first: a call for every 200 replies. */
+    thread: async (input: { ts: string }): Promise<BotHistoryMessage[]> => {
+      const all: BotHistoryMessage[] = [];
+      for (let oldest = ZERO_ID; ; ) {
+        const page = await this.get<{ messages: BotHistoryMessage[]; has_more?: boolean }>(
+          "conversations.replies",
+          { ts: input.ts, oldest, limit: 200 },
+        );
+        const [root, ...replies] = page.messages;
+        if (root && all.length === 0) all.push(root);
+        all.push(...replies);
+        const last = replies.at(-1);
+        if (!page.has_more || !last) return all;
+        oldest = last.ts;
+      }
+    },
   };
 
   /** Spec §7.3's `files.upload`. The bytes go up as multipart, like any other upload. */
@@ -250,7 +270,7 @@ export class PerchBot {
       this.post<{ session_id: string; status: string }>("sessions.open", input),
   };
 
-  /** Spec §7.3's `work.create`: an item on a project's board, made by this bot. */
+  /** Spec §7.3's `work.create`: an item in a project's intake, on its board once somebody accepts it. */
   readonly work = {
     create: (input: {
       project: string;

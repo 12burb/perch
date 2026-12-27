@@ -10,6 +10,7 @@ AI coding agents on your own server.
 | [`spec/KICKOFF.md`](spec/KICKOFF.md) | Kickoff prompts for agent sessions |
 | [`dependencies.md`](dependencies.md) | Resolved and pinned package versions (task 0.3) |
 | [`install.md`](install.md) | Installing Perch: the one-liners, what is checked before anything is written, package managers, `perch upgrade` |
+| [`upgrading.md`](upgrading.md) | From 0.4 to 0.5: what to do on your own computer, in a container, on a team instance, and in Settings |
 | [`docker.md`](docker.md) | Perch in one container: `docker run`, your models, your data, upgrades, who can get in |
 | [`deploy.md`](deploy.md) | Team mode with docker compose: `perch init`, the images, the setup wizard |
 | [`ci.md`](ci.md) | The pull-request pipeline, the release workflow, the perf budgets |
@@ -30,8 +31,8 @@ AI coding agents on your own server.
 | [`reliability.md`](reliability.md) | The reliability bar: a hundred sessions at once, an upgrade with no data loss, a runner killed mid-turn |
 | [`launch.md`](launch.md) | The launch bar: the stranger's two ways in, and ten minutes to the first agent pull request |
 | [`accessibility.md`](accessibility.md) | The accessibility bar: axe on every screen, keyboard-only flows, focus and live regions |
-| [`inspector.md`](inspector.md) | The inspector: the dev plugins, the injected client, context chips, screenshots |
-| [`chat.md`](chat.md) | Chat: channels, who can see them, joining and leaving, archiving, unread |
+| [`inspector.md`](inspector.md) | The inspector: the dev plugins and how to install them, the injected client, context chips, screenshots |
+| [`chat.md`](chat.md) | Chat: channels, direct messages, who can see them, unread, Later and pins, files, push, search |
 | [`bot-api.md`](bot-api.md) | The Bot API: a token, the Slack-shaped endpoints, socket mode, and `perch-bot-sdk` |
 | [`git.md`](git.md) | The Git panel: what changed, a written message, branch, push, open a PR |
 | [`inbox.md`](inbox.md) | The inbox: what needs you, where it comes from, and approving from a phone |

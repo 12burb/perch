@@ -358,7 +358,7 @@ describe("sessions api (task 1.8)", () => {
     expect(busy.status).toBe(409);
     const cancelled = await call(`/api/sessions/${id}/cancel`, cookie, { method: "POST" });
     expect(cancelled).toEqual({ status: 200, body: { cancelled: true } });
-    await untilStatus(cookie, id, "idle");
+    await untilStatus(cookie, id, "stopped");
     const events = (await call(`/api/sessions/${id}/events`, cookie)) as { body: EventsBody };
     expect(events.body.events.map((e) => e.event.type)).toEqual([
       "turn",
@@ -425,12 +425,11 @@ describe("sessions api (task 1.8)", () => {
     } finally {
       fake.cancel = reach;
     }
-    const stopped = await untilStatus(cookie, id, "error");
-    expect(stopped.status_message).toContain("could not be reached");
+    await untilStatus(cookie, id, "stopped");
     // The round nobody could reach ends after all: it is not this session's any more.
     await fake.cancel(id);
     await Bun.sleep(100);
-    expect((await booted.sessions.get(id))?.status).toBe("error");
+    expect((await booted.sessions.get(id))?.status).toBe("stopped");
     const again = await call(`/api/sessions/${id}/turns`, cookie, {
       method: "POST",
       json: { text: "back" },

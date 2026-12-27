@@ -16,7 +16,9 @@ const contentSchema = z.union([
   z.array(
     z.union([
       z.object({ type: z.literal("text"), text: z.string() }),
-      // An image or an audio part from a client Perch cannot serve yet is named, not guessed at.
+      // What a client replays of an answer that was declined.
+      z.object({ type: z.literal("refusal"), refusal: z.string() }),
+      // An image or an audio part is let in here so that `unsupported` can name it.
       z.object({ type: z.string() }).passthrough(),
     ]),
   ),
@@ -42,6 +44,9 @@ export const chatRequestSchema = z
     max_tokens: z.number().int().min(1).max(200_000).optional(),
     max_completion_tokens: z.number().int().min(1).max(200_000).optional(),
     stop: z.union([z.string(), z.array(z.string()).max(4)]).optional(),
+    /** How many answers, and in what form: `unsupported` says which of these Perch can do. */
+    n: z.number().int().min(1).max(128).nullish(),
+    response_format: z.object({ type: z.string() }).passthrough().nullish(),
     /** Accepted and ignored: who the caller is, for their own accounting. */
     user: z.string().max(200).optional(),
   })
@@ -60,13 +65,49 @@ export const embeddingsRequestSchema = z
 
 export type EmbeddingsRequest = z.infer<typeof embeddingsRequestSchema>;
 
+type Content = z.infer<typeof contentSchema> | null | undefined;
+
+/** The words in one part of a message, or null when it is not made of words. */
+function wordsOf(part: Exclude<Content, string | null | undefined>[number]): string | null {
+  if (part.type === "text" && "text" in part && typeof part.text === "string") return part.text;
+  if (part.type === "refusal" && "refusal" in part && typeof part.refusal === "string") {
+    return part.refusal;
+  }
+  return null;
+}
+
 /** The text of one message, whichever shape it arrived in. */
-function textOf(content: z.infer<typeof contentSchema> | null | undefined): string {
+function textOf(content: Content): string {
   if (typeof content === "string") return content;
-  if (!content) return "";
-  return content
-    .map((part) => ("text" in part && typeof part.text === "string" ? part.text : ""))
-    .join("");
+  return (content ?? []).map((part) => wordsOf(part) ?? "").join("");
+}
+
+/**
+ * The first thing in a request that Perch cannot pass on and that would change the answer if it
+ * were left out: a picture the model would never see, a form it would not be told about. The caller
+ * is told which, because an answer made without it looks like any other.
+ */
+export function unsupported(request: ChatRequest): { param: string; message: string } | null {
+  for (const [at, one] of request.messages.entries()) {
+    if (!one.content || typeof one.content === "string") continue;
+    const index = one.content.findIndex((part) => wordsOf(part) === null);
+    if (index === -1) continue;
+    return {
+      param: `messages[${at}].content[${index}]`,
+      message: `Perch passes on text only, and this part is ${one.content[index]?.type}`,
+    };
+  }
+  const format = request.response_format?.type;
+  if (format && format !== "text") {
+    return {
+      param: "response_format",
+      message: `Perch answers in text; it cannot ask a model for ${format} yet`,
+    };
+  }
+  if (request.n && request.n > 1) {
+    return { param: "n", message: "Perch gives one answer to a request; ask again for another" };
+  }
+  return null;
 }
 
 /**
@@ -111,7 +152,32 @@ export function toSettings(request: ChatRequest): {
   };
 }
 
-export type CompletionUsage = { input: number; output: number; cached?: number };
+export type CompletionUsage = {
+  input: number;
+  output: number;
+  cached?: number;
+  /** Whether this is Perch's estimate, because the provider did not say. */
+  estimated?: boolean;
+};
+
+/** `usage`, in OpenAI's words, with one of Perch's own where it had to guess. */
+function usageBody(usage: CompletionUsage): Record<string, unknown> {
+  return {
+    prompt_tokens: usage.input,
+    completion_tokens: usage.output,
+    total_tokens: usage.input + usage.output,
+    ...(usage.cached ? { prompt_tokens_details: { cached_tokens: usage.cached } } : {}),
+    ...(usage.estimated ? { estimated: true } : {}),
+  };
+}
+
+export type FinishReason = "stop" | "length" | "content_filter";
+
+/** Why an answer ended, from the AI SDK's word for it to OpenAI's. */
+export function finishOf(reason: string): FinishReason {
+  if (reason === "length") return "length";
+  return reason === "content-filter" ? "content_filter" : "stop";
+}
 
 /** An id in OpenAI's shape, because clients log it and some of them parse the prefix. */
 export function completionId(): string {
@@ -124,7 +190,7 @@ export function completionBody(input: {
   model: string;
   text: string;
   usage: CompletionUsage;
-  finish?: "stop" | "length" | "content_filter";
+  finish?: FinishReason;
   created?: number;
 }): Record<string, unknown> {
   return {
@@ -140,14 +206,7 @@ export function completionBody(input: {
         finish_reason: input.finish ?? "stop",
       },
     ],
-    usage: {
-      prompt_tokens: input.usage.input,
-      completion_tokens: input.usage.output,
-      total_tokens: input.usage.input + input.usage.output,
-      ...(input.usage.cached
-        ? { prompt_tokens_details: { cached_tokens: input.usage.cached } }
-        : {}),
-    },
+    usage: usageBody(input.usage),
   };
 }
 
@@ -157,7 +216,7 @@ export function chunkBody(input: {
   model: string;
   delta?: string;
   role?: "assistant";
-  finish?: "stop" | "length" | "content_filter" | null;
+  finish?: FinishReason | null;
   usage?: CompletionUsage;
   created?: number;
 }): Record<string, unknown> {
@@ -177,15 +236,7 @@ export function chunkBody(input: {
         finish_reason: input.finish ?? null,
       },
     ],
-    ...(input.usage
-      ? {
-          usage: {
-            prompt_tokens: input.usage.input,
-            completion_tokens: input.usage.output,
-            total_tokens: input.usage.input + input.usage.output,
-          },
-        }
-      : {}),
+    ...(input.usage ? { usage: usageBody(input.usage) } : {}),
   };
 }
 
@@ -198,7 +249,7 @@ export function sse(body: Record<string, unknown> | "[DONE]"): string {
 export function embeddingsBody(input: {
   model: string;
   vectors: readonly (readonly number[])[];
-  usage: { input: number };
+  usage: { input: number; estimated?: boolean };
   format?: "float" | "base64";
 }): Record<string, unknown> {
   return {
@@ -209,7 +260,11 @@ export function embeddingsBody(input: {
       embedding: input.format === "base64" ? base64Floats(vector) : [...vector],
     })),
     model: input.model,
-    usage: { prompt_tokens: input.usage.input, total_tokens: input.usage.input },
+    usage: {
+      prompt_tokens: input.usage.input,
+      total_tokens: input.usage.input,
+      ...(input.usage.estimated ? { estimated: true } : {}),
+    },
   };
 }
 

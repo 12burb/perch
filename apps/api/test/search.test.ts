@@ -143,6 +143,12 @@ describe("search (task 2.4)", () => {
     expect(hits.body.messages.some((hit) => hit.blocks[0]?.text?.includes("lunch"))).toBe(false);
   }, 60_000);
 
+  test("a zero byte in what is looked for finds nothing, and breaks nothing", async () => {
+    expect(parseQuery("ab\0c")).toBe("ab c");
+    expect(() => parseQuery("a\0")).toThrow();
+    expect((await call(`/api/workspaces/${ws}/search?q=ab%00c`, wren.cookie)).status).toBe(200);
+  });
+
   test("a private channel keeps its own, and the filters narrow what is left", async () => {
     // Robin is not in #founders, so the payroll message is not theirs to find.
     const asRobin = await find(robin.cookie, "q=migration");

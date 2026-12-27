@@ -8,6 +8,7 @@ export {
   EngineError,
   type EngineErrorCode,
   type EngineSession,
+  type EngineTurn,
   type SendOptions,
 } from "./engine.ts";
 export {

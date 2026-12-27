@@ -1,10 +1,10 @@
 /**
  * Channels in Home mode (spec §4 sidebar sections, §5.2; task 2.1).
  *
- * Three pieces: the sidebar sections, where a channel's weight is what is unread in it; the browser
- * in main, which is how a channel is started and joined; and the channel itself, with its header,
- * its people, and the buttons that take you out of it or put it away. Messages are task 2.2, so the
- * channel's body is an empty state that says so in the plainest way there is.
+ * Three pieces: the sidebar sections, where a room's weight is what is unread in it; the browser in
+ * main, which is how a channel is started and joined; and the channel itself, with its header, and
+ * the buttons that take you out of it or put it away. Who is in it and what is pinned in it open from
+ * the header, each a chunk of its own.
  */
 import "@perch/ui/i18n/chat";
 import {
@@ -12,6 +12,7 @@ import {
   Button,
   EmptyState,
   Field,
+  IconButton,
   Input,
   type MessageKey,
   SidebarItem,
@@ -21,50 +22,39 @@ import {
 import { VirtualList } from "@perch/ui/virtual-list";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { type FormEvent, useEffect, useId, useState } from "react";
+import { Plus } from "lucide-react";
+import { type FormEvent, lazy, Suspense, useId, useState } from "react";
+import { NotLoaded } from "../components/not-loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import {
+  type BotRow,
   botsQuery,
   type ChannelRow,
-  channelMembersQuery,
   channelsQuery,
   type MyWorkspace,
+  membersQuery,
   meQuery,
 } from "../lib/queries.ts";
-import { getSocket } from "../lib/ws.ts";
+import { NavItem } from "../shell/nav-item.tsx";
+import { SectionNote } from "../shell/section-note.tsx";
 import { botChats } from "./chats.ts";
-import { ChannelTranscript } from "./transcript.tsx";
+import { Confirm } from "./confirm.tsx";
+import { PeoplePicker } from "./people-picker.tsx";
+import { byWeight, inUse, isDirect, roomName } from "./rooms.ts";
+import { ChannelTranscript, type LinkedTo } from "./transcript.tsx";
+
+const Members = lazy(async () => await import("./members.tsx"));
+const Pins = lazy(async () => await import("./pins.tsx"));
 
 function message(error: unknown): string {
   return error instanceof RequestFailed ? error.message : t("common.error");
 }
 
-/** Refetches the channels whenever a channel.* event arrives on the workspace topic. */
-export function useLiveChannels(workspaceId: string): void {
-  const queryClient = useQueryClient();
-  useEffect(() => {
-    if (!workspaceId) return;
-    const socket = getSocket();
-    socket.subscribe(`ws:${workspaceId}`);
-    return socket.onEvent((envelope) => {
-      if (envelope.topic === `ws:${workspaceId}` && envelope.type.startsWith("channel.")) {
-        void queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId, "channels"] });
-      }
-    });
-  }, [workspaceId, queryClient]);
-}
-
-/** Unread first, then alphabetical: the sidebar's weight is what is waiting for you (spec §5.2). */
-export function byWeight(a: ChannelRow, b: ChannelRow): number {
-  if (a.unread !== b.unread) return b.unread - a.unread;
-  return (a.name ?? "").localeCompare(b.name ?? "");
-}
-
 function ChannelLink(props: { workspaceSlug: string; channel: ChannelRow; active: boolean }) {
   const { channel } = props;
   return (
-    <SidebarItem
-      label={`#${channel.name ?? t("chat.private")}`}
+    <NavItem
+      label={roomName(channel)}
       href={`/${props.workspaceSlug}/home/${channel.id}`}
       active={props.active}
       unread={channel.unread}
@@ -109,64 +99,66 @@ function MoreRow(props: { more: number; workspaceSlug?: string }) {
 
 /** Home's Channels section: the named rooms this member is in. */
 export function ChannelsSection(props: { workspace: MyWorkspace }) {
-  useLiveChannels(props.workspace.id);
   const params = useParams({ strict: false }) as { channel?: string };
-  const channels = useQuery(channelsQuery(props.workspace.id)).data ?? [];
-  const mine = channels
-    .filter((c) => c.member && !c.archived && (c.type === "public" || c.type === "private"))
+  const channels = useQuery(channelsQuery(props.workspace.id));
+  const mine = inUse(channels.data ?? [])
+    .filter((c) => c.type === "public" || c.type === "private")
     .sort(byWeight);
   const { shown, more } = sidebarWindow(mine);
   return (
     <SidebarSection title={t("shell.home.channels")}>
-      {mine.length === 0 ? (
-        <li className="px-2 py-1 text-sm text-fg-subtle">{t("chat.channelsEmpty")}</li>
-      ) : (
-        shown.map((channel) => (
-          <ChannelLink
-            key={channel.id}
-            workspaceSlug={props.workspace.slug}
-            channel={channel}
-            active={params.channel === channel.id}
-          />
-        ))
-      )}
+      <SectionNote query={channels} count={mine.length} empty={t("chat.channelsEmpty")} />
+      {shown.map((channel) => (
+        <ChannelLink
+          key={channel.id}
+          workspaceSlug={props.workspace.slug}
+          channel={channel}
+          active={params.channel === channel.id}
+        />
+      ))}
       <MoreRow more={more} workspaceSlug={props.workspace.slug} />
     </SidebarSection>
   );
 }
 
-/** Home's Direct messages section: the rooms named by who is in them. */
-export function DirectMessagesSection(props: { workspace: MyWorkspace }) {
+/** Home's Direct messages section: the rooms named by who is in them, and the way to a new one. */
+export function DirectMessagesSection(props: { workspace: MyWorkspace; onNew: () => void }) {
   const params = useParams({ strict: false }) as { channel?: string };
-  const channels = useQuery(channelsQuery(props.workspace.id)).data ?? [];
+  const channels = useQuery(channelsQuery(props.workspace.id));
   const bots = useQuery(botsQuery(props.workspace.id)).data ?? [];
-  // A chat with a bot is in the Bots section instead, where it is named by the bot.
-  const withBots = new Set([...botChats(bots, channels).values()].map((room) => room.id));
-  const mine = channels
-    .filter(
-      (c) =>
-        c.member && !c.archived && (c.type === "dm" || c.type === "group") && !withBots.has(c.id),
-    )
+  // A chat with a bot is in the Bots section instead, as long as the bot is.
+  const withBots = new Set(
+    [...botChats(bots.filter(talkable), channels.data ?? []).values()].map((room) => room.id),
+  );
+  const mine = inUse(channels.data ?? [])
+    .filter((c) => isDirect(c) && !withBots.has(c.id))
     .sort(byWeight);
   const { shown, more } = sidebarWindow(mine);
   return (
-    <SidebarSection title={t("shell.home.dms")}>
-      {mine.length === 0 ? (
-        <li className="px-2 py-1 text-sm text-fg-subtle">{t("chat.dmsEmpty")}</li>
-      ) : (
-        shown.map((channel) => (
-          <ChannelLink
-            key={channel.id}
-            workspaceSlug={props.workspace.slug}
-            channel={channel}
-            active={params.channel === channel.id}
-          />
-        ))
-      )}
+    <SidebarSection
+      title={t("shell.home.dms")}
+      action={
+        <IconButton label={t("chat.newMessage")} size="compact" onClick={props.onNew}>
+          <Plus className="size-4" aria-hidden="true" />
+        </IconButton>
+      }
+    >
+      <SectionNote query={channels} count={mine.length} empty={t("shell.home.dmsEmpty")} />
+      {shown.map((channel) => (
+        <ChannelLink
+          key={channel.id}
+          workspaceSlug={props.workspace.slug}
+          channel={channel}
+          active={params.channel === channel.id}
+        />
+      ))}
       <MoreRow more={more} />
     </SidebarSection>
   );
 }
+
+/** One that was turned off answers nobody, and is not offered. */
+const talkable = (bot: BotRow) => bot.status !== "disabled";
 
 /**
  * Home's Bots section (spec §4 "sidebar Channels/DMs/Bots/Later"): the bots this workspace can talk
@@ -176,10 +168,10 @@ export function DirectMessagesSection(props: { workspace: MyWorkspace }) {
 export function BotsSection(props: { workspace: MyWorkspace; empty: MessageKey }) {
   const navigate = useNavigate();
   const params = useParams({ strict: false }) as { channel?: string };
-  const bots = useQuery(botsQuery(props.workspace.id)).data ?? [];
+  const bots = useQuery(botsQuery(props.workspace.id));
   const channels = useQuery(channelsQuery(props.workspace.id)).data ?? [];
-  const talkable = bots.filter((bot) => bot.status !== "disabled");
-  const chats = botChats(talkable, channels);
+  const here = (bots.data ?? []).filter(talkable);
+  const chats = botChats(here, channels);
   const open = useMutation({
     mutationFn: async (botId: string) =>
       unwrap(
@@ -196,40 +188,46 @@ export function BotsSection(props: { workspace: MyWorkspace; empty: MessageKey }
   });
   return (
     <SidebarSection title={t("shell.home.bots")}>
-      {talkable.length === 0 ? (
-        <li className="px-2 py-1 text-sm text-fg-subtle">{t(props.empty)}</li>
-      ) : (
-        sidebarWindow(talkable).shown.map((bot) => {
-          // Once the chat exists it is a room like any other, with what is waiting for you in it.
-          const chat = chats.get(bot.id);
-          return (
-            <SidebarItem
-              key={bot.id}
-              label={`@${bot.handle}`}
-              active={chat !== undefined && params.channel === chat.id}
-              {...(chat
-                ? {
-                    href: `/${props.workspace.slug}/home/${chat.id}`,
-                    ...(chat.unread ? { unread: chat.unread } : {}),
-                  }
-                : { onSelect: () => open.mutate(bot.id) })}
-            />
-          );
-        })
-      )}
-      <MoreRow more={sidebarWindow(talkable).more} />
+      <SectionNote query={bots} count={here.length} empty={t(props.empty)} />
+      {sidebarWindow(here).shown.map((bot) => {
+        // Once the chat exists it is a room like any other, with what is waiting for you in it.
+        const chat = chats.get(bot.id);
+        return chat ? (
+          <NavItem
+            key={bot.id}
+            label={`@${bot.handle}`}
+            active={params.channel === chat.id}
+            href={`/${props.workspace.slug}/home/${chat.id}`}
+            unread={chat.unread}
+          />
+        ) : (
+          <SidebarItem key={bot.id} label={`@${bot.handle}`} onSelect={() => open.mutate(bot.id)} />
+        );
+      })}
+      {open.error ? (
+        <li role="alert" className="px-2 py-1 text-sm text-danger">
+          {message(open.error)}
+        </li>
+      ) : null}
+      <MoreRow more={sidebarWindow(here).more} />
     </SidebarSection>
   );
 }
 
 /** The browser in Home's main: every channel this member can see, and the form that starts one. */
-export function ChannelsMain(props: { workspaceId: string; workspaceSlug: string }) {
+export function ChannelsMain(props: {
+  workspaceId: string;
+  workspaceSlug: string;
+  onNewMessage: () => void;
+}) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  useLiveChannels(props.workspaceId);
-  const channels = useQuery(channelsQuery(props.workspaceId)).data ?? [];
+  const channels = useQuery(channelsQuery(props.workspaceId));
+  const me = useQuery(meQuery);
+  const members = useQuery(membersQuery(props.workspaceId));
   const [error, setError] = useState<string | null>(null);
   const [visibility, setVisibility] = useState<"public" | "private">("public");
+  const [invited, setInvited] = useState<string[]>([]);
   const formId = useId();
 
   const invalidate = () =>
@@ -240,7 +238,12 @@ export function ChannelsMain(props: { workspaceId: string; workspaceSlug: string
       unwrap(
         await api.POST("/api/workspaces/{ws}/channels", {
           params: { path: { ws: props.workspaceId } },
-          body: { type: visibility, name: body.name, ...(body.topic ? { topic: body.topic } : {}) },
+          body: {
+            type: visibility,
+            name: body.name,
+            ...(body.topic ? { topic: body.topic } : {}),
+            ...(visibility === "private" ? { members: invited } : {}),
+          },
         }),
       ),
     onSuccess: async (channel) => {
@@ -281,7 +284,10 @@ export function ChannelsMain(props: { workspaceId: string; workspaceSlug: string
     );
   };
 
-  const open = channels.filter((channel) => !channel.archived);
+  // What is here to be found: rooms that people are simply in have the sidebar.
+  const open = (channels.data ?? []).filter(
+    (channel) => !channel.archived && (channel.type === "public" || channel.type === "private"),
+  );
   return (
     <section
       aria-labelledby="channels-heading"
@@ -289,10 +295,25 @@ export function ChannelsMain(props: { workspaceId: string; workspaceSlug: string
     >
       <div className="flex flex-col gap-2">
         {/* Named apart from the sidebar's Channels section: two landmarks may not share a name. */}
-        <h2 id="channels-heading" className="text-md font-semibold">
-          {t("chat.allChannels")}
-        </h2>
-        {open.length === 0 ? (
+        <div className="flex items-center gap-2">
+          <h2 id="channels-heading" className="text-md font-semibold">
+            {t("chat.allChannels")}
+          </h2>
+          <Button size="compact" className="ml-auto" onClick={props.onNewMessage}>
+            {t("chat.newMessage")}
+          </Button>
+        </div>
+        {!channels.data ? (
+          channels.isError ? (
+            <NotLoaded
+              what={t("chat.channelsNotRead")}
+              className="py-2"
+              onRetry={() => void channels.refetch()}
+            />
+          ) : (
+            <p className="text-sm text-fg-subtle">{t("common.loading")}</p>
+          )
+        ) : open.length === 0 ? (
           // A live region, like every other mode's empty state: it is the whole of Home until a
           // channel exists.
           <p role="status" className="text-sm text-fg-subtle">
@@ -315,13 +336,13 @@ export function ChannelsMain(props: { workspaceId: string; workspaceSlug: string
                 <Link
                   to="/$workspace/home/$channel"
                   params={{ workspace: props.workspaceSlug, channel: channel.id }}
-                  className="min-w-0 flex-1 truncate text-sm"
-                  aria-label={t("chat.open", { name: channel.name ?? t("chat.private") })}
+                  className="flex min-w-0 flex-1 items-center text-sm max-md:min-h-touch"
+                  aria-label={t("chat.open", { name: channel.name ?? "" })}
                 >
                   <span aria-hidden="true" className="text-fg-subtle">
                     #
                   </span>
-                  {channel.name ?? t("chat.private")}
+                  <span className="truncate">{channel.name}</span>
                 </Link>
                 {channel.type === "private" ? <Badge>{t("chat.private")}</Badge> : null}
                 <span className="text-sm text-fg-muted">
@@ -329,7 +350,7 @@ export function ChannelsMain(props: { workspaceId: string; workspaceSlug: string
                 </span>
                 {channel.member ? null : (
                   <Button
-                    size="sm"
+                    size="compact"
                     variant="ghost"
                     disabled={join.isPending}
                     onClick={() => join.mutate(channel.id)}
@@ -352,11 +373,26 @@ export function ChannelsMain(props: { workspaceId: string; workspaceSlug: string
         <div className="flex flex-wrap items-end gap-2">
           <Field id={`${formId}-name`} label={t("chat.name")} hint={t("chat.nameHint")}>
             {(control) => (
-              <Input {...control} name="name" required maxLength={80} autoComplete="off" />
+              <Input
+                {...control}
+                name="name"
+                required
+                maxLength={80}
+                autoComplete="off"
+                className="max-md:min-h-touch"
+              />
             )}
           </Field>
           <Field id={`${formId}-topic`} label={t("chat.topic")}>
-            {(control) => <Input {...control} name="topic" maxLength={1000} autoComplete="off" />}
+            {(control) => (
+              <Input
+                {...control}
+                name="topic"
+                maxLength={1000}
+                autoComplete="off"
+                className="max-md:min-h-touch"
+              />
+            )}
           </Field>
           <Field id={`${formId}-visibility`} label={t("chat.visibility")}>
             {(control) => (
@@ -364,17 +400,31 @@ export function ChannelsMain(props: { workspaceId: string; workspaceSlug: string
                 {...control}
                 value={visibility}
                 onChange={(event) => setVisibility(event.target.value as "public" | "private")}
-                className="min-h-row rounded border border-border bg-surface px-2 text-md"
+                className="min-h-row rounded border border-border bg-surface px-2 text-md max-md:min-h-touch"
               >
                 <option value="public">{t("chat.visibility.public")}</option>
                 <option value="private">{t("chat.visibility.private")}</option>
               </select>
             )}
           </Field>
-          <Button type="submit" variant="primary" disabled={create.isPending}>
+          <Button
+            type="submit"
+            variant="primary"
+            className="max-md:min-h-touch"
+            disabled={create.isPending}
+          >
             {create.isPending ? t("chat.creating") : t("chat.create")}
           </Button>
         </div>
+        {visibility === "private" && members.data ? (
+          <PeoplePicker
+            people={members.data.filter((one) => one.user_id !== me.data?.id)}
+            chosen={invited}
+            onChange={setInvited}
+            label={t("chat.peopleHere")}
+            empty={t("chat.nobodyToWrite")}
+          />
+        ) : null}
         {error ? (
           <p role="alert" className="text-sm text-danger">
             {error}
@@ -385,20 +435,25 @@ export function ChannelsMain(props: { workspaceId: string; workspaceSlug: string
   );
 }
 
-/** One channel: its header, who is in it, and — until task 2.2 — a room with nothing said in it. */
+/** What opens from a channel's header. */
+type Opened = "members" | "pins" | "leaving";
+
+/** One channel, a DM or a group: its header, and what is said in it. */
 export function ChannelView(props: {
   workspaceId: string;
   workspaceSlug: string;
   channelId: string;
   canArchive: boolean;
+  /** Where a link into this channel led: a message, or a thread. */
+  linked?: LinkedTo | undefined;
+  onLinkLeft?: (() => void) | undefined;
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  useLiveChannels(props.workspaceId);
   const channels = useQuery(channelsQuery(props.workspaceId));
   const channel = (channels.data ?? []).find((row) => row.id === props.channelId) ?? null;
-  const members = useQuery(channelMembersQuery(props.workspaceId, props.channelId));
   const me = useQuery(meQuery);
+  const [opened, setOpened] = useState<Opened | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [topic, setTopic] = useState<string | null>(null);
   const topicId = useId();
@@ -434,7 +489,6 @@ export function ChannelView(props: {
     onSuccess: async () => {
       setError(null);
       await invalidate();
-      await members.refetch();
     },
     onError: (err: unknown) => setError(message(err)),
   });
@@ -459,44 +513,72 @@ export function ChannelView(props: {
     onError: (err: unknown) => setError(message(err)),
   });
 
-  if (channels.isLoading) return null;
+  if (!channels.data) {
+    return channels.isError ? (
+      <NotLoaded what={t("chat.channelNotRead")} onRetry={() => void channels.refetch()} />
+    ) : (
+      <p className="p-4 text-sm text-fg-subtle">{t("common.loading")}</p>
+    );
+  }
   if (!channel) {
     return <EmptyState title={t("chat.notFound")} hint={t("chat.notFoundHint")} />;
   }
 
   const myId = me.data?.id ?? "";
+  const direct = isDirect(channel);
+  const name = roomName(channel);
   return (
-    <section aria-label={`#${channel.name ?? t("chat.private")}`} className="flex h-full flex-col">
+    <section aria-label={name} className="flex h-full flex-col">
       <header className="flex flex-wrap items-center gap-2 border-b border-border p-3">
         {/* The hash is part of the name, so it is in the heading's text and not decoration. */}
-        <h2 className="text-md font-semibold">{`#${channel.name ?? t("chat.private")}`}</h2>
+        <h2 className="min-w-0 truncate text-md font-semibold">{name}</h2>
         {channel.archived ? <Badge tone="warning">{t("chat.archived")}</Badge> : null}
         {channel.type === "private" ? <Badge>{t("chat.private")}</Badge> : null}
-        <span className="text-sm text-fg-muted" data-testid="channel-members">
+        <Button
+          size="compact"
+          variant="ghost"
+          aria-haspopup="dialog"
+          data-testid="channel-members"
+          onClick={() => setOpened("members")}
+        >
           {t("chat.members", { count: channel.member_count })}
-        </span>
+        </Button>
+        <Button
+          size="compact"
+          variant="ghost"
+          aria-haspopup="dialog"
+          onClick={() => setOpened("pins")}
+        >
+          {t("chat.pins")}
+        </Button>
         <div className="ml-auto flex items-center gap-2">
           {channel.member ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={leave.isPending || !myId}
-              onClick={() => myId && leave.mutate(myId)}
-            >
-              {t("chat.leave")}
-            </Button>
+            // Two people have one conversation, and it is there for whoever writes next.
+            channel.type === "dm" ? null : (
+              <Button
+                size="compact"
+                variant="ghost"
+                disabled={leave.isPending || !myId}
+                // Anybody finds the way back into a public one.
+                onClick={() =>
+                  channel.type === "public" ? leave.mutate(myId) : setOpened("leaving")
+                }
+              >
+                {t("chat.leave")}
+              </Button>
+            )
           ) : (
             <Button
-              size="sm"
+              size="compact"
               disabled={join.isPending || channel.archived}
               onClick={() => join.mutate()}
             >
               {join.isPending ? t("chat.joining") : t("chat.join")}
             </Button>
           )}
-          {props.canArchive ? (
+          {props.canArchive && !direct ? (
             <Button
-              size="sm"
+              size="compact"
               variant="ghost"
               disabled={patch.isPending}
               onClick={() => patch.mutate({ archived: !channel.archived })}
@@ -507,34 +589,36 @@ export function ChannelView(props: {
         </div>
       </header>
 
-      <form
-        className="flex items-end gap-2 border-b border-border p-3"
-        onSubmit={(event: FormEvent) => {
-          event.preventDefault();
-          patch.mutate({ topic: topic ?? "" });
-        }}
-      >
-        <Field id={topicId} label={t("chat.topic")}>
-          {(control) => (
-            <Input
-              {...control}
-              value={topic ?? channel.topic ?? ""}
-              placeholder={t("chat.topicPlaceholder")}
-              maxLength={1000}
-              onChange={(event) => setTopic(event.target.value)}
-              className="w-64"
-            />
-          )}
-        </Field>
-        <Button
-          type="submit"
-          size="sm"
-          variant="ghost"
-          disabled={topic === null || patch.isPending}
+      {direct ? null : (
+        <form
+          className="flex items-end gap-2 border-b border-border p-3"
+          onSubmit={(event: FormEvent) => {
+            event.preventDefault();
+            patch.mutate({ topic: topic ?? "" });
+          }}
         >
-          {t("chat.topicSave")}
-        </Button>
-      </form>
+          <Field id={topicId} label={t("chat.topic")}>
+            {(control) => (
+              <Input
+                {...control}
+                value={topic ?? channel.topic ?? ""}
+                placeholder={t("chat.topicPlaceholder")}
+                maxLength={1000}
+                onChange={(event) => setTopic(event.target.value)}
+                className="w-64 max-w-full max-md:min-h-touch"
+              />
+            )}
+          </Field>
+          <Button
+            type="submit"
+            size="compact"
+            variant="ghost"
+            disabled={topic === null || patch.isPending}
+          >
+            {t("chat.topicSave")}
+          </Button>
+        </form>
+      )}
 
       {channel.member ? null : (
         <div className="p-3">
@@ -543,22 +627,48 @@ export function ChannelView(props: {
       )}
       <ChannelTranscript
         workspaceId={props.workspaceId}
+        workspaceSlug={props.workspaceSlug}
         channelId={props.channelId}
-        channelName={channel.name ?? t("chat.private")}
+        channelName={channel.name ?? name}
+        direct={direct}
+        projectId={channel.project_id}
         canModerate={props.canArchive}
         member={channel.member}
+        archived={channel.archived}
+        linked={props.linked}
+        onLinkLeft={props.onLinkLeft}
       />
 
-      <div className="border-t border-border p-3">
-        <h3 className="text-sm font-semibold">{t("chat.membersHeading")}</h3>
-        <ul aria-label={t("chat.membersHeading")} className="flex flex-wrap gap-2 pt-1">
-          {(members.data ?? []).map((row) => (
-            <li key={row.member_id} className="rounded border border-border px-2 py-0.5 text-sm">
-              {row.name ?? row.member_id}
-            </li>
-          ))}
-        </ul>
-      </div>
+      <Suspense fallback={null}>
+        {opened === "members" ? (
+          <Members
+            workspaceId={props.workspaceId}
+            channel={channel}
+            myId={myId}
+            onClose={() => setOpened(null)}
+          />
+        ) : null}
+        {opened === "pins" ? (
+          <Pins
+            workspaceId={props.workspaceId}
+            workspaceSlug={props.workspaceSlug}
+            channel={channel}
+            onClose={() => setOpened(null)}
+          />
+        ) : null}
+      </Suspense>
+      <Confirm
+        open={opened === "leaving"}
+        title={t("chat.leaveTitle", { name })}
+        words={channel.member_count > 1 ? t("chat.leaveWords") : t("chat.leaveLastWords")}
+        action={t("chat.leave")}
+        keep={t("chat.stay")}
+        onConfirm={() => {
+          setOpened(null);
+          leave.mutate(myId);
+        }}
+        onClose={() => setOpened(null)}
+      />
 
       {error ? (
         <p role="alert" className="p-3 text-sm text-danger">

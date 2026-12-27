@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { onlineManager } from "@tanstack/react-query";
 import { RequestFailed, unwrap } from "../src/lib/api.ts";
+import { newQueryClient } from "../src/lib/query-client.ts";
 
 /** The client's one reading of an api answer: data, or a RequestFailed with what the api said. */
 
@@ -57,4 +59,23 @@ describe("unwrap", () => {
       "request failed with 500",
     );
   });
+});
+
+test("a change made without a connection is refused at once, not kept waiting without a word", async () => {
+  onlineManager.setOnline(false);
+  try {
+    const client = newQueryClient();
+    const change = client.getMutationCache().build(client, {
+      mutationFn: async () => {
+        throw new TypeError("Failed to fetch");
+      },
+    });
+    const outcome = change.execute(undefined).then(
+      () => "done",
+      () => "refused",
+    );
+    expect(await Promise.race([outcome, Bun.sleep(50).then(() => "waiting")])).toBe("refused");
+  } finally {
+    onlineManager.setOnline(true);
+  }
 });

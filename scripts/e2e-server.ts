@@ -7,25 +7,27 @@
  * It also stands up a fake OpenAI-compatible provider on E2E_PROVIDER_PORT (3998) so the brains
  * spec (task 1.15) can add a key and an endpoint that really answer `GET /v1/models` without
  * reaching the internet; for task 2.6 a streaming `POST /v1/chat/completions` so a bot in a channel
- * really answers; and for task 2.17 a `POST /v1/embeddings` so a codebase index has vectors. A real
- * Vite dev server runs on E2E_VITE_PORT (3997) so the preview spec (task 1.18) proves HMR through
- * the proxy against the thing itself, not a stand-in. Path-mode previews have their own listener on
+ * really answers; and for task 2.17 a `POST /v1/embeddings` so a codebase index has vectors. It writes
+ * the app a real Vite dev server serves on E2E_VITE_PORT (3997), so the preview spec (task 1.18) proves
+ * HMR through the proxy against the thing itself, not a stand-in. Path-mode previews have their own listener on
  * E2E_PREVIEW_PORT (3996, ADR-0197).
  *
  * For the Phase 1 exit criterion (task 1.22) it also starts a stand-in GitHub — the repository the
  * loop clones, pushes to, and opens a pull request on — and a stand-in `opencode serve`, so the
  * spec can run through the OpenCode adapter on a machine with no key and no internet. For task 2.14
  * there is a stand-in MCP server with its own authorization server, so the connections spec can run
- * the discovery → registration → PKCE round-trip in a browser. Where each one is lands in
+ * the discovery → registration → PKCE round-trip in a browser, and a mail server for the link in a
+ * password reset. Where each one is lands in
  * E2E_MANIFEST as JSON, because the specs are other processes.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "@playwright/test";
 import { startStandInGitHub } from "../apps/api/test/fixtures/github.ts";
 import { startStandInMcp } from "../apps/api/test/fixtures/mcp-server.ts";
 import { startStandInSupabase, startStandInVercel } from "../apps/api/test/fixtures/paas.ts";
+import { decoded, fakeSmtp } from "../apps/api/test/fixtures/smtp.ts";
 import { startFakeOpenCode } from "../apps/runner/test/fixtures/opencode-server.ts";
 
 const root = resolve(import.meta.dir, "..");
@@ -63,6 +65,7 @@ const SCRIPTED: Record<string, string> = {
 /** One streamed answer in the OpenAI shape: text pieces, or a tool call, then a finish reason. */
 function streamed(
   parts: { text?: string; delta?: Record<string, unknown>; finish: string }[],
+  usage: Record<string, unknown>,
 ): Response {
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -82,7 +85,7 @@ function streamed(
         send({
           ...head,
           choices: [{ index: 0, delta: {}, finish_reason: part.finish }],
-          usage: { prompt_tokens: 40, completion_tokens: 12, total_tokens: 52 },
+          ...usage,
         });
       }
       controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
@@ -105,7 +108,12 @@ const provider = Bun.serve({
       const body = (await request.json()) as {
         messages?: { role: string; content?: unknown }[];
         tools?: { function?: { name?: string } }[];
+        stream_options?: { include_usage?: boolean };
       };
+      // As the real ones: a stream says what it used only when it was asked to.
+      const usage = body.stream_options?.include_usage
+        ? { usage: { prompt_tokens: 40, completion_tokens: 12, total_tokens: 52 } }
+        : {};
       const last = [...(body.messages ?? [])].reverse().find((one) => one.role === "user");
       const asked = typeof last?.content === "string" ? last.content : "";
       const system = body.messages?.find((one) => one.role === "system");
@@ -125,30 +133,34 @@ const provider = Bun.serve({
       );
       const answered = (body.messages ?? []).find((one) => one.role === "tool");
       if (wanted && !answered) {
-        return streamed([
-          {
-            delta: {
-              tool_calls: [
-                {
-                  index: 0,
-                  id: "call_1",
-                  type: "function",
-                  function: { name: wanted, arguments: "{}" },
-                },
-              ],
+        return streamed(
+          [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_1",
+                    type: "function",
+                    function: { name: wanted, arguments: "{}" },
+                  },
+                ],
+              },
+              finish: "tool_calls",
             },
-            finish: "tool_calls",
-          },
-        ]);
+          ],
+          usage,
+        );
       }
       if (answered) {
         const said =
           typeof answered.content === "string"
             ? answered.content
             : JSON.stringify(answered.content);
-        return streamed([
-          { text: `What the database says: ${said}`.slice(0, 900), finish: "stop" },
-        ]);
+        return streamed(
+          [{ text: `What the database says: ${said}`.slice(0, 900), finish: "stop" }],
+          usage,
+        );
       }
 
       // A lead tags the desk, which is what makes a chain in the browser (task 2.7); the desk,
@@ -175,7 +187,7 @@ const provider = Bun.serve({
             created: 1,
             model: "gpt-test-mini",
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            usage: { prompt_tokens: 40, completion_tokens: 12, total_tokens: 52 },
+            ...usage,
           });
           controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           controller.close();
@@ -224,17 +236,16 @@ const provider = Bun.serve({
  * accepts hot, so an edit that changes the text without a reload is HMR and nothing else.
  */
 const vitePort = Number(process.env.E2E_VITE_PORT ?? "3997");
-// A fixed path, because the spec (a separate process) edits a module in it to prove HMR.
-const viteDir = process.env.E2E_VITE_DIR ?? join(tmpdir(), "perch-e2e-preview-app");
-rmSync(viteDir, { recursive: true, force: true });
+// The spec (a separate process) edits a module in it to prove HMR, and finds it in the manifest.
+const viteDir = mkdtempSync(join(tmpdir(), "perch-e2e-vite-"));
 mkdirSync(join(viteDir, "src"), { recursive: true });
 writeFileSync(
   join(viteDir, "index.html"),
   '<!doctype html><html lang="en"><head><title>Preview app</title></head><body>' +
     '<h1 id="app">booting</h1>' +
-    // Tagged the way the @perch/inspector dev plugin tags JSX (task 2.16). The transform itself is
-    // covered by packages/inspector's unit tests; what the browser spec needs is an element that
-    // says where it came from, so the inspector's chip can name a file the agent then edits.
+    // Tagged the way the dev plugin tags JSX (task 2.16), by hand: this page has none. What the browser
+    // spec needs of it is an element that says where it came from, so the inspector's chip can name a
+    // file the agent then edits.
     '<button id="cta" data-perch-src="src/App.tsx:12:5">Subscribe</button>' +
     '<script type="module" src="/src/main.js"></script></body></html>\n',
 );
@@ -249,10 +260,55 @@ writeFileSync(
   ].join("\n"),
 );
 writeFileSync(join(viteDir, "src", "message.js"), 'export const message = "version one";\n');
+/**
+ * And a page made of JSX, which the dev plugin itself tags (packages/inspector), for writing a tweak
+ * back to the file it names. Eight lines stand in for React, which this directory has none of; the type
+ * arguments are there because a component has them.
+ */
+writeFileSync(
+  join(viteDir, "card.html"),
+  '<!doctype html><html lang="en"><head><title>Card</title></head><body>' +
+    '<script type="module" src="/src/card.tsx"></script></body></html>\n',
+);
+writeFileSync(
+  join(viteDir, "src", "card.tsx"),
+  `/** @jsxRuntime classic */
+/** @jsx h */
+const h = (tag: string, props: object | null, ...inside: (Node | string)[]) => {
+  const made = document.createElement(tag);
+  for (const [name, value] of Object.entries(props ?? {})) {
+    made.setAttribute(name === "className" ? "class" : name, String(value));
+  }
+  made.append(...inside);
+  return made;
+};
+const seen = new Map<HTMLElement, Array<string>>();
+
+const card = (
+  <main>
+    <h1>Newsletter</h1>
+    <button
+      // The one that is changed.
+      className="p-1"
+      type="button"
+    >
+      Subscribe
+    </button>
+  </main>
+);
+seen.set(card, []);
+document.body.append(card);
+`,
+);
 writeFileSync(
   join(viteDir, "vite.config.mjs"),
-  // allowedHosts: a preview hostname is not one Vite knows about, and it is right to ask.
-  `export default { server: { host: "127.0.0.1", port: ${vitePort}, strictPort: true, allowedHosts: true } };\n`,
+  // No allowedHosts: Perch asks a dev server by the name it has on its own machine (ADR-0209).
+  `import { perchInspector } from ${JSON.stringify(join(root, "packages/inspector/src/plugins.ts"))};
+export default {
+  plugins: [perchInspector()],
+  server: { host: "127.0.0.1", port: ${vitePort}, strictPort: true },
+};
+`,
 );
 writeFileSync(join(viteDir, "package.json"), '{ "name": "perch-e2e-preview", "type": "module" }\n');
 /**
@@ -264,13 +320,8 @@ writeFileSync(
   join(viteDir, "boom.html"),
   "<!doctype html><html><body><h1>shipping</h1><script>brokenOnLoad();</script></body></html>\n",
 );
-const viteBin = resolve(root, "apps/web/node_modules/.bin/vite");
-const vite = Bun.spawn(["bun", viteBin], {
-  cwd: viteDir,
-  stdout: "inherit",
-  stderr: "inherit",
-  env: { ...process.env, VITE_CONFIG_NATIVE_IGNORE_WARNING: "true" },
-});
+// The specs run it themselves, in the directory of the project that is previewed (e2e/vite.ts): a
+// preview shows what runs there and nothing else on the machine (ADR-0209).
 
 /**
  * A stand-in `opencode serve` (apps/runner/test/fixtures): the endpoints the adapter uses, with the
@@ -382,6 +433,16 @@ const mcp = startStandInMcp();
 const vercel = startStandInVercel({ readyAfterMs: 1_500 });
 const supabase = startStandInSupabase();
 
+/** A mail server that keeps what it is sent, and a page to read it on: the reset link is only there. */
+const smtp = fakeSmtp();
+const mailbox = Bun.serve({
+  port: 0,
+  hostname: "127.0.0.1",
+  fetch: () => Response.json(smtp.messages.map(decoded)),
+});
+
+const dataDir = mkdtempSync(join(tmpdir(), "perch-e2e-"));
+
 /** Where the specs (other processes) read all of this from. */
 const manifestPath = process.env.E2E_MANIFEST ?? join(tmpdir(), "perch-e2e-manifest.json");
 writeFileSync(
@@ -395,6 +456,8 @@ writeFileSync(
       vercel: { url: vercel.url, token: vercel.token },
       supabase: { url: supabase.url, mcpUrl: supabase.mcpUrl, token: supabase.token },
       vite: { port: vitePort, dir: viteDir },
+      mail: { url: `http://127.0.0.1:${mailbox.port}` },
+      projects: join(dataDir, "projects"),
     },
     null,
     2,
@@ -415,7 +478,6 @@ function chromiumPath(): string | undefined {
   }
 }
 
-const dataDir = mkdtempSync(join(tmpdir(), "perch-e2e-"));
 const api = Bun.spawn(
   [
     "bun",
@@ -465,6 +527,7 @@ const api = Bun.spawn(
       // The OpenCode lane runs on the stand-in server rather than a binary this machine may not
       // have (task 1.10's `baseUrl` seam, named by the environment).
       PERCH_OPENCODE_URL: opencode.url,
+      PERCH_SMTP_URL: `smtp://127.0.0.1:${smtp.port}`,
       // Where the runner finds a headless browser for `preview.screenshot` (task 2.16).
       PERCH_CHROMIUM: chromiumPath(),
       // The demo workspace (task 4.8) seeds channels, bots and a project behind the wizard's
@@ -480,7 +543,8 @@ const stop = () => {
   mcp.stop();
   vercel.stop();
   supabase.stop();
-  vite.kill();
+  mailbox.stop(true);
+  smtp.stop();
   opencode.close();
   for (const origin of origins) origin.stop();
   api.kill();

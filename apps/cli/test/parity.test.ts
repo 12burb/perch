@@ -40,7 +40,7 @@ let project = "";
 /** A stand-in provider for the brains and connections lanes, and a dev server for the preview. */
 let provider: ReturnType<typeof Bun.serve> | null = null;
 let providerUrl = "";
-let site: ReturnType<typeof Bun.serve> | null = null;
+let site: Bun.Subprocess | null = null;
 let sitePort = 0;
 
 const ADMIN = { name: "Laptop Admin", email: "admin@perch.test", password: "a-long-passphrase" };
@@ -131,17 +131,6 @@ beforeAll(async () => {
   });
   providerUrl = `http://127.0.0.1:${provider.port}`;
 
-  // A dev server on a port, for the preview.
-  site = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    fetch: () =>
-      new Response("<h1 id=app>a laptop preview</h1>", {
-        headers: { "content-type": "text/html" },
-      }),
-  });
-  sitePort = site.port as number;
-
   // A real port rather than 0: laptop mode derives PERCH_PUBLIC_URL from it, and the wizard checks
   // the public URL it is given against that.
   const reserved = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
@@ -210,7 +199,7 @@ afterAll(async () => {
   // run leaves no tmux server behind in a directory that is about to be removed.
   if (dataDir && process.platform !== "win32") Bun.spawnSync(["pkill", "-f", `tmux.*${dataDir}`]);
   provider?.stop(true);
-  site?.stop(true);
+  site?.kill();
   rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
@@ -281,7 +270,12 @@ describe("laptop mode runs all of Phase 1 (task 1.21)", () => {
 
     // The agent asks before it writes; laptop mode answers the same way team mode does.
     await untilSession(session, "needs_you");
-    const answered = await call(`/api/sessions/${session}/permissions/p1`, {
+    const asked = (await call(`/api/sessions/${session}/events`)) as {
+      body: { events: { event: { type: string; id?: string } }[] };
+    };
+    const permission = asked.body.events.at(-1)?.event;
+    expect(permission?.type).toBe("permission");
+    const answered = await call(`/api/sessions/${session}/permissions/${permission?.id}`, {
       method: "POST",
       json: { answer: "allow" },
     });
@@ -366,6 +360,19 @@ describe("laptop mode runs all of Phase 1 (task 1.21)", () => {
   }, 180_000);
 
   test("a preview, proxied to a port on this machine (tasks 1.18, 1.19)", async () => {
+    // A dev server, where somebody working on the project would start one: a preview shows what runs
+    // in its project's directory, and nothing else on the machine (ADR-0209).
+    const page = "<h1 id=app>a laptop preview</h1>";
+    const server = `const { port } = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () =>
+      new Response(${JSON.stringify(page)}, { headers: { "content-type": "text/html" } }) });
+      console.log(port);`;
+    const dev = Bun.spawn(["bun", "-e", server], {
+      cwd: join(dataDir, "projects", ws, project),
+      stdout: "pipe",
+    });
+    site = dev;
+    sitePort = Number(new TextDecoder().decode((await dev.stdout.getReader().read()).value));
+
     // The in-process runner's poller has to have noticed the port.
     const deadline = Date.now() + 20_000;
     let address = "";
@@ -380,9 +387,9 @@ describe("laptop mode runs all of Phase 1 (task 1.21)", () => {
     expect(new URL(address).hostname).toBe(new URL(url).hostname);
     expect(new URL(address).port).not.toBe(new URL(url).port);
 
-    const page = await fetch(address, { headers: { cookie } });
-    expect(page.status).toBe(200);
-    expect(await page.text()).toContain("a laptop preview");
+    const opened = await fetch(address, { headers: { cookie } });
+    expect(opened.status).toBe(200);
+    expect(await opened.text()).toContain("a laptop preview");
 
     // A share link opens it without a session at all.
     const share = (await call(

@@ -5,6 +5,7 @@
  * wait a little for the other. Tokens are single-use and bound to the runner that minted them.
  */
 import type { RunnerStream } from "@perch/events";
+import type { ServerWebSocket } from "bun";
 import type { WSContext } from "hono/ws";
 
 const WAIT_MS = 15_000;
@@ -19,6 +20,7 @@ export class SocketStream implements RunnerStream {
   private readonly closers = new Set<() => void>();
   private buffered: string[] = [];
   private isClosed = false;
+  private isEnded = false;
 
   constructor(private readonly ws: WSContext<unknown>) {}
 
@@ -50,6 +52,15 @@ export class SocketStream implements RunnerStream {
     return this.isClosed;
   }
 
+  get ended(): boolean {
+    return this.isEnded;
+  }
+
+  /** What Bun still has to write. It takes 16 MB, and leaves out without a word what comes on top. */
+  get pending(): number {
+    return (this.ws.raw as ServerWebSocket | undefined)?.getBufferedAmount?.() ?? 0;
+  }
+
   /** Called by the endpoint when a frame arrives. */
   deliver(data: string): void {
     if (this.handlers.size === 0) {
@@ -59,10 +70,11 @@ export class SocketStream implements RunnerStream {
     for (const handler of this.handlers) handler(data);
   }
 
-  /** Called by the endpoint when the socket closes. */
-  markClosed(): void {
+  /** Called by the endpoint when the socket closes, with whether the runner closed it as done. */
+  markClosed(ended = false): void {
     if (this.isClosed) return;
     this.isClosed = true;
+    this.isEnded = ended;
     for (const handler of this.closers) handler();
   }
 }

@@ -9,6 +9,8 @@ import type {
   ModelRef,
   PermissionAnswer,
   ReasoningLevel,
+  SessionFile,
+  SessionFileKind,
   SessionMcpServer,
   SessionMode,
   UserTurn,
@@ -46,13 +48,22 @@ export type CreateSessionParams = {
    * holding a provider's credential (AGENTS.md §1.6).
    */
   mcpServers?: SessionMcpServer[];
+  /** The engine's own id of the conversation this session had, to go on with where it can. */
+  resume?: string;
 };
 
 export type EngineSession = {
   id: string;
   /** The engine's own id for the session (an ACP session id, an OpenCode session id). */
   engineSessionId?: string;
+  /** Whether it has what was said in this session before; absent when the engine does not say. */
+  resumed?: boolean;
+  /** The kinds of attachment a turn may carry; none when the engine does not say. */
+  takes?: SessionFileKind[];
 };
+
+/** A turn as an engine is sent it: with what its attachments hold, where it takes them. */
+export type EngineTurn = UserTurn & { files?: SessionFile[] };
 
 export type SendOptions = {
   /**
@@ -63,6 +74,12 @@ export type SendOptions = {
   mode?: SessionMode;
   /** How hard to think for this round (task 2.18); an engine that cannot say so ignores it. */
   reasoning?: ReasoningLevel;
+  /**
+   * The session's MCP servers from this round on, when they are not what `createSession` or an
+   * earlier round was given: a preview that came up since, a connection somebody granted or took
+   * away (ADR-0139, ADR-0204).
+   */
+  mcpServers?: SessionMcpServer[];
 };
 
 export interface Engine {
@@ -71,7 +88,7 @@ export interface Engine {
   readonly capabilities: EngineCapabilities;
   createSession(params: CreateSessionParams): Promise<EngineSession>;
   /** One round: the events end with `done` or `error`. */
-  send(sessionId: string, input: UserTurn, options: SendOptions): AsyncIterable<EngineEvent>;
+  send(sessionId: string, input: EngineTurn, options: SendOptions): AsyncIterable<EngineEvent>;
   /** `userId` is who answered, for the same check as a turn's sender. */
   respondPermission(
     sessionId: string,
@@ -80,8 +97,16 @@ export interface Engine {
     userId: string,
   ): Promise<void>;
   cancel(sessionId: string): Promise<void>;
-  /** Forget a session's state once the api ended it. */
+  /**
+   * The session is over, or its round has been given up on: a round still going ends without another
+   * word, its agent ends, and nothing of it is kept.
+   */
   close?(sessionId: string): Promise<void>;
+  /**
+   * An open session, with the round it may be in, goes on with the same engine at the other end of
+   * its runner's new connection. False when it cannot.
+   */
+  handOver?(sessionId: string, next: Engine): boolean;
 }
 
 export type EngineErrorCode =

@@ -62,15 +62,46 @@ export async function appliedMigrationCount(db: Db): Promise<number> {
 }
 
 /**
+ * A database that a newer Perch has migrated. This one's code does not know what the newer one added,
+ * so it would write rows that lack it, and call the instance healthy while it does.
+ */
+export class NewerDatabase extends Error {
+  constructor(applied: number, known: number) {
+    super(
+      `this database was made by a newer Perch than this one (schema ${Math.max(applied, known + 1)}; this one knows ${known}). Nothing was changed. Start that release or a later one, or restore a backup from before the upgrade`,
+    );
+    this.name = "NewerDatabase";
+  }
+}
+
+/** Refuses a database with migrations that this build does not have. */
+async function refuseNewer(db: Db, migrations: readonly MigrationMeta[]): Promise<void> {
+  const [row] = rowsOf<{ n: number | string; newest: number | string | null }>(
+    await db.execute(
+      sql.raw(
+        `select count(*)::int as n, max(created_at) as newest from drizzle."${MIGRATIONS_TABLE}"`,
+      ),
+    ),
+  );
+  const applied = Number(row?.n ?? 0);
+  const newest = Number(row?.newest ?? 0);
+  if (applied > migrations.length || newest > (migrations.at(-1)?.folderMillis ?? 0)) {
+    throw new NewerDatabase(applied, migrations.length);
+  }
+}
+
+/**
  * Applies pending migrations through `db`, which must be bound to exactly one connection so the advisory
  * lock and the migration statements share a session. Use `DbHandle.migrate()` instead of calling this
- * directly.
+ * directly. A database from a newer Perch is refused before anything is written to it.
  */
 export async function migrateOnOneConnection(db: Db): Promise<MigrateResult> {
   const migrations = embeddedMigrations();
   await db.execute(sql`select pg_advisory_lock(${MIGRATION_LOCK_KEY})`);
   try {
-    const before = (await migrationsTableExists(db)) ? await appliedCount(db) : 0;
+    const started = await migrationsTableExists(db);
+    if (started) await refuseNewer(db, migrations);
+    const before = started ? await appliedCount(db) : 0;
     const internal = db as unknown as MigratableDb;
     await internal.dialect.migrate(migrations, internal.session, {
       migrationsFolder: "embedded",

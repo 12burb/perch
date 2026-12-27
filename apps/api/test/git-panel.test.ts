@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInProcessRunner } from "@perch/runner";
@@ -244,6 +244,213 @@ describe("the git panel's routes (task 1.20)", () => {
     })) as { status: number };
     expect(through.status).toBe(201);
   }, 120_000);
+
+  test("a commit of ticked files takes nothing else that is staged, and reads what it takes", async () => {
+    const planted = `AKIA${"IOSFODNN7QQWERTY"}`;
+    const dir = join(projectsDir, ws, project);
+    const git = (...args: string[]) => {
+      const out = Bun.spawnSync(["git", ...args], { cwd: dir });
+      expect(out.exitCode, out.stderr.toString()).toBe(0);
+      return out.stdout.toString().trim();
+    };
+    const commit = (json: unknown) =>
+      call(`/api/workspaces/${ws}/projects/${project}/git/commit`, { method: "POST", json });
+    // An agent, or a person in the terminal, staged this earlier.
+    mkdirSync(join(dir, "keys"), { recursive: true });
+    writeFileSync(join(dir, "keys", "staged.txt"), `${planted}\n`);
+    git("add", "keys/staged.txt");
+    writeFileSync(join(dir, "notes.md"), "# Notes\n\nthe third line\n");
+
+    const ticked = await commit({ message: "docs: a third line", paths: ["notes.md"] });
+    expect(ticked.status, JSON.stringify(ticked.body)).toBe(201);
+    expect(git("show", "--name-only", "--format=", "HEAD")).toBe("notes.md");
+    expect(git("diff", "--cached", "--name-only")).toBe("keys/staged.txt");
+
+    // The folder it is in names it as well as its own path does, however either is written.
+    for (const path of ["keys/staged.txt", "keys", "keys/", "./keys", "."]) {
+      const refused = await commit({ message: "chore: keys", paths: [path] });
+      expect(refused.status, path).toBe(451);
+      expect(JSON.stringify(refused.body)).toContain("keys/staged.txt");
+    }
+    // However large it is: whoever ticks it means it.
+    writeFileSync(join(dir, "large.txt"), `${"a line of it\n".repeat(60_000)}${planted}\n`);
+    const large = await commit({ message: "chore: a dump", paths: ["large.txt"] });
+    expect(large.status).toBe(451);
+    rmSync(join(dir, "large.txt"));
+    expect(git("log", "-1", "--format=%s")).toBe("docs: a third line");
+    git("rm", "-q", "--cached", "keys/staged.txt");
+    rmSync(join(dir, "keys"), { recursive: true });
+  }, 60_000);
+
+  test("more than one answer can hold is cut where it is shown, and never where it is committed", async () => {
+    const at = `/api/workspaces/${ws}/projects/${project}`;
+    const dir = join(projectsDir, ws, project);
+    const many = join(dir, "many");
+    mkdirSync(many);
+    writeFileSync(join(dir, "data.csv"), "1,2,3\n".repeat(800_000));
+    writeFileSync(join(dir, "small.md"), "short\n");
+    try {
+      const diff = (await call(`${at}/git/diff?ref=HEAD`)) as {
+        status: number;
+        body: { diff: string; files: { path: string }[]; truncated: boolean };
+      };
+      expect(diff.body.truncated).toBe(true);
+      expect(diff.body.diff).toContain("+short");
+      expect(diff.body.diff).not.toContain("+1,2,3");
+      expect(diff.body.files.map((one) => one.path)).toContain("data.csv");
+      const described = (paths: string[]) =>
+        call(`${at}/git/message`, { method: "POST", json: { paths } });
+      expect(await described(["data.csv"])).toMatchObject({
+        status: 409,
+        body: { error: { message: "what has changed is too large to describe" } },
+      });
+      expect((await described(["small.md"])).status).toBe(200);
+
+      for (let i = 0; i <= 10_000; i++) writeFileSync(join(many, `${i}.txt`), "");
+      const listed = (await call(`${at}/fs/list?path=many`)) as {
+        body: { entries: unknown[]; truncated: boolean };
+      };
+      expect(listed.body.entries).toHaveLength(10_000);
+      expect(listed.body.truncated).toBe(true);
+      Bun.spawnSync(["git", "add", "many"], { cwd: dir });
+      const status = (await call(`${at}/git/status`)) as {
+        body: Status & { truncated: boolean };
+      };
+      expect(status.body.files).toHaveLength(10_000);
+      expect(status.body.truncated).toBe(true);
+    } finally {
+      Bun.spawnSync(["git", "reset", "-q"], { cwd: dir });
+      rmSync(many, { recursive: true });
+      for (const name of ["data.csv", "small.md"]) rmSync(join(dir, name));
+    }
+  }, 60_000);
+
+  test("what is staged before the first commit is read as well", async () => {
+    const made = (await call(`/api/workspaces/${ws}/projects`, {
+      method: "POST",
+      json: { name: "Unborn" },
+    })) as { body: { id: string } };
+    const unborn = made.body.id;
+    const at = `/api/workspaces/${ws}/projects/${unborn}`;
+    const deadline = Date.now() + 30_000;
+    while (((await call(at)) as { body: { status: string } }).body.status !== "ready") {
+      if (Date.now() > deadline) throw new Error("the project was never ready");
+      await Bun.sleep(50);
+    }
+    const dir = join(projectsDir, ws, unborn);
+    writeFileSync(join(dir, "first.ts"), `export const key = "AKIA${"IOSFODNN7QQWERTY"}";\n`);
+    expect(Bun.spawnSync(["git", "add", "first.ts"], { cwd: dir }).exitCode).toBe(0);
+    for (const json of [{ message: "first" }, { message: "first", paths: ["first.ts"] }]) {
+      const refused = await call(`${at}/git/commit`, { method: "POST", json });
+      expect(refused.status).toBe(451);
+      expect(JSON.stringify(refused.body)).toContain("first.ts");
+    }
+  }, 60_000);
+
+  test("a commit is read whole, however its files are named, staged or marked (ADR-0227)", async () => {
+    const planted = `AKIA${"IOSFODNN7QQWERTY"}`;
+    const dir = join(projectsDir, ws, project);
+    const git = (...args: string[]) => {
+      const out = Bun.spawnSync(["git", ...args], { cwd: dir });
+      expect(out.exitCode, out.stderr.toString()).toBe(0);
+      return out.stdout.toString().trim();
+    };
+    const commit = (json: unknown) =>
+      call(`/api/workspaces/${ws}/projects/${project}/git/commit`, { method: "POST", json });
+    writeFileSync(join(dir, "café.ts"), "export const key = 1;\n");
+    writeFileSync(join(dir, "deps.lock"), "one\n");
+    writeFileSync(join(dir, ".gitattributes"), "*.lock -diff\n");
+    writeFileSync(join(dir, ".gitignore"), "*.env\n");
+    expect((await commit({ message: "chore: ready" })).status).toBe(201);
+    const head = git("rev-parse", "HEAD");
+
+    const cases: [string, string, () => void][] = [
+      ["café.ts", `export const key = "${planted}";\n`, () => {}],
+      ["deps.lock", `${planted}\n`, () => {}],
+      ["note.txt", `++ ${planted}\n`, () => {}],
+      ["local.env", `KEY=${planted}\n`, () => git("add", "-f", "local.env")],
+    ];
+    for (const [path, content, then] of cases) {
+      writeFileSync(join(dir, path), content);
+      then();
+      for (const json of [{ message: "x" }, { message: "x", paths: [path] }]) {
+        const refused = await commit(json);
+        expect(refused.status, `${path} ${JSON.stringify(json)}`).toBe(451);
+        expect(JSON.stringify(refused.body)).toContain(path);
+      }
+      git("reset", "-q", "--hard");
+      git("clean", "-fdxq");
+    }
+    expect(git("rev-parse", "HEAD")).toBe(head);
+  }, 60_000);
+
+  test("an admin lets one refused thing past, and the audit log says why (ADR-0227)", async () => {
+    const planted = `AKIA${"IOSFODNN7QQWERTY"}`;
+    const at = `/api/workspaces/${ws}/projects/${project}`;
+    const dir = join(projectsDir, ws, project);
+    const email = `mel-git-${Date.now()}@perch.test`;
+    const owner = cookie;
+    const invite = (await call(`/api/workspaces/${ws}/invites`, {
+      method: "POST",
+      json: { email, role: "member" },
+    })) as { body: { accept_url: string } };
+    const signedUp = await fetch(`${base}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({ name: "Mel", email, password: "correct horse battery staple" }),
+    });
+    const member = cookiesFrom(signedUp);
+    const as = async (who: string, path: string, json: unknown, method = "POST") => {
+      cookie = who;
+      try {
+        return (await call(path, { method, json })) as {
+          status: number;
+          body: { error?: { details?: { change?: string; branch?: string } } };
+        };
+      } finally {
+        cookie = owner;
+      }
+    };
+    await as(member, `/api/invites/${invite.body.accept_url.split("/invite/")[1]}/accept`, {});
+
+    writeFileSync(join(dir, "docs.md"), `The provider's own sample is ${planted}.\n`);
+    const refused = await as(member, `${at}/git/commit`, { message: "docs: sample" });
+    expect(refused.status).toBe(451);
+    const change = refused.body.error?.details?.change;
+    const override = { reason: "the provider's own published sample", change };
+    const past = { message: "docs: sample", override };
+    expect((await as(member, `${at}/git/commit`, past)).status).toBe(403);
+    // Only what was refused, and seen: with something else in it, it is another change.
+    writeFileSync(join(dir, "more.md"), `And ${planted} again.\n`);
+    expect((await as(owner, `${at}/git/commit`, past)).status).toBe(451);
+    rmSync(join(dir, "more.md"));
+    expect((await as(owner, `${at}/git/commit`, past)).status).toBe(201);
+
+    await as(
+      owner,
+      `/api/workspaces/${ws}/policy`,
+      { yaml: "git: { protectedBranches: ['**'] }" },
+      "PUT",
+    );
+    const reason = "the release cannot wait";
+    const held = await as(owner, `${at}/git/push`, {});
+    expect(held.status).toBe(451);
+    expect(held.body.error?.details?.branch).toBe(
+      Bun.spawnSync(["git", "branch", "--show-current"], { cwd: dir }).stdout.toString().trim(),
+    );
+    expect((await as(member, `${at}/git/push`, { override: { reason } })).status).toBe(403);
+    // Past the policy, and as far as git, which has nowhere to push to.
+    expect((await as(owner, `${at}/git/push`, { override: { reason } })).status).not.toBe(451);
+    await as(owner, `/api/workspaces/${ws}/policy`, { yaml: "" }, "PUT");
+
+    const log = JSON.stringify(
+      (await call(`/api/workspaces/${ws}/audit?action=policy.overridden`)).body,
+    );
+    for (const said of [override.reason, reason, "secrets.scan", "git.protectedBranches"]) {
+      expect(log).toContain(said);
+    }
+    expect(log).not.toContain(planted);
+  }, 60_000);
 
   test("only the chosen files are described", () => {
     const diff = [

@@ -14,6 +14,7 @@ import { PerchError } from "../errors.ts";
 import type { ChannelWithState, MemberRow } from "../repos/channels.ts";
 import {
   channelFor,
+  channelToOpen,
   createChannel,
   editChannel,
   joinChannel,
@@ -27,6 +28,10 @@ const workspaceParam = z.object({ ws: z.uuid() });
 const channelParam = z.object({ ws: z.uuid(), channel: z.uuid() });
 const memberParam = channelParam.extend({ user: z.uuid() });
 
+const personSchema = z
+  .object({ member_type: z.enum(["user", "bot"]), member_id: z.uuid(), name: z.string() })
+  .openapi("ChannelPerson");
+
 const channelSchema = z
   .object({
     id: z.uuid(),
@@ -39,8 +44,16 @@ const channelSchema = z
     /** Whether the caller is in it, and what is waiting for them there. */
     member: z.boolean(),
     unread: z.number().int(),
+    unread_thread_id: z.uuid().nullable().openapi({
+      description:
+        "The oldest thread with something unread in it, or an unread message that started none. In a chat with a bot, the chat to open next.",
+    }),
     mentions: z.number().int(),
     member_count: z.number().int(),
+    people: z.array(personSchema).openapi({
+      description:
+        "Who else is in a DM or a group, up to eight of them: what it is called. Empty for a room with a name.",
+    }),
     created_at: z.string(),
   })
   .openapi("Channel");
@@ -108,6 +121,8 @@ const createChannelRoute = createRoute({
   path: "/api/workspaces/{ws}/channels",
   tags: ["channels"],
   summary: "Start a channel, a DM, or a group",
+  description:
+    "A DM is with one other person and a group with two or more. The same people have one of them: asked for again, the answer is the room that is there.",
   middleware: [requireUser] as const,
   security: SESSION_OR_BEARER,
   request: {
@@ -203,8 +218,14 @@ function channelBody(row: ChannelWithState) {
     archived: row.archivedAt !== null,
     member: row.member,
     unread: row.unread,
+    unread_thread_id: row.unreadThreadId,
     mentions: row.mentions,
     member_count: row.memberCount,
+    people: row.people.map((person) => ({
+      member_type: person.memberType,
+      member_id: person.memberId,
+      name: person.name,
+    })),
     created_at: row.createdAt.toISOString(),
   };
 }
@@ -257,7 +278,7 @@ export function registerChannels(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { ws, channel: channelId } = c.req.valid("param");
     await authorize(c, deps, "channels.read", { type: "workspace", id: ws });
     const user = currentUser(c);
-    await channelFor(deps, ws, channelId, user.id);
+    await channelToOpen(deps, ws, channelId, user.id);
     return c.json(await withState(ws, user.id, channelId), 200);
   });
 
@@ -268,7 +289,8 @@ export function registerChannels(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     // Archiving takes the channel away from everybody in it, so it asks for more than a rename.
     const action = body.archived === undefined ? "channels.update" : "channels.archive";
     await authorize(c, deps, action, { type: "workspace", id: ws });
-    const channel = await channelFor(deps, ws, channelId, user.id);
+    const channel = await channelToOpen(deps, ws, channelId, user.id);
+    if (body.name !== undefined) await deps.policy.keepRulesOf(channel);
     await editChannel(
       deps,
       channel,
@@ -285,7 +307,7 @@ export function registerChannels(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   app.openapi(membersRoute, async (c) => {
     const { ws, channel: channelId } = c.req.valid("param");
     await authorize(c, deps, "channels.read", { type: "workspace", id: ws });
-    const channel = await channelFor(deps, ws, channelId, currentUser(c).id);
+    const channel = await channelToOpen(deps, ws, channelId, currentUser(c).id);
     const rows = await listChannelMembers(deps, channel);
     return c.json({ members: rows.map(memberBody) }, 200);
   });
@@ -295,7 +317,7 @@ export function registerChannels(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const body = c.req.valid("json");
     await authorize(c, deps, "channels.update", { type: "workspace", id: ws });
     const user = currentUser(c);
-    const channel = await channelFor(deps, ws, channelId, user.id);
+    const channel = await channelToOpen(deps, ws, channelId, user.id);
     const rows = await joinChannel(deps, channel, {
       userId: user.id,
       ...(body.user_id ? { targetId: body.user_id } : {}),

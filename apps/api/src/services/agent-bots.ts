@@ -13,22 +13,26 @@
 import type { BotEvents, InteractionReceived } from "@perch/bots";
 import type { Bus, Unsubscribe } from "@perch/bus";
 import type { Bot, Channel, CodingSession, Connection, Db, MessageBlock, Project } from "@perch/db";
-import type { RunnerLink } from "@perch/events";
+import { gitBranchResultSchema, gitStatusResultSchema, type RunnerLink } from "@perch/events";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import { getBot } from "../repos/bots.ts";
 import { getChannel } from "../repos/channels.ts";
-import { listConnections } from "../repos/connections.ts";
-import { insertMessage } from "../repos/messages.ts";
+import { isUsable, listConnections } from "../repos/connections.ts";
+import { insertMessage, openCards } from "../repos/messages.ts";
 import { listProjects } from "../repos/projects.ts";
-import { getSession } from "../repos/sessions.ts";
+import { botSessionsOf, getSession, sessionsInWorktree } from "../repos/sessions.ts";
 import { findUserById } from "../repos/users.ts";
 import { findWorkspaceById } from "../repos/workspaces.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import type { ConnectionsService } from "./connections.ts";
+import { noteMentions } from "./messages.ts";
+import { askedDetail, settleCard } from "./permission-cards.ts";
 import type { PolicyService } from "./policy.ts";
+import type { PreflightService } from "./preflight.ts";
 import { getProject, projectRunnerLink } from "./projects.ts";
+import { runnerCall } from "./runners.ts";
 import { runsAs } from "./session-owner.ts";
 import type { SessionService } from "./sessions.ts";
 import { branchName, ship } from "./ship.ts";
@@ -36,16 +40,30 @@ import { branchName, ship } from "./ship.ts";
 /** What the permission card in a thread asks, so the answer finds its way back to the engine. */
 export const SESSION_PERMISSION_ACTION = "session.permission";
 
+const NOTHING_CHANGED = "Done. Nothing changed on disk.";
+const STOPPED = "Stopped before it was done.";
+const NOT_SHIPPED = "Done, but not shipped.";
+const LEFT_BEHIND =
+  "this session worked in the project's own directory, where others work too, so committing is left to you: the Git panel does it. A new ask gets a branch and a directory of its own, once the project has a first commit";
+
 export type AgentBotsDeps = {
   db: Db;
   bus: Bus;
   botEvents: BotEvents;
   sessions: Pick<
     SessionService,
-    "create" | "sendTurn" | "respondPermission" | "get" | "waitsFor" | "wasEnded"
+    | "create"
+    | "sendTurn"
+    | "respondPermission"
+    | "get"
+    | "waitsFor"
+    | "wasEnded"
+    | "dropWorktree"
+    | "cancel"
   >;
   connections: ConnectionsService;
   policy: PolicyService;
+  preflight: PreflightService;
   log: Logger;
   /** The runner a project is on, and the reader the secret scan uses (task 2.12). */
   runners: { db: Db; registry: RunnerRegistry };
@@ -55,6 +73,9 @@ export type AgentBotsDeps = {
 type InThread = { session: CodingSession; bot: Bot; channel: Channel };
 
 export class AgentBotsService {
+  /** What is being done with a session's directory, or its cards, so that two things never are at once. */
+  private readonly busy = new Map<string, Promise<void>>();
+
   constructor(private readonly deps: AgentBotsDeps) {}
 
   /**
@@ -67,13 +88,19 @@ export class AgentBotsService {
     said: string,
   ): Promise<Project> {
     const all = await listProjects(this.deps.db, workspaceId);
-    const mine = wanted.length === 0 ? all : all.filter((row) => matches(row, wanted));
-    if (mine.length === 0) throw PerchError.validation("this bot has no project to work on");
-    const lowered = said.toLowerCase();
-    // "on perch-web" or just the name anywhere in the ask: the one somebody named wins.
-    const named = mine.find((row) => lowered.includes(row.name.toLowerCase()));
-    const chosen = named ?? mine[0];
-    if (!chosen) throw PerchError.validation("this bot has no project to work on");
+    // In the bot's order, not the list's: the first is its default.
+    const mine = wanted.flatMap((one) => all.filter((row) => isCalled(row, one)));
+    // "on perch-web" or just the name anywhere in the ask: the one somebody named wins, and of two
+    // the longer, which is the more exact.
+    const named = mine
+      .filter((row) => names(said, row.name))
+      .sort((a, b) => b.name.length - a.name.length);
+    const chosen = named[0] ?? mine[0];
+    if (!chosen) {
+      throw PerchError.validation(
+        "this bot has no project to work on; its owner can name one in its spec (projects)",
+      );
+    }
     return chosen;
   }
 
@@ -93,17 +120,33 @@ export class AgentBotsService {
     // asked for it, so the audit log records both (the same rule as the Bot API's sessions.open).
     // On a hosted runner it still runs as the bot and never as its owner (ADR-0196).
     const by: ActorContext = { actor: { type: "bot", id: input.bot.id }, meta: {} };
-    const session = await this.deps.sessions.create({
+    const title = (input.title ?? input.prompt).slice(0, 120) || `${input.bot.name} at work`;
+    // A directory and a branch of its own, from the default branch (spec §5.7; ADR-0203): what it
+    // ships is what it did there, and never what somebody has lying in the project's directory. The
+    // end of the name is what keeps two asks in the same words apart.
+    const own = crypto.randomUUID().slice(0, 8);
+    const wanted = {
       project,
       userId: input.bot.ownerId,
       ...(input.engine ? { engine: input.engine } : {}),
       ...(input.modelProfileId ? { modelProfileId: input.modelProfileId } : {}),
-      title: (input.title ?? input.prompt).slice(0, 120) || `${input.bot.name} at work`,
+      title,
       channelId: input.channel.id,
       threadRootId: input.threadRootId,
       botId: input.bot.id,
       by,
-    });
+    };
+    let session: CodingSession;
+    try {
+      const worktree = `${branchName(input.bot.handle, title)}-${own}`;
+      session = await this.deps.sessions.create({ ...wanted, worktree });
+    } catch (error) {
+      // A project without a commit has no branch to start one from. Its first files are worth
+      // asking for all the same; they are left where they are written, and nothing ships them.
+      if (error instanceof PerchError && error.code === "policy_violation") throw error;
+      if (!(await this.isUnborn(project, input.bot.ownerId))) throw error;
+      session = await this.deps.sessions.create(wanted);
+    }
     // The turn runs in the background; what a person sees now is the card.
     void this.deps.sessions
       .sendTurn(session, input.bot.ownerId, { text: input.prompt || "have a look" }, { by })
@@ -121,6 +164,37 @@ export class AgentBotsService {
     };
   }
 
+  /** Whether a project's repository has no branch at all, which is one without a commit. */
+  private async isUnborn(project: Project, userId: string): Promise<boolean> {
+    try {
+      const link = await projectRunnerLink(this.deps.runners, project, userId);
+      const raw = await runnerCall(link, "git.branch", {
+        workspace_id: project.workspaceId,
+        user_id: userId,
+        project: project.id,
+      });
+      return gitBranchResultSchema.parse(raw).branches.length === 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Somebody stopped the bots in a thread, or the one that was just opening this session: its round
+   * is stopped as the Stop button in the session does it.
+   */
+  async stop(which: { threadRootId: string } | { sessionId: string }): Promise<void> {
+    const sessions =
+      "sessionId" in which
+        ? [await getSession(this.deps.db, which.sessionId)]
+        : await botSessionsOf(this.deps.db, which.threadRootId);
+    await Promise.all(
+      sessions.map(async (session) => {
+        if (session) await this.deps.sessions.cancel(session);
+      }),
+    );
+  }
+
   /** The sessions of a bot that was just deleted, which ended with it. */
   async ended(sessions: readonly CodingSession[], why: string, by: ActorContext): Promise<void> {
     for (const session of sessions) {
@@ -128,7 +202,32 @@ export class AgentBotsService {
         // Its row is ended already; the next one still has a round to stop.
         this.deps.log.warn({ err: error, sessionId: session.id }, "letting go of a session failed");
       });
+      this.next(session.id, "giving back a directory", () => this.giveBack(session));
     }
+  }
+
+  /**
+   * Gives an ended session's directory back once its work is on its branch, which stays. One with
+   * something uncommitted in it, because the commit was refused, is the only place that work is, and
+   * is left.
+   */
+  private async giveBack(session: CodingSession): Promise<void> {
+    if (!session.worktree || !session.channelId) return;
+    const { workspaceId, projectId } = session;
+    const { db } = this.deps;
+    // Somebody who forked it goes on in the same directory.
+    if ((await sessionsInWorktree(db, projectId, session.worktree, session.id)).length > 0) return;
+    const project = await getProject(db, workspaceId, projectId);
+    if (!project) return;
+    const link = await projectRunnerLink(this.deps.runners, project, session.userId);
+    // As the session ran: on a hosted runner the directory is the bot's, and nothing is done there
+    // as its owner (ADR-0196).
+    const at = { workspace_id: workspaceId, user_id: runsAs(session, link), project: projectId };
+    const raw = await runnerCall(link, "git.status", { ...at, worktree: session.worktree });
+    // A runner that does not know the field answers for the project's directory instead.
+    const { branch, files } = gitStatusResultSchema.parse(raw);
+    if (branch !== session.worktree || files.length > 0) return;
+    await runnerCall(link, "worktree.remove", { ...at, branch });
   }
 
   /** Where a person opens it: the project in Code mode with this session in the panel (§4). */
@@ -156,6 +255,7 @@ export class AgentBotsService {
       authorId: where.bot.id,
       blocks,
     });
+    await noteMentions(this.deps.db, message);
     await this.deps.bus.publish(
       "message.created",
       {
@@ -179,6 +279,7 @@ export class AgentBotsService {
     sessionId: string;
     permissionId: string;
     tool: string;
+    seq: number;
   }): Promise<void> {
     const where = await this.inThread(payload.sessionId);
     if (!where) return;
@@ -190,9 +291,56 @@ export class AgentBotsService {
         id: `${SESSION_PERMISSION_ACTION}:${payload.sessionId}:${payload.permissionId}`,
         action: SESSION_PERMISSION_ACTION,
         text: `${where.bot.name} wants to ${payload.tool}`,
+        ...(await askedDetail(this.deps.db, payload)),
         ...(asked ? { only: { id: asked.id, name: asked.name } } : {}),
       },
     ]);
+  }
+
+  /** The engine has its answer, from the card or from the session's pane or the inbox: the card says so. */
+  private async wasAnswered(payload: {
+    sessionId: string;
+    permissionId: string;
+    answer: "allow" | "always" | "deny";
+    userId?: string | undefined;
+  }): Promise<void> {
+    const where = await this.inThread(payload.sessionId);
+    if (!where) return;
+    const person = payload.userId ? await findUserById(this.deps.db, payload.userId) : null;
+    await settleCard(
+      this.deps,
+      this.cardAt(
+        where,
+        `${SESSION_PERMISSION_ACTION}:${payload.sessionId}:${payload.permissionId}`,
+      ),
+      {
+        decision: payload.answer === "deny" ? "denied" : "approved",
+        // Without a person it was the project, which lets that run unattended (ADR-0111).
+        by: person
+          ? { type: "user", id: person.id, name: person.name }
+          : { type: "bot", id: where.bot.id, name: "Project settings" },
+      },
+    );
+  }
+
+  /** A round that ended took its question with it: nobody can say yes to it any more. */
+  private async withdrawn(sessionId: string): Promise<void> {
+    const where = await this.inThread(sessionId);
+    if (!where) return;
+    const { bot } = where;
+    for (const blockId of await openCards(this.deps.db, {
+      ...this.cardAt(where, `${SESSION_PERMISSION_ACTION}:${sessionId}:`),
+      action: SESSION_PERMISSION_ACTION,
+    })) {
+      const by = { type: "bot" as const, id: bot.id, name: bot.name };
+      const at = this.cardAt(where, blockId);
+      await settleCard(this.deps, at, { decision: "denied", by }, { ifOpen: true });
+    }
+  }
+
+  private cardAt({ session, bot, channel }: InThread, blockId: string) {
+    const { workspaceId, id: channelId } = channel;
+    return { workspaceId, channelId, threadRootId: session.threadRootId, botId: bot.id, blockId };
   }
 
   /**
@@ -222,23 +370,28 @@ export class AgentBotsService {
 
   /**
    * The turn is over (spec §5.3 "finishes with a diff_card, Open in IDE, and a PR link"). What the
-   * agent left behind is committed on a branch of its own, pushed when there is a connection to
-   * push with, and opened as a pull request — through the same gates a person's commit goes
-   * through, secret scan included (task 2.12).
+   * agent left behind is committed on the session's own branch, pushed when there is a connection
+   * to push with, and opened as a pull request — through the same gates a person's commit goes
+   * through, secret scan included (task 2.12). A later turn goes to the same branch and the same
+   * pull request.
+   *
+   * A round that somebody stopped is not done: what it had written by then is committed on its
+   * branch, so that it is not lost, and nothing is pushed (ADR-0213).
    */
-  private async finished(sessionId: string): Promise<void> {
+  private async finished(sessionId: string, stopped: boolean): Promise<void> {
     const where = await this.inThread(sessionId);
     if (!where) return;
     const project = (await listProjects(this.deps.db, where.channel.workspaceId)).find(
       (row) => row.id === where.session.projectId,
     );
     if (!project) return;
-    if (where.bot.spec.pullRequest === false) {
+    const ships = where.bot.spec.pullRequest !== false && !stopped;
+    if (!ships && !where.session.worktree) {
       await this.post(where, [
         {
           type: "diff_card",
           sessionId,
-          summary: "Done. The work is in the session.",
+          summary: stopped ? STOPPED : "Done. The work is in the session.",
           url: await this.sessionUrl(project, sessionId),
         },
       ]);
@@ -249,11 +402,16 @@ export class AgentBotsService {
       // Shipped as the session ran: a bot on a hosted runner pushes with what the workspace has
       // connected, never with its owner's own account (ADR-0196).
       const as = runsAs(where.session, link);
+      const { worktree } = where.session;
+      if (!worktree) {
+        await this.leftBehind(where, project, link, as);
+        return;
+      }
       const said = where.session.title ?? "a change";
       const shipped = await ship(
         {
-          db: this.deps.db,
           policy: this.deps.policy,
+          preflight: this.deps.preflight,
           connections: this.deps.connections,
           log: this.deps.log,
         },
@@ -262,17 +420,34 @@ export class AgentBotsService {
           link,
           userId: as,
           author: { name: where.bot.name, email: `${where.bot.handle}@bots.perch.local` },
-          branch: branchName(where.bot.handle, said),
-          message: `${said}\n\nOpened from a chat by @${where.bot.handle}.`,
+          branch: worktree,
+          message: `${said}\n\n${stopped ? "Stopped before it was done. " : ""}Opened from a chat by @${where.bot.handle}.`,
           ...(await this.pushConnection(where.bot, project, as, link)),
-          title: said,
-          body: `Asked for in Perch, done by @${where.bot.handle}.`,
+          push: ships,
+          pullRequest: { title: said, body: `Asked for in Perch, done by @${where.bot.handle}.` },
           by: { actor: { type: "bot", id: where.bot.id }, meta: {} },
         },
       );
-      const summary =
-        shipped.changed === 0
-          ? "Done. Nothing changed on disk."
+      if (stopped) {
+        const left =
+          shipped.changed === 0
+            ? "It had changed nothing."
+            : `What it had written is on ${shipped.branch}, and nothing was pushed.`;
+        await this.post(where, [
+          {
+            type: "diff_card",
+            sessionId,
+            summary: STOPPED,
+            text: shipped.refused ? (shipped.note ?? left) : left,
+            url: await this.sessionUrl(project, sessionId),
+          },
+        ]);
+        return;
+      }
+      const summary = shipped.refused
+        ? NOT_SHIPPED
+        : shipped.changed === 0
+          ? NOTHING_CHANGED
           : `Done. ${shipped.changed} file${shipped.changed === 1 ? "" : "s"} on ${shipped.branch}.`;
       await this.post(where, [
         {
@@ -289,10 +464,36 @@ export class AgentBotsService {
     } catch (error) {
       const said = error instanceof PerchError ? error.message : "that change would not ship";
       this.deps.log.warn({ err: error, sessionId }, "an agent bot's work did not ship");
-      await this.post(where, [
-        { type: "diff_card", sessionId, summary: "Done, but not shipped.", text: said },
-      ]);
+      await this.post(where, [{ type: "diff_card", sessionId, summary: NOT_SHIPPED, text: said }]);
     }
+  }
+
+  /**
+   * The end of a session without a directory of its own: its project had no commit to start a branch
+   * from, or it was opened before agent bots had one. It wrote where everybody does, and whose work
+   * is whose there nobody can tell, so committing it is a person's to do.
+   */
+  private async leftBehind(
+    where: InThread,
+    project: Project,
+    link: RunnerLink,
+    as: string,
+  ): Promise<void> {
+    const raw = await runnerCall(link, "git.status", {
+      workspace_id: project.workspaceId,
+      user_id: as,
+      project: project.id,
+    });
+    const changed = gitStatusResultSchema.parse(raw).files.length > 0;
+    await this.post(where, [
+      {
+        type: "diff_card",
+        sessionId: where.session.id,
+        summary: changed ? NOT_SHIPPED : NOTHING_CHANGED,
+        ...(changed ? { text: LEFT_BEHIND } : {}),
+        url: await this.sessionUrl(project, where.session.id),
+      },
+    ]);
   }
 
   /**
@@ -314,7 +515,7 @@ export class AgentBotsService {
     const said = bot.spec.connection;
     const rows = (await listConnections(this.deps.db, project.workspaceId, userId)).filter(
       (row) =>
-        row.status === "active" &&
+        isUsable(row) &&
         (said ? row.id === said || row.provider === said : connections.hostsRepositories(row)),
     );
     const sameHost = rows.filter((row) => connections.isForRepository(row, repoUrl));
@@ -344,6 +545,25 @@ export class AgentBotsService {
     ]);
   }
 
+  /** What is to be done with a session's directory, after what is being done with it now. */
+  private next(sessionId: string, what: string, run: () => Promise<void>, of = sessionId): void {
+    const turn = (this.busy.get(of) ?? Promise.resolve()).then(run).catch((error) => {
+      this.deps.log.warn({ err: error, sessionId }, `agent bots: ${what} failed`);
+    });
+    this.busy.set(of, turn);
+    void turn.then(() => {
+      if (this.busy.get(of) === turn) this.busy.delete(of);
+    });
+  }
+
+  /**
+   * The same for the questions it has in a thread: a card is there before its answer is written into
+   * it. Shipping what a round did takes long, and the next round's question does not wait for that.
+   */
+  private nextCard({ sessionId }: { sessionId: string }, run: () => Promise<void>): void {
+    this.next(sessionId, "a permission", run, `cards of ${sessionId}`);
+  }
+
   private guard(what: string, run: () => Promise<void>): void {
     void run().catch((error: unknown) => {
       // A card that fails is a card somebody does not see, never the session that caused it.
@@ -354,10 +574,27 @@ export class AgentBotsService {
   start(): Unsubscribe {
     const offs: Unsubscribe[] = [
       this.deps.bus.subscribe("session.permission_requested", (event) => {
-        this.guard("a permission", () => this.askedPermission(event.payload));
+        this.nextCard(event.payload, () => this.askedPermission(event.payload));
+      }),
+      this.deps.bus.subscribe("session.permission_answered", (event) => {
+        this.nextCard(event.payload, () => this.wasAnswered(event.payload));
+      }),
+      this.deps.bus.subscribe("session.status", (event) => {
+        const { sessionId, status } = event.payload;
+        if (!["idle", "stopped", "ended", "error"].includes(status)) return;
+        this.nextCard({ sessionId }, () => this.withdrawn(sessionId));
       }),
       this.deps.bus.subscribe("session.done", (event) => {
-        this.guard("finishing", () => this.finished(event.payload.sessionId));
+        const { sessionId, stopped } = event.payload;
+        this.next(sessionId, "finishing", () => this.finished(sessionId, stopped === true));
+      }),
+      this.deps.bus.subscribe("session.status", (event) => {
+        const { sessionId, status } = event.payload;
+        if (status !== "ended") return;
+        this.next(sessionId, "giving back a directory", async () => {
+          const session = await getSession(this.deps.db, sessionId);
+          if (session?.botId) await this.giveBack(session);
+        });
       }),
       this.deps.bus.subscribe("session.error", (event) => {
         this.guard("an error", () => this.failed(event.payload.sessionId, event.payload.message));
@@ -375,9 +612,16 @@ export class AgentBotsService {
   }
 }
 
-/** Whether a project is one of the names or ids a bot's spec listed. */
-function matches(project: Project, wanted: readonly string[]): boolean {
-  return wanted.some(
-    (one) => one === project.id || one.toLowerCase() === project.name.toLowerCase(),
-  );
+/** Whether a project is the one a name or an id in a bot's spec means. */
+function isCalled(project: Project, wanted: string): boolean {
+  return wanted === project.id || wanted.toLowerCase() === project.name.toLowerCase();
+}
+
+/** What goes on a word: a letter of a script that puts spaces between its words, a digit, `_`, `-`. */
+const IN_WORD = String.raw`(?:(?![\p{scx=Han}\p{scx=Hira}\p{scx=Kana}\p{scx=Hang}\p{scx=Thai}])\p{L}|[\p{N}_-])`;
+
+/** Whether something said has this name in it as a word: `web` is not in `webapp`, or in `web-app`. */
+function names(said: string, name: string): boolean {
+  const literal = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<!${IN_WORD})${literal}(?!${IN_WORD})`, "iu").test(said);
 }

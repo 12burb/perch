@@ -19,6 +19,7 @@ export class PerchSocket {
   /** After a reconnect: topic → the seq to resume from, until the api has replayed what follows. */
   private readonly resumeFrom = new Map<string, number>();
   private readonly listeners = new Set<Listener>();
+  private readonly firstListeners = new Set<(topic: string) => void>();
   private readonly presence = new Map<string, Map<string, PresenceStatus>>();
   private readonly presenceListeners = new Set<() => void>();
   private snapshots = new Map<string, PresenceMap>();
@@ -67,6 +68,15 @@ export class PerchSocket {
   onEvent(listener: Listener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * The first time the api confirms a topic, when something had been published on it already. What
+   * this page read before that moment may be older than an event it was not yet told about.
+   */
+  onFirstHeard(listener: (topic: string) => void): () => void {
+    this.firstListeners.add(listener);
+    return () => this.firstListeners.delete(listener);
   }
 
   /** React external store: who is online or away in a workspace. */
@@ -124,11 +134,12 @@ export class PerchSocket {
 
   /**
    * The api confirmed a subscription: say who is here, and after a reconnect ask for what was
-   * missed. A seq lower than the one this tab had means the api restarted and counts again, so
-   * nothing it can replay covers the gap: that is a resync like any other.
+   * missed. A seq lower than the one this tab had means that the count began again, so nothing the
+   * api can replay covers the gap: that is a resync like any other.
    */
   private confirmed(envelope: WsServerEnvelope): void {
     const { topic, seq } = envelope;
+    const { quiet } = envelope.payload as { quiet?: boolean };
     if (!this.topics.has(topic)) return;
     if (topic.startsWith("ws:")) this.send({ op: "presence", status: this.status });
     const since = this.resumeFrom.get(topic);
@@ -137,7 +148,9 @@ export class PerchSocket {
       return;
     }
     this.resumeFrom.delete(topic);
+    const first = this.topics.get(topic) === null;
     this.topics.set(topic, seq);
+    if (first && seq > 0 && !quiet) for (const listener of this.firstListeners) listener(topic);
     if (since !== undefined && seq < since) {
       this.handle({ ...envelope, type: "resync", payload: { oldest: seq + 1, latest: seq } });
     }
@@ -149,7 +162,15 @@ export class PerchSocket {
       if (resumed) this.resumeFrom.delete(envelope.topic);
       else this.confirmed(envelope);
     } else if (envelope.seq > 0 && this.topics.has(envelope.topic)) {
-      const seen = this.topics.get(envelope.topic) ?? 0;
+      const known = this.topics.get(envelope.topic) ?? null;
+      const seen = known ?? 0;
+      // Every event has the seq after the last. One that does not says that some went missing on
+      // the way, and they are asked for; while a replay is on its way, it has them already.
+      const skipped = known !== null && envelope.seq > seen + 1 && envelope.type !== "resync";
+      if (skipped && !this.resumeFrom.has(envelope.topic)) {
+        this.resumeFrom.set(envelope.topic, seen);
+        this.send({ op: "resume", topic: envelope.topic, after_seq: seen });
+      }
       if (envelope.seq > seen) this.topics.set(envelope.topic, envelope.seq);
     }
     if (envelope.type === "presence_snapshot") {
@@ -191,14 +212,45 @@ export class PerchSocket {
   }
 }
 
+/** Whether a query is about what a topic says: a workspace's own reads, or a person's inbox. */
+function isAbout(topic: string, queryKey: readonly unknown[]): boolean {
+  const id = topic.slice(topic.indexOf(":") + 1);
+  if (topic.startsWith("ws:")) return queryKey.includes(id);
+  // A session's pane reads its own topic again whenever it is confirmed.
+  return topic.startsWith("inbox:") && queryKey[0] === "inbox";
+}
+
+/**
+ * Reads once more what a page had read before a topic was first confirmed. A page asks over REST as
+ * it opens, and hears events only from a few round trips later: whatever was published in between
+ * is in neither. A read that is still out may have been answered from before it as well, so it is
+ * read again when it has landed; and one that failed is made again, now that Perch answers.
+ */
+function readAgain(queryClient: QueryClient, topic: string): void {
+  const about = queryClient
+    .getQueryCache()
+    .findAll({ predicate: (query) => isAbout(topic, query.queryKey) });
+  for (const query of about) {
+    const again = () => queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true });
+    if (query.state.fetchStatus === "fetching") void query.fetch().then(again, again);
+    else if (query.state.status !== "pending") void again();
+  }
+}
+
 /**
  * What a `resync` asks of the page (spec §7.2: "the client must refetch through REST"): every
- * query on screen is read again, since any of them may be about something this tab never heard.
+ * query on screen is read again, since any of them may be about something this tab never heard. And
+ * the same, once, for what was read before a topic was first listened to.
  */
 export function refetchOnResync(socket: PerchSocket, queryClient: QueryClient): () => void {
-  return socket.onEvent((envelope) => {
+  const offFirst = socket.onFirstHeard((topic) => readAgain(queryClient, topic));
+  const off = socket.onEvent((envelope) => {
     if (envelope.type === "resync") void queryClient.invalidateQueries();
   });
+  return () => {
+    off();
+    offFirst();
+  };
 }
 
 let shared: PerchSocket | null = null;

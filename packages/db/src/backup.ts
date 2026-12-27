@@ -244,8 +244,7 @@ export async function databaseIsEmpty(db: Db): Promise<boolean> {
   const present = await db.execute(
     sql`select table_name as name from information_schema.tables where table_schema = 'public'`,
   );
-  const list = Array.isArray(present) ? present : ((present as { rows?: unknown[] }).rows ?? []);
-  const existing = new Set(list.map((row) => String((row as { name?: unknown }).name)));
+  const existing = new Set(rowsOf(present).map((row) => String(row.name)));
   for (const { name, table } of backupTables()) {
     if (name === SCHEDULES_ONLY || !existing.has(name)) continue;
     const [row] = await db.select({ count: sql<number>`count(*)::int` }).from(table).limit(1);
@@ -260,7 +259,7 @@ export async function databaseIsEmpty(db: Db): Promise<boolean> {
  * leaves out takes its default, as it would have when the row was first written.
  */
 async function insertRows(
-  tx: Pick<Db, "execute">,
+  tx: Transaction,
   table: PgTable,
   columns: Record<string, PgColumn>,
   rows: Row[],
@@ -301,6 +300,48 @@ function asRestored(name: string, row: Row): Row {
   return { ...row, lockedBy: null, lockedAt: null, attempts: 0, lastError: null };
 }
 
+type Transaction = Pick<Db, "execute">;
+
+/** What a query says, whichever driver ran it: postgres.js answers with the rows, PGlite with `rows`. */
+function rowsOf(result: unknown): Row[] {
+  return Array.isArray(result) ? result : ((result as { rows?: Row[] }).rows ?? []);
+}
+
+/**
+ * Switches the foreign keys off for the rest of this transaction, and returns what puts them back
+ * before it ends. Postgres has a setting for it that only a superuser may change, or a role that
+ * was given it; the role a managed Postgres hands out is neither, so for that one the keys are
+ * dropped and made again from their own definitions, which also checks the rows. Either way what
+ * happens is this transaction's: a load that fails leaves the keys as they were.
+ */
+async function withoutForeignKeys(tx: Transaction): Promise<() => Promise<void>> {
+  const [may] = rowsOf(
+    await tx.execute(sql`select has_parameter_privilege('session_replication_role', 'set') as ok`),
+  );
+  if (may?.ok === true) {
+    await tx.execute(sql`set local session_replication_role = 'replica'`);
+    return async () => {};
+  }
+  const keys = rowsOf(
+    await tx.execute(sql`
+      select conrelid::regclass::text as "table", quote_ident(conname) as name,
+             pg_get_constraintdef(oid) as definition
+      from pg_constraint
+      where contype = 'f' and connamespace = 'public'::regnamespace
+      order by conrelid::regclass::text, conname`),
+  );
+  for (const key of keys) {
+    await tx.execute(sql.raw(`alter table ${key.table} drop constraint ${key.name}`));
+  }
+  return async () => {
+    for (const key of keys) {
+      await tx.execute(
+        sql.raw(`alter table ${key.table} add constraint ${key.name} ${key.definition}`),
+      );
+    }
+  };
+}
+
 /**
  * Loads a dump into a database, at the schema the dump was written at, and migrates it forward.
  *
@@ -312,7 +353,7 @@ function asRestored(name: string, row: Row): Row {
  * - A database already past the backup's schema cannot be loaded at it, and is refused with what
  *   to do instead. One at the same schema (the usual case: the same release) is loaded as it is.
  *
- * Foreign keys are switched off for the load (`session_replication_role`), because a backup is a
+ * Foreign keys are off for the load (`withoutForeignKeys`), because a backup is a
  * consistent set of rows that was already valid — walking the tables in dependency order would
  * still leave self-referencing rows (a thread's root, a work item's parent) impossible to insert
  * in any order at all.
@@ -351,7 +392,10 @@ export async function restoreDatabase(
   let rows = 0;
   const seen = new Set<string>();
   await target.db.transaction(async (tx) => {
-    await tx.execute(sql`set local session_replication_role = 'replica'`);
+    // Rows come back as they were: a name that a bot and a person had come to share is put back too,
+    // and is refused only when somebody takes it anew (ADR-0220, migration 0045).
+    await tx.execute(sql`select set_config('perch.restoring', 'on', true)`);
+    const keysBack = await withoutForeignKeys(tx);
     // The rows arrive table by table, so they are inserted a batch at a time rather than one by
     // one; the name and the table are kept beside the batch rather than in it, because a closure
     // that reassigns a captured object confuses narrowing for no gain.
@@ -403,6 +447,7 @@ export async function restoreDatabase(
       if (pending.length >= batch) await flush();
     }
     await flush();
+    await keysBack();
   });
 
   if (written < current) await target.migrate();

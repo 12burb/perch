@@ -102,6 +102,41 @@ describe("repository invariants", () => {
     expect(rootPkg.packageManager).toMatch(/^bun@\d+\.\d+\.\d+$/);
   });
 
+  test("Renovate finds every version it is told to look for, and moves the ones that must be equal together", () => {
+    const { customManagers } = JSON.parse(readFileSync(join(root, "renovate.json"), "utf8")) as {
+      customManagers: { managerFilePatterns: string[]; matchStrings: string[] }[];
+    };
+    const inFile = new Map<string, Map<string, string>>();
+    for (const { managerFilePatterns, matchStrings } of customManagers) {
+      for (const matcher of matchStrings) {
+        let found = 0;
+        for (const pattern of managerFilePatterns) {
+          // `/^deploy/agents\.json$/` is one file.
+          const file = pattern.replace(/^\/\^|\$\/$/g, "").replaceAll("\\", "");
+          const text = readFileSync(join(root, file), "utf8");
+          for (const { groups } of text.matchAll(new RegExp(matcher, "g"))) {
+            found += 1;
+            const versions = inFile.get(file) ?? new Map<string, string>();
+            if (groups?.depName) versions.set(groups.depName, groups.currentValue ?? "");
+            inFile.set(file, versions);
+          }
+        }
+        expect(found, matcher).toBeGreaterThan(0);
+      }
+    }
+    // What the runner image ships, and what a machine without the image fetches instead
+    // (apps/runner/test/agents.test.ts holds the two in step).
+    const image = inFile.get("deploy/agents.json") ?? new Map<string, string>();
+    const table = inFile.get("apps/runner/src/acp.ts") ?? new Map<string, string>();
+    const shared = [...table].filter(([name]) => image.has(name));
+    expect(shared.map(([name]) => name).sort()).toEqual([
+      "@agentclientprotocol/claude-agent-acp",
+      "@agentclientprotocol/codex-acp",
+      "@google/gemini-cli",
+    ]);
+    for (const [name, version] of shared) expect(image.get(name), name).toBe(version);
+  });
+
   test("every test file is inside a workspace, so `bun run test` runs it (ADR-0168)", () => {
     // The runner keeps the root package.json's order; the invariants sort. Same set either way.
     const walked = runnerWorkspaceDirs(root);
@@ -110,6 +145,37 @@ describe("repository invariants", () => {
     expect(everywhere.length).toBeGreaterThan(100);
     const orphans = everywhere.filter((file) => !walked.some((dir) => file.startsWith(`${dir}/`)));
     expect(orphans).toEqual([]);
+  });
+
+  test("the local gate runs what CI runs in the same way, and every variable it names does something", () => {
+    const gate = readFileSync(join(root, "scripts", "gate.sh"), "utf8");
+    const ci = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8");
+    // In the script itself, and not only in what it says about itself.
+    const code = gate.replace(/^#.*$/gm, "");
+    for (const [name] of gate.matchAll(/\b(?:PERCH|PLAYWRIGHT|E2E)_[A-Z_]+\b/g)) {
+      expect(code, name).toContain(name);
+    }
+    expect(code).toContain("E2E_SETUP=wizard");
+    expect(ci).toContain("E2E_SETUP: wizard");
+    expect(code).toContain("PERCH_REQUIRE_BROWSER=1");
+    expect(ci).toContain('PERCH_REQUIRE_BROWSER: "1"');
+    // `bun run check` parses the workflows; CI runs its parts one by one.
+    expect(ci).toContain("- run: bun run workflows\n");
+    for (const both of [
+      "scripts/docs-site.ts",
+      "scripts/build-python-sdk.ts",
+      "--require first-agent-pr",
+    ]) {
+      expect(code, both).toContain(both);
+      expect(ci, both).toContain(both);
+    }
+  });
+
+  test("CI runs the tests that keep a runner's members apart as root, where a skip fails (ADR-0171)", () => {
+    const ci = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8");
+    expect(ci).toMatch(
+      /^\s+sudo env .*PERCH_REQUIRE_ROOT=1 bun test apps\/runner\/test\/identity\.test\.ts$/m,
+    );
   });
 
   test("no workspace ships an .env file", () => {

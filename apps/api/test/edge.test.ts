@@ -1,8 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { schema } from "@perch/db";
 import { errorResponseSchema } from "@perch/events";
-import { hostAllowed, ProxyTrust, resolveClientAddress, trustedOrigins } from "../src/auth/edge.ts";
+import { eq } from "drizzle-orm";
+import {
+  hostAllowed,
+  ownOriginOf,
+  ProxyTrust,
+  resolveClientAddress,
+  trustedOrigins,
+} from "../src/auth/edge.ts";
 import type { Booted } from "../src/boot.ts";
-import { bootTestApp } from "../src/testing.ts";
+import { bootTestApp, TEST_ADMIN } from "../src/testing.ts";
 
 /**
  * The request edge (ADR-0172; review findings X-secu-05, A-co-10, X-secu-20, X-secu-19, A-co-22):
@@ -120,6 +128,49 @@ describe("a cookie-authenticated write or upgrade comes from Perch's own pages",
     expect(bearer.status).toBe(200);
   });
 
+  test("a caller nobody knows has only a small body read, and a bot without a token none", async () => {
+    // Forty megabytes, if anybody asks for them.
+    const large = async (path: string, headers: Record<string, string> = {}) => {
+      let sent = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent >= 40) return controller.close();
+          sent += 1;
+          controller.enqueue(new Uint8Array(1024 * 1024).fill(97));
+        },
+      });
+      const res = await booted.app.fetch(
+        new Request(`${BASE}${path}`, {
+          method: "POST",
+          headers: { origin: BASE, "content-type": "application/json", ...headers },
+          body,
+        }),
+      );
+      return { status: res.status, sent };
+    };
+    const signIn = await large("/api/auth/sign-in/email");
+    expect(signIn.status).toBe(422);
+    expect(signIn.sent).toBeLessThanOrEqual(4);
+    const setup = await large("/api/setup");
+    expect(setup.status).toBe(422);
+    expect(setup.sent).toBeLessThanOrEqual(4);
+    // The token is looked at first, so one that is not there, or not one, is all that is said.
+    const upload = await large("/api/bot/files.upload", {
+      "content-type": "multipart/form-data; boundary=x",
+    });
+    expect(upload.status).toBe(401);
+    expect(upload.sent).toBeLessThanOrEqual(1);
+    const wrong = await booted.app.request(`${BASE}/api/bot/chat.postMessage`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer pbot_nobody" },
+      body: JSON.stringify({ nothing: "right" }),
+    });
+    expect(wrong.status).toBe(401);
+    // Somebody who is signed in sends what the route itself allows.
+    const known = await large(`/api/workspaces/${ws}/channels`, { cookie });
+    expect(known.sent).toBe(40);
+  });
+
   test("the /api/ws and terminal upgrades refuse another origin", async () => {
     const upgrade = { upgrade: "websocket", connection: "Upgrade", "sec-websocket-version": "13" };
     const socket = await booted.app.request(`${BASE}/api/ws`, {
@@ -195,6 +246,92 @@ describe("a request must be addressed to one of this instance's names (DNS rebin
   });
 });
 
+describe("one list of names decides who may sign in, write and open a socket", () => {
+  const ALLOWED = { "content-type": "application/json" };
+
+  /** Signs in at a name, as a page there does it: its own Origin, and the Host it was opened by. */
+  async function signIn(app: Booted, origin: string, host = new URL(origin).host) {
+    // Behind a proxy that ends TLS the request itself is plain http, whatever the page is on.
+    return app.app.request(`http://${host}/api/auth/sign-in/email`, {
+      method: "POST",
+      headers: { ...ALLOWED, origin, host },
+      body: JSON.stringify({ email: TEST_ADMIN.email, password: TEST_ADMIN.password }),
+    });
+  }
+
+  test("a listed name, an address and a loopback name are Perch's own, from sign-in on", async () => {
+    const app = await bootTestApp({
+      PERCH_PUBLIC_URL: "https://perch.example.com",
+      PERCH_PREVIEW_DOMAIN: "preview.example.com",
+      PERCH_ALLOWED_HOSTS: "perch.lan",
+    });
+    try {
+      for (const origin of [
+        "https://perch.example.com",
+        "https://perch.lan",
+        "https://perch.lan:8443",
+        "https://192.168.1.10",
+        "http://localhost:3000",
+      ]) {
+        const { host } = new URL(origin);
+        const signedIn = await signIn(app, origin);
+        expect(signedIn.status, origin).toBe(200);
+        const session = cookiesFrom(signedIn);
+        // The write and the socket that follow go by the same answer.
+        const write = await app.app.request(`http://${host}/api/me`, {
+          method: "PATCH",
+          headers: { ...ALLOWED, origin, host, cookie: session },
+          body: JSON.stringify({ name: "Admin" }),
+        });
+        expect(write.status, origin).toBe(200);
+        const upgrade = await app.app.request(`http://${host}/api/ws`, {
+          headers: { origin, host, cookie: session, upgrade: "websocket" },
+        });
+        expect(upgrade.status, origin).not.toBe(403);
+      }
+      const session = cookiesFrom(await signIn(app, "https://perch.lan"));
+      for (const [origin, host] of [
+        ["https://elsewhere.example.com", "perch.lan"],
+        // Another of Perch's names is another origin all the same.
+        ["https://localhost:3000", "perch.lan"],
+        // Another port of a listed name is whatever runs there.
+        ["https://perch.lan:9000", "perch.lan"],
+        // Plain http at the public name is not the page that TLS vouches for.
+        ["http://perch.example.com", "perch.example.com"],
+        ["null", "perch.lan"],
+      ] as const) {
+        expect((await signIn(app, origin, host)).status, origin).toBe(403);
+        if (host !== "perch.lan") continue;
+        const write = await app.app.request(`http://${host}/api/me`, {
+          method: "PATCH",
+          headers: { ...ALLOWED, origin, host, cookie: session },
+          body: JSON.stringify({ name: "Not me" }),
+        });
+        expect(write.status, origin).toBe(403);
+      }
+      // A preview's pages are never Perch's own, and on its name even this path is the dev server's, so
+      // it does not get as far as sign-in: there is no such workspace to preview here.
+      const preview = "3000--ws.preview.example.com";
+      expect((await signIn(app, `https://${preview}`, preview)).status).toBe(404);
+      const view = {
+        header: (name: string) => ({ origin: `https://${preview}`, host: preview })[name],
+      };
+      expect(ownOriginOf({ ...view, url: `http://${preview}/` }, app.env)).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  }, 60_000);
+
+  test("localhost and 127.0.0.1 are one laptop, whichever the public URL names", async () => {
+    const app = await bootTestApp({ PERCH_PUBLIC_URL: "http://127.0.0.1:3000" });
+    try {
+      expect((await signIn(app, "http://localhost:3000")).status).toBe(200);
+    } finally {
+      await app.close();
+    }
+  }, 60_000);
+});
+
 describe("the client address believes X-Forwarded-For only from a trusted proxy", () => {
   const trust = new ProxyTrust(["10.0.0.0/8"]);
 
@@ -242,6 +379,40 @@ describe("the client address believes X-Forwarded-For only from a trusted proxy"
     // Newest first: the two renames above.
     expect(audit.rows.slice(0, 2).map((row) => row.ip)).toEqual(["203.0.113.77", "198.51.100.7"]);
   });
+
+  test("a sign-in sent without its length is from the same address as any other", async () => {
+    const signIn = async (forwardedFor: string, chunked: boolean) => {
+      const text = JSON.stringify({
+        email: "edge@example.test",
+        password: "correct horse battery staple",
+      });
+      const request = new Request(`${BASE}/api/auth/sign-in/email`, {
+        method: "POST",
+        headers: {
+          origin: BASE,
+          "content-type": "application/json",
+          "x-forwarded-for": forwardedFor,
+          ...(chunked ? {} : { "content-length": String(text.length) }),
+        },
+        body: chunked ? new Blob([text]).stream() : text,
+      });
+      // Bun knows the peer of the request it handed over, and of no other object.
+      const server = {
+        requestIP: (asked: Request) =>
+          asked === request ? { address: "10.0.0.2", family: "IPv4", port: 1 } : null,
+      };
+      const res = await booted.app.fetch(request, server);
+      expect(res.status).toBe(200);
+      const { token } = (await res.json()) as { token: string };
+      const [row] = await booted.db.db
+        .select({ ip: schema.authSession.ipAddress })
+        .from(schema.authSession)
+        .where(eq(schema.authSession.token, token));
+      return row?.ip;
+    };
+    expect(await signIn("203.0.113.8", false)).toBe("203.0.113.8");
+    expect(await signIn("203.0.113.9", true)).toBe("203.0.113.9");
+  });
 });
 
 describe("a trusted proxy may be named rather than numbered", () => {
@@ -253,5 +424,8 @@ describe("a trusted proxy may be named rather than numbered", () => {
     expect(trust.trusts("127.0.0.1")).toBe(true);
     expect(trust.trusts("203.0.113.1")).toBe(false);
     expect(trust.trusts("not-an-address")).toBe(false);
+    // So the compose file can name the tunnel's container, which is there only with its profile.
+    const tunnel = { forwardedFor: "203.0.113.7", realIp: undefined };
+    expect(resolveClientAddress("127.0.0.1", tunnel, trust)).toBe("203.0.113.7");
   });
 });

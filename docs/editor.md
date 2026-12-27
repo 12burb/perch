@@ -17,14 +17,45 @@ and save from the browser or the desktop app, on any runner the project lives on
 - **CodeMirror 6** with the language picked from the filename (~40 languages, loaded on demand),
   line numbers, folding, bracket matching, multiple selections and rectangular selection,
   search/replace (⌘F / ⌘⌥F), history. ⌘S or the Save button writes the file back through the api
-  (`PUT …/fs/write`); a file over 2 MiB opens read-only with a notice. Typing on while a save is on
-  its way is kept: the save marks what it sent as saved, and the tab stays dirty with the rest.
+  (`PUT …/fs/write`). Typing on while a save is on its way is kept: the save marks what it sent as
+  saved, and the tab stays dirty with the rest.
+- A file over 2 MiB opens **read-only** with a notice and shows its first 2 MiB. The focus reaches it
+  like any other, so ⌘F and the keys that move about work in it, and nothing can be typed or saved.
 - **Markdown** opens in preview (rendered from the @lezer/markdown tree straight into React: no HTML
   pass-through, so a README cannot script the app; CommonMark plus GFM tables, strikethrough, task
-  lists) with a Source / Preview toggle.
+  lists) with a Source / Preview toggle. Opened at a line, from a search or a stack trace, it shows its
+  source. Its links stay in the project or go outside in a tab of their own:
+
+  | A link to | Does |
+  |---|---|
+  | `./CONTRIBUTING.md`, `docs/a.md`, `/README.md`, `src/app.ts#L42` | opens that file in the editor, from the directory of the file that names it, or from the project's root with a leading `/`; ⌘-click opens it in another browser tab |
+  | `#set-it-up` | goes to that heading of the page |
+  | `https://…`, `//host/…`, `mailto:…` | leaves Perch, in a browser tab of its own |
+  | a path out of the project, a directory, any other scheme | nothing: it shows as words |
+
+  Links by label (`[docs][1]`), entities (`&amp;`) and pictures that are files of the project work as
+  well. Raw HTML shows as text, and so do the pictures and links in it.
 - **Images** (png, jpg, gif, webp, bmp, ico, avif, svg) preview; other binary files say so.
 - Closing a tab with unsaved changes asks first. Tabs live in memory for the session; the files
   live on the runner.
+
+## A file is saved as it was opened
+
+Opening a file is no change to it. Its line endings stay: a line nobody touched keeps the one it had,
+also in a file that mixes them, and a new line gets the one most of the file has. So do a UTF-8
+byte-order mark, which the editor does not show, and a missing or present newline at the end.
+
+## When something else writes the file
+
+An open tab without unsaved changes follows the file: after an agent's round, somebody else's save, a
+restore or a rejected hunk, and when you come back to the project from another page. One with unsaved
+changes is left alone.
+
+A save names the version of the file it was made from. When the file has changed since, by an agent,
+another person, or a command in the terminal that told nobody, **nothing is written** and Perch asks:
+keep yours, take the other one, or see the difference first. Closing the question decides nothing; the
+tab keeps your changes and the next save asks again. Taking the other one can be undone with ⌘Z. A
+file that is gone can be written again, or its tab closed.
 
 ## The api behind it
 
@@ -36,12 +67,18 @@ methods with the member as `user_id` (ADR-0071):
 | `GET …/fs/list?path=` | `fs.list` | `projects.read` |
 | `GET …/fs/read?path=` | `fs.read` | `projects.read` |
 | `GET …/fs/stat?path=` | `fs.stat` | `projects.read` |
-| `PUT …/fs/write` `{path, content, encoding?}` | `fs.write` (emits `project.updated` with `files`) | `projects.update` |
+| `PUT …/fs/write` `{path, content, encoding?, if_match?}` | `fs.write` (emits `project.updated` with `files`) | `projects.update` |
 | `GET …/fs/search?q=&glob=&limit=&regex=&ignore_case=` | `fs.search` | `projects.read` |
 
 Paths are validated at the api (relative, no `..`, no drive letters → 422) and again on the
 runner; a runner policy refusal (writing under `.git/`) is a 451 `policy_violation`; a project still
 setting up is a 409; a runner that is offline is a 409 too.
+
+`fs/read` answers with the file's `version`, a hash of its bytes, and `fs/write` with the version it
+made. Send the one you read as `if_match` and the write happens only while the file is still that one;
+otherwise nothing is written and the answer is a 409 whose `details.reason` is `file_changed`. `null`
+is for a file that is not to be there yet. Without `if_match` the write replaces what is there. A file
+that was read only in part has no version, and neither has one from a runner older than this.
 
 ## From code
 
@@ -49,8 +86,11 @@ setting up is a 409; a runner that is offline is a 409 too.
 import { EditorGroup } from "@perch/ui"; // tabs + breadcrumbs + the tabpanel; the editor is the child
 ```
 
-`apps/web/src/code/` holds the rest: `code-editor.tsx` (CodeMirror), `markdown.tsx` (the
-renderer), `file-tree.tsx`, `editor-store.ts` (open files per project, zustand), `editor-pane.tsx`.
+`apps/web/src/code/` holds the rest: `code-editor.tsx` (CodeMirror), `file-text.ts` (the file's own
+text behind it, line endings and all), `markdown.tsx` (the renderer), `file-tree.tsx`,
+`editor-store.ts` (open files per project, zustand), `editor-pane.tsx`, `disk-refresh.ts` (the tabs
+follow the disk), `conflict-dialog.tsx` (a save that was refused) and `discard.tsx` (the question
+before a write that would take unsaved typing with it).
 
 ## ⌘K inline edit (task 1.14)
 

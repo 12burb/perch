@@ -6,7 +6,7 @@
  * to a project, and a reindex replaces the project's rows rather than accumulating.
  */
 import { type Db, type RepoChunk, schema } from "@perch/db";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, not, or, sql } from "drizzle-orm";
 
 const { repoIndex } = schema;
 
@@ -72,14 +72,25 @@ export async function insertChunks(db: Db, chunks: readonly IndexedChunk[]): Pro
  * deleted since the last pass, or the tail chunks of one that got shorter, would otherwise stay
  * in @codebase answers for ever (ADR-0175). A search during the pass sees the previous index
  * until it commits, never a half-written one.
+ *
+ * `unread` names files and directories the pass knows are there and could not read: their rows stay.
  */
 export async function replaceProjectIndex(
   db: Db,
   projectId: string,
   chunks: readonly IndexedChunk[],
+  unread: readonly string[] = [],
 ): Promise<number> {
+  const kept = or(
+    ...unread.flatMap((path) => [
+      eq(repoIndex.path, path),
+      sql`starts_with(${repoIndex.path}, ${sql.param(`${path}/`, repoIndex.path)})`,
+    ]),
+  );
   return db.transaction(async (tx) => {
-    await tx.delete(repoIndex).where(eq(repoIndex.projectId, projectId));
+    await tx
+      .delete(repoIndex)
+      .where(and(eq(repoIndex.projectId, projectId), kept ? not(kept) : undefined));
     return insertChunks(tx, chunks);
   });
 }

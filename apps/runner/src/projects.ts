@@ -32,7 +32,9 @@ import {
   asUserFs,
   asUserGit,
   CREDENTIALED_GIT,
+  closeProjectDir,
   isolation,
+  openProjectDir,
   prepareProjectDir,
   prepareWorkspaceDir,
   type RunAs,
@@ -48,6 +50,8 @@ export type ProjectsOptions = {
   postCreateTimeoutMs?: number;
   /** git clone budget. */
   cloneTimeoutMs?: number;
+  /** How often to look whether the files Perch reads have changed (ProjectWatch); 0 is never. */
+  watchIntervalMs?: number;
 };
 
 /**
@@ -66,7 +70,9 @@ export function cloneEnv(
   for (const [key, value] of Object.entries(childEnv(base))) {
     if (!STRIPPED_GIT_ENV.test(key)) env[key] = value;
   }
-  return { ...env, GIT_TERMINAL_PROMPT: "0", ...extra };
+  // `git status` and `git diff` write down what they found, for the next one to be quicker, and hold the
+  // index's lock to do it: a commit somebody makes at that moment is refused.
+  return { ...env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", ...extra };
 }
 
 /** Credentials embedded in a URL (https://user:token@host/…) must never reach a log or an error. */
@@ -107,7 +113,10 @@ export async function runGit(
     proc.exited,
   ]);
   clearTimeout(timer);
-  const verb = args.find((arg) => !arg.startsWith("-") && arg !== "clone") ?? args[0];
+  // What `-c` is given is a setting, not what git was asked to do.
+  const verb =
+    args.find((arg, i) => !arg.startsWith("-") && args[i - 1] !== "-c" && arg !== "clone") ??
+    args[0];
   if (exitCode !== 0) {
     const detail = scrubUrl(stderr.trim().split("\n").slice(-3).join(" ")) || `exit ${exitCode}`;
     throw new Error(`git ${args.includes("clone") ? "clone" : verb} failed: ${detail}`);
@@ -287,18 +296,23 @@ export async function runPostCreate(
 }
 
 /**
- * A project's checked-in files, re-read where the project already is (task 2.18). Nothing about the
- * checkout is touched: this is the api asking what `.perch/project.json` says now.
+ * A project's checked-in files, re-read where the project already is (task 2.18): this is the api
+ * asking what `.perch/project.json` says now. Nothing about the checkout is touched, unless the
+ * devcontainer's command is asked for, which an uploaded project can only have after its upload.
  */
 export async function projectConfig(
   options: ProjectsOptions,
-  params: { workspace_id: string; user_id: string; project: string },
+  params: Omit<RunnerRequestParams<"project.config">, "cap">,
 ): Promise<ProjectConfigResult> {
   const dir = projectDir(options.root, params.workspace_id, params.project);
   if (!existsSync(dir)) {
     throw new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, "the project is not on this runner");
   }
-  return readProjectFiles(dir, params.user_id);
+  const files = await readProjectFiles(dir, params.user_id);
+  const command = params.postCreate ? postCreateCommandOf(files.devcontainer) : null;
+  if (!command) return files;
+  const budget = options.postCreateTimeoutMs ?? 600_000;
+  return { ...files, postCreate: await runPostCreate(dir, command, budget, params.user_id) };
 }
 
 /** simple-git in a directory, as `user` (ADR-0171). */
@@ -325,7 +339,8 @@ export async function setupProject(
   if (source.kind === "clone") {
     let keyDir: string | null = null;
     // A clone that holds a credential runs as the account nothing else runs as, so neither the
-    // token in git's environment nor the key file is readable by the member's own processes.
+    // token in git's environment nor the key file is readable by the member's own processes. What it
+    // brings is the member's all the same, once git is done (ADR-0216).
     const who: RunAs = source.auth ? CREDENTIALED_GIT : params.user_id;
     try {
       let keyFile: string | undefined;
@@ -353,12 +368,14 @@ export async function setupProject(
         source.url,
         dir,
       ];
+      if (source.auth) closeProjectDir(dir);
       await runGit(args, {
         cwd: join(options.root, params.workspace_id),
         env: cloneEnv(process.env, auth.env),
         timeoutMs: options.cloneTimeoutMs ?? 600_000,
         user: who,
       });
+      if (source.auth) await openProjectDir(dir, params.user_id);
     } catch (error) {
       rmSync(dir, { recursive: true, force: true });
       throw error;
@@ -409,9 +426,11 @@ export async function removeProject(
 ): Promise<{ removed: boolean }> {
   const dir = projectDir(options.root, params.workspace_id, params.project);
   if (!existsSync(dir)) return { removed: false };
+  // What ran in it has just ended, and Windows lets go of a directory a moment later.
+  const all = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 };
   // Its worktrees sit beside it and are its files too: nothing else ever removes them.
-  rmSync(worktreesDir(dir), { recursive: true, force: true });
-  rmSync(dir, { recursive: true, force: true });
+  rmSync(worktreesDir(dir), all);
+  rmSync(dir, all);
   return { removed: true };
 }
 

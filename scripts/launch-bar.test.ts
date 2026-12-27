@@ -52,6 +52,19 @@ describe("the launch bar (task 4.13)", () => {
     expect(() => within("not-a-leg", 1)).toThrow(/no such leg/);
   });
 
+  test("as a command, a file that is not there and a required leg that is not in it both fail", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "perch-bar-")), "launch-bar.json");
+    const bar = (...args: string[]) =>
+      Bun.spawnSync(["bun", join(import.meta.dir, "launch-bar.ts"), ...args]).exitCode;
+    expect(bar("--from", file)).toBe(1);
+    record("laptop-boot", 99, file);
+    expect(bar("--from", file)).toBe(0);
+    expect(bar("--from", file, "--require", "first-agent-pr")).toBe(1);
+    expect(bar("--from", file, "--require", "first-agent-prs")).toBe(1);
+    record("first-agent-pr", 1234, file);
+    expect(bar("--from", file, "--require", "first-agent-pr")).toBe(0);
+  });
+
   test("records accumulate rather than replace, and a misspelt leg is an error", () => {
     const file = join(mkdtempSync(join(tmpdir(), "perch-bar-")), "launch-bar.json");
     record("curl-sh", 1234.6, file);

@@ -382,4 +382,67 @@ describe("the Nest (task 3.9)", () => {
     expect(said).not.toContain("sbp_");
     expect(JSON.stringify(messages.body)).not.toContain(PAT);
   }, 60_000);
+
+  test("an agent that runs elsewhere is answered by itself alone", async () => {
+    const bots = (await call(`/api/workspaces/${ws}/bots`)) as {
+      body: { bots: { id: string; handle: string }[] };
+    };
+    const julius = bots.body.bots.find((one) => one.handle === "julius")?.id ?? "";
+    // Everything that would have Perch run it: a mention, its own arrival, and a schedule.
+    const triggers = [
+      { on: "mention" },
+      { on: "channel_join" },
+      { on: "schedule", cron: "0 9 * * *", prompt: "Good morning." },
+    ];
+    const kept = await call(`/api/workspaces/${ws}/bots/${julius}`, {
+      method: "PATCH",
+      json: { spec: { persona: "You find things out.", triggers } },
+    });
+    expect(kept.status, kept.text).toBe(200);
+    const told: number[] = [];
+    const stop = booted.botEvents.subscribe((event) => {
+      if (event.botId === julius && event.type === "app_mention") {
+        told.push((event.payload as { hop: number }).hop);
+      }
+    });
+    const installed = await call(`/api/workspaces/${ws}/bots/${julius}/install`, {
+      method: "POST",
+      json: { channel_id: channelId },
+    });
+    expect(installed.status).toBe(200);
+    const asked = (await call(`/api/workspaces/${ws}/channels/${channelId}/messages`, {
+      method: "POST",
+      json: { text: "<@julius> who won?" },
+    })) as { body: { id: string } };
+    for (const until = Date.now() + 5_000; told.length === 0 && Date.now() < until; ) {
+      await Bun.sleep(20);
+    }
+    await booted.bots.runScheduled({ botId: julius, index: 0 });
+    await booted.bots.settled();
+    stop();
+    expect(told).toEqual([1]);
+    const runs = (await call(`/api/workspaces/${ws}/bots/${julius}/runs`)) as {
+      body: { runs: unknown[] };
+    };
+    expect(runs.body.runs).toEqual([]);
+    const said = (await call(`/api/workspaces/${ws}/messages/${asked.body.id}/thread`)) as {
+      body: { messages: { author_type: string }[] };
+    };
+    expect(said.body.messages.some((one) => one.author_type === "bot")).toBe(false);
+    // The hop is counted all the same, once, and nothing is left waiting for nine o'clock.
+    const chain = (await call(`/api/workspaces/${ws}/messages/${asked.body.id}/chain`)) as {
+      body: { hops: { status: string }[] };
+    };
+    expect(chain.body.hops.map((hop) => hop.status)).toEqual(["done"]);
+    const schedules = (await call(`/api/workspaces/${ws}/bots/${julius}/schedules`)) as {
+      body: { schedules: { next_run_at: string | null }[] };
+    };
+    expect(schedules.body.schedules.map((one) => one.next_run_at)).toEqual([null]);
+    // And there is nothing here to try it with.
+    const tried = await call(`/api/workspaces/${ws}/bots/${julius}/test`, {
+      method: "POST",
+      json: { text: "who won?", channel_id: channelId },
+    });
+    expect(tried.status).toBe(409);
+  }, 60_000);
 });

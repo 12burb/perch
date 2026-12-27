@@ -28,7 +28,10 @@ export type Selection = {
   tag: string;
   id: string;
   classes: string[];
+  /** What it reads, tidied and cut short: a description, never what goes back into the file. */
   text: string;
+  /** Its text as it stands, when it is one piece of text and nothing else; null when it is not. */
+  editable: string | null;
   /** `data-perch-src`, when the dev plugin put one there. */
   source: string | null;
   attributes: { name: string; value: string }[];
@@ -42,8 +45,12 @@ export type FailedRequest = { url: string; status: number; method: string; at: n
 
 export type ClientMessage =
   | { source: typeof CLIENT_MESSAGE; nonce: string; type: "ready" }
+  /** ⌘⇧C pressed in the page. The pane decides, so that its button and the page never disagree. */
+  | { source: typeof CLIENT_MESSAGE; nonce: string; type: "toggle" }
   | { source: typeof CLIENT_MESSAGE; nonce: string; type: "tree"; tree: ElementNode }
   | { source: typeof CLIENT_MESSAGE; nonce: string; type: "select"; selection: Selection }
+  /** The answer to `now`: null when nothing stands there any more. */
+  | { source: typeof CLIENT_MESSAGE; nonce: string; type: "now"; selection: Selection | null }
   | { source: typeof CLIENT_MESSAGE; nonce: string; type: "console"; line: ConsoleLine }
   | { source: typeof CLIENT_MESSAGE; nonce: string; type: "request"; request: FailedRequest };
 
@@ -52,10 +59,15 @@ export type HostMessage =
   | { source: typeof HOST_MESSAGE; nonce: string; type: "disable" }
   | { source: typeof HOST_MESSAGE; nonce: string; type: "tree" }
   | { source: typeof HOST_MESSAGE; nonce: string; type: "reveal"; path: number[] }
+  /** A row of the Elements tree, pressed: answered with that element's selection. */
+  | { source: typeof HOST_MESSAGE; nonce: string; type: "select"; path: number[] }
+  /** What stands at a path just now. The page may have changed since the element there was picked. */
+  | { source: typeof HOST_MESSAGE; nonce: string; type: "now"; path: number[] }
   /**
    * A tweak, applied in the page before anybody writes it to source (spec §5.6 "applied
    * instantly"; task 3.21). The page is the thing being looked at, so it changes first; the file
-   * catches up through `apply_element_edit`, and the panel says so if it cannot.
+   * catches up through `apply_element_edit`, and the panel says so if it cannot. Nothing is sent
+   * back: the panel holds what was picked and what has been typed since.
    */
   | {
       source: typeof HOST_MESSAGE;
@@ -77,6 +89,7 @@ type El = {
   classList: { [Symbol.iterator](): Iterator<string> };
   attributes: { [Symbol.iterator](): Iterator<{ name: string; value: string }> };
   children: { length: number; [index: number]: El | undefined; [Symbol.iterator](): Iterator<El> };
+  childNodes: { [Symbol.iterator](): Iterator<{ nodeType: number }> };
   parentElement: El | null;
   textContent: string | null;
   style: {
@@ -91,7 +104,14 @@ type El = {
   hasAttribute(name: string): boolean;
   setAttribute(name: string, value: string): void;
   getBoundingClientRect(): { top: number; left: number; width: number; height: number };
+  scrollIntoView(options: { block: "nearest" }): void;
   append(...nodes: El[]): void;
+};
+type Answer = { ok: boolean; status: number; type?: string };
+type Xhr = {
+  status: number;
+  open(method: string, url: unknown, ...rest: unknown[]): void;
+  addEventListener(type: string, handler: () => void): void;
 };
 type Doc = {
   body: El | null;
@@ -102,7 +122,8 @@ type Win = {
   document: Doc;
   parent: { postMessage(message: unknown, origin: string): void };
   console: Record<"log" | "warn" | "error", (...args: unknown[]) => void>;
-  fetch: (input: unknown, init?: { method?: string }) => Promise<{ ok: boolean; status: number }>;
+  fetch: (input: unknown, init?: { method?: string }) => Promise<Answer>;
+  XMLHttpRequest: { prototype: Xhr };
   addEventListener(type: string, handler: (event: never) => void, capture?: boolean): void;
   Date: DateConstructor;
 };
@@ -127,6 +148,7 @@ function client(nonce: string, origin: string): void {
     "position:fixed;z-index:2147483647;pointer-events:none;border:2px solid #6d8cff;" +
     "background:rgba(109,140,255,.14);border-radius:2px;display:none;transition:all .05s";
   const label = doc.createElement("div");
+  label.setAttribute("data-perch-overlay", "");
   label.style.cssText =
     "position:fixed;z-index:2147483647;pointer-events:none;background:#1b1d23;color:#e8eaf0;" +
     "font:11px ui-monospace,monospace;padding:2px 6px;border-radius:3px;display:none;max-width:60vw;" +
@@ -164,6 +186,12 @@ function client(nonce: string, origin: string): void {
     return (element.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
   }
 
+  /** One piece of text is all of it: with an element or a second piece beside it, there is no "the text". */
+  function editable(element: El): string | null {
+    const [only, more] = element.childNodes;
+    return only?.nodeType === 3 && !more ? element.textContent : null;
+  }
+
   function ours(element: El): boolean {
     return element.hasAttribute("data-perch-overlay");
   }
@@ -182,6 +210,7 @@ function client(nonce: string, origin: string): void {
       id: element.id || "",
       classes: [...element.classList],
       text: text(element),
+      editable: editable(element),
       source: element.getAttribute("data-perch-src"),
       attributes: [...element.attributes]
         .filter((one) => one.name !== "data-perch-src")
@@ -203,7 +232,14 @@ function client(nonce: string, origin: string): void {
     if (!element) return;
     if (typeof input.className === "string") element.setAttribute("class", input.className);
     if (typeof input.text === "string") element.textContent = input.text;
-    // Selected again, so the panel's own fields match what the page now says.
+  }
+
+  /** An element chosen in the tree rather than in the page, which may be somewhere out of sight. */
+  function select(element: El | null): void {
+    if (!element) return;
+    hovered = element;
+    element.scrollIntoView({ block: "nearest" });
+    outline(element);
     send({ type: "select", selection: describe(element) });
   }
 
@@ -284,7 +320,7 @@ function client(nonce: string, origin: string): void {
   }): void {
     if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "c") {
       event.preventDefault();
-      enable(!on);
+      send({ type: "toggle" });
     }
   }
 
@@ -294,70 +330,95 @@ function client(nonce: string, origin: string): void {
     if (!on) outline(null);
   }
 
-  // The console and the failed requests §5.6 puts in the strip. Both are wrapped rather than
-  // replaced: the page's own logging goes on working exactly as it did.
+  /** What a line says of one value. JSON knows nothing of an Error, and the line is mostly about those. */
+  function said(one: unknown): string {
+    if (typeof one === "string") return one;
+    if (one instanceof Error) {
+      // Not every browser puts the message in the stack.
+      const stack = one.stack ?? "";
+      return stack.includes(one.message) ? stack || String(one) : `${one}\n${stack}`;
+    }
+    try {
+      const plain = (_key: string, value: unknown) =>
+        value instanceof Error ? String(value) : value;
+      return JSON.stringify(one, plain) ?? String(one);
+    } catch {
+      return String(one);
+    }
+  }
+
+  function logged(level: "log" | "warn" | "error", text: string): void {
+    send({ type: "console", line: { level, text: text.slice(0, 2000), at: Date.now() } });
+  }
+
+  function failed(url: string, status: number, method: string): void {
+    send({ type: "request", request: { url, status, method, at: Date.now() } });
+  }
+
+  // The console and the failed requests §5.6 puts in the strip. All of it is wrapped rather than
+  // replaced: the page's own logging and its own requests go on working exactly as they did.
   for (const level of ["log", "warn", "error"] as const) {
     const original = win.console[level].bind(win.console);
     win.console[level] = (...args: unknown[]) => {
       original(...args);
-      send({
-        type: "console",
-        line: {
-          level,
-          text: args
-            .map((one) => {
-              if (typeof one === "string") return one;
-              try {
-                return JSON.stringify(one);
-              } catch {
-                return String(one);
-              }
-            })
-            .join(" ")
-            .slice(0, 2000),
-          at: Date.now(),
-        },
-      });
+      logged(level, args.map(said).join(" "));
     };
   }
-  win.addEventListener("error", (event: { message?: unknown }) => {
-    send({
-      type: "console",
-      line: { level: "error", text: String(event.message ?? "").slice(0, 2000), at: Date.now() },
-    });
-  });
+  // An image, a script or a stylesheet that did not come says so to itself alone, so this listens on
+  // the way down. How it was answered is not said, only that it was no use.
+  type Failing = { tagName?: string; currentSrc?: unknown; src?: unknown; href?: unknown };
+  win.addEventListener(
+    "error",
+    (event: { message?: unknown; target?: Failing | null }) => {
+      const from = event.target;
+      if (!from?.tagName) return logged("error", String(event.message ?? ""));
+      const url = [from.currentSrc, from.src, from.href].find((one) => one);
+      if (typeof url === "string") failed(url, 0, "GET");
+    },
+    true,
+  );
   win.addEventListener("unhandledrejection", (event: { reason?: unknown }) => {
-    send({
-      type: "console",
-      line: { level: "error", text: String(event.reason ?? "").slice(0, 2000), at: Date.now() },
-    });
+    logged("error", said(event.reason));
   });
 
   const fetched = win.fetch.bind(win);
-  // Wrapped, not replaced: Bun's fetch type carries extras this never uses, and the page's own
-  // calls keep working either way.
-  const wrapped = async (
-    input: unknown,
-    init?: { method?: string },
-  ): Promise<{ ok: boolean; status: number }> => {
+  win.fetch = async (input: unknown, init?: { method?: string }): Promise<Answer> => {
     const asRequest = input as { method?: string; url?: string } | null;
     const method = init?.method ?? asRequest?.method ?? "GET";
     const url = String(asRequest?.url ?? input);
     try {
       const response = await fetched(input, init);
-      if (!response.ok) {
-        send({
-          type: "request",
-          request: { url, status: response.status, method, at: Date.now() },
-        });
+      // An opaque answer is never "ok", and says nothing about how the request went.
+      if (!response.ok && !response.type?.startsWith("opaque")) {
+        failed(url, response.status, method);
       }
       return response;
     } catch (error) {
-      send({ type: "request", request: { url, status: 0, method, at: Date.now() } });
+      // One the page called off itself did not fail.
+      if ((error as { name?: string } | null)?.name !== "AbortError") failed(url, 0, method);
       throw error;
     }
   };
-  win.fetch = wrapped;
+
+  const xhr = win.XMLHttpRequest.prototype;
+  const { open } = xhr;
+  const asked = new WeakMap<Xhr, { url: string; method: string }>();
+  xhr.open = function (this: Xhr, method: string, url: unknown, ...rest: unknown[]): void {
+    // One of these can be opened again, and is still listened to once.
+    if (!asked.has(this)) {
+      const report = () => {
+        const { url = "", method = "GET" } = asked.get(this) ?? {};
+        failed(url, this.status, method);
+      };
+      this.addEventListener("error", report);
+      this.addEventListener("timeout", report);
+      this.addEventListener("load", () => {
+        if (this.status >= 400) report();
+      });
+    }
+    asked.set(this, { url: String(url), method: String(method) });
+    open.call(this, method, url, ...rest);
+  };
 
   win.addEventListener("message", (event: { origin: string; data: unknown }) => {
     if (event.origin !== origin) return;
@@ -374,7 +435,11 @@ function client(nonce: string, origin: string): void {
     else if (data.type === "disable") enable(false);
     else if (data.type === "tree") sendTree();
     else if (data.type === "reveal") outline(at(data.path ?? []));
-    else if (data.type === "tweak") tweak(data);
+    else if (data.type === "select") select(at(data.path ?? []));
+    else if (data.type === "now") {
+      const element = at(data.path ?? []);
+      send({ type: "now", selection: element && describe(element) });
+    } else if (data.type === "tweak") tweak(data);
   });
 
   win.addEventListener("mousemove", onMove as (event: never) => void, true);

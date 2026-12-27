@@ -74,7 +74,8 @@ the container, so use the CLI's way for a machine without a browser: `codex logi
 ## Your data
 
 All of it is in `/data`: the database, files, projects, homes, and `master.key`, which unlocks your
-saved credentials. ssh keys go in `/data/home/.ssh`, where `ssh-keygen` puts them.
+saved credentials: keep them together, since Perch does not start on
+[another key](backups.md#the-vault-key). ssh keys go in `/data/home/.ssh`, where `ssh-keygen` puts them.
 
 A named volume needs nothing done to it. A directory of yours (`-v /srv/perch:/data`) has to belong
 to uid 1000, and Perch says so when it does not: `sudo chown -R 1000:1000 /srv/perch`. It then closes
@@ -98,11 +99,13 @@ docker start perch
 ```
 
 The backup is the database and the files, not the projects' working copies
-([backups.md](backups.md)). It also restores into a [compose deployment](deploy.md), for when a team
+([backups.md](backups.md)): those are in `/data/projects`, and `docker cp perch:/data/projects ./projects`
+takes them along. `-e PERCH_BACKUP_DIR=/data/backups` has the running Perch take the same backup every
+night. A backup also restores into a [compose deployment](deploy.md), for when a team
 shows up.
 
 To upgrade, replace the container and keep the volume. The database is brought up to date when the
-new one starts, and does not go back, so take a backup first:
+new one starts, and does not go back (an older image refuses to start on it), so take a backup first:
 
 ```sh
 docker pull ghcr.io/12burb/perch
@@ -141,5 +144,6 @@ socket.
 | `/data cannot be written by uid 1000` | `chown` the directory, as [above](#your-data). |
 | `/data is in use by another Perch` | `docker ps --filter volume=perch-data` names the other one; `docker rm -f` it if you did not mean it. |
 | The Preview tab says it cannot reach previews | Publish port 7373 as well (`-p 127.0.0.1:7373:7373`), or set `PERCH_PREVIEW_URL` to where you have it. |
-| Signing in or setting up fails after a change of address | Set `PERCH_PUBLIC_URL` to exactly what the browser shows. |
+| Setting up, a passkey or single sign-on fails after a change of address | Set `PERCH_PUBLIC_URL` to exactly what the browser shows. |
+| The page says Perch takes no sign-ins at this address | Open it at `PERCH_PUBLIC_URL`, or list the name in `PERCH_ALLOWED_HOSTS`. |
 | Anything else | `docker logs perch`, then `docker exec perch perch doctor`. |

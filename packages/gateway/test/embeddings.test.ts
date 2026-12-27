@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { EMBEDDING_DIMENSIONS, EmbeddingError, embed, fit } from "../src/embeddings.ts";
+import {
+  EMBEDDING_DIMENSIONS,
+  EmbeddingError,
+  embed,
+  embedCounted,
+  fit,
+} from "../src/embeddings.ts";
 
 /**
  * Task 2.17 (ADR-0110). `repo_index.embedding` is one width for everyone, so every vector that
@@ -107,6 +113,49 @@ describe("embed", () => {
     expect(headers.authorization).toBeUndefined();
   });
 
+  test("Google's are asked for where Google answers this request", async () => {
+    const askedAt = async (baseUrl?: string) => {
+      let asked = "";
+      await embed({
+        provider: "google",
+        model: "gemini-embedding-001",
+        input: ["one"],
+        apiKey: KEY,
+        ...(baseUrl ? { baseUrl } : {}),
+        fetch: async (url) => {
+          asked = url;
+          return respond({ data: [{ index: 0, embedding: [1] }] });
+        },
+      });
+      return asked;
+    };
+    const there = "https://generativelanguage.googleapis.com/v1beta/openai/embeddings";
+    expect(await askedAt()).toBe(there);
+    // The base URL Google names for this, which a credential made for embeddings already has.
+    expect(await askedAt("https://generativelanguage.googleapis.com/v1beta/openai/")).toBe(there);
+  });
+
+  test("what it used is the provider's count, or an estimate when there is none", async () => {
+    const ask = (usage: Record<string, unknown>, vectors = 2) =>
+      embedCounted({
+        provider: "openai",
+        model: "m",
+        input: ["twigs", "and some moss"],
+        apiKey: KEY,
+        fetch: async () =>
+          respond({
+            data: Array.from({ length: vectors }, (_, index) => ({ index, embedding: [1] })),
+            ...usage,
+          }),
+      });
+    const said = await ask({ usage: { prompt_tokens: 5, total_tokens: 5 } });
+    expect(said.usage).toMatchObject({ input: 5, output: 0, estimated: false });
+    expect((await ask({})).usage).toMatchObject({ input: 6, output: 0, estimated: true });
+    // Work that was done and came back wrong is on the bill as well.
+    const short = await failure(ask({ usage: { prompt_tokens: 5 } }, 1));
+    expect(short.usage).toMatchObject({ input: 5, estimated: false });
+  });
+
   test("nothing in asks nothing of the provider", async () => {
     let called = false;
     const out = await embed({
@@ -174,4 +223,12 @@ describe("embed", () => {
     });
     await expect(failed).rejects.toThrow("that provider answered no embeddings");
   });
+});
+
+test("a key no request can carry is refused without quoting it", async () => {
+  const said = await failure(
+    embed({ provider: "openai", model: "m", input: ["hello"], apiKey: "sk-live-\u200bsecret" }),
+  );
+  expect(said.message).toMatch(/no request can carry/);
+  expect(said.message).not.toContain("secret");
 });

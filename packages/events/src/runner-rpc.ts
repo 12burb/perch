@@ -27,6 +27,50 @@ export type RunnerRequestContext = z.infer<typeof runnerRequestContextSchema>;
 
 const ctx = runnerRequestContextSchema.shape;
 
+/** The project a port's process belongs to. */
+export const portOwnerSchema = z.object({ workspace_id: z.uuid(), project: z.uuid() });
+export type PortOwner = z.infer<typeof portOwnerSchema>;
+
+/** A port a runner's machine is listening on (`ports.list`, `ports.changed`). */
+export const listeningPortSchema = z.object({
+  port: z.number().int().min(1).max(65535),
+  pid: z.number().int().optional(),
+  /** Where it is bound: `127.0.0.1`, `::1`, `0.0.0.0`, one of the machine's own addresses. */
+  address: z.string().optional(),
+  /**
+   * Whose it is: a project's, or null for something on the machine that is no project's, which a
+   * preview never shows. Absent where the runner cannot tell (ADR-0209).
+   */
+  owner: portOwnerSchema.nullable().optional(),
+});
+export type ListeningPort = z.infer<typeof listeningPortSchema>;
+
+/** Whether only the machine itself can reach what is bound here; false when nobody said where. */
+export function isLoopbackAddress(address: string | undefined): boolean {
+  return address !== undefined && (address === "::1" || address.startsWith("127."));
+}
+
+/** Where the machine itself reaches what is bound here: on loopback, unless it is bound elsewhere. */
+export function dialAddress(address: string | undefined): string {
+  return !address || address === "0.0.0.0" || address === "::" || address === "*"
+    ? "127.0.0.1"
+    : address;
+}
+
+/**
+ * Whether a preview of this workspace may show this port, and of one project if one is named. What
+ * the runner cannot tell is let through: a dev server in a container of its own, for one, is held by
+ * the container engine.
+ */
+export function mayPreview(
+  port: Pick<ListeningPort, "owner">,
+  of: { workspaceId: string; project?: string | undefined },
+): boolean {
+  if (port.owner === undefined) return true;
+  if (port.owner === null || port.owner.workspace_id !== of.workspaceId) return false;
+  return of.project === undefined || port.owner.project === of.project;
+}
+
 /** Runner → api. */
 export const runnerToApiParams = {
   "runner.register": z.object({
@@ -40,17 +84,35 @@ export const runnerToApiParams = {
      * NAT stays silent and gets the tunnel of task 1.19 instead. Additive to §7.6 (ADR-0084).
      */
     preview_host: z.string().min(1).optional(),
+    /**
+     * Which process this is, made up when it started: the same one again after a dropped socket, or
+     * another machine with the same token. Additive to §7.6 (ADR-0205).
+     */
+    instance: z.string().min(1).max(64).optional(),
   }),
   "runner.heartbeat": z.object({
     load: z.object({ cpu: z.number().min(0), memoryMb: z.number().nonnegative() }).partial(),
     sessions: z.array(z.uuid()),
+    /**
+     * What is going on besides the sessions: terminals, servers listening on a port, and calls
+     * being answered. A hosted runner's container is stopped only when all of it is nothing.
+     * Additive to §7.6 (ADR-0205); a runner from before it says nothing here.
+     */
+    activity: z
+      .object({
+        terminals: z.number().int().nonnegative(),
+        servers: z.number().int().nonnegative(),
+        calls: z.number().int().nonnegative(),
+      })
+      .optional(),
   }),
-  "ports.changed": z.object({
-    ports: z.array(
-      z.object({ port: z.number().int().min(1).max(65535), pid: z.number().int().optional() }),
-    ),
+  "ports.changed": z.object({ ports: z.array(listeningPortSchema) }),
+  /** `n` counts the round's events from 1, so that one lost with a socket is missed (ADR-0213). */
+  "session.event": z.object({
+    session_id: z.uuid(),
+    event: engineEventSchema,
+    n: z.number().int().positive().optional(),
   }),
-  "session.event": z.object({ session_id: z.uuid(), event: engineEventSchema }),
   "pty.data": z.object({ pty_id: z.string(), data: z.string() }),
   "pty.exit": z.object({ pty_id: z.string(), code: z.number().int() }),
   "fs.changed": z.object({
@@ -88,6 +150,18 @@ export const sessionMcpServerSchema = z.union([
 ]);
 export type SessionMcpServer = z.infer<typeof sessionMcpServerSchema>;
 
+/** The kinds of attachment a turn may carry: what is written in it, or a picture. */
+export const SESSION_FILE_KINDS = ["text", "image"] as const;
+export type SessionFileKind = (typeof SESSION_FILE_KINDS)[number];
+/** One attachment of a turn as an engine gets it: `data` is its text, or a picture's bytes in base64. */
+export const sessionFileSchema = z.object({
+  name: z.string().min(1),
+  kind: z.enum(SESSION_FILE_KINDS),
+  mime: z.string().min(1),
+  data: z.string(),
+});
+export type SessionFile = z.infer<typeof sessionFileSchema>;
+
 /** Api → runner. */
 /**
  * What a branch may be called on the wire (ADR-0164): what `git check-ref-format --branch`
@@ -97,11 +171,20 @@ export type SessionMcpServer = z.infer<typeof sessionMcpServerSchema>;
 export const BRANCH_NAME =
   /^(?![-./])(?!.*(?:\.\.|@\{|\/\/|\/\.|\.lock(?:\/|$)))[^\s~^:?*[\\+]+(?<![./])$/;
 const branchName = z.string().min(1).max(200).regex(BRANCH_NAME, "not a branch name");
+/** A tree as git names it, and a change as the two trees it is between (ADR-0227). */
+const treeName = z.string().regex(/^[0-9a-f]{40,64}$/);
+const changeName = z.string().regex(/^[0-9a-f]{40,64}:[0-9a-f]{40,64}$/);
 /**
  * Additive (tasks 1.13, 3.14): the branch whose worktree a snapshot, diff, patch or restore is
  * about. Absent means the project's own directory.
  */
 const inWorktree = { worktree: branchName.optional() };
+/**
+ * Additive (ADR-0216): what is too much for one answer is cut, and the answer says `truncated`. Only
+ * for whoever asks: the answers' schemas are strict, and a part of something is no use to a caller
+ * who takes it for all of it. Everybody else gets all of it, or `tooLarge`.
+ */
+const mayCut = { cut: z.boolean().optional() };
 
 export const apiToRunnerParams = {
   "session.create": z.object({
@@ -125,14 +208,30 @@ export const apiToRunnerParams = {
      * runner (AGENTS.md §1.6). Additive to §7.6 (ADR-0083).
      */
     mcp_servers: z.array(sessionMcpServerSchema).optional(),
+    /**
+     * The engine's own id of the conversation this session had, to go on with it where the engine
+     * can. The answer's `resumed` says whether it did. Additive to §7.6 (ADR-0213).
+     */
+    resume: z.string().min(1).optional(),
   }),
   "session.send": z.object({
     ...ctx,
     session_id: z.uuid(),
-    turn: z.object({ text: z.string(), attachments: z.array(z.string()).optional() }),
+    turn: z.object({
+      text: z.string(),
+      attachments: z.array(z.string()).optional(),
+      /** What the attachments hold: additive, for a runner whose session `takes` them (ADR-0213). */
+      files: z.array(sessionFileSchema).max(32).optional(),
+    }),
     mode: sessionModeSchema.optional(),
     /** How hard to think (task 2.18, ADR-0111): additive, and an engine that cannot say so ignores it. */
     reasoning: reasoningLevelSchema.optional(),
+    /**
+     * What the session's MCP servers are from this turn on, when that is not what it was last told
+     * (ADR-0139, ADR-0204): additive. Absent means nothing changed, and an empty list that there
+     * are none any more.
+     */
+    mcp_servers: z.array(sessionMcpServerSchema).optional(),
   }),
   "session.permission": z.object({
     ...ctx,
@@ -141,6 +240,20 @@ export const apiToRunnerParams = {
     answer: z.enum(["allow", "always", "deny"]),
   }),
   "session.cancel": z.object({ ...ctx, session_id: z.uuid() }),
+  /**
+   * Additive (ADR-0213): the session is over, or its round was given up on. Its agent ends, and with
+   * it everything the agent started.
+   */
+  "session.close": z.object({ ...ctx, session_id: z.uuid() }),
+  /**
+   * Additive (ADR-0213): the running round's events after the `after`th, for an api whose socket to
+   * this runner was gone while they were said.
+   */
+  "session.events": z.object({
+    ...ctx,
+    session_id: z.uuid(),
+    after: z.number().int().nonnegative(),
+  }),
   /** `project` is additive (ADR-0079): the runner snapshots the project even when the session is not open here. */
   "session.checkpoint": z.object({
     ...ctx,
@@ -189,8 +302,17 @@ export const apiToRunnerParams = {
    * this is for somebody who will not be coming back.
    */
   "pty.end": z.object({ ...ctx }),
-  "fs.list": z.object({ ...ctx, project: z.uuid(), path: z.string() }),
-  "fs.read": z.object({ ...ctx, project: z.uuid(), path: z.string() }),
+  "fs.list": z.object({ ...ctx, project: z.uuid(), path: z.string(), ...mayCut }),
+  "fs.read": z.object({
+    ...ctx,
+    project: z.uuid(),
+    path: z.string(),
+    /**
+     * Additive (ADR-0207): answer with the file's version as well. Asked for, because the answer's
+     * schema is strict and an api from before it would refuse one it did not ask for.
+     */
+    version: z.boolean().optional(),
+  }),
   "fs.write": z.object({
     ...ctx,
     project: z.uuid(),
@@ -198,6 +320,12 @@ export const apiToRunnerParams = {
     content: z.string(),
     /** base64 for binary content (uploads); utf8 otherwise. */
     encoding: z.enum(["utf8", "base64"]).optional(),
+    /**
+     * Additive (ADR-0207): the version the content was made from; null for a file that is not to be
+     * there yet. When the file is anything else by now nothing is written and the answer is
+     * `conflict`. Left out, the write replaces whatever is there.
+     */
+    if_match: z.string().nullable().optional(),
   }),
   "fs.stat": z.object({ ...ctx, project: z.uuid(), path: z.string() }),
   "fs.search": z.object({
@@ -210,7 +338,7 @@ export const apiToRunnerParams = {
     regex: z.boolean().optional(),
     ignoreCase: z.boolean().optional(),
   }),
-  "git.status": z.object({ ...ctx, project: z.uuid() }),
+  "git.status": z.object({ ...ctx, project: z.uuid(), ...inWorktree, ...mayCut }),
   /**
    * `ref` alone: the working tree (untracked files included, ignores honored) against the ref;
    * with `to`: one ref against another (ADR-0079). Neither: the working tree against HEAD, tracked
@@ -222,6 +350,7 @@ export const apiToRunnerParams = {
     ref: z.string().optional(),
     to: z.string().optional(),
     ...inWorktree,
+    ...mayCut,
   }),
   /** Additive (ADR-0079): a unified patch applied to the working tree, forward or in reverse. */
   "git.apply": z.object({
@@ -231,11 +360,26 @@ export const apiToRunnerParams = {
     reverse: z.boolean().optional(),
     ...inWorktree,
   }),
+  /**
+   * Additive (ADR-0227): what a commit of these paths, or of everything, would bring, and a name for
+   * exactly that change. The text comes in parts: `from` is the `next` of the answer before, asked
+   * with the `change` it was about. A method of its own rather than a field on `git.diff`: a runner
+   * from before it would drop the field and leave out what this is there to show.
+   */
+  "git.change": z.object({
+    ...ctx,
+    project: z.uuid(),
+    paths: z.array(z.string()).optional(),
+    change: changeName.optional(),
+    from: z.number().int().nonnegative().optional(),
+  }),
   "git.commit": z.object({
     ...ctx,
     project: z.uuid(),
     message: z.string(),
     paths: z.array(z.string()).optional(),
+    /** Additive (ADR-0227): only this change, and a refusal when the files are no longer it. */
+    change: changeName.optional(),
     /** Additive (ADR-0070): the committer identity; the api passes the member's. */
     author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
   }),
@@ -321,15 +465,60 @@ export const apiToRunnerParams = {
    * `.perch/project.json` is the project's own document: it changes with a pull or an edit, and
    * before this the only way Perch noticed was to set the project up again.
    */
-  "project.config": z.object({ ...ctx, project: z.uuid() }),
+  "project.config": z.object({
+    ...ctx,
+    project: z.uuid(),
+    /** Additive (ADR-0216): then the devcontainer's postCreateCommand is run, as setup runs it. */
+    postCreate: z.boolean().optional(),
+  }),
   "worktree.create": z.object({
     ...ctx,
     project: z.uuid(),
     branch: branchName,
     base: z.string().optional(),
   }),
-  "worktree.remove": z.object({ ...ctx, project: z.uuid(), branch: branchName }),
-  "ports.list": z.object({ ...ctx }),
+  /**
+   * Refused while the worktree holds something no commit or branch has (ADR-0202), unless `discard`
+   * says that what is in it may go.
+   */
+  "worktree.remove": z.object({
+    ...ctx,
+    project: z.uuid(),
+    branch: branchName,
+    discard: z.boolean().optional(),
+  }),
+  /**
+   * Additive (ADR-0202): where a branch is checked out and what is there that is not committed, and
+   * with `diff` also the tree a commit of it would have, and all it would change. A method of its own
+   * rather than a `worktree` on `git.status`: a runner from before it says it has no such method,
+   * where a field it does not know would be dropped and the answer be about the project's own
+   * directory. `since` asks for what the whole branch would bring (ADR-0213): from where it left the
+   * first of these branches that is here, its own commits included.
+   */
+  "worktree.status": z.object({
+    ...ctx,
+    project: z.uuid(),
+    branch: branchName,
+    diff: z.boolean().optional(),
+    since: z.array(branchName).max(4).optional(),
+  }),
+  /**
+   * Additive (ADR-0202): commits everything in a branch's worktree, if it is still that `tree`. The one
+   * method that commits a worktree, so that nothing is committed there that was not read first.
+   */
+  "worktree.commit": z.object({
+    ...ctx,
+    project: z.uuid(),
+    branch: branchName,
+    tree: treeName,
+    message: z.string().min(1),
+    author: z.object({ name: z.string().min(1), email: z.string().min(1) }).optional(),
+  }),
+  /**
+   * `owners` asks for the address and the owner of each port too. An api from before they were there
+   * takes no answer that has them, so they are only given when asked for (ADR-0209).
+   */
+  "ports.list": z.object({ ...ctx, owners: z.boolean().optional() }),
   "http.open": z.object({
     ...ctx,
     port: z.number().int().min(1).max(65535),
@@ -338,6 +527,13 @@ export const apiToRunnerParams = {
     headers: z.array(z.tuple([z.string(), z.string()])),
     upgrade: z.boolean().optional(),
     protocols: z.string().nullable().optional(),
+    /** The one project it may reach, for a share of it; any of the workspace's otherwise. */
+    project: z.uuid().optional(),
+    /**
+     * The api acknowledges what it takes of the answer, and is sent no more than this much ahead of it
+     * (`TUNNEL_WINDOW`). A runner that does the same with the request says so in what it answers.
+     */
+    window: z.number().int().positive().optional(),
   }),
   /**
    * A picture of a page the dev server is serving (spec §5.6 "Screenshot via headless Chromium in
@@ -345,6 +541,8 @@ export const apiToRunnerParams = {
    */
   "preview.screenshot": z.object({
     ...ctx,
+    /** The project whose page it is; any of the workspace's otherwise. */
+    project: z.uuid().optional(),
     port: z.number().int().min(1).max(65535),
     path: z.string(),
     width: z.number().int().min(200).max(4000).optional(),
@@ -389,21 +587,42 @@ export const apiToRunnerParams = {
     cwd: z.string().optional(),
     project: z.uuid().optional(),
     timeout: z.number().int().positive(),
+    /** Additive (ADR-0213): a name for this run, for `exec.cancel` to end it by. */
+    id: z.uuid().optional(),
   }),
+  /** Additive (ADR-0213): ends a command that is running, with everything it started. */
+  "exec.cancel": z.object({ ...ctx, id: z.uuid() }),
 } as const;
 
-/** The api's answer to `runner.register` (a JSON-RPC request, the first message on the socket). */
-export const runnerRegisterResultSchema = z
-  .object({
-    runner_id: z.uuid(),
-    /** The per-connection secret the api mints capability tokens with (runner-cap.ts). */
-    cap_secret: z.string().min(1),
-    heartbeat_ms: z.number().int().positive(),
-    /** The user a local or remote runner serves; null for hosted runners. */
-    owner_user_id: z.uuid().nullable(),
-  })
-  .strict();
+/**
+ * The api's answer to `runner.register` (a JSON-RPC request, the first message on the socket). A
+ * runner from before ADR-0205 refuses an answer with a field it does not know, so whatever is added
+ * here is sent only to one that says its `instance`.
+ */
+export const runnerRegisterResultSchema = z.object({
+  runner_id: z.uuid(),
+  /** The per-connection secret the api mints capability tokens with (runner-cap.ts). */
+  cap_secret: z.string().min(1),
+  heartbeat_ms: z.number().int().positive(),
+  /** The user a local or remote runner serves; null for hosted runners. */
+  owner_user_id: z.uuid().nullable(),
+  /** The api's clock, ms since the epoch: what the runner holds capability tokens' expiry to. */
+  api_time_ms: z.number().int().positive().optional(),
+});
 export type RunnerRegisterResult = z.infer<typeof runnerRegisterResultSchema>;
+
+/**
+ * The close code of a control socket whose place another machine has taken, with the same connect
+ * token (ADR-0205). Whoever gets it stops; anything else is a connection to open again.
+ */
+export const RUNNER_REPLACED_CLOSE = 4409;
+
+/**
+ * The largest message a runner sends on its control socket. The api's end closes on one of 16 MB, and
+ * with it goes what everybody else has under way there, so an answer that is larger is an error for
+ * the call that asked and for no other (ADR-0216).
+ */
+export const RUNNER_MESSAGE_LIMIT = 15 * 1024 * 1024;
 
 /** Heartbeat period the api asks for; three missed heartbeats close the connection. */
 export const RUNNER_HEARTBEAT_MS = 15_000;
@@ -477,6 +696,7 @@ export const projectConfigResultSchema = projectSetupResultSchema.pick({
   configError: true,
   devcontainer: true,
   devcontainerError: true,
+  postCreate: true,
 });
 export type ProjectConfigResult = z.infer<typeof projectConfigResultSchema>;
 
@@ -487,15 +707,28 @@ export const fsEntrySchema = z.object({
   size: z.number().int().nonnegative(),
   mtime: z.string(),
 });
-export const fsListResultSchema = z.object({ entries: z.array(fsEntrySchema) }).strict();
+export const fsListResultSchema = z
+  .object({
+    entries: z.array(fsEntrySchema),
+    /** There is more in the directory than these (ADR-0216). */
+    truncated: z.boolean().optional(),
+  })
+  .strict();
 export const fsReadResultSchema = z
   .object({
     content: z.string(),
     encoding: z.enum(["utf8", "base64"]),
     size: z.number().int().nonnegative(),
     truncated: z.boolean(),
+    /** Which bytes these are (ADR-0207), for `if_match`. Absent when only part of the file was read. */
+    version: z.string().optional(),
   })
   .strict();
+export const fsWriteResultSchema = z.object({
+  bytes: z.number().int().nonnegative(),
+  /** What the file is now; absent for one larger than a read, and from a runner older than ADR-0207. */
+  version: z.string().optional(),
+});
 export const fsStatResultSchema = z
   .object({
     exists: z.boolean(),
@@ -527,6 +760,8 @@ export const gitStatusResultSchema = z
     behind: z.number().int().nonnegative(),
     clean: z.boolean(),
     files: z.array(z.object({ path: z.string(), index: z.string(), workingTree: z.string() })),
+    /** More has changed than these (ADR-0216). */
+    truncated: z.boolean().optional(),
   })
   .strict();
 export const gitDiffResultSchema = z
@@ -542,6 +777,8 @@ export const gitDiffResultSchema = z
     ),
     /** Additive (ADR-0079): the same diff as one FileDiff per file, hunks intact. */
     patches: z.array(fileDiffSchema),
+    /** Some of `files` were too much to show, and are in neither the diff nor the patches (ADR-0216). */
+    truncated: z.boolean().optional(),
   })
   .strict();
 export const gitApplyResultSchema = z.object({ files: z.array(z.string()) }).strict();
@@ -549,6 +786,10 @@ export const sessionCheckpointResultSchema = z.object({ git_ref: z.string().min(
 export const sessionRestoreResultSchema = z
   .object({ git_ref: z.string().min(1), files: z.array(z.string()) })
   .strict();
+export const gitChangeResultSchema = z
+  .object({ change: z.string(), diff: z.string(), next: z.number().int().nullable() })
+  .strict();
+export type GitCommitResult = z.infer<typeof gitCommitResultSchema>;
 export const gitCommitResultSchema = z
   .object({
     commit: z.string(),
@@ -574,6 +815,26 @@ export const worktreeCreateResultSchema = z
   .object({ path: z.string(), branch: z.string() })
   .strict();
 export const worktreeRemoveResultSchema = z.object({ removed: z.boolean() }).strict();
+export const worktreeStatusResultSchema = z
+  .object({
+    /** The directory it is checked out in; null when it is checked out nowhere. */
+    path: z.string().nullable(),
+    /** Whether that is the branch's own directory (`worktree.create`'s), not the project's. */
+    own: z.boolean(),
+    /** What is checked out there now: an agent may have gone on to another branch, or to none. */
+    branch: z.string().nullable(),
+    /** What git calls changed there, up to a hundred names, and how many there are. */
+    files: z.array(z.string()),
+    changed: z.number().int().nonnegative(),
+    /** With `diff`, when something is changed or `since` is given: what a commit of it would hold. */
+    tree: z.string().optional(),
+    diff: z.string().optional(),
+  })
+  .strict();
+export type WorktreeStatusResult = z.infer<typeof worktreeStatusResultSchema>;
+export const worktreeCommitResultSchema = z
+  .object({ commit: z.string(), branch: z.string() })
+  .strict();
 
 /** What landing a branch did, or why it could not (task 3.15). */
 export const gitMergeResultSchema = z
@@ -596,6 +857,8 @@ export const portsListResultSchema = z
     ),
   })
   .strict();
+/** The same, asked with `owners`; a runner from before that was there says no more than the above. */
+export const ownedPortsResultSchema = z.object({ ports: z.array(listeningPortSchema) });
 export const execResultSchema = z
   .object({
     exitCode: z.number().int().nullable(),
@@ -618,6 +881,10 @@ export const sessionCreateResultSchema = z
         available: z.array(z.object({ id: z.string(), name: z.string() })),
       })
       .optional(),
+    /** Whether the engine has what was said in this session before (ADR-0213). */
+    resumed: z.boolean().optional(),
+    /** Which attachments a turn may have here; a runner that does not say takes none (ADR-0213). */
+    takes: z.array(z.enum(SESSION_FILE_KINDS)).optional(),
   })
   .strict();
 export type SessionCreateResult = z.infer<typeof sessionCreateResultSchema>;
@@ -625,12 +892,23 @@ export type SessionCreateResult = z.infer<typeof sessionCreateResultSchema>;
 export const sessionSendResultSchema = z.object({ started: z.boolean() }).strict();
 export const sessionPermissionResultSchema = z.object({ answered: z.boolean() }).strict();
 export const sessionCancelResultSchema = z.object({ cancelled: z.boolean() }).strict();
+/** What of a round is still known, oldest first: what is missing before the first was let go of. */
+export const sessionEventsResultSchema = z
+  .object({
+    events: z.array(z.object({ n: z.number().int().positive(), event: engineEventSchema })),
+  })
+  .strict();
 
 /** Methods whose result is a stream token for a data socket at /api/runner/stream/{token}. */
 export const STREAM_TOKEN_METHODS = ["pty.open", "http.open", "mcp.spawn"] as const;
 export const streamTokenResultSchema = z
   .object({ stream_token: z.string().min(1), pty_id: z.string().optional() })
   .strict();
+/** http.open's answer. With a window, the runner acknowledges what it takes of the request's body. */
+export const httpOpenResultSchema = z.object({
+  stream_token: z.string().min(1),
+  window: z.number().int().positive().optional(),
+});
 /** pty.open's answer: the stream token and the shell's id, for input, resize, close, and reattach. */
 export const ptyOpenResultSchema = z
   .object({
@@ -676,6 +954,17 @@ export type JsonRpcNotification = z.infer<typeof jsonRpcNotificationSchema>;
 export type JsonRpcResponse = z.infer<typeof jsonRpcResponseSchema>;
 export type JsonRpcMessage = z.infer<typeof jsonRpcMessageSchema>;
 
+/**
+ * The files of a project that Perch itself reads (`project.setup`, `project.config`). A runner that
+ * sees one of them change says so with `fs.changed`, whoever changed it (ADR-0216).
+ */
+export const DEVCONTAINER_FILES = [
+  ".devcontainer/devcontainer.json",
+  ".devcontainer.json",
+] as const;
+export const PROJECT_CONFIG_FILE = ".perch/project.json";
+export const PROJECT_FILES: readonly string[] = [PROJECT_CONFIG_FILE, ...DEVCONTAINER_FILES];
+
 export const JSON_RPC_ERRORS = {
   parse: -32700,
   invalidRequest: -32600,
@@ -686,6 +975,12 @@ export const JSON_RPC_ERRORS = {
   unauthorized: -32001,
   /** Perch: a local runner refusing a user other than its owner without a grant. */
   forbidden: -32003,
+  /** Perch: a write was based on a file that has changed since (ADR-0207). */
+  conflict: -32409,
+  /** Perch: the answer is more than one message can hold (ADR-0216). */
+  tooLarge: -32413,
+  /** Perch: the runner has no such session open, so the api is to open it again (ADR-0213). */
+  unknownSession: -32404,
   /** Perch: policy engine denied the request (exec, git push, …). */
   policyViolation: -32451,
 } as const;

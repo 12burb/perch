@@ -12,10 +12,16 @@
  * index — the tsvector half — and `@codebase` still cites the right file; a workspace that names an
  * embedding brain also gets the half that finds a thing by what it does rather than by its name.
  */
+import { unlessStopped } from "@perch/bots";
 import type { Bus } from "@perch/bus";
 import type { Db, ModelProfile, Project, RepoChunk } from "@perch/db";
-import { fsListResultSchema, fsReadResultSchema, type RunnerLink } from "@perch/events";
-import { EmbeddingError, embed } from "@perch/gateway";
+import {
+  fsListResultSchema,
+  fsReadResultSchema,
+  fsStatResultSchema,
+  type RunnerLink,
+} from "@perch/events";
+import { type CallUsage, EmbeddingError } from "@perch/gateway";
 import {
   agentsDraft,
   chunkFile,
@@ -39,6 +45,9 @@ import {
   searchWords,
 } from "../repos/repo-index.ts";
 import type { BrainsService } from "./brains.ts";
+import type { BudgetsService } from "./budgets.ts";
+import { lookedFor } from "./limits.ts";
+import type { ModelGatewayService } from "./model-gateway.ts";
 import type { PolicyService } from "./policy.ts";
 import { getProject } from "./projects.ts";
 import { runnerCall } from "./runners.ts";
@@ -50,6 +59,8 @@ export const REPO_INDEX_QUEUE = "repo-index";
 const MAX_FILE_BYTES = 400_000;
 /** How many files one index pass reads. A repository larger than this indexes its first slice. */
 const MAX_FILES = 3_000;
+/** How much that is there may be unreadable before a pass gives up: a runner is failing, not a file. */
+const MAX_UNREAD = 100;
 /** How many chunks go to the embedding provider in one request. */
 const EMBED_BATCH = 64;
 
@@ -59,6 +70,9 @@ export type RepoIndexDeps = {
   brains: BrainsService;
   /** Which models may read this project (ADR-0196). */
   policy: Pick<PolicyService, "evaluate">;
+  /** What may still be spent, and where what was spent is written down (ADR-0206). */
+  budgets: Pick<BudgetsService, "check">;
+  usage: Pick<ModelGatewayService, "cost" | "record">;
   log: Logger;
 };
 
@@ -69,26 +83,32 @@ export type IndexResult = {
   embedded: number;
   /** Why nothing was embedded, when nothing was: no brain, or the provider refused. */
   embeddingSkipped?: string;
+  /** There is more in this project than one pass reads. */
+  truncated: boolean;
+  /** Files and directories that are there and could not be read: the index has what it had of them. */
+  unread: string[];
 };
 
-type FsEntry = { path: string; size: number };
+/** A project on its runner, and whose reads these are. */
+type Reader = { link: RunnerLink; workspaceId: string; userId: string; projectId: string };
+
+/** What a walk found, and what it could not look at. */
+type Walked = { files: string[]; truncated: boolean; unread: string[] };
 
 /** `fs.list` answers with names inside a directory (§7.6); the path is the walk's to keep. */
 type Listed = { name: string; type: "file" | "dir" | "symlink" | "other"; size: number };
 
-async function listDir(
-  link: RunnerLink,
-  input: { workspaceId: string; userId: string; projectId: string },
-  at: string,
-): Promise<Listed[]> {
-  const raw = fsListResultSchema.parse(
-    await runnerCall(link, "fs.list", {
-      workspace_id: input.workspaceId,
-      user_id: input.userId,
-      project: input.projectId,
-      path: at,
-    }),
-  );
+function asked(from: Reader, path: string) {
+  return {
+    workspace_id: from.workspaceId,
+    user_id: from.userId,
+    project: from.projectId,
+    path,
+  };
+}
+
+async function listDir(from: Reader, at: string): Promise<Listed[]> {
+  const raw = fsListResultSchema.parse(await runnerCall(from.link, "fs.list", asked(from, at)));
   const out: Listed[] = [];
   for (const entry of raw.entries) {
     if (!entry.name) continue;
@@ -98,18 +118,41 @@ async function listDir(
 }
 
 /**
+ * What to do about a read that failed. Something deleted in the meantime is not there any more;
+ * something that is there and cannot be read goes on the list of what this pass did not see. A
+ * runner that cannot tell the two apart is not answering, and that error ends the pass: a file that
+ * was not read is never taken for one that is gone (ADR-0212).
+ */
+async function setAside(from: Reader, path: string, unread: string[]): Promise<void> {
+  const raw = await runnerCall(from.link, "fs.stat", asked(from, path));
+  if (!fsStatResultSchema.parse(raw).exists) return;
+  unread.push(path);
+  if (unread.length > MAX_UNREAD) {
+    throw new PerchError(
+      "upstream_failed",
+      `over ${MAX_UNREAD} files of this project could not be read, so its index was left as it is`,
+    );
+  }
+}
+
+/**
  * Every file in the project, flat. Breadth-first so a repository past `MAX_FILES` indexes its
  * shallowest files — the ones an answer is most often about — rather than one deep branch of it.
  */
-async function walk(
-  link: RunnerLink,
-  input: { workspaceId: string; userId: string; projectId: string },
-): Promise<FsEntry[]> {
-  const found: FsEntry[] = [];
-  const queue: string[] = ["."];
-  while (queue.length > 0 && found.length < MAX_FILES) {
-    const at = queue.shift() ?? ".";
-    const entries = await listDir(link, input, at).catch(() => [] as Listed[]);
+async function walk(from: Reader, signal?: AbortSignal): Promise<Walked> {
+  const files: string[] = [];
+  const unread: string[] = [];
+  const queue: string[] = [];
+  let at: string | undefined = ".";
+  while (at !== undefined) {
+    signal?.throwIfAborted();
+    let entries: Listed[] = [];
+    try {
+      entries = await listDir(from, at);
+    } catch (error) {
+      if (at === ".") throw error;
+      await setAside(from, at, unread);
+    }
     for (const entry of entries) {
       const path = at === "." ? entry.name : `${at}/${entry.name}`;
       if (entry.type === "dir") {
@@ -120,10 +163,12 @@ async function walk(
       // A symlink is followed by whatever it points at, which is already in this walk or outside it.
       if (entry.type !== "file") continue;
       if (!indexable(path) || entry.size > MAX_FILE_BYTES) continue;
-      found.push({ path, size: entry.size });
+      if (files.length >= MAX_FILES) return { files, truncated: true, unread };
+      files.push(path);
     }
+    at = queue.shift();
   }
-  return found;
+  return { files, truncated: false, unread };
 }
 
 export class RepoIndexService {
@@ -142,41 +187,46 @@ export class RepoIndexService {
   /**
    * One pass over a project. The pass's rows replace the project's in one transaction, so a search
    * during a reindex finds the old answer rather than none, and a file deleted since the last pass
-   * is gone from the index after this one.
+   * is gone from the index after this one. What is there and could not be read keeps the rows it had,
+   * and a pass that lost its runner changes nothing.
    */
   async index(input: {
     project: Project;
     link: RunnerLink;
     userId: string;
     by: ActorContext;
+    /** Whoever runs this is stopping: the pass ends where it is, with the index as it was. */
+    signal?: AbortSignal;
   }): Promise<IndexResult> {
     const { project } = input;
     const commitSha = project.head ?? "working";
-    const files = await walk(input.link, {
+    const from: Reader = {
+      link: input.link,
       workspaceId: project.workspaceId,
       userId: input.userId,
       projectId: project.id,
-    });
+    };
+    const { files, truncated, unread } = await walk(from, input.signal);
 
     const chunks: IndexedChunk[] = [];
-    for (const file of files) {
-      const read = (await runnerCall(input.link, "fs.read", {
-        workspace_id: project.workspaceId,
-        user_id: input.userId,
-        project: project.id,
-        path: file.path,
-      }).catch(() => null)) as {
-        content?: unknown;
-        encoding?: unknown;
-        truncated?: unknown;
-      } | null;
-      if (!read || typeof read.content !== "string" || read.encoding === "base64") continue;
+    let readFiles = 0;
+    for (const path of files) {
+      input.signal?.throwIfAborted();
+      let read: ReturnType<typeof fsReadResultSchema.parse>;
+      try {
+        read = fsReadResultSchema.parse(await runnerCall(input.link, "fs.read", asked(from, path)));
+      } catch {
+        await setAside(from, path, unread);
+        continue;
+      }
+      readFiles += 1;
+      if (read.encoding === "base64") continue;
       let chunkNo = 0;
-      for (const piece of chunkFile(file.path, read.content)) {
+      for (const piece of chunkFile(path, read.content)) {
         chunks.push({
           projectId: project.id,
           commitSha,
-          path: file.path,
+          path,
           chunkNo: chunkNo++,
           kind: piece.kind,
           symbol: piece.symbol ?? null,
@@ -187,15 +237,17 @@ export class RepoIndexService {
       }
     }
 
-    const embedded = await this.addEmbeddings(project, input.userId, chunks);
-    await replaceProjectIndex(this.deps.db, project.id, chunks);
+    const embedded = await this.addEmbeddings(project, input.userId, chunks, input);
+    await replaceProjectIndex(this.deps.db, project.id, chunks, unread);
 
     const result: IndexResult = {
       commitSha,
-      files: files.length,
+      files: readFiles,
       chunks: chunks.length,
       embedded: embedded.count,
       ...(embedded.skipped ? { embeddingSkipped: embedded.skipped } : {}),
+      truncated,
+      unread,
     };
     await this.deps.bus.publish(
       "project.updated",
@@ -209,21 +261,51 @@ export class RepoIndexService {
     return result;
   }
 
-  /** The draft, written into the project, where an engine reads it at the start of a session. */
+  /**
+   * The draft, written into the project, where an engine reads it at the start of a session. One that
+   * is there already was written by somebody, so it is replaced only when they were asked (ADR-0207).
+   */
   async writeDraft(input: {
     project: Project;
     link: RunnerLink;
     userId: string;
     markdown: string;
-  }): Promise<void> {
-    await runnerCall(input.link, "fs.write", {
+    replace: boolean;
+    by: ActorContext;
+  }): Promise<string> {
+    const path = "AGENTS.md";
+    const at = {
       workspace_id: input.project.workspaceId,
       user_id: input.userId,
       project: input.project.id,
-      path: "AGENTS.md",
+      path,
+    };
+    if (!input.replace) {
+      // Looked at first: a runner older than `if_match` would write all the same.
+      const there = fsStatResultSchema.parse(await runnerCall(input.link, "fs.stat", at));
+      if (there.exists) {
+        throw PerchError.conflict(`this project has an ${path} already`, {
+          reason: "exists",
+          path,
+        });
+      }
+    }
+    await runnerCall(input.link, "fs.write", {
+      ...at,
       content: input.markdown,
       encoding: "utf8",
+      ...(input.replace ? {} : { if_match: null }),
     });
+    await this.deps.bus.publish(
+      "project.updated",
+      {
+        workspaceId: input.project.workspaceId,
+        projectId: input.project.id,
+        changes: ["files"],
+      },
+      input.by,
+    );
+    return path;
   }
 
   /**
@@ -239,14 +321,60 @@ export class RepoIndexService {
     return decision.allow;
   }
 
+  /** Why these texts may not be embedded for this person now, or null when they may (ADR-0148). */
+  private async overBudget(
+    workspaceId: string,
+    userId: string,
+    by: ActorContext,
+  ): Promise<string | null> {
+    const verdict = await this.deps.budgets.check(
+      workspaceId,
+      [{ type: "workspace" }, { type: "user", id: userId }],
+      by,
+    );
+    return verdict.ok ? null : verdict.reason;
+  }
+
+  /** One request to the embedding brain, and its row in the ledger: a model call like any other. */
+  private async embed(
+    profile: ModelProfile,
+    userId: string,
+    texts: readonly string[],
+    by: ActorContext,
+  ): Promise<number[][]> {
+    const record = (used: CallUsage) =>
+      this.deps.usage.record({
+        workspaceId: profile.workspaceId,
+        actorType: "user",
+        actorId: userId,
+        provider: profile.provider,
+        modelId: profile.modelId,
+        inputTokens: used.input,
+        outputTokens: used.output,
+        estimated: used.estimated,
+        costUsd: this.deps.usage.cost(profile, used),
+        by,
+      });
+    try {
+      const { vectors, usage } = await this.deps.brains.embed(profile, userId, texts);
+      await record(usage);
+      return vectors;
+    } catch (error) {
+      if (error instanceof EmbeddingError && error.usage) await record(error.usage);
+      throw error;
+    }
+  }
+
   /**
    * The vectors, when the workspace has a brain for them. A provider that refuses does not fail the
-   * index: the rows go in with no embedding and the words still find them.
+   * index: the rows go in with no embedding and the words still find them. Neither does a budget,
+   * which is asked before every request: a repository is many of them, and any one may be the last.
    */
   private async addEmbeddings(
     project: Project,
     userId: string,
     chunks: IndexedChunk[],
+    { by, signal }: { by: ActorContext; signal?: AbortSignal },
   ): Promise<{ count: number; skipped?: string }> {
     const { workspaceId } = project;
     if (chunks.length === 0) return { count: 0 };
@@ -257,29 +385,23 @@ export class RepoIndexService {
     if (!(await this.mayRead(project, profile))) {
       return { count: 0, skipped: "the policy keeps that embedding model out of this project" };
     }
-    const credential = profile.credentialId
-      ? await this.deps.brains.credentialFor(workspaceId, userId, profile.credentialId)
-      : null;
-    if (profile.credentialId && !credential) {
-      return { count: 0, skipped: "that embedding brain's credential is not this caller's to use" };
+    try {
+      await this.deps.brains.credentialOf(profile, userId);
+    } catch (error) {
+      if (!(error instanceof PerchError)) throw error;
+      return { count: 0, skipped: error.message };
     }
-    const apiKey = credential ? await this.deps.brains.secretOf(credential) : null;
     let count = 0;
     for (let at = 0; at < chunks.length; at += EMBED_BATCH) {
+      signal?.throwIfAborted();
       const slice = chunks.slice(at, at + EMBED_BATCH);
+      const refused = await this.overBudget(workspaceId, userId, by);
+      if (refused) return { count, skipped: refused };
       try {
-        const vectors = await embed({
-          provider: credential?.provider ?? profile.provider,
-          model: profile.modelId,
-          input: slice.map((one) =>
-            one.symbol
-              ? `${one.path} ${one.symbol}\n${one.content}`
-              : `${one.path}\n${one.content}`,
-          ),
-          ...(credential?.baseUrl ? { baseUrl: credential.baseUrl } : {}),
-          ...(apiKey ? { apiKey } : {}),
-          ...(credential ? { fetch: this.deps.brains.fetchFor(credential) } : {}),
-        });
+        const texts = slice.map((one) =>
+          one.symbol ? `${one.path} ${one.symbol}\n${one.content}` : `${one.path}\n${one.content}`,
+        );
+        const vectors = await unlessStopped(signal, this.embed(profile, userId, texts, by));
         for (let i = 0; i < slice.length; i++) {
           const chunk = slice[i];
           const vector = vectors[i];
@@ -289,6 +411,8 @@ export class RepoIndexService {
           }
         }
       } catch (error) {
+        // Stopped is not a provider that failed: the index stays as it was, for the next pass.
+        signal?.throwIfAborted();
         // Never repeat the request: it carried a key. The index is still written, without vectors.
         const why = error instanceof EmbeddingError ? error.message : "the embedding call failed";
         this.deps.log.warn({ workspaceId, err: error }, "embedding a repository failed");
@@ -308,7 +432,7 @@ export class RepoIndexService {
     query: string;
     limit?: number;
   }): Promise<Hit[]> {
-    const query = input.query.trim();
+    const query = lookedFor(input.query).trim();
     if (!query) return [];
     const limit = Math.min(Math.max(input.limit ?? 8, 1), 50);
     const words = await searchWords(this.deps.db, {
@@ -316,7 +440,7 @@ export class RepoIndexService {
       query,
       limit: limit * 2,
     });
-    const vectors = await this.searchByMeaning(input, limit * 2);
+    const vectors = await this.searchByMeaning({ ...input, query }, limit * 2);
     return merge(words, vectors).slice(0, limit);
   }
 
@@ -324,25 +448,14 @@ export class RepoIndexService {
     input: { project: Project; userId: string; query: string },
     limit: number,
   ): Promise<Hit[]> {
-    const profile = await this.embeddingProfile(input.project.workspaceId);
+    const { workspaceId } = input.project;
+    const by: ActorContext = { actor: { type: "user", id: input.userId }, meta: {} };
+    const profile = await this.embeddingProfile(workspaceId);
     if (!profile || !(await this.mayRead(input.project, profile))) return [];
+    if (!(await this.deps.brains.usable(profile, input.userId))) return [];
+    if (await this.overBudget(workspaceId, input.userId, by)) return [];
     try {
-      const credential = profile.credentialId
-        ? await this.deps.brains.credentialFor(
-            input.project.workspaceId,
-            input.userId,
-            profile.credentialId,
-          )
-        : null;
-      const apiKey = credential ? await this.deps.brains.secretOf(credential) : null;
-      const [vector] = await embed({
-        provider: credential?.provider ?? profile.provider,
-        model: profile.modelId,
-        input: [input.query],
-        ...(credential?.baseUrl ? { baseUrl: credential.baseUrl } : {}),
-        ...(apiKey ? { apiKey } : {}),
-        ...(credential ? { fetch: this.deps.brains.fetchFor(credential) } : {}),
-      });
+      const [vector] = await this.embed(profile, input.userId, [input.query], by);
       if (!vector) return [];
       return await searchVector(this.deps.db, {
         projectId: input.project.id,
@@ -366,11 +479,13 @@ export class RepoIndexService {
     userId: string;
   }): Promise<string> {
     const { project } = input;
-    const entries = await listDir(
-      input.link,
-      { workspaceId: project.workspaceId, userId: input.userId, projectId: project.id },
-      ".",
-    );
+    const from: Reader = {
+      link: input.link,
+      workspaceId: project.workspaceId,
+      userId: input.userId,
+      projectId: project.id,
+    };
+    const entries = await listDir(from, ".");
     const rootFiles: string[] = [];
     const directories: string[] = [];
     for (const entry of entries) {
@@ -383,17 +498,9 @@ export class RepoIndexService {
       }
     }
 
-    const read = async (path: string): Promise<string | null> => {
-      const answer = await runnerCall(input.link, "fs.read", {
-        workspace_id: project.workspaceId,
-        user_id: input.userId,
-        project: project.id,
-        path,
-      })
-        .then((raw) => fsReadResultSchema.parse(raw))
-        .catch(() => null);
-      return answer?.content ?? null;
-    };
+    // Listed a moment ago, so one that cannot be read is an error and not a project without it.
+    const read = async (path: string): Promise<string> =>
+      fsReadResultSchema.parse(await runnerCall(input.link, "fs.read", asked(from, path))).content;
 
     const facts: RepoFacts = {
       name: project.name,
@@ -416,7 +523,7 @@ export class RepoIndexService {
     const readmePath = rootFiles.find((one) => /^readme(\.md)?$/i.test(one));
     if (readmePath) {
       const readme = await read(readmePath);
-      const paragraph = (readme ?? "")
+      const paragraph = readme
         .split("\n")
         .filter((line) => !line.startsWith("#"))
         .join("\n")

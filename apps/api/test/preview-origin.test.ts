@@ -100,12 +100,19 @@ describe("a path preview runs on an origin of its own", () => {
     const answer = await fetch(`${previews}/p/${ws}/${devPort}/plant`, { headers: { cookie } });
     expect(answer.status).toBe(200);
     // Every port of a host shares its cookies, so a name Perch reads is dropped and the rest stay
-    // with the host they came from.
-    expect(answer.headers.getSetCookie()).toEqual(["theme=dark; Path=/; HttpOnly"]);
+    // with the preview they came from.
+    const at = `/p/${ws}/${devPort}`;
+    expect(answer.headers.getSetCookie()).toEqual([`theme=dark; Path=${at}; HttpOnly`]);
     expect(answer.headers.get("service-worker-allowed")).toBeNull();
     expect(answer.headers.get("clear-site-data")).toBeNull();
-    const seen = await fetch(`${previews}/p/${ws}/${devPort}/whoami`, { headers: { cookie } });
-    expect(await seen.json()).toEqual({ cookie: null });
+    // And comes back to it, by itself: what let the viewer in is Perch's.
+    for (const [sent, kept] of [
+      [cookie, null],
+      [`${cookie}; theme=dark`, "theme=dark"],
+    ] as const) {
+      const seen = await fetch(`${previews}${at}/whoami`, { headers: { cookie: sent } });
+      expect(await seen.json()).toEqual({ cookie: kept });
+    }
   });
 
   test("nothing is served one level up from a preview, where the others are", async () => {
@@ -163,10 +170,10 @@ describe("getting in without Perch's cookie", () => {
     expect(next.status).toBe(200);
     // It is a ticket for one port, and nothing at all to Perch.
     const other = await fetch(`${previews}/p/${ws}/${devPort + 1}/`, { headers: { cookie: jar } });
-    expect(other.status).toBe(403);
+    expect(other.status).toBe(404);
     const me = await fetch(`${base}/api/me`, { headers: { cookie: jar } });
     expect(me.status).toBe(403);
-    expect((await fetch(`${previews}${at}/`)).status).toBe(403);
+    expect((await fetch(`${previews}${at}/`)).status).toBe(404);
   });
 
   test("a tab that stays open hands over a newer ticket, and the dev server is not asked", async () => {
@@ -179,9 +186,9 @@ describe("getting in without Perch's cookie", () => {
       `perch_preview_ticket=${newest}; Path=${at};`,
     );
     // It lets nobody in who was not: no ticket, or one that is over.
-    expect((await fetch(`${previews}${at}/__perch/ticket`)).status).toBe(403);
+    expect((await fetch(`${previews}${at}/__perch/ticket`)).status).toBe(404);
     const over = await fetch(`${previews}${at}/__perch/ticket?perch_preview=${await aged(-1)}`);
-    expect(over.status).toBe(403);
+    expect(over.status).toBe(404);
     expect(world.asked.slice(before)).toEqual([]);
   });
 
@@ -224,6 +231,39 @@ describe("getting in without Perch's cookie", () => {
       );
     } finally {
       booted.previews.listening(port, previews);
+    }
+  });
+
+  test("an app that signs people in with a token of its own does not sign the viewer out", async () => {
+    // The page asks its own server with its own bearer, and the browser adds the viewer's session.
+    const headers = { cookie, authorization: "Bearer app-jwt" };
+    const asked = await fetch(`${previews}/p/${ws}/${devPort}/whoami`, { headers });
+    expect(asked.status).toBe(200);
+    // On Perch's own address a bearer is the caller, and that one is nobody.
+    expect((await fetch(`${base}/api/me`, { headers })).status).toBe(403);
+  });
+
+  test("Perch opened by this machine's other name shows its previews by that name too", async () => {
+    // To a browser these are two sites: over plain http the frame's cookie would not be kept.
+    for (const name of ["127.0.0.1", "localhost"]) {
+      const headers = { cookie, host: `${name}:${new URL(base).port}` };
+      const { ports } = (await (await fetch(`${base}${world.listing}`, { headers })).json()) as {
+        ports: { port: number; url: string }[];
+      };
+      const at = new URL(ports.find((one) => one.port === devPort)?.url ?? "");
+      expect(at.origin).toBe(`http://${name}:${new URL(previews).port}`);
+      // The inspector answers the page around it, and nobody else.
+      const path = `${previews}/p/${ws}/${devPort}/__perch/inspector.js?nonce=n`;
+      const client = await fetch(path, { headers: { cookie, host: at.host } });
+      const own = new URL(booted.env.publicUrl);
+      expect(await client.text()).toContain(`"${own.protocol}//${name}:${own.port}"`);
+      // And a page whose policy allows inline scripts lets it in by the address the browser has for it.
+      const strict = await fetch(`${previews}/p/${ws}/${devPort}/strict`, {
+        headers: { cookie, host: at.host },
+      });
+      expect(strict.headers.get("content-security-policy")).toContain(
+        `script-src 'unsafe-inline' ${at.origin}/p/${ws}/${devPort}/__perch/inspector.js`,
+      );
     }
   });
 

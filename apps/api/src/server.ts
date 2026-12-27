@@ -1,7 +1,10 @@
 import type { Server } from "bun";
 import type { BunWebSocketData } from "hono/bun";
 import type { Booted } from "./boot.ts";
-import { previewOriginOf, WEB_DEV_PORT } from "./env.ts";
+import { previewOriginOf, urlHost, WEB_DEV_PORT } from "./env.ts";
+import { PerchError } from "./errors.ts";
+import { IDLE_TIMEOUT_S } from "./idle.ts";
+import { newRequestId } from "./logging.ts";
 
 export type RunningServer = {
   server: Server<BunWebSocketData>;
@@ -10,10 +13,37 @@ export type RunningServer = {
   url: string;
   /** The origin previews are given addresses on; undefined where this instance has none to give. */
   previewUrl: string | undefined;
-  /** Closes both listeners and what is connected to them, and leaves the instance open. */
-  stopListening: () => Promise<void>;
+  /**
+   * Closes both listeners and what is connected to them, and leaves the instance open. The requests
+   * that are running get their answers first, for as long as `graceMs` allows.
+   */
+  stopListening: (graceMs?: number) => Promise<void>;
   stop: () => Promise<void>;
 };
+
+/** A listener whose port could not be had, in words. */
+export class PortTaken extends Error {
+  constructor(
+    message: string,
+    readonly listener: "perch" | "previews",
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = "PortTaken";
+  }
+}
+
+/** How long a stopping instance waits for the requests already running before it closes anyway. */
+export const SHUTDOWN_GRACE_MS = 5_000;
+
+/** The answer while the ones before it are finished: whoever asks again finds the Perch that is next. */
+function stoppingNow(): Response {
+  const error = new PerchError("internal", "Perch is stopping; try again in a moment", {}, 503);
+  return Response.json(error.toBody(newRequestId()), {
+    status: 503,
+    headers: { connection: "close", "retry-after": "5" },
+  });
+}
 
 /** Whether a listener could not be had because something else is on the port. */
 function isTaken(error: unknown): boolean {
@@ -36,6 +66,7 @@ function listenForPreviews(
     Bun.serve({
       port: at,
       hostname,
+      idleTimeout: IDLE_TIMEOUT_S,
       fetch: booted.previewApp.fetch,
       websocket: booted.ws.websocket,
     });
@@ -46,8 +77,9 @@ function listenForPreviews(
   } catch (error) {
     if (!isTaken(error)) throw error;
     if (env.previewPortNamed || env.previewUrl) {
-      throw new Error(
+      throw new PortTaken(
         `port ${port}, which previews are served on, is taken: free it, or name another with PERCH_PREVIEW_PORT`,
+        "previews",
         { cause: error },
       );
     }
@@ -57,6 +89,34 @@ function listenForPreviews(
       "the preview port is taken, so previews are on a free one until the next start; PERCH_PREVIEW_PORT chooses",
     );
     return server;
+  }
+}
+
+function listen(
+  booted: Booted,
+  hostname: string,
+  port: number,
+  fetch: (request: Request, self: Server<BunWebSocketData>) => Response | Promise<Response>,
+): Server<BunWebSocketData> {
+  try {
+    return Bun.serve({
+      port,
+      hostname,
+      idleTimeout: IDLE_TIMEOUT_S,
+      fetch,
+      websocket: booted.ws.websocket,
+    });
+  } catch (error) {
+    if (!isTaken(error)) throw error;
+    // Bun says the same of an address that is not one of this machine's.
+    const everywhere = ["localhost", "127.0.0.1", "0.0.0.0", "::", "::1"].includes(hostname);
+    throw new PortTaken(
+      everywhere
+        ? `port ${port} is in use by another program`
+        : `port ${port} on ${hostname} is in use, or ${hostname} is not an address of this machine`,
+      "perch",
+      { cause: error },
+    );
   }
 }
 
@@ -76,12 +136,10 @@ export function serve(
   const { env } = booted;
   const port = options.port ?? env.port;
   const hostname = options.hostname ?? env.host;
-  const server = Bun.serve({
-    port,
-    hostname,
-    fetch: booted.app.fetch,
-    websocket: booted.ws.websocket,
-  });
+  let stopping = false;
+  const server = listen(booted, hostname, port, (request, self) =>
+    stopping ? stoppingNow() : booted.app.fetch(request, self),
+  );
   let previews: Server<BunWebSocketData>;
   try {
     previews = listenForPreviews(
@@ -97,8 +155,9 @@ export function serve(
   }
   const previewPort = previews.port ?? env.previewPort;
   const previewUrl = previewOriginOf(env, previewPort);
+  if (server.port) booted.runners.listening(server.port);
   booted.previews.listening(previewPort, previewUrl);
-  const url = `http://${hostname === "0.0.0.0" ? "localhost" : hostname}:${server.port}`;
+  const url = `http://${urlHost(hostname)}:${server.port}`;
   booted.log.info(
     { url, previews: previewUrl ?? null, mode: env.mode, driver: booted.db.driver },
     "perch api listening",
@@ -108,8 +167,15 @@ export function serve(
       "previews are off: set PERCH_PREVIEW_URL to an origin of their own, such as this host on another port, or PERCH_PREVIEW_DOMAIN (docs/previews.md)",
     );
   }
-  const stopListening = async () => {
-    await Promise.all([server.stop(true), previews.stop(true)]);
+  const stopListening = async (graceMs = SHUTDOWN_GRACE_MS) => {
+    // Bun's own stop cuts the connection a handler is about to answer on, or, asked to be gentle,
+    // goes on serving new requests on the ones that are open and waits for every WebSocket.
+    stopping = true;
+    const until = Date.now() + graceMs;
+    while (server.pendingRequests > 0 && Date.now() < until) await Bun.sleep(20);
+    // Not waited for: it ends with the last handler, and what is left has had its time.
+    void server.stop(true);
+    void previews.stop(true);
   };
   return {
     server,
@@ -118,7 +184,7 @@ export function serve(
     previewUrl,
     stopListening,
     stop: async () => {
-      void stopListening();
+      await stopListening();
       await booted.close();
     },
   };

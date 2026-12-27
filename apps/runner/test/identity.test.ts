@@ -37,8 +37,9 @@ import { removeTree } from "./helpers/tmp.ts";
 /**
  * ADR-0171, as the kernel sees it: members of one workspace on one hosted runner run as uids of
  * their own. These tests switch uids for real, so they run where the test process is root on Linux
- * (a container, CI as root) and are skipped, saying so, everywhere else. The rest of the runner's
- * tests run with isolation off, which is how every non-hosted runner runs.
+ * (a container, the step of CI's laptop smoke that runs this file with sudo) and are skipped, saying so,
+ * everywhere else. The rest of the runner's tests run with isolation off, which is how every non-hosted
+ * runner runs.
  */
 
 const rootOnLinux = process.platform === "linux" && process.getuid?.() === 0;
@@ -346,7 +347,7 @@ describe.skipIf(!rootOnLinux)(
         path: "src/app.ts",
         content: "export const a = 2;\n",
       });
-      expect(again).toEqual({ bytes: 20 });
+      expect(again).toEqual({ bytes: 20, version: expect.any(String) });
       const second = await services.handlers["git.commit"]?.({
         ...ctx,
         user_id: ALICE,
@@ -426,9 +427,18 @@ describe.skipIf(!rootOnLinux)(
           },
         });
         const checkout = join(projects, WS, project);
-        // Cloned by perch-git, in the workspace's group, and shared.
-        expect(statSync(join(checkout, "README.md")).uid).toBe(GIT_UID);
-        expect(statSync(join(checkout, "README.md")).gid).toBe(PERCH_GID);
+        // Cloned by perch-git, and Alice's once it is there: in the workspace's group, and shared.
+        for (const path of ["README.md", ".git", ".git/config", ".git/refs/heads/main"]) {
+          expect(ownership(join(checkout, path))).toMatchObject({
+            uid: iso.uidOf(ALICE),
+            gid: PERCH_GID,
+          });
+        }
+        expect(ownership(join(checkout, ".git")).mode & 0o2070).toBe(0o2070);
+        expect(ownership(checkout)).toEqual({ uid: 0, gid: PERCH_GID, mode: 0o2775 });
+        // A mode and a time are the owner's to set, which is what setup scripts do.
+        const setup = "chmod +x README.md && touch -d yesterday README.md && test -x README.md";
+        expect(as(ALICE, ["sh", "-c", setup], checkout)).toMatchObject({ exitCode: 0, stderr: "" });
         // Alice changes it and commits as herself; the push goes out as perch-git again.
         await services.handlers["fs.write"]?.({
           ...ctx,
@@ -457,6 +467,57 @@ describe.skipIf(!rootOnLinux)(
       }
     }, 60_000);
 
+    test("a clone with a credential is nobody else's until it is there, and then its setup runs", async () => {
+      const host = startGitHost("ghs_isolated-token");
+      const project = "0190f2d0-0000-7000-8000-0000000000c3";
+      const elsewhere = join(dir, "not-the-clones");
+      writeFileSync(elsewhere, "root's\n");
+      try {
+        // What the repository brings: a script that is not executable yet, and a link out of it.
+        const work = join(dir, "work");
+        const git = (...args: string[]) => {
+          const done = Bun.spawnSync(["git", "-c", "user.name=x", "-c", "user.email=x@x", ...args]);
+          if (done.exitCode !== 0) throw new Error(done.stderr.toString());
+        };
+        git("clone", "-q", host.bare, work);
+        writeFileSync(join(work, "setup.sh"), "#!/bin/sh\necho made > made.txt\n");
+        const command = "chmod +x setup.sh && ./setup.sh";
+        writeFileSync(
+          join(work, ".devcontainer.json"),
+          JSON.stringify({ postCreateCommand: command }),
+        );
+        symlinkSync(elsewhere, join(work, "link"));
+        git("-C", work, "add", "-A");
+        git("-C", work, "commit", "-qm", "setup");
+        git("-C", work, "push", "-q", "origin", "HEAD:main");
+        const seen = new Set<string>();
+        const checkout = join(projects, WS, project);
+        const watch = setInterval(() => {
+          if (!existsSync(checkout)) return;
+          const { uid, mode } = ownership(checkout);
+          seen.add(`${uid}:${mode.toString(8)}`);
+        }, 1);
+        const setup = await services.handlers["project.setup"]?.({
+          workspace_id: WS,
+          cap: "test",
+          project,
+          user_id: ALICE,
+          source: {
+            kind: "clone",
+            url: host.url,
+            auth: { kind: "token", token: "ghs_isolated-token" },
+          },
+        });
+        clearInterval(watch);
+        expect([...seen][0]).toBe(`${GIT_UID}:2700`);
+        expect(setup).toMatchObject({ postCreate: { command, exitCode: 0 } });
+        expect(readFileSync(join(checkout, "made.txt"), "utf8")).toBe("made\n");
+        expect(statSync(elsewhere).uid).toBe(0);
+      } finally {
+        host.stop();
+      }
+    }, 60_000);
+
     /** Who owns a directory and with what mode: what must not change under somebody. */
     function ownership(path: string): { uid: number; gid: number; mode: number } {
       const stats = statSync(path);
@@ -475,6 +536,31 @@ describe.skipIf(!rootOnLinux)(
       });
       return join(projects, WS, project);
     }
+
+    test("removing a project ends what another member left running in it, as them (ADR-0216)", async () => {
+      const project = "0190f2d0-0000-7000-8000-0000000000c4";
+      const checkout = await checkoutWithCommit(project);
+      const left = as(BOB, ["sh", "-c", "setsid sleep 300 >/dev/null 2>&1 & echo $!"], checkout);
+      const elsewhere = as(BOB, ["sh", "-c", "setsid sleep 300 >/dev/null 2>&1 & echo $!"], homes);
+      // One that has ended may still have an entry until its parent looks.
+      const running = ({ stdout }: Run) => {
+        const stat = `/proc/${stdout.trim()}/stat`;
+        return existsSync(stat) && !readFileSync(stat, "utf8").includes(") Z ");
+      };
+      try {
+        expect([left, elsewhere].map(running)).toEqual([true, true]);
+        await services.handlers["project.remove"]?.({
+          workspace_id: WS,
+          cap: "test",
+          project,
+          user_id: ALICE,
+        });
+        expect([left, elsewhere].map(running)).toEqual([false, true]);
+        expect(existsSync(checkout)).toBe(false);
+      } finally {
+        as(BOB, ["kill", "-KILL", elsewhere.stdout.trim()]);
+      }
+    }, 30_000);
 
     test("a new project's directory is made, never taken over: a link at its path is refused", async () => {
       const project = "0190f2d0-0000-7000-8000-0000000000e1";
@@ -572,7 +658,22 @@ describe.skipIf(!rootOnLinux)(
         ),
       ).rejects.toThrow();
       expect(readFileSync(join(own, "a.txt"), "utf8")).toBe("mine\n");
-      // One Alice made, Bob closes: the ordinary case still works between members.
+      // One Alice made, Bob closes: the ordinary case still works between members, and what she had
+      // not committed is not in his way (ADR-0202).
+      expect(as(ALICE, ["sh", "-c", "echo hers > hers.txt"], made.path).exitCode).toBe(0);
+      const at = { ...ctx, user_id: BOB, branch: "perch/one" };
+      const read = (await services.handlers["worktree.status"]?.({ ...at, diff: true })) as {
+        tree: string;
+        diff: string;
+      };
+      expect(read.diff).toContain("+hers");
+      const author = { name: "Bob", email: "bob@perch.test" };
+      await services.handlers["worktree.commit"]?.({
+        ...at,
+        tree: read.tree,
+        message: "what was left",
+        author,
+      });
       expect(
         await services.handlers["worktree.remove"]?.({
           ...ctx,
@@ -731,6 +832,85 @@ describe.skipIf(!rootOnLinux)(
     }, 30_000);
   },
 );
+
+describe.skipIf(!rootOnLinux)(
+  "whose a port is, on a hosted runner (ADR-0209; root on Linux only)",
+  () => {
+    let dir = "";
+    beforeAll(() => {
+      dir = mkdtempSync(join(tmpdir(), "perch-hosted-ports-"));
+      chmodSync(dir, 0o755);
+      const at = (path: string) => JSON.stringify(join(import.meta.dir, path));
+      writeFileSync(
+        join(dir, "runner.ts"),
+        `import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { asUser, Isolation, useIsolation } from ${at("../src/identity.ts")};
+import { PortTable } from ${at("../src/ports.ts")};
+const [dir = "", passwd = "", workspace = "", project = "", ...members] = process.argv.slice(2);
+const root = join(dir, "projects");
+const homes = { homesRoot: join(dir, "homes"), passwd };
+const iso = new Isolation({ ...homes, sharedHome: join(dir, "shared"), gitHome: join(dir, "git") });
+iso.start(root);
+useIsolation(iso);
+iso.prepareWorkspaceDir(join(root, workspace));
+iso.prepareProjectDir(join(root, workspace, project));
+const table = new PortTable({ root });
+const said = [];
+for (const cwd of [join(root, workspace, project), dir]) {
+  for (const member of members) {
+    const run = asUser(member, [process.execPath, ${at("fixtures/dev-server.ts")}, "--listen"], { PATH: process.env.PATH ?? "" }, cwd);
+    const proc = Bun.spawn(run.argv, { env: run.env, cwd, stdout: "pipe", stderr: "inherit" });
+    const line = new TextDecoder().decode((await proc.stdout.getReader().read()).value);
+    const found = await table.find(Number(/port (\\d+)/.exec(line)?.[1]));
+    said.push({ seen: found?.pid === proc.pid, owner: found?.owner });
+    proc.kill();
+    await proc.exited;
+  }
+}
+console.log(JSON.stringify({ said, uid: process.getuid?.() }));
+process.exit(0);
+`,
+      );
+    });
+    afterAll(() => removeTree(dir));
+
+    test("root in a container may not look into a member's process, and asks as the member", async () => {
+      const passwd = join(dir, "passwd");
+      copyFileSync("/etc/passwd", passwd);
+      // Docker gives a container's root no CAP_SYS_PTRACE, which this one may well have.
+      const asDocker = ["setpriv", "--bounding-set=-sys_ptrace", "--inh-caps=-sys_ptrace", "--"];
+      const looked = run(
+        [
+          ...asDocker,
+          process.execPath,
+          join(dir, "runner.ts"),
+          dir,
+          passwd,
+          WS,
+          PROJECT,
+          ALICE,
+          BOB,
+        ],
+        { PATH, HOME: dir },
+      );
+      expect(looked.exitCode, looked.stderr).toBe(0);
+      const mine = { seen: true, owner: { workspace_id: WS, project: PROJECT } };
+      const nobodys = { seen: true, owner: null };
+      expect(JSON.parse(looked.stdout.trim().split("\n").at(-1) ?? "")).toEqual({
+        said: [mine, mine, nobodys, nobodys],
+        uid: 0,
+      });
+    }, 60_000);
+  },
+);
+
+// That step sets PERCH_REQUIRE_ROOT: there a skip is a failure, as PERCH_REQUIRE_BROWSER has it.
+test.skipIf(!process.env.PERCH_REQUIRE_ROOT)("where CI says these run as root, they do", () => {
+  expect(rootOnLinux).toBe(true);
+  // And with tmux, which one of them is about.
+  expect(tmux()).not.toBeNull();
+});
 
 describe.skipIf(rootOnLinux)("members on a hosted runner (root on Linux only)", () => {
   test("skipped: switching uids needs a root test process on Linux; there every test above runs", () => {

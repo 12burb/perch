@@ -11,6 +11,7 @@
  * Usage:
  *   bun scripts/launch-bar.ts                     # print the bar and where each leg is proved
  *   bun scripts/launch-bar.ts --from <file.json>  # check measurements, exit 1 on any over budget
+ *     --require <id>                              # …and when this leg was not measured (repeatable)
  *   bun scripts/launch-bar.ts --record <id>=<ms> --into <file.json>
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -145,10 +146,20 @@ if (asCommand) {
     console.log(`launch bar: ${id} = ${ms} ms recorded in ${into}`);
   } else {
     const from = value("--from");
-    const measured: Measured =
-      from && existsSync(from) ? (JSON.parse(readFileSync(from, "utf8")) as Measured) : {};
+    if (from && !existsSync(from)) {
+      console.error(`nothing was measured: there is no ${from}`);
+      process.exit(1);
+    }
+    const measured: Measured = from ? (JSON.parse(readFileSync(from, "utf8")) as Measured) : {};
     const results = check(measured);
     console.log(report(results));
+    const required = args.flatMap((one, at) => (args[at - 1] === "--require" ? [one] : []));
+    for (const id of required) {
+      if (results.find((one) => one.leg.id === id)?.ms == null) {
+        console.error(`\n${id} was not measured, and this run was to measure it`);
+        process.exit(1);
+      }
+    }
     if (!holds(results)) {
       console.error("\nthe launch bar does not hold");
       process.exit(1);

@@ -4,7 +4,7 @@ Where the last session left the repository, what bit it, and what is next. Writt
 picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.md` and before
 `TASKS.md`; end your own session by updating it. Keep it short: the reasoning lives in the ADRs.
 
-## Where things stand (2026-12-25)
+## Where things stand (2026-12-27)
 
 - **v0.4.0 is the current release**, and every task in `TASKS.md` is checked. (v0.3.1 was versioned and
   never published: the Release workflow has to be run. v0.4.0 carries both.) Verify CI before trusting
@@ -23,19 +23,32 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   session and what it runs as, previews on an origin of their own, bots that act for the person who
   asked, what ends when somebody leaves, where a connection's token and a root runner may go. What a
   team or a container has to do when it upgrades is in `.changeset/`: a second port for previews, the
-  new compose file and `Caddyfile`, and the runner image together with the api's. Step 2 is next.
+  new compose file and `Caddyfile`, and the runner image together with the api's.
+- **The rest of the list lands in rounds**, each a set of branches that were fixed by one engineer and
+  corrected by another, joined by a third and searched for what the join lost by a fourth, and then put
+  through CI as one commit. All four have landed, and nothing on the list is open. The first (ADR-0202 to
+  ADR-0209, ADR-0229): the work board and the merge queue, races and bots that ship, the engines, hosted
+  runners, the model gateway, the editor, chat messages, and previews. The second (ADR-0210 to 0212, 0216, 0217, 0219 and 0224 to 0226):
+  passwords and settings, Work mode, repository bots and the codebase index, the runner's connection, the
+  inspector, tool servers, jobs, backups and single sign-on, the programs people install, and the release.
+  The third (ADR-0213 to 0215, 0221, 0222 and 0227): how a session ends, bots that work together, the chat
+  and its threads, webhooks and files, connections, and policy with what it takes to ship. The fourth
+  (ADR-0218, 0220, 0223 and 0228): what bots are told and may ask for, live updates, mentions and the
+  inbox, the panels of Code mode, and the audit log. What a round left out on purpose is in its ADRs;
+  ADR-0223 has the largest, commands a running session does not have yet. `.review/README.md` says how a
+  round is run, and `.review/build.py` which findings are done.
+- **The release workflow is new and has not run for real** (ADR-0226): it builds, signs, scans and tries
+  everything before it moves a tag anybody uses. Make its first run a pre-release, such as `0.5.0-rc.1`.
+  `docs/upgrading.md` is what people have to do for 0.5; GitHub's generated notes do not say it, so link it
+  from the release.
 - A team deployment made before v0.3.1 has to take the new `supervisor` section of
   `deploy/docker-compose.yml`.
 - **Perch in one container** (D.2, ADR-0195): `deploy/Dockerfile.runner --target one`, published as
   `ghcr.io/12burb/perch` since v0.4.0. CI starts and uses it on x64 and arm64.
-- **The scheduled scans are off.** GitHub disabled `security.yml` and `codeql.yml` after sixty days
-  without a commit; the last scan ran on 2026-11-30. The maintainer turns them on again under Actions.
-- **CI on 96fe577 had two red checks, fixed forward on 2026-09-30.** The Windows desktop smoke
-  still read a `path` field that the request log no longer writes (ADR-0172 logs the route pattern
-  instead). The daily image scan found brace-expansion and undici advisories in the npm that ships
-  inside Node 24.21.0. Neither the newest Node 24 nor the newest npm carries the fixes yet, so
-  these are dated exceptions in `.trivyignore.yaml` that return on 2026-10-17, along with the four
-  earlier ones.
+- **CodeQL is off.** GitHub disabled `codeql.yml` after sixty days without a commit; the maintainer turns
+  it on again under Actions. `security.yml` is back and runs every day.
+- **What the scanners found and we accept** is in `.trivyignore.yaml`, each with its reason and a date it
+  comes back on. The next date is 2027-01-31, and CI is red from then until somebody has looked again.
 - **Standing directions from the maintainer**, still in force: work lands on `main` directly
   (ADR-0065) with the full local gate green before every push; a red `main` is fixed forward before
   anything else; there are no paid plans and never will be, anyone connects their own models
@@ -81,6 +94,28 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 - A red test that "must be flaky" was right, twice. The flood test in `apps/runner/test/exec.test.ts`
   was blamed on garbage collection first; it was Bun's pipe reader, which hands nothing over until the
   pipe is empty (ADR-0201). Measure the mechanism before changing the test.
+- A push to the session branch runs every check on GitHub without touching `main`: that is the gate for a
+  round. A machine that builds five branches at once fails the timing tests, whatever the code does.
+- CI's machines are not yours. They run tests as an ordinary user without a git identity, the Mac reaches
+  its temporary directory through a link, and Git for Windows writes CRLF. `bun run test` leaves out your
+  git identity for that reason.
+- Whatever writes a message has to announce it, or no open page shows it (ADR-0208). Cards go through
+  `apps/api/src/services/cards.ts`.
+- The first paint has a few hundred bytes left of its 180 KB. New strings go in a fragment that is loaded
+  with their page, and a route file that imports a fragment only for its effect puts it in the first
+  download all the same.
+- A merge without a conflict can be wrong: when one side moved code the other side changed, git keeps the
+  move and drops the change. Compare what each side did with what is there.
+- What two branches both improve is rarely a choice between them. Of the clashes in the first round, two
+  were the same fix made twice and most were two halves of one: read both sides whole before resolving,
+  and keep both sides' tests.
+- OpenCode audits a package it installs for itself on the thread that answers, and is silent for minutes
+  while it does (ADR-0204). A stall that comes and goes with the network is worth looking at with the
+  process still running.
+- Some of GitHub's machines run a proxy on 127.0.0.2:443, so nothing there can have 443 on every address.
+  The compose smoke publishes the compose file's ports on 127.0.0.1 for that reason.
+- A web test's page has to be unmounted, also by a test that fails: the socket and the globals it leaves
+  behind are the next file's. `mount` in `apps/web/test/mini-dom.ts` takes the socket with it.
 - `mock.module` in a Bun test lasts for every file that runs after it, and the order differs between
   machines. Put the real module back in `afterAll`, as `apps/web/test/session-pane.test.tsx` does.
 - A version bump is not a release. `chore(release)` only names it; `release.yml` has to be run with the
@@ -94,6 +129,8 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 - A pid read from a file means nothing across containers. What two containers share is the filesystem,
   so the lock has to be the kernel's (ADR-0195).
 - A test container on `--network host` holds the port the tests think is free. Publish on another one.
+- A copy under a directory only you may read (`/tmp/<something 0700>`) fails the tests that run as another
+  user (`identity.test.ts`, `backup-volumes.test.ts`). Run the gate from a place others can read.
 - `git stash` is shared by every worktree of a repository. Two agents stashing in parallel
   worktrees picked up each other's work. Set work aside by committing it on your own branch.
 - An agent running inside a Workflow must never be sent a message: the message resumes a second,
@@ -126,29 +163,16 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   `changeset version`, run `bun install` and commit the lock, or the next audit finds it stale.
 - Playwright in a sandbox: `PLAYWRIGHT_CHROMIUM_EXECUTABLE` names the browser; the gate script
   finds the newest one under `/opt/pw-browsers` when the variable is unset.
-- **`e2e/inspector.e2e.ts` fails in the `mobile` project on Chromium 159 and later, and the inspector
-  is not what is broken.** Chromium's device emulation is. From 159 on,
-  `Emulation.setDeviceMetricsOverride` with a scale factor other than 1 gives an iframe that runs in
-  its own process the wrong size: its box divided by the factor. The preview is such an iframe,
-  because Perch's own pages send `Origin-Agent-Cluster: ?1`.
-  - What the test sees at the Pixel 7's 2.625: a 374×438 box holds a page that thinks it is 142×167.
-    `cta.click()` goes to (54, 298), and pointerdown, mousedown and click all land on Perch's own
-    `<iframe>` element. The previewed page gets no event at all, so there is nothing for the client
-    to miss. (The pane's rounded, clipped box is part of it: in a plain box the size is as wrong, but
-    the click still arrives.)
-  - A real phone has its scale factor instead of emulating one. Chrome 159 started with
-    `--force-device-scale-factor=2.625` in a 390×844 window, with no override, passes the unmodified
-    spec. A raw touch there gives the page pointerdown, touchstart and click at (46, 90), and the
-    pane its selection. This was Chrome on Linux, not a phone in the hand.
-  - It is not Playwright's either. Chrome driven over a bare WebSocket does the same: 151 and 153 to
-    158 are right; 159, 160, 161 and 162.0.8237.0 are wrong. Playwright 1.63.0, 1.66.1 and
-    1.67.0-alpha-2026-12-24 change nothing, so the pin stays at 1.62.1, whose Chromium is 151.
-  - A Playwright that brings Chromium 159 or later (1.66.1 brings 161) turns this spec red in CI.
-    Before taking that bump, see whether Chromium has fixed it: `innerWidth` in the preview should be
-    the iframe's width.
-  - Where the sandbox's browser is that new, run the gate on the pinned one:
-    `export PLAYWRIGHT_BROWSERS_PATH="$HOME/pw" PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=`, then
-    `bunx playwright install chromium`, then `bun run gate`.
+- **From Chromium 159 on, a phone's viewport with a scale factor breaks the preview's frame, and nothing
+  of Perch's is at fault.** `Emulation.setDeviceMetricsOverride` with a factor other than 1 gives an
+  iframe that runs in its own process the wrong size: its box divided by the factor. The preview is such
+  an iframe, because Perch's own pages send `Origin-Agent-Cluster: ?1`. At the Pixel 7's 2.625 a 374 px
+  box holds a page that thinks it is 142 px wide, and a click lands on the `<iframe>` element itself. A
+  real phone has its factor instead of emulating one: Chrome 159 started with
+  `--force-device-scale-factor=2.625` is right. 151 and 153 to 158 are right; 159, 160, 161 and
+  162.0.8237.0 are wrong, whichever Playwright drives them. So `e2e/inspector.e2e.ts` runs at a factor of
+  1, on a phone's size and touch, and says first that the page is as wide as its frame. Any other spec
+  that clicks inside a preview on a phone needs the same line.
 - The Preview tab reloaded its page every four seconds (ADR-0169): each ports poll minted a fresh
   member ticket, the ticket was on the iframe's URL, and a new URL is a navigation. It showed
   only as the preview e2e spec failing under load; its trace (one document, a new HMR socket
@@ -159,9 +183,8 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 
 ## Open items, in order
 
-1. **The new review's findings**, in the order the private list gives (see above). Integrate each step
-   on one branch, run the full gate, and push it to `main` once.
-2. **Unit-test memory.** Watch the check job. If PGlite runs out of memory again inside the api
+1. **Release 0.5**, when the maintainer says so: `0.5.0-rc.1` first, then `0.5.0` (see above).
+2. **Unit-test memory and time.** Watch the check job: it takes about 20 of its 40 minutes. If PGlite runs out of memory again inside the api
    workspace's own process, split that run further (by directory) or close what its tests open.
 3. **Renovate's regex managers** (`deploy/agents.json`, the Dockerfile's `BUN_VERSION`,
    `PLAYWRIGHT_VERSION`, `HERMES_VERSION`, and `apps/runner/src/hermes.ts`) have not seen a

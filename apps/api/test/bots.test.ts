@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Booted } from "../src/boot.ts";
-import { getBot } from "../src/repos/bots.ts";
+import { getBot, insertBotToolCall } from "../src/repos/bots.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { fetchable, fetchForBot, mentionsIn, readable } from "../src/services/bots.ts";
 import { bootTestApp } from "../src/testing.ts";
 import { captureSpans, releaseSpans } from "./fixtures/spans.ts";
+import { usageIfAsked } from "./fixtures/usage.ts";
 
 /**
  * Task 2.6 (spec §5.3): the native bot runtime. The acceptance is the last test here — a bot
@@ -62,7 +63,7 @@ beforeAll(async () => {
             created: 1,
             model: "stub-1",
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 },
+            ...usageIfAsked(body, 120, 30),
           });
           controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           controller.close();
@@ -169,6 +170,8 @@ describe("bot plumbing (task 2.6)", () => {
   test("a mention is a handle, and a page is read as text without its scripts", () => {
     expect(mentionsIn("morning <@news> and @Robin")).toEqual(["news", "robin"]);
     expect(mentionsIn("an email@example.com is not one")).toEqual([]);
+    expect(mentionsIn('over to **@news**, or "@Robin"')).toEqual(["news", "robin"]);
+    expect(mentionsIn("thanks @news.")).toContain("news");
     expect(readable("<p>Hello <b>world</b></p><script>steal()</script>")).toBe("Hello world");
     expect(readable("<STYLE>p{}</style>1 < 2 <> <b>3</b> <script>left open")).toBe("1 3 left open");
     // A page nobody would write by accident: read in one go, not one try per bracket.
@@ -367,6 +370,32 @@ describe("a native bot (task 2.6)", () => {
     });
   }, 60_000);
 
+  test("somebody a bot's answer names is told once it is finished", async () => {
+    const join = `/api/workspaces/${ws}/channels/${channel}/members`;
+    await call(join, wren.cookie, { method: "POST", json: {} });
+    const me = (await call("/api/me", wren.cookie)) as { body: { handle: string } };
+    reply = `That is one for <@${me.body.handle}>, I think.`;
+    const question = await say(robin.cookie, "<@news> who knows about the printer?");
+    await booted.bots.settled();
+    const inbox = (await call("/api/inbox?kind=mention", wren.cookie)) as {
+      body: { items: { title: string; body: string }[] };
+    };
+    expect(inbox.body.items).toEqual([
+      expect.objectContaining({
+        title: "Newsroom named you in #newsroom",
+        body: `That is one for @${me.body.handle}, I think.`,
+      }),
+    ]);
+    const listed = (await call(`/api/workspaces/${ws}/channels`, wren.cookie)) as {
+      body: { channels: { id: string; mentions: number }[] };
+    };
+    expect(listed.body.channels.find((one) => one.id === channel)?.mentions).toBe(1);
+    // Out of the way of what the tests after this one count.
+    await call(`/api/workspaces/${ws}/messages/${question.body.id}`, robin.cookie, {
+      method: "DELETE",
+    });
+  }, 60_000);
+
   test("the run is a trace: the model call inside it, and what it cost on it (task 3.22)", () => {
     // Scoped to this bot: every file in the suite exports into the one process-wide exporter.
     const made = spans.getFinishedSpans();
@@ -477,6 +506,68 @@ describe("a native bot (task 2.6)", () => {
     expect(main.length).toBe(before + 1);
     expect(main.at(-1)?.blocks[0]?.text).toBe("Two things happened today.");
     expect((await runs(botId)).some((row) => row.trigger === "schedule")).toBe(true);
+  }, 60_000);
+
+  test("a bot that is deleted leaves every channel it was in, and what it asked is closed", async () => {
+    const members = async () =>
+      (
+        (await call(`/api/workspaces/${ws}/channels/${channel}/members`, robin.cookie)) as {
+          body: { members: { member_id: string; name: string | null }[] };
+        }
+      ).body.members;
+    const before = await members();
+    const made = (await call(`/api/workspaces/${ws}/bots`, robin.cookie, {
+      method: "POST",
+      json: { handle: "brief", name: "Brief", visibility: "workspace", spec: {} },
+    })) as { body: BotBody };
+    await call(`/api/workspaces/${ws}/bots/${made.body.id}/install`, robin.cookie, {
+      method: "POST",
+      json: { channel_id: channel },
+    });
+    expect(await members()).toHaveLength(before.length + 1);
+    const parked = await insertBotToolCall(booted.db.db, {
+      workspaceId: ws,
+      botId: made.body.id,
+      channelId: channel,
+      connectionId: crypto.randomUUID(),
+      requestedBy: robin.id,
+      tool: "create_issue",
+      args: {},
+    });
+    await booted.bus.publish(
+      "bot.permission_requested",
+      {
+        workspaceId: ws,
+        botId: made.body.id,
+        callId: parked.id,
+        channelId: channel,
+        tool: "github/create_issue",
+        requestedBy: robin.id,
+      },
+      { actor: { type: "system" }, meta: {} },
+    );
+    const waiting = async () => (await call("/api/inbox?status=open", robin.cookie)).text;
+    for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(20)) {
+      if ((await waiting()).includes(parked.id)) break;
+    }
+    expect(await waiting()).toContain(parked.id);
+
+    const told: string[] = [];
+    const stops = [
+      booted.bus.subscribe("bot.uninstalled", (event) => void told.push(event.payload.channelId)),
+      booted.bus.subscribe("channel.updated", (event) => void told.push(event.payload.channelId)),
+    ];
+    const gone = await call(`/api/workspaces/${ws}/bots/${made.body.id}`, robin.cookie, {
+      method: "DELETE",
+    });
+    for (const stop of stops) stop();
+    expect(gone.status).toBe(204);
+    expect(await members()).toEqual(before);
+    expect(told).toEqual([channel, channel]);
+    for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(20)) {
+      if (!(await waiting()).includes(parked.id)) break;
+    }
+    expect(await waiting()).not.toContain(parked.id);
   }, 60_000);
 
   test("a private bot is its owner's alone", async () => {

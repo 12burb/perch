@@ -34,6 +34,7 @@ import {
 import { t } from "@perch/ui";
 import { useEffect, useImperativeHandle, useRef } from "react";
 import { claimCommandKey } from "./editor-focus.ts";
+import { fileText, setFileText, stateOf, toShow, withPlainBreaks } from "./file-text.ts";
 
 /**
  * The CodeMirror 6 editor (spec §5.1: ~40 languages loaded on demand, search/replace, multiple
@@ -158,6 +159,7 @@ export type CodeEditorHandle = {
 
 export type CodeEditorProps = {
   path: string;
+  /** The file's text as it was read, line endings included; what onChange hands back has them too. */
   value: string;
   readOnly?: boolean;
   onChange: (value: string) => void;
@@ -172,29 +174,24 @@ export type CodeEditorProps = {
   ref?: React.Ref<CodeEditorHandle>;
 };
 
-/** The one stretch that differs, so a file read again keeps the cursor and the scroll in place. */
-export function changed(
-  before: string,
-  after: string,
-): { from: number; to: number; insert: string } {
-  const shorter = Math.min(before.length, after.length);
-  let from = 0;
-  while (from < shorter && before[from] === after[from]) from += 1;
-  let tail = 0;
-  while (
-    tail < shorter - from &&
-    before[before.length - 1 - tail] === after[after.length - 1 - tail]
-  ) {
-    tail += 1;
-  }
-  return { from, to: before.length - tail, insert: after.slice(from, after.length - tail) };
+/**
+ * A file that is only shown: nothing types into it, and no phone brings up its keyboard for it, but
+ * the focus reaches it, and with it the search and the keys that move about.
+ */
+function access(readOnly: boolean | undefined): Extension {
+  if (!readOnly) return [];
+  return [
+    EditorView.editable.of(false),
+    EditorState.readOnly.of(true),
+    EditorView.contentAttributes.of({ tabindex: "0" }),
+  ];
 }
 
 export function CodeEditor(props: CodeEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const language = useRef(new Compartment());
-  const editable = useRef(new Compartment());
+  const accessTo = useRef(new Compartment());
   const latest = useRef(props);
   latest.current = props;
   /** The text a pending proposal replaced; its range is read back from the document. */
@@ -217,14 +214,12 @@ export function CodeEditor(props: CodeEditorProps) {
         const removed = current.state.sliceDoc(range.from, range.to);
         if (expected !== undefined && removed !== expected) return false;
         replaced.current = removed;
+        const insert = withPlainBreaks(replacement);
+        const to = range.from + insert.length;
         current.dispatch({
-          changes: { from: range.from, to: range.to, insert: replacement },
-          effects: setInlineDiff.of({
-            from: range.from,
-            to: range.from + replacement.length,
-            removed,
-          }),
-          selection: { anchor: range.from + replacement.length },
+          changes: { from: range.from, to: range.to, insert },
+          effects: setInlineDiff.of({ from: range.from, to, removed }),
+          selection: { anchor: to },
           scrollIntoView: true,
         });
         return true;
@@ -280,7 +275,7 @@ export function CodeEditor(props: CodeEditorProps) {
             return false;
           }
           const { from, to } = current.state.selection.main;
-          if (from === to || !latest.current.onInlineEdit) return false;
+          if (from === to || current.state.readOnly || !latest.current.onInlineEdit) return false;
           claimCommandKey(event);
           event.preventDefault();
           latest.current.onInlineEdit({ from, to, text: current.state.sliceDoc(from, to) });
@@ -295,21 +290,23 @@ export function CodeEditor(props: CodeEditorProps) {
             return true;
           },
         },
-        ...defaultKeymap,
+        // ⌘I is the agent's panel in Code mode (spec §4), from the editor too.
+        ...defaultKeymap.filter(({ key }) => key !== "Mod-i"),
         ...searchKeymap,
         ...historyKeymap,
         indentWithTab,
       ]),
       language.current.of([]),
-      editable.current.of(EditorView.editable.of(!latest.current.readOnly)),
+      accessTo.current.of(access(latest.current.readOnly)),
       EditorView.updateListener.of((update) => {
-        if (update.docChanged) latest.current.onChange(update.state.doc.toString());
+        // What came in as `value` is known already, and is nobody's typing.
+        const given = update.transactions.some((tr) => tr.effects.some((e) => e.is(setFileText)));
+        if (update.docChanged && !given) latest.current.onChange(update.state.field(fileText));
       }),
       EditorView.contentAttributes.of({ "aria-label": latest.current.label, role: "textbox" }),
       theme,
     ];
-    const state = EditorState.create({ doc: latest.current.value, extensions });
-    const created = new EditorView({ state, parent });
+    const created = new EditorView({ state: stateOf(latest.current.value, extensions), parent });
     view.current = created;
 
     const description = LanguageDescription.matchFilename(languages, props.path);
@@ -329,14 +326,13 @@ export function CodeEditor(props: CodeEditorProps) {
 
   useEffect(() => {
     const current = view.current;
-    if (!current) return;
-    const doc = current.state.doc.toString();
-    if (doc !== props.value) current.dispatch({ changes: changed(doc, props.value) });
+    const next = current && toShow(current.state, props.value);
+    if (next) current.dispatch(next);
   }, [props.value]);
 
   useEffect(() => {
     view.current?.dispatch({
-      effects: editable.current.reconfigure(EditorView.editable.of(!props.readOnly)),
+      effects: accessTo.current.reconfigure(access(props.readOnly)),
     });
   }, [props.readOnly]);
 

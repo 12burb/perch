@@ -5,7 +5,9 @@
  * with the desktop app.
  */
 import { parseArgs } from "node:util";
+import { isLoopback } from "@perch/api/env";
 import { laptopPort, previewPortFlag, startLaptop } from "../laptop.ts";
+import { stopSignals } from "../signals.ts";
 
 const HELP = `perch dev [options]
 
@@ -54,8 +56,7 @@ export async function runDev(argv: string[]): Promise<number> {
   // Listened for from before the boot: a stop that arrives while the first one is still making the
   // database (docker stop right after docker run) waits for it, rather than leaving half of one.
   const signalled = new Promise<void>((resolve) => {
-    process.once("SIGINT", () => resolve());
-    process.once("SIGTERM", () => resolve());
+    for (const signal of stopSignals()) process.once(signal, () => resolve());
   });
   const laptop = await startLaptop({
     dataDir: values["data-dir"],
@@ -67,9 +68,13 @@ export async function runDev(argv: string[]): Promise<number> {
     previewDomain: values["preview-domain"],
     logLevel: values["log-level"],
   });
+  // The same Perch by its other name, which is the one a browser will keep a passkey for.
+  const { hostname, port: at } = new URL(laptop.url);
+  const byName = isLoopback(laptop.url) && hostname !== "localhost" && port !== 0;
   console.log(
     [
       `perch dev: ${laptop.url}`,
+      ...(byName ? [`  for passkeys: http://localhost:${at}`] : []),
       `  previews: ${laptop.previewUrl ?? "no address of their own yet; set PERCH_PREVIEW_URL"}`,
       `  data: ${laptop.dataDir}`,
       `  runner: ${laptop.runnerName}`,

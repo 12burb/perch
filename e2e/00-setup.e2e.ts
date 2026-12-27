@@ -35,8 +35,13 @@ test("first run: the wizard creates the admin and workspace, then disappears", a
 
   await page.getByLabel("Name", { exact: true }).fill("Dawn Bird");
   await page.getByLabel("Email").fill("dawn@example.test");
-  await page.getByLabel("Password").fill(PASSWORD);
   await page.getByLabel("Workspace name").fill("The Nest");
+  // A passphrase longer than an account takes is said to be that, and is not cut short.
+  await page.getByLabel("Password").fill("a passphrase ".repeat(12));
+  await page.getByRole("button", { name: "Finish setup" }).click();
+  await expect(page.getByRole("alert")).toContainText("longer than 128 characters");
+  await expect(page.getByLabel("Password")).toBeFocused();
+  await page.getByLabel("Password").fill(PASSWORD);
   await expect(page.getByLabel(/Public URL/)).toHaveValue(instance.public_url);
   // A wrong URL is refused with the configured value; the wizard never overrides .env.
   await page.getByLabel(/Public URL/).fill("https://elsewhere.example.com");

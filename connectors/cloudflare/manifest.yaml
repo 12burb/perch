@@ -19,3 +19,4 @@ account_field: result.id
 webhook_signature: shared_secret
 webhook:
   header: cf-webhook-auth
+  event_path: alert_type

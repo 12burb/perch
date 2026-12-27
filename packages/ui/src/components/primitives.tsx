@@ -31,6 +31,8 @@ export const buttonVariants = cva(
       },
       size: {
         sm: "h-7 px-2 text-sm",
+        // As small as `sm` beside a pointer, and as large as a thumb where there is none (spec §4).
+        compact: "h-7 px-2 text-sm max-md:h-auto max-md:min-h-touch max-md:min-w-touch",
         md: "h-8 px-3 text-md",
         lg: "h-10 px-4 text-md",
         icon: "size-8",

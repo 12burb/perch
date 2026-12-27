@@ -10,8 +10,6 @@ export const workspaceSettingsSchema = z
     theme: z.enum(["dark", "light", "system"]).optional(),
     density: z.enum(["compact", "comfortable"]).optional(),
     defaultLocale: z.string().min(2).max(16).optional(),
-    /** Model profile names or provider/model ids members may use (spec §3.4 per-workspace allow-list). */
-    allowedModels: z.array(z.string().min(1)).optional(),
   })
   .strict();
 export type WorkspaceSettings = z.infer<typeof workspaceSettingsSchema>;
@@ -310,6 +308,9 @@ export const messageBlockSchema = z.discriminatedUnion("type", [
       provider: z.string().min(1),
       /** The provider's own id, which is what a refresh asks about. */
       deploymentId: z.string().min(1),
+      /** What was deployed, and through which connection: the only one its news comes through. */
+      projectId: z.uuid().optional(),
+      connectionId: z.uuid().optional(),
       /** Where it is being deployed from, for a card that outlives the branch. */
       target: z.enum(["preview", "production"]),
       state: z.enum(["queued", "building", "ready", "error", "canceled"]),
@@ -367,6 +368,8 @@ export const messageBlockSchema = z.discriminatedUnion("type", [
       ...interactive,
       type: z.literal("approve_deny"),
       text: z.string(),
+      /** What a yes would do, exactly (ADR-0218): shown as it is written, and never as Markdown. */
+      detail: z.string().optional(),
       action: z.string().min(1),
       /**
        * The one person whose answer it waits for (ADR-0196): an agent asking to act on somebody's
@@ -453,7 +456,7 @@ export const messageBlockSchema = z.discriminatedUnion("type", [
       ...blockBase,
       type: z.literal("background_card"),
       sessionId: z.uuid(),
-      state: z.enum(["running", "needs_you", "done", "failed"]),
+      state: z.enum(["running", "needs_you", "done", "stopped", "failed"]),
       /** What it was asked to do, which is the first thing anybody wants to know. */
       prompt: z.string().max(2000),
       /** Where to open it: `/<slug>/code/<project>?session=<id>`. */
@@ -496,6 +499,8 @@ export const messageBlockSchema = z.discriminatedUnion("type", [
       head: z.string().max(64).optional(),
       /** The command that was run, so the card says what "checks" meant here. */
       checks: z.string().max(300).optional(),
+      /** An agent has been asked to fix it (ADR-0202). */
+      asked: z.boolean().optional(),
     })
     .strict(),
   z
@@ -606,7 +611,10 @@ const botMemorySchema = z
     window: z.number().int().min(1).max(200).optional(),
     /** Whether `remember` and `recall` do anything. */
     longTerm: z.boolean().optional(),
-    /** The model used to embed what it remembers; without one, recall matches on the words. */
+    /**
+     * The brain that embeds what it remembers, by name; the workspace's own for embedding without one.
+     * Where there is neither, recall matches on the words.
+     */
     embedModel: z.string().min(1).optional(),
   })
   .strict();
@@ -753,6 +761,8 @@ export const inboxPayloadSchema = z
   .object({
     title: z.string().max(200).optional(),
     body: z.string().max(1000).optional(),
+    /** What a yes would do, exactly, as the card in the chat has it. */
+    detail: z.string().optional(),
     url: z.string().max(2000).optional(),
   })
   .strict();

@@ -11,6 +11,7 @@ import "../i18n/inbox.ts";
 import { useId, useState } from "react";
 import { t } from "../i18n/index.ts";
 import { EmptyState } from "../shell/empty-state.tsx";
+import { Exactly } from "./exactly.tsx";
 import { Badge, Button } from "./primitives.tsx";
 
 export type InboxKind =
@@ -19,15 +20,19 @@ export type InboxKind =
   | "pr"
   | "budget"
   | "bot_failure"
+  | "connection"
   | "chain"
   | "intake"
-  | "mention";
+  | "mention"
+  | "reply";
 
 export type InboxRow = {
   id: string;
   kind: InboxKind;
   title: string;
   body: string;
+  /** For a permission, exactly what a yes would do. */
+  detail?: string | null | undefined;
   /** Where to go to deal with it, when there is somewhere. */
   url: string | null;
   status: "open" | "snoozed" | "resolved";
@@ -56,9 +61,11 @@ const TONE: Record<InboxKind, "accent" | "warning" | "danger" | undefined> = {
   pr: undefined,
   budget: "warning",
   bot_failure: "danger",
+  connection: "warning",
   chain: "warning",
   intake: undefined,
   mention: undefined,
+  reply: undefined,
 };
 
 export function InboxList(props: InboxListProps) {
@@ -104,6 +111,7 @@ export function InboxList(props: InboxListProps) {
         <input
           id={`${id}-all`}
           type="checkbox"
+          className="max-md:m-3 max-md:size-5"
           checked={allHere}
           onChange={(event) => setChosen(event.target.checked ? here : [])}
         />
@@ -113,10 +121,10 @@ export function InboxList(props: InboxListProps) {
         <span className="text-sm text-fg-muted" data-testid="inbox-chosen">
           {t("inbox.chosen", { count: picked.length })}
         </span>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           {props.onAnswer && waiting.length > 0 ? (
             <Button
-              size="sm"
+              size="compact"
               variant="primary"
               disabled={props.busy}
               onClick={() => answer(waiting, "allow")}
@@ -125,7 +133,7 @@ export function InboxList(props: InboxListProps) {
             </Button>
           ) : null}
           <Button
-            size="sm"
+            size="compact"
             variant={props.onAnswer && waiting.length > 0 ? "secondary" : "primary"}
             disabled={picked.length === 0 || props.busy}
             onClick={() => act(props.onResolve, picked)}
@@ -133,7 +141,7 @@ export function InboxList(props: InboxListProps) {
             {t("inbox.resolveChosen", { count: picked.length })}
           </Button>
           <Button
-            size="sm"
+            size="compact"
             variant="ghost"
             disabled={picked.length === 0 || props.busy}
             onClick={() => act(props.onSnooze, picked)}
@@ -151,14 +159,15 @@ export function InboxList(props: InboxListProps) {
             data-kind={row.kind}
             className="flex flex-wrap items-start gap-2 rounded border border-border bg-raised p-2"
           >
-            <input
-              id={`${id}-${row.id}`}
-              type="checkbox"
-              className="mt-1"
-              checked={picked.includes(row.id)}
-              aria-label={t("inbox.selectOne", { title: row.title })}
-              onChange={(event) => toggle(row.id, event.target.checked)}
-            />
+            <label className="mt-1 flex justify-center max-md:mt-0 max-md:min-h-touch max-md:min-w-touch max-md:items-center">
+              <input
+                id={`${id}-${row.id}`}
+                type="checkbox"
+                checked={picked.includes(row.id)}
+                aria-label={t("inbox.selectOne", { title: row.title })}
+                onChange={(event) => toggle(row.id, event.target.checked)}
+              />
+            </label>
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge {...(TONE[row.kind] ? { tone: TONE[row.kind] } : {})}>
@@ -169,22 +178,24 @@ export function InboxList(props: InboxListProps) {
                 </label>
               </div>
               <p className="text-sm break-words text-fg-muted">{row.body}</p>
+              {row.detail ? <Exactly label={t("inbox.wouldDo")} text={row.detail} /> : null}
               {row.status === "snoozed" && row.snoozedUntil ? (
                 <p className="text-sm text-fg-subtle">
                   {t("inbox.snoozedUntil", { when: new Date(row.snoozedUntil).toLocaleString() })}
                 </p>
               ) : null}
             </div>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               {props.onOpen && row.url ? (
-                <Button size="sm" variant="ghost" onClick={() => props.onOpen?.(row)}>
+                <Button size="compact" variant="ghost" onClick={() => props.onOpen?.(row)}>
                   {t("inbox.open_")}
                 </Button>
               ) : null}
               {props.onAnswer && row.kind === "permission" ? (
-                <>
+                // Far enough apart for a thumb: an answer is sent at once, and is not taken back.
+                <div className="flex items-center gap-3">
                   <Button
-                    size="sm"
+                    size="compact"
                     variant="primary"
                     disabled={props.busy}
                     onClick={() => answer([row.id], "allow")}
@@ -192,17 +203,17 @@ export function InboxList(props: InboxListProps) {
                     {t("inbox.approve")}
                   </Button>
                   <Button
-                    size="sm"
+                    size="compact"
                     variant="ghost"
                     disabled={props.busy}
                     onClick={() => answer([row.id], "deny")}
                   >
                     {t("inbox.deny")}
                   </Button>
-                </>
+                </div>
               ) : (
                 <Button
-                  size="sm"
+                  size="compact"
                   variant="ghost"
                   disabled={props.busy}
                   onClick={() => act(props.onResolve, [row.id])}
@@ -211,7 +222,7 @@ export function InboxList(props: InboxListProps) {
                 </Button>
               )}
               <Button
-                size="sm"
+                size="compact"
                 variant="ghost"
                 disabled={props.busy}
                 onClick={() => act(props.onSnooze, [row.id])}

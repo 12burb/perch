@@ -121,6 +121,7 @@ export {
   dedupe,
   type ListeningPort,
   listPorts,
+  PortTable,
   parseLsof,
   parseNetstat,
   parseProcNetTcp,

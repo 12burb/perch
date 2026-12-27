@@ -165,14 +165,19 @@ export function welcome(result: Omit<DemoResult, "workspaceId">): string {
   return lines.join("\n");
 }
 
+/** Why a stack cannot be the demo's project; null when it can. */
+export function templateProblem(id: string): string | null {
+  if (stackById(id)) return null;
+  return `no such template: ${id} (have ${STACKS.map((one) => one.id).join(", ")})`;
+}
+
 export async function seedDemo(deps: DemoDeps, input: SeedDemoInput): Promise<DemoResult> {
   const channels = await seedChannels(deps, input);
   const bots = await seedBots(deps, input);
   const wantsProject = input.project ?? true;
   const templateId = input.templateId ?? DEMO_STACK;
-  if (wantsProject && !stackById(templateId)) {
-    throw new Error(`no such template: ${templateId} (have ${STACKS.map((s) => s.id).join(", ")})`);
-  }
+  const problem = wantsProject ? templateProblem(templateId) : null;
+  if (problem) throw new Error(problem);
   let project: DemoResult["project"] = null;
   let preview: DemoResult["preview"] = null;
   if (wantsProject) {
@@ -226,7 +231,7 @@ export async function seedDemo(deps: DemoDeps, input: SeedDemoInput): Promise<De
         authorType: "user" as const,
         authorId: input.userId,
       },
-      { ...input.by, topics: [`channel:${general.id}`] },
+      input.by,
     );
   }
   return result;

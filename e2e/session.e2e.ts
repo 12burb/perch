@@ -77,17 +77,34 @@ test("plan, build, a permission, done: the session pane end to end", async ({ pa
   await expect(pane.getByTestId("session-usage")).toContainText("in");
   await expect(pane.getByTestId("session-usage")).not.toContainText("0 in · 0 out");
 
+  // Stopped while it waits for an answer: it says so, asks nothing any more, and takes the next turn.
+  await composer.fill("edit the notes again");
+  await composer.press("Enter");
+  await expect(pane.getByTestId("session-status")).toHaveText("Needs you", { timeout: 20_000 });
+  await pane.getByRole("button", { name: "Cancel" }).click();
+  await expect(pane.getByTestId("session-status")).toHaveText("Stopped", { timeout: 20_000 });
+  await expect(pane.getByRole("button", { name: "Allow once" })).toHaveCount(0);
+  await composer.fill("hello");
+  await composer.press("Enter");
+  await expect(pane.getByTestId("session-status")).toHaveText("Idle", { timeout: 20_000 });
+  await expect(log.getByTestId("transcript-text").last()).toContainText(
+    "Hello from the fake agent",
+  );
+
   // Rename, then fork: the fork carries the transcript and opens in the pane.
   await pane.getByRole("button", { name: "Rename" }).click();
   await pane.getByLabel("Session title").fill("Notes work");
   await pane.getByRole("button", { name: "Save" }).click();
   await expect(pane.getByTestId("session-title")).toHaveText("Notes work");
+  const before = await cards.count();
+  expect(before).toBeGreaterThan(2);
   await pane.getByRole("button", { name: "Fork" }).click();
   await expect(pane.getByTestId("session-title")).toHaveText("Notes work (fork)", {
     timeout: 20_000,
   });
   await expect(pane.getByText("Forked from another session")).toBeVisible();
-  await expect(log.getByTestId("tool-card")).toHaveCount(2);
+  await expect(log.getByTestId("transcript-turn")).toHaveCount(4);
+  await expect(log.getByTestId("tool-card")).toHaveCount(before);
   // The fork is in the list. On a phone the pane is a modal sheet, so it closes first.
   if (mobile) await pane.getByRole("button", { name: "Close session pane" }).click();
   await openSidebar();

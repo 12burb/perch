@@ -7,7 +7,6 @@ import {
   Avatar,
   Badge,
   Button,
-  CommandPalette,
   Dialog,
   type MobileTab,
   MobileTabBar,
@@ -23,28 +22,40 @@ import {
   useIsMobile,
   useShellShortcuts,
 } from "@perch/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import { LogOut, Settings, ShieldCheck, UserRound } from "lucide-react";
 import {
   createContext,
+  lazy,
   type ReactNode,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
   useMemo,
   useState,
 } from "react";
+import { useLiveChannels } from "../chat/live-channels.ts";
+import { byWeight, inUse, unreadIn } from "../chat/rooms.ts";
 import { editorOwnsCommandKey } from "../code/editor-focus.ts";
-import { useEditorStore } from "../code/editor-store.ts";
-import { useUnsavedGuard } from "../code/unsaved.ts";
-import { authClient } from "../lib/auth-client.ts";
-import { startFresh } from "../lib/fresh-start.ts";
-import { releaseForSignOut } from "../lib/push.ts";
-import { type Me, type MyWorkspace, workspacesQuery } from "../lib/queries.ts";
-import { forgetWorkspace, rememberWorkspace } from "../lib/workspace.ts";
-import { resetSocket } from "../lib/ws.ts";
+import { forgetUnsaved, useUnsavedGuard } from "../code/unsaved.ts";
+import { useLiveInbox } from "../inbox/inbox.tsx";
+import {
+  channelsQuery,
+  inboxCounts,
+  inboxQuery,
+  type Me,
+  type MyWorkspace,
+  workspacesQuery,
+} from "../lib/queries.ts";
+import { signOutHere } from "../lib/sign-out.ts";
+import { rememberWorkspace } from "../lib/workspace.ts";
+import { type ChatKey, useKeys } from "./chat-keys.ts";
+import { Palette } from "./palette.tsx";
 import { ModeSidebar, SettingsSidebar } from "./sidebars.tsx";
+
+const NewMessage = lazy(async () => await import("../chat/new-message.tsx"));
 
 export type ShellContextValue = {
   me: Me;
@@ -65,6 +76,8 @@ export type ShellContextValue = {
    */
   setCommands: (commands: PaletteCommand[]) => void;
   openPalette: () => void;
+  /** Asks whom to write to: a direct message, or a group (spec §5.2). */
+  startMessage: () => void;
 };
 
 const ShellContext = createContext<ShellContextValue | null>(null);
@@ -131,6 +144,18 @@ export function AppShell(props: { me: Me; workspace: MyWorkspace | null; childre
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [writing, setWriting] = useState(false);
+
+  // What waits, on every screen: the unread rooms of this workspace, and the queue of what needs this
+  // person, from any workspace (spec §4 "Inbox is the launch tab when something needs you").
+  const workspaceId = workspace?.id ?? "";
+  useLiveChannels(workspaceId, me.id);
+  useLiveInbox(me.id);
+  const rooms = useQuery(channelsQuery(workspaceId)).data;
+  const badges = {
+    home: unreadIn(rooms ?? []),
+    inbox: inboxCounts(useInfiniteQuery(inboxQuery()).data).open,
+  };
 
   useEffect(() => {
     setState(readState(stateKey));
@@ -151,6 +176,16 @@ export function AppShell(props: { me: Me; workspace: MyWorkspace | null; childre
     [stateKey],
   );
   useShellShortcuts(state, onStateChange);
+  // On a phone the sidebar lies over the page: whatever is chosen in it, the page is what one wants to
+  // see then. The panel is where a choice leads, and stays.
+  const router = useRouter();
+  useEffect(
+    () =>
+      router.subscribe("onBeforeLoad", () =>
+        setState((now) => (now.mobileSheet === "sidebar" ? { ...now, mobileSheet: null } : now)),
+      ),
+    [router],
+  );
   useUnsavedGuard();
   const openPalette = useCallback(() => setPaletteOpen(true), []);
   // ⌘K is the palette everywhere except a focused editor with a selection, where it is the inline
@@ -175,22 +210,39 @@ export function AppShell(props: { me: Me; workspace: MyWorkspace | null; childre
   const signOut = useCallback(async () => {
     setAccountOpen(false);
     setMoreOpen(false);
-    try {
-      // While the session still works: this device stops receiving this person's notifications.
-      await releaseForSignOut();
-      resetSocket();
-      forgetWorkspace();
-      await authClient.signOut();
-    } finally {
+    await signOutHere(me.id, () => {
       // Nothing of this person stays in memory for whoever signs in next in this tab: not the
       // query cache (identity, workspaces, channels, inbox), not the editor's buffers, chips or
       // queues. The cache is dropped at once and the sign-in page loads from scratch.
       queryClient.clear();
-      // Signed out is signed out: no "leave this page?" may keep this person's files on screen.
-      useEditorStore.setState({ byProject: {} });
-      startFresh("/sign-in", "replace");
-    }
-  }, [queryClient]);
+      // Signed out is signed out: no "leave this page?" may keep this person's typing on screen.
+      forgetUnsaved();
+    });
+  }, [queryClient, me.id]);
+
+  const startMessage = useCallback(() => {
+    // One surface at a time on a phone: the question would open under the sidebar's sheet.
+    setState((now) => ({ ...now, mobileSheet: null }));
+    setWriting(true);
+  }, []);
+  /** Chat's keys (spec §4): what is unread, the search, and whom to write to. */
+  const chatKeys = useMemo<ChatKey[]>(() => {
+    const next = () => {
+      const [first] = inUse(rooms ?? []).sort(byWeight);
+      if (workspace && first && first.unread > 0) {
+        void navigate({
+          to: "/$workspace/home/$channel",
+          params: { workspace: workspace.slug, channel: first.id },
+        });
+      } else goMode("home");
+    };
+    return [
+      { id: "unreads", key: "a", shift: true, shortcut: "⌘⇧A", run: next },
+      { id: "search", key: "g", shift: false, shortcut: "⌘G", run: () => goMode("search") },
+      { id: "dms", key: "d", shift: true, shortcut: "⌘⇧D", run: startMessage },
+    ];
+  }, [rooms, workspace, navigate, goMode, startMessage]);
+  useKeys(mode === "home" ? chatKeys : []);
 
   const commands = useMemo<PaletteCommand[]>(() => {
     const modes: RailMode[] = ["home", "code", "work", "bots", "inbox", "search"];
@@ -203,6 +255,15 @@ export function AppShell(props: { me: Me; workspace: MyWorkspace | null; childre
     return [
       ...extraCommands,
       ...nav,
+      ...(workspace
+        ? chatKeys.map(({ id, shortcut, run }) => ({
+            id: `chat-${id}`,
+            label: t(`chat.key.${id}`),
+            group: t("chat.keys"),
+            shortcut,
+            run,
+          }))
+        : []),
       {
         id: "toggle-sidebar",
         label: t("ui.toggleSidebar"),
@@ -270,7 +331,7 @@ export function AppShell(props: { me: Me; workspace: MyWorkspace | null; childre
         run: () => void signOut(),
       },
     ];
-  }, [extraCommands, goMode, navigate, onStateChange, signOut, state, workspace]);
+  }, [extraCommands, chatKeys, goMode, navigate, onStateChange, signOut, state, workspace]);
 
   const railMode: RailMode = mode === "settings" || mode === "welcome" ? "home" : mode;
   const mobileTab: MobileTab =
@@ -309,6 +370,7 @@ export function AppShell(props: { me: Me; workspace: MyWorkspace | null; childre
     setDrawer,
     setCommands,
     openPalette,
+    startMessage,
   };
 
   const accountMenu = (
@@ -453,6 +515,7 @@ export function AppShell(props: { me: Me; workspace: MyWorkspace | null; childre
             <Rail
               active={railMode}
               onSelect={goMode}
+              badges={badges}
               workspace={{ name: workspace?.name ?? t("shell.noWorkspace") }}
               onSwitchWorkspace={() => setSwitcherOpen(true)}
               user={{ name: me.name }}
@@ -487,6 +550,7 @@ export function AppShell(props: { me: Me; workspace: MyWorkspace | null; childre
           mobileTabBar={
             <MobileTabBar
               active={mobileTab}
+              badges={badges}
               onSelect={(tab) => {
                 if (tab === "more") setMoreOpen(true);
                 else goMode(tab);
@@ -494,10 +558,15 @@ export function AppShell(props: { me: Me; workspace: MyWorkspace | null; childre
             />
           }
         />
-        <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} commands={commands} />
+        <Palette open={paletteOpen} onOpenChange={setPaletteOpen} commands={commands} />
         {accountMenu}
         {switcher}
         {mobile ? more : null}
+        {writing && workspace ? (
+          <Suspense fallback={null}>
+            <NewMessage workspace={workspace} myId={me.id} onClose={() => setWriting(false)} />
+          </Suspense>
+        ) : null}
       </TooltipProvider>
     </ShellContext.Provider>
   );

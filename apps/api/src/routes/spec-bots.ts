@@ -6,7 +6,7 @@
  * runner to read it on.
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
-import { authorize } from "../auth/authorize.ts";
+import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
@@ -14,12 +14,13 @@ import { getProject, projectRunnerLink } from "../services/projects.ts";
 import { projectDeps } from "./projects.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 
-const syncSchema = z
+export const specBotSyncSchema = z
   .object({
     added: z.array(z.string()),
     updated: z.array(z.string()),
+    /** Switched off, because their directory is gone; what they had is kept until one is deleted. */
     removed: z.array(z.string()),
-    /** A directory Perch could not read, and why. The rest of the repository still synced. */
+    /** What could not be read or done, and why. The rest of the repository still synced. */
     failed: z.array(z.object({ handle: z.string(), error: z.string() })),
   })
   .openapi("SpecBotSync");
@@ -35,9 +36,9 @@ const reloadRoute = createRoute({
   responses: {
     200: {
       description: "What the sync did",
-      content: { "application/json": { schema: syncSchema } },
+      content: { "application/json": { schema: specBotSyncSchema } },
     },
-    ...errorResponses(403, 404, 409),
+    ...errorResponses(403, 404, 409, 502),
   },
 });
 
@@ -50,6 +51,6 @@ export function registerSpecBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     if (!project) throw PerchError.notFound("project");
     const user = currentUser(c);
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
-    return c.json(await deps.specBots.sync(link, project, user.id), 200);
+    return c.json(await deps.specBots.sync(link, project, user.id, actorOf(c)), 200);
   });
 }

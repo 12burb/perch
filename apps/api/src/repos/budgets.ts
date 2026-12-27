@@ -3,9 +3,10 @@
  */
 import type { Budget, BudgetPeriod, BudgetSubject, Db } from "@perch/db";
 import { schema } from "@perch/db";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, gte, sql } from "drizzle-orm";
+import { newestAudit } from "./audit.ts";
 
-const { budgets } = schema;
+const { auditLog, budgets } = schema;
 
 export async function setBudget(
   db: Db,
@@ -71,10 +72,52 @@ export async function budgetFor(
   return row ?? null;
 }
 
-export async function deleteBudget(db: Db, workspaceId: string, id: string): Promise<boolean> {
-  const rows = await db
+/** Who may spend how much, and since when it is counted: what a warning or a stop is about. */
+export type Ceiling = {
+  workspaceId: string;
+  subjectType: BudgetSubject;
+  subjectId: string;
+  limitUsd: number;
+  since: Date;
+};
+
+/**
+ * When the workspace was last told this about a ceiling, or null when it has not been since that
+ * began to count. The audit log is where every event ends up, so it is what remembers across a
+ * restart.
+ */
+export async function lastBudgetEvent(
+  db: Db,
+  action: "budget.warning" | "budget.exceeded",
+  ceiling: Ceiling,
+): Promise<Date | null> {
+  const [row] = await db
+    .select({ ts: auditLog.ts })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.workspaceId, ceiling.workspaceId),
+        gte(auditLog.ts, ceiling.since),
+        eq(auditLog.action, action),
+        sql`${auditLog.details}->>'subjectType' = ${ceiling.subjectType}`,
+        sql`${auditLog.details}->>'subjectId' = ${ceiling.subjectId}`,
+        // A bot can have two, a budget and the daily cap in its own spec, each with its own limit.
+        sql`(${auditLog.details}->>'limitUsd')::numeric = ${String(ceiling.limitUsd)}::numeric`,
+      ),
+    )
+    .orderBy(newestAudit)
+    .limit(1);
+  return row?.ts ?? null;
+}
+
+export async function deleteBudget(
+  db: Db,
+  workspaceId: string,
+  id: string,
+): Promise<Budget | null> {
+  const [row] = await db
     .delete(budgets)
     .where(and(eq(budgets.workspaceId, workspaceId), eq(budgets.id, id)))
     .returning();
-  return rows.length > 0;
+  return row ?? null;
 }

@@ -6,8 +6,25 @@
 import type { Db, ThreadFactValue } from "@perch/db";
 import { schema } from "@perch/db";
 import { asc, eq, sql } from "drizzle-orm";
+import { storable } from "./storable.ts";
 
 const { threadFacts } = schema;
+
+/** What Perch keeps about a bot chain beside the bots' own facts: its rails, not anybody's notes. */
+const CHAIN_FACTS = "chain.";
+
+/** The facts the bots working in a thread share, for a person to read, and who wrote each last. */
+export async function sharedFacts(
+  db: Db,
+  threadRootId: string,
+): Promise<(typeof threadFacts.$inferSelect)[]> {
+  const rows = await db
+    .select()
+    .from(threadFacts)
+    .where(eq(threadFacts.threadRootId, threadRootId))
+    .orderBy(asc(threadFacts.key));
+  return rows.filter((row) => !row.key.startsWith(CHAIN_FACTS));
+}
 
 export async function threadFactsOf(
   db: Db,
@@ -29,7 +46,7 @@ export async function upsertThreadFacts(
   values: Record<string, ThreadFactValue>,
   by: { type: "user" | "bot"; id: string },
 ): Promise<void> {
-  const rows = Object.entries(values).map(([key, value]) => ({
+  const rows = Object.entries(storable(values)).map(([key, value]) => ({
     threadRootId,
     key,
     value,

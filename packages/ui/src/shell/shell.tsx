@@ -9,6 +9,7 @@ import { Sheet } from "../components/overlays.tsx";
 import { IconButton } from "../components/primitives.tsx";
 import { t } from "../i18n/index.ts";
 import { cn } from "../utils.ts";
+import { useRegion } from "./region.tsx";
 
 export type ShellState = {
   sidebarOpen: boolean;
@@ -49,92 +50,108 @@ export function useIsMobile(): boolean {
   return mobile;
 }
 
+/**
+ * One tree at both widths. `main` and the drawer are the same elements in the same place, so turning a
+ * phone on its side, or drawing a window narrower, changes how they look and nothing that is in them;
+ * the sidebar and the panel move, with theirs (`useRegion`).
+ */
 export function Shell(props: ShellProps) {
   const mobile = useIsMobile();
   const { state, onStateChange } = props;
   const set = (patch: Partial<ShellState>) => onStateChange({ ...state, ...patch });
+  const sidebar = useRegion(props.sidebar, mobile);
+  const panel = useRegion(props.panel, mobile);
+  const sidebarTitle = props.sidebarTitle ?? t("ui.sidebar");
+  const panelTitle = props.panelTitle ?? t("ui.panel");
 
-  if (mobile) {
-    return (
-      <div className={cn("flex h-dvh flex-col bg-base text-fg", props.className)}>
-        <main id="main" className="relative min-h-0 flex-1 overflow-auto">
-          {props.main}
-        </main>
-        {props.drawer && state.drawerOpen ? (
-          <section
-            aria-label={t("ui.drawer")}
-            className="max-h-[45vh] overflow-auto border-t border-border bg-surface"
-          >
-            {props.drawer}
-          </section>
-        ) : null}
-        {props.mobileTabBar}
-        {props.sidebar ? (
-          <Sheet
-            open={state.mobileSheet === "sidebar"}
-            onOpenChange={(open) => set({ mobileSheet: open ? "sidebar" : null })}
-            title={props.sidebarTitle ?? t("ui.sidebar")}
-            side="left"
-          >
-            {props.sidebar}
-          </Sheet>
-        ) : null}
-        {props.panel ? (
-          <Sheet
-            open={state.mobileSheet === "panel"}
-            onOpenChange={(open) => set({ mobileSheet: open ? "panel" : null })}
-            title={props.panelTitle ?? t("ui.panel")}
-            side="right"
-          >
-            {props.panel}
-          </Sheet>
-        ) : null}
-      </div>
-    );
-  }
+  // What somebody is in stays open across the width: a sheet as the region beside the page, and the
+  // region they were typing in as a sheet.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: about the width alone, when it is crossed
+  useEffect(() => {
+    const sheet = state.mobileSheet;
+    if (!mobile && sheet) {
+      set({ mobileSheet: null, [sheet === "panel" ? "panelOpen" : "sidebarOpen"]: true });
+    } else if (mobile && (panel.inUse || sidebar.inUse)) {
+      set({ mobileSheet: panel.inUse ? "panel" : "sidebar" });
+    }
+  }, [mobile]);
 
   return (
-    <div className={cn("flex h-dvh bg-base text-fg", props.className)}>
-      <nav
-        aria-label={t("ui.rail")}
-        className="flex w-rail shrink-0 flex-col border-r border-border bg-surface"
-      >
-        {props.rail}
-      </nav>
-      {props.sidebar && state.sidebarOpen ? (
+    <div className={cn("flex h-dvh bg-base text-fg", mobile && "flex-col", props.className)}>
+      {mobile ? null : (
+        <nav
+          aria-label={t("ui.rail")}
+          className="flex w-rail shrink-0 flex-col border-r border-border bg-surface"
+        >
+          {props.rail}
+        </nav>
+      )}
+      {!mobile && props.sidebar && state.sidebarOpen ? (
         <aside
-          aria-label={props.sidebarTitle ?? t("ui.sidebar")}
+          aria-label={sidebarTitle}
           className="flex w-sidebar shrink-0 flex-col overflow-auto border-r border-border bg-surface"
         >
-          {props.sidebar}
+          {sidebar.place}
         </aside>
       ) : null}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="flex min-h-0 flex-1">
-          <main id="main" className="relative flex min-w-0 flex-1 flex-col overflow-auto">
+          <main
+            id="main"
+            className={cn("relative min-w-0 flex-1 overflow-auto", !mobile && "flex flex-col")}
+          >
             {props.main}
           </main>
-          {props.panel && state.panelOpen ? (
+          {!mobile && props.panel && state.panelOpen ? (
             <aside
-              aria-label={props.panelTitle ?? t("ui.panel")}
+              aria-label={panelTitle}
               className="flex w-panel shrink-0 flex-col overflow-auto border-l border-border bg-surface"
             >
-              {props.panel}
+              {panel.place}
             </aside>
           ) : null}
         </div>
         {props.drawer && state.drawerOpen ? (
           <section
             aria-label={t("ui.drawer")}
-            className="flex h-drawer shrink-0 flex-col overflow-auto border-t border-border bg-surface"
+            className={cn(
+              "overflow-auto border-t border-border bg-surface",
+              mobile ? "max-h-[45vh]" : "flex h-drawer shrink-0 flex-col",
+            )}
           >
             {props.drawer}
           </section>
         ) : null}
       </div>
+      {mobile ? props.mobileTabBar : null}
+      {mobile && props.sidebar ? (
+        <Sheet
+          open={state.mobileSheet === "sidebar"}
+          onOpenChange={(open) => set({ mobileSheet: open ? "sidebar" : null })}
+          title={sidebarTitle}
+          side="left"
+        >
+          {sidebar.place}
+        </Sheet>
+      ) : null}
+      {mobile && props.panel ? (
+        <Sheet
+          open={state.mobileSheet === "panel"}
+          onOpenChange={(open) => set({ mobileSheet: open ? "panel" : null })}
+          title={panelTitle}
+          side="right"
+        >
+          {panel.place}
+        </Sheet>
+      ) : null}
+      {sidebar.content}
+      {panel.content}
     </div>
   );
 }
+
+/** On a phone they are the way to everything that is not the page: as large as a thumb (spec §4). */
+const THUMB = "max-md:min-h-touch max-md:min-w-touch";
 
 /** Toggle buttons for the three on-demand regions (⌘B sidebar, ⌘. panel, ⌘J drawer per spec §4). */
 export function ShellToggles(props: {
@@ -158,17 +175,28 @@ export function ShellToggles(props: {
       : set({ panelOpen: !props.state.panelOpen });
   return (
     <div className="flex items-center gap-1">
-      <IconButton label={t("ui.toggleSidebar")} aria-pressed={sidebarOn} onClick={toggleSidebar}>
+      <IconButton
+        label={t("ui.toggleSidebar")}
+        className={THUMB}
+        aria-pressed={sidebarOn}
+        onClick={toggleSidebar}
+      >
         <PanelLeft className="size-4" aria-hidden="true" />
       </IconButton>
       {props.hasPanel ? (
-        <IconButton label={t("ui.togglePanel")} aria-pressed={panelOn} onClick={togglePanel}>
+        <IconButton
+          label={t("ui.togglePanel")}
+          className={THUMB}
+          aria-pressed={panelOn}
+          onClick={togglePanel}
+        >
           <PanelRight className="size-4" aria-hidden="true" />
         </IconButton>
       ) : null}
       {props.hasDrawer ? (
         <IconButton
           label={t("ui.toggleDrawer")}
+          className={THUMB}
           aria-pressed={props.state.drawerOpen}
           onClick={() => set({ drawerOpen: !props.state.drawerOpen })}
         >
@@ -183,6 +211,8 @@ export function ShellToggles(props: {
 export function useShellShortcuts(state: ShellState, onStateChange: (s: ShellState) => void): void {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // Somebody nearer has used the key already: ⌘B in a description makes a word bold.
+      if (event.defaultPrevented) return;
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
       if (event.key === "b") {
         event.preventDefault();

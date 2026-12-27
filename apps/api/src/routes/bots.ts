@@ -58,6 +58,9 @@ const botSchema = z
     orchestrator: z.boolean(),
     budget: budgetSchema,
     status: z.enum(["active", "paused", "disabled"]),
+    source_error: z.string().nullable().openapi({
+      description: "Why Perch switched off a bot that lives in a repository; null otherwise",
+    }),
     channels: z.array(z.uuid()).openapi({
       description: "Where it has been installed, of the channels you can open",
     }),
@@ -679,6 +682,7 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     orchestrator: bot.orchestrator,
     budget: bot.budget,
     status: bot.status,
+    source_error: bot.sourceError,
     channels: (await deps.bots.installsOf(bot.id))
       .map((install) => install.channelId)
       .filter((id) => rooms.has(id)),
@@ -759,14 +763,18 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     if (input.visibility === "workspace" && bot.visibility !== "workspace") {
       await authorize(c, deps, "bots.admin", { type: "workspace", id: ws });
     }
-    const updated = await deps.bots.update(bot, {
-      ...(input.name === undefined ? {} : { name: input.name }),
-      ...(input.spec === undefined ? {} : { spec: input.spec }),
-      ...(input.visibility === undefined ? {} : { visibility: input.visibility }),
-      ...(input.budget === undefined ? {} : { budget: input.budget }),
-      ...(input.status === undefined ? {} : { status: input.status }),
-      ...(input.orchestrator === undefined ? {} : { orchestrator: input.orchestrator }),
-    });
+    const updated = await deps.bots.update(
+      bot,
+      {
+        ...(input.name === undefined ? {} : { name: input.name }),
+        ...(input.spec === undefined ? {} : { spec: input.spec }),
+        ...(input.visibility === undefined ? {} : { visibility: input.visibility }),
+        ...(input.budget === undefined ? {} : { budget: input.budget }),
+        ...(input.status === undefined ? {} : { status: input.status }),
+        ...(input.orchestrator === undefined ? {} : { orchestrator: input.orchestrator }),
+      },
+      actorOf(c),
+    );
     return c.json(await body(updated, await roomsOf(ws, currentUser(c).id)), 200);
   });
 
@@ -940,6 +948,11 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         ? { expiresAt: new Date(Date.now() + body.expires_in_days * 86_400_000) }
         : {}),
     });
+    await deps.bus.publish(
+      "bot.token_created",
+      { workspaceId: ws, botId: bot.id, tokenId: row.id, scopes: row.scopes },
+      actorOf(c),
+    );
     return c.json({ token, row: tokenBody({ token: row, maker: user, makerHere: true }) }, 201);
   });
 
@@ -949,6 +962,11 @@ export function registerBots(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     // A token acts as the bot, so it is the owner's to mint — or an admin's (ADR-0112, revised).
     const bot = await mine(c, ws, id);
     if (!(await revokeBotToken(deps.db.db, bot.id, token))) throw PerchError.notFound("token");
+    await deps.bus.publish(
+      "bot.token_revoked",
+      { workspaceId: ws, botId: bot.id, tokenId: token },
+      actorOf(c),
+    );
     return c.body(null, 204);
   });
 

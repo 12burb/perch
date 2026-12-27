@@ -5,14 +5,22 @@
 import type { MiddlewareHandler } from "hono";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
-import { findUserByAuthUserId, findUserById } from "../repos/users.ts";
+import { findUserById } from "../repos/users.ts";
 import { resolveApiToken } from "../services/tokens.ts";
+import { profileOf } from "../services/users.ts";
 
-export function authenticate(deps: Pick<Deps, "db" | "auth">): MiddlewareHandler<AppEnv> {
+export function authenticate(
+  deps: Pick<Deps, "db" | "auth">,
+  /**
+   * On a preview's address a bearer that is no token of Perch's is the previewed app's own. It says
+   * nothing about who is looking, and the session beside it still does (ADR-0209).
+   */
+  options: { appBearer?: boolean } = {},
+): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     const header = c.req.header("authorization");
-    if (header?.startsWith("Bearer ")) {
-      const token = header.slice("Bearer ".length).trim();
+    const token = header?.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : null;
+    if (token !== null && (token.startsWith("pat_") || !options.appBearer)) {
       if (token.startsWith("pat_")) {
         const resolved = await resolveApiToken(deps.db.db, token);
         if (resolved) {
@@ -35,7 +43,8 @@ export function authenticate(deps: Pick<Deps, "db" | "auth">): MiddlewareHandler
     }
     const session = await deps.auth.api.getSession({ headers: c.req.raw.headers });
     if (session) {
-      const user = await findUserByAuthUserId(deps.db.db, session.user.id);
+      const { id: authUserId, email, name } = session.user;
+      const user = await profileOf(deps.db.db, { authUserId, email, name });
       if (user) {
         c.set("user", user);
         c.set("userId", user.id);

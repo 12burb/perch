@@ -9,34 +9,28 @@
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import type { Project } from "@perch/db";
-import {
-  gitBranchResultSchema,
-  gitCommitResultSchema,
-  gitDiffResultSchema,
-  gitStatusResultSchema,
-} from "@perch/events";
+import { gitBranchResultSchema, gitDiffResultSchema, gitStatusResultSchema } from "@perch/events";
+import type { Context } from "hono";
 import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
-import {
-  type PreflightResult,
-  type PreflightRow,
-  preflightVerdict,
-} from "../services/preflight.ts";
+import { bareRow } from "../services/preflight.ts";
 import { getProject, projectRunnerLink } from "../services/projects.ts";
-import { pushableBranch, pushBranch, pushCredential } from "../services/pull-requests.ts";
+import { pushableBranch, pushCredentials, pushOn } from "../services/pull-requests.ts";
 import { runnerCall } from "../services/runners.ts";
-import { wholeChange } from "../services/ship.ts";
+import { commitInProject } from "../services/ship.ts";
 import { projectDeps } from "./projects.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
-
-export { wholeChange };
+import { specBotSyncSchema } from "./spec-bots.ts";
 
 const projectParam = z.object({ ws: z.uuid(), project: z.uuid() });
 
 /** git's empty tree: what a repository with no commits is compared against. */
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/** Letting one thing past a rule (spec §5.7): an admin's to do, and the reason is in the audit log. */
+const overrideSchema = z.object({ reason: z.string().trim().min(3).max(500) });
 
 const statusSchema = z
   .object({
@@ -46,6 +40,8 @@ const statusSchema = z
     behind: z.number().int(),
     clean: z.boolean(),
     files: z.array(z.object({ path: z.string(), index: z.string(), working_tree: z.string() })),
+    /** Whether more has changed than `files`, which holds the first 10,000 (ADR-0216). */
+    truncated: z.boolean().optional(),
   })
   .openapi("GitStatus");
 
@@ -60,6 +56,8 @@ const diffSchema = z
         binary: z.boolean(),
       }),
     ),
+    /** Whether some of `files` were too much to show, 4 MB in all, and are not in `diff` (ADR-0216). */
+    truncated: z.boolean().optional(),
   })
   .openapi("GitDiff");
 
@@ -83,35 +81,23 @@ export const preflightRowSchema = z.object({
   detail: z.string().optional(),
 });
 
+/** What preflight found, when the project asks for one. */
+export const preflightSchema = z.object({
+  passed: z.boolean(),
+  rows: z.array(preflightRowSchema),
+});
+
 const pushSchema = z
   .object({
     pushed: z.boolean(),
     remote: z.string(),
     branch: z.string(),
     /** Present when the project asked for a preflight (task 3.21). */
-    preflight: z.object({ passed: z.boolean(), rows: z.array(preflightRowSchema) }).optional(),
+    preflight: preflightSchema.optional(),
+    /** What became of the bots this repository defines; absent unless its default branch was pushed. */
+    bots: specBotSyncSchema.optional(),
   })
   .openapi("GitPush");
-
-/** A row as the wire carries it: the png stays on the server side of this. */
-function bare(row: PreflightRow) {
-  return {
-    name: row.name,
-    kind: row.kind,
-    ok: row.ok,
-    ...(row.detail === undefined ? {} : { detail: row.detail }),
-  };
-}
-
-/** The port this project's preview is on, when something is serving it. */
-function previewPort(deps: Deps, project: Project): number | undefined {
-  const configured = project.config.preview?.port;
-  if (!configured) return undefined;
-  for (const runner of deps.runners.forWorkspace(project.workspaceId)) {
-    if (runner.ports.some((one) => one.port === configured)) return configured;
-  }
-  return undefined;
-}
 
 const branchSchema = z
   .object({
@@ -176,6 +162,11 @@ const commitRoute = createRoute({
               message: z.string().min(1).max(20_000),
               /** What to commit; everything that changed when it is not said (spec §5.1 "stage"). */
               paths: z.array(z.string().min(1).max(1024)).max(1000).optional(),
+              /**
+               * An admin's word that what the scan stopped is no secret: the `change` its refusal
+               * named, and why. Another change is read, and refused, like any other.
+               */
+              override: overrideSchema.extend({ change: z.string().max(200) }).optional(),
             })
             .openapi("GitCommitRequest"),
         },
@@ -204,6 +195,8 @@ const pushRoute = createRoute({
             .object({
               branch: z.string().min(1).max(200).optional(),
               connection_id: z.uuid().optional(),
+              /** An admin's word that this push goes past the policy all the same, and why. */
+              override: overrideSchema.optional(),
             })
             .openapi("GitPushRequest"),
         },
@@ -293,6 +286,14 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     return project;
   }
 
+  /** What was done with the history, for the audit log: a commit, or a branch the remote has now. */
+  const did = (c: Context<AppEnv>, project: Project, what: string) =>
+    deps.bus.publish(
+      "project.updated",
+      { workspaceId: project.workspaceId, projectId: project.id, changes: [what] },
+      actorOf(c),
+    );
+
   app.openapi(statusRoute, async (c) => {
     const { ws } = c.req.valid("param");
     await authorize(c, deps, "projects.read", { type: "workspace", id: ws });
@@ -303,6 +304,7 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       workspace_id: ws,
       user_id: user.id,
       project: project.id,
+      cut: true,
     });
     const status = gitStatusResultSchema.parse(raw);
     return c.json(
@@ -317,6 +319,7 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
           index: file.index,
           working_tree: file.workingTree,
         })),
+        ...(status.truncated === undefined ? {} : { truncated: status.truncated }),
       },
       200,
     );
@@ -335,6 +338,7 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       project: project.id,
       ...(query.ref ? { ref: query.ref } : {}),
       ...(query.to ? { to: query.to } : {}),
+      cut: true,
     });
     return c.json(gitDiffResultSchema.parse(raw), 200);
   });
@@ -346,44 +350,21 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const project = await target(c);
     const user = currentUser(c);
     const link = await projectRunnerLink(services, project, user.id);
+    if (body.override) await authorize(c, deps, "workspace.update", { type: "workspace", id: ws });
     // Nothing is committed before it has been read for secrets (spec §5.7; task 2.12). History is
     // the one place a key cannot be taken out of, so this is the last gate before it gets there.
-    const change = await wholeChange(link, {
-      ws,
+    const made = await commitInProject(deps, {
+      project,
+      link,
       userId: user.id,
-      projectId: project.id,
-      ...(body.paths ? { paths: body.paths } : {}),
-    });
-    const found = await deps.policy.secretsIn(
-      { workspaceId: project.workspaceId, project },
-      change,
-      body.paths,
-    );
-    if (found.length > 0) {
-      await deps.policy.violated(
-        { workspaceId: project.workspaceId, project, subject: { type: "user", id: user.id } },
-        { kind: "fs.write", path: found[0]?.path ?? "" },
-        { allow: false, rule: "secrets.scan", reason: `${found.length} found` },
-        actorOf(c),
-      );
-      throw new PerchError(
-        "policy_violation",
-        found.length === 1
-          ? `${found[0]?.name} is in ${found[0]?.path}`
-          : `${found.length} things that look like credentials are in this change`,
-        { rule: "secrets.scan", findings: found },
-      );
-    }
-    const raw = await runnerCall(link, "git.commit", {
-      workspace_id: ws,
-      user_id: user.id,
-      project: project.id,
-      message: body.message,
-      ...(body.paths?.length ? { paths: body.paths } : {}),
-      // Who committed is the member, not the runner's git config (ADR-0070).
       author: { name: user.name, email: user.email },
+      message: body.message,
+      paths: body.paths,
+      override: body.override,
+      by: actorOf(c),
     });
-    return c.json(gitCommitResultSchema.parse(raw), 201);
+    await did(c, project, `commit:${made.commit}`);
+    return c.json(made, 201);
   });
 
   app.openapi(pushRoute, async (c) => {
@@ -393,6 +374,7 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const project = await target(c);
     const user = currentUser(c);
     const link = await projectRunnerLink(services, project, user.id);
+    if (body.override) await authorize(c, deps, "workspace.update", { type: "workspace", id: ws });
     // What this workspace protects, before the runner's own floor (spec §5.7; task 2.11).
     const branch = await pushableBranch(deps, {
       project,
@@ -400,47 +382,25 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       userId: user.id,
       by: actorOf(c),
       branch: body.branch,
+      override: body.override,
     });
     // Preflight, when the project asks for one (spec §5.6; task 3.21). A `block` project does not
     // push on a red checklist; a `warn` one pushes and says what it found.
-    let preflight: PreflightResult | null = null;
-    if (preflightVerdict(project) !== "off") {
-      preflight = await deps.preflight.run({
-        project,
-        link,
-        userId: user.id,
-        ...(previewPort(deps, project) === undefined ? {} : { port: previewPort(deps, project) }),
-      });
-      if (!preflight.passed && preflight.verdict === "block") {
-        // Not a new error code: §7.8's set is the set, and a push the project's own state refuses
-        // is a conflict with that state.
-        throw new PerchError(
-          "conflict",
-          "preflight found something, and this project blocks a push on that",
-          { preflight: preflight.rows.map(bare) },
-          409,
-        );
-      }
-    }
-    const credential = await pushCredential(deps, {
-      project,
-      link,
-      userId: user.id,
-      connectionId: body.connection_id,
-    });
-    const pushed = await pushBranch({ project, link, userId: user.id, branch, credential });
-    // Spec §5.3: a bot that lives in this repository hot-reloads on push. The sync reads files on
-    // the runner, so it never fails the push — the panel's Reload bots says what went wrong.
-    await deps.specBots.sync(link, project, user.id).catch((error: unknown) => {
-      deps.log.warn({ err: error, projectId: project.id }, "spec bots did not sync after a push");
-    });
+    const preflight = await deps.preflight.gate({ project, link, userId: user.id, branch });
+    const at = { project, link, userId: user.id };
+    const credentials = await pushCredentials(deps, { ...at, connectionId: body.connection_id });
+    const pushed = await pushOn(credentials, { ...at, branch });
+    await did(c, project, `push:${pushed.branch}`);
+    // Spec §5.3: a bot that lives in this repository hot-reloads on push.
+    const bots = await deps.specBots.afterPush(link, project, user.id, pushed.branch, actorOf(c));
     return c.json(
       {
         pushed: true,
         remote: pushed.remote,
         branch: pushed.branch,
+        ...(bots ? { bots } : {}),
         ...(preflight
-          ? { preflight: { passed: preflight.passed, rows: preflight.rows.map(bare) } }
+          ? { preflight: { passed: preflight.passed, rows: preflight.rows.map(bareRow) } }
           : {}),
       },
       200,
@@ -475,6 +435,12 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       name: body.name,
       ...(body.create ? { create: true } : {}),
     });
+    // The checkout is everybody's, and it has other files in it now.
+    await deps.bus.publish(
+      "project.updated",
+      { workspaceId: ws, projectId: project.id, changes: ["files"] },
+      actorOf(c),
+    );
     return c.json(gitBranchResultSchema.parse(raw), 200);
   });
 
@@ -493,18 +459,26 @@ export function registerGit(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       user_id: user.id,
       project: project.id,
       ref: "HEAD",
+      cut: true,
     }).catch(() =>
       runnerCall(link, "git.diff", {
         workspace_id: ws,
         user_id: user.id,
         project: project.id,
         ref: EMPTY_TREE,
+        cut: true,
       }),
     );
-    const { diff, files } = gitDiffResultSchema.parse(raw);
+    const { diff, files, truncated } = gitDiffResultSchema.parse(raw);
     const wanted = body.paths?.length ? new Set(body.paths) : null;
     const scoped = wanted ? onlyPaths(diff, files, wanted) : diff;
-    if (!scoped.trim()) throw PerchError.conflict("there is nothing to describe");
+    if (!scoped.trim()) {
+      throw PerchError.conflict(
+        truncated && files.some((file) => !wanted || wanted.has(file.path))
+          ? "what has changed is too large to describe"
+          : "there is nothing to describe",
+      );
+    }
     const drafted = await deps.sessions.commitMessage({
       project,
       userId: user.id,

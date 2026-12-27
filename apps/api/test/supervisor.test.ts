@@ -13,12 +13,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { schema } from "@perch/db";
+import { databaseIsEmpty, schema } from "@perch/db";
+import { generateMasterKey } from "@perch/vault";
 import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { loadEnv } from "../src/env.ts";
 import { silentLogger } from "../src/logging.ts";
 import { authenticateRunnerToken, removeRunner } from "../src/services/runners.ts";
-import { completeSetup } from "../src/services/setup.ts";
+import { completeSetup, instanceId } from "../src/services/setup.ts";
 import { createWorkspace } from "../src/services/workspaces.ts";
 import type {
   ContainerSummary,
@@ -26,10 +28,11 @@ import type {
   RunnerContainerSpec,
   SelfInfo,
 } from "../src/supervisor/docker.ts";
-import { mountsFor, parseLimits } from "../src/supervisor/docker.ts";
+import { isPinned, mountsFor, parseLimits } from "../src/supervisor/docker.ts";
 import {
   createSupervisor,
   requestRunner,
+  requestVolumeBackup,
   SUPERVISOR_QUEUE,
   type SupervisorConfig,
 } from "../src/supervisor/supervisor.ts";
@@ -49,7 +52,9 @@ type FakeContainer = ContainerSummary & { spec: RunnerContainerSpec; started: bo
 
 function fakeDocker(self: SelfInfo = { mounts: [], networks: [] }) {
   const containers = new Map<string, FakeContainer>();
-  const images = new Set<string>();
+  /** What is present here, and what the registry has: a reference to the id of a build. */
+  const images = new Map<string, string>();
+  const registry = new Map<string, string>();
   const volumes = new Set<string>();
   const calls: string[] = [];
   let seq = 0;
@@ -57,9 +62,12 @@ function fakeDocker(self: SelfInfo = { mounts: [], networks: [] }) {
     async ping() {
       calls.push("ping");
     },
-    async ensureImage(image) {
-      calls.push(`ensureImage ${image}`);
-      images.add(image);
+    async imageId(image) {
+      return images.get(image) ?? null;
+    },
+    async pullImage(image) {
+      calls.push(`pullImage ${image}`);
+      images.set(image, registry.get(image) ?? `sha256:${image}`);
     },
     async ensureVolume(name) {
       volumes.add(name);
@@ -80,6 +88,7 @@ function fakeDocker(self: SelfInfo = { mounts: [], networks: [] }) {
         name: spec.name,
         labels: spec.labels,
         running: false,
+        imageId: images.get(spec.image) ?? "sha256:unknown",
         spec,
         started: false,
       });
@@ -112,7 +121,7 @@ function fakeDocker(self: SelfInfo = { mounts: [], networks: [] }) {
       return self;
     },
   };
-  return { client, containers, images, volumes, calls };
+  return { client, containers, images, registry, volumes, calls };
 }
 
 let booted: Booted;
@@ -167,6 +176,9 @@ function config(overrides: Partial<SupervisorConfig> = {}): SupervisorConfig {
     projectsVolume: undefined,
     network: undefined,
     volumeRoots: roots,
+    aliveFile: join(volumes, "alive"),
+    engines: loadEnv({ PERCH_MASTER_KEY: generateMasterKey(), PERCH_ACP_AGENT: "goose" }).runner
+      .engines,
     ...overrides,
   };
 }
@@ -224,6 +236,7 @@ describe("supervisor (task 1.2)", () => {
     });
     expect(containerA.spec.labels).toEqual({
       "dev.perch.role": "runner",
+      "dev.perch.instance": `${await instanceId(booted.db.db)}/perch_projects`,
       "dev.perch.workspace": wsA,
       "dev.perch.runner": a.runner.id,
     });
@@ -237,6 +250,7 @@ describe("supervisor (task 1.2)", () => {
     ]);
     expect(containerA.spec.network).toBe("perch_default");
     expect(docker.volumes.has("perch_runner_homes")).toBe(true);
+    expect(containerA.spec.env.PERCH_ACP_AGENT).toBe("goose");
     const containerB = docker.containers.get(b.containerId);
     expect(containerB?.spec.env.PERCH_RUNNER_TOKEN).not.toBe(
       containerA.spec.env.PERCH_RUNNER_TOKEN,
@@ -372,6 +386,7 @@ describe("supervisor (task 1.2)", () => {
       image: "x",
       labels: {
         "dev.perch.role": "runner",
+        "dev.perch.instance": `${await instanceId(booted.db.db)}/perch_projects`,
         "dev.perch.workspace": wsB,
         "dev.perch.runner": "gone",
       },
@@ -413,6 +428,42 @@ describe("containers nobody has a row for", () => {
     const made = await supervisor.ensure(wsA);
     expect(docker.containers.get(made.containerId)?.running).toBe(true);
     expect(docker.containers.size).toBe(1);
+  });
+
+  test("a runner is started while the projects are being archived for a backup", async () => {
+    const docker = fakeDocker();
+    let finish = () => {};
+    const archived = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    let archiving = false;
+    const supervisor = createSupervisor({
+      db: booted.db.db,
+      queue: booted.queue,
+      docker: docker.client,
+      config: config(),
+      log: silentLogger(),
+      backup: async () => {
+        archiving = true;
+        await archived;
+        return { file: "projects.tar.gz", bytes: 1, projects: 1 };
+      },
+    });
+    await supervisor.start();
+    try {
+      await requestVolumeBackup(booted.queue, "/data/backups/tonight");
+      for (const until = Date.now() + 5_000; !archiving && Date.now() < until; )
+        await Bun.sleep(20);
+      expect(archiving).toBe(true);
+      await requestRunner(booted.queue, wsA);
+      for (const until = Date.now() + 5_000; docker.containers.size === 0 && Date.now() < until; ) {
+        await Bun.sleep(20);
+      }
+      expect(docker.containers.size).toBe(1);
+    } finally {
+      finish();
+      await supervisor.stop();
+    }
   });
 
   test("a removed runner's container goes while the supervisor runs, not at its next start", async () => {
@@ -574,5 +625,329 @@ describe("one workspace's container, one workspace's files (ADR-0171)", () => {
     ]);
     // A bind with no directory to bind is not a mount of the whole volume by accident.
     expect(() => mountsFor(mounts, "1.41", {})).toThrow(/perch_runner_homes/);
+  });
+});
+
+describe("one Perch among several on a daemon (ADR-0205)", () => {
+  const supervise = (
+    docker: ReturnType<typeof fakeDocker>,
+    overrides: Partial<SupervisorConfig> = {},
+    now?: () => Date,
+  ) =>
+    createSupervisor({
+      db: booted.db.db,
+      queue: booted.queue,
+      docker: docker.client,
+      config: config(overrides),
+      log: silentLogger(),
+      ...(now ? { now } : {}),
+    });
+
+  /** A runner container somebody else's supervisor made, running. */
+  async function foreign(docker: ReturnType<typeof fakeDocker>, labels: Record<string, string>) {
+    const id = await docker.client.create({
+      name: `perch-runner-${crypto.randomUUID()}`,
+      image: "x",
+      labels: { "dev.perch.role": "runner", "dev.perch.workspace": wsB, ...labels },
+      env: {},
+      limits: parseLimits(""),
+      mounts: [],
+    });
+    await docker.client.start(id);
+    return id;
+  }
+
+  test("a start removes this Perch's own leftovers and touches no container of another", async () => {
+    const docker = fakeDocker();
+    const supervisor = supervise(docker);
+    await supervisor.reconcile();
+    const mine = await supervisor.ensure(wsA);
+    const others = [
+      // Another instance's; one of a copy of this database, on volumes of its own; and one from
+      // before containers said whose they are, for a runner nobody here has heard of.
+      await foreign(docker, { "dev.perch.instance": "another/perch_projects" }),
+      await foreign(docker, {
+        "dev.perch.instance": `${await instanceId(booted.db.db)}/staging_projects`,
+        "dev.perch.runner": mine.runner.id,
+      }),
+      await foreign(docker, { "dev.perch.runner": "0190f2d0-0000-7000-8000-00000000dead" }),
+    ];
+    // From before, too, but its runner has a row here, and another container by now.
+    const old = await foreign(docker, { "dev.perch.runner": mine.runner.id });
+    const { removed } = await supervise(docker).reconcile();
+    expect(removed).toEqual([old]);
+    for (const id of [mine.containerId, ...others]) {
+      expect(docker.containers.get(id)?.running, id).toBe(true);
+    }
+  });
+
+  test("a copied database's rows do not stop or take over the containers of the Perch they came from", async () => {
+    const docker = fakeDocker();
+    const production = supervise(docker);
+    await production.reconcile();
+    const theirs = await production.ensure(wsA);
+    // The same rows read by a second Perch, whose projects are on a volume of its own.
+    let now = new Date();
+    const staging = supervise(docker, { projectsVolume: "staging_projects" }, () => now);
+    now = new Date(now.getTime() + 60 * 60_000);
+    expect(await staging.stopIdle()).toEqual([theirs.runner.id]);
+    expect(docker.containers.get(theirs.containerId)?.running).toBe(true);
+    const own = await staging.ensure(wsA);
+    expect(own.created).toBe(true);
+    expect(own.containerId).not.toBe(theirs.containerId);
+    expect(docker.containers.get(theirs.containerId)?.running).toBe(true);
+  });
+
+  test("an instance that has made no container yet is given no id by looking", async () => {
+    const fresh = await bootTestApp({}, { setup: false });
+    try {
+      const docker = fakeDocker();
+      await foreign(docker, { "dev.perch.instance": "another/perch_projects" });
+      const supervisor = createSupervisor({
+        db: fresh.db.db,
+        queue: fresh.queue,
+        docker: docker.client,
+        config: config(),
+        log: silentLogger(),
+      });
+      expect(await supervisor.reconcile()).toEqual({ removed: [], forgotten: [] });
+      // A database with anything in it takes no backup.
+      expect(await databaseIsEmpty(fresh.db.db)).toBe(true);
+    } finally {
+      await fresh.close();
+    }
+  }, 60_000);
+});
+
+describe("the runner image (ADR-0205)", () => {
+  const PINNED = "ghcr.io/12burb/perch-runner:0.4.0";
+  const LATEST = "ghcr.io/12burb/perch-runner:latest";
+  const minutes = (n: number) => new Date(Date.now() + n * 60_000);
+
+  function supervise(docker: ReturnType<typeof fakeDocker>, image: string, now?: () => Date) {
+    return createSupervisor({
+      db: booted.db.db,
+      queue: booted.queue,
+      docker: docker.client,
+      config: config({ image, tickMs: 3_600_000, aliveFile: join(volumes, "alive") }),
+      log: silentLogger(),
+      ...(now ? { now } : {}),
+    });
+  }
+
+  async function until(done: () => boolean): Promise<void> {
+    const deadline = Date.now() + 3_000;
+    while (!done() && Date.now() < deadline) await Bun.sleep(10);
+    expect(done()).toBe(true);
+  }
+
+  const setRow = (id: string, patch: Partial<typeof schema.runners.$inferInsert>) =>
+    booted.db.db.update(schema.runners).set(patch).where(eq(schema.runners.id, id));
+
+  test("which names are one build for good, and which are whatever was pushed last", () => {
+    for (const image of [
+      PINNED,
+      "perch-runner:v0.4.0-rc.1",
+      "host:5000/perch-runner@sha256:0f0f",
+    ]) {
+      expect(isPinned(image), image).toBe(true);
+    }
+    for (const image of [LATEST, "perch-runner", "host:5000/perch-runner", "perch-runner:main"]) {
+      expect(isPinned(image), image).toBe(false);
+    }
+  });
+
+  test("it is fetched when the supervisor starts, before anybody asks for a runner", async () => {
+    const docker = fakeDocker();
+    const supervisor = supervise(docker, PINNED);
+    await supervisor.start();
+    try {
+      await until(() => docker.images.has(PINNED));
+      expect(docker.calls).toContain(`pullImage ${PINNED}`);
+      // And that all went well is on disk, where the compose file's health check looks.
+      expect(existsSync(join(volumes, "alive"))).toBe(true);
+    } finally {
+      await supervisor.stop();
+    }
+    // A version that is here is the one: nothing is asked of the registry for it again.
+    docker.calls.length = 0;
+    const again = supervise(docker, PINNED);
+    await again.start();
+    await Bun.sleep(50);
+    await again.stop();
+    expect(docker.calls.filter((call) => call.startsWith("pullImage"))).toEqual([]);
+  });
+
+  test("`latest` is asked for again at every start, and the one that is here serves when it cannot be had", async () => {
+    const docker = fakeDocker();
+    docker.images.set(LATEST, "sha256:first");
+    docker.registry.set(LATEST, "sha256:second");
+    const supervisor = supervise(docker, LATEST);
+    await supervisor.start();
+    await until(() => docker.images.get(LATEST) === "sha256:second");
+    await supervisor.stop();
+
+    docker.client.pullImage = () => Promise.reject(new Error("no route to the registry"));
+    const offline = supervise(docker, LATEST);
+    await offline.start();
+    try {
+      const made = await offline.ensure(wsA);
+      expect(docker.containers.get(made.containerId)?.imageId).toBe("sha256:second");
+    } finally {
+      await offline.stop();
+    }
+  });
+
+  test("while it is being downloaded for somebody who is waiting, the runner's row says so", async () => {
+    const docker = fakeDocker();
+    const pull = docker.client.pullImage;
+    let finish: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    docker.client.pullImage = async (image) => {
+      await held;
+      await pull(image);
+    };
+    const supervisor = supervise(docker, PINNED);
+    await supervisor.reconcile();
+    const asked = supervisor.ensure(wsA);
+    const statusOf = async () =>
+      (await runnerRows()).find((row) => row.workspaceId === wsA)?.status ?? "";
+    const deadline = Date.now() + 3_000;
+    while ((await statusOf()) !== "pulling" && Date.now() < deadline) await Bun.sleep(10);
+    expect(await statusOf()).toBe("pulling");
+    finish();
+    await asked;
+    expect(await statusOf()).toBe("starting");
+
+    // A start that fails says that, too, rather than going on starting.
+    docker.containers.clear();
+    docker.client.start = () => Promise.reject(new Error("no space left on device"));
+    await expect(supervisor.ensure(wsA)).rejects.toThrow("no space left");
+    expect(await statusOf()).toBe("failed");
+  });
+
+  test("after an upgrade an idle container is replaced, and one with work in it is left until it has none", async () => {
+    const docker = fakeDocker();
+    docker.images.set("runner:0.4.0", "sha256:old");
+    docker.images.set("runner:0.5.0", "sha256:new");
+    const before = supervise(docker, "runner:0.4.0");
+    await before.reconcile();
+    const a = await before.ensure(wsA);
+    const b = await before.ensure(wsB);
+    // A has somebody's work in it, and is reconnecting to an api that restarted with the upgrade.
+    await setRow(a.runner.id, { status: "offline", idleSince: null, lastSeenAt: new Date() });
+    await setRow(b.runner.id, { status: "offline", idleSince: new Date(), lastSeenAt: new Date() });
+    let now = new Date();
+    const after = supervise(docker, "runner:0.5.0", () => now);
+    await after.reconcile();
+    expect(await after.ensure(wsA)).toMatchObject({ created: false, containerId: a.containerId });
+    const newer = await after.ensure(wsB);
+    expect(newer.created).toBe(true);
+    expect(docker.containers.has(b.containerId)).toBe(false);
+    expect(docker.containers.get(newer.containerId)?.imageId).toBe("sha256:new");
+
+    // Nobody asks for A again, but its work comes to an end.
+    now = minutes(10);
+    expect(await after.stopIdle()).toEqual([]);
+    await setRow(a.runner.id, { status: "online", idleSince: new Date() });
+    expect(await after.stopIdle()).toEqual([a.runner.id]);
+    // The one from the image that is wanted has been idle for as long, and stays its half hour.
+    expect([...docker.containers.keys()]).toEqual([newer.containerId]);
+  });
+
+  test("a runner somebody has waited for in vain gets a new container, and one that has just spoken does not", async () => {
+    const docker = fakeDocker();
+    docker.images.set(PINNED, "sha256:one");
+    const supervisor = supervise(docker, PINNED);
+    await supervisor.reconcile();
+    const first = await supervisor.ensure(wsA);
+    // Asked for again: it may only be on its way back. Heard of a second ago: it is not stuck.
+    expect((await supervisor.ensure(wsA)).containerId).toBe(first.containerId);
+    expect((await supervisor.ensure(wsA, { restart: true })).containerId).toBe(first.containerId);
+    await setRow(first.runner.id, { status: "offline", lastSeenAt: minutes(-2) });
+    expect((await supervisor.ensure(wsA)).containerId).toBe(first.containerId);
+    const second = await supervisor.ensure(wsA, { restart: true });
+    expect(second.created).toBe(true);
+    expect([...docker.containers.keys()]).toEqual([second.containerId]);
+  });
+});
+
+describe("the idle stop and what happens beside it (ADR-0205)", () => {
+  const hourLater = () => new Date(Date.now() + 60 * 60_000);
+
+  function supervise(docker: ReturnType<typeof fakeDocker>, now: () => Date = hourLater) {
+    return createSupervisor({
+      db: booted.db.db,
+      queue: booted.queue,
+      docker: docker.client,
+      config: config(),
+      log: silentLogger(),
+      now,
+    });
+  }
+
+  test("one container that cannot be stopped does not keep the others", async () => {
+    const docker = fakeDocker();
+    const supervisor = supervise(docker);
+    await supervisor.reconcile();
+    const a = await supervisor.ensure(wsA);
+    const b = await supervisor.ensure(wsB);
+    const stop = docker.client.stop;
+    docker.client.stop = (id, timeout) =>
+      id === a.containerId ? Promise.reject(new Error("the engine is busy")) : stop(id, timeout);
+    expect(await supervisor.stopIdle()).toEqual([b.runner.id]);
+    expect([...docker.containers.keys()]).toEqual([a.containerId]);
+    // And the one somebody removed by hand is only forgotten.
+    docker.client.stop = stop;
+    docker.containers.delete(a.containerId);
+    expect(await supervisor.stopIdle()).toEqual([a.runner.id]);
+    expect((await runnerRows()).every((row) => row.containerId === null)).toBe(true);
+  });
+
+  test("a runner that is asked for while it is being stopped is there afterwards", async () => {
+    const docker = fakeDocker();
+    const supervisor = supervise(docker);
+    await supervisor.reconcile();
+    const old = await supervisor.ensure(wsA);
+    const stop = docker.client.stop;
+    let stopping: () => void = () => {};
+    const midway = new Promise<void>((resolve) => {
+      stopping = resolve;
+    });
+    docker.client.stop = async (id, timeout) => {
+      stopping();
+      await Bun.sleep(200);
+      await stop(id, timeout);
+    };
+    const sweep = supervisor.stopIdle();
+    await midway;
+    const asked = await supervisor.ensure(wsA);
+    expect(await sweep).toEqual([old.runner.id]);
+    expect(asked.created).toBe(true);
+    expect([...docker.containers.keys()]).toEqual([asked.containerId]);
+    expect(docker.containers.get(asked.containerId)?.running).toBe(true);
+    const [row] = await booted.db.db
+      .select()
+      .from(schema.runners)
+      .where(eq(schema.runners.id, asked.runner.id));
+    expect(row?.containerId).toBe(asked.containerId);
+  });
+
+  test("a runner that was busy when the api went away keeps its container for a day", async () => {
+    const docker = fakeDocker();
+    let now = new Date();
+    const supervisor = supervise(docker, () => now);
+    await supervisor.reconcile();
+    const a = await supervisor.ensure(wsA);
+    await booted.db.db
+      .update(schema.runners)
+      .set({ status: "offline", idleSince: null, lastSeenAt: now })
+      .where(eq(schema.runners.id, a.runner.id));
+    now = new Date(now.getTime() + 2 * 60 * 60_000);
+    expect(await supervisor.stopIdle()).toEqual([]);
+    now = new Date(now.getTime() + 23 * 60 * 60_000);
+    expect(await supervisor.stopIdle()).toEqual([a.runner.id]);
   });
 });

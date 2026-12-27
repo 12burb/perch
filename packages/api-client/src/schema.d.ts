@@ -1826,6 +1826,8 @@ export type paths = {
                         /** @enum {string} */
                         source?: "empty" | "upload";
                         default_branch?: string;
+                        /** Format: uuid */
+                        runner_id?: string;
                     };
                 };
             };
@@ -1909,6 +1911,8 @@ export type paths = {
                         key?: string;
                         template: string;
                         default_branch?: string;
+                        /** Format: uuid */
+                        runner_id?: string;
                     };
                 };
             };
@@ -2006,6 +2010,8 @@ export type paths = {
                             /** Format: uuid */
                             connection_id: string;
                         };
+                        /** Format: uuid */
+                        runner_id?: string;
                     };
                 };
             };
@@ -2114,7 +2120,7 @@ export type paths = {
         };
         put?: never;
         post?: never;
-        /** Delete a project and its directory on the runner */
+        /** Delete a project and its directory, now or when the runner it is on is next there */
         delete: {
             parameters: {
                 query?: never;
@@ -2365,6 +2371,24 @@ export type paths = {
                 };
                 /** @description Validation failed */
                 422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Policy violation */
+                451: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Upstream failed */
+                502: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -2688,7 +2712,10 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** List a directory of the project (the root when path is empty) */
+        /**
+         * List a directory of the project (the root when path is empty)
+         * @description Directories first, then files. A directory with more than 10,000 entries is answered with the first of them and `truncated`.
+         */
         get: {
             parameters: {
                 query?: {
@@ -2717,6 +2744,7 @@ export type paths = {
                                 size: number;
                                 mtime: string;
                             }[];
+                            truncated?: boolean;
                         };
                     };
                 };
@@ -2818,6 +2846,7 @@ export type paths = {
                             encoding: "utf8" | "base64";
                             size: number;
                             truncated: boolean;
+                            version?: string;
                         };
                     };
                 };
@@ -3012,11 +3041,13 @@ export type paths = {
                         content: string;
                         /** @enum {string} */
                         encoding?: "utf8" | "base64";
+                        /** @description The version fs/read gave for the file this content was made from, or null for a file that is not to be there yet. When the file is anything else by now nothing is written, and the answer is a 409 whose details say reason: file_changed. Without it the write replaces what is there. */
+                        if_match?: string | null;
                     };
                 };
             };
             responses: {
-                /** @description Bytes written */
+                /** @description Bytes written, and the version of the file they made */
                 200: {
                     headers: {
                         [name: string]: unknown;
@@ -3024,6 +3055,7 @@ export type paths = {
                     content: {
                         "application/json": {
                             bytes: number;
+                            version?: string;
                         };
                     };
                 };
@@ -3097,7 +3129,10 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** Search the project's files (literal and smart-case unless told otherwise) */
+        /**
+         * Search the project's files (literal and smart-case unless told otherwise)
+         * @description Of a line longer than 500 characters, `text` is the part around the match, with `…` where it was cut; `line` and `column` are the match's place in the file. A regular expression or a glob that cannot be read is a 422.
+         */
         get: {
             parameters: {
                 query: {
@@ -5895,7 +5930,49 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** The apps registered with providers for signing in here */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    ws: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Each app, never its secret */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            clients: components["schemas"]["RegisteredOauthClient"][];
+                        };
+                    };
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
         put?: never;
         /** Register your own app with a provider (the pre-registered lane of §3.5) */
         post: {
@@ -5951,6 +6028,150 @@ export type paths = {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/oauth-clients/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Forget the workspace's app with a provider; sign-ins made through it cannot be renewed */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    ws: string;
+                    provider: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Gone */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/connections/{id}/tools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The tools this connection's MCP server has, which is what a grant can be limited to */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    ws: string;
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Every tool by name, asked of the provider just now */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            tools: {
+                                name: string;
+                                description: string | null;
+                            }[];
+                        };
+                    };
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Validation failed */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Upstream failed */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Error */
+                504: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -6273,6 +6494,15 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Validation failed */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description Upstream failed */
                 502: {
                     headers: {
@@ -6439,6 +6669,15 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description Validation failed */
                 422: {
                     headers: {
@@ -6583,6 +6822,15 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description Validation failed */
                 422: {
                     headers: {
@@ -6666,8 +6914,26 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description Validation failed */
                 422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Policy violation */
+                451: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -7058,6 +7324,60 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/preview-shares/{id}/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Open a share link that is for the workspace's members, in a browser */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description To the preview, or to sign in first */
+                302: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/preview-shares/{id}": {
         parameters: {
             query?: never;
@@ -7172,7 +7492,10 @@ export type paths = {
             };
         };
         put?: never;
-        /** Start a channel, a DM, or a group */
+        /**
+         * Start a channel, a DM, or a group
+         * @description A DM is with one other person and a group with two or more. The same people have one of them: asked for again, the answer is the room that is there.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -7542,6 +7865,8 @@ export type paths = {
                     before?: string;
                     after?: string;
                     limit?: number;
+                    /** @description In place of a page: these messages, by id and separated by commas (at most 100), replies in threads included. Whatever is not in this channel is left out. */
+                    ids?: string;
                 };
                 header?: never;
                 path: {
@@ -7652,6 +7977,64 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/threads/{root}/facts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the bots working in a thread have written down for each other */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    root: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The facts, by key */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            facts: components["schemas"]["ThreadFact"][];
+                        };
+                    };
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/messages/{message}/thread": {
         parameters: {
             query?: never;
@@ -7659,10 +8042,17 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** A thread: its root and everything hanging off it */
+        /**
+         * A thread: its root and the newest replies
+         * @description The newest `limit` replies (200 by default), oldest first, after the message they answer. With `before` or `after` it is that page of the replies alone.
+         */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    before?: string;
+                    after?: string;
+                    limit?: number;
+                };
                 header?: never;
                 path: {
                     ws: string;
@@ -8263,7 +8653,10 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        /** Mark a channel read up to a message */
+        /**
+         * Mark a channel read up to a message
+         * @description The last message of the channel's flow reads the whole channel. A reply reads its thread, and any message of a chat with a bot reads that chat.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -9878,6 +10271,7 @@ export type paths = {
                             /** @enum {boolean} */
                             ok: true;
                             messages: components["schemas"]["BotHistoryMessage"][];
+                            has_more: boolean;
                         };
                     };
                 };
@@ -9943,11 +10337,13 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** A thread, root first */
+        /** A thread: its root, then a page of its replies */
         get: {
             parameters: {
                 query: {
                     ts: string;
+                    oldest?: string;
+                    latest?: string;
                     limit?: number;
                 };
                 header?: never;
@@ -9966,6 +10362,7 @@ export type paths = {
                             /** @enum {boolean} */
                             ok: true;
                             messages: components["schemas"]["BotHistoryMessage"][];
+                            has_more: boolean;
                         };
                     };
                 };
@@ -10297,7 +10694,7 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        /** Put a work item on a project's board */
+        /** Raise a work item: it waits in the project's intake until somebody accepts it */
         post: {
             parameters: {
                 query?: never;
@@ -10753,7 +11150,10 @@ export type paths = {
             parameters: {
                 query?: {
                     status?: "open" | "snoozed" | "resolved" | "all";
-                    kind?: "permission" | "preflight" | "pr" | "budget" | "bot_failure" | "chain" | "intake" | "mention";
+                    /** @description One kind, or several with commas between them */
+                    kind?: string;
+                    /** @description The page after this item */
+                    before?: string;
                     limit?: number;
                 };
                 header?: never;
@@ -10922,19 +11322,24 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** The project's board */
+        /** The project's board, a page at a time: what is open first, then what was finished last */
         get: {
             parameters: {
                 query?: {
                     state?: "backlog" | "queued" | "running" | "needs_you" | "in_review" | "done" | "cancelled";
                     assignee?: string;
                     limit?: number;
+                    cursor?: string;
                     view?: string;
                     cycle?: string;
                     module?: string;
                     type?: "task" | "bug" | "feature" | "epic";
                     label?: string;
                     q?: string;
+                    due_from?: string;
+                    due_to?: string;
+                    order?: "priority" | "created" | "updated" | "due" | "title";
+                    direction?: "asc" | "desc";
                 };
                 header?: never;
                 path: {
@@ -10965,6 +11370,15 @@ export type paths = {
                 };
                 /** @description Not found */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Validation failed */
+                422: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -11125,6 +11539,15 @@ export type paths = {
                 };
                 /** @description Not found */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -12252,10 +12675,13 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** What is waiting to be triaged */
+        /** What is waiting to be triaged, a page at a time */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    limit?: number;
+                    cursor?: string;
+                };
                 header?: never;
                 path: {
                     ws: string;
@@ -12285,6 +12711,15 @@ export type paths = {
                 };
                 /** @description Not found */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Validation failed */
+                422: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -12948,6 +13383,73 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/projects/{project}/merge-queue/{entry}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Take a branch out of the queue before its turn; one that is landing answers 409 */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    ws: string;
+                    project: string;
+                    entry: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description It is out */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["MergeQueueEntry"];
+                    };
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/projects/{project}/races": {
         parameters: {
             query?: never;
@@ -12955,10 +13457,12 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** This project's races, newest first */
+        /** This project's races, newest first; or the ones run on one work item */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    work_item_id?: string;
+                };
                 header?: never;
                 path: {
                     ws: string;
@@ -13181,6 +13685,71 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/races/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Call it off: whoever is still working is stopped, and every directory is given back */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The race, over without a winner */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Race"];
+                    };
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/agents": {
         parameters: {
             query?: never;
@@ -13338,6 +13907,7 @@ export type paths = {
                     content: {
                         "application/json": {
                             pull_requests: components["schemas"]["PullRequestSummary"][];
+                            truncated: boolean;
                         };
                     };
                 };
@@ -14114,8 +14684,26 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description Validation failed */
                 422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Policy violation */
+                451: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -14186,6 +14774,15 @@ export type paths = {
                 };
                 /** @description Not found */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -14496,6 +15093,15 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Upstream failed */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
             };
         };
         delete?: never;
@@ -14655,6 +15261,15 @@ export type paths = {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                /** @description Upstream failed */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
             };
         };
         delete?: never;
@@ -14714,6 +15329,15 @@ export type paths = {
                 };
                 /** @description Conflict */
                 409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Upstream failed */
+                502: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -14796,7 +15420,7 @@ export type paths = {
                 };
             };
             responses: {
-                /** @description The endpoint, and its secret — null when the key was the provider's own */
+                /** @description The endpoint, and its secret — null when it was the provider's own */
                 201: {
                     headers: {
                         [name: string]: unknown;
@@ -14819,6 +15443,15 @@ export type paths = {
                 };
                 /** @description Not found */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -14896,6 +15529,238 @@ export type paths = {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/webhooks/outbound": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Where this workspace's events are posted */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    ws: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The endpoints */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            webhooks: components["schemas"]["OutboundWebhook"][];
+                        };
+                    };
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        /** Post events to an address; the secret they are signed with is shown exactly once */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    ws: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["CreateOutboundWebhook"];
+                };
+            };
+            responses: {
+                /** @description The endpoint, and its secret */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            webhook: components["schemas"]["OutboundWebhook"];
+                            secret: string;
+                        };
+                    };
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Validation failed */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/webhooks/outbound/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Stop posting to an address */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    ws: string;
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Gone */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        /** Switch an endpoint off, or on again */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    ws: string;
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["PatchOutboundWebhook"];
+                };
+            };
+            responses: {
+                /** @description The endpoint */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["OutboundWebhook"];
+                    };
+                };
+                /** @description Forbidden (including unauthenticated) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Validation failed */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
         trace?: never;
     };
     "/api/me/push-key": {
@@ -15189,6 +16054,7 @@ export type components = {
                 passkeys: boolean;
                 oidc: boolean;
             };
+            mail: boolean;
         };
         Backups: {
             directory: string | null;
@@ -15235,7 +16101,7 @@ export type components = {
             id: string;
             ts: string;
             /** Format: uuid */
-            workspace_id: string;
+            workspace_id: string | null;
             /** @enum {string} */
             actor_type: "user" | "bot" | "system" | "runner";
             /** Format: uuid */
@@ -15334,7 +16200,6 @@ export type components = {
                 /** @enum {string} */
                 density?: "compact" | "comfortable";
                 defaultLocale?: string;
-                allowedModels?: string[];
             };
         };
         WorkspacePatch: {
@@ -15346,7 +16211,6 @@ export type components = {
                 /** @enum {string} */
                 density?: "compact" | "comfortable";
                 defaultLocale?: string;
-                allowedModels?: string[];
             };
         };
         Member: {
@@ -15446,6 +16310,7 @@ export type components = {
             platform: string | null;
             arch: string | null;
             last_seen_at: string | null;
+            token_expires_at: string | null;
             created_at: string;
         };
         Project: {
@@ -15547,6 +16412,7 @@ export type components = {
                 index: string;
                 working_tree: string;
             }[];
+            truncated?: boolean;
         };
         GitDiff: {
             diff: string;
@@ -15556,6 +16422,7 @@ export type components = {
                 deletions: number;
                 binary: boolean;
             }[];
+            truncated?: boolean;
         };
         GitCommit: {
             commit: string;
@@ -15569,6 +16436,10 @@ export type components = {
         GitCommitRequest: {
             message: string;
             paths?: string[];
+            override?: {
+                reason: string;
+                change: string;
+            };
         };
         GitPush: {
             pushed: boolean;
@@ -15584,11 +16455,24 @@ export type components = {
                     detail?: string;
                 }[];
             };
+            bots?: components["schemas"]["SpecBotSync"];
+        };
+        SpecBotSync: {
+            added: string[];
+            updated: string[];
+            removed: string[];
+            failed: {
+                handle: string;
+                error: string;
+            }[];
         };
         GitPushRequest: {
             branch?: string;
             /** Format: uuid */
             connection_id?: string;
+            override?: {
+                reason: string;
+            };
         };
         GitBranches: {
             current: string | null;
@@ -15630,7 +16514,7 @@ export type components = {
             /** @enum {string} */
             reasoning: "auto" | "low" | "medium" | "high";
             /** @enum {string} */
-            status: "idle" | "running" | "needs_you" | "error" | "ended";
+            status: "idle" | "running" | "needs_you" | "stopped" | "error" | "ended";
             status_message: string | null;
             title: string | null;
             /** Format: uuid */
@@ -15717,6 +16601,7 @@ export type components = {
                 /** @enum {string} */
                 status?: "added" | "modified" | "deleted" | "renamed";
             }[];
+            truncated: boolean;
         };
         ApplyDiff: {
             turn?: number;
@@ -15771,6 +16656,8 @@ export type components = {
             } | {
                 /** @enum {string} */
                 type: "done";
+                /** @enum {boolean} */
+                stopped?: true;
             } | {
                 /** @enum {string} */
                 type: "error";
@@ -15849,6 +16736,7 @@ export type components = {
             model_id: string;
             /** Format: uuid */
             credential_id: string | null;
+            credential_removed: boolean;
             /** @enum {string|null} */
             default_for: "chat" | "code" | "embedding" | null;
             fallbacks: string[];
@@ -15888,6 +16776,11 @@ export type components = {
             api_base: string;
             token_prefix: string[];
             callback_url: string;
+            webhook: {
+                /** @enum {string|null} */
+                secret_from: "perch" | "provider" | null;
+                secret_hint: string | null;
+            };
         };
         Connection: {
             /** Format: uuid */
@@ -15904,6 +16797,7 @@ export type components = {
             status: string;
             account: string | null;
             hint: string | null;
+            testable: boolean;
             expires_at: string | null;
             created_at: string;
         };
@@ -15961,10 +16855,27 @@ export type components = {
             client_id: string;
             client_secret?: string;
         };
+        RegisteredOauthClient: {
+            provider: string;
+            client_id: string;
+            redirect_uri: string;
+            has_secret: boolean;
+            instance: boolean;
+        };
         PullRequest: {
             number: number;
             url: string;
             branch: string;
+            preflight?: {
+                passed: boolean;
+                rows: {
+                    name: string;
+                    /** @enum {string} */
+                    kind: "command" | "route";
+                    ok: boolean;
+                    detail?: string;
+                }[];
+            };
         };
         OpenPullRequest: {
             /** Format: uuid */
@@ -16111,7 +17022,10 @@ export type components = {
         };
         PreviewShareCreate: {
             path?: string;
-            /** @default false */
+            /**
+             * @description A link anyone who has it may open. Left out, it is one for the workspace's members, who are asked to sign in first.
+             * @default false
+             */
             public: boolean;
             expires_in_hours?: number;
         };
@@ -16126,9 +17040,23 @@ export type components = {
             archived: boolean;
             member: boolean;
             unread: number;
+            /**
+             * Format: uuid
+             * @description The oldest thread with something unread in it, or an unread message that started none. In a chat with a bot, the chat to open next.
+             */
+            unread_thread_id: string | null;
             mentions: number;
             member_count: number;
+            /** @description Who else is in a DM or a group, up to eight of them: what it is called. Empty for a room with a name. */
+            people: components["schemas"]["ChannelPerson"][];
             created_at: string;
+        };
+        ChannelPerson: {
+            /** @enum {string} */
+            member_type: "user" | "bot";
+            /** Format: uuid */
+            member_id: string;
+            name: string;
         };
         CreateChannel: {
             /**
@@ -16173,6 +17101,8 @@ export type components = {
             channel_id: string;
             /** Format: uuid */
             thread_root_id: string | null;
+            /** @description A reply that was also sent to the channel, which shows it too */
+            in_channel: boolean;
             /** @enum {string} */
             author_type: "user" | "bot" | "system";
             /** Format: uuid */
@@ -16217,6 +17147,24 @@ export type components = {
             })[];
             /** Format: uuid */
             thread_root_id?: string;
+            /** @description With a reply: it is in the channel's own flow as well as in its thread */
+            in_channel?: boolean;
+            /**
+             * Format: uuid
+             * @description An id you make for this message, a UUIDv7, so that sending it again is safe: the answer is the message already stored under it. The stored message's id ends with this id's last two groups.
+             */
+            client_id?: string;
+        };
+        ThreadFact: {
+            key: string;
+            value?: unknown;
+            updated_by: {
+                /** @enum {string} */
+                type: "user" | "bot";
+                /** Format: uuid */
+                id: string;
+            };
+            updated_at: string;
         };
         PatchMessage: {
             text?: string;
@@ -16321,6 +17269,8 @@ export type components = {
             };
             /** @enum {string} */
             status: "active" | "paused" | "disabled";
+            /** @description Why Perch switched off a bot that lives in a repository; null otherwise */
+            source_error: string | null;
             /** @description Where it has been installed, of the channels you can open */
             channels: string[];
             created_at: string;
@@ -16691,7 +17641,7 @@ export type components = {
         UnfurlCard: {
             identifier: string;
             /** @enum {string} */
-            kind: "session" | "project" | "channel" | "message";
+            kind: "session" | "project" | "channel" | "message" | "item";
             title: string;
             subtitle: string | null;
             url: string;
@@ -16701,7 +17651,10 @@ export type components = {
         };
         InboxItems: {
             items: components["schemas"]["InboxItem"][];
+            /** @description How many wait, whatever this asked for */
             open: number;
+            /** @description How many this asked for, on every page */
+            total: number;
         };
         InboxItem: {
             /** Format: uuid */
@@ -16709,13 +17662,14 @@ export type components = {
             /** Format: uuid */
             workspace_id: string;
             /** @enum {string} */
-            kind: "permission" | "preflight" | "pr" | "budget" | "bot_failure" | "chain" | "intake" | "mention";
+            kind: "permission" | "preflight" | "pr" | "budget" | "bot_failure" | "connection" | "chain" | "intake" | "mention" | "reply";
             ref_type: string;
             ref_id: string;
             /** @enum {string} */
             status: "open" | "snoozed" | "resolved";
             title: string;
             body: string;
+            detail: string | null;
             url: string | null;
             snoozed_until: string | null;
             resolved_at: string | null;
@@ -16726,11 +17680,13 @@ export type components = {
             until?: string;
         };
         WorkBoard: {
-            items: components["schemas"]["WorkItem"][];
+            items: components["schemas"]["WorkItemRow"][];
+            total: number;
+            next_cursor: string | null;
             states: ("backlog" | "queued" | "running" | "needs_you" | "in_review" | "done" | "cancelled")[];
             view?: components["schemas"]["SavedView"];
         };
-        WorkItem: {
+        WorkItemRow: {
             /** Format: uuid */
             id: string;
             identifier: string;
@@ -16740,7 +17696,6 @@ export type components = {
             /** @enum {string} */
             type: "task" | "bug" | "feature" | "epic";
             title: string;
-            description: string;
             /** @enum {string} */
             state: "backlog" | "queued" | "running" | "needs_you" | "in_review" | "done" | "cancelled";
             priority: number;
@@ -16749,7 +17704,6 @@ export type components = {
             /** Format: uuid */
             assignee_id: string | null;
             labels: string[];
-            description_doc?: unknown;
             /** Format: uuid */
             cycle_id: string | null;
             /** Format: uuid */
@@ -16765,6 +17719,13 @@ export type components = {
             /** Format: uuid */
             session_id: string | null;
             pr_url: string | null;
+            uncommitted: {
+                branch: string;
+                path: string;
+                /** @enum {string} */
+                reason: "secret" | "refused" | "runner";
+                detail: string;
+            } | null;
             created_at: string;
             updated_at: string;
         };
@@ -16802,6 +17763,16 @@ export type components = {
             };
             shared: boolean;
             created_at: string;
+        };
+        WorkItem: components["schemas"]["WorkItemRow"] & {
+            description: string;
+            description_doc: ({
+                /** @enum {string} */
+                type: "doc";
+            } & {
+                [key: string]: unknown;
+            }) | null;
+            description_version: string;
         };
         CreateWorkItem: {
             title: string;
@@ -16843,7 +17814,13 @@ export type components = {
             labels?: string[];
             /** Format: uri */
             pr_url?: string | null;
-            description_doc?: unknown;
+            description_doc?: ({
+                /** @enum {string} */
+                type: "doc";
+            } & {
+                [key: string]: unknown;
+            }) | null;
+            description_version?: string;
             /** Format: uuid */
             cycle_id?: string | null;
             /** Format: uuid */
@@ -16856,14 +17833,14 @@ export type components = {
         };
         WorkItemRelations: {
             relations: components["schemas"]["WorkItemRelation"][];
-            children: components["schemas"]["WorkItem"][];
+            children: components["schemas"]["WorkItemRow"][];
         };
         WorkItemRelation: {
             /** @enum {string} */
             kind: "blocks" | "blocked_by" | "relates" | "duplicates";
             /** Format: uuid */
             related_id: string;
-            item: components["schemas"]["WorkItem"] & (Record<string, never> | null);
+            item: components["schemas"]["WorkItemRow"] & (Record<string, never> | null);
         };
         RelateWorkItem: {
             /** Format: uuid */
@@ -17035,7 +18012,9 @@ export type components = {
             shared?: boolean;
         };
         IntakeQueue: {
-            items: components["schemas"]["WorkItem"][];
+            items: components["schemas"]["WorkItemRow"][];
+            total: number;
+            next_cursor: string | null;
             states: ("backlog" | "queued" | "running" | "needs_you" | "in_review" | "done" | "cancelled")[];
         };
         TriageWorkItem: {
@@ -17088,10 +18067,12 @@ export type components = {
             group_by: "model" | "provider" | "actor" | "day" | "key";
             total_usd: number;
             slices: components["schemas"]["UsageSlice"][];
+            truncated: boolean;
         };
         UsageSlice: {
             key: string;
             calls: number;
+            estimated_calls: number;
             input_tokens: number;
             output_tokens: number;
             cost_usd: number;
@@ -17266,6 +18247,8 @@ export type components = {
                 conclusion: string | null;
                 url: string;
             }[];
+            truncated: boolean;
+            checks_unread: boolean;
         };
         Policy: {
             yaml: string;
@@ -17275,6 +18258,7 @@ export type components = {
             effective: {
                 [key: string]: unknown;
             };
+            notes: string[];
         };
         WritePolicy: {
             yaml: string;
@@ -17320,6 +18304,11 @@ export type components = {
             kind: "bot.mention";
             channel?: string;
             hop?: number;
+        } | {
+            /** @enum {string} */
+            kind: "deploy";
+            /** @enum {string} */
+            target: "preview" | "production";
         };
         ProjectEnv: {
             vars: components["schemas"]["ProjectEnvEntry"][];
@@ -17366,7 +18355,7 @@ export type components = {
         };
         RefreshDeploy: {
             /** Format: uuid */
-            connection_id: string;
+            connection_id?: string;
             /** Format: uuid */
             message_id: string;
         };
@@ -17406,6 +18395,8 @@ export type components = {
             files: number | null;
             embedded: number | null;
             embedding_skipped: string | null;
+            truncated: boolean | null;
+            unread: string[] | null;
         };
         Reindex: {
             /** @default false */
@@ -17428,15 +18419,8 @@ export type components = {
         AgentsDraft: {
             /** @default false */
             save: boolean;
-        };
-        SpecBotSync: {
-            added: string[];
-            updated: string[];
-            removed: string[];
-            failed: {
-                handle: string;
-                error: string;
-            }[];
+            /** @default false */
+            replace: boolean;
         };
         Webhook: {
             /** Format: uuid */
@@ -17462,6 +18446,24 @@ export type components = {
             /** Format: uuid */
             connection_id?: string;
             key?: string;
+        };
+        OutboundWebhook: {
+            /** Format: uuid */
+            id: string;
+            url: string;
+            events: string[];
+            enabled: boolean;
+            last_delivery_at: string | null;
+            last_error: string | null;
+            created_at: string;
+        };
+        CreateOutboundWebhook: {
+            /** Format: uri */
+            url: string;
+            events: ("work_item.created" | "work_item.updated" | "work_item.state_changed" | "work_item.assigned" | "intake.received" | "intake.accepted" | "intake.declined" | "session.created" | "session.status" | "merge.landed" | "merge.failed" | "race.decided" | "project.created" | "project.updated" | "project.deleted" | "member.added" | "member.removed" | "member.role_changed" | "connection.failed" | "budget.warning" | "budget.exceeded" | "policy.violation")[];
+        };
+        PatchOutboundWebhook: {
+            enabled: boolean;
         };
         PushKey: {
             /** @description The instance's VAPID public key */

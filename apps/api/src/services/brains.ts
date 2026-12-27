@@ -18,14 +18,18 @@ import type {
   ProviderCredential,
 } from "@perch/db";
 import {
+  type CallUsage,
   CatalogError,
   type CatalogModel,
   detectOllama,
+  embedCounted,
   type LanguageModel,
   listModels,
   modelFor,
   PROVIDERS,
   providerInfo,
+  sendableKey,
+  UNSENDABLE_KEY,
 } from "@perch/gateway";
 import type { Vault } from "@perch/vault";
 import type { Logger } from "pino";
@@ -42,7 +46,6 @@ import {
 } from "../net/outbound.ts";
 import {
   defaultProfile,
-  deleteCredential,
   deleteProfile,
   getCredential,
   getProfile,
@@ -51,7 +54,8 @@ import {
   listCredentials,
   listProfiles,
   makeDefault,
-  profilesUsing,
+  removeCredential,
+  removedCredentials,
   setCredentialStatus,
 } from "../repos/brains.ts";
 
@@ -98,7 +102,14 @@ export function secretHint(secret: string): string | null {
 const NOT_YOURS =
   "this brain's credential is not yours to use; pick another brain, or ask an admin for one on a workspace key";
 
+const SYSTEM: ActorContext = { actor: { type: "system" }, meta: {} };
+
 const AAD = (workspaceId: string) => `provider_credential:${workspaceId}`;
+
+/** Somebody's own key is nobody else's business, as their own connection is not. */
+function topicsOf(row: ProviderCredential): string[] {
+  return [row.scope === "user" ? `inbox:${row.ownerId}` : `ws:${row.workspaceId}`];
+}
 
 export class BrainsService {
   constructor(private readonly deps: BrainsDeps) {}
@@ -160,6 +171,7 @@ export class BrainsService {
     if (input.kind === "api_key" && !secret) {
       throw PerchError.validation("an API key credential needs a key");
     }
+    if (secret && !sendableKey(secret)) throw PerchError.validation(UNSENDABLE_KEY);
     const baseUrl = input.baseUrl?.trim() || null;
     if (input.kind === "endpoint" && !baseUrl && !info.baseUrl) {
       throw PerchError.validation("an endpoint credential needs a base URL");
@@ -183,7 +195,7 @@ export class BrainsService {
     await this.deps.bus.publish(
       "connection.created",
       { workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider },
-      { ...input.by, topics: [`ws:${row.workspaceId}`] },
+      { ...input.by, topics: topicsOf(row) },
     );
     return row;
   }
@@ -195,7 +207,7 @@ export class BrainsService {
     id: string,
   ): Promise<ProviderCredential | null> {
     const row = await getCredential(this.deps.db, id);
-    if (!row || row.workspaceId !== workspaceId) return null;
+    if (!row || row.workspaceId !== workspaceId || row.status === "revoked") return null;
     if (row.scope === "user" && row.ownerId !== userId) return null;
     return row;
   }
@@ -204,14 +216,42 @@ export class BrainsService {
     row: ProviderCredential,
     by: ActorContext,
   ): Promise<{ profiles: string[] }> {
-    const affected = await profilesUsing(this.deps.db, row.id);
-    await deleteCredential(this.deps.db, row.id);
+    const affected = await removeCredential(this.deps.db, row.id);
     await this.deps.bus.publish(
       "connection.revoked",
       { workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider },
-      { ...by, topics: [`ws:${row.workspaceId}`] },
+      { ...by, topics: topicsOf(row) },
     );
     return { profiles: affected.map((profile) => profile.name) };
+  }
+
+  /** Refuses a brain whose credential was taken away: without it, it would mean another one. */
+  async standing(profile: ModelProfile): Promise<void> {
+    if (!profile.credentialId) return;
+    const row = await getCredential(this.deps.db, profile.credentialId);
+    if (row?.status !== "revoked") return;
+    throw PerchError.validation(
+      `the credential of the brain ${profile.name} was removed; pick another brain, or have an admin remove this one and make it again on a credential that is there`,
+      { profile: profile.name, reason: "credential_removed" },
+    );
+  }
+
+  /**
+   * The credential calls on this brain are made with, or null for one that names none. A brain
+   * whose credential was removed, or is somebody else's, is refused, and never gone on with as if
+   * it had been made without one.
+   */
+  async credentialOf(profile: ModelProfile, userId: string): Promise<ProviderCredential | null> {
+    if (!profile.credentialId) return null;
+    await this.standing(profile);
+    const row = await this.credentialFor(profile.workspaceId, userId, profile.credentialId);
+    if (!row) throw PerchError.validation(NOT_YOURS, { profile: profile.name });
+    return row;
+  }
+
+  /** Which of these credentials' brains have to be made again, for the list that shows them. */
+  removed(workspaceId: string): Promise<Set<string>> {
+    return removedCredentials(this.deps.db, workspaceId);
   }
 
   /**
@@ -220,6 +260,8 @@ export class BrainsService {
    */
   async models(row: ProviderCredential): Promise<CatalogModel[]> {
     const secret = await this.secret(row);
+    const about = { workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider };
+    const topics = topicsOf(row);
     // The catalog request goes through the outbound checks unless the URL is the operator's own.
     const guarded =
       row.baseUrl && !this.operatorConfigured(row.provider, row.baseUrl)
@@ -232,13 +274,22 @@ export class BrainsService {
         apiKey: secret || null,
         ...(guarded ? { fetch: guarded } : {}),
       });
-      if (row.status !== "active") await setCredentialStatus(this.deps.db, row.id, "active");
+      if (row.status !== "active" && (await setCredentialStatus(this.deps.db, row.id, "active"))) {
+        await this.deps.bus.publish("connection.refreshed", about, { ...SYSTEM, topics });
+      }
       return models;
     } catch (error) {
       if (error instanceof CatalogError) {
         // 401/403 means the key is wrong; anything else may be the network, so the row stands.
         if (error.status === 401 || error.status === 403) {
-          await setCredentialStatus(this.deps.db, row.id, "invalid");
+          if (await setCredentialStatus(this.deps.db, row.id, "invalid")) {
+            const why = "the provider refused it";
+            await this.deps.bus.publish(
+              "connection.failed",
+              { ...about, error: why },
+              { ...SYSTEM, topics },
+            );
+          }
         }
         throw new PerchError("upstream_failed", error.message, undefined, 502);
       }
@@ -289,11 +340,21 @@ export class BrainsService {
       if (!isUniqueViolation(error, "model_profiles_workspace_name_idx")) throw error;
       throw PerchError.conflict(`there is already a brain called ${name}`);
     });
-    if (input.defaultFor) {
-      const promoted = await makeDefault(this.deps.db, input.workspaceId, row.id, input.defaultFor);
-      return promoted ?? row;
-    }
-    return row;
+    const promoted = input.defaultFor
+      ? await makeDefault(this.deps.db, input.workspaceId, row.id, input.defaultFor)
+      : null;
+    await this.deps.bus.publish(
+      "model_profile.created",
+      {
+        workspaceId: row.workspaceId,
+        modelProfileId: row.id,
+        provider: row.provider,
+        modelId: row.modelId,
+        ...(promoted?.defaultFor ? { defaultFor: promoted.defaultFor } : {}),
+      },
+      input.by,
+    );
+    return promoted ?? row;
   }
 
   async profileFor(workspaceId: string, id: string): Promise<ModelProfile | null> {
@@ -332,22 +393,42 @@ export class BrainsService {
 
   /**
    * Whether `engineEnv` hands an agent a provider's key for this brain. One without a credential
-   * does not, and neither does an endpoint that needs no key: an agent that picks its own model is
-   * then on whatever its CLI is signed in to, whatever the brain is called (ADR-0196).
+   * does not, and neither does an endpoint that needs no key: an agent with a sign-in of its own is
+   * then on that, whatever the brain is called (ADR-0196).
    */
   async handsKey(profile: ModelProfile): Promise<boolean> {
     if (!profile.credentialId) return false;
     const row = await getCredential(this.deps.db, profile.credentialId);
-    if (!row || !providerInfo(row.provider)?.envVar?.endsWith("_API_KEY")) return false;
+    const info = row ? providerInfo(row.provider) : null;
+    // An agent that is not told of an Ollama has no use for its key.
+    if (!row || !info?.envVar || info.local) return false;
     return row.kind === "api_key" || row.hint !== null;
   }
 
-  setDefault(workspaceId: string, id: string, kind: ProfileDefault): Promise<ModelProfile | null> {
-    return makeDefault(this.deps.db, workspaceId, id, kind);
+  async setDefault(
+    workspaceId: string,
+    id: string,
+    kind: ProfileDefault,
+    by: ActorContext,
+  ): Promise<ModelProfile | null> {
+    const row = await makeDefault(this.deps.db, workspaceId, id, kind);
+    if (row) {
+      await this.deps.bus.publish(
+        "model_profile.updated",
+        { workspaceId, modelProfileId: row.id, defaultFor: kind },
+        by,
+      );
+    }
+    return row;
   }
 
-  async removeProfile(row: ModelProfile): Promise<void> {
+  async removeProfile(row: ModelProfile, by: ActorContext): Promise<void> {
     await deleteProfile(this.deps.db, row.id);
+    await this.deps.bus.publish(
+      "model_profile.deleted",
+      { workspaceId: row.workspaceId, modelProfileId: row.id },
+      by,
+    );
   }
 
   defaultFor(workspaceId: string, kind: ProfileDefault): Promise<ModelProfile | null> {
@@ -360,23 +441,33 @@ export class BrainsService {
    * straight into `session.create {env}` — never to a client, never to a log line.
    */
   async engineEnv(profile: ModelProfile, userId: string): Promise<Record<string, string>> {
-    if (!profile.credentialId) return {};
-    const credential = await this.credentialFor(profile.workspaceId, userId, profile.credentialId);
-    if (!credential) {
-      throw PerchError.validation(NOT_YOURS, {
-        profile: profile.name,
-      });
-    }
+    const credential = await this.credentialOf(profile, userId);
+    if (!credential) return {};
     const info = providerInfo(credential.provider);
     const secret = await this.secret(credential);
     const env: Record<string, string> = {};
     if (info?.envVar && secret) env[info.envVar] = secret;
-    const base = credential.baseUrl?.trim();
-    if (base) {
-      // OpenAI-compatible engines read the base URL from the provider's own variable where it has
-      // one, and from OPENAI_BASE_URL when the endpoint speaks that dialect.
-      if (credential.provider === "ollama") env.OLLAMA_HOST = base.replace(/\/v1$/, "");
-      else env.OPENAI_BASE_URL = base;
+    const own = (credential.baseUrl ?? "").trim().replace(/\/+$/, "");
+    // The base URL goes into the variable the provider's own agents read, the way they read it:
+    // without the version for the ones that add it. In another provider's, the key would go to the
+    // provider's public address, whatever stands in front of it here.
+    switch (credential.provider) {
+      case "ollama":
+        if (own) env.OLLAMA_HOST = own.replace(/\/v1$/, "");
+        break;
+      case "anthropic":
+        if (own) env.ANTHROPIC_BASE_URL = own.replace(/\/v1$/, "");
+        break;
+      case "google":
+        if (own) env.GOOGLE_GEMINI_BASE_URL = own.replace(/\/v1beta$/, "");
+        break;
+      default: {
+        // An OpenAI key always comes with the address it is for. A project may have an
+        // OPENAI_API_KEY of its own beside a brain without one, and not this (`reservedEnv`), so it
+        // is how a runner knows whose the key is.
+        const base = own || (credential.provider === "openai" && secret ? info?.baseUrl : "");
+        if (base) env.OPENAI_BASE_URL = base;
+      }
     }
     return env;
   }
@@ -388,21 +479,46 @@ export class BrainsService {
    *
    * `userId` is who the call is on behalf of: a bot's owner, or the person asking. A user-scoped
    * credential is theirs alone, which is what stops a shared bot spending somebody's personal key.
+   * `chat` is for a caller that asks for what only `chat/completions` has (`ModelRequest.chat`).
    */
-  async languageModel(profile: ModelProfile, userId: string): Promise<LanguageModel> {
-    if (!profile.credentialId) {
-      // No credential: an endpoint that needs none (a local Ollama on its default port).
-      return modelFor({ provider: profile.provider, modelId: profile.modelId });
-    }
-    const credential = await this.credentialFor(profile.workspaceId, userId, profile.credentialId);
+  async languageModel(
+    profile: ModelProfile,
+    userId: string,
+    options: { chat?: boolean } = {},
+  ): Promise<LanguageModel> {
+    const credential = await this.credentialOf(profile, userId);
     if (!credential) {
-      throw PerchError.validation(NOT_YOURS, {
-        profile: profile.name,
-      });
+      // No credential: an endpoint that needs none (a local Ollama on its default port).
+      return modelFor({ provider: profile.provider, modelId: profile.modelId, ...options });
     }
     return modelFor({
       provider: credential.provider,
       modelId: profile.modelId,
+      baseUrl: credential.baseUrl,
+      apiKey: await this.secret(credential),
+      fetch: this.fetchFor(credential),
+      ...options,
+    });
+  }
+
+  /**
+   * Text as vectors on this brain, with what it used. A credential that is somebody else's is a
+   * refusal, as it is for a chat: going on without it would send the text to the provider's own
+   * address instead of the one the brain is for.
+   */
+  async embed(
+    profile: ModelProfile,
+    userId: string,
+    input: readonly string[],
+  ): Promise<{ vectors: number[][]; usage: CallUsage }> {
+    const credential = await this.credentialOf(profile, userId);
+    if (!credential) {
+      return embedCounted({ provider: profile.provider, model: profile.modelId, input });
+    }
+    return embedCounted({
+      provider: credential.provider,
+      model: profile.modelId,
+      input,
       baseUrl: credential.baseUrl,
       apiKey: await this.secret(credential),
       fetch: this.fetchFor(credential),
@@ -414,7 +530,7 @@ export class BrainsService {
    * and every redirect, not only when it was saved: its name can move and its server can redirect
    * (ADR-0173). The operator's own URLs and the providers' defaults use the platform's fetch.
    */
-  fetchFor(credential: ProviderCredential): FetchLike | undefined {
+  private fetchFor(credential: ProviderCredential): FetchLike | undefined {
     const { provider, baseUrl } = credential;
     if (!baseUrl || this.operatorConfigured(provider, baseUrl)) return this.deps.fetch;
     return outboundFetch({
@@ -422,14 +538,6 @@ export class BrainsService {
       transport: this.deps.fetch,
       ...OUTBOUND_WORK,
     });
-  }
-
-  /**
-   * The credential's key, decrypted for one call. Public so the repo index can embed with the
-   * workspace's brain (task 2.17); it is handed to a provider request and nowhere else.
-   */
-  async secretOf(row: ProviderCredential): Promise<string> {
-    return this.secret(row);
   }
 
   private policy(): OutboundPolicy {
@@ -447,8 +555,9 @@ export class BrainsService {
   }
 
   private async secret(row: ProviderCredential): Promise<string> {
+    let secret: string;
     try {
-      return await this.deps.vault.decryptString(row.ciphertext, AAD(row.workspaceId));
+      secret = await this.deps.vault.decryptString(row.ciphertext, AAD(row.workspaceId));
     } catch (error) {
       this.deps.log.error(
         { err: error, credentialId: row.id },
@@ -456,5 +565,8 @@ export class BrainsService {
       );
       throw new PerchError("upstream_failed", "this credential could not be read", undefined, 502);
     }
+    // One kept from before that was asked when it was added.
+    if (secret && !sendableKey(secret)) throw PerchError.upstream(UNSENDABLE_KEY);
+    return secret;
   }
 }

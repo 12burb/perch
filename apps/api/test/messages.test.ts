@@ -1,13 +1,20 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type Message, messageBlocksSchema, schema } from "@perch/db";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { ActorContext } from "../src/auth/authorize.ts";
 import type { Booted } from "../src/boot.ts";
 import { getChannel } from "../src/repos/channels.ts";
-import { getMessage, updateMessageBlocks } from "../src/repos/messages.ts";
+import { getMessage, messagePage, updateMessageBlocks } from "../src/repos/messages.ts";
+import { upsertThreadFacts } from "../src/repos/threads.ts";
 import { type RunningServer, serve } from "../src/server.ts";
-import { edit, mentionedHandles, parseBlocks, remove } from "../src/services/messages.ts";
-import { bootTestApp } from "../src/testing.ts";
+import {
+  cutToMessage,
+  edit,
+  mentionedHandles,
+  parseBlocks,
+  remove,
+} from "../src/services/messages.ts";
+import { bootTestApp, planOf } from "../src/testing.ts";
 
 /**
  * Task 2.2 (spec §5.2, §6, §7.1): what is said in a channel. Posting and paging, editing with the
@@ -162,6 +169,125 @@ describe("messages (task 2.2)", () => {
     expect(newer.body.messages.map((m) => m.id)).toEqual([second.body.id]);
   });
 
+  test("a message sent again with its client id is the message that is already there", async () => {
+    const path = `/api/workspaces/${ws}/channels/${channel}/messages`;
+    const clientId = Bun.randomUUIDv7();
+    const said = { text: `did this arrive? <@${robin.handle}>`, client_id: clientId };
+    const send = (cookie: string, json: unknown) =>
+      call(path, cookie, { method: "POST", json }) as Promise<{
+        status: number;
+        body: MessageBody;
+      }>;
+    const mentions = async () =>
+      ((await call(`/api/workspaces/${ws}/channels`, robin.cookie)) as Channels).body.channels.find(
+        (one) => one.id === channel,
+      )?.mentions ?? 0;
+    const before = await mentions();
+    const told: string[] = [];
+    const stop = booted.bus.subscribe("message.created", (event) => {
+      told.push(event.payload.messageId);
+    });
+
+    // The answer was lost, so the client asks again; and once more, both at the same moment.
+    const first = await send(wren.cookie, said);
+    const again = await Promise.all([send(wren.cookie, said), send(wren.cookie, said)]);
+    stop();
+    expect([first, ...again].map((one) => one.status)).toEqual([201, 201, 201]);
+    expect(new Set([first, ...again].map((one) => one.body.id)).size).toBe(1);
+    expect(told).toEqual([first.body.id]);
+    expect(await mentions()).toBe(before + 1);
+    // The end of the id is the client's own, which is how it knows the message when it sees it.
+    expect(first.body.id.slice(19)).toBe(clientId.slice(19));
+
+    // It is still the same message after an edit, and nobody else's message is taken for it.
+    await call(`/api/workspaces/${ws}/messages/${first.body.id}`, wren.cookie, {
+      method: "PATCH",
+      json: { text: "it did" },
+    });
+    const late = await send(wren.cookie, said);
+    expect(late.body.id).toBe(first.body.id);
+    expect(late.body.blocks[0]?.text).toBe("it did");
+    const theirs = await send(robin.cookie, { ...said, text: "mine" });
+    expect(theirs.status).toBe(201);
+    expect(theirs.body.id).not.toBe(first.body.id);
+
+    // Not a time-ordered id: there is no telling how far back to look for the first one.
+    expect((await send(wren.cookie, { ...said, client_id: crypto.randomUUID() })).status).toBe(422);
+  });
+
+  test("an error means that nothing was said, and saying it again says it once", async () => {
+    const path = `/api/workspaces/${ws}/channels/${channel}/messages`;
+    const root = await say(wren.cookie, "all of it or none");
+    const json = {
+      text: `counting <@${robin.handle}>`,
+      thread_root_id: root.body.id,
+      client_id: Bun.randomUUIDv7(),
+    };
+    const thread = async () =>
+      (
+        (await call(
+          `/api/workspaces/${ws}/messages/${root.body.id}/thread`,
+          wren.cookie,
+        )) as Listing
+      ).body.messages;
+    // The message goes in before the mention is counted, and here that cannot be.
+    await booted.db.db.execute(sql`alter table message_mentions rename to mentions_away`);
+    try {
+      expect((await call(path, wren.cookie, { method: "POST", json })).status).toBe(500);
+    } finally {
+      await booted.db.db.execute(sql`alter table mentions_away rename to message_mentions`);
+    }
+    expect((await thread()).map((one) => one.reply_count)).toEqual([0]);
+    expect((await call(path, wren.cookie, { method: "POST", json })).status).toBe(201);
+    expect((await thread()).map((one) => one.reply_count)).toEqual([1, 0]);
+  });
+
+  test("messages are read by id, replies and all, and only out of the channel asked", async () => {
+    const root = await say(wren.cookie, "by id");
+    const reply = await say(robin.cookie, "me too", root.body.id);
+    const other = (await call(`/api/workspaces/${ws}/channels`, wren.cookie, {
+      method: "POST",
+      json: { type: "private", name: "by-id-elsewhere" },
+    })) as { body: { id: string } };
+    const elsewhere = (await call(
+      `/api/workspaces/${ws}/channels/${other.body.id}/messages`,
+      wren.cookie,
+      { method: "POST", json: { text: "not in general" } },
+    )) as { body: MessageBody };
+    const ids = [reply.body.id, elsewhere.body.id, root.body.id].join(",");
+    const found = (await call(
+      `/api/workspaces/${ws}/channels/${channel}/messages?ids=${ids}`,
+      wren.cookie,
+    )) as Listing;
+    expect(found.status).toBe(200);
+    expect(found.body.messages.map((one) => one.id)).toEqual([root.body.id, reply.body.id]);
+    expect(
+      (await call(`/api/workspaces/${ws}/channels/${channel}/messages?ids=nope`, wren.cookie))
+        .status,
+    ).toBe(422);
+  });
+
+  test("a long thread is read a page at a time, from its end to its first reply", async () => {
+    const root = await say(wren.cookie, "a long one");
+    const replies: string[] = [];
+    for (let i = 0; i < 7; i += 1) {
+      replies.push((await say(wren.cookie, `reply ${i}`, root.body.id)).body.id);
+    }
+    const page = async (query: string) => {
+      const res = (await call(
+        `/api/workspaces/${ws}/messages/${root.body.id}/thread?${query}`,
+        wren.cookie,
+      )) as Listing;
+      return res.body.messages.map((one) => one.id);
+    };
+    // The newest replies, with what they answer in front of them.
+    expect(await page("limit=3")).toEqual([root.body.id, ...replies.slice(4)]);
+    // Then the replies alone, further back each time.
+    expect(await page(`limit=3&before=${replies[4]}`)).toEqual(replies.slice(1, 4));
+    expect(await page(`limit=3&before=${replies[1]}`)).toEqual(replies.slice(0, 1));
+    expect(await page(`limit=3&after=${replies[2]}`)).toEqual(replies.slice(3, 6));
+  });
+
   test("editing keeps what it said before; only the author may", async () => {
     const posted = await say(wren.cookie, "a first draft");
     const edited = (await call(`/api/workspaces/${ws}/messages/${posted.body.id}`, wren.cookie, {
@@ -214,6 +340,43 @@ describe("messages (task 2.2)", () => {
     const shown = channelFlow.body.messages.find((m) => m.id === root.body.id);
     expect(shown?.reply_count).toBe(2);
     expect(channelFlow.body.messages.map((m) => m.blocks[0]?.text)).not.toContain("me");
+  });
+
+  test("what the bots of a thread wrote down is read by whoever reads the thread", async () => {
+    const room = (await call(`/api/workspaces/${ws}/channels`, wren.cookie, {
+      method: "POST",
+      json: { type: "private", name: "planning-facts" },
+    })) as { body: { id: string } };
+    const root = (await call(
+      `/api/workspaces/${ws}/channels/${room.body.id}/messages`,
+      wren.cookie,
+      { method: "POST", json: { text: "what do we know?" } },
+    )) as { body: MessageBody };
+    const bot = { type: "bot" as const, id: crypto.randomUUID() };
+    await upsertThreadFacts(
+      booted.db.db,
+      root.body.id,
+      // The chain's own rails are kept in the same place, and are nobody's notes.
+      { deadline: "Friday", "chain.stopped": true },
+      bot,
+    );
+    const facts = (cookie: string, id = root.body.id) => call(`/api/threads/${id}/facts`, cookie);
+    const read = await facts(wren.cookie);
+    expect(read.status).toBe(200);
+    expect(read.body).toEqual({
+      facts: [
+        { key: "deadline", value: "Friday", updated_by: bot, updated_at: expect.any(String) },
+      ],
+    });
+    // Robin is not in that room, so there is no such thread; nor is there one nobody began.
+    expect((await facts(robin.cookie)).status).toBe(404);
+    expect((await facts(wren.cookie, crypto.randomUUID())).status).toBe(404);
+    // Once nobody is left in it, it is there for the owner to look into: its notes as well.
+    await call(`/api/workspaces/${ws}/channels/${room.body.id}/members/${wren.id}`, wren.cookie, {
+      method: "DELETE",
+    });
+    expect((await facts(wren.cookie)).body).toEqual(read.body);
+    expect((await facts(robin.cookie)).status).toBe(404);
   });
 
   test("pins belong to the channel, bookmarks to the person", async () => {
@@ -274,6 +437,62 @@ describe("messages (task 2.2)", () => {
     const after = quiet.body.channels.find((c) => c.id === channel);
     expect(after?.unread).toBe(0);
     expect(after?.mentions).toBe(0);
+  });
+
+  test("a reply is unread for whoever is in the thread, until the thread or the channel is read", async () => {
+    const unread = async (cookie: string) => {
+      const { body } = (await call(`/api/workspaces/${ws}/channels`, cookie)) as Channels;
+      return body.channels.find((c) => c.id === channel)?.unread;
+    };
+    const read = (cookie: string, id: string) =>
+      call(`/api/workspaces/${ws}/channels/${channel}/read`, cookie, {
+        method: "POST",
+        json: { message_id: id },
+      });
+    const mine = await say(wren.cookie, "is the staging key rotated?");
+    const other = await say(wren.cookie, "and is the door code the old one?");
+    for (const cookie of [wren.cookie, robin.cookie]) await read(cookie, other.body.id);
+    expect(await unread(wren.cookie)).toBe(0);
+
+    // Answered twice, in two threads: Wren's both, and Robin's own words are never Robin's unread.
+    const first = await say(robin.cookie, "yes, this morning", mine.body.id);
+    const second = await say(robin.cookie, "it is", other.body.id);
+    expect(await unread(wren.cookie)).toBe(2);
+    expect(await unread(robin.cookie)).toBe(0);
+
+    // One of the threads is read, and the other still waits: a newer reply says nothing about it.
+    expect((await read(wren.cookie, second.body.id)).status).toBe(204);
+    expect(await unread(wren.cookie)).toBe(1);
+    await read(wren.cookie, first.body.id);
+    expect(await unread(wren.cookie)).toBe(0);
+
+    // Robin is in the thread now, so what Wren answers there is for Robin too.
+    await say(wren.cookie, "good", mine.body.id);
+    expect(await unread(robin.cookie)).toBe(1);
+    // Reading the channel to its end reads what came in its threads, and going back unreads nothing.
+    await read(robin.cookie, other.body.id);
+    expect(await unread(robin.cookie)).toBe(0);
+    await read(robin.cookie, mine.body.id);
+    expect(await unread(robin.cookie)).toBe(0);
+  });
+
+  test("a reply that is also sent to the channel is one message in both", async () => {
+    const root = await say(wren.cookie, "lunch?");
+    const said = (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, robin.cookie, {
+      method: "POST",
+      json: { text: "one o'clock, everybody", thread_root_id: root.body.id, in_channel: true },
+    })) as { status: number; body: MessageBody & { in_channel: boolean } };
+    expect(said.body).toMatchObject({ thread_root_id: root.body.id, in_channel: true });
+    const flow = (await call(
+      `/api/workspaces/${ws}/channels/${channel}/messages`,
+      wren.cookie,
+    )) as Listing;
+    expect(flow.body.messages.slice(-2).map((row) => row.id)).toEqual([root.body.id, said.body.id]);
+    const thread = (await call(
+      `/api/workspaces/${ws}/messages/${root.body.id}/thread`,
+      wren.cookie,
+    )) as Listing;
+    expect(thread.body.messages.map((row) => row.id)).toEqual([root.body.id, said.body.id]);
   });
 
   test("deleting is the author's, or an admin's", async () => {
@@ -447,6 +666,61 @@ describe("messages (task 2.2)", () => {
     expect(stored?.blocks[0]).toMatchObject({ text: "cut here \ufffd and \ufffd there" });
   });
 
+  test("so is one in blocks, and an edit", async () => {
+    const at = `/api/workspaces/${ws}`;
+    const blocks = [{ type: "code", code: "GIF89a\u0000" }];
+    const posted = await call(`${at}/channels/${channel}/messages`, wren.cookie, {
+      method: "POST",
+      json: { blocks },
+    });
+    expect(posted.status).toBe(201);
+    const { id } = posted.body as { id: string };
+    const edited = await call(`${at}/messages/${id}`, wren.cookie, {
+      method: "PATCH",
+      json: { text: "PNG\u0000" },
+    });
+    expect(edited.status).toBe(200);
+    expect((await getMessage(booted.db.db, id))?.blocks[0]).toMatchObject({ text: "PNG\ufffd" });
+  });
+
+  test("a message has one size, as text and as blocks, when it is posted and when it is edited", async () => {
+    const send = (json: unknown, path = `channels/${channel}/messages`, method = "POST") =>
+      call(`/api/workspaces/${ws}/${path}`, wren.cookie, { method, json });
+    const most = "x".repeat(100_000);
+    const long = `${most}y`;
+    const posted = await send({ blocks: [{ type: "text", text: most }] });
+    expect(posted.status).toBe(201);
+    const { id } = posted.body as { id: string };
+    // Text, code, a card's output or its arguments: it is what everybody downloads that counts.
+    const too = [
+      [{ type: "text", text: long }],
+      [
+        { type: "text", text: most },
+        { type: "code", code: "y" },
+      ],
+      [{ type: "tool_card", tool: "sh", output: long }],
+      [{ type: "tool_card", tool: "sh", args: { lines: most.split("") } }],
+      [{ type: "select", id: "s", action: "a", options: [{ label: long, value: "1" }] }],
+      [{ type: "progress", id: long, value: 1 }],
+    ];
+    for (const blocks of too) {
+      const refused = await send({ blocks });
+      expect(refused.status).toBe(422);
+      expect(refused.text).toContain("100000 characters");
+      expect((await send({ blocks }, `messages/${id}`, "PATCH")).status).toBe(422);
+    }
+    expect((await send({ text: long })).status).toBe(422);
+    await send({}, `messages/${id}`, "DELETE");
+  });
+
+  test("a bot that has more to say than a message holds says as much as fits, and that it was cut", () => {
+    const short = "y".repeat(100_000);
+    expect(cutToMessage(short)).toBe(short);
+    const cut = cutToMessage(`${short}z`);
+    expect(cut).toHaveLength(100_000);
+    expect(cut).toEndWith("(cut here: a message has at most 100,000 characters)");
+  });
+
   test("two edits from one stale copy keep every version (X-data-26)", async () => {
     const deps = { db: booted.db, bus: booted.bus };
     const room = await getChannel(booted.db.db, channel);
@@ -493,6 +767,72 @@ describe("messages (task 2.2)", () => {
       expect(edited.status).toBe(200);
     }
     expect(await mentions()).toBe(before + 1);
+  });
+
+  const weight = async (cookie: string) => {
+    const listed = (await call(`/api/workspaces/${ws}/channels`, cookie)) as Channels;
+    const row = listed.body.channels.find((c) => c.id === channel);
+    return { unread: row?.unread ?? -1, mentions: row?.mentions ?? -1 };
+  };
+  const read = async (cookie: string, messageId: string) => {
+    const path = `/api/workspaces/${ws}/channels/${channel}/read`;
+    const marked = await call(path, cookie, { method: "POST", json: { message_id: messageId } });
+    expect(marked.status).toBe(204);
+  };
+
+  test("a mention counts for as long as it is there and unread, and no longer", async () => {
+    const start = await say(wren.cookie, "from here on");
+    await read(robin.cookie, start.body.id);
+    expect(await weight(robin.cookie)).toEqual({ unread: 0, mentions: 0 });
+
+    // Taken down unread: there is nothing on the other side of the badge any more.
+    const slip = await say(wren.cookie, `<@${robin.handle}> never mind`);
+    expect(await weight(robin.cookie)).toEqual({ unread: 1, mentions: 1 });
+    await call(`/api/workspaces/${ws}/messages/${slip.body.id}`, wren.cookie, { method: "DELETE" });
+    expect(await weight(robin.cookie)).toEqual({ unread: 0, mentions: 0 });
+
+    // Reading what came before a mention is not reading the mention, and neither is reading late.
+    const before = await say(wren.cookie, "one");
+    const named = await say(wren.cookie, `two, <@${robin.handle}>`);
+    await read(robin.cookie, before.body.id);
+    expect(await weight(robin.cookie)).toEqual({ unread: 1, mentions: 1 });
+    await read(robin.cookie, start.body.id);
+    expect(await weight(robin.cookie)).toEqual({ unread: 1, mentions: 1 });
+    // An edit that names nobody any more names nobody any more, and says so to whom it had named.
+    const path = `/api/workspaces/${ws}/messages/${named.body.id}`;
+    const said: { named?: string[]; unnamed?: string[] }[] = [];
+    const off = booted.bus.subscribe("message.updated", ({ payload }) => {
+      said.push({ named: payload.named, unnamed: payload.unnamed });
+    });
+    await call(path, wren.cookie, { method: "PATCH", json: { text: "two" } });
+    expect(await weight(robin.cookie)).toEqual({ unread: 1, mentions: 0 });
+    await call(path, wren.cookie, { method: "PATCH", json: { text: `two <@${robin.handle}>` } });
+    expect(await weight(robin.cookie)).toEqual({ unread: 1, mentions: 1 });
+    await call(path, wren.cookie, { method: "PATCH", json: { text: `2 <@${robin.handle}>` } });
+    off();
+    expect(said).toEqual([{ unnamed: [robin.id] }, { named: [robin.id] }, {}]);
+
+    // In a thread, it has been read when the thread has.
+    await read(robin.cookie, named.body.id);
+    const reply = await say(wren.cookie, `and three <@${robin.handle}>`, named.body.id);
+    expect((await weight(robin.cookie)).mentions).toBe(1);
+    await read(robin.cookie, reply.body.id);
+    expect((await weight(robin.cookie)).mentions).toBe(0);
+  });
+
+  test("a read that comes late changes nothing, and nobody is told of it", async () => {
+    const one = await say(wren.cookie, "older");
+    const two = await say(wren.cookie, "newer");
+    let told = 0;
+    const off = booted.bus.subscribe("read_state.updated", () => {
+      told += 1;
+    });
+    await read(robin.cookie, two.body.id);
+    await read(robin.cookie, one.body.id);
+    await read(robin.cookie, two.body.id);
+    off();
+    expect(await weight(robin.cookie)).toEqual({ unread: 0, mentions: 0 });
+    expect(told).toBe(1);
   });
 
   test("an archived channel is a record: no edits, and only a moderator takes one down (A-sm-28)", async () => {
@@ -583,4 +923,41 @@ describe("messages (task 2.2)", () => {
       ]),
     ).toHaveLength(4);
   });
+});
+
+describe("a channel nobody has written in for a long time", () => {
+  test("is opened by reading its own messages, not everybody's since", async () => {
+    const { db } = booted.db;
+    const [workspace] = await db
+      .insert(schema.workspaces)
+      .values({ slug: "busy", name: "Busy" })
+      .returning();
+    const [quiet, busy] = await db
+      .insert(schema.channels)
+      .values(
+        ["quiet", "busy"].map((name) => ({
+          workspaceId: workspace?.id ?? "",
+          type: "public" as const,
+          name,
+        })),
+      )
+      .returning();
+    // Ids in the order things were said, as UUIDv7 are: the quiet channel's are the oldest.
+    const fill = (channelId: string | undefined, from: number, to: number) =>
+      db.execute(sql`
+        insert into messages (id, workspace_id, channel_id, author_type, author_id)
+        select ('00000000-0000-7000-8000-' || lpad(n::text, 12, '0'))::uuid,
+               ${workspace?.id ?? ""}, ${channelId ?? ""}, 'system', gen_random_uuid()
+        from generate_series(${from}::int, ${to}::int) n`);
+    await fill(quiet?.id, 1, 2_000);
+    await fill(busy?.id, 2_001, 20_000);
+    await db.execute(sql`analyze messages`);
+    const plan = await planOf(db, messagePage(db, quiet?.id ?? ""));
+    const scan = plan.find((step) => step["Relation Name"] === "messages");
+    expect(scan?.["Index Name"]).toBe("messages_channel_id_idx");
+    expect(String(scan?.["Index Cond"])).toContain("channel_id");
+    expect(Number(scan?.["Rows Removed by Filter"] ?? 0)).toBeLessThanOrEqual(50);
+    expect(plan.map((step) => step["Node Type"])).not.toContain("Sort");
+    await db.delete(schema.workspaces).where(eq(schema.workspaces.id, workspace?.id ?? ""));
+  }, 60_000);
 });

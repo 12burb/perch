@@ -155,7 +155,7 @@ export function TerminalDrawer(props: TerminalProps) {
         writePtyId(projectId, null);
         setStatus("ended");
       } else if (frame.t === "e") {
-        writePtyId(projectId, null);
+        // The shell's id is kept: a runner that could not be reached may still have it.
         setStatus("error");
         setMessage(frame.message);
       }
@@ -252,7 +252,7 @@ export function TerminalDrawer(props: TerminalProps) {
             {t("terminal.restart")}
           </Button>
         ) : null}
-        {status === "disconnected" || status === "refused" ? (
+        {status === "disconnected" || status === "refused" || status === "error" ? (
           <Button size="sm" variant="ghost" onClick={() => setGeneration((n) => n + 1)}>
             {t("terminal.reconnect")}
           </Button>

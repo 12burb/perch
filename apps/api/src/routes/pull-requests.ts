@@ -62,6 +62,10 @@ const detailSchema = summarySchema
         url: z.string(),
       }),
     ),
+    /** There are more comments, reviews or checks than are here; the provider's page has the rest. */
+    truncated: z.boolean(),
+    /** The provider did not say what the checks made of it, which is not that there are none. */
+    checks_unread: z.boolean(),
   })
   // `PullRequest` is already the shape task 1.20 answers with when it opens one; this is the
   // page's fuller view of one that exists.
@@ -79,7 +83,13 @@ const listRoute = createRoute({
     200: {
       description: "Pull requests",
       content: {
-        "application/json": { schema: z.object({ pull_requests: z.array(summarySchema) }) },
+        "application/json": {
+          schema: z.object({
+            pull_requests: z.array(summarySchema),
+            /** There are more open ones than these, the most recently changed. */
+            truncated: z.boolean(),
+          }),
+        },
       },
     },
     ...errorResponses(403, 404, 422, 502),
@@ -183,12 +193,12 @@ export function registerPullRequests(app: OpenAPIHono<AppEnv>, deps: Deps): void
     const { ws, project: projectId } = c.req.valid("param");
     await authorize(c, deps, "projects.read", { type: "workspace", id: ws });
     const project = await where(ws, projectId);
-    const rows = await deps.pullRequests.list({
+    const { rows, truncated } = await deps.pullRequests.list({
       project,
       userId: currentUser(c).id,
       connectionId: c.req.valid("query").connection_id,
     });
-    return c.json({ pull_requests: rows.map(wire) }, 200);
+    return c.json({ pull_requests: rows.map(wire), truncated }, 200);
   });
 
   app.openapi(getRoute, async (c) => {
@@ -213,6 +223,8 @@ export function registerPullRequests(app: OpenAPIHono<AppEnv>, deps: Deps): void
         })),
         reviews: pr.reviews,
         checks: pr.checks,
+        truncated: pr.truncated,
+        checks_unread: pr.checksUnread,
       },
       200,
     );
@@ -228,6 +240,11 @@ export function registerPullRequests(app: OpenAPIHono<AppEnv>, deps: Deps): void
       { project, userId: currentUser(c).id, connectionId: body.connection_id },
       number,
       { verdict: body.verdict, ...(body.body ? { body: body.body } : {}) },
+    );
+    await deps.bus.publish(
+      "project.updated",
+      { workspaceId: ws, projectId: project.id, changes: [`review:${number}:${body.verdict}`] },
+      actorOf(c),
     );
     return c.json(done, 201);
   });
@@ -272,8 +289,8 @@ function wire(one: {
     url: one.url,
     state: one.state,
     draft: one.draft,
-    head: one.head,
-    base: one.base,
+    head: { branch: one.head.branch, sha: one.head.sha },
+    base: { branch: one.base.branch },
     author: one.author,
     updated_at: one.updatedAt,
   };

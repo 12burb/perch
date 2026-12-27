@@ -7,53 +7,42 @@
  * `http.open`, gets a stream token, and the whole exchange — the browser's request, the dev
  * server's answer, or a WebSocket relayed frame for frame — crosses that stream.
  */
+import { errorText } from "@perch/db";
 import {
   decodeTunnelFrame,
   encodeTunnelFrame,
+  httpOpenResultSchema,
   type RunnerLink,
   type RunnerStream,
   TUNNEL_HEAD_TIMEOUT_MS,
+  TUNNEL_WINDOW,
   type TunnelFrame,
+  TunnelInflow,
+  TunnelOutflow,
 } from "@perch/events";
-import { downstreamHeaders } from "@perch/preview";
-import { z } from "zod";
+import {
+  BROWSER_LEFT,
+  downstreamHeaders,
+  NO_ANSWER,
+  type PublicAddress,
+  upstreamHeaders,
+} from "@perch/preview";
 import { PerchError } from "../errors.ts";
-
-const openResultSchema = z.object({ stream_token: z.string().min(1) });
-
-/** Headers that belong to one hop, and Perch's own credentials, which a dev server never sees. */
-const STRIPPED = new Set([
-  "connection",
-  "keep-alive",
-  "proxy-authenticate",
-  "proxy-authorization",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-  "cookie",
-  "authorization",
-  "host",
-]);
+import { runnerCall } from "./runners.ts";
 
 export type TunnelTarget = {
   link: RunnerLink;
   port: number;
   workspaceId: string;
   userId: string;
+  /** The one project whose port it may be, for a share of it. */
+  projectId?: string;
+  /** Where the browser has the preview, for the dev server to know. */
+  address: PublicAddress;
 };
 
-function headersFor(request: Request, target: TunnelTarget): [string, string][] {
-  const out: [string, string][] = [];
-  for (const [name, value] of request.headers) {
-    if (STRIPPED.has(name.toLowerCase())) continue;
-    out.push([name, value]);
-  }
-  const url = new URL(request.url);
-  out.push(["host", `127.0.0.1:${target.port}`]);
-  out.push(["x-forwarded-proto", url.protocol.replace(":", "")]);
-  out.push(["x-forwarded-host", url.host]);
-  return out;
+function headersFor(request: Request, { port, address }: TunnelTarget): [string, string][] {
+  return [...upstreamHeaders(request, { port, address }).entries()] as [string, string][];
 }
 
 /** Opens the stream `http.open` answered with, or says why it could not. */
@@ -63,22 +52,35 @@ async function openStream(
     upgrade?: boolean;
     protocols?: string | null;
   },
-): Promise<RunnerStream> {
+): Promise<{ stream: RunnerStream; window: number | undefined }> {
   if (!target.link.openStream) {
     throw PerchError.conflict("this runner cannot open streams");
   }
-  const raw = await target.link.call("http.open", {
+  const raw = await runnerCall(target.link, "http.open", {
     workspace_id: target.workspaceId,
     user_id: target.userId,
     port: target.port,
+    ...(target.projectId ? { project: target.projectId } : {}),
     path: params.path,
     method: params.method,
     headers: params.headers,
+    window: TUNNEL_WINDOW,
     ...(params.upgrade ? { upgrade: true } : {}),
     ...(params.protocols ? { protocols: params.protocols } : {}),
   });
-  const { stream_token } = openResultSchema.parse(raw);
-  return target.link.openStream(stream_token);
+  const { stream_token, window } = httpOpenResultSchema.parse(raw);
+  try {
+    return { stream: await target.link.openStream(stream_token), window };
+  } catch (error) {
+    throw PerchError.upstream(errorText(error), {
+      port: target.port,
+    });
+  }
+}
+
+/** Waits until the socket has let go of most of what it was given, for a runner that says nothing. */
+async function written(stream: RunnerStream): Promise<void> {
+  while (!stream.closed && (stream.pending ?? 0) > TUNNEL_WINDOW) await Bun.sleep(5);
 }
 
 /** One request through the tunnel, answered as a normal Response with a streamed body. */
@@ -86,90 +88,83 @@ export async function tunnelRequest(
   target: TunnelTarget,
   request: Request,
   path: string,
-  /** Path mode's `/p/<workspace>/<port>`, which the dev server's redirects are moved under. */
-  prefix?: string,
+  options: {
+    /** Path mode's `/p/<workspace>/<port>`, which the dev server's redirects are moved under. */
+    prefix?: string;
+    timeoutMs?: number;
+  } = {},
 ): Promise<Response> {
-  const stream = await openStream(target, {
+  const { stream, window } = await openStream(target, {
     path,
     method: request.method,
     headers: headersFor(request, target),
   });
 
-  // The request's body, in order, then the end marker the runner waits for.
-  const sendBody = async () => {
-    try {
-      if (request.body && request.method !== "GET" && request.method !== "HEAD") {
-        const reader = request.body.getReader();
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value?.byteLength) stream.send(encodeTunnelFrame({ kind: "bytes", data: value }));
-        }
-      }
-    } finally {
-      if (!stream.closed) stream.send(encodeTunnelFrame({ kind: "end" }));
-    }
-  };
-
   return await new Promise<Response>((resolve, reject) => {
     let settled = false;
-    let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
-    const timer = setTimeout(() => {
+    let timer: Timer | undefined;
+    const refuse = (error: PerchError) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
+      reject(error);
       stream.close();
-      reject(PerchError.upstream("the preview did not answer in time", { port: target.port }));
-    }, TUNNEL_HEAD_TIMEOUT_MS);
+    };
+    // Counted from the last that was sent or taken: an upload has as long as it takes.
+    const wait = () => {
+      clearTimeout(timer);
+      if (settled) return;
+      timer = setTimeout(
+        () => refuse(PerchError.upstream(NO_ANSWER, { port: target.port })),
+        options.timeoutMs ?? TUNNEL_HEAD_TIMEOUT_MS,
+      );
+    };
+    wait();
+    // Before the answer has begun nobody reads it who could stop, so the browser's leaving is heard here.
+    const left = () => {
+      refuse(PerchError.upstream(BROWSER_LEFT, { port: target.port }));
+      stream.close();
+    };
+    if (request.signal.aborted) left();
+    else request.signal.addEventListener("abort", left, { once: true });
 
-    const body = new ReadableStream<Uint8Array>({
-      start(c) {
-        controller = c;
+    const out = new TunnelOutflow(window);
+    const answer = new TunnelInflow({
+      ack: (bytes) => {
+        if (!stream.closed) stream.send(encodeTunnelFrame({ kind: "ack", bytes }));
       },
       // The browser left: the runner hears it and lets go of the dev server's answer.
-      cancel() {
-        controller = null;
-        stream.close();
-      },
+      leave: () => stream.close(),
     });
 
     const onFrame = (frame: TunnelFrame) => {
-      if (frame.kind === "head") {
+      if (frame.kind === "ack") {
+        out.taken(frame.bytes);
+        wait();
+      } else if (frame.kind === "head") {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        // The runner's `fetch` unpacked it, as the api's does on the direct lane.
         const headers = downstreamHeaders(frame.headers, {
           target: { host: "127.0.0.1", port: target.port },
-          ...(prefix ? { prefix } : {}),
+          address: target.address,
+          ...(options.prefix ? { prefix: options.prefix } : {}),
         });
         resolve(
-          new Response(frame.status === 204 || frame.status === 304 ? null : body, {
+          new Response(frame.status === 204 || frame.status === 304 ? null : answer.body, {
             status: frame.status,
             statusText: frame.statusText,
             headers,
           }),
         );
-        return;
-      }
-      if (frame.kind === "bytes") {
-        controller?.enqueue(frame.data);
-        return;
-      }
-      if (frame.kind === "end") {
-        controller?.close();
-        controller = null;
+      } else if (frame.kind === "bytes") {
+        answer.push(frame.data);
+      } else if (frame.kind === "end") {
+        answer.end();
         stream.close();
-        return;
-      }
-      if (frame.kind === "error") {
-        clearTimeout(timer);
-        if (!settled) {
-          settled = true;
-          reject(PerchError.upstream(frame.message, { port: target.port }));
-        } else {
-          controller?.error(new Error(frame.message));
-          controller = null;
-        }
+      } else if (frame.kind === "error") {
+        answer.fail(new Error(frame.message));
+        refuse(PerchError.upstream(frame.message, { port: target.port }));
         stream.close();
       }
     };
@@ -179,22 +174,31 @@ export async function tunnelRequest(
       if (frame) onFrame(frame);
     });
     stream.onClose(() => {
-      clearTimeout(timer);
-      if (!settled) {
-        settled = true;
-        reject(PerchError.conflict(`nothing is listening on port ${target.port} yet`));
-        return;
-      }
-      // `end` clears the controller, so one still open here means the stream died mid-answer: the
-      // browser gets a broken body rather than a page that quietly stops (ADR-0091).
-      try {
-        controller?.error(new Error("the preview's answer was cut short"));
-      } catch {
-        // already closed
-      }
-      controller = null;
+      out.close();
+      // An answer that has not said `end` by now was cut off in the middle: the browser gets a broken
+      // body rather than a page that quietly stops (ADR-0091).
+      answer.fail(new Error("the preview's answer was cut short"));
+      refuse(PerchError.conflict(`nothing is listening on port ${target.port} yet`));
     });
 
+    // The request's body, in order and as fast as it is taken, then the end the runner waits for.
+    const sendBody = async () => {
+      if (request.body && request.method !== "GET" && request.method !== "HEAD") {
+        const reader = request.body.getReader();
+        stream.onClose(() => void reader.cancel().catch(() => {}));
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          for await (const data of out.pieces(value)) {
+            stream.send(encodeTunnelFrame({ kind: "bytes", data }));
+            wait();
+            if (window === undefined) await written(stream);
+          }
+        }
+      }
+      if (!stream.closed) stream.send(encodeTunnelFrame({ kind: "end" }));
+    };
+    // A body the browser broke off is not one that has ended.
     void sendBody().catch(() => stream.close());
   });
 }
@@ -202,32 +206,32 @@ export async function tunnelRequest(
 /** A socket through the tunnel: the browser's frames in, the dev server's out. */
 export type TunnelSocket = {
   /** Resolves when the dev server accepted the upgrade; rejects when it did not. */
-  ready: Promise<{ protocol: string }>;
+  ready: Promise<void>;
   send(frame: string | Uint8Array): void;
-  onMessage(handler: (frame: string | Uint8Array) => void): void;
-  onClose(handler: (code: number, reason: string) => void): void;
   close(): void;
 };
 
+/** Opens one. What the dev server says is handed on from its first word: the handlers come along. */
 export async function tunnelSocket(
   target: TunnelTarget,
   request: Request,
   path: string,
+  on: {
+    message: (frame: string | Uint8Array) => void;
+    close: (code: number, reason: string) => void;
+  },
 ): Promise<TunnelSocket> {
-  const protocols = request.headers.get("sec-websocket-protocol");
-  const stream = await openStream(target, {
+  const { stream } = await openStream(target, {
     path,
     method: "GET",
     headers: headersFor(request, target),
     upgrade: true,
-    protocols,
+    protocols: request.headers.get("sec-websocket-protocol"),
   });
 
-  const messages = new Set<(frame: string | Uint8Array) => void>();
-  const closers = new Set<(code: number, reason: string) => void>();
-  let settle: ((value: { protocol: string }) => void) | null = null;
+  let settle: (() => void) | null = null;
   let fail: ((error: Error) => void) | null = null;
-  const ready = new Promise<{ protocol: string }>((resolve, reject) => {
+  const ready = new Promise<void>((resolve, reject) => {
     settle = resolve;
     fail = reject;
   });
@@ -238,30 +242,22 @@ export async function tunnelSocket(
     if (!frame) return;
     if (frame.kind === "open") {
       opened = true;
-      settle?.({ protocol: frame.protocol });
-      return;
-    }
-    if (frame.kind === "text") {
-      for (const handler of messages) handler(frame.text);
-      return;
-    }
-    if (frame.kind === "bytes") {
-      for (const handler of messages) handler(frame.data);
-      return;
-    }
-    if (frame.kind === "close") {
-      for (const handler of closers) handler(frame.code, frame.reason);
+      settle?.();
+    } else if (frame.kind === "text") {
+      on.message(frame.text);
+    } else if (frame.kind === "bytes") {
+      on.message(frame.data);
+    } else if (frame.kind === "close") {
+      on.close(frame.code, frame.reason);
       stream.close();
-      return;
-    }
-    if (frame.kind === "error") {
+    } else if (frame.kind === "error") {
       if (!opened) fail?.(new Error(frame.message));
       stream.close();
     }
   });
   stream.onClose(() => {
-    if (!opened) fail?.(new Error("the preview socket closed before it opened"));
-    for (const handler of closers) handler(1000, "");
+    if (opened) on.close(1000, "");
+    else fail?.(new Error("the preview socket closed before it opened"));
   });
 
   return {
@@ -275,12 +271,6 @@ export async function tunnelSocket(
             : { kind: "bytes", data: frame },
         ),
       );
-    },
-    onMessage(handler) {
-      messages.add(handler);
-    },
-    onClose(handler) {
-      closers.add(handler);
     },
     close() {
       if (!stream.closed) stream.send(encodeTunnelFrame({ kind: "close", code: 1000, reason: "" }));

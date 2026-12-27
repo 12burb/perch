@@ -359,6 +359,32 @@ describe("connections (task 1.16)", () => {
       const basic = request.auth?.startsWith("Basic ") ? atob(request.auth.slice(6)) : "";
       expect(basic).toBe("x-access-token:ghs_minted_for_this_call");
     }
+
+    // One more commit and the same button: the pull request there is now has it, and is the answer.
+    await link.call("fs.write", { ...runner, path: "NOTES.md", content: "a better change\n" });
+    await link.call("git.commit", { ...runner, message: "a better change" });
+    const openFrom = (head: string, onto?: string) =>
+      call(`/api/workspaces/${ws}/projects/${projectId}/pull-request`, owner.cookie, {
+        method: "POST",
+        json: {
+          connection_id: connection.body.id,
+          title: "A change",
+          head,
+          ...(onto ? { base: onto } : {}),
+        },
+      });
+    const again = await openFrom("perch/change");
+    expect(again.status, again.text).toBe(201);
+    expect(again.body).toEqual(pr.body);
+    // A branch may have one onto each of several others, and each is answered with its own.
+    const release = (await openFrom("perch/change", "release")) as typeof pr;
+    expect(release.body.number, release.text).toBe(8);
+    expect((await openFrom("perch/change")).body).toEqual(pr.body);
+    expect((await openFrom("perch/change", "release")).body).toEqual(release.body);
+    // Any other refusal says what GitHub said, which is not in its `message`.
+    const nothing = await openFrom("main");
+    expect(nothing.status).toBe(502);
+    expect(nothing.text).toContain("Validation Failed: No commits between main and main");
   }, 90_000);
 
   test("a wrong token is refused before it is kept; scope and ownership are enforced", async () => {
@@ -823,6 +849,82 @@ describe("a connection's token goes only to the host the connection is for", () 
     await refusals(ours, 451, "git.protectedBranches");
   }, 90_000);
 
+  test("a project behind an ssh address is pushed on the workspace's deploy key", async () => {
+    const project = await projectWith({
+      name: "On the key",
+      repo_url: originUrl,
+      auth: { kind: "connection", connection_id: connection },
+    });
+    git(project, "checkout", "-q", "-b", "perch/on-the-key");
+    const as = ["-c", "user.name=M", "-c", "user.email=m@perch.test"];
+    git(project, ...as, "commit", "--allow-empty", "-m", "x");
+    // As a clone with the key leaves it: the project and the checkout both say ssh.
+    const sshUrl = `git@${new URL(githubUrl).hostname}:git/o/r.git`;
+    expect((await patch(project, sshUrl)).status).toBe(200);
+    git(project, "remote", "set-url", "origin", sshUrl);
+
+    const at = `/api/workspaces/${ws}/projects/${project}`;
+    const bare = () => call(`${at}/git/push`, member.cookie, { method: "POST", json: {} });
+    const link = booted.runners.list().find((one) => one.workspaceId === null)?.link;
+    if (!link) throw new Error("no runner attached");
+    const real = link.call;
+    // Nothing answers ssh here, so a push on the key ends where it is handed over; every other one
+    // goes on to git, or is refused by the runner as it would be.
+    let key: () => unknown = () => ({ pushed: true, remote: "origin", branch: "x", output: "" });
+    const tried: string[] = [];
+    link.call = async (method, params, options) => {
+      if (method !== "git.push") return await real(method, params, options);
+      const { auth } = params as { auth?: { kind: string; privateKey?: string } };
+      tried.push(auth?.kind ?? "none");
+      if (auth?.kind !== "ssh") return await real(method, params, options);
+      expect(auth.privateKey).toContain("PRIVATE KEY");
+      return key();
+    };
+    try {
+      // No key, nothing to try but what git has where it runs.
+      expect((await bare()).status).toBe(502);
+      expect(tried.splice(0)).toEqual(["none"]);
+
+      expect((await call(`/api/workspaces/${ws}/deploy-key`, member.cookie)).status).toBe(200);
+      const pushed = await bare();
+      expect(pushed.status, pushed.text).toBe(200);
+      expect(tried.splice(0)).toEqual(["ssh"]);
+
+      // A connection's token does not go over ssh, so choosing one does not help the push; it is
+      // what the pull request is opened with.
+      const chosen = await push(project);
+      expect(chosen.status, chosen.text).toBe(200);
+      expect(tried.splice(0)).toEqual(["connection", "ssh"]);
+      const opened = await call(`${at}/pull-request`, member.cookie, {
+        method: "POST",
+        json: { connection_id: connection, title: "On the key" },
+      });
+      expect(opened.status, opened.text).toBe(201);
+      expect(tried.splice(0)).toEqual(["connection", "ssh"]);
+      expect(seen.findLast((one) => one.path.endsWith("/pulls"))?.auth).toContain(TOKEN);
+
+      // Read access is enough to clone and not to push, and the answer says which it is.
+      key = () => {
+        throw new Error(
+          "git push failed: ERROR: The key you are authenticating with is read only.",
+        );
+      };
+      const readOnly = await bare();
+      expect(readOnly.status).toBe(502);
+      expect(readOnly.text).toContain("read only");
+      expect(readOnly.text).toContain("deploy key, which needs write access");
+      expect(tried.splice(0)).toEqual(["ssh", "none"]);
+
+      // Where git has a sign-in of its own, as on a laptop, that still pushes.
+      git(project, "remote", "set-url", "origin", github?.bare ?? "");
+      const own = await bare();
+      expect(own.status, own.text).toBe(200);
+      expect(tried.splice(0)).toEqual(["ssh", "none"]);
+    } finally {
+      link.call = real;
+    }
+  }, 90_000);
+
   test("a member's own machine is another host: only their own connection's token goes there", async () => {
     // `perch runner connect` by the member. What it is sent is theirs to read, so it is written
     // down here before the runner's own code sees any of it.
@@ -866,9 +968,22 @@ describe("a connection's token goes only to the host the connection is for", () 
             body: { status: string };
           }
         ).body.status;
-      // Their own projects are made there, and a clone on the workspace's connection is not.
-      const own = await projectWith({ name: "On the laptop" }, "");
-      expect(await runnerOf(own)).toBe(connected.body.runner.id);
+      // Their own projects are made there when they choose it (ADR-0205), and a clone on the
+      // workspace's connection is not: not on its own, and not when it is asked for.
+      const laptop = connected.body.runner.id;
+      const own = await projectWith({ name: "On the laptop", runner_id: laptop }, "");
+      expect(await runnerOf(own)).toBe(laptop);
+      for (const auth of [
+        { kind: "connection", connection_id: connection },
+        { kind: "deploy_key" },
+      ]) {
+        const asked = await call(`/api/workspaces/${ws}/projects/clone`, member.cookie, {
+          method: "POST",
+          json: { name: `Not there ${auth.kind}`, repo_url: originUrl, auth, runner_id: laptop },
+        });
+        expect(asked.status, asked.text).toBe(422);
+        expect(asked.text).toContain("not given to a member's own machine");
+      }
       const shared = await projectWith({
         name: "On the workspace's",
         repo_url: originUrl,
@@ -926,6 +1041,17 @@ describe("a connection's token goes only to the host the connection is for", () 
       );
       expect(opened.status, opened.text).toBe(201);
       expect(told.join("\n")).not.toContain(TOKEN);
+
+      // Known by its ssh address it would go on the workspace's key, which is not given to it either.
+      const known = await patch(own, `git@${new URL(githubUrl).hostname}:git/o/r.git`);
+      expect(known.status).toBe(200);
+      const signedIn = await call(`/api/workspaces/${ws}/projects/${own}/git/push`, member.cookie, {
+        method: "POST",
+        json: {},
+      });
+      expect(signedIn.status, signedIn.text).toBe(200);
+      expect(told.join("\n")).not.toContain("PRIVATE KEY");
+      expect((await patch(own, originUrl)).status).toBe(200);
 
       // Their own connection is theirs: its token goes to their machine as it always has.
       const mine = (await call(`/api/workspaces/${ws}/connections`, member.cookie, {

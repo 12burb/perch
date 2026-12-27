@@ -41,13 +41,16 @@ const SPEC_API_TO_RUNNER =
 
 /**
  * Methods beyond the spec's list, each with an ADR: project.setup / project.remove (ADR-0069),
- * git.apply (ADR-0079), preview.screenshot (ADR-0108), pty.end (ADR-0199).
+ * git.apply (ADR-0079), preview.screenshot (ADR-0108), pty.end (ADR-0199), worktree.status /
+ * worktree.commit (ADR-0202), git.change (ADR-0227).
  */
 const ADDITIVE_API_TO_RUNNER = [
   "project.setup",
   "project.remove",
   "project.config",
   "git.apply",
+  // What a commit would bring, to be read before it is made (ADR-0227).
+  "git.change",
   // The merge queue's one new method: rebase and fast-forward as one operation, because two of
   // them racing from the api side is what a queue exists to prevent (task 3.15, ADR-0131).
   "git.merge",
@@ -59,14 +62,26 @@ const ADDITIVE_API_TO_RUNNER = [
   "preview.status",
   // Everything one person has open in a workspace's terminals, when they leave it (ADR-0199).
   "pty.end",
+  // A session that is over, what a round said while nobody was connected, and the end of a command
+  // that was running for a round somebody stopped (ADR-0213).
+  "session.close",
+  "session.events",
+  "exec.cancel",
+  // What an agent left uncommitted in its worktree, and committing it (ADR-0202).
+  "worktree.status",
+  "worktree.commit",
 ];
 /**
  * Events beyond the spec's catalog, each with an ADR: session.turn / session.status (ADR-0074),
  * deploy.started (ADR-0106), bot.permission_requested / bot.permission_answered (ADR-0121),
  * merge.* (ADR-0131), race.* (ADR-0132), agent.stopped (ADR-0136), cycle.* / module.* / view.*
- * (ADR-0144), invite.* (ADR-0199).
+ * (ADR-0144), invite.* (ADR-0199), merge.cancelled (ADR-0202), runner.starting (ADR-0205), inbox.snoozed
+ * (ADR-0215), webhook.created|updated|deleted and bot.token_created|token_revoked (ADR-0221),
+ * policy.overridden (ADR-0227), and what administers an instance and a workspace (ADR-0228).
  */
 const ADDITIVE_BUS_EVENTS = [
+  "inbox.snoozed",
+  "inbox.returned",
   "session.turn",
   "session.status",
   "deploy.started",
@@ -77,6 +92,8 @@ const ADDITIVE_BUS_EVENTS = [
   "merge.landing",
   "merge.landed",
   "merge.failed",
+  // Taken out of the queue before its turn (ADR-0202).
+  "merge.cancelled",
   // The kill switch beside an agent's row: stopping one is a state change like any other, and
   // the audit log hears about it by subscribing (task 3.19, ADR-0136).
   "agent.stopped",
@@ -84,6 +101,8 @@ const ADDITIVE_BUS_EVENTS = [
   "race.started",
   "race.entrant_finished",
   "race.decided",
+  // And one nobody won (ADR-0203).
+  "race.cancelled",
   // The planning around the items: §4 names cycles, modules and saved views and not their events
   // (task 3.26, ADR-0144).
   "cycle.created",
@@ -96,6 +115,38 @@ const ADDITIVE_BUS_EVENTS = [
   // An invite made and withdrawn, so the audit log says who did (ADR-0199).
   "invite.created",
   "invite.cancelled",
+  // One thing an admin let past a rule, and why (ADR-0227).
+  "policy.overridden",
+  // A hosted runner is being started because somebody needs it (ADR-0205).
+  "runner.starting",
+  // Who made or took away an endpoint or a bot's token (ADR-0221).
+  "webhook.created",
+  "webhook.updated",
+  "webhook.deleted",
+  "bot.token_created",
+  "bot.token_revoked",
+  // What money is spent with, what holds whom to what, and who may come in: each is a line in the
+  // audit log, and the ones without a workspace are in the instance's (ADR-0228).
+  "virtual_key.created",
+  "virtual_key.revoked",
+  "model_profile.created",
+  "model_profile.updated",
+  "model_profile.deleted",
+  "budget.set",
+  "budget.removed",
+  "mcp_server.created",
+  "mcp_server.deleted",
+  "policy.updated",
+  "bot.created",
+  "bot.updated",
+  "bot.deleted",
+  "runner.token_created",
+  "runner.removed",
+  "api_token.created",
+  "api_token.revoked",
+  "user.updated",
+  "instance.settings_changed",
+  "backup.created",
 ];
 
 describe("bus event catalog (spec §7.7)", () => {

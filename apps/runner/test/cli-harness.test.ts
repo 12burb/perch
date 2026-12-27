@@ -66,7 +66,12 @@ const argvLines = () =>
     .map((l) => JSON.parse(l) as string[]);
 
 /** `agent` names the CLI to run; the model is the brain it runs on (ADR-0081). */
-function open(id: string, agent: string, mode: "plan" | "build" = "build") {
+function open(
+  id: string,
+  agent: string,
+  mode: "plan" | "build" = "build",
+  extra: Partial<Parameters<SessionManager["create"]>[0]> = {},
+) {
   return manager.create({
     ...ctx,
     session_id: id,
@@ -75,6 +80,7 @@ function open(id: string, agent: string, mode: "plan" | "build" = "build") {
     agent,
     model: { provider: "engine", modelId: "default" },
     mode,
+    ...extra,
   });
 }
 
@@ -182,6 +188,13 @@ describe("the cli-harness adapter (task 1.11)", () => {
       type: "text",
       delta: "Codex says: resumed and again",
     });
+    // Codex counts the thread, and this is what the second turn added to it.
+    expect(eventsOf(id).find((e) => e.type === "usage")).toEqual({
+      type: "usage",
+      input: 12,
+      output: 5,
+      costUsd: 0,
+    });
     const secondArgv = argvLines().at(-1) ?? [];
     const resumeAt = secondArgv.indexOf("resume");
     expect(resumeAt).toBeGreaterThan(0);
@@ -257,6 +270,114 @@ describe("the cli-harness adapter (task 1.11)", () => {
     await manager.close(id);
   }, 30_000);
 
+  test("a warning of Codex' ends nothing; what it last said is why, when it leaves", async () => {
+    const id = "0190f2d0-0000-7000-8000-0000000000a7";
+    await open(id, "codex");
+    events = [];
+    await manager.send({ ...ctx, session_id: id, turn: { text: "warn me" } });
+    await until(() => ended(id));
+    const round = eventsOf(id);
+    expect(round.at(-1)).toEqual({ type: "done" });
+    expect(round.find((e) => e.type === "text")).toEqual({
+      type: "text",
+      delta: "Codex says: fresh warn me",
+    });
+    // The notice, and the first of its two tries to connect again.
+    expect(
+      round.flatMap((e) => (e.type === "tool_call" && e.name === "warning" ? [e.args] : [])),
+    ).toEqual([
+      "Model metadata for `gpt-9` not found. Defaulting to fallback metadata.",
+      "Reconnecting... 2/5 (no route to host)",
+    ]);
+    events = [];
+    await manager.send({ ...ctx, session_id: id, turn: { text: "give up" } });
+    await until(() => ended(id));
+    expect(eventsOf(id).at(-1)).toEqual({
+      type: "error",
+      message:
+        "Codex CLI exited with code 1 before finishing the turn: Reconnecting... 3/5 (no route to host)",
+    });
+    await manager.close(id);
+  }, 30_000);
+
+  test("Stop ends a process that goes on after its turn did", async () => {
+    const id = "0190f2d0-0000-7000-8000-0000000000a8";
+    await open(id, "codex");
+    events = [];
+    await manager.send({ ...ctx, session_id: id, turn: { text: "linger" } });
+    await until(() => ended(id));
+    const pid = Number(readFileSync(`${argvLog}.lingers`, "utf8"));
+    const there = () => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    expect(there()).toBe(true);
+    expect(await manager.cancel({ ...ctx, session_id: id })).toEqual({ cancelled: true });
+    await until(() => !there());
+  }, 30_000);
+
+  test("the session's model and its brain's endpoint are arguments, the key is not", async () => {
+    const model = { provider: "custom", modelId: "small-cheap-model" };
+    const env = { OPENAI_BASE_URL: "https://models.example/v1", OPENAI_API_KEY: "sk-brain" };
+    const argvOf = async (id: string, agent: string, extra: Parameters<typeof open>[3]) => {
+      await open(id, agent, "build", extra);
+      await manager.send({ ...ctx, session_id: id, turn: { text: "hello" } });
+      await until(() => ended(id));
+      return argvLines().at(-1) ?? [];
+    };
+    const codex = await argvOf("0190f2d0-0000-7000-8000-0000000000a9", "codex", { model, env });
+    expect(codex[codex.indexOf("--model") + 1]).toBe("small-cheap-model");
+    expect(codex).toContain('model_provider="perch"');
+    expect(codex).toContain(
+      'model_providers.perch={name="Perch",base_url="https://models.example/v1",wire_api="responses",env_key="OPENAI_API_KEY"}',
+    );
+    const claude = await argvOf("0190f2d0-0000-7000-8000-0000000000aa", "claude", {
+      model: { provider: "anthropic", modelId: "small-cheap-model" },
+      env: { ANTHROPIC_API_KEY: "sk-brain" },
+    });
+    expect(claude[claude.indexOf("--model") + 1]).toBe("small-cheap-model");
+    for (const argv of [codex, claude]) expect(argv.join(" ")).not.toContain("sk-brain");
+    // On the engine's own choice there is nothing to say.
+    const own = "0190f2d0-0000-7000-8000-0000000000ab";
+    await open(own, "claude");
+    await manager.send({ ...ctx, session_id: own, turn: { text: "hello" } });
+    await until(() => ended(own));
+    expect(argvLines().at(-1)).not.toContain("--model");
+  }, 30_000);
+
+  test("a CLI is not put on another maker's brain, where it would run on its own login", async () => {
+    const model = { provider: "openrouter", modelId: "anthropic/claude-opus-5" };
+    await expect(
+      open("0190f2d0-0000-7000-8000-0000000000ad", "claude", "build", { model }),
+    ).rejects.toThrow("Claude Code does not run on openrouter brains");
+    // An older session has the CLI where the provider is now: that is no brain, and no choice.
+    const old = "0190f2d0-0000-7000-8000-0000000000ae";
+    await open(old, "codex", "build", { model: { provider: "codex", modelId: "default" } });
+    await manager.send({ ...ctx, session_id: old, turn: { text: "hello" } });
+    await until(() => ended(old));
+    expect(argvLines().at(-1)).not.toContain("--model");
+  });
+
+  test("the tools it goes without are named, once", async () => {
+    const id = "0190f2d0-0000-7000-8000-0000000000ac";
+    const mcp_servers = [{ name: "github", url: "https://perch.example/mcp/1", token: "tok-1" }];
+    await open(id, "claude", "build", { mcp_servers });
+    const said = async (text: string) => {
+      events = [];
+      await manager.send({ ...ctx, session_id: id, turn: { text } });
+      await until(() => ended(id));
+      return eventsOf(id).flatMap((e) => (e.type === "tool_result" ? [e.output] : []));
+    };
+    expect(await said("hello")).toContain(
+      "Claude Code runs on its own here, so this session has no tools from github. A session on another engine has them.",
+    );
+    expect((await said("again")).join("\n")).not.toContain("github");
+    expect(JSON.stringify(argvLines())).not.toContain("tok-1");
+  }, 30_000);
+
   test("unknown CLIs, missing binaries, and hosted runners are refused", async () => {
     await expect(open("0190f2d0-0000-7000-8000-0000000000a4", "gemini")).rejects.toThrow(
       /unknown CLI gemini/,
@@ -308,7 +429,8 @@ describe("the cli-harness adapter (task 1.11)", () => {
 
   test("the parsers ignore what they do not know", () => {
     const tools = new Map();
-    const parseCtx = { cwd: "/p", session: () => {}, tools };
+    const counted = { input: 0, output: 0 };
+    const parseCtx = { cwd: "/p", session: () => {}, tools, counted, trouble: null };
     expect(parseCodex({ type: "something.new" }, parseCtx)).toEqual([]);
     expect(
       parseCodex({ type: "item.completed", item: { id: "i", type: "todo_list" } }, parseCtx),

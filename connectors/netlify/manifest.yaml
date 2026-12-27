@@ -27,3 +27,4 @@ webhook_signature: jws_hs256
 webhook:
   header: x-webhook-signature
   signed: "{body}"
+  event_path: state

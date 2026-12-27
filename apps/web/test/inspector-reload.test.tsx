@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, useRef } from "react";
-import { useInspector } from "../src/code/inspector.tsx";
+import { ScreenshotButton, useInspector } from "../src/code/inspector.tsx";
 import { fire, miniWindow, mount } from "./mini-dom.ts";
 
 const ORIGIN = "http://3000.perch.test";
@@ -44,6 +45,25 @@ test("a page that reloads while the inspector is on is told so again", async () 
   expect(pane.text()).toBe("on");
   expect(enabled("second")).toBe(1);
 
+  // And one it had kept, which comes back with the nonce it had.
+  await loads("second");
+  expect(enabled("second")).toBe(2);
+
+  // The shortcut pressed inside the page: the pane is what knows whether it is on.
+  const shortcut = () =>
+    act(async () =>
+      hear({
+        source: page,
+        origin: ORIGIN,
+        data: { source: "perch-inspector", nonce: "second", type: "toggle" },
+      }),
+    );
+  await shortcut();
+  expect(pane.text()).toBe("off");
+  expect(told.at(-1)).toMatchObject({ type: "disable", nonce: "second" });
+  await shortcut();
+  expect(pane.text()).toBe("on");
+
   await fire(pane.all("button")[0], "onClick");
   expect(told.at(-1)).toMatchObject({ type: "disable", nonce: "second" });
   await pane.unmount();
@@ -85,4 +105,33 @@ test("a frame that has gone to another site is not listened to, and not told any
   expect(new Set(told.map((one) => one.origin))).toEqual(new Set([ORIGIN]));
   await pane.unmount();
   miniWindow.addEventListener = listen;
+});
+
+test("a picture is only offered to channels its author can write in", async () => {
+  const channel = (name: string, member: boolean, archived: boolean) => ({
+    id: name,
+    name,
+    member,
+    archived,
+  });
+  const page = await mount(
+    <QueryClientProvider client={new QueryClient()}>
+      <ScreenshotButton
+        workspaceId="w"
+        projectId="p"
+        port={5173}
+        path="/"
+        channels={[
+          channel("ship", true, false),
+          channel("old-news", true, true),
+          channel("not-mine", false, false),
+        ]}
+        onChip={() => {}}
+      />
+    </QueryClientProvider>,
+  );
+  expect(page.text()).toContain("#ship");
+  expect(page.text()).not.toContain("old-news");
+  expect(page.text()).not.toContain("not-mine");
+  await page.unmount();
 });

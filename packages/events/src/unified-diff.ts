@@ -53,6 +53,23 @@ export function parseHunks(patch: string): ParsedPatch {
   return { preamble, hunks };
 }
 
+/** What a patch says of the file as a whole: that it was renamed or copied, or got another mode. */
+const WHOLE_FILE =
+  /^(?:old mode|new mode|similarity index|dissimilarity index|rename (?:from|to)|copy (?:from|to)) /;
+
+/**
+ * The preamble for some of a file's hunks. What happened to the whole file is not theirs to undo:
+ * taken along, putting one edit back also put the old name back, under every import of the new one.
+ */
+function preambleOfSome(preamble: string[]): string[] {
+  const now = preamble.find((line) => line.startsWith("+++ "))?.slice(4);
+  if (!now || !preamble.some((line) => WHOLE_FILE.test(line))) return preamble;
+  const old = now.replace(/^("?)b\//, "$1a/");
+  // git ends a name that has a space in it with a tab on these two lines, and not on the first.
+  const names = [old, now].map((name) => name.replace(/\t$/, ""));
+  return [`diff --git ${names.join(" ")}`, `--- ${old}`, `+++ ${now}`];
+}
+
 /** The patch made of a file's preamble and the hunks at `indexes` (0-based), ready for `git apply`. */
 export function selectHunks(patch: string, indexes: readonly number[]): string {
   const parsed = parseHunks(patch);
@@ -61,7 +78,8 @@ export function selectHunks(patch: string, indexes: readonly number[]): string {
     .map((index) => parsed.hunks[index])
     .filter((hunk): hunk is DiffHunk => hunk !== undefined);
   if (chosen.length === 0) return "";
-  const lines = [...parsed.preamble];
+  const all = chosen.length === parsed.hunks.length;
+  const lines = all ? [...parsed.preamble] : preambleOfSome(parsed.preamble);
   for (const hunk of chosen) lines.push(hunk.header, ...hunk.lines);
   return `${lines.join("\n")}\n`;
 }

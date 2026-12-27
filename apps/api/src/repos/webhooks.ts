@@ -26,12 +26,16 @@ export async function getWebhook(db: Db, id: string): Promise<Webhook | null> {
   return row ?? null;
 }
 
-export async function deleteWebhook(db: Db, workspaceId: string, id: string): Promise<boolean> {
+export async function deleteWebhook(
+  db: Db,
+  workspaceId: string,
+  id: string,
+): Promise<Webhook | null> {
   const [row] = await db
     .delete(webhooks)
     .where(and(eq(webhooks.id, id), eq(webhooks.workspaceId, workspaceId)))
-    .returning({ id: webhooks.id });
-  return row !== undefined;
+    .returning();
+  return row ?? null;
 }
 
 /** Counts one delivery against the endpoint, so a list says when it was last used. */

@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import { join } from "node:path";
 import {
   assetFor,
   checksumsFrom,
+  type FetchLike,
   isDownloadedBinary,
   olderThan,
   repoFrom,
@@ -29,6 +31,9 @@ import {
  */
 
 type ReleaseFiles = Record<string, string>;
+
+/** For a "binary" that is a line of text: what it says when it is asked its version, and no cosign. */
+const text = (version: string) => ({ versionOf: () => version, allowUnsigned: true });
 
 function releaseServer(tag: string, files: ReleaseFiles) {
   const server = Bun.serve({
@@ -52,6 +57,13 @@ function releaseServer(tag: string, files: ReleaseFiles) {
     },
   });
   return { server, releases: `http://127.0.0.1:${server.port}/releases` };
+}
+
+/** A `fetch` in which one download answers what a function makes of the n-th time it is asked. */
+function answering(name: string, answer: (time: number) => Response): FetchLike {
+  let time = 0;
+  return (input, init) =>
+    input.endsWith(`/download/${name}`) ? Promise.resolve(answer(++time)) : fetch(input, init);
 }
 
 function sumsFor(files: ReleaseFiles): string {
@@ -125,6 +137,7 @@ describe("upgrading in place (task 4.3)", () => {
       version: "v0.1.0",
       releases: serve("v0.2.0", files),
       log: (line) => lines.push(line),
+      ...text("0.2.0"),
     });
 
     expect(result).toMatchObject({ from: "v0.1.0", to: "v0.2.0", already: false, path: target });
@@ -199,6 +212,7 @@ describe("upgrading in place (task 4.3)", () => {
       // `0.2.0` and `v0.2.0` are the same version said two ways.
       version: "0.2.0",
       releases,
+      ...text("0.2.0"),
     };
 
     expect(await upgrade(options)).toMatchObject({ already: true });
@@ -208,6 +222,102 @@ describe("upgrading in place (task 4.3)", () => {
     expect(readFileSync(target, "utf8")).toBe("the new perch");
   });
 });
+
+describe("a download that goes wrong", () => {
+  const options = (dir: string, files: ReleaseFiles) => ({
+    target: join(dir, "perch"),
+    platform: "linux",
+    arch: "x64",
+    version: "v0.1.0",
+    releases: serve("v0.2.0", files),
+    ...text("0.2.0"),
+  });
+  const setUp = () => {
+    const dir = mkdtempSync(join(tmpdir(), "perch-upgrade-"));
+    writeFileSync(join(dir, "perch"), "the old perch");
+    const files: ReleaseFiles = { "perch-linux-x64": "the new perch" };
+    files.SHA256SUMS = sumsFor(files);
+    return { dir, files };
+  };
+
+  afterEach(() => {
+    delete process.env.PERCH_STALL_SECONDS;
+  });
+
+  test("a server that is busy once is asked again", async () => {
+    const { dir, files } = setUp();
+    const busyOnce = answering("perch-linux-x64", (time) =>
+      time === 1 ? new Response("busy", { status: 503 }) : new Response("the new perch"),
+    );
+    const done = await upgrade({ ...options(dir, files), fetch: busyOnce });
+    expect(done.already).toBe(false);
+    expect(readFileSync(join(dir, "perch"), "utf8")).toBe("the new perch");
+  }, 20_000);
+
+  test("one that has gone quiet is given up on, and nothing is left behind", async () => {
+    const { dir, files } = setUp();
+    process.env.PERCH_STALL_SECONDS = "0.2";
+    const quiet: FetchLike = (input, init) =>
+      input.endsWith("/perch-linux-x64")
+        ? Promise.resolve(
+            new Response(
+              new ReadableStream({
+                start(to) {
+                  to.enqueue(new Uint8Array(1_000));
+                  init?.signal?.addEventListener("abort", () => to.error(init.signal?.reason));
+                },
+              }),
+            ),
+          )
+        : fetch(input, init);
+    await expect(upgrade({ ...options(dir, files), fetch: quiet })).rejects.toThrow(
+      /could not download .*perch-linux-x64 \(it stalled\); nothing was installed/,
+    );
+    expect(readdirSync(dir)).toEqual(["perch"]);
+    expect(readFileSync(join(dir, "perch"), "utf8")).toBe("the old perch");
+  }, 20_000);
+});
+
+describe.skipIf(process.platform === "win32")(
+  "the new binary is tried before it is in place",
+  () => {
+    const attempt = async (binary: string) => {
+      const dir = mkdtempSync(join(tmpdir(), "perch-upgrade-"));
+      writeFileSync(join(dir, "perch"), "the old perch");
+      const files: ReleaseFiles = { "perch-linux-x64": binary };
+      files.SHA256SUMS = sumsFor(files);
+      const done = upgrade({
+        target: join(dir, "perch"),
+        platform: "linux",
+        arch: "x64",
+        version: "v0.1.0",
+        releases: serve("v0.2.0", files),
+        allowUnsigned: true,
+      });
+      return { dir, done };
+    };
+
+    test("one that runs and says it is this release replaces the old one, as executable", async () => {
+      const { dir, done } = await attempt("#!/bin/sh\necho 0.2.0\n");
+      expect((await done).already).toBe(false);
+      expect(statSync(join(dir, "perch")).mode & 0o777).toBe(0o755);
+      expect(readdirSync(dir)).toEqual(["perch"]);
+    });
+
+    test("one that does not start here, or is another version, leaves the old one", async () => {
+      for (const [binary, why] of [
+        ["#!/lib/ld-of-another-libc.so.1\n", "does not run on this machine; nothing was installed"],
+        ["#!/bin/sh\nexit 132\n", "does not run on this machine; nothing was installed"],
+        ["#!/bin/sh\necho 0.1.9\n", "says it is 0.1.9; nothing was installed"],
+      ] as const) {
+        const { dir, done } = await attempt(binary);
+        await expect(done).rejects.toThrow(why);
+        expect(readFileSync(join(dir, "perch"), "utf8")).toBe("the old perch");
+        expect(readdirSync(dir)).toEqual(["perch"]);
+      }
+    });
+  },
+);
 
 describe("a version newer than the newest release", () => {
   test("is not replaced by an older one unless that is asked for", async () => {
@@ -227,6 +337,7 @@ describe("a version newer than the newest release", () => {
       arch: "x64",
       version: "0.4.0-rc.1",
       releases: serve("v0.3.0", files),
+      ...text("0.3.0"),
     };
     expect(await upgrade(options)).toMatchObject({ already: true, to: "v0.3.0" });
     expect(readFileSync(target, "utf8")).toBe("the release candidate");
@@ -275,11 +386,45 @@ describe.skipIf(process.platform === "win32")("the signature over the checksums 
       releases: serve("v0.2.0", files),
       cosign: stubCosign(dir, 0),
       requireSignature: true,
+      versionOf: () => "0.2.0",
       log: (line) => lines.push(line),
     });
 
     expect(result.signature).toBe("verified");
     expect(lines.join("\n")).toContain("signed by the release workflow");
+    expect(readFileSync(target, "utf8")).toBe("the new perch");
+  });
+
+  test("with a cosign here, a signature that is not there or cannot be had stops the upgrade", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "perch-upgrade-"));
+    const target = join(dir, "perch");
+    writeFileSync(target, "the old perch");
+    const files: ReleaseFiles = { "perch-linux-x64": "the new perch" };
+    files.SHA256SUMS = sumsFor(files);
+    const options = {
+      target,
+      platform: "linux",
+      arch: "x64",
+      version: "v0.1.0",
+      cosign: stubCosign(dir, 0),
+      versionOf: () => "0.2.0",
+    };
+    const unsigned = { ...options, releases: serve("v0.2.0", { ...files }) };
+    await expect(upgrade(unsigned)).rejects.toThrow("published no signature over its SHA256SUMS");
+
+    files["SHA256SUMS.sig"] = "MEUCIQ...";
+    files["SHA256SUMS.pem"] = "-----BEGIN CERTIFICATE-----\n";
+    const listed = { ...options, releases: serve("v0.2.0", files) };
+    const gone = answering("SHA256SUMS.sig", () => new Response("no", { status: 404 }));
+    await expect(upgrade({ ...listed, fetch: gone })).rejects.toThrow("published no signature");
+    // Not an answer about the release, whatever was allowed.
+    const refused = answering("SHA256SUMS.pem", () => new Response("no", { status: 403 }));
+    await expect(upgrade({ ...listed, fetch: refused, allowUnsigned: true })).rejects.toThrow(
+      "could not download the signature over SHA256SUMS (HTTP 403)",
+    );
+    expect(readFileSync(target, "utf8")).toBe("the old perch");
+
+    expect((await upgrade({ ...unsigned, allowUnsigned: true })).signature).toBe("unsigned");
     expect(readFileSync(target, "utf8")).toBe("the new perch");
   });
 

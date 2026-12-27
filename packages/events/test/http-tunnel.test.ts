@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { decodeTunnelFrame, encodeTunnelFrame, type TunnelFrame } from "../src/http-tunnel.ts";
+import {
+  decodeTunnelFrame,
+  encodeTunnelFrame,
+  TUNNEL_BACKLOG,
+  TUNNEL_PIECE,
+  TUNNEL_WINDOW,
+  type TunnelFrame,
+  TunnelInflow,
+  TunnelOutflow,
+} from "../src/http-tunnel.ts";
 
 /**
  * Task 1.19 (spec §7.6 `http.open`): the tunnel's frames. A stream carries text, an HTTP body does
@@ -98,5 +107,67 @@ describe("the preview tunnel's frames", () => {
     ).toEqual({ kind: "head", status: 204, statusText: "", headers: [] });
     // A close with nothing in it still means closed, on the default code.
     expect(decodeTunnelFrame("c:{}")).toEqual({ kind: "close", code: 1000, reason: "" });
+  });
+});
+
+describe("a body goes as fast as it is taken (ADR-0209)", () => {
+  test("no more than a window is on the way, and what is taken makes room", async () => {
+    const out = new TunnelOutflow(TUNNEL_WINDOW);
+    let sent = 0;
+    const sending = (async () => {
+      for await (const piece of out.pieces(new Uint8Array(3 * TUNNEL_WINDOW))) {
+        expect(piece.byteLength).toBeLessThanOrEqual(TUNNEL_PIECE);
+        sent += piece.byteLength;
+      }
+    })();
+    await Bun.sleep(1);
+    expect(sent).toBe(TUNNEL_WINDOW);
+    out.taken(TUNNEL_PIECE);
+    await Bun.sleep(1);
+    expect(sent).toBe(TUNNEL_WINDOW + TUNNEL_PIECE);
+    // Nobody left to take the rest: whoever is sending is let go of.
+    out.close();
+    await sending;
+    expect(sent).toBe(TUNNEL_WINDOW + TUNNEL_PIECE);
+  });
+
+  test("with a side that names no window, all of it goes", async () => {
+    let sent = 0;
+    for await (const piece of new TunnelOutflow(undefined).pieces(
+      new Uint8Array(3 * TUNNEL_WINDOW),
+    )) {
+      sent += piece.byteLength;
+    }
+    expect(sent).toBe(3 * TUNNEL_WINDOW);
+  });
+
+  test("what arrives is acknowledged when it is read, not when it comes", async () => {
+    let acknowledged = 0;
+    const inflow = new TunnelInflow({ ack: (bytes) => (acknowledged += bytes), leave: () => {} });
+    for (let at = 0; at < TUNNEL_WINDOW; at += TUNNEL_PIECE)
+      inflow.push(new Uint8Array(TUNNEL_PIECE));
+    inflow.end();
+    await Bun.sleep(1);
+    expect(acknowledged).toBe(0);
+    expect((await new Response(inflow.body).arrayBuffer()).byteLength).toBe(TUNNEL_WINDOW);
+    expect(acknowledged).toBe(TUNNEL_WINDOW);
+    expect(roundTrip({ kind: "ack", bytes: TUNNEL_WINDOW })).toEqual({
+      kind: "ack",
+      bytes: TUNNEL_WINDOW,
+    });
+    expect(decodeTunnelFrame("a:-1")).toBeNull();
+  });
+
+  test("a body that broke off is an error, and one nobody holds back is ended", async () => {
+    const broken = new TunnelInflow({ ack: () => {}, leave: () => {} });
+    broken.push(new Uint8Array(3));
+    broken.fail(new Error("cut short"));
+    await expect(new Response(broken.body).arrayBuffer()).rejects.toThrow("cut short");
+
+    let left = 0;
+    const flood = new TunnelInflow({ ack: () => {}, leave: () => (left += 1) });
+    const piece = new Uint8Array(TUNNEL_BACKLOG / 4);
+    for (let i = 0; i < 6; i += 1) flood.push(piece);
+    expect(left).toBe(1);
   });
 });

@@ -1,12 +1,15 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { schema } from "@perch/db";
 import { FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
+import { usageIfAsked } from "./fixtures/usage.ts";
 
 /**
  * Task 3.19 (spec §5.7 "agent presence: busy/idle, 'working on' cards, agent org view"): the
@@ -64,6 +67,7 @@ beforeAll(async () => {
       const url = new URL(request.url);
       if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "stub-1" }] });
       if (!url.pathname.endsWith("/chat/completions")) return new Response("no", { status: 404 });
+      const body = await request.json();
       const stream = new ReadableStream<Uint8Array>({
         async start(controller) {
           const send = (payload: unknown) =>
@@ -85,7 +89,7 @@ beforeAll(async () => {
             created: 1,
             model: "stub-1",
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+            ...usageIfAsked(body, 10, 3),
           });
           controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           controller.close();
@@ -288,6 +292,9 @@ describe("agent presence (task 3.19)", () => {
     const bot = rows.find((one) => one.kind === "bot");
     expect(bot?.bot?.handle).toBe("scribe");
     expect(bot?.state).toBe("running");
+    // It leads to where the bot is answering, and every address to a page there is.
+    expect(bot?.url).toMatch(new RegExp(`^/[^/]+/home/${channel}\\?message=[0-9a-f-]{36}$`));
+    for (const { url } of rows) expect(url).toMatch(/^\/[^/]+\/(home|code)\/[^/]+\?\w+=/);
 
     // Oldest first: the one that has been going longest is the one to worry about.
     const started = rows.map((one) => one.title);
@@ -322,6 +329,20 @@ describe("agent presence (task 3.19)", () => {
     const stopped = runs.body.runs.find((one) => one.id === bot?.id);
     expect(stopped?.status).not.toBe("running");
     expect(String(stopped?.error ?? "")).toContain("stopped");
+    // In the room, what it had written stays, and does not pass for the whole of it.
+    const said = await booted.db.db
+      .select({ blocks: schema.messages.blocks })
+      .from(schema.messages)
+      .where(eq(schema.messages.authorId, bot?.bot?.id ?? ""));
+    expect(said).toMatchObject([{ blocks: [{ text: "working\n\n_stopped by a person._" }] }]);
+    // It had begun to answer, and what it had written by then is on the bill (ADR-0206).
+    const spent = await booted.db.db
+      .select()
+      .from(schema.usageEvents)
+      .where(eq(schema.usageEvents.botRunId, bot?.id ?? ""));
+    expect(spent).toHaveLength(1);
+    expect(spent[0]?.outputTokens).toBe(Math.ceil("working".length / 4));
+    expect(spent[0]?.inputTokens).toBeGreaterThan(0);
   }, 180_000);
 
   test("a stranger cannot see the floor, let alone stop anything", async () => {
@@ -336,5 +357,63 @@ describe("agent presence (task 3.19)", () => {
     ).toBe(404);
     // And the one still working is still working.
     expect((await agents()).some((one) => one.id === slowSession)).toBe(true);
+  }, 60_000);
+
+  test("stopping reaches a bot that is code, and one that has not come to its model yet", async () => {
+    const make = async (handle: string, tools: string[]) => {
+      const made = (await call(`/api/workspaces/${ws}/bots`, {
+        method: "POST",
+        json: {
+          handle,
+          name: handle,
+          visibility: "workspace",
+          spec: { triggers: [{ on: "mention" }], tools },
+        },
+      })) as { status: number; body: { id: string } };
+      expect(made.status).toBe(201);
+      await call(`/api/workspaces/${ws}/bots/${made.body.id}/install`, {
+        method: "POST",
+        json: { channel_id: channel },
+      });
+      return made.body.id;
+    };
+    const coded = await make("coded", ["wait_for_replies"]);
+    const code = `export default bot({
+      async onMessage(event, perch) {
+        await perch.wait_for_replies({ handles: ["scribe"] });
+        return "waited";
+      },
+    });`;
+    await booted.db.db.update(schema.bots).set({ code }).where(eq(schema.bots.id, coded));
+    const stuck = await make("stuck", []);
+    // Whatever it is that takes for ever before the model is asked: here, finding its brain.
+    const found = spyOn(booted.brains, "namedBy").mockImplementation(() => new Promise(() => {}));
+    try {
+      for (const [handle, id] of [
+        ["coded", coded],
+        ["stuck", stuck],
+      ] as const) {
+        await call(`/api/workspaces/${ws}/channels/${channel}/messages`, {
+          method: "POST",
+          json: { text: `<@${handle}> go` },
+        });
+        await until(async () => (await agents()).some((one) => one.bot?.handle === handle));
+        const row = (await agents()).find((one) => one.bot?.handle === handle);
+        const at = performance.now();
+        const stopped = await call(`/api/workspaces/${ws}/agents/bot/${row?.id}/stop`, {
+          method: "POST",
+        });
+        expect(stopped.body).toEqual({ stopped: true });
+        await until(async () => !(await agents()).some((one) => one.bot?.handle === handle), 3_000);
+        expect(performance.now() - at).toBeLessThan(2_000);
+        const [run] = await booted.db.db
+          .select()
+          .from(schema.botRuns)
+          .where(eq(schema.botRuns.botId, id));
+        expect(run).toMatchObject({ status: "error", error: "stopped by a person" });
+      }
+    } finally {
+      found.mockRestore();
+    }
   }, 60_000);
 });

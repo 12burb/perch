@@ -1,9 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { connect } from "node:net";
+import { Writable } from "node:stream";
+import { personalTopic } from "@perch/bus";
 import { schema } from "@perch/db";
-import { eq } from "drizzle-orm";
+import { eq, like } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { createLogger } from "../src/logging.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
+import { PresenceRegistry } from "../src/ws/presence.ts";
 
 /**
  * Task 0.10 (spec §7.2) against a real Bun.serve: subscribe with authorization, presence between two
@@ -13,6 +18,8 @@ import { bootTestApp } from "../src/testing.ts";
 let booted: Booted;
 let running: RunningServer;
 let base = "";
+/** What the api had to say for itself, warnings and worse. */
+const logged: string[] = [];
 
 type Envelope = {
   type: string;
@@ -113,7 +120,13 @@ class Client {
 }
 
 beforeAll(async () => {
-  booted = await bootTestApp();
+  const destination = new Writable({
+    write(chunk, _encoding, done) {
+      logged.push(String(chunk));
+      done();
+    },
+  });
+  booted = await bootTestApp({}, { log: createLogger({ level: "warn", destination }) });
   running = serve(booted, { port: 0, hostname: "127.0.0.1" });
   base = running.url;
 }, 60_000);
@@ -243,7 +256,9 @@ describe("/api/ws (task 0.10)", () => {
     const done = await again.next((e) => e.type === "subscribed" && e.payload.resumed === true);
     // Control envelopes (hello, subscribed, presence_snapshot) carry no dot; events do.
     const replayed = again.received.filter((e) => e.seq > lastSeen && e.type.includes("."));
-    const latest = booted.bus.seq(`ws:${nest}`);
+    // What the workspace hears and what only she does are one count to her (ADR-0220).
+    const hers = [`ws:${nest}`, personalTopic(nest, dawn.id)];
+    const latest = booted.bus.seq(hers);
     expect(replayed.map((e) => e.seq)).toEqual(
       Array.from({ length: latest - lastSeen }, (_, i) => lastSeen + 1 + i),
     );
@@ -260,7 +275,7 @@ describe("/api/ws (task 0.10)", () => {
     }
     again.send({ op: "resume", topic: `ws:${nest}`, after_seq: lastSeen });
     const resync = await again.next((e) => e.type === "resync");
-    expect(resync.payload.latest).toBe(booted.bus.seq(`ws:${nest}`));
+    expect(resync.payload.latest).toBe(booted.bus.seq(hers));
     expect(resync.payload.oldest).toBeGreaterThan(lastSeen + 1);
     await again.close();
   }, 30_000);
@@ -431,6 +446,247 @@ describe("/api/ws (task 0.10)", () => {
   }, 20_000);
 });
 
+describe("presence", () => {
+  test("a person is away once every tab of theirs is, and online while one is not", () => {
+    const presence = new PresenceRegistry();
+    const said = (tab: string, status: "online" | "away") => presence.set("w", "cy", tab, status);
+    expect(said("laptop", "online")).toEqual({ userId: "cy", status: "online" });
+    expect(said("phone", "online")).toBeNull();
+    expect(said("laptop", "away")).toBeNull();
+    expect(said("phone", "away")).toEqual({ userId: "cy", status: "away" });
+    expect(presence.snapshot("w")).toEqual([{ userId: "cy", status: "away" }]);
+    expect(said("phone", "online")).toEqual({ userId: "cy", status: "online" });
+    // The one that was looking closes: what is left of them is a tab nobody looks at.
+    expect(presence.leave("w", "cy", "phone")).toEqual({ userId: "cy", status: "away" });
+    expect(presence.leave("w", "cy", "laptop")).toEqual({ userId: "cy", status: "offline" });
+    expect(presence.leave("w", "cy", "laptop")).toBeNull();
+    expect(presence.snapshot("w")).toEqual([]);
+  });
+});
+
+/** Who may read a thing decides who hears of it (ADR-0220). */
+describe("what a socket hears of a workspace", () => {
+  type Person = { cookie: string; id: string };
+  let ada: Person;
+  let bo: Person;
+  let cy: Person;
+  let ws = "";
+
+  const call = (path: string, who: Person, method: string, json?: unknown) =>
+    fetch(`${base}/api/workspaces/${ws}${path}`, {
+      method,
+      headers: { cookie: who.cookie, "content-type": "application/json", origin: base },
+      ...(json === undefined ? {} : { body: JSON.stringify(json) }),
+    });
+  const made = async (path: string, who: Person, json: unknown) => {
+    const res = await call(path, who, "POST", json);
+    expect([200, 201]).toContain(res.status);
+    return (await res.json()) as { id: string };
+  };
+  const listen = async (who: Person) => {
+    const client = await Client.connect(who.cookie);
+    client.send({ op: "subscribe", topics: [`ws:${ws}`] });
+    const { seq } = await client.next((e) => e.type === "subscribed");
+    return { client, seq };
+  };
+  /** Everything that was sent to a socket up to now. */
+  const all = async (client: Client) => {
+    client.send({ op: "ping" });
+    await client.next((e) => e.type === "pong");
+    return client.received.filter((e) => e.type.includes("."));
+  };
+  const types = (events: Envelope[]) =>
+    events.map((e) => e.type).filter((type) => type !== "audit.logged");
+
+  beforeAll(async () => {
+    ada = await signUp("Ada", "ada-hears@example.test");
+    bo = await signUp("Bo", "bo-hears@example.test");
+    cy = await signUp("Cy", "cy-hears@example.test");
+    ws = (
+      await rest<{ id: string }>("/api/workspaces", ada.cookie, {
+        method: "POST",
+        json: { name: "Hears" },
+      })
+    ).id;
+    await booted.db.db.insert(schema.memberships).values([
+      { workspaceId: ws, userId: bo.id, role: "member" },
+      { workspaceId: ws, userId: cy.id, role: "member" },
+    ]);
+  });
+
+  test("a DM is heard by the two in it, on every device, and by nobody else", async () => {
+    const [laptop, phone, bos, cys] = [
+      await listen(ada),
+      await listen(ada),
+      await listen(bo),
+      await listen(cy),
+    ];
+    const dm = await made("/channels", ada, { type: "dm", members: [bo.id] });
+    const said = await made(`/channels/${dm.id}/messages`, ada, { text: "between us" });
+    const react = await call(`/messages/${said.id}/reactions`, bo, "POST", { emoji: "🔥" });
+    expect(react.ok).toBe(true);
+    const read = await call(`/channels/${dm.id}/read`, bo, "POST", { message_id: said.id });
+    expect(read.ok).toBe(true);
+    const thread = `/channels/${dm.id}/messages`;
+    await made(thread, bo, { text: "and here", thread_root_id: said.id });
+
+    const both = ["channel.created", "message.created", "reaction.added", "message.created"];
+    for (const { client, seq } of [laptop, phone]) {
+      const heard = await all(client);
+      expect(types(heard)).toEqual(both);
+      // Which topic it came on is not the page's to know: what listened to the workspace still does.
+      expect(new Set(heard.map((e) => e.topic))).toEqual(new Set([`ws:${ws}`]));
+      expect(heard.map((e) => e.seq)).toEqual(heard.map((_, i) => seq + 1 + i));
+    }
+    // What he has read is told to his own devices alone.
+    expect(types(await all(bos.client))).toEqual([
+      ...both.slice(0, 3),
+      "read_state.updated",
+      "message.created",
+    ]);
+    expect(await all(cys.client)).toEqual([]);
+
+    // Neither does the count say that there was something, nor does asking for what was missed.
+    const topic = `ws:${ws}`;
+    cys.client.send({ op: "resume", topic, after_seq: cys.seq });
+    const nothing = await cys.client.next((e) => e.payload.resumed === true);
+    expect(nothing).toMatchObject({ seq: cys.seq, payload: { replayed: 0 } });
+    bos.client.received.length = 0;
+    bos.client.send({ op: "resume", topic, after_seq: bos.seq });
+    await bos.client.next((e) => e.payload.resumed === true);
+    expect(types(await all(bos.client))).toHaveLength(5);
+    // The names Perch uses for what one person hears are not topics anybody can ask for.
+    cys.client.send({ op: "subscribe", topics: [personalTopic(ws, ada.id)] });
+    expect((await cys.client.next((e) => e.type === "error")).payload.code).toBe("validation");
+    for (const one of [laptop, phone, bos, cys]) await one.client.close();
+  }, 20_000);
+
+  test("a private channel is heard of by who is let in, and by who is taken out", async () => {
+    const [bos, cys] = [await listen(bo), await listen(cy)];
+    const room = await made("/channels", ada, { type: "private", name: "plans" });
+    expect(types(await all(bos.client))).toEqual([]);
+    const added = await call(`/channels/${room.id}/members`, ada, "POST", { user_id: bo.id });
+    expect(added.ok).toBe(true);
+    await made(`/channels/${room.id}/messages`, ada, { text: "welcome" });
+    const removed = await call(`/channels/${room.id}/members/${bo.id}`, ada, "DELETE");
+    expect(removed.status).toBe(204);
+    await made(`/channels/${room.id}/messages`, ada, { text: "he is gone" });
+    expect(types(await all(bos.client))).toEqual([
+      "channel.updated",
+      "message.created",
+      "channel.updated",
+    ]);
+    expect(await all(cys.client)).toEqual([]);
+
+    // A public one is everybody's, as it was.
+    const open = await made("/channels", ada, { type: "public", name: "open" });
+    await made(`/channels/${open.id}/messages`, ada, { text: "hello" });
+    expect(types(await all(cys.client))).toEqual(["channel.created", "message.created"]);
+    for (const one of [bos, cys]) await one.client.close();
+  }, 20_000);
+
+  test("what bots do in a private room is told there too", async () => {
+    const room = await made("/channels", ada, { type: "private", name: "bots" });
+    const said = await made(`/channels/${room.id}/messages`, ada, { text: "go" });
+    const [adas, cys] = [await listen(ada), await listen(cy)];
+    const about = { workspaceId: ws, threadRootId: said.id };
+    await booted.bus.publish("thread.facts_updated", { ...about, key: "plan" });
+    await booted.bus.publish("bot.chain_breaker", { ...about, chainId: said.id, reason: "spent" });
+    await booted.bus.publish("bot.installed", {
+      workspaceId: ws,
+      channelId: room.id,
+      botId: Bun.randomUUIDv7(),
+    });
+    expect(types(await all(adas.client))).toEqual([
+      "thread.facts_updated",
+      "bot.chain_breaker",
+      "bot.installed",
+    ]);
+    expect(await all(cys.client)).toEqual([]);
+    for (const one of [adas, cys]) await one.client.close();
+  }, 20_000);
+
+  test("the audit log's own event goes to those who may read the log", async () => {
+    const [adas, bos] = [await listen(ada), await listen(bo)];
+    expect((await call("/audit", bo, "GET")).status).toBe(403);
+    expect((await call("", ada, "PATCH", { name: "Heard" })).status).toBe(200);
+    const logged = (await all(adas.client)).filter((e) => e.type === "audit.logged");
+    expect(logged.map((e) => e.payload.action)).toEqual(["workspace.updated"]);
+    expect((await all(bos.client)).map((e) => e.type)).toEqual(["workspace.updated"]);
+    for (const one of [adas, bos]) await one.client.close();
+  }, 20_000);
+
+  test("an api that restarted and has said more since than a client had heard is a gap", async () => {
+    // What a client had from an api that had just begun to count: seqs of an earlier life.
+    const { client } = await listen(ada);
+    for (let i = 0; i < 3; i++) await call("", ada, "PATCH", { name: `N${i}` });
+    client.send({ op: "resume", topic: `ws:${ws}`, after_seq: 2 });
+    expect((await client.next((e) => e.type === "resync")).payload.oldest).toBeGreaterThan(3);
+    await client.close();
+  }, 20_000);
+
+  test("a client that cannot take all it missed is hung up on once, whatever was still to be sent", async () => {
+    const { client, seq } = await listen(ada);
+    const changes = ["x".repeat(500_000)];
+    for (let i = 0; i < 60; i++) {
+      await booted.bus.publish("workspace.updated", { workspaceId: ws, changes });
+      await client.next((e) => e.type === "workspace.updated");
+    }
+    const closed = new Promise((resolve) => client.socket.addEventListener("close", resolve));
+    const slow = () => logged.filter((line) => line.includes("reads too slowly")).length;
+    const before = slow();
+    // Thirty megabytes in one go, which is more than a socket may have waiting.
+    client.send({ op: "resume", topic: `ws:${ws}`, after_seq: seq });
+    await closed;
+    expect(slow() - before).toBe(1);
+  }, 30_000);
+
+  test("a client that stops reading is hung up on, not left with a hole", async () => {
+    // A client of our own, since a WebSocket cannot be told to stop reading.
+    const { hostname, port } = new URL(base);
+    const token = await rest<{ token: string }>("/api/me/tokens", ada.cookie, {
+      method: "POST",
+      json: { name: "slow", scopes: ["read"] },
+    });
+    const before = booted.ws.size;
+    let ended = false;
+    const socket = connect(Number(port), hostname);
+    socket.on("close", () => {
+      ended = true;
+    });
+    socket.on("error", () => {});
+    socket.write(
+      [
+        "GET /api/ws HTTP/1.1",
+        `Host: ${hostname}:${port}`,
+        `Authorization: Bearer ${token.token}`,
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        "Sec-WebSocket-Version: 13",
+        `Sec-WebSocket-Key: ${Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64")}`,
+        "\r\n",
+      ].join("\r\n"),
+    );
+    await new Promise((resolve) => socket.once("data", resolve));
+    const op = Buffer.from(JSON.stringify({ op: "subscribe", topics: [`ws:${ws}`] }));
+    // Masked with zeroes, which leaves the bytes as they are.
+    socket.write(Buffer.concat([Buffer.from([0x81, 0x80 | op.length, 0, 0, 0, 0]), op]));
+    await Bun.sleep(300);
+    expect(booted.ws.size).toBe(before + 1);
+    socket.pause();
+    const changes = ["x".repeat(500_000)];
+    for (let i = 0; i < 200 && booted.ws.size > before; i++) {
+      await booted.bus.publish("workspace.updated", { workspaceId: ws, changes });
+      await Bun.sleep(1);
+    }
+    expect(booted.ws.size).toBe(before);
+    socket.resume();
+    for (let i = 0; i < 100 && !ended; i++) await Bun.sleep(50);
+    expect(ended).toBe(true);
+    socket.destroy();
+  }, 30_000);
+});
+
 /** A socket lasts no longer than the credential that opened it (ADR-0199). */
 describe("the end of a credential", () => {
   let ada: { cookie: string; id: string };
@@ -533,12 +789,45 @@ describe("the end of a credential", () => {
     // That was every session of hers, the one this suite signed up with included.
     ada = { ...ada, cookie: await signIn("ada-ends@example.test") };
 
-    // The cookie itself still reads as signed in for a few minutes (better-auth keeps the session
-    // in it), so a socket asks the session's row before it opens.
+    // The cookie still has the session in it, and is not believed: a socket asks the session's row
+    // before it opens.
     const res = await fetch(`${base}/api/ws`, {
       headers: { cookie: laptop, upgrade: "websocket", connection: "upgrade" },
     });
     expect(res.status).toBe(403);
+  }, 30_000);
+
+  test("a new password closes the sockets of every other session", async () => {
+    const email = "cleo-ends@example.test";
+    const cleo = await signUp("Cleo", email);
+    await booted.db.db
+      .insert(schema.memberships)
+      .values({ workspaceId: ws, userId: cleo.id, role: "member" });
+    const [lost, here] = [await signIn(email), await signIn(email)];
+    const [lostSocket, bos] = [
+      await listening({ cookie: lost }),
+      await listening({ cookie: bo.cookie }),
+    ];
+    const changed = await auth("change-password", here, {
+      currentPassword: "correct horse battery staple",
+      newPassword: "another good password",
+    });
+    expect(changed.status).toBe(200);
+    expect(await lostSocket.within(1_000)).toBe(1008);
+
+    // The browser it was changed in goes on with the session it was given for it, until a reset.
+    const kept = await listening({ cookie: cookiesFrom(changed) });
+    await auth("request-password-reset", "", { email });
+    const [asked] = await booted.db.db
+      .select()
+      .from(schema.authVerification)
+      .where(like(schema.authVerification.identifier, "reset-password:%"));
+    const token = asked?.identifier.replace("reset-password:", "");
+    const reset = await auth("reset-password", "", { token, newPassword: "a third password" });
+    expect(reset.status).toBe(200);
+    expect(await kept.within(1_000)).toBe(1008);
+    expect(await bos.within(100)).toBeUndefined();
+    await bos.client.close();
   }, 30_000);
 
   test("signing out everywhere closes every socket at once, however many old sessions there are", async () => {

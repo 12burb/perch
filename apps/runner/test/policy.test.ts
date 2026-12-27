@@ -43,8 +43,72 @@ describe("runner policy (task 1.5)", () => {
     }
   });
 
+  test("a second line, an option in between and a flag in a bundle are the same commands", () => {
+    for (const command of [
+      "cd build\nrm -rf /",
+      "cd build\r\n  rm -rf /",
+      "true;rm -rf /;true",
+      "FOO=1 rm -rf ~/",
+      'rm -rf "$HOME"',
+      "rm -rf dist /",
+      "sudo -E shutdown now",
+      "git -C . push --force",
+      "git -c user.name=x --no-pager push origin main -f",
+      "git push \\\n  --force origin main",
+      "git push -uf origin x",
+      "git push -qd origin x",
+      "git push origin :main",
+      "git push origin ':main'",
+      "git push --mirror",
+      "git push git --force",
+      "git push --force-if-includes --force-with-lease=main origin main",
+      "git push --force;echo done",
+      "git status\ngit push --force",
+      "pnpm -r publish",
+      "pnpm --filter ./packages/a publish",
+      "npm --workspace=a publish",
+      "yarn workspace a publish",
+      "cargo +nightly publish",
+      "docker image push x",
+      "docker --context there push x",
+      "docker compose push",
+    ]) {
+      expect(exec(command).allow, command).toBe(false);
+    }
+  });
+
+  test("and a long line with much of it is answered at once", () => {
+    const before = performance.now();
+    for (const part of [
+      "git -a b ",
+      "git +x +y ",
+      "git push 'a' \"b\" ",
+      "rm a ",
+      "sudo -x a=1 ",
+      "\n\n\n\n\n",
+    ]) {
+      exec(part.repeat(4_000));
+    }
+    expect(performance.now() - before).toBeLessThan(5_000);
+  });
+
   test("allows everyday commands", () => {
     for (const command of [
+      "git push origin main",
+      "git push -u origin fix/deps && rm -rf ./dist",
+      "git push --follow-tags --dry-run origin main",
+      'git push origin main && echo ":rocket:"',
+      "git stash push -f",
+      "npm install\nnpm run build\nrm -rf dist",
+      "rm -rf dist\ncp -r build .",
+      "rm -f a.log\r\ncd ..\r\nls /",
+      "rm -rf dist # not all of .",
+      "npm --silent run publish",
+      "pnpm -r run publish:check",
+      "npm -v\npublish --help",
+      "npm --version && node scripts/publish.js",
+      "docker compose up -d",
+      "rm -f .env.local ./tmp/a",
       "rm -rf node_modules",
       "rm -rf dist/ .turbo",
       "git push origin feature/x",

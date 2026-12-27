@@ -4,12 +4,41 @@
  * and a page cannot slip when two messages land in the same instant.
  */
 import type { Db, Message, MessageBlock, MessageEdit } from "@perch/db";
-import { schema } from "@perch/db";
-import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
+import { newId, schema } from "@perch/db";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  notInArray,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
+import { fileIdsIn, releaseFiles } from "./files.ts";
 import { storable } from "./storable.ts";
 
-const { messages, messageEdits, messageReactions, pins, bookmarks, readState, users, bots } =
-  schema;
+const {
+  messages,
+  channelMembers,
+  messageEdits,
+  messageMentions,
+  messageReactions,
+  pins,
+  bookmarks,
+  readState,
+  threadReads,
+  users,
+  bots,
+} = schema;
+
+/** What the channel itself shows: everything but the replies that are in their thread alone. */
+const inTheFlow = or(isNull(messages.threadRootId), messages.inChannel);
 
 /** One emoji on one message: how many put it there, and whether the caller is one of them. */
 export type ReactionSummary = { emoji: string; count: number; mine: boolean };
@@ -30,6 +59,8 @@ type ListOptions = {
   limit?: number | undefined;
   /** A thread's replies rather than the channel's own messages. */
   threadRootId?: string | undefined;
+  /** Just these messages of the channel, replies included: what an event said has changed. */
+  ids?: string[] | undefined;
 };
 
 function decorate(
@@ -54,27 +85,19 @@ function decorate(
   }));
 }
 
-/**
- * A page of a channel, oldest first. Without `threadRootId` this is the channel itself: replies
- * live in their thread and are not repeated in the main flow (spec §5.2).
- */
-export async function listMessages(
-  db: Db,
-  channelId: string,
-  userId: string,
-  options: ListOptions = {},
-): Promise<MessageRow[]> {
-  const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
-  const where = [eq(messages.channelId, channelId)];
-  if (options.threadRootId) where.push(eq(messages.threadRootId, options.threadRootId));
-  else where.push(isNull(messages.threadRootId));
+/** The largest page a route gives. One row more can be read, which is how a page knows there is more. */
+export const MAX_PAGE = 200;
+
+/** One page's rows, unread, so that a test can ask how the database goes about it. */
+export function messagePage(db: Db, channelId: string, options: ListOptions = {}) {
+  const limit = Math.min(Math.max(options.limit ?? 50, options.ids?.length ?? 1), MAX_PAGE + 1);
+  const where: (SQL | undefined)[] = [eq(messages.channelId, channelId)];
+  if (options.ids) where.push(inArray(messages.id, options.ids));
+  else if (options.threadRootId) where.push(eq(messages.threadRootId, options.threadRootId));
+  else where.push(inTheFlow);
   if (options.before) where.push(lt(messages.id, options.before));
   if (options.after) where.push(gt(messages.id, options.after));
-
-  // `before` reads backwards from the newest, which is what scrolling up asks for; the page is
-  // turned around again so a caller always gets oldest first.
-  const backwards = Boolean(options.before) || !options.after;
-  const rows = await db
+  return db
     .select({
       message: messages,
       name: users.name,
@@ -86,9 +109,28 @@ export async function listMessages(
     .leftJoin(users, and(eq(messages.authorType, "user"), eq(messages.authorId, users.id)))
     .leftJoin(bots, and(eq(messages.authorType, "bot"), eq(messages.authorId, bots.id)))
     .where(and(...where))
-    .orderBy(backwards ? desc(messages.id) : asc(messages.id))
+    .orderBy(readsBackwards(options) ? desc(messages.id) : asc(messages.id))
     .limit(limit);
-  const page = backwards ? rows.reverse() : rows;
+}
+
+/** `before` reads backwards from the newest, which is what scrolling up asks for. */
+function readsBackwards(options: ListOptions): boolean {
+  return Boolean(options.before) || !options.after;
+}
+
+/**
+ * A page of a channel, oldest first. Without `threadRootId` this is the channel itself: replies
+ * live in their thread, and in the flow only when their author sent them there too (spec §5.2).
+ */
+export async function listMessages(
+  db: Db,
+  channelId: string,
+  userId: string,
+  options: ListOptions = {},
+): Promise<MessageRow[]> {
+  const rows = await messagePage(db, channelId, options);
+  // The page is turned around again, so a caller always gets oldest first.
+  const page = readsBackwards(options) ? rows.reverse() : rows;
   const ids = page.map((row) => row.message.id);
   return decorate(
     page,
@@ -216,6 +258,52 @@ export async function getMessageRow(
   return decorated ?? null;
 }
 
+/**
+ * How much of a message's id its author's client made: the last two groups, which are random in a
+ * UUIDv7. The rest is the api's own time, so ids still sort by when a message was stored
+ * (ADR-0208).
+ */
+const CLIENT_PART = 17;
+const clientPart = (id: string) => id.slice(-CLIENT_PART).toLowerCase();
+
+/** How far ahead a client's clock may be for a message it sends again days later to be recognized. */
+const CLOCK_SLACK_MS = 24 * 3600 * 1000;
+
+/** When a UUIDv7 was made, by the clock of whoever made it. */
+function madeAt(uuidv7: string): number {
+  return Number.parseInt(uuidv7.slice(0, 8) + uuidv7.slice(9, 13), 16);
+}
+
+/**
+ * The message this client id was already stored as, if it was. Asked inside the transaction that
+ * would insert it, and one at a time per client id: of two requests for one message the second waits
+ * for the first, and finds what it wrote.
+ */
+export async function alreadySent(
+  tx: Db,
+  input: { channelId: string; userId: string; clientId: string },
+): Promise<Message | null> {
+  const lock = `message:${input.channelId}:${input.userId}:${clientPart(input.clientId)}`;
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lock}, 0))`);
+  // No further back than the client made the id, which is what keeps this a look at one channel's
+  // latest messages (messages_channel_created_idx).
+  const since = new Date(Math.min(Date.now(), madeAt(input.clientId)) - CLOCK_SLACK_MS);
+  const [row] = await tx
+    .select()
+    .from(messages)
+    .where(
+      and(
+        eq(messages.channelId, input.channelId),
+        gt(messages.createdAt, since),
+        eq(messages.authorType, "user"),
+        eq(messages.authorId, input.userId),
+        sql`right(${messages.id}::text, ${CLIENT_PART}::int) = ${clientPart(input.clientId)}`,
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 export async function insertMessage(
   db: Db,
   values: {
@@ -225,11 +313,20 @@ export async function insertMessage(
     authorType: "user" | "bot" | "system";
     authorId: string;
     blocks: MessageBlock[];
+    /** A reply that goes to the channel as well. */
+    inChannel?: boolean | undefined;
+    /** The id its author's client gave it before it was sent: see `alreadySent`. */
+    clientId?: string | undefined;
   },
 ): Promise<Message> {
+  const { clientId, ...rest } = values;
   const [row] = await db
     .insert(messages)
-    .values({ ...values, blocks: storable(values.blocks) })
+    .values({
+      ...rest,
+      blocks: storable(values.blocks),
+      ...(clientId ? { id: `${newId().slice(0, -CLIENT_PART)}${clientPart(clientId)}` } : {}),
+    })
     .returning();
   if (!row) throw new Error("message insert returned no row");
   // A thread's root carries the count the channel shows beside it.
@@ -273,6 +370,16 @@ export async function updateMessageBlocks(
   return row ?? null;
 }
 
+/** A message as it is now, which nobody else changes until this transaction ends; null once deleted. */
+export async function lockMessage(tx: Db, messageId: string): Promise<Message | null> {
+  const [row] = await tx
+    .select()
+    .from(messages)
+    .where(and(eq(messages.id, messageId), isNull(messages.deletedAt)))
+    .for("update");
+  return row ?? null;
+}
+
 /**
  * Blocks rewritten from the row as it is now, not as some caller read it earlier. The row is
  * locked for the length of the change, so two edits each record the version before their own, and
@@ -289,11 +396,7 @@ export async function rewriteMessageBlocks(
 ): Promise<Message | null> {
   const keepHistory = editedBy.history !== false;
   return db.transaction(async (tx) => {
-    const [current] = await tx
-      .select()
-      .from(messages)
-      .where(and(eq(messages.id, messageId), isNull(messages.deletedAt)))
-      .for("update");
+    const current = await lockMessage(tx, messageId);
     if (!current) return null;
     const blocks = storable(change(current));
     if (keepHistory) {
@@ -310,8 +413,69 @@ export async function rewriteMessageBlocks(
       .set({ blocks, ...(keepHistory ? { editedAt: now } : {}), updatedAt: now })
       .where(eq(messages.id, messageId))
       .returning();
+    // A file it had and has no longer goes, unless another message has it.
+    const kept = fileIdsIn([{ blocks }]);
+    await releaseFiles(
+      tx,
+      fileIdsIn([current]).filter((id) => !kept.includes(id)),
+    );
     return row ?? null;
   });
+}
+
+/** Where a bot's question is: in what thread it was asked, when it was asked in one, and its block. */
+export type CardAt = {
+  channelId: string;
+  threadRootId: string | null;
+  botId: string;
+  blockId: string;
+};
+
+/** The message a bot asked that in. */
+export async function findCard(db: Db, at: CardAt): Promise<Message | null> {
+  const asks = sql.param(JSON.stringify([{ id: at.blockId }]));
+  const [row] = await db
+    .select()
+    .from(messages)
+    .where(
+      and(
+        eq(messages.channelId, at.channelId),
+        eq(messages.authorType, "bot"),
+        eq(messages.authorId, at.botId),
+        at.threadRootId ? eq(messages.threadRootId, at.threadRootId) : undefined,
+        isNull(messages.deletedAt),
+        sql`${messages.blocks} @> ${asks}::jsonb`,
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
+/** The questions a bot has open in a thread under one action, whose block's id begins with `blockId`. */
+export async function openCards(db: Db, at: CardAt & { action: string }): Promise<string[]> {
+  const asks = sql.param(JSON.stringify([{ type: "approve_deny", action: at.action }]));
+  const rows = await db
+    .select({ blocks: messages.blocks })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.channelId, at.channelId),
+        eq(messages.authorType, "bot"),
+        eq(messages.authorId, at.botId),
+        at.threadRootId ? eq(messages.threadRootId, at.threadRootId) : undefined,
+        isNull(messages.deletedAt),
+        sql`${messages.blocks} @> ${asks}::jsonb`,
+      ),
+    )
+    .orderBy(desc(messages.createdAt))
+    .limit(50);
+  return rows
+    .flatMap((row) => row.blocks)
+    .flatMap((block) =>
+      block.type === "approve_deny" && !block.state && block.id?.startsWith(at.blockId)
+        ? [block.id]
+        : [],
+    );
 }
 
 export async function listEdits(db: Db, messageId: string): Promise<MessageEdit[]> {
@@ -324,8 +488,8 @@ export async function listEdits(db: Db, messageId: string): Promise<MessageEdit[
 
 /**
  * Deleting leaves the row: a thread keeps its shape and a reply count stays honest. What the
- * message said goes with it — its blocks and every earlier version in its history — so a delete is
- * one, however many people pressed it at once.
+ * message said goes with it — its blocks, every earlier version in its history, and the files no
+ * other message has — so a delete is one, however many people pressed it at once.
  *
  * Null when it was already gone: the second of two deletes changes nothing, and takes nothing off
  * the thread's count.
@@ -333,12 +497,16 @@ export async function listEdits(db: Db, messageId: string): Promise<MessageEdit[
 export async function softDeleteMessage(db: Db, message: Message): Promise<Message | null> {
   return db.transaction(async (tx) => {
     const now = new Date();
+    // The row as it is now, not as the caller read it: an edit may have changed its files since.
+    const current = await lockMessage(tx, message.id);
+    if (!current) return null;
     const [row] = await tx
       .update(messages)
       .set({ deletedAt: now, blocks: [], updatedAt: now })
-      .where(and(eq(messages.id, message.id), isNull(messages.deletedAt)))
+      .where(eq(messages.id, message.id))
       .returning();
     if (!row) return null;
+    await releaseFiles(tx, fileIdsIn([current]));
     await tx.delete(messageEdits).where(eq(messageEdits.messageId, row.id));
     if (row.threadRootId) {
       await tx
@@ -470,50 +638,160 @@ export async function listBookmarks(db: Db, query: BookmarkQuery): Promise<Messa
   );
 }
 
-/** Where somebody has read up to, and how many of the unread ones named them. */
+/**
+ * Where somebody has read a channel up to. It only goes forward: a tab that was left open somewhere
+ * else has not unread anything. Whether it did move is the answer.
+ */
 export async function markRead(
   db: Db,
-  values: { userId: string; channelId: string; lastReadMessageId: string; mentionCount?: number },
-): Promise<void> {
-  await db
+  values: { userId: string; channelId: string; lastReadMessageId: string },
+): Promise<boolean> {
+  const { lastReadMessageId } = values;
+  const rows = await db
     .insert(readState)
-    .values({
-      userId: values.userId,
-      channelId: values.channelId,
-      lastReadMessageId: values.lastReadMessageId,
-      mentionCount: values.mentionCount ?? 0,
-    })
+    .values(values)
     .onConflictDoUpdate({
       target: [readState.userId, readState.channelId],
-      set: {
-        lastReadMessageId: values.lastReadMessageId,
-        mentionCount: values.mentionCount ?? 0,
-        updatedAt: new Date(),
-      },
-    });
+      set: { lastReadMessageId, updatedAt: new Date() },
+      setWhere: or(
+        isNull(readState.lastReadMessageId),
+        lt(readState.lastReadMessageId, lastReadMessageId),
+      ),
+    })
+    .returning({ id: readState.id });
+  return rows.length > 0;
 }
 
-/** One more message naming somebody, for everybody the message named. */
-export async function addMentions(db: Db, channelId: string, userIds: string[]): Promise<void> {
-  for (const userId of userIds) {
-    await db
-      .insert(readState)
-      .values({ userId, channelId, mentionCount: 1 })
-      .onConflictDoUpdate({
-        target: [readState.userId, readState.channelId],
-        set: { mentionCount: sql`${readState.mentionCount} + 1`, updatedAt: new Date() },
-      });
-  }
-}
-
-/** The people a workspace has, for resolving `<@handle>` and for the composer's autocomplete. */
-export async function usersByHandle(
+/** Where somebody has read one thread up to; it only goes forward as well. */
+export async function markThreadRead(
   db: Db,
+  values: { userId: string; threadRootId: string; lastReadMessageId: string },
+): Promise<boolean> {
+  const { lastReadMessageId } = values;
+  const rows = await db
+    .insert(threadReads)
+    .values(values)
+    .onConflictDoUpdate({
+      target: [threadReads.userId, threadReads.threadRootId],
+      set: { lastReadMessageId, updatedAt: new Date() },
+      setWhere: lt(threadReads.lastReadMessageId, lastReadMessageId),
+    })
+    .returning({ id: threadReads.id });
+  return rows.length > 0;
+}
+
+/** Whether somebody has read a thread as far as this message. */
+export async function hasReadThread(
+  db: Db,
+  input: { userId: string; threadRootId: string; messageId: string },
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: threadReads.id })
+    .from(threadReads)
+    .where(
+      and(
+        eq(threadReads.userId, input.userId),
+        eq(threadReads.threadRootId, input.threadRootId),
+        gte(threadReads.lastReadMessageId, input.messageId),
+      ),
+    );
+  return row !== undefined;
+}
+
+/**
+ * The last message of a channel: of all there is in it, or of what the channel itself shows. Last is
+ * the highest id, as everywhere; the index is by time, which two messages of one moment may share.
+ */
+export async function newestId(
+  db: Db,
+  channelId: string,
+  of: "all" | "flow",
+): Promise<string | null> {
+  const rows = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(and(eq(messages.channelId, channelId), of === "flow" ? inTheFlow : undefined))
+    .orderBy(desc(messages.createdAt))
+    .limit(20);
+  return rows.reduce<string | null>((last, { id }) => (last && last > id ? last : id), null);
+}
+
+/** The people who are in a thread: whoever started it, and whoever has said something in it. */
+export async function peopleInThread(db: Db, rootId: string): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ id: messages.authorId })
+    .from(messages)
+    .where(
+      and(
+        or(eq(messages.id, rootId), eq(messages.threadRootId, rootId)),
+        eq(messages.authorType, "user"),
+        isNull(messages.deletedAt),
+      ),
+    );
+  return rows.map((row) => row.id);
+}
+
+/** Who these handles are, of the people in a channel: a name typed in a room is somebody's there. */
+export async function membersByHandle(
+  db: Db,
+  channelId: string,
   handles: string[],
-): Promise<{ id: string; handle: string; name: string }[]> {
+): Promise<string[]> {
   if (handles.length === 0) return [];
-  return db
-    .select({ id: users.id, handle: users.handle, name: users.name })
+  const rows = await db
+    .select({ id: users.id })
     .from(users)
-    .where(inArray(users.handle, handles));
+    .innerJoin(
+      channelMembers,
+      and(eq(channelMembers.memberType, "user"), eq(channelMembers.memberId, users.id)),
+    )
+    .where(and(inArray(users.handle, handles), eq(channelMembers.channelId, channelId)));
+  return rows.map((row) => row.id);
+}
+
+/** Whom a change to a message named that it had not, and whom it names no more; only what there is. */
+export type MentionChanges = { named?: string[]; unnamed?: string[] };
+
+/** Whom a message names now; the answer is what that changed. */
+export async function setMentions(
+  db: Db,
+  message: Pick<Message, "id" | "channelId">,
+  userIds: string[],
+): Promise<MentionChanges> {
+  const { id: messageId, channelId } = message;
+  const gone = await db
+    .delete(messageMentions)
+    .where(
+      and(
+        eq(messageMentions.messageId, messageId),
+        userIds.length > 0 ? notInArray(messageMentions.userId, userIds) : undefined,
+      ),
+    )
+    .returning({ userId: messageMentions.userId });
+  const added = userIds.length
+    ? await db
+        .insert(messageMentions)
+        .values(userIds.map((userId) => ({ messageId, channelId, userId })))
+        .onConflictDoNothing()
+        .returning({ userId: messageMentions.userId })
+    : [];
+  return {
+    ...(added.length > 0 ? { named: added.map((row) => row.userId) } : {}),
+    ...(gone.length > 0 ? { unnamed: gone.map((row) => row.userId) } : {}),
+  };
+}
+
+/** Who said something, by the name everybody knows them by; Perch itself for one of its cards. */
+export async function authorNameOf(
+  db: Db,
+  message: Pick<Message, "authorType" | "authorId">,
+): Promise<string> {
+  if (message.authorType === "system") return "Perch";
+  const from = message.authorType === "bot" ? bots : users;
+  const [row] = await db
+    .select({ name: from.name })
+    .from(from)
+    .where(eq(from.id, message.authorId))
+    .limit(1);
+  return row?.name ?? (message.authorType === "bot" ? "A bot" : "Someone");
 }

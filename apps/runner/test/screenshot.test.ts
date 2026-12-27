@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   browserCandidates,
   collect,
@@ -155,6 +155,42 @@ describe.skipIf(!browser)("visiting a page (task 3.21)", () => {
       page.stop(true);
     }
   }, 120_000);
+
+  test("a page that did not open is a failure, and so is a request nobody answered", async () => {
+    const closed = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+    const nobody = closed.port ?? 0;
+    await closed.stop(true);
+    await expect(visit({ port: nobody, path: "/pricing" })).rejects.toThrow(
+      "/pricing did not open: net::ERR_CONNECTION_REFUSED",
+    );
+
+    const page = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        new Response(
+          `<!doctype html><html><body><script>
+             fetch("http://127.0.0.1:${nobody}/api").catch(() => {});
+             const off = new AbortController();
+             fetch("/slow", { signal: off.signal }).catch(() => {});
+             off.abort();
+             console.error(new Error("kaput"));
+             console.error({ a: 1, b: "two" }, [1, 2], null, undefined, NaN);
+           </script></body></html>`,
+          { headers: { "content-type": "text/html" } },
+        ),
+    });
+    try {
+      // Windows asks a closed port several times over before it calls it refused.
+      const seen = await visit({ port: page.port ?? 0, path: "/" }, { settleMs: 5_000 });
+      expect(seen.failed).toEqual([{ url: `http://127.0.0.1:${nobody}/api`, status: 0 }]);
+      const texts = seen.console.filter((one) => one.level === "error").map((one) => one.text);
+      expect(texts[0]).toStartWith("Error: kaput\n");
+      expect(texts[1]).toBe("{a: 1, b: two} [1, 2] null undefined NaN");
+    } finally {
+      page.stop(true);
+    }
+  }, 120_000);
 });
 
 describe("collect", () => {
@@ -190,6 +226,29 @@ describe("collect", () => {
       { level: "error", text: "boom" },
     ]);
     expect(failed).toEqual([{ url: "/x", status: 500 }]);
+  });
+
+  test("an error says what it was, and a request that was called off did not fail", () => {
+    const lines: PageConsoleLine[] = [];
+    const failed: PageFailedRequest[] = [];
+    const asked = new Map<string, string>();
+    const hear = (method: string, params: Record<string, unknown>) =>
+      collect({ method, params }, lines, failed, asked);
+    const error = { type: "object", subtype: "error", description: "Error: kaput\n    at x" };
+    hear("Runtime.consoleAPICalled", { type: "error", args: [error] });
+    expect(lines).toEqual([{ level: "error", text: "Error: kaput\n    at x" }]);
+
+    for (const [requestId, url] of Object.entries({ a: "/refused", b: "/off", c: "/404" })) {
+      hear("Network.requestWillBeSent", { requestId, request: { url } });
+    }
+    hear("Network.loadingFailed", { requestId: "a" });
+    hear("Network.loadingFailed", { requestId: "b", canceled: true });
+    hear("Network.responseReceived", { requestId: "c", response: { url: "/404", status: 404 } });
+    hear("Network.loadingFailed", { requestId: "c" });
+    expect(failed).toEqual([
+      { url: "/refused", status: 0 },
+      { url: "/404", status: 404 },
+    ]);
   });
 });
 
@@ -229,6 +288,47 @@ describe.skipIf(process.platform === "win32")("a page or a browser that never an
       browser.dispose();
     }
   }, 15_000);
+
+  test("the browser has gone before its profile is removed, whether it goes by itself or not", async () => {
+    // It writes to its profile for as long as it is there, and takes its time about leaving.
+    const browser = (leaving: string) =>
+      fakeBrowser(`
+        import { mkdirSync, writeFileSync } from "node:fs";
+        const dir = process.argv.find((one) => one.startsWith("--user-data-dir=")).split("=")[1];
+        writeFileSync(import.meta.dir + "/seen", dir + " " + process.pid);
+        let n = 0;
+        setInterval(() => { mkdirSync(dir, { recursive: true }); writeFileSync(dir + "/" + n++, ""); }, 1);
+        process.on("SIGTERM", () => { ${leaving} });
+        const server = Bun.serve({
+          port: 0,
+          hostname: "127.0.0.1",
+          fetch(request, self) {
+            if (new URL(request.url).pathname === "/json/list")
+              return Response.json([{ type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:" + self.port + "/page" }]);
+            return self.upgrade(request) ? undefined : new Response("");
+          },
+          websocket: {
+            message(ws, raw) {
+              const { id } = JSON.parse(String(raw));
+              ws.send(JSON.stringify({ id, result: { data: "a picture" } }));
+            },
+          },
+        });
+        console.error("DevTools listening on ws://127.0.0.1:" + server.port + "/browser");
+      `);
+    for (const leaving of ["setTimeout(() => process.exit(0), 500)", ""]) {
+      const one = browser(leaving);
+      try {
+        const seen = await visit({ port: 1, path: "/" }, { browser: one.path, settleMs: 1 });
+        expect(seen.png).toBe("a picture");
+        const [dir = "", pid] = readFileSync(join(dirname(one.path), "seen"), "utf8").split(" ");
+        expect(() => process.kill(Number(pid), 0)).toThrow();
+        expect(existsSync(dir)).toBe(false);
+      } finally {
+        one.dispose();
+      }
+    }
+  }, 30_000);
 
   test("a browser that says nothing at all is given up on", async () => {
     const browser = fakeBrowser("await Bun.sleep(60_000);");

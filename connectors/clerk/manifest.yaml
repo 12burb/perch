@@ -17,12 +17,18 @@ token_prefix:
 test_path: /v1/users?limit=1
 mcp_url: https://mcp.clerk.com/mcp
 webhook_signature: hmac_sha256
+# Clerk sends through Svix. The secret is Svix's, shown on the endpoint's page: `whsec_` and then the
+# key in base64. The event is the payload's `type`.
 webhook:
+  secret_from: provider
+  secret_hint: the Signing Secret on the endpoint's page, which begins with whsec_
+  secret_encoding: base64
+  secret_prefix: whsec_
   header: svix-signature
   prefix: "v1,"
   encoding: base64
   signed: "{id}.{timestamp}.{body}"
   id_header: svix-id
-  event_header: svix-event-type
+  event_path: type
   timestamp_header: svix-timestamp
   tolerance_s: 300

@@ -138,7 +138,8 @@ async function nest(input: {
     portsIntervalMs: 0,
     previewHost: null,
     handlerOptions: {
-      projects: { root: input.kind === "local" ? localDir : hostedDir },
+      // Nor does it look at the projects' files by itself: what the api asks of it here is somebody's.
+      projects: { root: input.kind === "local" ? localDir : hostedDir, watchIntervalMs: 0 },
       sessions: {
         agents: { fake: { name: "Fake Agent", command: process.execPath, args: [fixture] } },
         defaultAgent: "fake",
@@ -162,7 +163,8 @@ async function nest(input: {
 
   const project = (
     await call<{ id: string }>(`/api/workspaces/${ws}/projects`, ann.cookie, {
-      json: { name: "Aviary" },
+      // Somebody's own machine is theirs to choose (ADR-0205).
+      json: { name: "Aviary", ...(input.kind === "local" ? { runner_id: runner.id } : {}) },
     })
   ).body.id;
   const deadline = Date.now() + 30_000;
@@ -285,6 +287,27 @@ async function dawnIn(
   return { bot, room };
 }
 
+/** What a new project does not have yet, and a bot's branch starts from. */
+function firstCommit(dir: string): void {
+  const as = ["-c", "user.name=Ann", "-c", "user.email=ann@perch.test"];
+  const made = Bun.spawnSync(["git", ...as, "commit", "--allow-empty", "-m", "first"], {
+    cwd: dir,
+  });
+  expect(made.exitCode, made.stderr.toString()).toBe(0);
+}
+
+/**
+ * Has the project's own tests run after its agent's rounds. In the row, as somebody allowed it, and in
+ * the file, which Perch reads again when the runner says that something changed there.
+ */
+async function testsItsWork(ws: string, project: string): Promise<void> {
+  const config = { run: { test: "true" }, background: { testLoop: { attempts: 1 } } };
+  await updateProject(booted.db.db, project, { config });
+  const dir = join(hostedDir, ws, project, ".perch");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "project.json"), JSON.stringify(config));
+}
+
 /** The room `dawnIn` made. */
 async function buildRoom(ws: string): Promise<string> {
   const rooms = await call<{ channels: { id: string; name: string | null }[] }>(
@@ -369,7 +392,7 @@ describe("a session on its owner's own machine (ADR-0196)", () => {
     expect(early.body.error.message).toContain("anybody here may stop it");
     // Which is so.
     await call(`/api/sessions/${mine.id}/cancel`, bob.cookie, { method: "POST" });
-    await untilStatus(ann, mine.id, "idle");
+    await untilStatus(ann, mine.id, "stopped");
     expect((await fork()).status).toBe(201);
   }, 60_000);
 
@@ -438,7 +461,7 @@ describe("a session on its owner's own machine (ADR-0196)", () => {
       { method: "POST" },
     );
     expect(stopped.body).toEqual({ cancelled: true });
-    await untilStatus(ann, sessionId, "idle");
+    await untilStatus(ann, sessionId, "stopped");
   }, 60_000);
 
   test("a fork is the forker's own, and the machine still serves only its owner", async () => {
@@ -493,6 +516,7 @@ describe("a session on its owner's own machine (ADR-0196)", () => {
   test("what a bot does there is pushed with a connection that machine may hold", async () => {
     // ADR-0200: a member's own machine is not given somebody else's token, the workspace's included.
     await updateProject(booted.db.db, project, { repoUrl: "https://github.com/acme/aviary" });
+    firstCommit(join(localDir, ws, project));
     const connection = (ownerType: "user" | "workspace", ownerId: string) =>
       insertConnection(booted.db.db, {
         workspaceId: ws,
@@ -535,15 +559,13 @@ describe("a session on its owner's own machine (ADR-0196)", () => {
           },
         });
         expect(patched.status).toBe(200);
-        // Something to ship each time, on a branch that is named for what was asked.
-        const what = crypto.randomUUID();
-        writeFileSync(join(localDir, ws, project, `${what}.md`), "more\n");
+        // Something to ship each time, on a branch of its own.
         const from = calls.length;
         const { rootId, sessionId: shipped } = await mention(
           ws,
           await buildRoom(ws),
           ann,
-          `hello ${what}`,
+          "seed the notes",
         );
         await untilDone(ann, shipped);
         const { block } = await blockIn(ws, ann, rootId, "diff_card");
@@ -697,10 +719,10 @@ describe("a session on a hosted runner (ADR-0196)", () => {
 
   test("since it is nobody's identity, anybody in the thread may answer it there", async () => {
     // A project that has its agent's work tested: the tests are what the agent wrote, so they run
-    // as the agent did, and so does shipping them.
-    await updateProject(booted.db.db, project, {
-      config: { run: { test: "true" }, background: { testLoop: { attempts: 1 } } },
-    });
+    // as the agent did, and so does shipping them. With a first commit in it, the bot gets a branch
+    // and a directory of its own there, and they are the bot's as well.
+    firstCommit(join(hostedDir, ws, project));
+    await testsItsWork(ws, project);
     const from = calls.length;
     const { rootId, sessionId } = await mention(ws, await buildRoom(ws), bob, "edit the notes");
     await untilStatus(ann, sessionId, "needs_you");
@@ -724,11 +746,11 @@ describe("a session on a hosted runner (ADR-0196)", () => {
     expect(sent?.params.user_id).toBe(bob.id);
 
     await blockIn(ws, bob, rootId, "diff_card");
-    const worked = calls
-      .slice(from)
-      .filter((one) => one.method === "exec" || one.method.startsWith("git."));
+    const worked = calls.slice(from).filter((one) => /^(exec$|git\.|worktree\.)/.test(one.method));
     expect(worked.map((one) => one.method)).toContain("exec");
-    expect(worked.map((one) => one.method)).toContain("git.commit");
+    expect(worked.map((one) => one.method)).toContain("worktree.create");
+    expect(worked.map((one) => one.method)).toContain("worktree.commit");
+    expect(worked.map((one) => one.method)).not.toContain("git.commit");
     expect([...new Set(worked.map((one) => one.params.user_id))]).toEqual([bot]);
   }, 90_000);
 
@@ -875,12 +897,13 @@ describe("a session on a hosted runner (ADR-0196)", () => {
   test("a bot's sessions end with the bot: none of them carries on as its owner", async () => {
     // Everything that worked for the bot was the bot's: its uid, its home, its connections. Without
     // it the row would name nobody but Ann, and what the thread asked for would go on in her home.
-    await updateProject(booted.db.db, project, {
-      config: { run: { test: "true" }, background: { testLoop: { attempts: 1 } } },
-    });
+    await testsItsWork(ws, project);
     const brain = (await booted.brains.profiles(ws)).find((one) => one.name === "Team");
     if (!brain) throw new Error("no brain");
-    await booted.brains.setDefault(ws, brain.id, "code");
+    await booted.brains.setDefault(ws, brain.id, "code", {
+      actor: { type: "system" },
+      meta: {},
+    });
     const room = await buildRoom(ws);
     const idle = await mention(ws, room, bob, "hello");
     await untilDone(bob, idle.sessionId);

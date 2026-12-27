@@ -141,4 +141,33 @@ describe("chain rails (task 2.7)", () => {
     const other = "8f2c0a3e-0000-4000-8000-00000000000d";
     expect(mayHop(after, { fromType: "bot", fromId: HUMAN, toBotId: other }).ok).toBe(true);
   });
+
+  test("the limit is for one request, and a yes from a person counts from there", () => {
+    const next = { fromType: "bot", fromId: B, toBotId: C } as const;
+    const two = [hop(HUMAN, A, 0, "user"), hop(A, B)];
+    expect(mayHop(state(two, null, 1), next).ok).toBe(false);
+    // Somebody asked for something else: what the first request came to is not on this one.
+    expect(mayHop(state([...two, hop(HUMAN, B, 0, "user")], null, 1), next).ok).toBe(true);
+    expect(mayHop({ ...state(two, null, 1), countedFrom: 2 }, next).ok).toBe(true);
+    expect(mayHop({ ...state([...two, hop(B, C)], null, 1), countedFrom: 2 }, next).ok).toBe(false);
+    // The same for a pair that has bounced.
+    const pair = state([hop(A, B), hop(B, A)]);
+    const again = { fromType: "bot", fromId: A, toBotId: B } as const;
+    expect(mayHop({ ...pair, countedFrom: 2 }, again).ok).toBe(true);
+  });
+
+  test("what is set aside for a running hop is not there to be spent, nor spent", () => {
+    const next = { fromType: "user", fromId: HUMAN, toBotId: B } as const;
+    const running = { ...hop(HUMAN, A, 0, "user"), heldUsd: 0.6 };
+    const one = mayHop(state([running], 1), next);
+    expect(one).toMatchObject({ ok: true, spentUsd: 0 });
+    if (one.ok) expect(one.leftUsd).toBeCloseTo(0.4, 9);
+    const both = mayHop(state([running, running], 1), next);
+    expect(both).toMatchObject({ ok: false, kind: "held" });
+    expect(mayHop(state([hop(HUMAN, A, 1, "user")], 1), next)).toMatchObject({ kind: "budget" });
+    // A share is held to the same: one answer of its at a time, when that is all it has.
+    const shares = { [A]: 0.6 };
+    const twice = { fromType: "bot", fromId: B, toBotId: A } as const;
+    expect(mayHop({ ...state([running]), shares }, twice)).toMatchObject({ kind: "held" });
+  });
 });

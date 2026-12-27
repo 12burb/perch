@@ -9,7 +9,8 @@ import {
 } from "@perch/db";
 import { ROLE_MATRIX } from "@perch/policy";
 import type { ActorContext } from "../auth/authorize.ts";
-import { PerchError } from "../errors.ts";
+import { isHandleTaken, PerchError } from "../errors.ts";
+import { botByHandle } from "../repos/bots.ts";
 import { leaveEveryChannel } from "../repos/channels.ts";
 import {
   deleteInvitesFor,
@@ -21,13 +22,16 @@ import {
   markInviteAccepted,
   type PendingInvite,
 } from "../repos/invites.ts";
+import { updateUser } from "../repos/users.ts";
 import {
   findMembership,
   findWorkspaceById,
   insertMembership,
+  listWorkspacesForUser,
   lockWorkspace,
 } from "../repos/workspaces.ts";
 import { hashToken } from "./tokens.ts";
+import { profileChanged, uniqueHandle } from "./users.ts";
 
 export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -154,6 +158,24 @@ export async function previewInvite(
   };
 }
 
+const nameOfABot = (user: User) =>
+  PerchError.conflict(
+    `a bot in that workspace is called @${user.handle} too: change your handle in Settings and accept again`,
+    { reason: "handle" },
+  );
+
+/**
+ * A name means one thing in a workspace, and a bot there may have this person's (ADR-0220). Somebody
+ * who is in no workspace yet gets the next free one, since nobody has written to them by theirs. For
+ * anybody else it is a name they are known by, and theirs to change. Answers whether it is another one.
+ */
+async function takeName(tx: Db, workspaceId: string, user: User): Promise<boolean> {
+  if (!(await botByHandle(tx, workspaceId, user.handle))) return false;
+  if ((await listWorkspacesForUser(tx, user.id)).length > 0) throw nameOfABot(user);
+  await updateUser(tx, user.id, { handle: await uniqueHandle(tx, user.handle, workspaceId) });
+  return true;
+}
+
 /**
  * Accepting binds the invite to the signed-in user whose email matches; membership is created once.
  *
@@ -170,7 +192,7 @@ export async function acceptInvite(
   const hash = hashToken(input.token);
   const found = await findInviteByHash(db, hash);
   if (!found) throw PerchError.notFound("invite");
-  const joined = await db.transaction(async (tx) => {
+  const joining = db.transaction(async (tx) => {
     await lockWorkspace(tx, found.workspaceId);
     const invite = await findInviteByHash(tx, hash);
     if (!invite) throw PerchError.notFound("invite");
@@ -190,18 +212,26 @@ export async function acceptInvite(
     const workspace = await findWorkspaceById(tx, invite.workspaceId);
     if (!workspace) throw PerchError.notFound("workspace");
     const membership = { workspaceId: workspace.id, userId: input.user.id };
-    const created = await insertMembership(tx, { ...membership, role: invite.role });
+    const already = await findMembership(tx, workspace.id, input.user.id);
+    const renamed = !already && (await takeName(tx, workspace.id, input.user));
+    const created = already
+      ? null
+      : await insertMembership(tx, { ...membership, role: invite.role });
     // Somebody adding them to a channel as they were being removed can leave a place behind; it does
     // not come back with a new membership.
     if (created) await leaveEveryChannel(tx, workspace.id, input.user.id);
     // Already a member: the role is the one they have, not the one the invite offered.
-    const role =
-      created?.role ?? (await findMembership(tx, workspace.id, input.user.id))?.role ?? invite.role;
+    const role = created?.role ?? already?.role ?? invite.role;
     // Gone in the meantime, whatever took it: nobody comes in on an invite that is not there.
     if (!(await markInviteAccepted(tx, invite.id, now))) throw PerchError.notFound("invite");
     await deleteInvitesFor(tx, workspace.id, invite.email);
-    return { workspace, role, created: created !== null };
+    return { workspace, role, created: created !== null, renamed };
   });
+  // A bot that was given their name while they were joining is found by the database.
+  const joined = await joining.catch((error: unknown) => {
+    throw isHandleTaken(error) ? nameOfABot(input.user) : error;
+  });
+  if (joined.renamed) await profileChanged(bus, input.user.id, ["handle"], input.by);
   if (joined.created) {
     await bus.publish(
       "member.added",

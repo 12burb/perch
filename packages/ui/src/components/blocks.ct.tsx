@@ -69,6 +69,10 @@ test.describe("BlockRenderer", () => {
     const block = page.getByTestId("block-approve");
     await expect(block).toContainText("Dawn wants to edit notes.txt");
     await expect(block).toContainText("Waiting for Ada");
+    // Exactly what it would do is on the card, and is not drawn as Markdown.
+    await expect(block.getByRole("region", { name: "What it would do" })).toContainText(
+      '"text": "**not bold**"',
+    );
     await expect(block.getByRole("button")).toHaveCount(0);
     await expectNoA11yViolations(page);
     await card.update(<AskedOfDemo viewerId="ada" />);
@@ -86,6 +90,14 @@ test.describe("BlockRenderer", () => {
       () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
     );
     expect(overflow).toBe(true);
+    // A thumb answers these, and an answer is not taken back.
+    const small = await page.evaluate(() =>
+      [...document.querySelectorAll("button, select, input:not([type=checkbox])")]
+        .filter((one) => one.getClientRects().length > 0)
+        .map((one) => [one.textContent, one.getBoundingClientRect().height] as const)
+        .filter(([, height]) => height < 44),
+    );
+    expect(small).toEqual([]);
     await expectNoA11yViolations(page);
   });
 });

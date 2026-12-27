@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parse } from "yaml";
+import { ALIVE_FILE, sayAlive } from "../apps/api/src/supervisor/alive.ts";
 
 /**
  * What the images run is what their makers signed (ADR-0168, ADR-0170): no script fetched from
@@ -39,6 +41,20 @@ describe("the Dockerfiles", () => {
     expect(runner).toMatch(/FROM ghcr\.io\/astral-sh\/uv:\$\{UV_VERSION\} AS uv\n/);
     expect(runner).not.toContain("releases/download/bun-v");
     expect(runner).not.toContain("astral-sh/uv/releases/download");
+  });
+
+  test("every module Perch's Caddy is built with has a version, and its Alpine is brought up to date", () => {
+    const caddy = dockerfiles.find((file) => file.name === "Dockerfile.caddy")?.text ?? "";
+    const pinned = /^\S+@v\d+\.\d+\.\d+$/;
+    expect(/^ARG CADDY_DNS_MODULE=(.*)$/m.exec(caddy)?.[1]).toMatch(pinned);
+    const build = /^RUN xcaddy build (.*)$/m.exec(caddy.replace(/\\\n/g, " "))?.[1] ?? "";
+    const given = [...build.matchAll(/--(?:with|replace) (\S+)/g)].map((one) => one[1] ?? "");
+    expect(given.length).toBeGreaterThan(0);
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a build argument, not JavaScript
+    for (const one of given.filter((one) => one !== "${CADDY_DNS_MODULE}")) {
+      expect(one).toMatch(pinned);
+    }
+    expect(caddy.split(/^FROM /m).at(-1)).toContain("RUN apk upgrade --no-cache\n");
   });
 
   test("Node is root's, not the uid that packed its tarball, which is the image's own user", () => {
@@ -143,6 +159,9 @@ describe("the compose file", () => {
     ports?: string[];
     expose?: string[];
     environment?: Record<string, string>;
+    image?: string;
+    healthcheck?: { test?: string[]; disable?: boolean };
+    stop_grace_period?: string;
   };
   const { services } = parse(readFileSync(join(root, "deploy", "docker-compose.yml"), "utf8")) as {
     services: Record<string, Service>;
@@ -159,6 +178,12 @@ describe("the compose file", () => {
     expect(script).toBe(
       'exec setpriv --reuid=1000 --regid=1000 --groups="$$(stat -c %g /var/run/docker.sock)" -- bun apps/api/src/index.ts "$$@"',
     );
+  });
+
+  test("the api has the time it takes to stop in order, in compose as in docs/docker.md", () => {
+    const [, seconds] =
+      /--stop-timeout (\d+)/.exec(readFileSync(join(root, "docs", "docker.md"), "utf8")) ?? [];
+    expect(services.api?.stop_grace_period).toBe(`${seconds}s`);
   });
 
   test("previews have an origin of their own, from Caddy's port to the api's (ADR-0197)", () => {
@@ -180,6 +205,54 @@ describe("the compose file", () => {
       expect(own, name).toContain("reverse_proxy api:3000\n");
       expect(own, name).not.toContain(listener);
     }
+  });
+
+  /** A setting's default in the compose file, for a deployment whose .env does not have it. */
+  const byDefault = (setting: string | undefined) => /:-(.*)\}$/.exec(setting ?? "")?.[1] ?? "";
+
+  test("the Ollama and the tunnel of its profiles are where the api looks for them", () => {
+    const { api, ollama } = services;
+    const at = new URL(byDefault(api?.environment?.PERCH_OLLAMA_URL));
+    expect(services[at.hostname]).toBe(ollama as Service);
+    expect(ollama?.expose).toContain(at.port);
+    // Everything in front of the api that says whose request it passes on.
+    const trusted = byDefault(api?.environment?.PERCH_TRUSTED_PROXIES).split(",");
+    expect(trusted).toEqual(["caddy", "cloudflared"]);
+    for (const name of trusted) expect(Object.keys(services)).toContain(name);
+  });
+
+  test("Caddy's image can be another, for the DNS provider that is built into it", () => {
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: compose fills this in, not JavaScript
+    const published = "${PERCH_CADDY_IMAGE:-ghcr.io/12burb/perch-caddy:${PERCH_IMAGE_TAG:-latest}}";
+    expect(services.caddy?.image).toBe(published);
+  });
+
+  test("a service that does not run the api is not asked whether the api is well (ADR-0205)", async () => {
+    const others = Object.entries(services).filter(
+      ([, service]) => service.image?.includes("/perch-api:") && service.command?.[0] !== "api",
+    );
+    expect(others.map(([name]) => name)).toEqual(["supervisor"]);
+    for (const [name, { healthcheck }] of others) {
+      // None of its own would be the image's, which asks the api.
+      expect(healthcheck, name).toBeDefined();
+      expect(JSON.stringify(healthcheck), name).not.toContain("/api/health");
+    }
+    // It asks how old the file is that the supervisor touches, and its answer follows from that.
+    const [shell, script = ""] = services.supervisor?.healthcheck?.test ?? [];
+    expect(shell).toBe("CMD-SHELL");
+    expect(script).toContain(` ${ALIVE_FILE} `);
+    if (process.platform === "win32") return;
+    const file = join(mkdtempSync(join(tmpdir(), "perch-alive-")), "alive");
+    // As the container's shell gets it: compose reads `$$` as a dollar sign.
+    const asked = script.replaceAll("$$", "$").replace(ALIVE_FILE, file);
+    const well = () => Bun.spawnSync(["sh", "-c", asked], { stderr: "ignore" }).exitCode === 0;
+    expect(well()).toBe(false);
+    sayAlive(file);
+    for (let i = 0; i < 100 && !existsSync(file); i++) await Bun.sleep(10);
+    expect(well()).toBe(true);
+    const old = Date.now() / 1_000 - 600;
+    utimesSync(file, old, old);
+    expect(well()).toBe(false);
   });
 
   test("nothing else mounts the socket or starts as root on purpose (spec §1.6)", () => {

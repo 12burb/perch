@@ -1,25 +1,30 @@
 import { existsSync } from "node:fs";
-import type { ApiToRunnerMethod, RunnerRequestParams } from "@perch/events";
+import { type ApiToRunnerMethod, dialAddress, type RunnerRequestParams } from "@perch/events";
 import { checkpoint, gitApply, restore } from "./checkpoints.ts";
+import { endProject } from "./end-project.ts";
 import { exec } from "./exec.ts";
 import { fsList, fsRead, fsSearch, fsStat, fsWrite } from "./fs.ts";
 import {
   gitBranch,
+  gitChange,
   gitCommit,
   gitDiff,
   gitMerge,
   gitPush,
   gitStatus,
+  worktreeCommit,
   worktreeCreate,
   worktreeRemove,
+  worktreeStatus,
 } from "./git.ts";
 import { HttpTunnel } from "./http-tunnel.ts";
 import { isolation } from "./identity.ts";
 import { McpHost } from "./mcp.ts";
 import type { Notify } from "./notify.ts";
 import { type RunnerPolicy, runnerPolicy } from "./policy.ts";
-import { listPorts } from "./ports.ts";
+import { PortTable } from "./ports.ts";
 import { PreviewManager, type PreviewOptions } from "./preview.ts";
+import { ProjectWatch } from "./project-watch.ts";
 import {
   type ProjectsOptions,
   projectConfig,
@@ -27,7 +32,7 @@ import {
   removeProject,
   setupProject,
 } from "./projects.ts";
-import { PtyManager, type PtyOptions } from "./pty.ts";
+import { PtyManager, type PtyOptions, tmuxServersAtWork } from "./pty.ts";
 import { visit } from "./screenshot.ts";
 import { SessionManager, type SessionsOptions } from "./sessions.ts";
 import type { StreamOpener } from "./streams.ts";
@@ -53,6 +58,14 @@ export type HandlerOptions = {
   previews?: Omit<PreviewOptions, "root" | "policy">;
 };
 
+/** What is going on in a runner, as its heartbeat says it (ADR-0205); calls are its client's to add. */
+export type RunnerActivity = {
+  sessions: string[];
+  terminals: number;
+  servers: number;
+  calls: number;
+};
+
 /** Handlers plus what the runner must shut down with them (shells, agent sessions, tunnels). */
 export type RunnerServices = {
   handlers: RunnerHandlers;
@@ -64,6 +77,12 @@ export type RunnerServices = {
   mcp: McpHost;
   /** The dev servers this runner started (task 4.8). */
   previews: PreviewManager;
+  /** `ports`: how many something in this runner is listening on, whoever started it. */
+  activity(ports: number): RunnerActivity;
+  /** What is listening here, and whose it is (ADR-0209). */
+  ports: PortTable;
+  /** Says when a file Perch reads has changed in a project (ADR-0216). */
+  watch: ProjectWatch;
   close(): void;
 };
 
@@ -106,7 +125,14 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     ...(options.notify ? { notify: options.notify } : {}),
     ...options.sessions,
   });
+  const previews = new PreviewManager({ root: projects.root, policy, ...options.previews });
+  const ports = new PortTable({
+    root: projects.root,
+    started: () => previews.started(),
+    engines: () => sessions.enginePorts(),
+  });
   const tunnel = new HttpTunnel({
+    port: (params) => ports.forPreview(params),
     ...(options.streams ? { streams: options.streams } : {}),
   });
   const mcp = new McpHost({
@@ -114,9 +140,21 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     policy,
     ...(options.streams ? { streams: options.streams } : {}),
   });
-  const previews = new PreviewManager({ root: projects.root, policy, ...options.previews });
+  const watch = new ProjectWatch({
+    root: projects.root,
+    ...(options.notify ? { notify: options.notify } : {}),
+    ...(projects.watchIntervalMs === undefined ? {} : { intervalMs: projects.watchIntervalMs }),
+  });
+  const commands = new Map<string, () => void>();
   const handlers: RunnerHandlers = {
-    "ports.list": async () => ({ ports: await listPorts() }),
+    "ports.list": async ({ owners }) => {
+      const found = await ports.look();
+      return {
+        ports: owners
+          ? found
+          : found.map(({ port, pid }) => ({ port, ...(pid === undefined ? {} : { pid }) })),
+      };
+    },
     "http.open": (params) => tunnel.open(params),
     // An MCP server inside the runner (task 3.24): the api opens the stream it answers with and
     // speaks MCP down it, the same protocol it speaks to a URL.
@@ -127,10 +165,11 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     "preview.start": (params) => previews.start(params),
     "preview.stop": (params) => previews.stop(params),
     "preview.status": (params) => previews.status(params),
-    "preview.screenshot": (params) =>
+    "preview.screenshot": async (params) =>
       visit({
         port: params.port,
         path: params.path,
+        host: dialAddress((await ports.forPreview(params))?.address),
         ...(params.width === undefined ? {} : { width: params.width }),
         ...(params.height === undefined ? {} : { height: params.height }),
       }),
@@ -138,6 +177,8 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     "session.send": (params) => sessions.send(params),
     "session.permission": (params) => sessions.permission(params),
     "session.cancel": (params) => sessions.cancel(params),
+    "session.close": async (params) => ({ closed: await sessions.close(params.session_id) }),
+    "session.events": async (params) => sessions.events(params),
     "session.checkpoint": (params) => checkpoint(git, params),
     "session.restore": (params) => restore(git, params),
     "pty.open": (params) => ptys.open(params),
@@ -148,7 +189,11 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     "pty.close": async (params) => ({ closed: ptys.close(params.pty_id) }),
     "pty.end": (params) => ptys.end(params),
     "project.setup": (params) => setupProject(projects, params),
-    "project.remove": (params) => removeProject(projects, params),
+    "project.remove": async (params) => {
+      watch.forget(params.project);
+      await endProject(projects.root, { ptys, sessions, previews, mcp }, params);
+      return removeProject(projects, params);
+    },
     "project.config": (params) => projectConfig(projects, params),
     "fs.list": (params) => fsList(fs, params),
     "fs.read": (params) => fsRead(fs, params),
@@ -158,22 +203,41 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
     "git.status": (params) => gitStatus(git, params),
     "git.diff": (params) => gitDiff(git, params),
     "git.apply": (params) => gitApply(git, params),
+    "git.change": (params) => gitChange(git, params),
     "git.commit": (params) => gitCommit(git, params),
     "git.push": (params) => gitPush(git, params),
     "git.branch": (params) => gitBranch(git, params),
     "git.merge": (params) => gitMerge(git, params),
     "worktree.create": (params) => worktreeCreate(git, params),
     "worktree.remove": (params) => worktreeRemove(git, params),
-    exec: (params) => exec(git, params),
+    "worktree.status": (params) => worktreeStatus(git, params),
+    "worktree.commit": (params) => worktreeCommit(git, params),
+    exec: (params) => exec({ ...git, running: commands }, params),
+    "exec.cancel": async ({ id }) => {
+      const end = commands.get(id);
+      end?.();
+      return { cancelled: end !== undefined };
+    },
   };
   return {
-    handlers,
+    handlers: watching(watch, handlers),
     ptys,
     sessions,
     tunnel,
     mcp,
     previews,
+    activity: (ports) => ({
+      sessions: sessions.ids(),
+      // The ones a tab is open on, or was a moment ago, and what still runs in the others.
+      terminals: ptys.size + tmuxServersAtWork(),
+      // One that has not opened its port yet is a server too.
+      servers: Math.max(ports, previews.size),
+      calls: mcp.size,
+    }),
+    ports,
+    watch,
     close: () => {
+      watch.close();
       ptys.closeAll();
       tunnel.close();
       void mcp.closeAll();
@@ -181,6 +245,24 @@ export function createServices(options: HandlerOptions = {}): RunnerServices {
       void sessions.closeAll();
     },
   };
+}
+
+/** The same handlers, with every project they are called for looked after from then on. */
+function watching(watch: ProjectWatch, handlers: RunnerHandlers): RunnerHandlers {
+  const used = <M extends ApiToRunnerMethod>(method: M, handler: RunnerHandler<M>) => {
+    const answer: RunnerHandler<M> = (params) => {
+      const { project } = params as { project?: string };
+      if (project && method !== "project.remove") watch.use(params.workspace_id, project);
+      return handler(params);
+    };
+    return answer;
+  };
+  return Object.fromEntries(
+    implementedMethods(handlers).map((method) => {
+      const handler = handlers[method] as RunnerHandler<typeof method>;
+      return [method, used(method, handler)];
+    }),
+  );
 }
 
 export function implementedMethods(handlers: RunnerHandlers): ApiToRunnerMethod[] {

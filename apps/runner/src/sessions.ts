@@ -13,6 +13,7 @@ import {
   type RunnerRequestParams,
   RunnerRpcError,
   type SessionCreateResult,
+  type SessionFile,
   type SessionMcpServer,
 } from "@perch/events";
 import {
@@ -25,6 +26,7 @@ import {
   describeError,
   resolveAgentLaunch,
 } from "./acp.ts";
+import { endpointOf, modelOf, openCodeModel, refusal } from "./brain.ts";
 import { CLI_HARNESS, CliHarnessSession, type CliHarnessSpec } from "./cli-harness.ts";
 import { worktreeAt } from "./git.ts";
 import { HERMES_AGENT, hermesEnv, hermesInstalled, resolveHermes } from "./hermes.ts";
@@ -33,6 +35,7 @@ import { OpenCodeHost, type OpenCodeOptions } from "./opencode.ts";
 import type { RunnerPolicy } from "./policy.ts";
 import { projectDir } from "./projects.ts";
 import { shellEnv } from "./pty.ts";
+import { RoundLog, type Said } from "./round-log.ts";
 
 /**
  * Perch's gateway as ACP describes an MCP server (task 1.17). The bearer is Perch's own, minted for
@@ -73,6 +76,8 @@ export type SessionsOptions = {
   defaultAgent?: string;
   /** Sessions with no round for this long are closed (default 30 min). */
   idleMs?: number;
+  /** How long an ACP agent has to start (default three minutes: one may have to be fetched). */
+  startMs?: number;
   /** OpenCode: the binary, or a running server for tests. */
   opencode?: OpenCodeOptions;
   /** The cli-harness lane: only local runners allow it (the person's own login); the CLIs it knows. */
@@ -85,28 +90,69 @@ export type SessionsOptions = {
 /** What every hosted engine's session answers to the manager. */
 export interface HostedSession {
   readonly busy: boolean;
+  /** What it ran on has gone, and no turn can reach it: a new one has to be opened. */
+  readonly dead: boolean;
   readonly engineSessionId: string | null;
   runTurn(
     text: string,
     mode?: RunnerRequestParams<"session.send">["mode"],
     reasoning?: RunnerRequestParams<"session.send">["reasoning"],
+    images?: readonly SessionFile[],
   ): Promise<void>;
+  /** Perch's MCP servers from the next round on (ADR-0139). */
+  setMcpServers(servers: SessionMcpServer[]): void;
   answerPermission(
     permissionId: string,
     answer: RunnerRequestParams<"session.permission">["answer"],
   ): boolean | Promise<boolean>;
   cancel(): Promise<boolean>;
-  close(): Promise<void>;
+  /** Ends it and what it started. `now` when the runner itself is leaving. */
+  close(now?: boolean): Promise<void>;
 }
 
+type CreateParams = RunnerRequestParams<"session.create">;
+
+/** What an engine's session says goes nowhere once it is closed: another may have its id by then. */
+type Voice = { on: boolean; log: RoundLog };
+
 type Live = {
-  params: RunnerRequestParams<"session.create">;
+  params: CreateParams;
   session: HostedSession;
+  /** What the api was told when it was opened. */
+  opened: SessionCreateResult;
+  voice: Voice;
   lastUsed: number;
 };
 
+/** Whether a session opened with one of these is what the other asks for. */
+function isSame(a: CreateParams, b: CreateParams): boolean {
+  const which = ({ engine, agent, model, worktree, env }: CreateParams) =>
+    JSON.stringify([
+      engine,
+      agent,
+      model.provider,
+      model.modelId,
+      worktree,
+      Object.entries(env ?? {}).sort(([x], [y]) => (x < y ? -1 : 1)),
+    ]);
+  return which(a) === which(b);
+}
+
+/** How many closed conversations are remembered whose id only this runner knows. */
+const REMEMBERED = 1_000;
+
+/** A turn's text with what is written in its attachments, each under its name. */
+function withFiles(text: string, files: readonly SessionFile[]): string {
+  const written = files.filter((one) => one.kind === "text");
+  return [text, ...written.map((one) => `Attached: ${one.name}\n\n${one.data}`)].join("\n\n");
+}
+
 export class SessionManager {
   private readonly sessions = new Map<string, Live>();
+  /** Sessions being opened: a second call for one waits for it, and does not start a second agent. */
+  private readonly opening = new Map<string, Promise<SessionCreateResult>>();
+  /** A CLI says which conversation it is in only once it has had a turn, so the api cannot know. */
+  private readonly conversations = new Map<string, string>();
   private readonly agents: Record<string, AcpAgentSpec>;
   private readonly defaultAgent: string;
   private readonly opencode: OpenCodeHost;
@@ -140,6 +186,11 @@ export class SessionManager {
       .map(([id]) => id);
   }
 
+  /** The ports the engines' own servers listen on. */
+  enginePorts(): number[] {
+    return this.opencode.ports();
+  }
+
   /**
    * The engines this runner hosts: acp always, opencode when its binary (or server) is there,
    * cli-harness on local runners (behind the api's feature flag).
@@ -153,10 +204,50 @@ export class SessionManager {
     ];
   }
 
-  async create(params: RunnerRequestParams<"session.create">): Promise<SessionCreateResult> {
-    if (this.sessions.has(params.session_id)) {
-      throw new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, "the session is already open here");
+  /**
+   * Opens a session, or goes on with the one that is open: the api forgets what it has opened when it
+   * is started again or this runner's socket was gone, and the runner does not. One that cannot be
+   * gone on with, because its agent has died or is still at a round the api has lost, is ended and
+   * opened again, with its conversation where the engine can (ADR-0213).
+   */
+  create(params: CreateParams): Promise<SessionCreateResult> {
+    const id = params.session_id;
+    const going = this.opening.get(id);
+    if (going) return going;
+    const opening = this.openOrGoOn(params).finally(() => this.opening.delete(id));
+    this.opening.set(id, opening);
+    return opening;
+  }
+
+  private async openOrGoOn(params: CreateParams): Promise<SessionCreateResult> {
+    const held = this.sessions.get(params.session_id);
+    if (!held) return this.open(params);
+    const { workspace_id, project, user_id } = held.params;
+    if (
+      workspace_id !== params.workspace_id ||
+      project !== params.project ||
+      user_id !== params.user_id
+    ) {
+      throw new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, "that session is somebody else's");
     }
+    const { session } = held;
+    if (session.busy || session.dead || !isSame(held.params, params)) {
+      await this.close(params.session_id);
+      return this.open(params);
+    }
+    const servers = params.mcp_servers ?? [];
+    if (servers.length + (held.params.mcp_servers?.length ?? 0) > 0) session.setMcpServers(servers);
+    held.params = params;
+    held.lastUsed = Date.now();
+    const { engineSessionId } = session;
+    return {
+      ...held.opened,
+      ...(engineSessionId ? { engine_session_id: engineSessionId } : {}),
+      resumed: true,
+    };
+  }
+
+  private async open(params: CreateParams): Promise<SessionCreateResult> {
     if (params.engine === "opencode") return this.createOpenCode(params);
     if (params.engine === "cli-harness") return this.createCliHarness(params);
     // Hermes speaks ACP itself (task 3.8), so it is the same client with its own launcher and the
@@ -185,7 +276,24 @@ export class SessionManager {
         `${spec.name} is not installed on this runner (needs ${spec.command ?? spec.npx?.package ?? "a command"} on PATH${spec.npx ? " or npx" : ""})`,
       );
     }
-    return await this.openAcp(params, { id: agentId, name: spec.name }, launch, spec.env ?? {});
+    const model = modelOf(params, agentId);
+    const endpoint = endpointOf(params);
+    const refused = refusal(spec, model, endpoint);
+    if (refused) throw new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, refused);
+    return await this.openAcp(
+      params,
+      { id: agentId, name: spec.name },
+      launch,
+      {
+        ...spec.env,
+        ...(model && spec.modelEnv ? { [spec.modelEnv]: model.modelId } : {}),
+        ...(model ? spec.startEnv?.(model, endpoint) : {}),
+      },
+      {
+        ...(model && !spec.modelEnv ? { model } : {}),
+        ...(endpoint ? { endpoint } : {}),
+      },
+    );
   }
 
   /**
@@ -212,11 +320,14 @@ export class SessionManager {
     agent: { id: string; name: string },
     launch: AgentLaunch,
     extraEnv: Record<string, string>,
+    /** What the agent is told over ACP; a model its environment already names is not in it. */
+    told: Pick<AcpSessionOptions, "model" | "endpoint"> = {},
   ): Promise<SessionCreateResult> {
     const agentId = agent.id;
     const cwd = this.cwdOf(params);
     const env = { ...this.envOf(params), ...extraEnv };
     const sessionId = params.session_id;
+    const voice: Voice = { on: true, log: new RoundLog() };
     const acp = await AcpSession.open({
       sessionId,
       projectId: params.project,
@@ -226,30 +337,52 @@ export class SessionManager {
       user: params.user_id,
       mode: params.mode,
       policy: this.options.policy,
+      agent: agent.name,
+      ...told,
       ...(params.mcp_servers?.length ? { mcpServers: acpMcpServers(params.mcp_servers) } : {}),
-      emit: (event) => this.emitEvent(sessionId, event),
+      ...(params.resume ? { resume: params.resume } : {}),
+      ...(this.options.startMs ? { startMs: this.options.startMs } : {}),
+      emit: (event) => this.emitEvent(sessionId, voice, event),
       ...(this.options.notify ? { notify: this.options.notify } : {}),
       onStderr: (line) => this.options.log?.(`[${agentId} ${sessionId.slice(0, 8)}] ${line}`),
     });
-    this.sessions.set(sessionId, {
-      params,
-      session: {
-        get busy() {
-          return acp.busy;
-        },
-        engineSessionId: acp.agentSessionId,
-        runTurn: (text, mode, reasoning) => acp.runTurn(text, mode, reasoning),
-        answerPermission: (id, answer) => acp.answerPermission(id, answer),
-        cancel: () => acp.cancel(),
-        close: () => acp.close(),
+    const session: HostedSession = {
+      get busy() {
+        return acp.busy;
       },
-      lastUsed: Date.now(),
-    });
-    return {
+      get dead() {
+        return acp.dead;
+      },
+      engineSessionId: acp.agentSessionId,
+      runTurn: (text, mode, reasoning, images) => acp.runTurn(text, mode, reasoning, images),
+      setMcpServers: (servers) => acp.setMcpServers(acpMcpServers(servers) ?? []),
+      answerPermission: (id, answer) => acp.answerPermission(id, answer),
+      cancel: () => acp.cancel(),
+      close: (now) => acp.close(now),
+    };
+    return this.opened(params, session, voice, {
       ...(acp.agentSessionId ? { engine_session_id: acp.agentSessionId } : {}),
       agent: { id: agentId, name: agent.name },
       ...(acp.modes ? { modes: acp.modes } : {}),
-    };
+      resumed: acp.resumed,
+      takes: acp.takes,
+    });
+  }
+
+  private opened(
+    params: CreateParams,
+    session: HostedSession,
+    voice: Voice,
+    opened: SessionCreateResult,
+  ): SessionCreateResult {
+    this.sessions.set(params.session_id, {
+      params,
+      session,
+      opened,
+      voice,
+      lastUsed: Date.now(),
+    });
+    return opened;
   }
 
   private async createOpenCode(
@@ -264,12 +397,9 @@ export class SessionManager {
     const cwd = this.cwdOf(params);
     const env = this.envOf(params);
     const sessionId = params.session_id;
-    const provider = params.model.provider;
-    const model =
-      provider === "engine" || provider === "default"
-        ? undefined
-        : { providerID: provider, modelID: params.model.modelId };
-    let session: HostedSession & { engineSessionId: string };
+    const model = openCodeModel(params);
+    const voice: Voice = { on: true, log: new RoundLog() };
+    let session: Awaited<ReturnType<OpenCodeHost["open"]>>;
     try {
       session = await this.opencode.open({
         sessionId,
@@ -278,7 +408,10 @@ export class SessionManager {
         user: params.user_id,
         mode: params.mode,
         ...(model ? { model } : {}),
-        emit: (event) => this.emitEvent(sessionId, event),
+        ...(params.env ? { brain: params.env } : {}),
+        ...(params.mcp_servers?.length ? { mcpServers: params.mcp_servers } : {}),
+        ...(params.resume ? { resume: params.resume } : {}),
+        emit: (event) => this.emitEvent(sessionId, voice, event),
       });
     } catch (error) {
       throw new RunnerRpcError(
@@ -286,8 +419,21 @@ export class SessionManager {
         error instanceof Error ? error.message : String(error),
       );
     }
-    this.sessions.set(sessionId, { params, session, lastUsed: Date.now() });
-    return {
+    const hosted: HostedSession = {
+      get busy() {
+        return session.busy;
+      },
+      get dead() {
+        return session.dead;
+      },
+      engineSessionId: session.engineSessionId,
+      runTurn: (text, mode, _reasoning, images) => session.runTurn(text, mode, images),
+      setMcpServers: (servers) => session.setMcpServers(servers),
+      answerPermission: (id, answer) => session.answerPermission(id, answer),
+      cancel: () => session.cancel(),
+      close: () => session.close(),
+    };
+    return this.opened(params, hosted, voice, {
       engine_session_id: session.engineSessionId,
       agent: { id: "opencode", name: "OpenCode" },
       modes: {
@@ -297,7 +443,9 @@ export class SessionManager {
           { id: "plan", name: "Plan" },
         ],
       },
-    };
+      resumed: session.resumed,
+      takes: ["text", "image"],
+    });
   }
 
   private async createCliHarness(
@@ -340,33 +488,42 @@ export class SessionManager {
     }
     const cwd = this.cwdOf(params);
     const sessionId = params.session_id;
+    const model = modelOf(params, cliId);
+    const endpoint = endpointOf(params);
+    const refused = refusal(spec, model, endpoint);
+    if (refused) throw new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, refused);
+    const voice: Voice = { on: true, log: new RoundLog() };
+    const resume = params.resume ?? this.conversations.get(sessionId);
     const session = new CliHarnessSession({
       sessionId,
       cwd,
       env: this.envOf(params),
       user: params.user_id,
       mode: params.mode,
+      ...(model ? { model: model.modelId } : {}),
+      ...(endpoint ? { endpoint } : {}),
+      mcpServers: params.mcp_servers ?? [],
+      ...(resume ? { resume } : {}),
       spec: { ...spec, command: binary },
-      emit: (event) => this.emitEvent(sessionId, event),
+      emit: (event) => this.emitEvent(sessionId, voice, event),
       log: (line) => this.options.log?.(`[${cliId} ${sessionId.slice(0, 8)}] ${line}`),
     });
-    this.sessions.set(sessionId, {
-      params,
-      session: {
-        get busy() {
-          return session.busy;
-        },
-        get engineSessionId() {
-          return session.engineSessionId;
-        },
-        runTurn: (text, mode) => session.runTurn(text, mode),
-        answerPermission: () => session.answerPermission(),
-        cancel: () => session.cancel(),
-        close: () => session.close(),
+    const hosted: HostedSession = {
+      get busy() {
+        return session.busy;
       },
-      lastUsed: Date.now(),
-    });
-    return {
+      // A process per turn: there is always another one to be had.
+      dead: false,
+      get engineSessionId() {
+        return session.engineSessionId;
+      },
+      runTurn: (text, mode) => session.runTurn(text, mode),
+      setMcpServers: (servers) => session.setMcpServers(servers),
+      answerPermission: () => session.answerPermission(),
+      cancel: () => session.cancel(),
+      close: (now) => session.close(now),
+    };
+    return this.opened(params, hosted, voice, {
       agent: { id: cliId, name: spec.name },
       modes: {
         current: params.mode,
@@ -375,7 +532,9 @@ export class SessionManager {
           { id: "plan", name: "Plan" },
         ],
       },
-    };
+      resumed: resume !== undefined,
+      takes: ["text"],
+    });
   }
 
   private cwdOf(params: RunnerRequestParams<"session.create">): string {
@@ -408,29 +567,42 @@ export class SessionManager {
     };
   }
 
-  private emitEvent(sessionId: string, event: EngineEvent): void {
-    this.options.notify?.({ method: "session.event", params: { session_id: sessionId, event } });
+  private emitEvent(sessionId: string, voice: Voice, event: EngineEvent): void {
+    if (!voice.on) return;
+    const n = voice.log.add(event);
+    this.options.notify?.({ method: "session.event", params: { session_id: sessionId, event, n } });
   }
 
   private live(sessionId: string): Live {
     const live = this.sessions.get(sessionId);
     if (!live) {
-      throw new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, `unknown session ${sessionId}`);
+      throw new RunnerRpcError(JSON_RPC_ERRORS.unknownSession, `unknown session ${sessionId}`);
     }
     return live;
   }
 
   /** Starts a round; its events arrive as notifications, ending with done or error. */
   async send(params: RunnerRequestParams<"session.send">): Promise<{ started: boolean }> {
+    // One whose agent has died is no session: the api opens it again, and sends the turn to that.
+    if (this.sessions.get(params.session_id)?.session.dead) await this.close(params.session_id);
     const live = this.live(params.session_id);
     if (live.session.busy) {
       throw new RunnerRpcError(JSON_RPC_ERRORS.internal, "a round is already running");
     }
     live.lastUsed = Date.now();
+    live.voice.log = new RoundLog();
+    if (params.mcp_servers) live.session.setMcpServers(params.mcp_servers);
+    const files = params.turn.files ?? [];
     void live.session
-      .runTurn(params.turn.text, params.mode, params.reasoning)
+      .runTurn(
+        withFiles(params.turn.text, files),
+        params.mode,
+        params.reasoning,
+        files.filter((one) => one.kind === "image"),
+      )
       .catch((error: unknown) => {
-        this.emitEvent(params.session_id, { type: "error", message: describeError(error) });
+        const message = describeError(error);
+        this.emitEvent(params.session_id, live.voice, { type: "error", message });
       })
       .finally(() => {
         live.lastUsed = Date.now();
@@ -456,22 +628,49 @@ export class SessionManager {
     return { cancelled: await live.session.cancel() };
   }
 
+  /** What the running round, or the last one, has said since. */
+  events(params: RunnerRequestParams<"session.events">): { events: Said[] } {
+    return { events: this.live(params.session_id).voice.log.after(params.after) };
+  }
+
   has(sessionId: string): boolean {
     return this.sessions.has(sessionId);
   }
 
-  async close(sessionId: string): Promise<boolean> {
+  /** The sessions open here: what the heartbeat says is going on. */
+  ids(): string[] {
+    return [...this.sessions.keys()];
+  }
+
+  async close(sessionId: string, now = false): Promise<boolean> {
+    // One that is still being opened is ended once it is there.
+    if (!this.sessions.has(sessionId)) await this.opening.get(sessionId)?.catch(() => undefined);
     const live = this.sessions.get(sessionId);
     if (!live) return false;
     this.sessions.delete(sessionId);
-    await live.session.close();
+    live.voice.on = false;
+    if (live.params.engine === "cli-harness" && live.session.engineSessionId) {
+      this.conversations.set(sessionId, live.session.engineSessionId);
+      const [oldest] = this.conversations.keys();
+      if (oldest && this.conversations.size > REMEMBERED) this.conversations.delete(oldest);
+    }
+    await live.session.close(now);
     return true;
+  }
+
+  /** Every session in a project, and the servers that were started in it for them. */
+  async endProject(project: string, dir: string): Promise<void> {
+    const theirs = [...this.sessions].filter(([, live]) => live.params.project === project);
+    await Promise.all(theirs.map(([id]) => this.close(id)));
+    await this.opencode.endIn(dir);
   }
 
   async closeAll(): Promise<void> {
     clearInterval(this.reaper);
-    for (const id of [...this.sessions.keys()]) await this.close(id);
-    this.opencode.closeAll();
+    // First, and before anything is waited for: a runner that is stopping does not wait for this.
+    const servers = this.opencode.closeAll();
+    await Promise.all([...this.sessions.keys()].map((id) => this.close(id, true)));
+    await servers;
   }
 }
 

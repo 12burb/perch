@@ -70,6 +70,78 @@ test("the Connections card: the App wizard's URLs, and a token refused on its sh
 });
 
 /**
+ * Any provider's webhook, not only the GitHub App's (ADR-0221): one whose secret Perch makes, one that
+ * makes its own, the list of both, and taking one away again. On a phone too, and by its labels.
+ */
+test("an endpoint for a provider's webhook is made, listed and removed in the settings", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await signUp(page, "Hook Owner", uniqueEmail("hooks"));
+  const slug = await createWorkspace(page, "Hook Nest");
+  await page.evaluate(async (wanted) => {
+    const mine = (await (await fetch("/api/workspaces")).json()) as {
+      workspaces: { id: string; slug: string }[];
+    };
+    const ws = mine.workspaces.find((one) => one.slug === wanted)?.id ?? "";
+    await fetch(`/api/workspaces/${ws}/channels`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ type: "public", name: "finance" }),
+    });
+  }, slug);
+  await page.goto(`/${slug}/settings`);
+
+  const section = page.getByRole("region", { name: "Incoming webhooks" });
+  await expect(section.getByRole("heading", { name: "No endpoints yet" })).toBeVisible();
+  const form = section.getByRole("form", { name: "Make an endpoint" });
+
+  // Jira takes a secret, so Perch makes one and shows it once.
+  await form.getByLabel("Service").selectOption("jira");
+  await form.getByLabel("Name (optional)").fill("The board");
+  await form.getByRole("button", { name: "Make webhook endpoint" }).click();
+  await expect(form.getByText(/\/hooks\/jira\/[0-9a-f-]{36}/)).toBeVisible();
+  await expect(form.getByRole("status")).toContainText("shown this once");
+  await expect(form.getByText("Webhook secret")).toBeVisible();
+
+  // Stripe makes its own, and says where. What it was is never on the page again.
+  await form.getByLabel("Service").selectOption("stripe");
+  await expect(form.getByText(/begins with whsec_/)).toBeVisible();
+  await form.getByLabel("Name (optional)").fill("Payments");
+  await form.getByLabel("Stripe's secret").fill("whsec_e2e_secret");
+  await form.getByRole("button", { name: "Make webhook endpoint" }).click();
+  await expect(form.getByText(/\/hooks\/stripe\/[0-9a-f-]{36}/)).toBeVisible();
+  await expect(form.getByText("Webhook secret")).toHaveCount(0);
+  await expect(form.getByLabel("Stripe's secret")).toHaveValue("");
+
+  const rows = section.getByRole("list").getByRole("listitem");
+  await expect(rows).toHaveCount(2);
+  const payments = rows.filter({ hasText: "Payments" });
+  await expect(payments).toContainText("#finance");
+  await expect(payments).toContainText("Nothing received yet");
+  await expect(payments.getByText(/\/hooks\/stripe\//)).toBeVisible();
+
+  // Nothing of it is wider than a phone.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const overflow = await section.evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+  const results = await new AxeBuilder({ page }).analyze();
+  expect(
+    results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`),
+  ).toEqual([]);
+
+  await payments.getByRole("button", { name: "Remove Payments" }).click();
+  await page
+    .getByRole("dialog", { name: "Remove Payments?" })
+    .getByRole("button", { name: "Remove", exact: true })
+    .click();
+  await expect(rows).toHaveCount(1);
+  await page.reload();
+  await expect(section.getByRole("listitem")).toHaveCount(1);
+  await expect(section.getByRole("listitem")).toContainText("The board");
+});
+
+/**
  * Task 2.14 (spec §3.5): the MCP OAuth lane end to end, and who may use what afterwards.
  *
  * The provider is the stand-in MCP server scripts/e2e-server.ts starts — RFC 9728 metadata, RFC
@@ -120,9 +192,15 @@ test("an MCP server that registers clients on the spot, and who may use it after
   await expect(connections.getByRole("region", { name: "Use my own app" })).toBeVisible();
   await form.getByLabel("MCP server (optional)").fill(standInMcp());
 
+  // Another workspace is opened in another tab while the provider's page is up.
+  const other = await page.context().newPage();
+  await createWorkspace(other, "Elsewhere Nest");
+  await other.close();
+
   // Out to the provider and back: Perch discovers, registers itself, and trades the code.
   await form.getByRole("button", { name: "Connect" }).click();
   await expect(page).toHaveURL(/settings\?connected=supabase/, { timeout: 30_000 });
+  expect(new URL(page.url()).pathname).toBe(`/${slug}/settings`);
   await expect(connections.getByRole("status").first()).toContainText("Connected Supabase");
 
   const row = connections.getByRole("listitem").filter({ hasText: "Supabase" });
@@ -151,6 +229,28 @@ test("an MCP server that registers clients on the spot, and who may use it after
   await expect(granted).toHaveCount(1, { timeout: 20_000 });
   await expect(granted).toContainText("Deputy");
   await expect(granted).toContainText("On my behalf only");
+  await expect(granted).toContainText("Every tool");
+
+  // What Deputy may do with it is set where it is listed, from the provider's own list of tools,
+  // and on a phone as well.
+  await page.setViewportSize({ width: 390, height: 844 });
+  // Opened on the phone, whichever the page was opened on before: nothing in it is open yet.
+  await page.reload();
+  await row.getByRole("button", { name: "Who may use it" }).click();
+  await granted.getByRole("button", { name: "Limits for Deputy" }).click();
+  await granted.getByLabel("Every tool, and any it gets later").uncheck();
+  await expect(granted.getByRole("button", { name: "Save" })).toBeDisabled();
+  await granted.getByLabel("What it may do with list_tables").selectOption("Asks a person first");
+  await granted.getByRole("button", { name: "Save" }).scrollIntoViewIfNeeded();
+  const wide = () =>
+    page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+  expect(await wide()).toBeLessThanOrEqual(0);
+  const narrow = await new AxeBuilder({ page }).analyze();
+  expect(narrow.violations.map((v) => v.id)).toEqual([]);
+  await granted.getByRole("button", { name: "Save" }).click();
+  await expect(granted).toContainText("Asks a person first: list_tables", { timeout: 20_000 });
 
   const results = await new AxeBuilder({ page }).analyze();
   expect(

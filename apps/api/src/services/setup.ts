@@ -5,13 +5,14 @@
  */
 import type { Bus } from "@perch/bus";
 import { type Db, type InstanceSettingValue, schema } from "@perch/db";
+import { isAPIError } from "better-auth/api";
 import { and, eq } from "drizzle-orm";
 import type { Auth } from "../auth/auth.ts";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import { findUserByAuthUserId } from "../repos/users.ts";
 import { ensureProfile } from "./users.ts";
-import { createWorkspace } from "./workspaces.ts";
+import { createWorkspace, listMyWorkspaces } from "./workspaces.ts";
 
 const { instanceSettings } = schema;
 
@@ -57,13 +58,19 @@ export async function isInstanceAdmin(db: Db, userId: string): Promise<boolean> 
   return admin !== undefined && admin === userId;
 }
 
-/** The random instance id (telemetry.md): created on first read, never derived from anything. */
+/**
+ * The random instance id (telemetry.md): created on first read, never derived from anything. The api
+ * and the supervisor may both be first, and then both go on with whichever was written.
+ */
 export async function instanceId(db: Db): Promise<string> {
   const existing = await getSetting<string>(db, SETTING_KEYS.instanceId);
   if (existing) return existing;
   const id = Bun.randomUUIDv7();
-  await setSetting(db, SETTING_KEYS.instanceId, id);
-  return id;
+  await db
+    .insert(instanceSettings)
+    .values({ key: SETTING_KEYS.instanceId, value: id })
+    .onConflictDoNothing({ target: instanceSettings.key });
+  return (await getSetting<string>(db, SETTING_KEYS.instanceId)) ?? id;
 }
 
 export type SetupInput = {
@@ -148,14 +155,38 @@ async function releaseSetupClaim(db: Db, claim: string): Promise<void> {
     );
 }
 
+/**
+ * The admin's account, signed in to. An attempt that was cut off may have made it already, and then
+ * the same address and password are how to go on; the wizard could never finish under that address
+ * otherwise.
+ */
+async function adminAccount(auth: Auth, admin: SetupInput["admin"]) {
+  const { name, email, password } = admin;
+  try {
+    return await auth.api.signUpEmail({ body: { name, email, password }, returnHeaders: true });
+  } catch (error) {
+    if (!isAPIError(error)) throw error;
+    const code = String(error.body?.code ?? "");
+    if (!code.startsWith("USER_ALREADY_EXISTS")) {
+      throw PerchError.validation(error.message, { reason: code.toLowerCase() });
+    }
+  }
+  try {
+    return await auth.api.signInEmail({ body: { email, password }, returnHeaders: true });
+  } catch (error) {
+    if (!isAPIError(error)) throw error;
+    throw PerchError.conflict(
+      "an earlier attempt made an account for this address; use the password it was given, or another address",
+      { reason: "account_exists" },
+    );
+  }
+}
+
 async function runSetup(
   deps: { db: Db; bus: Bus; auth: Auth; publicUrl: string },
   input: SetupInput,
 ): Promise<SetupResult> {
-  const signedUp = await deps.auth.api.signUpEmail({
-    body: { name: input.admin.name, email: input.admin.email, password: input.admin.password },
-    returnHeaders: true,
-  });
+  const signedUp = await adminAccount(deps.auth, input.admin);
   const authUserId = signedUp.response.user.id;
   const profile =
     (await findUserByAuthUserId(deps.db, authUserId)) ??
@@ -165,7 +196,11 @@ async function runSetup(
       name: input.admin.name,
     }));
   const by: ActorContext = { actor: { type: "user", id: profile.id }, meta: {} };
-  const workspace = await createWorkspace(deps.db, deps.bus, { name: input.workspace.name, by });
+  const name = input.workspace.name.trim();
+  const made = (await listMyWorkspaces(deps.db, profile.id)).find(
+    (one) => one.role === "owner" && one.workspace.name === name,
+  );
+  const workspace = made?.workspace ?? (await createWorkspace(deps.db, deps.bus, { name, by }));
   await instanceId(deps.db);
   await setSetting(deps.db, SETTING_KEYS.adminUserId, profile.id);
   await setSetting(deps.db, SETTING_KEYS.telemetry, input.telemetry);

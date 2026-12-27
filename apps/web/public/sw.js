@@ -28,18 +28,21 @@ self.addEventListener("push", (event) => {
 
   event.waitUntil(
     (async () => {
+      const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      const seen = clients.filter((client) => client.visibilityState === "visible");
       await self.registration.showNotification(title, {
         body,
         tag,
         data: { url },
-        // A mention is somebody talking to you: it may make a sound and stay on screen.
-        renotify: true,
+        // Somebody is talking to you: it may make a sound and stay on screen.
+        renotify: seen.length === 0,
+        silent: seen.length > 0,
       });
-      // A tab that is open hears about it too, so the app can say so in place.
-      const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      for (const client of clients) {
-        client.postMessage({ type: "push", title, body, url, tag });
-      }
+      if (seen.length === 0) return;
+      // Perch is on screen, and says it in place. The browser still wants a notification for every
+      // push (one that sees none may stop delivering them), so there was one, and it goes at once.
+      for (const shown of await self.registration.getNotifications({ tag })) shown.close();
+      for (const client of seen) client.postMessage({ type: "push", title, body, url, tag });
     })(),
   );
 });

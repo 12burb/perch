@@ -49,7 +49,7 @@ export async function editElement(input: ElementEditInput): Promise<ElementEditR
     project: input.project.id,
   };
 
-  const raw = await runnerCall(input.link, "fs.read", { ...ctx, path: where.file });
+  const raw = await runnerCall(input.link, "fs.read", { ...ctx, path: where.file, version: true });
   const read = fsReadResultSchema.parse(raw);
   if (read.encoding !== "utf8") {
     throw PerchError.validation(`${where.file} is not text, so there is nothing to edit`);
@@ -70,6 +70,8 @@ export async function editElement(input: ElementEditInput): Promise<ElementEditR
     path: where.file,
     content: result.code,
     encoding: "utf8",
+    // The whole file goes back for one element, so it has to be the file that was read (ADR-0207).
+    ...(read.version ? { if_match: read.version } : {}),
   });
 
   return {

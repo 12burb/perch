@@ -153,6 +153,9 @@
               "passkeys",
               "oidc"
             ]
+          },
+          "mail": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -160,7 +163,8 @@
           "mode",
           "setup_complete",
           "telemetry",
-          "auth"
+          "auth",
+          "mail"
         ]
       },
       "Backups": {
@@ -350,7 +354,10 @@
             "type": "string"
           },
           "workspace_id": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "uuid"
           },
           "actor_type": {
@@ -435,7 +442,7 @@
               "password": {
                 "type": "string",
                 "minLength": 10,
-                "maxLength": 256
+                "maxLength": 128
               }
             },
             "required": [
@@ -771,13 +778,6 @@
                     "type": "string",
                     "minLength": 2,
                     "maxLength": 16
-                  },
-                  "allowedModels": {
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "minLength": 1
-                    }
                   }
                 },
                 "additionalProperties": false
@@ -825,13 +825,6 @@
                 "type": "string",
                 "minLength": 2,
                 "maxLength": 16
-              },
-              "allowedModels": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "minLength": 1
-                }
               }
             },
             "additionalProperties": false
@@ -1181,6 +1174,12 @@
               "null"
             ]
           },
+          "token_expires_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "created_at": {
             "type": "string"
           }
@@ -1199,6 +1198,7 @@
           "platform",
           "arch",
           "last_seen_at",
+          "token_expires_at",
           "created_at"
         ]
       },
@@ -1610,6 +1610,9 @@
                 "working_tree"
               ]
             }
+          },
+          "truncated": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -1652,6 +1655,9 @@
                 "binary"
               ]
             }
+          },
+          "truncated": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -1710,6 +1716,24 @@
               "maxLength": 1024
             },
             "maxItems": 1000
+          },
+          "override": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 500
+              },
+              "change": {
+                "type": "string",
+                "maxLength": 200
+              }
+            },
+            "required": [
+              "reason",
+              "change"
+            ]
           }
         },
         "required": [
@@ -1768,12 +1792,62 @@
               "passed",
               "rows"
             ]
+          },
+          "bots": {
+            "$ref": "#/components/schemas/SpecBotSync"
           }
         },
         "required": [
           "pushed",
           "remote",
           "branch"
+        ]
+      },
+      "SpecBotSync": {
+        "type": "object",
+        "properties": {
+          "added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "updated": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "handle": {
+                  "type": "string"
+                },
+                "error": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "handle",
+                "error"
+              ]
+            }
+          }
+        },
+        "required": [
+          "added",
+          "updated",
+          "removed",
+          "failed"
         ]
       },
       "GitPushRequest": {
@@ -1787,6 +1861,19 @@
           "connection_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "override": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 500
+              }
+            },
+            "required": [
+              "reason"
+            ]
           }
         }
       },
@@ -1934,6 +2021,7 @@
               "idle",
               "running",
               "needs_you",
+              "stopped",
               "error",
               "ended"
             ]
@@ -2316,13 +2404,17 @@
               ],
               "additionalProperties": false
             }
+          },
+          "truncated": {
+            "type": "boolean"
           }
         },
         "required": [
           "turn",
           "from_turn",
           "to_turn",
-          "files"
+          "files",
+          "truncated"
         ]
       },
       "ApplyDiff": {
@@ -2556,6 +2648,12 @@
                     "type": "string",
                     "enum": [
                       "done"
+                    ]
+                  },
+                  "stopped": {
+                    "type": "boolean",
+                    "enum": [
+                      true
                     ]
                   }
                 },
@@ -2846,6 +2944,9 @@
             ],
             "format": "uuid"
           },
+          "credential_removed": {
+            "type": "boolean"
+          },
           "default_for": {
             "type": [
               "string",
@@ -2874,6 +2975,7 @@
           "provider",
           "model_id",
           "credential_id",
+          "credential_removed",
           "default_for",
           "fallbacks",
           "created_at"
@@ -3031,6 +3133,32 @@
           },
           "callback_url": {
             "type": "string"
+          },
+          "webhook": {
+            "type": "object",
+            "properties": {
+              "secret_from": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "perch",
+                  "provider",
+                  null
+                ]
+              },
+              "secret_hint": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "secret_from",
+              "secret_hint"
+            ]
           }
         },
         "required": [
@@ -3039,7 +3167,8 @@
           "lanes",
           "api_base",
           "token_prefix",
-          "callback_url"
+          "callback_url",
+          "webhook"
         ]
       },
       "Connection": {
@@ -3096,6 +3225,9 @@
               "null"
             ]
           },
+          "testable": {
+            "type": "boolean"
+          },
           "expires_at": {
             "type": [
               "string",
@@ -3117,6 +3249,7 @@
           "status",
           "account",
           "hint",
+          "testable",
           "expires_at",
           "created_at"
         ]
@@ -3310,6 +3443,33 @@
           "client_id"
         ]
       },
+      "RegisteredOauthClient": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "redirect_uri": {
+            "type": "string"
+          },
+          "has_secret": {
+            "type": "boolean"
+          },
+          "instance": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider",
+          "client_id",
+          "redirect_uri",
+          "has_secret",
+          "instance"
+        ]
+      },
       "PullRequest": {
         "type": "object",
         "properties": {
@@ -3321,6 +3481,47 @@
           },
           "branch": {
             "type": "string"
+          },
+          "preflight": {
+            "type": "object",
+            "properties": {
+              "passed": {
+                "type": "boolean"
+              },
+              "rows": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "command",
+                        "route"
+                      ]
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "kind",
+                    "ok"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "passed",
+              "rows"
+            ]
           }
         },
         "required": [
@@ -3945,7 +4146,8 @@
           },
           "public": {
             "type": "boolean",
-            "default": false
+            "default": false,
+            "description": "A link anyone who has it may open. Left out, it is one for the workspace's members, who are asked to sign in first."
           },
           "expires_in_hours": {
             "type": "integer",
@@ -3998,11 +4200,26 @@
           "unread": {
             "type": "integer"
           },
+          "unread_thread_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The oldest thread with something unread in it, or an unread message that started none. In a chat with a bot, the chat to open next."
+          },
           "mentions": {
             "type": "integer"
           },
           "member_count": {
             "type": "integer"
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChannelPerson"
+            },
+            "description": "Who else is in a DM or a group, up to eight of them: what it is called. Empty for a room with a name."
           },
           "created_at": {
             "type": "string"
@@ -4017,9 +4234,35 @@
           "archived",
           "member",
           "unread",
+          "unread_thread_id",
           "mentions",
           "member_count",
+          "people",
           "created_at"
+        ]
+      },
+      "ChannelPerson": {
+        "type": "object",
+        "properties": {
+          "member_type": {
+            "type": "string",
+            "enum": [
+              "user",
+              "bot"
+            ]
+          },
+          "member_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_type",
+          "member_id",
+          "name"
         ]
       },
       "CreateChannel": {
@@ -4166,6 +4409,10 @@
             ],
             "format": "uuid"
           },
+          "in_channel": {
+            "type": "boolean",
+            "description": "A reply that was also sent to the channel, which shows it too"
+          },
           "author_type": {
             "type": "string",
             "enum": [
@@ -4264,6 +4511,7 @@
           "id",
           "channel_id",
           "thread_root_id",
+          "in_channel",
           "author_type",
           "author_id",
           "author_name",
@@ -4337,8 +4585,54 @@
           "thread_root_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "in_channel": {
+            "type": "boolean",
+            "description": "With a reply: it is in the channel's own flow as well as in its thread"
+          },
+          "client_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "An id you make for this message, a UUIDv7, so that sending it again is safe: the answer is the message already stored under it. The stored message's id ends with this id's last two groups."
           }
         }
+      },
+      "ThreadFact": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": {},
+          "updated_by": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "user",
+                  "bot"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ]
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "updated_by",
+          "updated_at"
+        ]
       },
       "PatchMessage": {
         "type": "object",
@@ -4761,6 +5055,13 @@
               "disabled"
             ]
           },
+          "source_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why Perch switched off a bot that lives in a repository; null otherwise"
+          },
           "channels": {
             "type": "array",
             "items": {
@@ -4784,6 +5085,7 @@
           "orchestrator",
           "budget",
           "status",
+          "source_error",
           "channels",
           "created_at"
         ]
@@ -6033,7 +6335,7 @@
           "text": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 40000
+            "maxLength": 100000
           },
           "blocks": {
             "type": "array",
@@ -6070,7 +6372,7 @@
           "text": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 40000
+            "maxLength": 100000
           },
           "blocks": {
             "type": "array",
@@ -6353,7 +6655,8 @@
               "session",
               "project",
               "channel",
-              "message"
+              "message",
+              "item"
             ]
           },
           "title": {
@@ -6404,12 +6707,18 @@
             }
           },
           "open": {
-            "type": "integer"
+            "type": "integer",
+            "description": "How many wait, whatever this asked for"
+          },
+          "total": {
+            "type": "integer",
+            "description": "How many this asked for, on every page"
           }
         },
         "required": [
           "items",
-          "open"
+          "open",
+          "total"
         ]
       },
       "InboxItem": {
@@ -6431,9 +6740,11 @@
               "pr",
               "budget",
               "bot_failure",
+              "connection",
               "chain",
               "intake",
-              "mention"
+              "mention",
+              "reply"
             ]
           },
           "ref_type": {
@@ -6455,6 +6766,12 @@
           },
           "body": {
             "type": "string"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "url": {
             "type": [
@@ -6487,6 +6804,7 @@
           "status",
           "title",
           "body",
+          "detail",
           "url",
           "snoozed_until",
           "resolved_at",
@@ -6508,8 +6826,17 @@
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/WorkItem"
+              "$ref": "#/components/schemas/WorkItemRow"
             }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "states": {
             "type": "array",
@@ -6532,10 +6859,12 @@
         },
         "required": [
           "items",
+          "total",
+          "next_cursor",
           "states"
         ]
       },
-      "WorkItem": {
+      "WorkItemRow": {
         "type": "object",
         "properties": {
           "id": {
@@ -6562,9 +6891,6 @@
             ]
           },
           "title": {
-            "type": "string"
-          },
-          "description": {
             "type": "string"
           },
           "state": {
@@ -6606,7 +6932,6 @@
               "type": "string"
             }
           },
-          "description_doc": {},
           "cycle_id": {
             "type": [
               "string",
@@ -6672,6 +6997,37 @@
               "null"
             ]
           },
+          "uncommitted": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "secret",
+                  "refused",
+                  "runner"
+                ]
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "branch",
+              "path",
+              "reason",
+              "detail"
+            ]
+          },
           "created_at": {
             "type": "string"
           },
@@ -6686,7 +7042,6 @@
           "project_id",
           "type",
           "title",
-          "description",
           "state",
           "priority",
           "assignee_type",
@@ -6702,6 +7057,7 @@
           "thread_root_id",
           "session_id",
           "pr_url",
+          "uncommitted",
           "created_at",
           "updated_at"
         ]
@@ -6864,6 +7220,47 @@
           "display",
           "shared",
           "created_at"
+        ]
+      },
+      "WorkItem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WorkItemRow"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "description_doc": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "doc"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ],
+                "additionalProperties": {}
+              },
+              "description_version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "description",
+              "description_doc",
+              "description_version"
+            ]
+          }
         ]
       },
       "CreateWorkItem": {
@@ -7042,7 +7439,28 @@
             "maxLength": 500,
             "format": "uri"
           },
-          "description_doc": {},
+          "description_doc": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "doc"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "additionalProperties": {}
+          },
+          "description_version": {
+            "type": "string",
+            "maxLength": 64
+          },
           "cycle_id": {
             "type": [
               "string",
@@ -7093,7 +7511,7 @@
           "children": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/WorkItem"
+              "$ref": "#/components/schemas/WorkItemRow"
             }
           }
         },
@@ -7121,7 +7539,7 @@
           "item": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/WorkItem"
+                "$ref": "#/components/schemas/WorkItemRow"
               },
               {
                 "type": [
@@ -7824,8 +8242,17 @@
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/WorkItem"
+              "$ref": "#/components/schemas/WorkItemRow"
             }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "states": {
             "type": "array",
@@ -7845,6 +8272,8 @@
         },
         "required": [
           "items",
+          "total",
+          "next_cursor",
           "states"
         ]
       },
@@ -8040,12 +8469,16 @@
             "items": {
               "$ref": "#/components/schemas/UsageSlice"
             }
+          },
+          "truncated": {
+            "type": "boolean"
           }
         },
         "required": [
           "group_by",
           "total_usd",
-          "slices"
+          "slices",
+          "truncated"
         ]
       },
       "UsageSlice": {
@@ -8055,6 +8488,9 @@
             "type": "string"
           },
           "calls": {
+            "type": "integer"
+          },
+          "estimated_calls": {
             "type": "integer"
           },
           "input_tokens": {
@@ -8070,6 +8506,7 @@
         "required": [
           "key",
           "calls",
+          "estimated_calls",
           "input_tokens",
           "output_tokens",
           "cost_usd"
@@ -8797,13 +9234,21 @@
                     "url"
                   ]
                 }
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "checks_unread": {
+                "type": "boolean"
               }
             },
             "required": [
               "body",
               "comments",
               "reviews",
-              "checks"
+              "checks",
+              "truncated",
+              "checks_unread"
             ]
           }
         ]
@@ -8821,12 +9266,19 @@
           "effective": {
             "type": "object",
             "additionalProperties": {}
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
           "yaml",
           "rules",
-          "effective"
+          "effective",
+          "notes"
         ]
       },
       "WritePolicy": {
@@ -9030,6 +9482,28 @@
             "required": [
               "kind"
             ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "deploy"
+                ]
+              },
+              "target": {
+                "type": "string",
+                "enum": [
+                  "preview",
+                  "production"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "target"
+            ]
           }
         ]
       },
@@ -9217,7 +9691,6 @@
           }
         },
         "required": [
-          "connection_id",
           "message_id"
         ]
       },
@@ -9384,6 +9857,21 @@
               "string",
               "null"
             ]
+          },
+          "truncated": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "unread": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -9391,7 +9879,9 @@
           "chunks",
           "files",
           "embedded",
-          "embedding_skipped"
+          "embedding_skipped",
+          "truncated",
+          "unread"
         ]
       },
       "Reindex": {
@@ -9470,55 +9960,12 @@
           "save": {
             "type": "boolean",
             "default": false
+          },
+          "replace": {
+            "type": "boolean",
+            "default": false
           }
         }
-      },
-      "SpecBotSync": {
-        "type": "object",
-        "properties": {
-          "added": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "updated": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "removed": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "failed": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "handle": {
-                  "type": "string"
-                },
-                "error": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "handle",
-                "error"
-              ]
-            }
-          }
-        },
-        "required": [
-          "added",
-          "updated",
-          "removed",
-          "failed"
-        ]
       },
       "Webhook": {
         "type": "object",
@@ -9611,6 +10058,108 @@
           "provider",
           "name",
           "channel_id"
+        ]
+      },
+      "OutboundWebhook": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "url": {
+            "type": "string"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "last_delivery_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "url",
+          "events",
+          "enabled",
+          "last_delivery_at",
+          "last_error",
+          "created_at"
+        ]
+      },
+      "CreateOutboundWebhook": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 2000,
+            "format": "uri"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "work_item.created",
+                "work_item.updated",
+                "work_item.state_changed",
+                "work_item.assigned",
+                "intake.received",
+                "intake.accepted",
+                "intake.declined",
+                "session.created",
+                "session.status",
+                "merge.landed",
+                "merge.failed",
+                "race.decided",
+                "project.created",
+                "project.updated",
+                "project.deleted",
+                "member.added",
+                "member.removed",
+                "member.role_changed",
+                "connection.failed",
+                "budget.warning",
+                "budget.exceeded",
+                "policy.violation"
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 22
+          }
+        },
+        "required": [
+          "url",
+          "events"
+        ]
+      },
+      "PatchOutboundWebhook": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
         ]
       },
       "PushKey": {
@@ -12149,6 +12698,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 200
+                  },
+                  "runner_id": {
+                    "type": "string",
+                    "format": "uuid"
                   }
                 },
                 "required": [
@@ -12261,6 +12814,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 200
+                  },
+                  "runner_id": {
+                    "type": "string",
+                    "format": "uuid"
                   }
                 },
                 "required": [
@@ -12436,6 +12993,10 @@
                         ]
                       }
                     ]
+                  },
+                  "runner_id": {
+                    "type": "string",
+                    "format": "uuid"
                   }
                 },
                 "required": [
@@ -12656,7 +13217,7 @@
         "tags": [
           "projects"
         ],
-        "summary": "Delete a project and its directory on the runner",
+        "summary": "Delete a project and its directory, now or when the runner it is on is next there",
         "security": [
           {
             "session": []
@@ -12924,6 +13485,26 @@
           },
           "422": {
             "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "451": {
+            "description": "Policy violation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -13322,6 +13903,7 @@
           "projects"
         ],
         "summary": "List a directory of the project (the root when path is empty)",
+        "description": "Directories first, then files. A directory with more than 10,000 entries is answered with the first of them and `truncated`.",
         "security": [
           {
             "session": []
@@ -13399,6 +13981,9 @@
                           "mtime"
                         ]
                       }
+                    },
+                    "truncated": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -13540,6 +14125,9 @@
                     },
                     "truncated": {
                       "type": "boolean"
+                    },
+                    "version": {
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -13812,6 +14400,15 @@
                       "utf8",
                       "base64"
                     ]
+                  },
+                  "if_match": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "The version fs/read gave for the file this content was made from, or null for a file that is not to be there yet. When the file is anything else by now nothing is written, and the answer is a 409 whose details say reason: file_changed. Without it the write replaces what is there."
                   }
                 },
                 "required": [
@@ -13824,14 +14421,18 @@
         },
         "responses": {
           "200": {
-            "description": "Bytes written",
+            "description": "Bytes written, and the version of the file they made",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
                   "properties": {
                     "bytes": {
-                      "type": "integer"
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "version": {
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -13910,6 +14511,7 @@
           "projects"
         ],
         "summary": "Search the project's files (literal and smart-case unless told otherwise)",
+        "description": "Of a line longer than 500 characters, `text` is the part around the match, with `…` where it was cut; `line` and `column` are the match's place in the file. A regular expression or a glob that cannot be read is a 422.",
         "security": [
           {
             "session": []
@@ -17578,6 +18180,260 @@
             }
           }
         }
+      },
+      "get": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "The apps registered with providers for signing in here",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "ws",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each app, never its secret",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "clients": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/RegisteredOauthClient"
+                      }
+                    }
+                  },
+                  "required": [
+                    "clients"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/oauth-clients/{provider}": {
+      "delete": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Forget the workspace's app with a provider; sign-ins made through it cannot be renewed",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "ws",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "required": true,
+            "name": "provider",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Gone"
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/connections/{id}/tools": {
+      "get": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "The tools this connection's MCP server has, which is what a grant can be limited to",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "ws",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every tool by name, asked of the provider just now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "tools": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "description": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "description"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "tools"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/workspaces/{ws}/projects/{project}/pull-request": {
@@ -18003,6 +18859,16 @@
               }
             }
           },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "502": {
             "description": "Upstream failed",
             "content": {
@@ -18200,6 +19066,16 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -18430,6 +19306,16 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation failed",
             "content": {
@@ -18550,8 +19436,28 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "451": {
+            "description": "Policy violation",
             "content": {
               "application/json": {
                 "schema": {
@@ -19021,6 +19927,50 @@
         }
       }
     },
+    "/api/preview-shares/{id}/open": {
+      "get": {
+        "tags": [
+          "previews"
+        ],
+        "summary": "Open a share link that is for the workspace's members, in a browser",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "To the preview, or to sign in first"
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/preview-shares/{id}": {
       "delete": {
         "tags": [
@@ -19157,6 +20107,7 @@
           "channels"
         ],
         "summary": "Start a channel, a DM, or a group",
+        "description": "A DM is with one other person and a group with two or more. The same people have one of them: asked for again, the answer is the room that is there.",
         "security": [
           {
             "session": []
@@ -19685,6 +20636,16 @@
             "required": false,
             "name": "limit",
             "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "In place of a page: these messages, by id and separated by commas (at most 100), replies in threads included. Whatever is not in this channel is left out."
+            },
+            "required": false,
+            "description": "In place of a page: these messages, by id and separated by commas (at most 100), replies in threads included. Whatever is not in this channel is left out.",
+            "name": "ids",
+            "in": "query"
           }
         ],
         "responses": {
@@ -19816,12 +20777,83 @@
         }
       }
     },
+    "/api/threads/{root}/facts": {
+      "get": {
+        "tags": [
+          "messages"
+        ],
+        "summary": "What the bots working in a thread have written down for each other",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "root",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The facts, by key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "facts": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ThreadFact"
+                      }
+                    }
+                  },
+                  "required": [
+                    "facts"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/messages/{message}/thread": {
       "get": {
         "tags": [
           "messages"
         ],
-        "summary": "A thread: its root and everything hanging off it",
+        "summary": "A thread: its root and the newest replies",
+        "description": "The newest `limit` replies (200 by default), oldest first, after the message they answer. With `before` or `after` it is that page of the replies alone.",
         "security": [
           {
             "session": []
@@ -19848,6 +20880,34 @@
             "required": true,
             "name": "message",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "before",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "after",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
           }
         ],
         "responses": {
@@ -20575,6 +21635,7 @@
           "messages"
         ],
         "summary": "Mark a channel read up to a message",
+        "description": "The last message of the channel's flow reads the whole channel. A reply reads its thread, and any message of a chat with a bot reads that chat.",
         "security": [
           {
             "session": []
@@ -22674,11 +23735,15 @@
                       "items": {
                         "$ref": "#/components/schemas/BotHistoryMessage"
                       }
+                    },
+                    "has_more": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "ok",
-                    "messages"
+                    "messages",
+                    "has_more"
                   ]
                 }
               }
@@ -22742,7 +23807,7 @@
         "tags": [
           "bot-api"
         ],
-        "summary": "A thread, root first",
+        "summary": "A thread: its root, then a page of its replies",
         "security": [
           {
             "bearer": []
@@ -22756,6 +23821,24 @@
             },
             "required": true,
             "name": "ts",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "oldest",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "latest",
             "in": "query"
           },
           {
@@ -22788,11 +23871,15 @@
                       "items": {
                         "$ref": "#/components/schemas/BotHistoryMessage"
                       }
+                    },
+                    "has_more": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "ok",
-                    "messages"
+                    "messages",
+                    "has_more"
                   ]
                 }
               }
@@ -23168,7 +24255,7 @@
         "tags": [
           "bot-api"
         ],
-        "summary": "Put a work item on a project's board",
+        "summary": "Raise a work item: it waits in the project's intake until somebody accepts it",
         "security": [
           {
             "bearer": []
@@ -23708,19 +24795,22 @@
           {
             "schema": {
               "type": "string",
-              "enum": [
-                "permission",
-                "preflight",
-                "pr",
-                "budget",
-                "bot_failure",
-                "chain",
-                "intake",
-                "mention"
-              ]
+              "description": "One kind, or several with commas between them"
             },
             "required": false,
+            "description": "One kind, or several with commas between them",
             "name": "kind",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The page after this item"
+            },
+            "required": false,
+            "description": "The page after this item",
+            "name": "before",
             "in": "query"
           },
           {
@@ -23900,7 +24990,7 @@
         "tags": [
           "work"
         ],
-        "summary": "The project's board",
+        "summary": "The project's board, a page at a time: what is open first, then what was finished last",
         "security": [
           {
             "session": []
@@ -23967,6 +25057,15 @@
           {
             "schema": {
               "type": "string",
+              "maxLength": 4000
+            },
+            "required": false,
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
               "format": "uuid"
             },
             "required": false,
@@ -24022,6 +25121,51 @@
             "required": false,
             "name": "q",
             "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false,
+            "name": "due_from",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false,
+            "name": "due_to",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "priority",
+                "created",
+                "updated",
+                "due",
+                "title"
+              ]
+            },
+            "required": false,
+            "name": "order",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            },
+            "required": false,
+            "name": "direction",
+            "in": "query"
           }
         ],
         "responses": {
@@ -24047,6 +25191,16 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -24257,6 +25411,16 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -25682,7 +26846,7 @@
         "tags": [
           "work"
         ],
-        "summary": "What is waiting to be triaged",
+        "summary": "What is waiting to be triaged, a page at a time",
         "security": [
           {
             "session": []
@@ -25709,6 +26873,25 @@
             "required": true,
             "name": "project",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 4000
+            },
+            "required": false,
+            "name": "cursor",
+            "in": "query"
           }
         ],
         "responses": {
@@ -25734,6 +26917,16 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -26562,6 +27755,93 @@
         }
       }
     },
+    "/api/workspaces/{ws}/projects/{project}/merge-queue/{entry}": {
+      "delete": {
+        "tags": [
+          "work"
+        ],
+        "summary": "Take a branch out of the queue before its turn; one that is landing answers 409",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "ws",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "project",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "entry",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "It is out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeQueueEntry"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/projects/{project}/races": {
       "post": {
         "tags": [
@@ -26652,7 +27932,7 @@
         "tags": [
           "work"
         ],
-        "summary": "This project's races, newest first",
+        "summary": "This project's races, newest first; or the ones run on one work item",
         "security": [
           {
             "session": []
@@ -26679,6 +27959,15 @@
             "required": true,
             "name": "project",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "work_item_id",
+            "in": "query"
           }
         ],
         "responses": {
@@ -26811,6 +28100,75 @@
         "responses": {
           "200": {
             "description": "The decided race",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Race"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/races/{id}/cancel": {
+      "post": {
+        "tags": [
+          "work"
+        ],
+        "summary": "Call it off: whoever is still working is stopped, and every directory is given back",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The race, over without a winner",
             "content": {
               "application/json": {
                 "schema": {
@@ -27076,10 +28434,14 @@
                       "items": {
                         "$ref": "#/components/schemas/PullRequestSummary"
                       }
+                    },
+                    "truncated": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
-                    "pull_requests"
+                    "pull_requests",
+                    "truncated"
                   ]
                 }
               }
@@ -28124,8 +29486,28 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "451": {
+            "description": "Policy violation",
             "content": {
               "application/json": {
                 "schema": {
@@ -28213,6 +29595,16 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -28606,6 +29998,16 @@
                 }
               }
             }
+          },
+          "502": {
+            "description": "Upstream failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -28822,6 +30224,16 @@
                 }
               }
             }
+          },
+          "502": {
+            "description": "Upstream failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -28893,6 +30305,16 @@
           },
           "409": {
             "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -29008,7 +30430,7 @@
         },
         "responses": {
           "201": {
-            "description": "The endpoint, and its secret — null when the key was the provider's own",
+            "description": "The endpoint, and its secret — null when it was the provider's own",
             "content": {
               "application/json": {
                 "schema": {
@@ -29052,6 +30474,16 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation failed",
             "content": {
@@ -29071,6 +30503,320 @@
           "connections"
         ],
         "summary": "Stop answering on an endpoint",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "ws",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Gone"
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/webhooks/outbound": {
+      "get": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Where this workspace's events are posted",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "ws",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The endpoints",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "webhooks": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/OutboundWebhook"
+                      }
+                    }
+                  },
+                  "required": [
+                    "webhooks"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Post events to an address; the secret they are signed with is shown exactly once",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "ws",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOutboundWebhook"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The endpoint, and its secret",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "webhook": {
+                      "$ref": "#/components/schemas/OutboundWebhook"
+                    },
+                    "secret": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "webhook",
+                    "secret"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/webhooks/outbound/{id}": {
+      "patch": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Switch an endpoint off, or on again",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "ws",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchOutboundWebhook"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutboundWebhook"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (including unauthenticated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Stop posting to an address",
         "security": [
           {
             "session": []

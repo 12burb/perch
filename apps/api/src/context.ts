@@ -1,6 +1,6 @@
 import type { BotEvents } from "@perch/bots";
 import type { Bus } from "@perch/bus";
-import type { ApiTokenScopes, DbHandle, Runner, User } from "@perch/db";
+import type { ApiTokenScopes, DbHandle, Runner, RunnerToken, User } from "@perch/db";
 import type { EngineRegistry } from "@perch/engines";
 import type { Queue } from "@perch/jobs";
 import type { Vault } from "@perch/vault";
@@ -14,7 +14,7 @@ import type { AgentsService } from "./services/agents.ts";
 import type { AuditService } from "./services/audit.ts";
 import type { BackgroundService } from "./services/background.ts";
 import type { BackupsService } from "./services/backups.ts";
-import type { BotApiService } from "./services/bot-api.ts";
+import type { BotApiService, BotCaller } from "./services/bot-api.ts";
 import type { BotsService } from "./services/bots.ts";
 import type { BrainsService } from "./services/brains.ts";
 import type { BudgetsService } from "./services/budgets.ts";
@@ -23,9 +23,11 @@ import type { DbBrowser } from "./services/db-browser.ts";
 import type { DeployService } from "./services/deploys.ts";
 import type { LocalMcpService } from "./services/local-mcp.ts";
 import type { McpGateway } from "./services/mcp.ts";
+import type { McpListeners } from "./services/mcp-listeners.ts";
 import type { MergeQueueService } from "./services/merge-queue.ts";
 import type { ModelGatewayService } from "./services/model-gateway.ts";
 import type { NestService } from "./services/nest.ts";
+import type { OutboundWebhooksService } from "./services/outbound-webhooks.ts";
 import type { PerchMcpService } from "./services/perch-mcp.ts";
 import type { PlanningService } from "./services/planning.ts";
 import type { PolicyService } from "./services/policy.ts";
@@ -57,6 +59,10 @@ export type AppVariables = {
   tokenWorkspaceId?: string;
   /** The runner a connect token resolved to (the /api/runner upgrade only). */
   runner?: Runner;
+  /** That token itself: a runner that uses it is one to renew it for (ADR-0205). */
+  runnerToken?: RunnerToken;
+  /** The bot a `pbot_…` token resolved to (the Bot API only). */
+  botCaller?: BotCaller;
 };
 
 export type AppEnv = { Variables: AppVariables };
@@ -118,6 +124,8 @@ export type Deps = {
   policy: PolicyService;
   connections: ConnectionsService;
   mcp: McpGateway;
+  /** The clients that hold a stream open at the MCP gateway, to be told of changes (ADR-0219). */
+  mcpListeners: McpListeners;
   /** The MCP servers a runner hosts itself (task 3.24). */
   localMcp: LocalMcpService;
   previews: PreviewService;
@@ -131,6 +139,8 @@ export type Deps = {
   specBots: SpecBotsService;
   /** What a provider posts when something happens (spec §3.5; task 3.4). */
   webhooks: WebhooksService;
+  /** Where a workspace's events are posted (spec §7.1; ADR-0221). */
+  outboundWebhooks: OutboundWebhooksService;
   /** The Bot API seam (spec §7.3; task 2.19): what an external bot may do, and what it is told. */
   botApi: BotApiService;
   /** Feature flags (spec §9.1), default off. */

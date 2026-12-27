@@ -9,6 +9,19 @@
  * knowing about them (spec §3.6 lane A).
  */
 
+/**
+ * Whether a header can carry this key: visible ASCII and nothing else. One copied off a page can
+ * bring a character of no width with it, and the error a request made with it fails with quotes the
+ * whole header (AGENTS.md §1.6), so it is asked before there is a request.
+ */
+export function sendableKey(key: string): boolean {
+  return /^[\x21-\x7e]+$/.test(key);
+}
+
+/** What is said of one that cannot be sent. Never the key. */
+export const UNSENDABLE_KEY =
+  "this key has a space, a line break or an invisible character in it that no request can carry; copy it again";
+
 export type ProviderKind = "api_key" | "endpoint";
 
 export type ProviderInfo = {
@@ -51,7 +64,7 @@ export const PROVIDERS: readonly ProviderInfo[] = [
     id: "google",
     name: "Google",
     kind: "api_key",
-    baseUrl: "https://generativelanguage.googleapis.com",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     envVar: "GEMINI_API_KEY",
     lists: false,
   },
@@ -92,7 +105,7 @@ export const PROVIDERS: readonly ProviderInfo[] = [
     name: "Ollama",
     kind: "endpoint",
     baseUrl: "http://127.0.0.1:11434/v1",
-    envVar: "OLLAMA_HOST",
+    envVar: "OLLAMA_API_KEY",
     lists: true,
     local: true,
   },
@@ -101,6 +114,7 @@ export const PROVIDERS: readonly ProviderInfo[] = [
     name: "OpenAI-compatible endpoint",
     kind: "endpoint",
     baseUrl: "",
+    envVar: "OPENAI_API_KEY",
     lists: true,
   },
 ];
@@ -111,8 +125,13 @@ export function providerInfo(id: string): ProviderInfo | null {
   return BY_ID.get(id) ?? null;
 }
 
-/** The base URL a credential reaches: its own, else the provider's default, without a trailing slash. */
+/**
+ * The base URL a credential reaches: its own, else the provider's default, without a trailing slash.
+ * Google's host alone is what Perch used to name as the default, so somebody may have typed it: it
+ * means the API there, which has its version in the path.
+ */
 export function baseUrlFor(provider: string, override?: string | null): string {
-  const raw = override?.trim() || providerInfo(provider)?.baseUrl || "";
-  return raw.replace(/\/+$/, "");
+  const usual = providerInfo(provider)?.baseUrl ?? "";
+  const raw = (override?.trim() || usual).replace(/\/+$/, "");
+  return provider === "google" && `${raw}/v1beta` === usual ? usual : raw;
 }

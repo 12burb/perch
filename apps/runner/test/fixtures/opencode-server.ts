@@ -1,31 +1,58 @@
 /**
  * A stand-in for `opencode serve` (task 1.10): the handful of endpoints the adapter uses, with the
- * SSE stream OpenCode's SDK reads, behaving by the prompt's first word (edit, ask, slow, fail,
- * mode?, extra, or a plain reply). Files are written for real under the request's directory, so a
- * test can see the edit and the session diff the same way the adapter does.
+ * SSE stream OpenCode's SDK reads, behaving by the prompt's first word (edit, ask, both, slow, fail,
+ * stuck, mode?, extra, or a plain reply). Files are written for real under the request's directory,
+ * so a test can see the edit the way a person would. The events and their order are those of the
+ * pinned 1.18.30, which the same tests also run against (`opencode.test.ts`): the person's own
+ * message comes back as one, a reply arrives as deltas of a part, a tool has no arguments until it
+ * runs, and a refused permission ends the round.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+/** What OpenCode says a message changed: paths from the project, and a patch with no `a/` and `b/`. */
 type FileDiff = {
   file: string;
-  before: string;
-  after: string;
+  patch: string;
   additions: number;
   deletions: number;
+  status: "added" | "modified" | "deleted";
 };
 type Session = {
   id: string;
   directory: string;
-  diffs: FileDiff[];
+  /** What each of the person's messages changed. */
+  diffs: Map<string, FileDiff[]>;
   aborted: boolean;
-  pending: { id: string; resolve: (response: string) => void } | null;
   waiting: Map<string, (response: string) => void>;
+};
+
+/** The models the server was set up with, by provider. */
+const PROVIDERS: Record<string, string[]> = {
+  openai: ["gpt-5", "gpt-test-mini"],
+  fake: ["fake-model"],
+};
+
+const added = (file: string, content: string): FileDiff => {
+  const lines = content.trimEnd().split("\n");
+  return {
+    file,
+    patch: `Index: ${file}\n${"=".repeat(67)}\n--- ${file}\t\n+++ ${file}\t\n@@ -0,0 +1,${lines.length} @@\n${lines.map((line) => `+${line}\n`).join("")}`,
+    additions: lines.length,
+    deletions: 0,
+    status: "added",
+  };
 };
 
 export type FakeOpenCode = {
   url: string;
-  prompts: { sessionID: string; agent?: string; model?: unknown; text: string }[];
+  prompts: {
+    sessionID: string;
+    agent?: string;
+    model?: unknown;
+    tools?: Record<string, boolean>;
+    text: string;
+  }[];
   replies: { sessionID: string; permissionID: string; response: string }[];
   close(): void;
 };
@@ -55,22 +82,53 @@ export function startFakeOpenCode(): FakeOpenCode {
     session: Session,
     messageID: string,
     extra: Record<string, unknown>,
-    delta?: string,
-  ) =>
+    id = `prt_${++counter}`,
+  ) => {
     emit({
       type: "message.part.updated",
       properties: {
-        part: { id: `prt_${++counter}`, sessionID: session.id, messageID, ...extra },
-        ...(delta === undefined ? {} : { delta }),
+        sessionID: session.id,
+        part: { id, sessionID: session.id, messageID, ...extra },
+        time: Date.now(),
       },
     });
+    return id;
+  };
+  const message = (session: Session, info: Record<string, unknown>) =>
+    emit({
+      type: "message.updated",
+      properties: { sessionID: session.id, info: { ...info, sessionID: session.id } },
+    });
+  const status = (session: Session, value: Record<string, unknown>) =>
+    emit({ type: "session.status", properties: { sessionID: session.id, status: value } });
 
   async function runPrompt(
     session: Session,
     text: string,
     agent: string | undefined,
   ): Promise<Record<string, unknown>> {
+    // Said to nobody: the stream was not up yet, or had dropped. The answer itself still has it.
+    if (text.startsWith("unheard")) {
+      const id = `msg_${++counter}`;
+      const part = { type: "text", text: "Hello all the same", id: `prt_${++counter}` };
+      return {
+        info: {
+          id,
+          role: "assistant",
+          sessionID: session.id,
+          parentID: "msg_0",
+          cost: 0.01,
+          tokens: { input: 10, output: 4 },
+        },
+        parts: [{ ...part, messageID: id, sessionID: session.id }],
+      };
+    }
+    const userID = `msg_${++counter}`;
+    message(session, { id: userID, role: "user", time: { created: Date.now() } });
+    part(session, userID, { type: "text", text });
+    status(session, { type: "busy" });
     const messageID = `msg_${++counter}`;
+    const changed: FileDiff[] = [];
     const [word] = text.split(/\s+/);
     const tokens = { input: 10, output: 4, reasoning: 0, cache: { read: 0, write: 0 } };
     const info: Record<string, unknown> = {
@@ -78,7 +136,7 @@ export function startFakeOpenCode(): FakeOpenCode {
       sessionID: session.id,
       role: "assistant",
       time: { created: Date.now() },
-      parentID: "msg_user",
+      parentID: userID,
       modelID: "fake-model",
       providerID: "fake",
       mode: agent ?? "build",
@@ -86,53 +144,76 @@ export function startFakeOpenCode(): FakeOpenCode {
       cost: 0.01,
       tokens,
     };
-    const say = (delta: string) => part(session, messageID, { type: "text", text: delta }, delta);
-    const edit = async (allowed: boolean) => {
-      const file = join(session.directory, "notes.txt");
-      part(session, messageID, {
-        type: "tool",
-        callID: "call_edit",
-        tool: "edit",
-        state: { status: "pending", input: { filePath: file }, raw: "" },
-      });
-      await sleep(5);
-      if (!allowed) {
-        part(session, messageID, {
-          type: "tool",
-          callID: "call_edit",
-          tool: "edit",
-          state: {
-            status: "error",
-            input: { filePath: file },
-            error: "permission denied",
-            time: { start: 1, end: 2 },
+    message(session, info);
+    const say = async (words: string) => {
+      const id = part(session, messageID, { type: "text", text: "" });
+      for (const delta of words.match(/[\s\S]{1,32}/g) ?? []) {
+        emit({
+          type: "message.part.delta",
+          properties: { sessionID: session.id, messageID, partID: id, field: "text", delta },
+        });
+      }
+      part(session, messageID, { type: "text", text: words }, id);
+    };
+    /** The end of the message's only step: what it cost, and which files moved while it ran. */
+    const finish = () => {
+      session.diffs.set(userID, changed);
+      part(session, messageID, { type: "step-finish", reason: "stop", cost: 0.01, tokens });
+      if (changed.length > 0) {
+        const files = changed.map((one) => join(session.directory, one.file));
+        part(session, messageID, { type: "patch", hash: "0", files });
+      }
+      message(session, info);
+      status(session, { type: "idle" });
+      emit({ type: "session.idle", properties: { sessionID: session.id } });
+      return { info, parts: [] };
+    };
+    /** Asks for a permission the way a running tool does, and answers with what was said. */
+    const asked = (id: string, file: string) =>
+      new Promise<string>((resolve) => {
+        session.waiting.set(id, resolve);
+        emit({
+          type: "permission.asked",
+          properties: {
+            id,
+            sessionID: session.id,
+            permission: "edit",
+            patterns: [file],
+            metadata: { filepath: join(session.directory, file) },
+            always: ["*"],
+            tool: { messageID, callID: "call_edit" },
           },
         });
-        await say(" skipped.");
-        return;
-      }
-      const after = "written by opencode\n";
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, after);
-      const diff: FileDiff = { file, before: "", after, additions: 1, deletions: 0 };
-      session.diffs.push(diff);
-      part(session, messageID, {
-        type: "tool",
-        callID: "call_edit",
-        tool: "edit",
-        state: {
-          status: "completed",
-          input: { filePath: file },
-          output: "Edited notes.txt",
-          title: "notes.txt",
-          metadata: {
-            diff: "--- /dev/null\n+++ b/notes.txt\n@@ -1,0 +1,1 @@\n+written by opencode\n",
-            filediff: diff,
-          },
-          time: { start: 1, end: 2 },
-        },
       });
-      await say(" done.");
+    /** The edit, asked about first when it is to be. It answers whether it was let through. */
+    const edit = async (ask: boolean): Promise<boolean> => {
+      const file = join(session.directory, "notes.txt");
+      const input = { filePath: file, oldString: "", newString: "written by opencode\n" };
+      const tool = { type: "tool", callID: "call_edit", tool: "edit" };
+      const time = { start: 1, end: 2 };
+      const id = part(session, messageID, {
+        ...tool,
+        state: { status: "pending", input: {}, raw: "" },
+      });
+      await sleep(5);
+      part(session, messageID, { ...tool, state: { status: "running", input, time } }, id);
+      if (ask && (await asked("perm-1", "notes.txt")) === "reject") {
+        const error = "The user rejected permission to use this specific tool call.";
+        part(session, messageID, { ...tool, state: { status: "error", input, error, time } }, id);
+        return false;
+      }
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, input.newString);
+      const diff = added("notes.txt", input.newString);
+      changed.push(diff);
+      // The tool names the file whole, and does not say that it is new.
+      const patch = diff.patch.replaceAll(" notes.txt", ` ${file}`);
+      const filediff = { file, patch, additions: diff.additions, deletions: 0 };
+      const metadata = { diagnostics: {}, diff: patch, filediff, truncated: false };
+      const output = "Edit applied successfully.";
+      const state = { status: "completed", input, output, title: "notes.txt", metadata, time };
+      part(session, messageID, { ...tool, state }, id);
+      return true;
     };
     // Perch's two picker-less prompts (tasks 1.14 and 1.20): a project whose default engine is
     // OpenCode runs ⌘K and the commit message here, so the stand-in answers them the way the ACP
@@ -145,9 +226,7 @@ export function startFakeOpenCode(): FakeOpenCode {
           .pop()
           ?.replace(/\.[^.]+$/, "") ?? "project";
       await say(`feat(${scope}): update ${touched}\n\nWritten by fake OpenCode from the diff.`);
-      part(session, messageID, { type: "step-finish", reason: "stop", cost: 0.01, tokens });
-      emit({ type: "session.idle", properties: { sessionID: session.id } });
-      return { info, parts: [] };
+      return finish();
     }
     if (text.startsWith("Perch inline edit")) {
       const fenced = /```[^\n]*\n([\s\S]*?)\n?```/.exec(text);
@@ -159,63 +238,39 @@ export function startFakeOpenCode(): FakeOpenCode {
             .map((line) => (line ? `// ${line}` : line))
             .join("\n");
       await say(`Here you go:\n\`\`\`\n${rewritten}\n\`\`\`\n`);
-      part(session, messageID, { type: "step-finish", reason: "stop", cost: 0.01, tokens });
-      emit({ type: "session.idle", properties: { sessionID: session.id } });
-      return { info, parts: [] };
+      return finish();
     }
     switch (word) {
       case "edit":
         await say("Editing");
-        await edit(true);
+        await edit(false);
+        await say(" done.");
         break;
-      case "ask": {
+      case "ask":
         await say("Asking");
-        const answer = await new Promise<string>((resolve) => {
-          session.pending = { id: "perm-1", resolve };
-          emit({
-            type: "permission.updated",
-            properties: {
-              id: "perm-1",
-              type: "edit",
-              sessionID: session.id,
-              messageID,
-              title: "Edit notes.txt",
-              metadata: { filePath: join(session.directory, "notes.txt") },
-              time: { created: Date.now() },
-            },
-          });
-        });
-        await edit(answer !== "reject");
+        // A refusal is the end of the round: OpenCode does not go on to talk about it.
+        if (await edit(true)) await say(" done.");
         break;
-      }
       // Two tools at once, each asking before the other was answered.
       case "both": {
-        const ask = (id: string) =>
-          new Promise<string>((resolve) => {
-            session.waiting.set(id, resolve);
-            emit({
-              type: "permission.updated",
-              properties: {
-                id,
-                type: "edit",
-                sessionID: session.id,
-                messageID,
-                title: `Write ${id}`,
-                metadata: {},
-                time: { created: Date.now() },
-              },
-            });
-          });
-        await say((await Promise.all([ask("perm-a"), ask("perm-b")])).join(" "));
+        const answers = await Promise.all([asked("perm-a", "a.txt"), asked("perm-b", "b.txt")]);
+        if (!answers.includes("reject")) await say("Both.");
         break;
       }
+      // A provider that will not answer: OpenCode asks again, later each time, and says only this.
+      case "stuck":
+        for (let attempt = 1; attempt <= 5 && !session.aborted; attempt++) {
+          const next = Date.now() + 2_000;
+          status(session, { type: "retry", attempt, message: "Cannot connect to API", next });
+          await sleep(40);
+          if (!session.aborted) status(session, { type: "busy" });
+        }
+        break;
       case "slow":
         for (let i = 0; i < 100 && !session.aborted; i++) {
           await say(`tick ${i} `);
           await sleep(40);
         }
-        if (session.aborted)
-          info.error = { name: "MessageAbortedError", data: { message: "aborted" } };
         break;
       case "fail":
         emit({
@@ -236,13 +291,7 @@ export function startFakeOpenCode(): FakeOpenCode {
       case "extra": {
         const file = join(session.directory, "extra.txt");
         writeFileSync(file, "made on the side\n");
-        session.diffs.push({
-          file,
-          before: "",
-          after: "made on the side\n",
-          additions: 1,
-          deletions: 0,
-        });
+        changed.push(added("extra.txt", "made on the side\n"));
         await say("Changed something on the side.");
         break;
       }
@@ -250,14 +299,11 @@ export function startFakeOpenCode(): FakeOpenCode {
         await say("Hello from");
         await say(" fake OpenCode");
     }
-    part(session, messageID, {
-      type: "step-finish",
-      reason: "stop",
-      cost: 0.01,
-      tokens,
-    });
-    emit({ type: "session.idle", properties: { sessionID: session.id } });
-    return { info, parts: [] };
+    if (session.aborted) {
+      info.error = { name: "MessageAbortedError", data: { message: "Aborted" } };
+      emit({ type: "session.error", properties: { sessionID: session.id, error: info.error } });
+    }
+    return finish();
   }
 
   const server = Bun.serve({
@@ -291,15 +337,21 @@ export function startFakeOpenCode(): FakeOpenCode {
           headers: { "content-type": "text/event-stream", "cache-control": "no-cache" },
         });
       }
+      if (url.pathname === "/config/providers") {
+        const providers = Object.entries(PROVIDERS).map(([id, models]) => ({
+          id,
+          models: Object.fromEntries(models.map((model) => [model, { id: model }])),
+        }));
+        return Response.json({ providers, default: {} });
+      }
       if (request.method === "POST" && url.pathname === "/session") {
         const body = (await request.json().catch(() => ({}))) as { title?: string };
         const id = `oc_${++counter}`;
         sessions.set(id, {
           id,
           directory,
-          diffs: [],
+          diffs: new Map(),
           aborted: false,
-          pending: null,
           waiting: new Map(),
         });
         return Response.json({
@@ -319,9 +371,11 @@ export function startFakeOpenCode(): FakeOpenCode {
             parts: { type: string; text?: string }[];
             agent?: string;
             model?: unknown;
+            tools?: Record<string, boolean>;
           };
           const text = body.parts.map((p) => (p.type === "text" ? (p.text ?? "") : "")).join("");
-          prompts.push({ sessionID: session.id, agent: body.agent, model: body.model, text });
+          const { agent, model, tools } = body;
+          prompts.push({ sessionID: session.id, agent, model, tools, text });
           session.aborted = false;
           return Response.json(await runPrompt(session, text, body.agent));
         }
@@ -335,22 +389,25 @@ export function startFakeOpenCode(): FakeOpenCode {
           const waiting = session.waiting.get(segments[3]);
           if (waiting) {
             session.waiting.delete(segments[3]);
+            const reply = { requestID: segments[3], reply: body.response };
+            emit({ type: "permission.replied", properties: { sessionID: session.id, ...reply } });
             waiting(body.response);
-            return Response.json(true);
-          }
-          if (session.pending?.id === segments[3]) {
-            session.pending.resolve(body.response);
-            session.pending = null;
             return Response.json(true);
           }
           return Response.json({ name: "NotFoundError", data: {} }, { status: 404 });
         }
         if (request.method === "POST" && segments[2] === "abort") {
           session.aborted = true;
+          for (const waiting of session.waiting.values()) waiting("reject");
+          session.waiting.clear();
           return Response.json(true);
         }
         if (request.method === "GET" && segments[2] === "diff") {
-          return Response.json(session.diffs);
+          // Of one message. The session as a whole has none to give.
+          return Response.json(session.diffs.get(url.searchParams.get("messageID") ?? "") ?? []);
+        }
+        if (request.method === "GET" && segments.length === 2) {
+          return Response.json({ id: session.id, projectID: "proj", directory, title: "" });
         }
         if (request.method === "DELETE" && segments.length === 2) {
           sessions.delete(session.id);

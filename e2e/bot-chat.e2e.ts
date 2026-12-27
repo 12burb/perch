@@ -83,8 +83,8 @@ test("a chat with a bot: New chat starts it over, and the brain is the person's 
   if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).click();
   const inSidebar = page.getByRole("button", { name: "@ada" });
   await expect(inSidebar).toBeVisible({ timeout: 30_000 });
+  // On a phone the sidebar's sheet goes when something in it was chosen.
   await inSidebar.click();
-  if (mobile) await page.keyboard.press("Escape");
 
   const chat = page.getByRole("region", { name: "Chat with Ada" });
   await expect(chat).toBeVisible({ timeout: 30_000 });

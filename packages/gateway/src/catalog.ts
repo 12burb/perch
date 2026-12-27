@@ -7,7 +7,7 @@
  * The key is used here and nowhere else: it goes out in the Authorization header of this one
  * request and never appears in a result, an error, or a log line.
  */
-import { baseUrlFor, providerInfo } from "./providers.ts";
+import { baseUrlFor, providerInfo, sendableKey, UNSENDABLE_KEY } from "./providers.ts";
 
 export type CatalogModel = {
   id: string;
@@ -69,6 +69,7 @@ export async function listModels(query: CatalogQuery): Promise<CatalogModel[]> {
   if (!base) throw new CatalogError("this credential has no base URL to ask");
   const call: FetchLike = query.fetch ?? fetch;
   const headers: Record<string, string> = { accept: "application/json" };
+  if (query.apiKey && !sendableKey(query.apiKey)) throw new CatalogError(UNSENDABLE_KEY);
   if (query.apiKey) headers.authorization = `Bearer ${query.apiKey}`;
   let response: Response;
   try {

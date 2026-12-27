@@ -13,7 +13,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { devices, expect, type Locator, type Page, test } from "@playwright/test";
-import { PASSWORD, signIn, signOut } from "./helpers.ts";
+import { actionsOf, PASSWORD, signIn, signOut } from "./helpers.ts";
 
 /**
  * One person's whole session on a Perch of their own, with a stop and a start in the middle.
@@ -53,7 +53,10 @@ async function startModel(): Promise<{ url: string; server: Server }> {
     }
     let raw = "";
     for await (const chunk of request) raw += String(chunk);
-    const body = JSON.parse(raw) as { messages?: { role: string; content?: unknown }[] };
+    const body = JSON.parse(raw) as {
+      messages?: { role: string; content?: unknown }[];
+      stream_options?: { include_usage?: boolean };
+    };
     const last = [...(body.messages ?? [])].reverse().find((one) => one.role === "user");
     // The runtime hands over "Robin: @wren what is left?"; the answer repeats only the question.
     const asked = String(last?.content ?? "")
@@ -68,7 +71,10 @@ async function startModel(): Promise<{ url: string; server: Server }> {
     }
     send({
       choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-      usage: { prompt_tokens: 40, completion_tokens: 12, total_tokens: 52 },
+      // As the real ones: a stream says what it used only when it was asked to.
+      ...(body.stream_options?.include_usage
+        ? { usage: { prompt_tokens: 40, completion_tokens: 12, total_tokens: 52 } }
+        : {}),
     });
     response.end("data: [DONE]\n\n");
   });
@@ -315,7 +321,7 @@ test("a first day on Perch, a restart, and all of it still there", async ({ page
     await say(page, "Morning! This is where the launch happens.");
     const day = await say(page, "Launch day is Thursday");
 
-    await day.getByRole("button", { name: "Reply" }).click();
+    await (await actionsOf(day)).getByRole("button", { name: "Reply" }).click();
     const reply = page.getByRole("textbox", { name: "Reply in this thread" });
     await reply.fill("Then I will book the demo for Thursday.");
     await reply.press("Enter");
@@ -326,7 +332,7 @@ test("a first day on Perch, a restart, and all of it still there", async ({ page
     await expect(day.getByTestId("reply-count")).toBeVisible({ timeout: 30_000 });
     await closeThread(page);
 
-    await day.getByRole("button", { name: "React", exact: true }).click();
+    await (await actionsOf(day)).getByRole("button", { name: "React", exact: true }).click();
     await page
       .getByRole("toolbar", { name: "React with" })
       .getByRole("button", { name: "React with \u{1F680}" })
@@ -335,7 +341,7 @@ test("a first day on Perch, a restart, and all of it still there", async ({ page
       timeout: 30_000,
     });
 
-    await day.getByRole("button", { name: "Edit", exact: true }).click();
+    await (await actionsOf(day)).getByRole("button", { name: "Edit", exact: true }).click();
     const edit = page.getByRole("form", { name: "Edit message" });
     await edit.getByLabel("Edit message").fill("Launch day is Friday");
     await edit.getByRole("button", { name: "Save" }).click();
@@ -347,6 +353,8 @@ test("a first day on Perch, a restart, and all of it still there", async ({ page
       mimeType: "text/plain",
       buffer: Buffer.from(PLAN),
     });
+    await expect(page.getByTestId("attached")).toContainText(/launch-plan\.txt.* B/);
+    await page.getByRole("button", { name: "Send" }).click();
     await expectTheChannel(page);
     await shot(
       page,

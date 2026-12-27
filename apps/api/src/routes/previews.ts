@@ -12,13 +12,15 @@ import { screenshotResultSchema } from "@perch/events";
 import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
+import { atSameName } from "../env.ts";
 import { PerchError } from "../errors.ts";
-import { insertMessage } from "../repos/messages.ts";
+import { mayStayQuiet } from "../idle.ts";
 import { getShare } from "../repos/previews.ts";
 import { findWorkspaceById } from "../repos/workspaces.ts";
-import { channelFor } from "../services/channels.ts";
+import { postCard } from "../services/cards.ts";
 import { editElement } from "../services/element-edit.ts";
 import { storeUpload } from "../services/files.ts";
+import { channelToWriteIn } from "../services/messages.ts";
 import {
   configPath,
   type PreviewRunDeps,
@@ -108,8 +110,10 @@ const listRoute = createRoute({
 const shareBody = z
   .object({
     path: z.string().max(2048).optional(),
-    /** A link anyone with it may open, rather than one only signed-in members may. */
-    public: z.boolean().default(false),
+    public: z.boolean().default(false).openapi({
+      description:
+        "A link anyone who has it may open. Left out, it is one for the workspace's members, who are asked to sign in first.",
+    }),
     expires_in_hours: z.number().int().min(1).max(720).optional(),
   })
   .openapi("PreviewShareCreate");
@@ -187,6 +191,22 @@ const createShareRoute = createRoute({
   },
 });
 
+/**
+ * Where a link for members only sends a browser that is not known to be one: Perch's own address,
+ * where the session is, and from there back to the preview with a ticket (ADR-0209).
+ */
+const openShareRoute = createRoute({
+  method: "get",
+  path: "/api/preview-shares/{id}/open",
+  tags: ["previews"],
+  summary: "Open a share link that is for the workspace's members, in a browser",
+  request: { params: shareParam },
+  responses: {
+    302: { description: "To the preview, or to sign in first" },
+    ...errorResponses(404, 409),
+  },
+});
+
 const revokeRoute = createRoute({
   method: "delete",
   path: "/api/preview-shares/{id}",
@@ -252,7 +272,7 @@ const elementEditRoute = createRoute({
         },
       },
     },
-    ...errorResponses(403, 404, 422, 502),
+    ...errorResponses(403, 404, 409, 422, 451, 502),
   },
 });
 
@@ -307,7 +327,7 @@ const preflightRoute = createRoute({
         },
       },
     },
-    ...errorResponses(403, 404, 422, 502),
+    ...errorResponses(403, 404, 409, 422, 502),
   },
 });
 
@@ -376,16 +396,18 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const user = currentUser(c);
     const project = await getProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
+    // Asked before the checks: ten minutes later is no time to hear that there is nowhere to say it.
+    const channel = body.channel_id
+      ? await channelToWriteIn(deps, ws, body.channel_id, user.id)
+      : null;
+    // Each of the project's own commands has ten minutes.
+    mayStayQuiet(c);
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
-    const port = project.config.preview?.port;
-    const up = port
-      ? deps.runners.forWorkspace(ws).some((one) => one.ports.some((each) => each.port === port))
-      : false;
     const result = await deps.preflight.run({
       project,
       link,
       userId: user.id,
-      ...(up && port ? { port } : {}),
+      port: deps.previews.servingPort(project, user.id),
     });
 
     // A picture belongs in a file, not in a JSON body: the row points at it.
@@ -411,44 +433,33 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     }
 
     let messageId: string | null = null;
-    if (body.channel_id) {
-      // The caller's own view of the channel (spec §2.1): a private one they are not in is not
-      // a place they can post a card, any more than a message.
-      const channel = await channelFor(deps, ws, body.channel_id, user.id);
-      const message = await insertMessage(deps.db.db, {
-        workspaceId: ws,
-        channelId: channel.id,
-        threadRootId: body.thread_root_id ?? null,
-        authorType: "user",
-        authorId: user.id,
-        blocks: [
-          {
-            type: "preflight_card",
-            state: result.passed ? "passed" : "failed",
-            verdict: result.verdict,
-            rows: rows.map(({ row, fileId }) => ({
-              name: row.name,
-              kind: row.kind,
-              ok: row.ok,
-              ...(row.detail === undefined ? {} : { detail: row.detail }),
-              ...(fileId ? { fileId } : {}),
-            })),
-          },
-        ],
-      });
-      messageId = message.id;
-      await deps.bus.publish(
-        "message.created",
+    if (channel) {
+      const message = await postCard(
+        { db: deps.db.db, bus: deps.bus },
         {
           workspaceId: ws,
           channelId: channel.id,
-          messageId: message.id,
-          ...(body.thread_root_id ? { threadRootId: body.thread_root_id } : {}),
-          authorType: "user" as const,
+          threadRootId: body.thread_root_id ?? null,
+          authorType: "user",
           authorId: user.id,
+          blocks: [
+            {
+              type: "preflight_card",
+              state: result.passed ? "passed" : "failed",
+              verdict: result.verdict,
+              rows: rows.map(({ row, fileId }) => ({
+                name: row.name,
+                kind: row.kind,
+                ok: row.ok,
+                ...(row.detail === undefined ? {} : { detail: row.detail }),
+                ...(fileId ? { fileId } : {}),
+              })),
+            },
+          ],
         },
-        { ...actorOf(c), topics: [`channel:${channel.id}`] },
+        actorOf(c),
       );
+      messageId = message.id;
     }
 
     return c.json(
@@ -477,19 +488,22 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const project = await getProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
-    return c.json(
-      await editElement({
-        project,
-        link,
-        userId: user.id,
-        source: body.source,
-        edit: {
-          ...(body.class_name === undefined ? {} : { className: body.class_name }),
-          ...(body.text === undefined ? {} : { text: body.text }),
-        },
-      }),
-      200,
+    const edited = await editElement({
+      project,
+      link,
+      userId: user.id,
+      source: body.source,
+      edit: {
+        ...(body.class_name === undefined ? {} : { className: body.class_name }),
+        ...(body.text === undefined ? {} : { text: body.text }),
+      },
+    });
+    await deps.bus.publish(
+      "project.updated",
+      { workspaceId: ws, projectId: project.id, changes: ["files"] },
+      actorOf(c),
     );
+    return c.json(edited, 200);
   });
 
   app.openapi(screenshotRoute, async (c) => {
@@ -499,10 +513,17 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const user = currentUser(c);
     const project = await getProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
+    // Before the picture is taken and kept: a channel they cannot write in is not a place for it.
+    const channel = body.channel_id
+      ? await channelToWriteIn(deps, ws, body.channel_id, user.id)
+      : null;
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
+    // A picture shows what the tab would: this project's page, and nothing else on the machine.
+    deps.previews.reach(ws, body.port, user.id, project.id);
     const raw = await runnerCall(link, "preview.screenshot", {
       workspace_id: ws,
       user_id: user.id,
+      project: project.id,
       port: body.port,
       path: body.path,
       ...(body.width === undefined ? {} : { width: body.width }),
@@ -521,34 +542,23 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     );
 
     let messageId: string | null = null;
-    if (body.channel_id) {
-      // The caller's own view of the channel (spec §2.1): a private one they are not in is not
-      // a place they can post a card, any more than a message.
-      const channel = await channelFor(deps, ws, body.channel_id, user.id);
-      const message = await insertMessage(deps.db.db, {
-        workspaceId: ws,
-        channelId: channel.id,
-        threadRootId: body.thread_root_id ?? null,
-        authorType: "user",
-        authorId: user.id,
-        blocks: [
-          { type: "text", text: `${project.name} ${body.path}` },
-          { type: "file", fileId: file.id },
-        ],
-      });
-      messageId = message.id;
-      await deps.bus.publish(
-        "message.created",
+    if (channel) {
+      const message = await postCard(
+        { db: deps.db.db, bus: deps.bus },
         {
           workspaceId: ws,
           channelId: channel.id,
-          messageId: message.id,
-          ...(body.thread_root_id ? { threadRootId: body.thread_root_id } : {}),
-          authorType: "user" as const,
+          threadRootId: body.thread_root_id ?? null,
+          authorType: "user",
           authorId: user.id,
+          blocks: [
+            { type: "text", text: `${project.name} ${body.path}` },
+            { type: "file", fileId: file.id },
+          ],
         },
-        { ...actorOf(c), topics: [`channel:${channel.id}`] },
+        actorOf(c),
       );
+      messageId = message.id;
     }
     return c.json(
       {
@@ -568,15 +578,15 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const workspace = await findWorkspaceById(deps.db.db, ws);
     const project = workspace ? await getProject(deps.db.db, ws, projectId) : null;
     if (!workspace || !project) throw PerchError.notFound("project");
-    const ports = deps.previews.ports(workspace, project);
-    const shares = await deps.previews.shares(workspace, project);
     const userId = currentUser(c).id;
+    const ports = deps.previews.ports(workspace, project, userId);
+    const shares = await deps.previews.shares(workspace, project);
     const credential = c.get("credential");
     if (!credential) throw PerchError.forbidden("authentication required");
     const withTickets = await Promise.all(
       ports.map(async (port) => ({
         port: port.port,
-        url: port.url,
+        url: port.url && atSameName(deps.env, port.url, c.req.header("host")),
         runner_id: port.runnerId,
         configured: port.configured,
         ticket: port.runnerId ? await deps.previews.ticket(ws, userId, port.port, credential) : "",
@@ -633,6 +643,22 @@ export function registerPreviews(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       by: actorOf(c),
     });
     return c.json({ ...toShare(created.share), url: created.url }, 201);
+  });
+
+  app.openapi(openShareRoute, async (c) => {
+    const { id } = c.req.valid("param");
+    c.header("cache-control", "no-store");
+    const credential = c.get("credential");
+    if (!credential) {
+      const back = encodeURIComponent(`/api/preview-shares/${id}/open`);
+      return c.redirect(`${new URL(deps.env.publicUrl).origin}/sign-in?redirect=${back}`, 302);
+    }
+    const share = await getShare(deps.db.db, id);
+    if (!share) throw PerchError.notFound("preview share");
+    await authorize(c, deps, "previews.read", { type: "workspace", id: share.workspaceId });
+    const address = await deps.previews.openShare(share, currentUser(c).id, credential);
+    if (!address) throw PerchError.notFound("preview share");
+    return c.redirect(address, 302);
   });
 
   app.openapi(revokeRoute, async (c) => {

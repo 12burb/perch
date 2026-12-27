@@ -11,7 +11,7 @@ bun run build:bot-sdk -- --out ./perch-bot-sdk   # in the Perch checkout
 npm install ./perch-bot-sdk                       # in your bot's project
 ```
 
-Each release run keeps the same package as its `bot-sdk` workflow artifact. Once it is published:
+Each release run keeps the package, as npm would get it, in its `npm` workflow artifact. Once it is published:
 
 ```bash
 npm install perch-bot-sdk
@@ -35,12 +35,12 @@ there is nothing else to install.
 | | |
 |---|---|
 | `bot.chat` | `postMessage`, `update`, `delete` |
-| `bot.conversations` | `list`, `history`, `replies` |
+| `bot.conversations` | `list`, `history`, `replies`, `thread` |
 | `bot.files` | `upload` |
 | `bot.users` | `info` |
 | `bot.tools` | `call` — a connection's tools, through the MCP gateway, never its credential |
 | `bot.sessions` | `open` — an agent session on a project |
-| `bot.work` | `create` — an item on a project's board |
+| `bot.work` | `create` — an item in a project's intake, on its board once somebody accepts it |
 | `bot.on(event, handler)` | `message.created`, `app_mention`, `reaction.added`, `channel.joined`, `interaction.received`, `session.completed`, `work_item.updated` |
 | `bot.connect()` / `bot.disconnect()` | socket mode; `connect()` resolves once Perch has said hello |
 

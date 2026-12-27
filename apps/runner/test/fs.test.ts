@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RunnerNotification } from "@perch/events";
+import { JSON_RPC_ERRORS, type RunnerNotification } from "@perch/events";
 import { fsList, fsRead, fsSearch, fsStat, fsWrite, ripgrep, searchBuiltin } from "../src/fs.ts";
 import { PolicyDenied, runnerPolicy } from "../src/policy.ts";
 import { projectDir } from "../src/projects.ts";
@@ -90,11 +90,13 @@ describe("fs methods (task 1.5)", () => {
     notifications.length = 0;
     expect(await fsWrite(options(), { ...ctx, path: "notes/todo.md", content: "- a\n" })).toEqual({
       bytes: 4,
+      version: expect.any(String),
     });
     expect(
       await fsWrite(options(), { ...ctx, path: "notes/todo.md", content: "- a\n- b\n" }),
     ).toEqual({
       bytes: 8,
+      version: expect.any(String),
     });
     expect(readFileSync(join(dir, "notes", "todo.md"), "utf8")).toBe("- a\n- b\n");
     expect(notifications).toEqual([
@@ -173,6 +175,53 @@ describe("fs methods (task 1.5)", () => {
       regex.matches,
     );
     expect(await fsSearch(options(), { ...ctx, query: "" })).toMatchObject({ matches: [] });
+  });
+
+  test("a match is shown with what is around it, however long its line is", async () => {
+    const long = `${"é".repeat(500_000)}needle${"b".repeat(500_000)}`;
+    writeFileSync(join(dir, "app.min.js"), `first\n${long}\n`);
+    const query = { ...ctx, query: "needle", glob: "*.js" };
+    const found = await fsSearch(options(), query);
+    expect(found.matches).toHaveLength(1);
+    const [match] = found.matches;
+    expect(match).toMatchObject({ path: "app.min.js", line: 2, column: 500_001 });
+    expect(match?.text).toMatch(/^…é+needleb+…$/);
+    expect(match?.text.length).toBeLessThanOrEqual(502);
+    expect(searchBuiltin(dir, query, 500).matches).toEqual(found.matches);
+    rmSync(join(dir, "app.min.js"));
+  });
+
+  test("a pattern that cannot be searched for is an error, not an empty answer", async () => {
+    const code = (wrong: Promise<unknown>) => wrong.catch((e: { code?: number }) => e.code);
+    const asked = { ...ctx, query: "foo(", regex: true };
+    expect(await code(fsSearch(options(), asked))).toBe(JSON_RPC_ERRORS.invalidParams);
+    expect(await code((async () => searchBuiltin(dir, asked, 500))())).toBe(
+      JSON_RPC_ERRORS.invalidParams,
+    );
+    if (!ripgrep()) return;
+    await expect(fsSearch(options(), asked)).rejects.toThrow(/unclosed group/);
+    const glob = { ...ctx, query: "hello", glob: "{a" };
+    expect(await code(fsSearch(options(), glob))).toBe(JSON_RPC_ERRORS.invalidParams);
+  });
+
+  test("a folder with more in it than one answer holds is cut, for whoever takes one that is", async () => {
+    const many = join(dir, "many");
+    mkdirSync(many);
+    for (let i = 0; i < 30; i++) writeFileSync(join(many, `${i}`.padStart(2, "0")), "");
+    const limited = { ...options(), listLimit: 20 };
+    const cut = await fsList(limited, { ...ctx, path: "many", cut: true });
+    expect(cut.truncated).toBe(true);
+    expect(cut.entries.map((one) => one.name)).toEqual(
+      Array.from({ length: 20 }, (_, i) => `${i}`.padStart(2, "0")),
+    );
+    // Whoever has not said that they look at `truncated` gets all of it, or an error.
+    const all = await fsList(limited, { ...ctx, path: "many" });
+    expect(all.entries).toHaveLength(30);
+    expect(all).not.toHaveProperty("truncated");
+    expect(await fsList(limited, { ...ctx, path: "", cut: true })).toMatchObject({
+      truncated: false,
+    });
+    rmSync(many, { recursive: true });
   });
 
   test("a query beginning with a dash is text to search for, not an option (ADR-0164)", async () => {
@@ -267,6 +316,96 @@ describe("fs methods (task 1.5)", () => {
     }
     expect(existsSync(bigRoot)).toBe(false);
   }, 240_000);
+});
+
+describe("a file is saved as it was opened", () => {
+  const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+
+  test("a byte-order mark stays: not in the text, and back in the file with the next write", async () => {
+    const path = join(dir, "names.csv");
+    const before = Buffer.concat([BOM, Buffer.from("name;città\r\n")]);
+    writeFileSync(path, before);
+    const { content } = await fsRead(options(), { ...ctx, path: "names.csv" });
+    expect(content).toBe("name;città\r\n");
+    await fsWrite(options(), { ...ctx, path: "names.csv", content });
+    expect(readFileSync(path).equals(before)).toBe(true);
+    // Text that brings its own has one, not two; bytes are written as they are.
+    await fsWrite(options(), { ...ctx, path: "names.csv", content: `\uFEFF${content}` });
+    expect(readFileSync(path).equals(before)).toBe(true);
+    await fsWrite(options(), {
+      ...ctx,
+      path: "names.csv",
+      content: Buffer.from("plain").toString("base64"),
+      encoding: "base64",
+    });
+    expect(readFileSync(path, "utf8")).toBe("plain");
+    // And a file that has none gets none.
+    await fsWrite(options(), { ...ctx, path: "names.csv", content: "still plain" });
+    expect(readFileSync(path, "utf8")).toBe("still plain");
+  });
+
+  test("a large text is text wherever the cut falls", async () => {
+    // Three bytes a letter: of these three, two are cut inside one.
+    for (const lead of ["", "a", "ab"]) {
+      writeFileSync(join(dir, "big.log"), `${lead}${"日本語".repeat(10)}`);
+      const read = await fsRead(
+        { ...options(), maxReadBytes: 32 },
+        { ...ctx, path: "big.log", version: true },
+      );
+      expect(read).toMatchObject({ encoding: "utf8", truncated: true });
+      expect(`${lead}${"日本語".repeat(10)}`.startsWith(read.content)).toBe(true);
+      expect(read.content.length).toBeGreaterThan(8);
+      // Only part of it was read, so there is no version of it to save against.
+      expect(read.version).toBeUndefined();
+    }
+    // What is not text is still not text, cut or whole.
+    writeFileSync(join(dir, "big.log"), Buffer.from([0x61, 0xff, 0x62, 0x63, 0xe6]));
+    for (const maxReadBytes of [4, 5]) {
+      const read = await fsRead({ ...options(), maxReadBytes }, { ...ctx, path: "big.log" });
+      expect(read.encoding).toBe("base64");
+    }
+  });
+
+  test("a write says what it was based on, and is refused when the file is not that any more", async () => {
+    const at = { ...ctx, path: "shared.txt" };
+    const path = join(dir, "shared.txt");
+    writeFileSync(path, "one\n");
+    const { version } = await fsRead(options(), { ...at, version: true });
+    expect(version).toBeString();
+    // The same bytes again are the same version, whatever the clock says.
+    writeFileSync(path, "one\n");
+    const mine = await fsWrite(options(), { ...at, content: "mine\n", if_match: version });
+    expect((await fsRead(options(), { ...at, version: true })).version).toBe(mine.version);
+
+    writeFileSync(path, "by the agent\n");
+    const late = fsWrite(options(), { ...at, content: "mine 2\n", if_match: mine.version });
+    await expect(late).rejects.toMatchObject({ code: JSON_RPC_ERRORS.conflict });
+    expect(readFileSync(path, "utf8")).toBe("by the agent\n");
+    // One that grew past what a read hands over is another file as well.
+    writeFileSync(path, "x".repeat(64));
+    const grown = fsWrite(
+      { ...options(), maxReadBytes: 32 },
+      { ...at, content: "mine 2\n", if_match: mine.version },
+    );
+    await expect(grown).rejects.toMatchObject({ code: JSON_RPC_ERRORS.conflict });
+
+    // Gone is changed too, and null is "there is no file yet".
+    rmSync(path);
+    const gone = fsWrite(options(), { ...at, content: "mine 2\n", if_match: mine.version });
+    await expect(gone).rejects.toMatchObject({ code: JSON_RPC_ERRORS.conflict });
+    expect(existsSync(path)).toBe(false);
+    await fsWrite(options(), { ...at, content: "mine 2\n", if_match: null });
+    expect(readFileSync(path, "utf8")).toBe("mine 2\n");
+    const again = fsWrite(options(), { ...at, content: "mine 3\n", if_match: null });
+    await expect(again).rejects.toMatchObject({ code: JSON_RPC_ERRORS.conflict });
+    // Text that grew past what a read hands over has no version either way: naming the one a write
+    // gave would refuse every save after it, with nobody else about.
+    const large = { ...options(), maxReadBytes: 32 };
+    expect(await fsWrite(large, { ...at, content: "x".repeat(33) })).toEqual({ bytes: 33 });
+    // Nobody who asks for nothing is held up.
+    await fsWrite(options(), { ...at, content: "whatever\n" });
+    expect(readFileSync(path, "utf8")).toBe("whatever\n");
+  });
 });
 
 describe("a write keeps the file's permissions", () => {

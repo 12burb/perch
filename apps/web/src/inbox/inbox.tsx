@@ -7,16 +7,19 @@
  * what needs you is a link somebody can send.
  */
 import "@perch/ui/i18n/inbox";
-import { type MessageKey, t } from "@perch/ui";
+import { Button, type MessageKey, t } from "@perch/ui";
 import { InboxList, type InboxRow } from "@perch/ui/inbox";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
+import { NotLoaded } from "../components/not-loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
+import { linkOf } from "../lib/push.ts";
 import {
   type InboxItemRow,
   type InboxKindFilter,
   type InboxStatusFilter,
+  inboxCounts,
   inboxQuery,
 } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
@@ -38,7 +41,7 @@ export function askFor(filter: InboxFilter): {
     case "mentions":
       return { status: "open", kind: "mention" };
     case "threads":
-      return { status: "open", kind: "chain" };
+      return { status: "open", kind: "chain,reply" };
     case "later":
       return { status: "snoozed" };
     default:
@@ -60,6 +63,7 @@ function rowOf(item: InboxItemRow): InboxRow {
     kind: item.kind,
     title: item.title,
     body: item.body,
+    detail: item.detail,
     url: item.url,
     status: item.status,
     snoozedUntil: item.snoozed_until,
@@ -76,18 +80,21 @@ export function useLiveInbox(userId: string): void {
     socket.subscribe(`inbox:${userId}`);
     return socket.onEvent((envelope) => {
       if (envelope.topic !== `inbox:${userId}`) return;
+      // What is done with somebody's own connection, bot, token or name is told to them here too, and
+      // is no item.
+      if (/^(connection|tools|bot|api_token|user)\./.test(envelope.type)) return;
       void queryClient.invalidateQueries({ queryKey: ["inbox"] });
     });
   }, [userId, queryClient]);
 }
 
-export function InboxMain(props: { filter: InboxFilter; userId: string }) {
+export function InboxMain(props: { filter: InboxFilter }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  useLiveInbox(props.userId);
   const ask = askFor(props.filter);
-  const queue = useQuery(inboxQuery(ask));
-  const items = queue.data?.items ?? [];
+  const queue = useInfiniteQuery(inboxQuery(ask));
+  const items = queue.data?.pages.flatMap((page) => page.items) ?? [];
+  const { total } = inboxCounts(queue.data);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["inbox"] });
 
@@ -132,9 +139,11 @@ export function InboxMain(props: { filter: InboxFilter; userId: string }) {
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex flex-wrap items-center gap-2 border-b border-border p-3">
         <h2 className="text-md font-semibold">{t(headingOf(props.filter))}</h2>
-        <span className="text-sm text-fg-muted" data-testid="inbox-count">
-          {t("inbox.waiting", { count: queue.data?.open ?? 0 })}
-        </span>
+        {queue.data ? (
+          <span className="text-sm text-fg-muted" data-testid="inbox-count">
+            {t("inbox.waiting", { count: total })}
+          </span>
+        ) : null}
       </header>
       {last.error ? (
         <p role="alert" className="px-3 pt-2 text-sm text-danger">
@@ -142,17 +151,34 @@ export function InboxMain(props: { filter: InboxFilter; userId: string }) {
         </p>
       ) : null}
       <div className="min-h-0 flex-1 overflow-auto py-2">
-        <InboxList
-          rows={items.map(rowOf)}
-          busy={resolve.isPending || snooze.isPending || answer.isPending}
-          onAnswer={(ids, decision) => answer.mutate({ ids, decision })}
-          onResolve={(ids) => resolve.mutate(ids)}
-          onSnooze={(ids) => snooze.mutate(ids)}
-          onOpen={(row) => {
-            const item = items.find((one) => one.id === row.id);
-            if (item?.url) void navigate({ to: item.url });
-          }}
-        />
+        {queue.isError ? (
+          // Whatever was read before stays up under it, and may be out of date.
+          <NotLoaded what={t("inbox.notRead")} onRetry={() => void queue.refetch()} />
+        ) : null}
+        {queue.data ? (
+          <InboxList
+            rows={items.map(rowOf)}
+            busy={resolve.isPending || snooze.isPending || answer.isPending}
+            onAnswer={(ids, decision) => answer.mutate({ ids, decision })}
+            onResolve={(ids) => resolve.mutate(ids)}
+            onSnooze={(ids) => snooze.mutate(ids)}
+            onOpen={(row) => {
+              const item = items.find((one) => one.id === row.id);
+              if (item?.url) void navigate(linkOf(item.url));
+            }}
+          />
+        ) : queue.isError ? null : (
+          <p className="px-4 text-sm text-fg-subtle">{t("common.loading")}</p>
+        )}
+        {queue.hasNextPage ? (
+          <Button
+            className="mx-2 mt-2 max-md:min-h-touch"
+            disabled={queue.isFetchingNextPage}
+            onClick={() => void queue.fetchNextPage()}
+          >
+            {t("ui.showMore", { count: Math.max(total - items.length, 1) })}
+          </Button>
+        ) : null}
       </div>
     </div>
   );

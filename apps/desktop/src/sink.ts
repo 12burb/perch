@@ -5,6 +5,7 @@
  */
 import { existsSync, mkdirSync, openSync, renameSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import { ownDataDir } from "@perch/cli/laptop";
 
 export type Sink = {
   out: (line: string) => void;
@@ -48,9 +49,10 @@ export function streamSink(): Sink {
 
 export function fileSink(dataDir: string): Sink {
   const file = join(dataDir, LOG_FILE);
+  ownDataDir(dataDir);
   mkdirSync(join(dataDir, "desktop"), { recursive: true });
   if (existsSync(file) && statSync(file).size > ROTATE_AT) renameSync(file, `${file}.1`);
-  const fd = openSync(file, "a");
+  const fd = openSync(file, "a", 0o600);
   const write = (stream: "out" | "err", line: string) => {
     try {
       writeSync(fd, `${new Date().toISOString()} ${stream} ${line}\n`);

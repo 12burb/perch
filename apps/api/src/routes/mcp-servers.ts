@@ -7,7 +7,7 @@
  * where the project does and talks to nobody but the runner it is inside.
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
-import { authorize } from "../auth/authorize.ts";
+import { actorOf, authorize } from "../auth/authorize.ts";
 import { requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
@@ -77,7 +77,7 @@ const createRouteDef = createRoute({
   request: { params: wsParam, body: { content: { "application/json": { schema: createBody } } } },
   responses: {
     201: { description: "The server", content: { "application/json": { schema: serverSchema } } },
-    ...errorResponses(403, 404, 422),
+    ...errorResponses(403, 404, 409, 422),
   },
 });
 
@@ -137,6 +137,17 @@ export function registerMcpServers(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       name: body.name,
       command: { command: body.command, args: body.args ?? [] },
     });
+    if (!row) {
+      throw PerchError.conflict(
+        `there is a server called ${body.name.toLowerCase()} in this workspace; a bot tells them apart by name`,
+        { field: "name" },
+      );
+    }
+    await deps.bus.publish(
+      "mcp_server.created",
+      { workspaceId: ws, mcpServerId: row.id, projectId: project.id, name: row.name },
+      actorOf(c),
+    );
     return c.json(view(row), 201);
   });
 
@@ -145,6 +156,14 @@ export function registerMcpServers(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     await authorize(c, deps, "connections.admin", { type: "workspace", id: ws });
     const row = await getMcpServer(deps.db.db, id);
     if (!row || row.workspaceId !== ws) throw PerchError.notFound("mcp server");
-    return c.json({ removed: await deleteMcpServer(deps.db.db, id) }, 200);
+    const removed = await deleteMcpServer(deps.db.db, id);
+    if (removed) {
+      await deps.bus.publish(
+        "mcp_server.deleted",
+        { workspaceId: ws, mcpServerId: id, projectId: row.projectId, name: row.name },
+        actorOf(c),
+      );
+    }
+    return c.json({ removed }, 200);
   });
 }

@@ -6,7 +6,7 @@
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import { BUDGET_PERIODS, BUDGET_SUBJECTS, type Budget } from "@perch/db";
-import { authorize } from "../auth/authorize.ts";
+import { actorOf, authorize } from "../auth/authorize.ts";
 import { requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { USAGE_GROUPS } from "../repos/virtual-keys.ts";
@@ -19,6 +19,8 @@ const sliceSchema = z
     /** The model, the provider, the actor, the day, or the key — whichever was asked for. */
     key: z.string(),
     calls: z.number().int(),
+    /** How many of those Perch had to count itself, because the provider did not say (ADR-0214). */
+    estimated_calls: z.number().int(),
     input_tokens: z.number().int(),
     output_tokens: z.number().int(),
     cost_usd: z.number(),
@@ -74,8 +76,11 @@ const usageRoute = createRoute({
           schema: z
             .object({
               group_by: z.enum(USAGE_GROUPS),
+              /** Everything in the window, whether or not its slice is among those shown. */
               total_usd: z.number(),
               slices: z.array(sliceSchema),
+              /** There were more slices than are shown: these are the most expensive ones. */
+              truncated: z.boolean(),
             })
             .openapi("Usage"),
         },
@@ -150,23 +155,24 @@ export function registerUsage(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { ws } = c.req.valid("param");
     await authorize(c, deps, "brains.read", { type: "workspace", id: ws });
     const query = c.req.valid("query");
-    const slices = await deps.budgets.usage(ws, {
+    const usage = await deps.budgets.usage(ws, {
       group: query.group_by,
       ...(query.from ? { from: new Date(query.from) } : {}),
       ...(query.to ? { to: new Date(query.to) } : {}),
     });
-    const total = slices.reduce((sum, slice) => sum + slice.costUsd, 0);
     return c.json(
       {
         group_by: query.group_by,
-        total_usd: Math.round(total * 1e6) / 1e6,
-        slices: slices.map((slice) => ({
+        total_usd: Math.round(usage.totalUsd * 1e6) / 1e6,
+        slices: usage.slices.map((slice) => ({
           key: slice.key,
           calls: slice.calls,
+          estimated_calls: slice.estimatedCalls,
           input_tokens: slice.inputTokens,
           output_tokens: slice.outputTokens,
           cost_usd: Math.round(slice.costUsd * 1e6) / 1e6,
         })),
+        truncated: usage.truncated,
       },
       200,
     );
@@ -190,6 +196,7 @@ export function registerUsage(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       limitUsd: body.limit_usd,
       period: body.period,
       ...(body.warn_at === undefined ? {} : { warnAt: body.warn_at }),
+      by: actorOf(c),
     });
     return c.json(await view(ws, row), 200);
   });
@@ -197,7 +204,7 @@ export function registerUsage(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   app.openapi(deleteBudgetRoute, async (c) => {
     const { ws, id } = c.req.valid("param");
     await authorize(c, deps, "brains.admin", { type: "workspace", id: ws });
-    await deps.budgets.remove(ws, id);
+    await deps.budgets.remove(ws, id, actorOf(c));
     return c.body(null, 204);
   });
 }

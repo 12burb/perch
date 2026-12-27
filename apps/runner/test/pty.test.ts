@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunnerNotification, RunnerStream } from "@perch/events";
@@ -9,6 +9,7 @@ import {
   shellEnv,
   stripTerminalQueries,
   tmux,
+  tmuxServersAtWork,
   tmuxSessionName,
 } from "../src/pty.ts";
 import { createStreamPair } from "../src/streams.ts";
@@ -134,6 +135,74 @@ describe("shells on a runner (task 1.7)", () => {
     }
   }, 60_000);
 
+  test("two tabs on one shell both see it and both type in it, and it waits for the last to go", async () => {
+    const manager = new PtyManager({
+      root,
+      tmux: false,
+      graceMs: 300,
+      ...(win ? {} : { shell: "/bin/sh" }),
+    });
+    // Typed in a way that only the shell's own answer reads `from-1`.
+    const say = (n: number) => (win ? `echo from-^${n}\r` : `echo from-$((${n}))\r`);
+    const at = { ...ctx, cols: 80, rows: 24, cwd: ".", user: USER };
+    const attached = async (pty_id?: string) => {
+      const opened = await manager.open({ ...at, ...(pty_id ? { pty_id } : {}) });
+      const pair = createStreamPair();
+      const out = tap(pair.a);
+      expect(manager.attachToken(opened.stream_token, pair.b)).toBe(true);
+      return { pty_id: opened.pty_id, stream: pair.a, out };
+    };
+    try {
+      const first = await attached();
+      const second = await attached(first.pty_id);
+      expect(second.pty_id).toBe(first.pty_id);
+      expect(first.stream.closed).toBe(false);
+      first.stream.send(say(1));
+      second.stream.send(say(2));
+      for (const { out } of [first, second]) {
+        await out.waitFor("from-1");
+        await out.waitFor("from-2");
+      }
+      // What a program asks the terminal gets one answer: a second is typed into whatever runs next.
+      // (Windows' own console answers it, and no terminal ever hears of it.)
+      if (!win) {
+        first.stream.send("printf 'asked\\033[6n-%s' $((3))\r");
+        // One of them hears the question, and the other the same line without it.
+        await first.out.waitFor("asked-3");
+        await second.out.waitFor("asked\u001b[6n-3");
+      }
+      second.stream.close();
+      await Bun.sleep(500);
+      expect(manager.has(first.pty_id)).toBe(true);
+      first.stream.send("exit\r");
+      const deadline = Date.now() + 10_000;
+      while (!first.stream.closed && Date.now() < deadline) await Bun.sleep(20);
+      // Closed by the shell's end, which is what tells it from a connection that was cut.
+      expect([first.stream.closed, first.stream.ended]).toEqual([true, true]);
+    } finally {
+      manager.closeAll();
+    }
+  }, 30_000);
+
+  test("a shell whose stream never arrives ends with the grace period, and is not held for good", async () => {
+    // The api went away between asking for the shell and pairing the socket for it.
+    const manager = new PtyManager({
+      root,
+      tmux: false,
+      graceMs: 300,
+      streams: { open: () => Promise.reject(new Error("stream socket closed")) },
+    });
+    try {
+      const { pty_id } = await manager.open({ ...ctx, cols: 80, rows: 24, cwd: ".", user: USER });
+      expect(manager.has(pty_id)).toBe(true);
+      const deadline = Date.now() + 5_000;
+      while (manager.size > 0 && Date.now() < deadline) await Bun.sleep(20);
+      expect(manager.size).toBe(0);
+    } finally {
+      manager.closeAll();
+    }
+  }, 20_000);
+
   test("someone else's pty_id, or one from another directory, starts a fresh shell", async () => {
     const manager = new PtyManager({ root, tmux: false, graceMs: 60_000 });
     try {
@@ -239,6 +308,32 @@ describe("shells on a runner (task 1.7)", () => {
     },
     60_000,
   );
+
+  test("work left running in a tmux session counts, and a shell at its prompt does not (ADR-0205)", () => {
+    const proc = mkdtempSync(join(tmpdir(), "perch-proc-"));
+    const process = (pid: number, name: string, parent: number) => {
+      mkdirSync(join(proc, String(pid)));
+      writeFileSync(join(proc, String(pid), "stat"), `${pid} (${name}) S ${parent} ${pid} 0 0`);
+    };
+    try {
+      expect(tmuxServersAtWork(proc)).toBe(0);
+      process(1, "docker-init", 0);
+      process(7, "bun", 1);
+      // Somebody's session with only its shell, and a build outside any session.
+      process(20, "tmux: server", 1);
+      process(21, "bash", 20);
+      process(30, "make (all)", 7);
+      expect(tmuxServersAtWork(proc)).toBe(0);
+      // One with a command that was still running when its tab was closed.
+      process(40, "tmux: server", 1);
+      process(41, "bash", 40);
+      process(42, "python3", 41);
+      expect(tmuxServersAtWork(proc)).toBe(1);
+      expect(tmuxServersAtWork(join(proc, "nowhere"))).toBe(0);
+    } finally {
+      removeTree(proc);
+    }
+  });
 
   test.skipIf(!tmux())(
     "the tmux session behind a shell ends with it, even one no runner remembers (ADR-0199)",
@@ -429,6 +524,9 @@ describe("shells on a runner (task 1.7)", () => {
         await again.waitFor("\u001b[?1049h");
         b.a.send("echo $PERCH_TMUX_TEST-check\r");
         await again.waitFor("alive-check");
+        // The runner stops, and what is in tmux does not: nobody is told that it ended.
+        manager.closeAll();
+        expect([b.a.closed, b.a.ended]).toEqual([true, false]);
         manager.close(second.pty_id);
       } finally {
         manager.closeAll();

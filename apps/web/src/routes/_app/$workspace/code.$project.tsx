@@ -1,19 +1,26 @@
-import { Button, Drawer, EmptyState, t, useIsMobile } from "@perch/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button, EmptyState, t, useIsMobile } from "@perch/ui";
+import { Drawer } from "@perch/ui/drawer";
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useActionQueue } from "../../../code/action-store.ts";
+import { ConfigNotice } from "../../../code/config-notice.tsx";
 import { useFilesOnDisk } from "../../../code/disk-refresh.ts";
 import { EditorPane } from "../../../code/editor-pane.tsx";
 import { useEditorStore } from "../../../code/editor-store.ts";
 import { projectNamed } from "../../../code/links.ts";
+import { useOpenInEditor } from "../../../code/open-in-editor.ts";
+import { useOpenSession } from "../../../code/open-session.ts";
+import { PortToast } from "../../../code/port-toast.tsx";
+import { RunnerNotice } from "../../../code/runner-notice.tsx";
 import { SessionPane } from "../../../code/session-pane.tsx";
 import { useTerminalQueue } from "../../../code/terminal-store.ts";
-import { api, unwrap } from "../../../lib/api.ts";
-import { meQuery, projectsQuery, sessionsQuery } from "../../../lib/queries.ts";
+import { Loaded } from "../../../components/loaded.tsx";
+import { useLiveProjects } from "../../../lib/live-projects.ts";
+import { projectsQuery } from "../../../lib/queries.ts";
 import { useAppShell } from "../../../shell/app-shell.tsx";
+import { useKeys } from "../../../shell/chat-keys.ts";
 import { ModePage } from "../../../shell/mode-page.tsx";
-import { useOpenDrawer } from "../../../shell/open-drawer.ts";
+import { useOpenDrawer, useOpenPanel, useTogglePanel } from "../../../shell/open-drawer.ts";
 
 // xterm.js loads when the drawer first shows the terminal, not with the editor route.
 const TerminalDrawer = lazy(() =>
@@ -86,17 +93,18 @@ function ProjectCode() {
   const { session: sessionId, view, port, file, line } = Route.useSearch();
   const navigate = useNavigate();
   const mobile = useIsMobile();
-  const queryClient = useQueryClient();
   const projects = useQuery({ ...projectsQuery(workspace?.id ?? ""), enabled: workspace !== null });
   const openFile = useEditorStore((state) => state.open);
   const [drawerTab, setDrawerTab] = useState("terminal");
-  const queueAction = useActionQueue((store) => store.run);
   const project = projectNamed(projects.data, key) ?? null;
   const projectId = project?.status === "ready" ? project.id : null;
   const projectName = project?.name ?? "";
   const workspaceId = workspace?.id ?? null;
   const workspaceSlug = workspace?.slug ?? "";
+  const canAdmin = workspace !== null && workspace.role !== "member";
 
+  // Its actions and what is wrong with its file, when that has been read again.
+  useLiveProjects(workspaceId);
   // The tabs, the tree and the Git panel follow what an agent or somebody else writes.
   useFilesOnDisk(workspaceId, projectId);
 
@@ -106,6 +114,8 @@ function ProjectCode() {
     if (!projectId || !file) return;
     openFile(projectId, file, line === undefined ? undefined : { line });
   }, [projectId, file, line, openFile]);
+
+  const openInEditor = useOpenInEditor({ shell, navigate, workspace: workspaceSlug, project });
 
   const showPreview = useCallback(
     (on: boolean, forPort?: number) => {
@@ -148,27 +158,29 @@ function ProjectCode() {
   // The project's quick actions (task 2.18): the run commands it declares plus its own actions.
   const actions = useMemo(() => project?.actions ?? [], [project]);
 
-  /**
-   * The session a ⌘K prompt action talks to: this person's newest one here, or a new one. Somebody
-   * else's would refuse the turn (ADR-0196). The pane takes the queued action once it is mounted.
-   */
-  const openNewestSession = useCallback(async () => {
-    if (!workspaceId || !projectId) return;
-    const me = await queryClient.ensureQueryData(meQuery);
-    const listed = await queryClient.fetchQuery(sessionsQuery(workspaceId, projectId));
-    const open = listed.find((one) => one.status !== "ended" && one.user_id === me.id);
-    if (open) {
-      openSession(open.id);
-      return;
-    }
-    const made = unwrap(
-      await api.POST("/api/workspaces/{ws}/projects/{project}/sessions", {
-        params: { path: { ws: workspaceId, project: projectId } },
-        body: {},
-      }),
-    );
-    openSession(made.id);
-  }, [workspaceId, projectId, queryClient, openSession]);
+  /** What ⌘K's prompt actions, ⌘I and ⌘L open: the pane takes a queued action once it is mounted. */
+  const showPanel = useOpenPanel(shell, mobile);
+  const togglePanel = useTogglePanel(shell, mobile);
+  const sessions = useOpenSession({
+    workspaceId,
+    projectId,
+    sessionId,
+    open: openSession,
+    showPanel,
+    togglePanel,
+  });
+  const { newest, fresh, act, toggle } = sessions;
+  const keys = useMemo(
+    () =>
+      projectId
+        ? [
+            { id: "panel", key: "i", shift: false, shortcut: "⌘I", run: toggle },
+            { id: "new", key: "l", shift: false, shortcut: "⌘L", run: fresh },
+          ]
+        : [],
+    [projectId, toggle, fresh],
+  );
+  useKeys(keys);
 
   /** A run action types its command in the terminal, so the drawer opens on that tab. */
   const openDrawer = useOpenDrawer(shell);
@@ -194,7 +206,8 @@ function ProjectCode() {
           onOpenSession={(id) => openSession(id)}
           actions={actions}
           onRunCommand={showTerminal}
-          onNeedOwnSession={openNewestSession}
+          onNeedOwnSession={newest}
+          onOpenPath={openInEditor}
         />
       ),
     });
@@ -205,7 +218,8 @@ function ProjectCode() {
     sessionId,
     setPanel,
     openSession,
-    openNewestSession,
+    newest,
+    openInEditor,
     actions,
     showTerminal,
   ]);
@@ -216,12 +230,9 @@ function ProjectCode() {
    * one — and the pane sends it; a run action goes straight to the terminal.
    */
   useEffect(() => {
-    if (!projectId || actions.length === 0) {
-      setCommands([]);
-      return;
-    }
-    setCommands(
-      actions.map((action) => ({
+    if (!projectId) return;
+    setCommands([
+      ...actions.map((action) => ({
         id: `action-${projectId}-${action.id}`,
         label: action.name,
         group: t("session.actions"),
@@ -231,14 +242,19 @@ function ProjectCode() {
             showTerminal();
             return;
           }
-          if (!action.prompt) return;
-          queueAction(projectId, action.id);
-          if (!sessionId) void openNewestSession();
+          if (action.prompt) act(action.id);
         },
       })),
-    );
+      ...keys.map(({ id, shortcut, run }) => ({
+        id: `session-${id}`,
+        label: t(`session.key.${id}` as "session.key.new"),
+        group: t("session.title"),
+        shortcut,
+        run,
+      })),
+    ]);
     return () => setCommands([]);
-  }, [actions, projectId, setCommands, showTerminal, queueAction, sessionId, openNewestSession]);
+  }, [actions, projectId, setCommands, showTerminal, act, keys]);
 
   // Opening a session shows the panel (the sheet on a phone), once per session; the person can
   // still fold it away with ⌘. and it stays away until the next session opens.
@@ -250,13 +266,12 @@ function ProjectCode() {
     }
     if (shownFor.current === sessionId) return;
     shownFor.current = sessionId;
-    shell.onStateChange(
-      mobile ? { ...shell.state, mobileSheet: "panel" } : { ...shell.state, panelOpen: true },
-    );
-  }, [sessionId, mobile, shell]);
+    showPanel();
+  }, [sessionId, showPanel]);
 
   // The drawer holds the terminal and the Git panel (⌘J); the shell keeps running on the runner
-  // while it is closed.
+  // while it is closed. What a panel holds (ticked files, a message, a review) belongs to the project
+  // it was made in, so those are keyed by it; the terminal changes projects by itself.
   useEffect(() => {
     if (!workspaceId || !projectId) return;
     setDrawer(
@@ -273,9 +288,7 @@ function ProjectCode() {
                   workspaceId={workspaceId}
                   projectId={projectId}
                   projectName={projectName}
-                  onOpenPath={(path, line) =>
-                    openFile(projectId, path, line === undefined ? undefined : { line })
-                  }
+                  onOpenPath={openInEditor}
                 />
               </Suspense>
             ),
@@ -287,7 +300,12 @@ function ProjectCode() {
               <Suspense
                 fallback={<p className="p-2 text-sm text-fg-muted">{t("common.loading")}</p>}
               >
-                <GitPanel workspaceId={workspaceId} projectId={projectId} />
+                <GitPanel
+                  key={projectId}
+                  workspaceId={workspaceId}
+                  projectId={projectId}
+                  canAdmin={canAdmin}
+                />
               </Suspense>
             ),
           },
@@ -299,6 +317,7 @@ function ProjectCode() {
                 fallback={<p className="p-2 text-sm text-fg-muted">{t("common.loading")}</p>}
               >
                 <PullRequestsPanel
+                  key={projectId}
                   workspaceId={workspaceId}
                   projectId={projectId}
                   onOpenSession={openSession}
@@ -313,7 +332,7 @@ function ProjectCode() {
               <Suspense
                 fallback={<p className="p-2 text-sm text-fg-muted">{t("common.loading")}</p>}
               >
-                <DeployPanel workspaceId={workspaceId} projectId={projectId} />
+                <DeployPanel key={projectId} workspaceId={workspaceId} projectId={projectId} />
               </Suspense>
             ),
           },
@@ -336,9 +355,10 @@ function ProjectCode() {
                 fallback={<p className="p-2 text-sm text-fg-muted">{t("common.loading")}</p>}
               >
                 <CodebasePanel
+                  key={projectId}
                   workspaceId={workspaceId}
                   projectId={projectId}
-                  onOpenPath={(path, at) => openFile(projectId, path, { line: at })}
+                  onOpenPath={openInEditor}
                 />
               </Suspense>
             ),
@@ -349,7 +369,16 @@ function ProjectCode() {
       />,
     );
     return () => setDrawer(null);
-  }, [openFile, openSession, projectId, projectName, setDrawer, workspaceId, drawerTab]);
+  }, [
+    openInEditor,
+    openSession,
+    projectId,
+    projectName,
+    setDrawer,
+    workspaceId,
+    drawerTab,
+    canAdmin,
+  ]);
 
   if (!workspace) return null;
   if (projects.isSuccess && !project) {
@@ -359,7 +388,15 @@ function ProjectCode() {
       </ModePage>
     );
   }
-  if (!project) return null;
+  if (!project) {
+    return (
+      <ModePage title={t("ui.mode.code")} subtitle={workspace.name} shell={shell}>
+        <Loaded query={projects} className="p-4">
+          {() => null}
+        </Loaded>
+      </ModePage>
+    );
+  }
   return (
     <ModePage
       title={project.name}
@@ -371,27 +408,56 @@ function ProjectCode() {
       shell={shell}
     >
       {project.status === "ready" ? (
-        view === "preview" ? (
-          <div className="flex h-full min-h-0 flex-col">
-            <div className="flex items-center justify-between gap-2 px-2 pt-2">
-              <h2 className="text-sm font-semibold">{t("preview.title")}</h2>
-              <Button variant="ghost" size="sm" onClick={() => showPreview(false)}>
-                {t("preview.close")}
+        <div className="flex h-full min-h-0 flex-col">
+          {project.runner_id ? (
+            <RunnerNotice workspaceId={workspace.id} runnerId={project.runner_id} />
+          ) : null}
+          {sessions.error ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center gap-2 border-border border-b px-3 py-2 text-danger text-sm"
+            >
+              <span>{t("session.notOpened", { why: sessions.error.message })}</span>
+              <Button size="compact" onClick={sessions.dismiss}>
+                {t("common.dismiss")}
               </Button>
             </div>
-            <Suspense fallback={<p className="p-4 text-sm text-fg-muted">{t("common.loading")}</p>}>
-              <PreviewPane
-                workspaceId={workspace.id}
-                projectId={project.id}
-                projectName={project.name}
-                port={port ?? null}
-                onPort={(next) => showPreview(true, next)}
-              />
-            </Suspense>
+          ) : null}
+          <ConfigNotice key={project.id} workspaceId={workspace.id} project={project} />
+          <div className="relative min-h-0 flex-1">
+            <PortToast
+              workspaceId={workspace.id}
+              projectId={project.id}
+              previewing={view === "preview"}
+              onOpen={(detected) => showPreview(true, detected)}
+            />
+            {view === "preview" ? (
+              <div className="flex h-full min-h-0 flex-col">
+                <div className="flex items-center justify-between gap-2 px-2 pt-2">
+                  <h2 className="text-sm font-semibold">{t("preview.title")}</h2>
+                  <Button variant="ghost" size="sm" onClick={() => showPreview(false)}>
+                    {t("preview.close")}
+                  </Button>
+                </div>
+                <Suspense
+                  fallback={<p className="p-4 text-sm text-fg-muted">{t("common.loading")}</p>}
+                >
+                  <PreviewPane
+                    workspaceId={workspace.id}
+                    projectId={project.id}
+                    projectName={project.name}
+                    port={port ?? null}
+                    onPort={(next) => showPreview(true, next)}
+                    onOpenPath={openInEditor}
+                  />
+                </Suspense>
+              </div>
+            ) : (
+              // Keyed as the panels are: a save on its way, or the question it ended in, is its project's.
+              <EditorPane key={project.id} workspaceId={workspace.id} projectId={project.id} />
+            )}
           </div>
-        ) : (
-          <EditorPane workspaceId={workspace.id} projectId={project.id} />
-        )
+        </div>
       ) : (
         <EmptyState
           title={t(`projects.status.${project.status}`)}

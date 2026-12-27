@@ -41,7 +41,8 @@ export const engineEventSchema = z.discriminatedUnion("type", [
       costUsd: z.number().nonnegative(),
     })
     .strict(),
-  z.object({ type: z.literal("done") }).strict(),
+  /** `stopped` is Perch's to say, and never an engine's: somebody ended the round before it was done. */
+  z.object({ type: z.literal("done"), stopped: z.literal(true).optional() }).strict(),
   z.object({ type: z.literal("error"), message: z.string() }).strict(),
 ]);
 export type EngineEvent = z.infer<typeof engineEventSchema>;
@@ -126,9 +127,17 @@ export type SessionEvent = z.infer<typeof sessionEventSchema>;
 
 /**
  * A session's life (task 1.8): idle between rounds, running while an engine answers, needs_you while
- * a permission waits, error after an engine error, ended once closed.
+ * a permission waits, stopped once somebody ended its round (ADR-0213), error after an engine error,
+ * ended once closed.
  */
-export const SESSION_STATUSES = ["idle", "running", "needs_you", "error", "ended"] as const;
+export const SESSION_STATUSES = [
+  "idle",
+  "running",
+  "needs_you",
+  "stopped",
+  "error",
+  "ended",
+] as const;
 export const sessionStatusSchema = z.enum(SESSION_STATUSES);
 export type SessionStatus = z.infer<typeof sessionStatusSchema>;
 

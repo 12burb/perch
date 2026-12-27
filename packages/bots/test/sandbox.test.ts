@@ -203,6 +203,115 @@ describe("a code bot", () => {
   });
 });
 
+describe("what a code bot may put into the api", () => {
+  const kept = (run: { logs: string[] }) => run.logs.reduce((sum, line) => sum + line.length, 0);
+
+  test("its log and its answer are cut in the sandbox, however long they were made", async () => {
+    const run = await runCodeBot({
+      code: `export default bot({
+        onMessage(event, perch) {
+          const long = "x".repeat(4_000_000);
+          for (let i = 0; i < 50; i += 1) perch.log("line", i, long);
+          return long;
+        },
+      });`,
+      event: MENTION,
+      limits: { cpuMs: 5_000 },
+    });
+    expect(run.error).toBeNull();
+    expect(run.logs[0]).toStartWith("line 0 xxx");
+    expect(run.logs[0]).toEndWith("(cut short)");
+    expect(kept(run)).toBeLessThanOrEqual(CODE_BOT_LIMITS.logText);
+    const said = String(run.returned);
+    expect(said).toEndWith("(cut short)");
+    expect(said.length).toBeLessThan(CODE_BOT_LIMITS.returned + 50);
+  });
+
+  test("a bot that takes the clipping apart is still cut", async () => {
+    const run = await runCodeBot({
+      code: `String.prototype.slice = function () { return this.repeat(4); };
+        JSON.stringify = () => "x".repeat(4_000_000);
+        Function.prototype.call = () => "x".repeat(4_000_000);
+        export default bot({
+          onMessage() {
+            for (let i = 0; i < 50; i += 1) __log("y".repeat(3_000_000));
+            return "z".repeat(4_000_000);
+          },
+        });`,
+      event: MENTION,
+      limits: { cpuMs: 5_000 },
+    });
+    expect(kept(run)).toBeLessThanOrEqual(CODE_BOT_LIMITS.logText);
+    expect(String(run.returned)).toMatch(/^z+\n… \(cut short\)$/);
+    expect(String(run.returned).length).toBeLessThan(CODE_BOT_LIMITS.returned + 50);
+  });
+
+  test("and so is one that hands over something else that turns into a long string", async () => {
+    const run = await runCodeBot({
+      code: `const long = { toString: () => "x".repeat(4_000_000) };
+        export default bot({
+          async onMessage() {
+            __log(long);
+            __log(["y".repeat(4_000_000)]);
+            const why = [];
+            for (const call of [() => __call(long, "{}"), () => __call("chat_post", long)]) {
+              why.push(await call().catch((error) => error.message));
+            }
+            throw { message: why.map((one) => one.length) };
+          },
+        });`,
+      event: MENTION,
+      tools: { chat_post: async () => "posted" },
+    });
+    expect(run.logs).toHaveLength(2);
+    expect(kept(run)).toBeLessThanOrEqual(2 * CODE_BOT_LIMITS.line);
+    expect(run.calls.map((one) => one.name.length < 100)).toEqual([true, true]);
+    expect(run.error).toBe("86,28");
+  });
+
+  test("something that is not words comes back whole or not at all", async () => {
+    const back = async (value: string) =>
+      (
+        await runCodeBot({
+          code: `export default bot({ onMessage: () => (${value}) });`,
+          event: MENTION,
+        })
+      ).returned;
+    expect(await back("({ said: true, at: [1, 'two', null] })")).toEqual({
+      said: true,
+      at: [1, "two", null],
+    });
+    expect(await back("Array.from({ length: 100_000 }, (_, i) => i)")).toBeNull();
+    expect(await back("undefined")).toBeNull();
+  });
+
+  test("nor is why it failed, or what it hands a tool, without an end", async () => {
+    const thrown = await runCodeBot({
+      code: `export default bot({ onMessage: () => { throw new Error("no ".repeat(1_000_000)); } });`,
+      event: MENTION,
+    });
+    expect(thrown.error).toStartWith("no no ");
+    expect(thrown.error?.length).toBeLessThan(2_100);
+    let asked = 0;
+    const heavy = await runCodeBot({
+      code: `export default bot({
+        async onMessage(event, perch) {
+          return await perch.chat_post({ text: "x".repeat(2_000_000) }).catch((error) => error.message);
+        },
+      });`,
+      event: MENTION,
+      tools: {
+        chat_post: async () => {
+          asked += 1;
+          return "posted";
+        },
+      },
+    });
+    expect(asked).toBe(0);
+    expect(heavy.returned).toBe("those arguments are too long");
+  });
+});
+
 describe("preparing a code bot", () => {
   test("turns the spec's `export default` into something QuickJS can run", () => {
     expect(prepare("export default bot({});")).toBe("globalThis.__bot = bot({});");

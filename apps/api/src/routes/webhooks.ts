@@ -13,6 +13,7 @@ import type { Webhook } from "@perch/db";
 import type { Context } from "hono";
 import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
+import { boundedBody } from "../body-limit.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import { MAX_DELIVERY_BYTES } from "../services/webhooks.ts";
@@ -43,9 +44,9 @@ const createBody = z
     channel_id: z.uuid(),
     connection_id: z.uuid().optional(),
     /**
-     * The provider's own public key, for a provider that signs with one — Discord's Ed25519 key
-     * (task 3.25). Every other provider is verified with a secret Perch generates, and sending a
-     * key for one of those is refused rather than ignored.
+     * The provider's own secret, for one that makes it itself: Stripe's `whsec_…`, Slack's signing
+     * secret, Discord's public key. The others are verified with a secret Perch generates, and
+     * sending a key for one of those is refused rather than ignored (ADR-0221).
      */
     key: z.string().min(1).max(200).optional(),
   })
@@ -78,14 +79,14 @@ const createRouteDef = createRoute({
   request: { params: wsParam, body: { content: { "application/json": { schema: createBody } } } },
   responses: {
     201: {
-      description: "The endpoint, and its secret — null when the key was the provider's own",
+      description: "The endpoint, and its secret — null when it was the provider's own",
       content: {
         "application/json": {
           schema: z.object({ webhook: webhookSchema, secret: z.string().nullable() }),
         },
       },
     },
-    ...errorResponses(403, 404, 422),
+    ...errorResponses(403, 404, 409, 422),
   },
 });
 
@@ -140,7 +141,7 @@ export function registerWebhooks(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   app.openapi(deleteRouteDef, async (c) => {
     const { ws, id } = c.req.valid("param");
     await authorize(c, deps, "connections.admin", { type: "workspace", id: ws });
-    if (!(await deps.webhooks.remove(ws, id))) throw PerchError.notFound("webhook");
+    if (!(await deps.webhooks.remove(ws, id, actorOf(c)))) throw PerchError.notFound("webhook");
     return c.body(null, 204);
   });
 
@@ -152,17 +153,24 @@ export function registerWebhooks(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const provider = c.req.param("provider") ?? "";
     const id = c.req.param("id") ?? "";
     if (!z.uuid().safeParse(id).success) throw PerchError.notFound("webhook");
-    const body = await c.req.text();
-    if (body.length > MAX_DELIVERY_BYTES) throw PerchError.validation("that delivery is too big");
     const result = await deps.webhooks.deliver({
       provider,
       id,
       headers: c.req.raw.headers,
-      body,
+      read: () => readDelivery(c.req.raw),
       by: { actor: { type: "system" }, meta: {} },
     });
+    // The answer a provider waits for before it sends anything, in the one field it looks at.
+    if (result.status === "challenge") return c.json({ challenge: result.challenge }, 200);
     // 200 either way: a provider that is told anything else retries, and a duplicate is not a
     // failure — it is a provider being careful.
     return c.json({ ok: true, status: result.status }, 200);
   });
+}
+
+/** The body as it arrived, given up on as soon as it is more than a delivery may be. */
+async function readDelivery(request: Request): Promise<string> {
+  const body = await boundedBody(request, MAX_DELIVERY_BYTES);
+  if (!body) throw PerchError.validation("that delivery is too big");
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(body);
 }

@@ -2,16 +2,27 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { projects } from "@perch/db";
+import { projects, schema } from "@perch/db";
+import { echoScript, FakeEngine } from "@perch/engines";
 import type { BusEvent, RunnerLink } from "@perch/events";
-import { createInProcessRunner } from "@perch/runner";
-import { eq } from "drizzle-orm";
+import { connectRunner, createInProcessRunner, type RunnerClient } from "@perch/runner";
+import { DrizzleQueryError, eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { updateProject } from "../src/repos/projects.ts";
+import { removalsOwed } from "../src/repos/removals.ts";
+import { findHostedRunner, updateRunner } from "../src/repos/runners.ts";
 import { projectDeps } from "../src/routes/projects.ts";
+import { HostedRunners } from "../src/runners/hosted.ts";
+import { RunnerRegistry } from "../src/runners/registry.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { decryptDeployKey } from "../src/services/deploy-keys.ts";
-import { createProject, resetInterruptedSetups } from "../src/services/projects.ts";
+import {
+  createProject,
+  projectRunnerLink,
+  resetInterruptedSetups,
+} from "../src/services/projects.ts";
+import { createRunner, mintRunnerToken, removeRunner } from "../src/services/runners.ts";
+import { SUPERVISOR_QUEUE } from "../src/supervisor/queue.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /**
@@ -393,6 +404,53 @@ describe("projects api (task 1.4)", () => {
     expect(existsSync(join(projectsDir, ws, "outside.txt"))).toBe(false);
   }, 60_000);
 
+  test("an upload that is refused says which file, and not after it wrote some of the others", async () => {
+    const owner = await signUp("Ida", "ida-projects@perch.test");
+    const ws = await workspaceFor(owner.cookie);
+    const created = (await call(`/api/workspaces/${ws}/projects`, owner.cookie, {
+      method: "POST",
+      json: { name: "Folder", source: "upload" },
+    })) as { body: ProjectRow };
+    const ready = await waitForStatus(ws, created.body.id, owner.cookie, ["ready", "error"]);
+    const dir = join(projectsDir, ws, ready.id);
+    const before = readFileSync(join(dir, ".git", "config"), "utf8");
+    const upload = async (paths: string[]) => {
+      const form = new FormData();
+      for (const path of paths) form.append("file", new File(["x\n"], path));
+      return (await call(`/api/workspaces/${ws}/projects/${ready.id}/files`, owner.cookie, {
+        method: "POST",
+        form,
+      })) as {
+        status: number;
+        body: { error: { code: string; message: string; details: Record<string, unknown> } };
+      };
+    };
+
+    // Git's own files are the runner's to refuse; it is known before anything is sent there.
+    const refused = await upload(["one.txt", ".git/config", "two.txt"]);
+    expect(refused.status).toBe(451);
+    expect(refused.body.error.code).toBe("policy_violation");
+    expect(refused.body.error.message).toContain(".git/config");
+    expect(refused.body.error.details).toMatchObject({ path: ".git/config", written: 0 });
+    expect(existsSync(join(dir, "one.txt"))).toBe(false);
+    expect(readFileSync(join(dir, ".git", "config"), "utf8")).toBe(before);
+
+    // What only the runner can know comes back as what it is, with the file and how far it got.
+    mkdirSync(join(dir, "taken"));
+    const events: string[] = [];
+    booted.bus.subscribe("project.updated", (e) => {
+      if (e.payload.projectId === ready.id) events.push((e.payload.changes ?? []).join(","));
+    });
+    const half = await upload(["one.txt", "taken", "two.txt"]);
+    expect(half.status).toBe(502);
+    expect(half.body.error.code).toBe("upstream_failed");
+    expect(half.body.error.message).toStartWith("taken: ");
+    expect(half.body.error.details).toMatchObject({ path: "taken", written: 1 });
+    expect(existsSync(join(dir, "one.txt"))).toBe(true);
+    // The one that landed is in the project, so whoever looks at its files hears of it.
+    expect(events).toEqual(["files"]);
+  }, 60_000);
+
   test("the deploy key: minted once, readable by members, rotated by admins, used for ssh clones", async () => {
     const owner = await signUp("Gus", "gus-projects@perch.test");
     const ws = await workspaceFor(owner.cookie);
@@ -502,6 +560,37 @@ describe("projects api (task 1.4)", () => {
     expect(events.some((e) => e.type === "project.deleted")).toBe(true);
   }, 60_000);
 
+  // The command is a POSIX shell's.
+  test.skipIf(process.platform === "win32")(
+    "a project deleted while it is being set up leaves nothing behind (ADR-0205)",
+    async () => {
+      const { cookie, id: userId } = await signUp("Hasty", "hasty-projects@perch.test");
+      const ws = await workspaceFor(cookie);
+      const started = join(tmp("perch-setup-"), "started");
+      // A command that writes to where it was started for some time after that has been removed.
+      const script = `d="$PWD"; touch '${started}'; sleep 1; mkdir -p "$d/node_modules"; touch "$d/node_modules/late"`;
+      const bare = await fixtureRepo({
+        ".devcontainer/devcontainer.json": JSON.stringify({ postCreateCommand: script }),
+      });
+      const { project, setup } = await createProject(projectDeps(booted), {
+        workspaceId: ws,
+        name: "Hasty",
+        source: { kind: "clone", repoUrl: serveRepo(bare) },
+        userId,
+        by: { actor: { type: "user", id: userId }, meta: { requestId: "test" } },
+      });
+      const deadline = Date.now() + 30_000;
+      while (!existsSync(started) && Date.now() < deadline) await Bun.sleep(20);
+      const deleted = await call(`/api/workspaces/${ws}/projects/${project.id}`, cookie, {
+        method: "DELETE",
+      });
+      expect(deleted.status).toBe(204);
+      await setup;
+      expect(existsSync(join(projectsDir, ws, project.id))).toBe(false);
+    },
+    60_000,
+  );
+
   test("a project whose setup a restart interrupted is marked error at boot, not left pending (ADR-0165)", async () => {
     const owner = await signUp("Ines", "ines-projects@perch.test");
     const ws = await workspaceFor(owner.cookie);
@@ -525,7 +614,109 @@ describe("projects api (task 1.4)", () => {
     expect(await resetInterruptedSetups(booted.db.db)).toBe(0);
   });
 
-  test("without a runner the supervisor is asked and the project fails after the wait", async () => {
+  test("a setup that fell over a query says why, and not what the query was given", async () => {
+    const owner = await signUp("Quin", "quin-projects@perch.test");
+    const ws = await workspaceFor(owner.cookie);
+    const registry = new RunnerRegistry(booted.bus);
+    registry.attach({
+      id: "falls-over",
+      info: { name: "falls-over", kind: "local", capabilities: {}, versions: {} },
+      call: async () => {
+        throw new DrizzleQueryError(
+          'update "projects" set "clone_url" = $1',
+          [TOKEN],
+          new Error('invalid input syntax for type uuid: "ghp_SecretToken_1234567890"'),
+        );
+      },
+      onNotification: () => () => {},
+      close: async () => {},
+    });
+    const { setup } = await createProject(
+      { ...projectDeps(booted), registry },
+      {
+        workspaceId: ws,
+        userId: owner.id,
+        name: "Fell over",
+        source: { kind: "empty" },
+        by: { actor: { type: "user", id: owner.id }, meta: {} },
+      },
+    );
+    const row = await setup;
+    expect(row.status).toBe("error");
+    expect(row.statusMessage).toContain("invalid input syntax for type uuid: a value");
+    expect(row.statusMessage).not.toContain(TOKEN);
+  });
+
+  test("a project goes to the workspace's runner, and to a machine of one's own only when that is chosen (ADR-0205)", async () => {
+    const owner = await signUp("Lea", "lea-projects@perch.test");
+    const ws = await workspaceFor(owner.cookie);
+    const root = tmp("perch-laptop-");
+    const connected = (await call(`/api/workspaces/${ws}/runners/connect`, owner.cookie, {
+      method: "POST",
+      json: { name: "Lea's laptop" },
+    })) as { body: { token: string; runner: { id: string } } };
+    const laptop = connected.body.runner.id;
+    const make = (cookie: string, json: Record<string, unknown>) =>
+      call(`/api/workspaces/${ws}/projects`, cookie, { method: "POST", json });
+
+    // Not there: said at once, and nothing is made that could only fail.
+    const early = await make(owner.cookie, { name: "Early", runner_id: laptop });
+    expect(early.status).toBe(409);
+    expect(JSON.stringify(early.body)).toContain("Lea's laptop is offline");
+
+    const client = connectRunner({
+      apiUrl: base,
+      token: connected.body.token,
+      name: "Lea's laptop",
+      kind: "local",
+      reconnect: false,
+      portsIntervalMs: 0,
+      handlerOptions: { projects: { root } },
+    });
+    try {
+      await client.registered();
+      // The laptop is the only runner with this workspace's name on it, and not the workspace's.
+      const plain = (await make(owner.cookie, { name: "Plain" })) as { body: ProjectRow };
+      const there = await waitForStatus(ws, plain.body.id, owner.cookie, ["ready", "error"]);
+      expect(there).toMatchObject({ status: "ready", runner_id: null });
+      expect(existsSync(join(projectsDir, ws, there.id))).toBe(true);
+
+      const chosen = (await make(owner.cookie, { name: "Chosen", runner_id: laptop })) as {
+        body: ProjectRow;
+      };
+      const here = await waitForStatus(ws, chosen.body.id, owner.cookie, ["ready", "error"]);
+      expect(here).toMatchObject({ status: "ready", runner_id: laptop });
+      expect(existsSync(join(root, ws, here.id))).toBe(true);
+
+      // Somebody else's machine is nobody's to choose.
+      const invite = (await call(`/api/workspaces/${ws}/invites`, owner.cookie, {
+        method: "POST",
+        json: { email: "max-projects@perch.test", role: "member" },
+      })) as { body: { accept_url: string } };
+      const max = await signUp("Max", "max-projects@perch.test");
+      const code = invite.body.accept_url.split("/invite/")[1] ?? "";
+      await call(`/api/invites/${code}/accept`, max.cookie, { method: "POST" });
+      expect((await make(max.cookie, { name: "Max's", runner_id: laptop })).status).toBe(404);
+      expect((await make(max.cookie, { name: "No such", runner_id: ws })).status).toBe(404);
+
+      // And a project on it is there or not: when the laptop is away the answer says where the files
+      // are, and the runner that is there is not asked for them.
+      await client.close();
+      const until = Date.now() + 5_000;
+      while (booted.runners.get(laptop) && Date.now() < until) await Bun.sleep(10);
+      const away = await call(`/api/workspaces/${ws}/projects/${here.id}/fs/list`, owner.cookie);
+      expect(away.status).toBe(409);
+      expect(JSON.stringify(away.body)).toContain("its files are on Lea's laptop");
+      const names = (await call(`/api/workspaces/${ws}/projects`, owner.cookie)) as {
+        body: { projects: { name: string }[] };
+      };
+      expect(names.body.projects.map((one) => one.name).sort()).toEqual(["Chosen", "Plain"]);
+    } finally {
+      await client.close();
+    }
+  }, 60_000);
+
+  test("without a runner, and with no supervisor to ask for one, the project fails", async () => {
     const owner = await signUp("Kim", "kim-projects@perch.test");
     const ws = await workspaceFor(owner.cookie);
     const inprocess = booted.runners.list().find((r) => r.workspaceId === null);
@@ -553,4 +744,374 @@ describe("projects api (task 1.4)", () => {
       booted.runners.attach(link);
     }
   }, 60_000);
+});
+
+describe("projects of an instance whose runners are containers (ADR-0205)", () => {
+  let team: Booted;
+  let server: RunningServer;
+  let laptops = "";
+  let owner: { cookie: string; id: string };
+  const said: BusEvent[] = [];
+  const clients: RunnerClient[] = [];
+
+  // The helpers above talk to `base`: this instance's, for as long as these tests run.
+  beforeAll(async () => {
+    team = await bootTestApp(
+      { PERCH_RUNNER_MODE: "docker" },
+      { engines: [new FakeEngine({ script: echoScript })] },
+    );
+    team.bus.subscribe("runner.starting", (event) => {
+      said.push(event);
+    });
+    server = serve(team, { port: 0, hostname: "127.0.0.1" });
+    laptops = base;
+    base = server.url;
+    owner = await signUp("Tea", "tea-projects@perch.test");
+  }, 60_000);
+
+  afterAll(async () => {
+    base = laptops;
+    for (const client of clients) await client.close();
+    await server.stop();
+  });
+
+  /** What the supervisor does when it is asked: the workspace's runner, on the same files as before. */
+  async function hostedRunner(
+    ws: string,
+    root: string,
+  ): Promise<{ id: string; stop(): Promise<void> }> {
+    const row =
+      (await findHostedRunner(team.db.db, ws)) ??
+      (await createRunner(team.db.db, { workspaceId: ws, kind: "hosted", name: "hosted" }));
+    return connect(row.id, "hosted", root);
+  }
+
+  async function connect(id: string, kind: "hosted" | "local", root: string) {
+    const { token } = await mintRunnerToken(team.db.db, id);
+    const client = connectRunner({
+      apiUrl: base,
+      token,
+      kind,
+      name: kind,
+      reconnect: false,
+      portsIntervalMs: 0,
+      previewHost: null,
+      handlerOptions: { projects: { root } },
+    });
+    clients.push(client);
+    await client.registered();
+    return {
+      id,
+      async stop() {
+        await client.close();
+        const until = Date.now() + 5_000;
+        while (team.runners.get(id) && Date.now() < until) await Bun.sleep(10);
+      },
+    };
+  }
+
+  const jobsFor = async (ws: string) =>
+    (
+      await team.db.db.select().from(schema.jobs).where(eq(schema.jobs.queue, SUPERVISOR_QUEUE))
+    ).filter((job) => job.payload.workspaceId === ws);
+
+  async function until(done: () => Promise<boolean> | boolean, ms = 10_000): Promise<void> {
+    const deadline = Date.now() + ms;
+    while (!(await done())) {
+      if (Date.now() > deadline) throw new Error("timed out");
+      await Bun.sleep(20);
+    }
+  }
+
+  async function readyProject(ws: string, name: string): Promise<ProjectRow> {
+    const made = (await call(`/api/workspaces/${ws}/projects`, owner.cookie, {
+      method: "POST",
+      json: { name },
+    })) as { body: ProjectRow };
+    const row = await waitForStatus(ws, made.body.id, owner.cookie, ["ready", "error"]);
+    expect(row.status_message).toBeNull();
+    expect(row.status).toBe("ready");
+    return row;
+  }
+
+  const setUp = (ws: string, name: string, runnerWaitMs: number) =>
+    createProject(
+      projectDeps(team),
+      {
+        workspaceId: ws,
+        name,
+        source: { kind: "empty" },
+        userId: owner.id,
+        by: { actor: { type: "user", id: owner.id }, meta: { requestId: "test" } },
+      },
+      { runnerWaitMs },
+    );
+
+  test("a runner that has been stopped is started by whatever needs it, which waits for it", async () => {
+    const ws = await workspaceFor(owner.cookie);
+    const root = tmp("perch-hosted-");
+    const first = await hostedRunner(ws, root);
+    const project = await readyProject(ws, "Overnight");
+    expect(project.runner_id).toBe(first.id);
+    const session = (await call(
+      `/api/workspaces/${ws}/projects/${project.id}/sessions`,
+      owner.cookie,
+      { method: "POST", json: { engine: "fake" } },
+    )) as { status: number; body: { id: string } };
+    expect(session.status).toBe(201);
+    await first.stop();
+    said.length = 0;
+
+    // In the morning: the file tree, a search and a turn, all at once, and one job for the lot.
+    const files = call(`/api/workspaces/${ws}/projects/${project.id}/fs/list`, owner.cookie);
+    const turn = call(`/api/sessions/${session.body.id}/turns`, owner.cookie, {
+      method: "POST",
+      json: { text: "good morning" },
+    });
+    await until(async () => (await jobsFor(ws)).length > 0);
+    await Bun.sleep(300);
+    expect(await jobsFor(ws)).toHaveLength(1);
+    expect(said.map((event) => event.payload)).toEqual([
+      { workspaceId: ws, runnerId: first.id, state: "starting" },
+    ]);
+    // And the Environments page says that it is on its way.
+    const listed = (await call(`/api/workspaces/${ws}/runners`, owner.cookie)) as {
+      body: { runners: { status: string; connected: boolean }[] };
+    };
+    expect(listed.body.runners).toMatchObject([{ status: "starting", connected: false }]);
+
+    await hostedRunner(ws, root);
+    expect((await files).status).toBe(200);
+    expect((await turn).status).toBe(202);
+    await until(async () => {
+      const now = (await call(`/api/sessions/${session.body.id}`, owner.cookie)) as {
+        body: { status: string };
+      };
+      return now.body.status === "idle";
+    });
+  }, 60_000);
+
+  test("looking whose answer a session waits for starts nothing", async () => {
+    const ws = await workspaceFor(owner.cookie);
+    const runner = await hostedRunner(ws, tmp("perch-hosted-"));
+    const project = await readyProject(ws, "Quiet");
+    const made = await team.sessions.create({
+      project: await rowOf(project.id),
+      userId: owner.id,
+      engine: "fake",
+      by: { actor: { type: "user", id: owner.id }, meta: {} },
+    });
+    await runner.stop();
+    expect(await team.sessions.waitsFor({ ...made, botId: made.id, channelId: made.id })).toBe(
+      owner.id,
+    );
+    expect(await jobsFor(ws)).toEqual([]);
+  }, 60_000);
+
+  test("without a runner the supervisor is asked and the project fails after the wait", async () => {
+    const ws = await workspaceFor(owner.cookie);
+    const { project, setup } = await setUp(ws, "Nowhere", 200);
+    expect(project.status).toBe("pending");
+    const failed = await setup;
+    expect(failed.status).toBe("error");
+    expect(failed.statusMessage).toMatch(/no runner/);
+    expect((await jobsFor(ws)).map((job) => job.payload)).toEqual([{ workspaceId: ws }]);
+  }, 60_000);
+
+  test("a new project waits for the workspace's own runner, whatever else connects meanwhile", async () => {
+    const ws = await workspaceFor(owner.cookie);
+    const { project, setup } = await setUp(ws, "Morning", 20_000);
+    await until(async () => (await jobsFor(ws)).length > 0);
+    const waiting = await waitForStatus(ws, project.id, owner.cookie, ["pending"]);
+    await until(async () => (await rowOf(project.id)).statusMessage !== null);
+    expect((await rowOf(project.id)).statusMessage).toBe("starting the workspace's runner");
+    expect(waiting.runner_id).toBeNull();
+    // The person's own laptop comes online first. It is a runner of the workspace's too.
+    const laptop = await createRunner(team.db.db, {
+      workspaceId: ws,
+      kind: "local",
+      name: "Laptop",
+      ownerUserId: owner.id,
+    });
+    await connect(laptop.id, "local", tmp("perch-laptop-"));
+    await Bun.sleep(300);
+    expect((await rowOf(project.id)).status).toBe("pending");
+    const hosted = await hostedRunner(ws, tmp("perch-hosted-"));
+    expect(await setup).toMatchObject({
+      status: "ready",
+      runnerId: hosted.id,
+      statusMessage: null,
+    });
+  }, 60_000);
+
+  test("a row an api that was killed left online keeps nobody waiting", async () => {
+    const ws = await workspaceFor(owner.cookie);
+    const row = await createRunner(team.db.db, { workspaceId: ws, kind: "hosted", name: "hosted" });
+    await updateRunner(team.db.db, row.id, { status: "online", lastSeenAt: new Date() });
+    const { setup } = await setUp(ws, "After a crash", 30_000);
+    await until(async () => (await jobsFor(ws)).length > 0);
+    await hostedRunner(ws, tmp("perch-hosted-"));
+    const back = Date.now();
+    expect((await setup).status).toBe("ready");
+    expect(Date.now() - back).toBeLessThan(5_000);
+  }, 60_000);
+
+  test("while the image is being downloaded a project waits past the limit, and says what for", async () => {
+    const ws = await workspaceFor(owner.cookie);
+    const row = await createRunner(team.db.db, { workspaceId: ws, kind: "hosted", name: "hosted" });
+    await updateRunner(team.db.db, row.id, { status: "pulling" });
+    const { project, setup } = await setUp(ws, "First of all", 400);
+    // Somebody in another workspace, whose turn with the supervisor has not come: it is the same image.
+    const next = await workspaceFor(owner.cookie);
+    const second = await setUp(next, "Second", 400);
+    let settled = false;
+    void Promise.race([setup, second.setup]).then(() => {
+      settled = true;
+    });
+    // Three times the limit, with the supervisor saying all the while that it is at it.
+    for (let i = 0; i < 6; i++) {
+      await Bun.sleep(200);
+      await updateRunner(team.db.db, row.id, { status: "pulling" });
+    }
+    expect(settled).toBe(false);
+    expect((await rowOf(project.id)).statusMessage).toContain("downloading the runner image");
+    // A call cannot be held for as long, and says so instead.
+    await team.db.db
+      .update(projects)
+      .set({ status: "ready", runnerId: row.id })
+      .where(eq(projects.id, project.id));
+    const asked = projectRunnerLink(
+      { db: team.db.db, registry: team.runners },
+      await rowOf(project.id),
+      owner.id,
+      { waitMs: 100 },
+    );
+    await expect(asked).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("its image is being downloaded"),
+      details: { reason: "runner_starting", state: "pulling" },
+    });
+    await hostedRunner(next, tmp("perch-hosted-"));
+    expect((await second.setup).status).toBe("ready");
+    await hostedRunner(ws, tmp("perch-hosted-"));
+    expect((await setup).status).toBe("ready");
+  }, 60_000);
+
+  test("one that is running and does not come back is asked for again, to be replaced", async () => {
+    const ws = await workspaceFor(owner.cookie);
+    const row = await createRunner(team.db.db, { workspaceId: ws, kind: "hosted", name: "hosted" });
+    const long = new Date(Date.now() - 60_000);
+    await updateRunner(team.db.db, row.id, { containerId: "c1", lastSeenAt: long });
+    const { db, bus, queue, log } = team;
+    const runners = new HostedRunners(
+      { db: db.db, bus, queue, log, mode: "docker" },
+      { restartAfterMs: 300, pollMs: 50 },
+    );
+    expect(await runners.until(ws, async () => null, { waitMs: 900 })).toBeNull();
+    expect((await jobsFor(ws)).map((job) => job.payload)).toEqual([
+      { workspaceId: ws },
+      { workspaceId: ws, restart: true },
+    ]);
+  }, 30_000);
+
+  test("a project deleted while its runner is away is removed when that runner is back, and by no other", async () => {
+    const ws = await workspaceFor(owner.cookie);
+    const root = tmp("perch-hosted-");
+    const first = await hostedRunner(ws, root);
+    const doomed = await readyProject(ws, "Customer code");
+    const kept = await readyProject(ws, "Kept");
+    const dir = join(root, ws, doomed.id);
+    writeFileSync(join(dir, ".env"), "SECRET=1\n");
+    await first.stop();
+    // Another runner that every workspace may use is there all along.
+    const asked: string[] = [];
+    const other: RunnerLink = {
+      id: "elsewhere",
+      info: { name: "elsewhere", kind: "local", capabilities: {}, versions: {} },
+      call: async (method) => {
+        asked.push(method);
+        return { removed: false };
+      },
+      onNotification: () => () => {},
+      close: async () => {},
+    };
+    team.runners.attach(other);
+    try {
+      const deleted = await call(`/api/workspaces/${ws}/projects/${doomed.id}`, owner.cookie, {
+        method: "DELETE",
+      });
+      expect(deleted.status).toBe(204);
+      expect(existsSync(dir)).toBe(true);
+      expect(await removalsOwed(team.db.db, "hosted", ws)).toMatchObject([
+        { projectId: doomed.id },
+      ]);
+      // The runner is asked for, so that it does not take somebody's next visit.
+      expect(await jobsFor(ws)).toHaveLength(1);
+      await hostedRunner(ws, root);
+      await until(() => !existsSync(dir));
+      await until(async () => (await removalsOwed(team.db.db, "hosted", ws)).length === 0);
+      expect(existsSync(join(root, ws, kept.id))).toBe(true);
+      expect(asked).toEqual([]);
+    } finally {
+      await team.runners.detach(other.id);
+    }
+  }, 60_000);
+
+  test("a hosted runner that is removed leaves its volume, and the next one removes what was deleted there", async () => {
+    const ws = await workspaceFor(owner.cookie);
+    const root = tmp("perch-hosted-");
+    const first = await hostedRunner(ws, root);
+    const before = await readyProject(ws, "Deleted before");
+    const after = await readyProject(ws, "Deleted after");
+    const dirOf = (project: ProjectRow) => join(root, ws, project.id);
+    const remove = async (project: ProjectRow) => {
+      const path = `/api/workspaces/${ws}/projects/${project.id}`;
+      expect((await call(path, owner.cookie, { method: "DELETE" })).status).toBe(204);
+    };
+    await first.stop();
+    await remove(before);
+    await removeRunner(team.db.db, team.runners, first.id);
+    expect((await rowOf(after.id)).runnerId).toBeNull();
+    await remove(after);
+    expect([before, after].map((project) => existsSync(dirOf(project)))).toEqual([true, true]);
+
+    // Another workspace's runner has another volume, and is told nothing of it.
+    const next = await workspaceFor(owner.cookie);
+    await hostedRunner(next, tmp("perch-hosted-"));
+    await Bun.sleep(200);
+    expect(await removalsOwed(team.db.db, "hosted", ws)).toHaveLength(2);
+
+    await hostedRunner(ws, root);
+    await until(() => !existsSync(dirOf(before)) && !existsSync(dirOf(after)));
+    await until(async () => (await removalsOwed(team.db.db, "hosted", ws)).length === 0);
+  }, 60_000);
+
+  test("a project whose runner was removed is found again on the same files, or said to be gone", async () => {
+    const ws = await workspaceFor(owner.cookie);
+    const root = tmp("perch-hosted-");
+    const first = await hostedRunner(ws, root);
+    const project = await readyProject(ws, "Refound");
+    // Somebody removes the hosted runner on the Environments page: its row goes, its volume stays.
+    await removeRunner(team.db.db, team.runners, first.id);
+    await until(() => team.runners.get(first.id) === undefined);
+    expect((await rowOf(project.id)).runnerId).toBeNull();
+    const second = await hostedRunner(ws, root);
+    expect(second.id).not.toBe(first.id);
+    const path = `/api/workspaces/${ws}/projects/${project.id}/fs/list`;
+    expect((await call(path, owner.cookie)).status).toBe(200);
+    expect((await rowOf(project.id)).runnerId).toBe(second.id);
+
+    // One whose files are nowhere here: the answer is that, at once, and not a wait for a runner.
+    rmSync(join(root, ws, project.id), { recursive: true });
+    await team.db.db.update(projects).set({ runnerId: null }).where(eq(projects.id, project.id));
+    const lost = await call(path, owner.cookie);
+    expect(lost.status).toBe(409);
+    expect(JSON.stringify(lost.body)).toContain("no longer in the workspace");
+  }, 60_000);
+
+  async function rowOf(id: string) {
+    const [row] = await team.db.db.select().from(projects).where(eq(projects.id, id));
+    if (!row) throw new Error("no such project");
+    return row;
+  }
 });

@@ -121,7 +121,7 @@ describe("the disclosure drill (task 4.9)", () => {
       const release = await Bun.file(join(REPO, ".github/workflows/release.yml")).text();
       writeFileSync(
         join(dir, ".github/workflows/release.yml"),
-        release.replace("sha256sum perch-* sbom-perch-*.spdx.json >", "sha256sum perch-* >"),
+        release.replace("sha256sum -- *) >", "sha256sum -- perch-*) >"),
       );
       expect(theOneFailure(dir)).toBe(
         "What a stranger downloads is signed, and the SBOM is under the same signature",
@@ -145,6 +145,20 @@ describe("the disclosure drill (task 4.9)", () => {
     }
   });
 
+  test("losing it for one of the installers does too", async () => {
+    const dir = scratch();
+    try {
+      const install = await Bun.file(join(REPO, "apps/cli/test/install.test.ts")).text();
+      writeFileSync(
+        join(dir, "apps/cli/test/install.test.ts"),
+        install.replace('("install.ps1 (', '("another script ('),
+      );
+      expect(theOneFailure(dir)).toBe("A tampered download installs nothing, and a test says so");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("scanning only the api image fails the image step", async () => {
     const dir = scratch();
     try {
@@ -158,6 +172,29 @@ describe("the disclosure drill (task 4.9)", () => {
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("so does an image CI does not scan, and a release that does not scan its own", async () => {
+    for (const [file, scan, instead] of [
+      ["ci.yml", "image-ref: ghcr.io/12burb/perch-caddy:ci", "image-ref: caddy:2"],
+      [
+        "release.yml",
+        "steps.build.outputs.digest }}\n          format",
+        "steps.build.outputs.imageid }}\n          format",
+      ],
+    ] as const) {
+      const dir = scratch();
+      try {
+        const text = await Bun.file(join(REPO, ".github/workflows", file)).text();
+        expect(text).toContain(scan);
+        writeFileSync(join(dir, ".github/workflows", file), text.replace(scan, instead));
+        expect(theOneFailure(dir)).toBe(
+          "Every image Perch publishes is scanned before it is published",
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
   });
 

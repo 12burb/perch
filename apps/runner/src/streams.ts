@@ -43,9 +43,12 @@ export function createStreamPair(): { a: RunnerStream; b: RunnerStream } {
   const closeA = new Set<() => void>();
   const closeB = new Set<() => void>();
   let closed = false;
-  const closeBoth = () => {
+  /** The end that closed it, unless it said that it only went away. */
+  let over: Inbox | null = null;
+  const closeBoth = (by: Inbox, why?: "away") => {
     if (closed) return;
     closed = true;
+    if (!why) over = by;
     for (const handler of closeA) handler();
     for (const handler of closeB) handler();
   };
@@ -64,9 +67,12 @@ export function createStreamPair(): { a: RunnerStream; b: RunnerStream } {
       myClose.add(handler);
       return () => myClose.delete(handler);
     },
-    close: closeBoth,
+    close: (why) => closeBoth(mine, why),
     get closed() {
       return closed;
+    },
+    get ended() {
+      return over === theirs;
     },
   });
   return { a: end(inboxA, inboxB, closeA), b: end(inboxB, inboxA, closeB) };
@@ -96,9 +102,11 @@ export function streamOverSocket(ws: WebSocket): RunnerStream {
       closers.add(handler);
       return () => closers.delete(handler);
     },
-    close() {
+    close(why) {
       if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
-        ws.close(1000, "done");
+        // 1001 is what a browser that leaves the page says: the other side takes only 1000 for the end.
+        if (why === "away") ws.close(1001, "going away");
+        else ws.close(1000, "done");
       }
     },
     get closed() {

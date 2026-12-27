@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Writable } from "node:stream";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import {
   backupSchema,
@@ -251,6 +251,108 @@ describe("dump and restore (task 4.4)", () => {
       await target.close();
     }
   }, 60_000);
+});
+
+/**
+ * On a managed Postgres the application's role is no superuser, and only a superuser may switch the
+ * foreign keys off for a load. Needs a real server: PGlite has one user, who may do everything.
+ */
+describe.skipIf(!process.env.PERCH_TEST_DATABASE_URL)("a restore as an ordinary role", () => {
+  const url = new URL(process.env.PERCH_TEST_DATABASE_URL ?? "postgres://localhost/none");
+  const name = "perch_plain_role";
+  let admin: DbHandle;
+  let target: DbHandle;
+
+  beforeAll(async () => {
+    admin = await createDb({ url: url.href, maxConnections: 1 });
+    await admin.db.execute(sql.raw(`drop database if exists ${name}`));
+    await admin.db.execute(sql.raw(`drop role if exists ${name}`));
+    await admin.db.execute(sql.raw(`create role ${name} login password 'plain'`));
+    await admin.db.execute(sql.raw(`create database ${name} owner ${name}`));
+    // What docs/deploy.md asks of whoever runs the server: the two extensions.
+    const own = new URL(url);
+    own.pathname = `/${name}`;
+    const extensions = await createDb({ url: own.href, maxConnections: 1 });
+    await extensions.db.execute(sql.raw("create extension vector; create extension citext;"));
+    await extensions.close();
+    own.username = name;
+    own.password = "plain";
+    target = await createDb({ url: own.href, maxConnections: 2 });
+  }, 60_000);
+
+  afterAll(async () => {
+    await target?.close();
+    await admin?.db.execute(sql.raw(`drop database if exists ${name}`));
+    await admin?.db.execute(sql.raw(`drop role if exists ${name}`));
+    await admin?.close();
+  }, 60_000);
+
+  /** Every foreign key as Postgres describes it, which is how the ones put back are compared. */
+  async function foreignKeys(handle: DbHandle): Promise<string[]> {
+    const rows = (await handle.db.execute(
+      sql`select conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) as key
+        from pg_constraint where contype = 'f' and convalidated order by 1`,
+    )) as unknown as Array<{ key: string }>;
+    return [...rows].map((row) => row.key);
+  }
+
+  test("loads every row, and leaves the foreign keys as the migrations made them", async () => {
+    const source = await createTestDb();
+    try {
+      await source.db
+        .insert(schema.workspaces)
+        .values({ id: "0190f2d0-0000-7000-8000-0000000000aa", name: "Nest", slug: "nest" });
+      const channelId = newId();
+      const messageId = newId();
+      const workspaceId = "0190f2d0-0000-7000-8000-0000000000aa";
+      await source.db
+        .insert(schema.channels)
+        .values({ id: channelId, workspaceId, type: "public" });
+      await source.db.insert(schema.messages).values({
+        id: messageId,
+        workspaceId,
+        channelId,
+        threadRootId: messageId,
+        authorType: "system",
+        authorId: newId(),
+      });
+      // A bot and a person who shared a name from before that was refused (ADR-0220).
+      const ada = { id: newId(), handle: "ada", name: "Ada", email: "ada@perch.test" };
+      await source.db
+        .insert(schema.authUser)
+        .values({ id: "auth-ada", name: ada.name, email: ada.email });
+      await source.db.insert(schema.users).values({ ...ada, authUserId: "auth-ada" });
+      await source.db
+        .insert(schema.memberships)
+        .values({ workspaceId, userId: ada.id, role: "owner" });
+      await source.db.transaction(async (tx) => {
+        await tx.execute(sql`select set_config('perch.restoring', 'on', true)`);
+        await tx
+          .insert(schema.bots)
+          .values({ workspaceId, ownerId: ada.id, handle: "ada", name: "Ada" });
+      });
+      const lines: string[] = [];
+      await dumpDatabase(source.db, (line) => {
+        lines.push(line);
+      });
+      await target.migrate();
+      const before = await foreignKeys(target);
+      expect(before.length).toBeGreaterThan(50);
+
+      // A load that fails half way leaves an empty database with its keys, for the next try.
+      const broken = [...lines.slice(0, -1), '{"t":"messages"}'];
+      await expect(restoreDatabase(target, replay(broken))).rejects.toThrow("not a row");
+      expect(await databaseIsEmpty(target.db)).toBe(true);
+      expect(await foreignKeys(target)).toEqual(before);
+
+      expect((await restoreDatabase(target, replay(lines))).rows).toBe(7);
+      const [message] = await target.db.select().from(schema.messages);
+      expect(message?.threadRootId).toBe(messageId);
+      expect(await foreignKeys(target)).toEqual(before);
+    } finally {
+      await source.close();
+    }
+  }, 120_000);
 });
 
 describe("a backup and the schema it was written at", () => {

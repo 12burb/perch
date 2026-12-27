@@ -103,6 +103,7 @@
         "@opencode-ai/sdk": "1.18.30",
         "@perch/db": "workspace:*",
         "@perch/events": "workspace:*",
+        "@perch/preview": "workspace:*",
         "bun-pty": "0.4.10",
         "chokidar": "5.0.0",
         "simple-git": "4.3.0",
@@ -268,6 +269,9 @@
     "packages/inspector": {
       "name": "@perch/inspector",
       "version": "0.2.1",
+      "dependencies": {
+        "@babel/parser": "7.29.8",
+      },
     },
     "packages/jobs": {
       "name": "@perch/jobs",

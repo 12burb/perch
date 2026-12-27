@@ -57,6 +57,106 @@ describe("secret scanning", () => {
     ).toBe("connection_string");
   });
 
+  test("a name that says secret anywhere in it, in quotes or not, is one finding (ADR-0227)", () => {
+    const value = "b7Xq20LmZzQw81PaR4tUvYk3Nd";
+    const jwt = `eyJhbGciOiJIUzI1NiIsInR5cCI6.eyJyb2xlIjoic2VydmljZV9y.${value}`;
+    const lines = [
+      `SESSION_SECRET = "${value}"`,
+      `STRIPE_API_KEY="${value}"`,
+      `const clientSecret = "${value}";`,
+      `  DB_PASSWORD: "${value}"`,
+      `GITHUB_TOKEN='${value}'`,
+      `export VERCEL_TOKEN="${value}"`,
+      `  "password": "${value}",`,
+      `  "api_key": "${value}"`,
+      `API_KEY=${value}`,
+      `SESSION_SECRET=${value}`,
+      `password: ${value}`,
+      `SUPABASE_SERVICE_ROLE_KEY=${jwt}`,
+      `const secret: string = "${value}";`,
+      `password := "${value}"`,
+      `{"token":"your-token","clientSecret":"${value}"}`,
+      `SESSION_SECRET=3f2a9c1e-7b4d-4e8f-9a01-c5d6e7f80912`,
+      // Letters alone are one too, when they are not words.
+      `password = "correcthorsebatterystaple"`,
+    ];
+    for (const line of lines) {
+      const found = scanDiff(diff("config", line));
+      expect(
+        found.map((one) => one.rule),
+        line,
+      ).toEqual(["generic.assignment"]);
+      expect(JSON.stringify(found)).not.toContain(value);
+    }
+  });
+
+  test("ordinary lines with such a name in them are not findings", () => {
+    const lines = [
+      `tokenizer: "bert-base-uncased-tokenizer"`,
+      `tokenizer: "claude-3-5-sonnet-20241022"`,
+      "password: process.env.DB_PASSWORD",
+      "const token = await generateAccessTokenV2ForUser(user);",
+      "secretKeyRef: my-app-2-production-credentials",
+      "tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token",
+      `token_url: "https://login.example.com/oauth2/v2/token"`,
+      "maxTokens: 128000,",
+      `    "js-tokens": ["js-tokens@4.0.0", "", {}, "sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ=="],`,
+      "password: hashed.with.argon2.and.salted",
+      "SESSION_SECRET=",
+      `api_key: "your-api-key-goes-in-here-1234"`,
+    ];
+    for (const line of lines) expect(scanDiff(diff("config", line)), line).toEqual([]);
+  });
+
+  test("a key with a password on it is a key, and one provider's token is one finding", () => {
+    for (const line of [
+      "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+    ]) {
+      expect(scanDiff(diff("id.pem", line)).map((one) => one.rule)).toEqual(["private_key"]);
+    }
+    const anthropic = `sk-ant-api03-${"Q7w".repeat(14)}`;
+    expect(
+      scanDiff(diff("a.env", `ANTHROPIC_API_KEY=${anthropic}`)).map((one) => one.rule),
+    ).toEqual(["anthropic.key"]);
+  });
+
+  test("a long line is read in no time", () => {
+    const line = `const a={tokenType:"bearer",n:1};`.repeat(15_000) + "a".repeat(100_000);
+    const before = performance.now();
+    expect(scanDiff(diff("bundle.js", line))).toEqual([]);
+    expect(performance.now() - before).toBeLessThan(5_000);
+  });
+
+  test("a line that starts as a header does, and a file whatever it is called", () => {
+    const found = scanDiff(diff("src/a.ts", `++ b/${PLANTED}`, `-- ${PLANTED}`, `@@ ${PLANTED}`));
+    expect(found.map((one) => [one.path, one.line])).toEqual([
+      ["src/a.ts", 1],
+      ["src/a.ts", 2],
+      ["src/a.ts", 3],
+    ]);
+    const named = (git: string) =>
+      scanDiff(
+        `diff --git "a/${git}" "b/${git}"\n--- "a/${git}"\n+++ "b/${git}"\n@@ -0,0 +1 @@\n+${PLANTED}`,
+      )[0]?.path;
+    expect(named("caf\\303\\251.ts")).toBe("café.ts");
+    expect(named('a\\"b\\tc.ts')).toBe('a"b\tc.ts');
+    const spaced = scanDiff(
+      `diff --git a/x b/y.ts b/x b/y.ts\n--- /dev/null\n+++ b/x b/y.ts\t\n@@ -0,0 +1 @@\n+${PLANTED}`,
+    );
+    expect(spaced[0]?.path).toBe("x b/y.ts");
+  });
+
+  test("a file is left out by its folder's whole name, not by how it ends", () => {
+    const scan = (path: string, ...ignorePaths: string[]) =>
+      scanDiff(diff(path, `key ${PLANTED}`), ignorePaths.length ? { ignorePaths } : {}).length;
+    expect(scan("src/latest.ts", "**/test.ts")).toBe(1);
+    expect(scan("test.ts", "**/test.ts")).toBe(0);
+    expect(scan("a/b/test.ts", "**/test.ts")).toBe(0);
+    expect(scan("src/myfixtures/a.ts")).toBe(1);
+    expect(scan("src/fixtures/a.ts")).toBe(0);
+  });
+
   test("what it lets through: a line being taken out, a placeholder, an example file", () => {
     // A removal is not a commit of a secret.
     const removing = [

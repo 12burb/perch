@@ -6,8 +6,10 @@
  * export somebody takes to a compliance conversation, and the retention that stops the table
  * growing forever.
  */
+import type { Bus } from "@perch/bus";
 import type { AuditActorType, AuditRow, Db, DbHandle } from "@perch/db";
 import type { Logger } from "pino";
+import type { ActorContext } from "../auth/authorize.ts";
 import {
   type AuditFilter,
   auditActions,
@@ -97,7 +99,7 @@ export function toCsv(rows: readonly AuditRow[]): string {
   return `${lines.join("\n")}\n`;
 }
 
-export type AuditDeps = { db: DbHandle; log: Logger; now?: () => Date };
+export type AuditDeps = { db: DbHandle; bus: Bus; log: Logger; now?: () => Date };
 
 export class AuditService {
   constructor(private readonly deps: AuditDeps) {}
@@ -133,13 +135,24 @@ export class AuditService {
     return typeof days === "number" && Number.isFinite(days) && days > 0 ? Math.floor(days) : 0;
   }
 
-  async setRetentionDays(days: number): Promise<number> {
+  async setRetentionDays(days: number, by: ActorContext): Promise<number> {
+    const previous = await this.retentionDays();
     const value = Number.isFinite(days) && days > 0 ? Math.floor(days) : 0;
     await setSetting(this.db, SETTING_KEYS.auditRetentionDays, value);
+    if (value !== previous) {
+      await this.deps.bus.publish(
+        "instance.settings_changed",
+        { setting: SETTING_KEYS.auditRetentionDays, value, previous },
+        by,
+      );
+    }
     return value;
   }
 
-  /** Removes what the retention says is too old. Does nothing at all when it is 0. */
+  /**
+   * Removes what the retention says is too old. Does nothing at all when it is 0. What stays is that
+   * somebody changed the retention: it is why the rest is gone.
+   */
   async prune(): Promise<{ days: number; removed: number }> {
     const days = await this.retentionDays();
     if (days === 0) return { days, removed: 0 };

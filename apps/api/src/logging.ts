@@ -6,7 +6,11 @@
  * depth (ADR-0172): a value is replaced when its key, compared case-insensitively and without
  * separators, is one of REDACTED_KEYS or ends in token, secret, key or password. pino's own path
  * list reached two levels and missed camelCase names, so the walk is done here instead.
+ *
+ * A failed query is the one error that carries its secrets under no telling name: the values it was
+ * bound with are in its message, so they are taken out of every string on its way to a line.
  */
+import { isDatabaseError, isQueryError, quotedParams, withoutParams } from "@perch/db";
 import type { MiddlewareHandler } from "hono";
 import { routePath } from "hono/route";
 import pino, { type DestinationStream, type Logger, type LoggerOptions } from "pino";
@@ -33,6 +37,50 @@ export function isSecretKey(key: string): boolean {
   return LISTED.has(normalized) || SECRET_SUFFIXES.some((suffix) => normalized.endsWith(suffix));
 }
 
+/**
+ * What an error carries of a conversation: the AI SDK's keep the whole request, the answer and what was
+ * parsed of it. A failed call to a model is logged on every failure, and a room's messages are not
+ * the log's to have (ADR-0206). The message, the status and the address stay.
+ */
+const BODIES = new Set(["requestBodyValues", "responseBody", "data", "text", "value", "params"]);
+/** Where Postgres quotes the row or the value it refused, beside a message that says why. */
+const ROW_FIELDS = new Set(["detail", "where"]);
+/** A body shorter than this is nobody's conversation, and could be any word in the line. */
+const SHORTEST_BODY = 8;
+
+/**
+ * The bodies of an error and of those that caused it, as text: an error about an answer that could
+ * not be read quotes the whole of it in its message, which goes into the stack as well.
+ */
+function bodiesOf(error: unknown, seen = new Set<unknown>()): string[] {
+  if (!(error instanceof Error) || seen.has(error)) return [];
+  seen.add(error);
+  const found = bodiesOf(error.cause, seen);
+  if (isQueryError(error)) {
+    // As the message lists them, and each for itself: the driver's message can quote one of them.
+    found.push(quotedParams(error));
+    for (const param of error.params) {
+      if (typeof param === "string" && param.length >= SHORTEST_BODY) found.push(param);
+    }
+  }
+  for (const [key, item] of Object.entries(error)) {
+    for (const one of Array.isArray(item) ? item : [item]) found.push(...bodiesOf(one, seen));
+    if (!BODIES.has(key) || item === undefined) continue;
+    const text = typeof item === "string" ? item : jsonOf(item);
+    if (text.length >= SHORTEST_BODY) found.push(text);
+  }
+  return found;
+}
+
+function jsonOf(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    // What has no JSON form was not quoted in one.
+    return "";
+  }
+}
+
 function isPlainObject(value: object): boolean {
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
@@ -40,25 +88,46 @@ function isPlainObject(value: object): boolean {
 
 /**
  * A copy of `value` with every secret-named field replaced, however deep. Errors are serialized
- * first (so what an error carries — a request config with its headers — is walked too); values
- * with their own JSON form (dates, buffers, URLs) are left to it. The input is never changed.
+ * first (so what an error carries — a request config with its headers — is walked too), and lose the
+ * bodies they carry or quote as well; values with their own JSON form (dates, buffers, URLs) are left
+ * to it. The input is never changed.
  */
-export function scrubSecrets(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
+export function scrubSecrets(value: unknown): unknown {
+  return scrub(value, 0, new WeakSet<object>(), null);
+}
+
+/** `bodies` is what an error may not say, for whatever is inside one, and null for what is not. */
+function scrub(
+  value: unknown,
+  depth: number,
+  seen: WeakSet<object>,
+  bodies: readonly string[] | null,
+): unknown {
+  if (typeof value === "string") {
+    return withoutParams(
+      (bodies ?? []).reduce((text, body) => text.replaceAll(body, CENSOR), value),
+    );
+  }
   if (value === null || typeof value !== "object") return value;
   if (seen.has(value)) return "[circular]";
   if (depth > MAX_DEPTH) return "[truncated]";
   if (value instanceof Error) {
-    return scrubSecrets(pino.stdSerializers.err(value), depth, seen);
+    // The longest first: one may be a part of another.
+    const quoted = [...(bodies ?? []), ...bodiesOf(value)].sort((a, b) => b.length - a.length);
+    const plain = pino.stdSerializers.err(value) as unknown as Record<string, unknown>;
+    if (isDatabaseError(value)) for (const field of ROW_FIELDS) delete plain[field];
+    return scrub(plain, depth, seen, quoted);
   }
   seen.add(value);
   try {
-    if (Array.isArray(value)) return value.map((item) => scrubSecrets(item, depth + 1, seen));
+    if (Array.isArray(value)) return value.map((item) => scrub(item, depth + 1, seen, bodies));
     if (!isPlainObject(value) && typeof (value as { toJSON?: unknown }).toJSON === "function") {
       return value;
     }
     const out: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
-      out[key] = isSecretKey(key) ? CENSOR : scrubSecrets(item, depth + 1, seen);
+      const left = isSecretKey(key) || (bodies && BODIES.has(key) && item !== undefined);
+      out[key] = left ? CENSOR : scrub(item, depth + 1, seen, bodies);
     }
     return out;
   } finally {
@@ -90,6 +159,20 @@ function scrubFields(object: Record<string, unknown>): Record<string, unknown> {
 }
 
 /**
+ * What a call says beside its fields: the message, which pino takes from the error itself when the
+ * call names none. That is the error's text as it came, so it is scrubbed as the error is.
+ */
+function scrubMessage(args: unknown[]): unknown[] {
+  const [first, ...rest] = args;
+  const error = first instanceof Error ? first : (first as { err?: unknown } | null)?.err;
+  if (rest[0] === undefined && error instanceof Error) {
+    const { message } = scrubSecrets(error) as { message: string };
+    return [first instanceof Error ? { err: first } : first, message];
+  }
+  return args.map((arg) => (typeof arg === "string" ? withoutParams(arg) : arg));
+}
+
+/**
  * pino applies the bindings formatter to the root logger's bindings only; a child's go straight to
  * the line. Every child made from this logger (and from its children) is scrubbed here instead.
  */
@@ -109,6 +192,11 @@ export function createLogger(options: CreateLoggerOptions): Logger {
     formatters: {
       log: scrubFields,
       bindings: (bindings) => scrubSecrets(bindings) as pino.Bindings,
+    },
+    hooks: {
+      logMethod(args, method) {
+        method.apply(this, scrubMessage(args) as Parameters<typeof method>);
+      },
     },
     timestamp: pino.stdTimeFunctions.isoTime,
     base: undefined,

@@ -16,6 +16,7 @@ import {
   getOrCreateDeployKey,
   rotateDeployKey,
 } from "../services/deploy-keys.ts";
+import { afterWriting, reloadProjectConfig } from "../services/project-config.ts";
 import {
   type CloneAuth,
   type ConnectionClone,
@@ -26,8 +27,8 @@ import {
   listProjects,
   type ProjectDeps,
   projectActions,
-  reloadProjectConfig,
   uploadProjectFiles,
+  validateProjectPath,
   validateRepoUrl,
 } from "../services/projects.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
@@ -130,6 +131,8 @@ function deployKeyBody(view: DeployKeyView): z.infer<typeof deployKeySchema> {
 }
 
 const nameSchema = z.string().trim().min(1).max(80);
+/** A machine of the caller's own to put the project on; left out, it goes to the workspace's runner. */
+const runnerIdSchema = z.uuid().optional();
 const keySchema = z
   .string()
   .trim()
@@ -182,6 +185,7 @@ const createProjectRoute = createRoute({
             key: keySchema,
             source: z.enum(["empty", "upload"]).optional(),
             default_branch: branchSchema,
+            runner_id: runnerIdSchema,
           }),
         },
       },
@@ -214,6 +218,7 @@ const templateProjectRoute = createRoute({
             /** A template id from `GET /api/templates`. */
             template: z.string().trim().min(1).max(64),
             default_branch: branchSchema,
+            runner_id: runnerIdSchema,
           }),
         },
       },
@@ -246,6 +251,7 @@ const cloneProjectRoute = createRoute({
             repo_url: z.string().trim().min(1).max(2048),
             branch: branchSchema,
             auth: cloneAuthSchema.optional(),
+            runner_id: runnerIdSchema,
           }),
         },
       },
@@ -326,7 +332,7 @@ const deleteProjectRoute = createRoute({
   method: "delete",
   path: "/api/workspaces/{ws}/projects/{project}",
   tags: ["projects"],
-  summary: "Delete a project and its directory on the runner",
+  summary: "Delete a project and its directory, now or when the runner it is on is next there",
   middleware: [requireUser] as const,
   security: SESSION_OR_BEARER,
   request: { params: projectParam },
@@ -359,7 +365,7 @@ const uploadFilesRoute = createRoute({
       description: "How many files were written",
       content: { "application/json": { schema: z.object({ written: z.number().int() }) } },
     },
-    ...errorResponses(403, 404, 409, 422),
+    ...errorResponses(403, 404, 409, 422, 451, 502),
   },
 });
 
@@ -457,6 +463,7 @@ export function registerProjects(app: OpenAPIHono<AppEnv>, deps: Deps): void {
               kind: "empty",
               ...(body.default_branch ? { defaultBranch: body.default_branch } : {}),
             },
+      ...(body.runner_id ? { runnerId: body.runner_id } : {}),
       userId: user.id,
       by: actorOf(c),
     });
@@ -477,6 +484,7 @@ export function registerProjects(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         templateId: body.template,
         ...(body.default_branch ? { defaultBranch: body.default_branch } : {}),
       },
+      ...(body.runner_id ? { runnerId: body.runner_id } : {}),
       userId: user.id,
       by: actorOf(c),
     });
@@ -498,6 +506,7 @@ export function registerProjects(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         ...(body.branch ? { branch: body.branch } : {}),
         ...(body.auth ? { auth: cloneAuthOf(body.auth) } : {}),
       },
+      ...(body.runner_id ? { runnerId: body.runner_id } : {}),
       userId: user.id,
       by: actorOf(c),
     });
@@ -518,7 +527,10 @@ export function registerProjects(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const project = await getProject(deps.db.db, ws, id);
     if (!project) throw PerchError.notFound("project");
     const user = currentUser(c);
-    const reloaded = await reloadProjectConfig(projectDeps(deps), project, user.id);
+    const reloaded = await reloadProjectConfig(services, project, user.id, {
+      by: actorOf(c),
+      asked: true,
+    });
     return c.json(projectBody(reloaded), 200);
   });
 
@@ -571,13 +583,11 @@ export function registerProjects(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         content: new Uint8Array(await file.arrayBuffer()),
       })),
     );
-    const result = await uploadProjectFiles(
-      services,
-      project,
-      contents,
-      currentUser(c).id,
-      actorOf(c),
-    );
+    const userId = currentUser(c).id;
+    const by = actorOf(c);
+    const result = await uploadProjectFiles(services, project, contents, userId, by);
+    const paths = contents.map((file) => validateProjectPath(file.path));
+    await afterWriting(services, project, { paths, upload: true, userId, by });
     return c.json(result, 200);
   });
 

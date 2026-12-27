@@ -26,6 +26,7 @@ export type McpHostOptions = {
 };
 
 type Live = {
+  project: string | undefined;
   proc: ReturnType<typeof Bun.spawn>;
   stream: RunnerStream | null;
   /** What the process wrote before the api's end of the stream arrived. */
@@ -68,7 +69,7 @@ export class McpHost {
       stderr: "pipe",
       env: run.env,
     });
-    const live: Live = { proc, stream: null, buffered: [] };
+    const live: Live = { project: params.project, proc, stream: null, buffered: [] };
     this.live.add(live);
     void this.pump(live);
     void this.stderr(live);
@@ -132,18 +133,33 @@ export class McpHost {
    * process holds its working directory a moment longer, and a removal before it has gone fails.
    */
   closeAll(): Promise<void> {
+    return this.closeThose(() => true);
+  }
+
+  /** The same for one project's. */
+  endProject(project: string): Promise<void> {
+    return this.closeThose((live) => live.project === project);
+  }
+
+  private closeThose(which: (live: Live) => boolean): Promise<void> {
     const gone: Promise<unknown>[] = [];
     for (const [token, entry] of this.pending) {
+      if (!which(entry.live)) continue;
       clearTimeout(entry.timer);
       this.pending.delete(token);
       gone.push(entry.live.proc.exited);
       this.stop(entry.live);
     }
-    for (const live of [...this.live]) {
+    for (const live of [...this.live].filter(which)) {
       gone.push(live.proc.exited);
       this.stop(live);
     }
     return Promise.all(gone).then(() => undefined);
+  }
+
+  /** How many servers are being talked to. */
+  get size(): number {
+    return this.live.size;
   }
 
   private stop(live: Live): void {

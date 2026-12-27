@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Booted } from "../src/boot.ts";
+import { findUserByAuthUserId } from "../src/repos/users.ts";
 import { claimSetup, isInstanceAdmin, SETUP_CLAIM_TTL_MS } from "../src/services/setup.ts";
+import { createWorkspace } from "../src/services/workspaces.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /** Task 0.13: the setup wizard's endpoint, the sign-up gate before it, and the instance facts after. */
@@ -124,6 +126,63 @@ describe("setup wizard (task 0.13)", () => {
     });
     expect(signUp.status).toBe(200);
   });
+});
+
+describe("a setup that does not go through says why, and can be finished", () => {
+  const admin = { name: "Dawn", email: "dawn@example.test", password: "a passphrase to keep" };
+
+  function attempt(app: Booted, over: Partial<typeof admin> = {}, workspace = "The Nest") {
+    return app.app.request(`${BASE}/api/setup`, {
+      method: "POST",
+      headers: { origin: BASE, "content-type": "application/json" },
+      body: JSON.stringify({
+        admin: { ...admin, ...over },
+        workspace: { name: workspace },
+        public_url: BASE,
+        telemetry: false,
+      }),
+    });
+  }
+
+  test("a password longer than an account can have is refused by name", async () => {
+    const fresh = await bootTestApp({}, { setup: false });
+    try {
+      const res = await attempt(fresh, { password: "x".repeat(150) });
+      expect(res.status).toBe(422);
+      const { error } = (await res.json()) as { error: { details: { issues: unknown[] } } };
+      expect(JSON.stringify(error.details.issues)).toContain("admin.password");
+      expect(JSON.stringify(error.details.issues)).toContain("128");
+      expect((await attempt(fresh, { password: "x".repeat(128) })).status).toBe(201);
+    } finally {
+      await fresh.close();
+    }
+  }, 60_000);
+
+  test("one that was cut off after the account was made goes on with that account", async () => {
+    const fresh = await bootTestApp({}, { setup: false });
+    try {
+      // What a restart in the middle leaves: the account and its workspace, and no admin.
+      const { user } = await fresh.auth.api.signUpEmail({ body: admin });
+      const profile = await findUserByAuthUserId(fresh.db.db, user.id);
+      const by = { actor: { type: "user" as const, id: profile?.id ?? "" }, meta: {} };
+      await createWorkspace(fresh.db.db, fresh.bus, { name: "The Nest", by });
+
+      const wrong = await attempt(fresh, { password: "not that passphrase" });
+      expect(wrong.status).toBe(409);
+      expect(((await wrong.json()) as { error: { message: string } }).error.message).toContain(
+        "password",
+      );
+
+      const res = await attempt(fresh);
+      expect(res.status).toBe(201);
+      const body = (await res.json()) as { user_id: string; workspace_slug: string };
+      expect(body).toEqual({ user_id: profile?.id ?? "", workspace_slug: "the-nest" });
+      expect(res.headers.getSetCookie().join()).toContain("better-auth.session_token");
+      expect(await isInstanceAdmin(fresh.db.db, body.user_id)).toBe(true);
+    } finally {
+      await fresh.close();
+    }
+  }, 60_000);
 });
 
 describe("setup is claimed once (ADR-0172)", () => {

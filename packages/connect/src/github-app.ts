@@ -117,20 +117,17 @@ export async function appJwt(options: {
   return `${signed}.${b64url(signature)}`;
 }
 
-export type InstallationToken = { token: string; expiresAt: Date; repositorySelection?: string };
-
-/**
- * Mints the installation token a repository call actually uses. Never logged, never stored: it is
- * handed to the one call that needs it and forgotten (AGENTS.md §1.6).
- */
-export async function installationToken(options: {
+type AppCall = {
   appId: string;
   privateKeyPem: string;
   installationId: string;
   apiBase?: string;
   fetch?: FetchLike;
   now?: number;
-}): Promise<InstallationToken> {
+};
+
+/** One call as the app itself, about one installation of it. */
+async function asApp(options: AppCall, method: "GET" | "POST", path = ""): Promise<Response> {
   const base = (options.apiBase ?? "https://api.github.com").replace(/\/+$/, "");
   const jwt = await appJwt({
     appId: options.appId,
@@ -138,11 +135,11 @@ export async function installationToken(options: {
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   const call: FetchLike = options.fetch ?? fetch;
-  const url = `${base}/app/installations/${encodeURIComponent(options.installationId)}/access_tokens`;
+  const url = `${base}/app/installations/${encodeURIComponent(options.installationId)}${path}`;
   let response: Response;
   try {
     response = await call(url, {
-      method: "POST",
+      method,
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${jwt}`,
@@ -159,9 +156,30 @@ export async function installationToken(options: {
   if (!response.ok) {
     throw new GitHubAppError(
       `${base} answered ${response.status} ${response.statusText}`.trim(),
-      response.status,
+      refusalStatus(response),
     );
   }
+  return response;
+}
+
+/**
+ * The status of a refusal, where "too many requests" is said with a 429. GitHub says it with a 403
+ * as well, and only the headers tell that one from a credential it will not take.
+ */
+export function refusalStatus(response: Response): number {
+  const limited =
+    response.headers.has("retry-after") || response.headers.get("x-ratelimit-remaining") === "0";
+  return response.status === 403 && limited ? 429 : response.status;
+}
+
+export type InstallationToken = { token: string; expiresAt: Date; repositorySelection?: string };
+
+/**
+ * Mints the installation token a repository call actually uses. Never logged, never stored: it is
+ * handed to the one call that needs it and forgotten (AGENTS.md §1.6).
+ */
+export async function installationToken(options: AppCall): Promise<InstallationToken> {
+  const response = await asApp(options, "POST", "/access_tokens");
   const body = (await response.json().catch(() => null)) as {
     token?: unknown;
     expires_at?: unknown;
@@ -181,6 +199,20 @@ export async function installationToken(options: {
       ? { repositorySelection: body.repository_selection }
       : {}),
   };
+}
+
+/**
+ * Whose installation it is: the organization or the person GitHub knows it by, or null when it does
+ * not say. Asked as the app, because an installation token speaks as no user and `/user` refuses it.
+ */
+export async function installationAccount(options: AppCall): Promise<string | null> {
+  const response = await asApp(options, "GET");
+  const body = (await response.json().catch(() => null)) as {
+    account?: { login?: unknown; slug?: unknown } | null;
+  } | null;
+  // An enterprise has a slug where a user or an organization has a login.
+  const name = body?.account?.login ?? body?.account?.slug;
+  return typeof name === "string" ? name : null;
 }
 
 /** Where a person installs the app, and where they land afterwards (the wizard's two links). */

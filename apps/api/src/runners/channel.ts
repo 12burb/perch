@@ -5,9 +5,13 @@
  * and the runner sends notifications (heartbeats, port changes, session events). Registration attaches
  * a RunnerLink to the registry, marks the runner row online, and publishes runner.* bus events; a
  * closed socket, or three missed heartbeats, marks it offline.
+ *
+ * A token is renewed by being used, when its machine registers and once a day while it is connected; and
+ * it is for one machine, so a second one with the same token takes the first one's place and the first
+ * is told to stop (ADR-0205).
  */
 import type { Bus } from "@perch/bus";
-import { type Db, type Runner, runnerCapabilitiesSchema } from "@perch/db";
+import { type Db, type Runner, type RunnerToken, runnerCapabilitiesSchema } from "@perch/db";
 import {
   type ApiToRunnerMethod,
   CAP_TTL_MS,
@@ -20,6 +24,7 @@ import {
   mintCap,
   RUNNER_HEARTBEAT_MS,
   RUNNER_REGISTER_TIMEOUT_MS,
+  RUNNER_REPLACED_CLOSE,
   type RunnerCallOptions,
   type RunnerCallParams,
   type RunnerInfo,
@@ -37,7 +42,13 @@ import type { Logger } from "pino";
 import type { AppEnv } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import { recordHeartbeat, updateRunner } from "../repos/runners.ts";
-import { authenticateRunnerToken, getRunner, mayServe } from "../services/runners.ts";
+import {
+  getRunner,
+  mayServe,
+  RUNNER_TOKEN_RENEW_MS,
+  renewRunnerToken,
+  runnerCredential,
+} from "../services/runners.ts";
 import type { WsServer } from "../ws/server.ts";
 import type { RunnerRegistry } from "./registry.ts";
 import { type SocketStream, StreamHub } from "./streams.ts";
@@ -50,6 +61,8 @@ export type RunnerChannelOptions = {
   requestTimeoutMs?: number;
   /** How long a stream token waits for its other side (tests). */
   streamWaitMs?: number;
+  /** How often the token of a machine that stays connected is renewed (tests). */
+  renewEveryMs?: number;
 };
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: Timer };
@@ -58,6 +71,11 @@ type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => vo
 class WsRunnerLink implements RunnerLink {
   private readonly handlers = new Set<(notification: RunnerNotification) => void>();
   private readonly pending = new Map<string, Pending>();
+  /**
+   * Whose requests these are, and part of every id: a runner that was still at work when an earlier
+   * connection ended may answer on this one, and that answer is to none of these (ADR-0216).
+   */
+  private readonly name = crypto.randomUUID();
   private seq = 0;
   private closed = false;
 
@@ -80,7 +98,7 @@ class WsRunnerLink implements RunnerLink {
     params: RunnerCallParams<M>,
     options: RunnerCallOptions = {},
   ): Promise<unknown> {
-    const id = `${++this.seq}`;
+    const id = `${this.name}:${++this.seq}`;
     const timeoutMs = options.timeoutMs ?? this.requestTimeoutMs;
     const cap = await mintCap(this.capSecret, {
       ws: params.workspace_id,
@@ -146,6 +164,8 @@ class WsRunnerLink implements RunnerLink {
 
 type Session = {
   runner: Runner;
+  token: RunnerToken;
+  renewedAt: number;
   ws: WSContext<unknown>;
   link: WsRunnerLink | null;
   registerTimer: Timer | null;
@@ -166,6 +186,15 @@ function rpcError(
   return { jsonrpc: "2.0", id, error: { code, message, ...(data === undefined ? {} : { data }) } };
 }
 
+/** Why a socket's place was taken, in the 123 bytes a close frame has for it. */
+function replacedBy(name: string): string {
+  const said = Buffer.from(name)
+    .subarray(0, 60)
+    .toString("utf8")
+    .replace(/\uFFFD+$/, "");
+  return `another machine connected with this token (${JSON.stringify(said)})`;
+}
+
 export function createRunnerChannel(
   deps: RunnerChannelDeps,
   upgradeWebSocket: WsServer["upgradeWebSocket"],
@@ -174,6 +203,7 @@ export function createRunnerChannel(
   const heartbeatMs = options.heartbeatMs ?? RUNNER_HEARTBEAT_MS;
   const registerTimeoutMs = options.registerTimeoutMs ?? RUNNER_REGISTER_TIMEOUT_MS;
   const requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
+  const renewEveryMs = options.renewEveryMs ?? RUNNER_TOKEN_RENEW_MS;
   const sessions = new Set<Session>();
   const streams = new StreamHub(options.streamWaitMs);
 
@@ -233,13 +263,27 @@ export function createRunnerChannel(
       streams,
     );
     session.link = link;
-    deps.registry.attach(link, { workspaceId: session.runner.workspaceId });
+    // Another machine with the same token, not this one on a new socket: it is told so, or it would
+    // take its place back in a second, and so on for ever. A runner too old to say which it is cannot
+    // be told; one that comes after a newer one is another.
+    for (const other of sessions) {
+      const theirs = other.link?.info.instance;
+      if (other === session || other.runner.id !== session.runner.id || !theirs) continue;
+      if (theirs !== params.data.instance) {
+        other.log.warn({ name: params.data.name }, "another machine is using this runner's token");
+        other.ws.close(RUNNER_REPLACED_CLOSE, replacedBy(params.data.name));
+      }
+    }
+    const { workspaceId, ownerUserId } = session.runner;
+    deps.registry.attach(link, { workspaceId, ownerUserId });
     // Looked at again now that it is on the list: taking its owner out of the workspace from here on
     // finds it there, and doing so before this has taken the row (ADR-0199).
     if (!(await mayServe(deps.db, await getRunner(deps.db, session.runner.id)))) {
       await expel(session, "this machine is not one of the workspace's");
       return;
     }
+    await renewRunnerToken(deps.db, session.token.id);
+    session.renewedAt = Date.now();
     const wasOnline = session.runner.status === "online";
     await updateRunner(deps.db, session.runner.id, {
       status: "online",
@@ -256,6 +300,8 @@ export function createRunnerChannel(
         cap_secret: capSecret,
         heartbeat_ms: heartbeatMs,
         owner_user_id: session.runner.ownerUserId,
+        // Only to one that is new enough to take it (runner-rpc.ts).
+        ...(params.data.instance ? { api_time_ms: Date.now() } : {}),
       },
     });
     const actor = { type: "runner" as const, id: session.runner.id };
@@ -278,7 +324,13 @@ export function createRunnerChannel(
     if (method === "runner.heartbeat") {
       armHeartbeatWatchdog(session);
       const beat = parsed.data as RunnerNotificationParams<"runner.heartbeat">;
-      await recordHeartbeat(deps.db, session.runner.id, beat.sessions.length, new Date());
+      const { terminals, servers, calls } = beat.activity ?? { terminals: 0, servers: 0, calls: 0 };
+      const busy = beat.sessions.length + terminals + servers + calls > 0;
+      await recordHeartbeat(deps.db, session.runner.id, busy, new Date());
+      if (Date.now() - session.renewedAt >= renewEveryMs) {
+        session.renewedAt = Date.now();
+        await renewRunnerToken(deps.db, session.token.id);
+      }
     }
     session.link.emit({ method, params: parsed.data } as RunnerNotification);
   }
@@ -369,15 +421,25 @@ export function createRunnerChannel(
 
   const upgrade = upgradeWebSocket((c: Context<AppEnv>) => {
     const runner = c.get("runner");
+    const token = c.get("runnerToken");
     const log = c.get("log").child({ runner: runner?.id });
     let session: Session | undefined;
     return {
       onOpen(_evt, ws) {
-        if (!runner) {
+        if (!runner || !token) {
           ws.close(1008, "runner token required");
           return;
         }
-        session = { runner, ws, link: null, registerTimer: null, heartbeatTimer: null, log };
+        session = {
+          runner,
+          token,
+          renewedAt: 0,
+          ws,
+          link: null,
+          registerTimer: null,
+          heartbeatTimer: null,
+          log,
+        };
         sessions.add(session);
         session.registerTimer = setTimeout(() => {
           log.warn({ registerTimeoutMs }, "runner did not register in time; closing");
@@ -405,21 +467,28 @@ export function createRunnerChannel(
     };
   });
 
-  async function runnerFromBearer(c: Context<AppEnv>): Promise<Runner> {
+  async function identify(c: Context<AppEnv>): Promise<void> {
     const header = c.req.header("authorization") ?? "";
-    const token = header.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : "";
-    const runner = token ? await authenticateRunnerToken(deps.db, token) : null;
-    if (!runner) {
+    const bearer = header.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : "";
+    const found = await runnerCredential(deps.db, bearer);
+    if (found === "expired") {
+      throw PerchError.forbidden(
+        "this machine was not connected for a month, so its connect token has ended; remove it on the Environments page and connect it again",
+        { reason: "runner_token_expired" },
+      );
+    }
+    if (found === "invalid") {
       throw PerchError.forbidden("a valid runner connect token is required", {
         reason: "runner_token_invalid",
       });
     }
-    return runner;
+    c.set("runner", found.runner);
+    c.set("runnerToken", found.token);
   }
 
   /** GET /api/runner: a valid connect token as the bearer, then the WebSocket upgrade. */
   const handler: MiddlewareHandler<AppEnv> = async (c, next) => {
-    c.set("runner", await runnerFromBearer(c));
+    await identify(c);
     return upgrade(c, next);
   };
 
@@ -439,15 +508,15 @@ export function createRunnerChannel(
       onMessage(evt) {
         if (typeof evt.data === "string") stream?.deliver(evt.data);
       },
-      onClose() {
-        stream?.markClosed();
+      onClose(evt) {
+        stream?.markClosed(evt.code === 1000);
       },
     };
   });
 
   /** GET /api/runner/stream/:token: the runner's data socket for a token it minted (task 1.7). */
   const streamHandler: MiddlewareHandler<AppEnv> = async (c, next) => {
-    c.set("runner", await runnerFromBearer(c));
+    await identify(c);
     return streamUpgrade(c, next);
   };
 

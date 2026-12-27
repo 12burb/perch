@@ -16,7 +16,8 @@ import {
   schema,
 } from "@perch/db";
 import type { ModelRef, SessionEvent } from "@perch/events";
-import { and, asc, count, desc, eq, gt, inArray, max, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, max, ne, or, sql } from "drizzle-orm";
+import { SESSION_MOVES, type SessionMove } from "../session-state.ts";
 import { storable } from "./storable.ts";
 
 const { codingSessions, sessionCheckpoints, sessionEvents } = schema;
@@ -111,14 +112,14 @@ export function listSessions(
 }
 
 export type SessionPatch = Partial<{
-  status: CodingSessionStatus;
-  statusMessage: string | null;
   engineSessionId: string | null;
   runnerId: string | null;
   title: string | null;
   reasoning: SessionReasoning;
   turns: number;
-  endedAt: Date | null;
+  /** The review this session answers, and what its answer is pushed with. */
+  reviewPrNumber: number | null;
+  reviewConnectionId: string | null;
   /** The card a background session keeps rewritten in its thread (task 3.17). */
   cardMessageId: string | null;
   /** Turns the testing loop has sent since a person last said anything (task 3.18). */
@@ -138,19 +139,39 @@ export async function updateSession(
   return row ?? null;
 }
 
+/** What a move writes, whichever row it is made on. */
+export function moved(move: SessionMove, message: string | null) {
+  const status: CodingSessionStatus = SESSION_MOVES[move].to;
+  return {
+    status,
+    statusMessage: message,
+    // A turn that could not begin has failed: it is not the one before it, which was stopped.
+    ...(move === "turn" || move === "failed" ? { stoppedAt: null } : {}),
+    ...(move === "stopped" ? { stoppedAt: new Date() } : {}),
+    ...(move === "ended" ? { endedAt: new Date() } : {}),
+  };
+}
+
+/** The rows a move may be made on. */
+export function mayMove(move: SessionMove) {
+  return inArray(codingSessions.status, [...SESSION_MOVES[move].from]);
+}
+
 /**
- * The same, for a session that has not ended: ending is the last thing that happens to one, and a
- * round that was already on its way must not bring it back (ADR-0196). Null when it has.
+ * The one way a session's status changes (`session-state.ts`). Null when the move is not one from
+ * where the session is by now: ending is the last thing that happens to one, and a round that was
+ * already on its way must not bring it back (ADR-0196).
  */
-export async function updateLiveSession(
+export async function moveSession(
   db: Db,
   id: string,
-  patch: SessionPatch,
+  move: SessionMove,
+  message: string | null,
 ): Promise<CodingSession | null> {
   const [row] = await db
     .update(codingSessions)
-    .set(patch)
-    .where(and(eq(codingSessions.id, id), ne(codingSessions.status, "ended")))
+    .set(moved(move, message))
+    .where(and(eq(codingSessions.id, id), mayMove(move)))
     .returning();
   return row ?? null;
 }
@@ -301,13 +322,23 @@ export async function findInlineSession(
  * Sessions a restart left mid-round — running, or stopped on a permission — marked `error` with the
  * reason, and returned so the caller can say so on the bus (ADR-0177). Their rounds, pending
  * permissions and engine handles lived in the process that stopped, so nothing else will ever move
- * them on; `error` is the status a person can send a fresh turn from.
+ * them on; `error` is the status a person can send a fresh turn from. So is an unattended session
+ * between rounds: its first turn was about to be sent, or it was about to be let go, and nobody is
+ * going to do either now.
  */
 export function interruptSessions(db: Db, reason: string): Promise<CodingSession[]> {
   return db
     .update(codingSessions)
-    .set({ status: "error", statusMessage: reason })
-    .where(inArray(codingSessions.status, ["running", "needs_you"]))
+    .set(moved("interrupted", reason))
+    .where(
+      or(
+        mayMove("interrupted"),
+        and(
+          inArray(codingSessions.status, ["idle", "stopped"]),
+          eq(codingSessions.unattended, true),
+        ),
+      ),
+    )
     .returning();
 }
 
@@ -330,6 +361,53 @@ export function workingSessions(db: Db, workspaceId: string): Promise<CodingSess
     .limit(200);
 }
 
+/**
+ * The sessions that have a branch's worktree to work in: those that can still take a turn, and with
+ * `since` also those that could at that moment.
+ */
+export function sessionsIn(
+  db: Db,
+  projectId: string,
+  worktree: string,
+  since?: Date,
+): Promise<CodingSession[]> {
+  const open = ne(codingSessions.status, "ended");
+  return db
+    .select()
+    .from(codingSessions)
+    .where(
+      and(
+        eq(codingSessions.projectId, projectId),
+        eq(codingSessions.worktree, worktree),
+        since ? or(open, gt(codingSessions.endedAt, since)) : open,
+      ),
+    );
+}
+
+/** Which of these items a session has worked on. */
+export async function itemsWithSessions(db: Db, workItemIds: string[]): Promise<Set<string>> {
+  if (workItemIds.length === 0) return new Set();
+  const rows = await db
+    .selectDistinct({ id: codingSessions.workItemId })
+    .from(codingSessions)
+    .where(inArray(codingSessions.workItemId, workItemIds));
+  return new Set(rows.flatMap((row) => row.id ?? []));
+}
+
+/** The sessions bots opened from this chat thread that have not ended (spec §5.4 `/stop`). */
+export async function botSessionsOf(db: Db, threadRootId: string): Promise<CodingSession[]> {
+  return db
+    .select()
+    .from(codingSessions)
+    .where(
+      and(
+        eq(codingSessions.threadRootId, threadRootId),
+        isNotNull(codingSessions.botId),
+        ne(codingSessions.status, "ended"),
+      ),
+    );
+}
+
 /** Every session that has worked on this item, newest first (task 3.14). */
 export async function sessionsForWorkItem(db: Db, workItemId: string): Promise<CodingSession[]> {
   return db
@@ -337,4 +415,27 @@ export async function sessionsForWorkItem(db: Db, workItemId: string): Promise<C
     .from(codingSessions)
     .where(eq(codingSessions.workItemId, workItemId))
     .orderBy(desc(codingSessions.createdAt));
+}
+
+/**
+ * The sessions, besides `except`, that work in this worktree and have not ended: a fork goes on in
+ * the directory of the session it copied, and a branch is one directory whoever opens a session on it.
+ */
+export async function sessionsInWorktree(
+  db: Db,
+  projectId: string,
+  worktree: string,
+  except?: string,
+): Promise<CodingSession[]> {
+  return db
+    .select()
+    .from(codingSessions)
+    .where(
+      and(
+        eq(codingSessions.projectId, projectId),
+        eq(codingSessions.worktree, worktree),
+        ne(codingSessions.status, "ended"),
+        ...(except ? [ne(codingSessions.id, except)] : []),
+      ),
+    );
 }

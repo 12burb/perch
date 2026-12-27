@@ -82,10 +82,10 @@ const listRoute = createRoute({
   method: "get",
   path: "/api/workspaces/{ws}/projects/{project}/races",
   tags: ["work"],
-  summary: "This project's races, newest first",
+  summary: "This project's races, newest first; or the ones run on one work item",
   middleware: [requireUser] as const,
   security: SESSION_OR_BEARER,
-  request: { params: projectParam },
+  request: { params: projectParam, query: z.object({ work_item_id: z.uuid().optional() }) },
   responses: {
     200: {
       description: "Races",
@@ -130,6 +130,23 @@ const pickRoute = createRoute({
   },
 });
 
+const cancelRoute = createRoute({
+  method: "post",
+  path: "/api/races/{id}/cancel",
+  tags: ["work"],
+  summary: "Call it off: whoever is still working is stopped, and every directory is given back",
+  middleware: [requireUser] as const,
+  security: SESSION_OR_BEARER,
+  request: { params: z.object({ id: z.uuid() }) },
+  responses: {
+    200: {
+      description: "The race, over without a winner",
+      content: { "application/json": { schema: raceSchema } },
+    },
+    ...errorResponses(403, 404, 409),
+  },
+});
+
 export function registerRaces(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   const view = async (raceId: string) => {
     const race = await deps.races.race(raceId);
@@ -168,7 +185,7 @@ export function registerRaces(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     if (!project) throw PerchError.notFound("project");
     const body = c.req.valid("json");
     const item = body.work_item_id ? await deps.work.item(body.work_item_id) : null;
-    if (body.work_item_id && (!item || item.workspaceId !== ws)) {
+    if (body.work_item_id && item?.projectId !== project.id) {
       throw PerchError.notFound("work item");
     }
     const { race } = await deps.races.start({
@@ -190,7 +207,7 @@ export function registerRaces(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     await authorize(c, deps, "sessions.read", { type: "workspace", id: ws });
     const project = await findProject(deps.db.db, ws, projectId);
     if (!project) throw PerchError.notFound("project");
-    const rows = await deps.races.races(project.id);
+    const rows = await deps.races.races(project.id, c.req.valid("query").work_item_id);
     return c.json({ races: await Promise.all(rows.map((one) => view(one.id))) }, 200);
   });
 
@@ -209,6 +226,14 @@ export function registerRaces(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const chosen = await deps.races.entrants(race.id);
     if (!chosen.some((one) => one.id === entrant)) throw PerchError.notFound("entrant");
     await deps.races.pick(entrant, { userId: currentUser(c).id, by: actorOf(c) });
+    return c.json(await view(race.id), 200);
+  });
+
+  app.openapi(cancelRoute, async (c) => {
+    const race = await deps.races.race(c.req.valid("param").id);
+    if (!race) throw PerchError.notFound("race");
+    await authorize(c, deps, "sessions.update", { type: "workspace", id: race.workspaceId });
+    await deps.races.cancel(race.id, actorOf(c));
     return c.json(await view(race.id), 200);
   });
 }

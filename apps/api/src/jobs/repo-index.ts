@@ -16,7 +16,7 @@ type JobHandlers = Parameters<Queue["worker"]>[0]["handlers"];
 
 export function repoIndexJobHandlers(deps: Deps): JobHandlers {
   return {
-    [REPO_INDEX_QUEUE]: async (job) => {
+    [REPO_INDEX_QUEUE]: async (job, { signal }) => {
       const payload = job.payload as Record<string, unknown>;
       const workspaceId = typeof payload.workspaceId === "string" ? payload.workspaceId : "";
       const projectId = typeof payload.projectId === "string" ? payload.projectId : "";
@@ -31,9 +31,17 @@ export function repoIndexJobHandlers(deps: Deps): JobHandlers {
         link,
         userId,
         by: { actor: { type: "system" }, meta: {} },
+        signal,
       });
       deps.log.info(
-        { projectId, chunks: result.chunks, files: result.files, embedded: result.embedded },
+        {
+          projectId,
+          chunks: result.chunks,
+          files: result.files,
+          embedded: result.embedded,
+          truncated: result.truncated,
+          unread: result.unread.length,
+        },
         "indexed a project",
       );
     },

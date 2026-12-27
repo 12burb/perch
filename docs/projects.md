@@ -16,6 +16,15 @@ From Code mode ("New project") or the API:
 | Clone | `POST …/projects/clone` `{name, key?, repo_url, branch?, auth?}` | `git clone`, with credentials through git's own helpers (below) |
 | Template | `POST …/projects/template` `{name, key?, template, default_branch?}` | `git init`, then the starter stack's files are written in ([templates.md](templates.md)) |
 
+From Code mode an upload is a folder, loose files, or both. What is in the folder becomes the project:
+its own name is left off, and so is its `.git` (clone the repository to bring the history). A large one
+goes up in several requests, since one takes 128 MB at most.
+
+A script sends each file as a part named `file` whose filename is the path in the project. A path under
+`.git/` is refused with a `451` before anything of that request is written. When the runner refuses a
+file further on, the error names it (`details.path`) and says how many went before it
+(`details.written`).
+
 `key` is the project's slug in the workspace (`[a-z0-9-]`, unique, case-insensitive); it is derived
 from the name when omitted. Every route needs `projects.read` / `projects.create` / `projects.update`
 (all roles) or `projects.delete` (owner, admin).
@@ -37,9 +46,10 @@ from the name when omitted. Every route needs `projects.read` / `projects.create
   under Authentication.
 - **Deploy key** (`auth: {kind: "deploy_key"}`, for `ssh://` and `git@host:owner/repo.git` remotes):
   every workspace has one Ed25519 key, minted on first read of `GET /api/workspaces/{ws}/deploy-key`.
-  Add the public key to the repository's deploy keys (read access is enough), then clone. The private
-  half is vault-encrypted at rest and decrypted only to hand the runner its key file for the clone
-  (`GIT_SSH_COMMAND` with `BatchMode=yes`; the file is deleted afterwards). Admins rotate it with
+  Add the public key to the repository's deploy keys, then clone. Read access is enough to clone;
+  [pushing](git.md#push-and-open-pr) goes on the same key and needs write access. The private
+  half is vault-encrypted at rest and decrypted only to hand the runner its key file for one clone or
+  one push (`GIT_SSH_COMMAND` with `BatchMode=yes`; the file is deleted afterwards). Admins rotate it with
   `POST …/deploy-key/rotate`; the old key stops working at once.
 
 A `repo_url` with embedded credentials (`https://user:token@…`), a `file://` URL, or a local path is
@@ -74,10 +84,11 @@ applies them:
 - `devcontainer.json` (`.devcontainer/devcontainer.json` or `.devcontainer.json`, JSONC: comments
   and trailing commas allowed) is read for what Perch uses of it, its `name` and its
   `postCreateCommand`; those two are kept in `devcontainer`, and the rest of the file stays in the
-  repository. The `postCreateCommand` (string or array) runs once after a clone or an upload with a
-  10-minute budget; a non-zero exit is reported in `status_message` and the project is still
-  `ready`. The image and features it names are honored when the supervisor builds per-project images
-  (later task).
+  repository. The `postCreateCommand` (string or array) runs once after a clone, and in an uploaded
+  project after each upload that brings the file, with a 10-minute budget; a non-zero exit, or a runner
+  that went away meanwhile, is reported in `status_message` and the project is still `ready`. Where an upload takes several requests, send
+  the devcontainer in the last of them, as Code mode does: the command needs the other files. The image
+  and features it names are honored when the supervisor builds per-project images (later task).
 
 Both have to be files in the project, of 256 KB at the most. A link that leads out of the project, a
 directory, a pipe or a larger file is not read, and the reason is in `config_error` or
@@ -86,8 +97,16 @@ directory, a pipe or a larger file is not read, and the reason is in `config_err
 `head` is the checkout's commit and `default_branch` the branch git checked out (a clone's default
 branch, or the branch you asked for).
 
-The file changes with a pull, an edit, or an agent. `POST .../projects/{p}/config/reload` re-reads it
-where the project already is — no re-clone — and is what the editor calls after somebody saves it.
+Both are read again whenever they change, whoever changes them (ADR-0216). One that is saved in the
+editor or uploaded has been read by the time the request is answered. Of any other change (an agent's, a
+pull, another branch, a command in the terminal) the runner tells the api within a few seconds.
+`POST .../projects/{p}/config/reload` reads them on request; no re-clone. When the file cannot be
+applied, the project's page says why, with a button that has it read again.
+
+One part of the file takes a person. An agent can write it, so names that are new in
+`background.unattended`, and a `background.testLoop` that was not on, wait until somebody saves
+`.perch/project.json` in the editor, uploads it, or has it read again; until then `config_error` names
+them, and the rest of the file holds.
 
 ## Quick actions (task 2.18)
 
@@ -122,7 +141,8 @@ output belongs. Never both.
 `unattended` names the tools that may run with nobody watching: a literal name, or one with a
 trailing `*`. Perch answers those permission prompts itself and writes into the transcript that the
 project allowed it, rather than leaving a record that looks like somebody pressed Allow. Everything
-else still waits in `needs_you` and reaches the inbox.
+else still waits in `needs_you` and reaches the inbox. The name is what the prompt shows: an ACP agent's
+own title (`Edit notes.txt`), and on OpenCode the permission it is asking for (`edit`, `bash`).
 
 This never weakens `.perch/policy.yaml` (see [`policy.md`](policy.md)): what the tool then does is
 still governed by the policy engine, and a denied command is still denied.
@@ -140,14 +160,30 @@ run does not hold a runner open for a conversation nobody is having.
 | Laptop mode (`perch dev`, the desktop app) | `<data dir>/projects` (`~/.perch/projects`) |
 | Your own machine (`perch runner connect`) | `~/.perch/projects`, or `PERCH_PROJECTS_DIR` |
 
-Deleting a project (`DELETE …/projects/{p}`) removes the row and, best effort, the directory on the
-runner that holds it.
+Deleting a project (`DELETE …/projects/{p}`) removes the row and the directory, with its worktrees, on the
+runner that holds it. **Delete** asks first and says what goes: what nobody has pushed, for everybody, and
+the project's sessions and work items. The API does not ask. What runs in it ends first: its dev server, everybody's terminals there, its
+agents and MCP servers, and on a Linux runner any other process it has in the directory (on somebody's
+own machine only what the runner started). When that runner is away the removal is written down and carried out when it is
+next there; a hosted runner is started for it (ADR-0205). A directory on somebody's own machine is removed
+only when they delete the project themselves: their machine does nothing for anybody else.
 
 ## Which runner
 
-The api picks a connected runner the member may use: the workspace's own hosted runner first, then
-the shared or in-process one, then the member's own machines (a local runner serves only its owner).
-With none connected it asks the supervisor for one (`supervisor.ensure`) and waits up to two
-minutes before marking the project `error` ("no runner is available"). A clone with a credential of
-the workspace's (its connection, its deploy key) leaves the member's own machines out: the
-workspace's credentials are not given to one person's computer (ADR-0200).
+A new project goes to the workspace's runner: its own hosted one first, then the shared or in-process
+one. With none connected the api asks the supervisor for one (`supervisor.ensure`) and waits, and the
+project's `status_message` says what for. It is marked `error` ("no runner is available") after two
+minutes with nothing new; while the runner image is being downloaded it goes on waiting.
+
+`runner_id` on the three create routes puts it on a machine of your own instead, **Runs on** in the form
+(ADR-0205). Only you can open it there, and only while the machine is connected; the project list says
+which projects are on one. The machine has to be online, and a clone with a credential of the
+workspace's (its connection, its deploy key) is refused: those are not given to one person's computer
+(ADR-0200).
+
+From then on the project is on that runner and no other. A hosted runner that has been stopped is
+started by whatever needs it ([runners](runners.md#the-supervisor-hosted-runners)). When the project is
+on somebody's machine and that is away, every call is a 409 that names it (`details.reason:
+"runner_offline"`), and nothing is done anywhere else. A machine that is removed from the workspace takes
+its projects' files with it, and they say that; a hosted runner that is removed is made again on the
+same volume, where its projects are found.

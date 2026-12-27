@@ -8,6 +8,7 @@
  */
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   index,
   integer,
@@ -30,6 +31,7 @@ export type CredentialScope = (typeof CREDENTIAL_SCOPES)[number];
 export const CREDENTIAL_KINDS = ["api_key", "endpoint", "oauth_ref"] as const;
 export type CredentialKind = (typeof CREDENTIAL_KINDS)[number];
 
+/** revoked: removed while brains still named it. The row is what they are told that by; it holds no secret. */
 export const CREDENTIAL_STATUSES = ["active", "invalid", "revoked"] as const;
 export type CredentialStatus = (typeof CREDENTIAL_STATUSES)[number];
 
@@ -207,6 +209,8 @@ export const usageEvents = pgTable(
       .references(() => workspaces.id, { onDelete: "cascade" }),
     actorType: text("actor_type").$type<UsageActor>().notNull(),
     actorId: uuid("actor_id"),
+    /** Whose bot it was, when a bot spent it: on their budget too, also once the bot is gone. */
+    ownerId: uuid("owner_id"),
     sessionId: uuid("session_id"),
     botRunId: uuid("bot_run_id"),
     /** The key it came through, when it came through one. */
@@ -216,6 +220,8 @@ export const usageEvents = pgTable(
     inputTokens: integer("input_tokens").notNull().default(0),
     outputTokens: integer("output_tokens").notNull().default(0),
     cachedTokens: integer("cached_tokens").notNull().default(0),
+    /** Its provider did not say how many tokens it was, so Perch counted (ADR-0206). */
+    estimated: boolean("estimated").notNull().default(false),
     costUsd: numeric("cost_usd", { precision: 12, scale: 6 }).notNull().default("0"),
     ts: timestamptz("ts").notNull().defaultNow(),
     ...timestamps(),

@@ -1,11 +1,18 @@
 # syntax=docker/dockerfile:1.7
 # Caddy with a DNS-challenge module for the preview wildcard certificate (spec §3.1, §5.6).
-# CADDY_DNS_MODULE selects the provider plugin (default cloudflare); leave the wildcard block out of
-# the Caddyfile (perch init without --preview-domain) when previews run in path mode (ADR-0036).
-ARG CADDY_VERSION=2.11.4
+# CADDY_DNS_MODULE selects the provider plugin (default cloudflare), with its version: this container
+# holds the TLS keys and the DNS token, and what is in it is what this file says. Leave the wildcard block
+# out of the Caddyfile (perch init without --preview-domain) when previews run in path mode (ADR-0036).
+ARG CADDY_VERSION=2.11.9
 FROM caddy:${CADDY_VERSION}-builder AS builder
-ARG CADDY_DNS_MODULE=github.com/caddy-dns/cloudflare
-RUN xcaddy build --with ${CADDY_DNS_MODULE}
+ARG CADDY_DNS_MODULE=github.com/caddy-dns/cloudflare@v0.2.4
+# The two modules this Caddy pins below their fixed versions, as Hermes' overrides are in
+# Dockerfile.runner (ADR-0226). A Caddy that has moved past them needs none.
+RUN xcaddy build --with ${CADDY_DNS_MODULE} \
+  --replace golang.org/x/net=golang.org/x/net@v0.64.0 \
+  --replace github.com/klauspost/compress=github.com/klauspost/compress@v1.20.2
 
 FROM caddy:${CADDY_VERSION}
+# Alpine's own updates, as the other two images take their distribution's: a base tag trails them.
+RUN apk upgrade --no-cache
 COPY --from=builder /usr/bin/caddy /usr/bin/caddy

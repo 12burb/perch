@@ -19,7 +19,8 @@ $ bun run launch
 The budgets live in one file, `scripts/launch-bar.ts`, and **each leg asserts its own budget where
 it runs** — so a regression fails the job that caused it, with the number in the log, rather than
 turning up in a report at the end. `bun run launch` with no arguments prints the bar and where each
-leg is proved; with `--from <file>` it reads measurements and exits non-zero on anything over.
+leg is proved; with `--from <file>` it reads measurements and exits non-zero on anything over, on a file
+that is not there, and on a leg named with `--require` that nothing measured.
 
 Ten minutes is the spec's number, and it belongs to the whole loop rather than to one leg: a
 stranger who spends nine minutes pulling images has not arrived in ten. The two ways in are
@@ -53,7 +54,7 @@ here is that both are **run**, on every push:
   workspace, takes a backup and restores it into an empty database.
 - **`curl | sh`** — `install.sh` runs against a stand-in release server: it resolves the newest
   release, downloads the asset, checks it against `SHA256SUMS`, refuses a tampered one, and puts a
-  runnable binary on the path. Then the laptop smoke boots `perch dev` on macOS, Linux and Windows.
+  runnable binary on the path. `install.ps1` does the same on Windows. Then the laptop smoke boots `perch dev` on macOS, Linux and Windows.
 
 ## When a leg goes over
 

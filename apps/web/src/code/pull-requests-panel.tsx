@@ -9,18 +9,73 @@
 import "@perch/ui/i18n/code";
 import { Badge, Button, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Loaded } from "../components/loaded.tsx";
+import { NotLoaded } from "../components/not-loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
-import { connectionsQuery, pullRequestQuery, pullRequestsQuery } from "../lib/queries.ts";
+import { shownRows } from "../lib/paged.ts";
+import {
+  connectionsQuery,
+  pullRequestQuery,
+  pullRequestsQuery,
+  sessionQuery,
+} from "../lib/queries.ts";
 
 function said(error: unknown): string {
   return error instanceof RequestFailed ? error.message : t("common.error");
 }
 
-/** Green, red, or still going. */
-function checkTone(conclusion: string | null, status: string) {
-  if (status !== "completed") return "warning" as const;
-  return conclusion === "success" ? ("success" as const) : ("danger" as const);
+/** How often the panel looks whether the agent is done, when the session's own pane does not say. */
+const ANSWER_EVERY_MS = 2_000;
+
+/** Whether a session has said all it will about the review it was given. */
+function isOver(status: string | undefined): boolean {
+  return status === "ended" || status === "error";
+}
+
+/**
+ * Whether there is anything in a review for the agent to do, by the api's own rule: a comment on a line,
+ * or what a review says itself, which is all that Request changes writes. An approval asks for nothing.
+ */
+function asksForSomething(pr: {
+  comments: unknown[];
+  reviews: { state: string; body: string }[];
+}): boolean {
+  const asks = (one: { state: string; body: string }) =>
+    one.body.trim() !== "" && one.state.toUpperCase() !== "APPROVED";
+  return pr.comments.length > 0 || pr.reviews.some(asks);
+}
+
+/** What a check came to. One that was skipped, or has no opinion, has not failed. */
+function checkState(conclusion: string | null, status: string): "passed" | "failed" | "running" {
+  if (status !== "completed") return "running";
+  return ["success", "neutral", "skipped"].includes(conclusion ?? "") ? "passed" : "failed";
+}
+
+const CHECK = {
+  passed: { tone: "success", mark: "\u2713" },
+  failed: { tone: "danger", mark: "\u2717" },
+  running: { tone: "warning", mark: "\u2026" },
+} as const;
+
+/** Where a reviewer stands, in the provider's word for it: the ones that decide something stand out. */
+const REVIEW_TONE: Record<string, "success" | "danger"> = {
+  APPROVED: "success",
+  CHANGES_REQUESTED: "danger",
+};
+
+const REVIEW_STATES = {
+  APPROVED: "pr.state.APPROVED",
+  CHANGES_REQUESTED: "pr.state.CHANGES_REQUESTED",
+  COMMENTED: "pr.state.COMMENTED",
+  DISMISSED: "pr.state.DISMISSED",
+  PENDING: "pr.state.PENDING",
+} as const;
+
+/** A word of another provider's is shown as it came. */
+function reviewState(state: string): string {
+  const key = REVIEW_STATES[state.toUpperCase() as keyof typeof REVIEW_STATES];
+  return key ? t(key) : state;
 }
 
 export function PullRequestsPanel(props: {
@@ -32,10 +87,18 @@ export function PullRequestsPanel(props: {
   const connections = useQuery(connectionsQuery(props.workspaceId));
   const [connectionId, setConnectionId] = useState("");
   const [open, setOpen] = useState<number | null>(null);
-  const [note, setNote] = useState("");
-  /** Said once the agent's session started, so the button never succeeds in silence. */
-  const [started, setStarted] = useState<string | null>(null);
+  /** How many hundreds of each list are drawn (ADR-0167). */
+  const [pages, setPages] = useState(1);
+  /** What is being written about each, so that one's words never go out under another. */
+  const [notes, setNotes] = useState<Record<number, string>>({});
+  /** The session answering the review: said while it works and when it is done, never in silence. */
+  const [started, setStarted] = useState<{ sessionId: string; branch: string } | null>(null);
   const queryClient = useQueryClient();
+  const answer = useQuery({
+    ...sessionQuery(started?.sessionId ?? ""),
+    refetchInterval: (query) => (isOver(query.state.data?.status) ? false : ANSWER_EVERY_MS),
+  });
+  const over = started !== null && isOver(answer.data?.status);
 
   const list = useQuery(pullRequestsQuery(props.workspaceId, props.projectId, connectionId));
   const one = useQuery(
@@ -47,22 +110,34 @@ export function PullRequestsPanel(props: {
       queryKey: ["pull-requests", props.workspaceId, props.projectId],
     });
 
+  // The answer is a push, so the checks and the comments shown beside it are the ones from before it.
+  useEffect(() => {
+    if (!over) return;
+    void queryClient.invalidateQueries({
+      queryKey: ["pull-requests", props.workspaceId, props.projectId],
+    });
+  }, [over, queryClient, props.workspaceId, props.projectId]);
+
   const review = useMutation({
-    mutationFn: async (verdict: "approve" | "request_changes" | "comment") =>
+    mutationFn: async (wanted: {
+      number: number;
+      verdict: "approve" | "request_changes" | "comment";
+      body: string;
+    }) =>
       unwrap(
         await api.POST("/api/workspaces/{ws}/projects/{project}/pull-requests/{number}/reviews", {
           params: {
-            path: { ws: props.workspaceId, project: props.projectId, number: open ?? 0 },
+            path: { ws: props.workspaceId, project: props.projectId, number: wanted.number },
           },
           body: {
             connection_id: connectionId,
-            verdict,
-            ...(note.trim() ? { body: note.trim() } : {}),
+            verdict: wanted.verdict,
+            ...(wanted.body ? { body: wanted.body } : {}),
           },
         }),
       ),
-    onSuccess: () => {
-      setNote("");
+    onSuccess: (_reviewed, { number }) => {
+      setNotes((all) => ({ ...all, [number]: "" }));
       void refresh();
     },
   });
@@ -83,13 +158,31 @@ export function PullRequestsPanel(props: {
       void queryClient.invalidateQueries({
         queryKey: ["sessions", props.workspaceId, props.projectId],
       });
-      setStarted(t("pr.addressStarted", { branch: made.branch }));
+      setStarted({ sessionId: made.session_id, branch: made.branch });
       props.onOpenSession?.(made.session_id);
     },
   });
 
+  /** Another one, or the list: what went wrong or right with the last one is not about it. */
+  const show = (number: number | null) => {
+    setOpen(number);
+    setPages(1);
+    setStarted(null);
+    review.reset();
+    address.reset();
+  };
+
   const usable = connections.data ?? [];
   const pr = one.data;
+  const hidden = pr
+    ? Math.max(
+        ...[pr.checks, pr.reviews, pr.comments].map((all) => shownRows<unknown>(all, pages).hidden),
+      )
+    : 0;
+  const note = open === null ? "" : (notes[open] ?? "");
+  const send = (verdict: "approve" | "request_changes" | "comment") => {
+    if (open !== null) review.mutate({ number: open, verdict, body: note.trim() });
+  };
 
   return (
     <div className="flex h-full flex-col gap-2 overflow-y-auto p-2" data-testid="pull-requests">
@@ -101,7 +194,7 @@ export function PullRequestsPanel(props: {
           value={connectionId}
           onChange={(event) => {
             setConnectionId(event.target.value);
-            setOpen(null);
+            show(null);
           }}
         >
           <option value="">{t("git.connectionNone")}</option>
@@ -112,30 +205,26 @@ export function PullRequestsPanel(props: {
           ))}
         </select>
       </label>
+      {connections.isError ? <Loaded query={connections}>{() => null}</Loaded> : null}
 
       {!connectionId ? (
         <p className="text-sm text-fg-subtle">{t("pr.pickConnection")}</p>
       ) : open === null ? (
         <>
-          {list.isPending ? <p className="text-sm text-fg-muted">{t("common.loading")}</p> : null}
           {/* A refusal is not an empty list: without this it read as nothing to review. */}
-          {list.isError ? (
-            <p role="alert" className="break-words text-sm text-danger">
-              {said(list.error)}
-            </p>
-          ) : null}
+          <Loaded query={list}>{() => null}</Loaded>
           {list.data ? (
             <ul aria-label={t("pr.title")} className="flex flex-col gap-1">
               {list.data.pull_requests.length === 0 ? (
                 <li className="text-sm text-fg-subtle">{t("pr.none")}</li>
               ) : (
-                list.data.pull_requests.map((row) => (
+                shownRows(list.data.pull_requests, pages).rows.map((row) => (
                   <li key={row.number}>
                     <button
                       type="button"
                       data-testid="pr-row"
-                      className="flex w-full flex-col gap-0.5 rounded px-2 py-1 text-left hover:bg-surface-2"
-                      onClick={() => setOpen(row.number)}
+                      className="flex w-full flex-col gap-0.5 rounded px-2 py-1 text-left hover:bg-raised"
+                      onClick={() => show(row.number)}
                     >
                       <span className="truncate text-sm">
                         #{row.number} {row.title}
@@ -148,24 +237,29 @@ export function PullRequestsPanel(props: {
                   </li>
                 ))
               )}
+              {shownRows(list.data.pull_requests, pages).hidden > 0 ? (
+                <li>
+                  <Button size="sm" variant="ghost" onClick={() => setPages(pages + 1)}>
+                    {t("ui.showMore", {
+                      count: shownRows(list.data.pull_requests, pages).hidden,
+                    })}
+                  </Button>
+                </li>
+              ) : null}
+              {list.data.truncated ? (
+                <li className="text-sm text-warning">{t("pr.listTruncated")}</li>
+              ) : null}
             </ul>
           ) : null}
         </>
       ) : (
         <div className="flex flex-col gap-2">
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              setOpen(null);
-              setStarted(null);
-            }}
-          >
+          <Button size="sm" variant="ghost" onClick={() => show(null)}>
             {t("pr.back")}
           </Button>
-          {one.isPending ? (
-            <p className="text-sm text-fg-muted">{t("common.loading")}</p>
-          ) : pr ? (
+          {!pr ? (
+            <Loaded query={one}>{() => null}</Loaded>
+          ) : (
             <>
               <span className="flex flex-wrap items-center gap-2">
                 <a href={pr.url} className="font-medium hover:underline">
@@ -174,21 +268,63 @@ export function PullRequestsPanel(props: {
                 <span className="font-mono text-xs text-fg-subtle">{pr.head.branch}</span>
               </span>
 
+              {pr.truncated ? <p className="text-sm text-warning">{t("pr.truncated")}</p> : null}
+              {pr.checks_unread ? (
+                <NotLoaded
+                  className=""
+                  what={t("pr.checksUnread")}
+                  onRetry={() => void one.refetch()}
+                />
+              ) : null}
               {pr.checks.length > 0 ? (
-                <span className="flex flex-wrap items-center gap-1">
-                  {pr.checks.map((check) => (
-                    <Badge key={check.name} tone={checkTone(check.conclusion, check.status)}>
-                      {check.name}
-                    </Badge>
+                <ul aria-label={t("pr.checks")} className="flex flex-wrap items-center gap-1">
+                  {shownRows(pr.checks, pages).rows.map((check, at) => {
+                    const state = checkState(check.conclusion, check.status);
+                    return (
+                      // A matrix can run one name twice.
+                      // biome-ignore lint/suspicious/noArrayIndexKey: sorted by the api, and only read
+                      <li key={`${check.name} ${at}`}>
+                        <Badge tone={CHECK[state].tone}>
+                          <span aria-hidden="true">
+                            {CHECK[state].mark} {check.name}
+                          </span>
+                          <span className="sr-only">
+                            {t(`pr.check.${state}`, { name: check.name })}
+                          </span>
+                        </Badge>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : null}
+
+              {pr.reviews.length > 0 ? (
+                <ul aria-label={t("pr.reviews")} className="flex flex-col gap-1">
+                  {shownRows(pr.reviews, pages).rows.map((one) => (
+                    <li
+                      key={one.id}
+                      data-testid="pr-review"
+                      className="flex flex-col gap-1 rounded border border-border p-2 text-sm"
+                    >
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{one.author}</span>
+                        <Badge tone={REVIEW_TONE[one.state.toUpperCase()] ?? "neutral"}>
+                          {reviewState(one.state)}
+                        </Badge>
+                      </span>
+                      {one.body ? (
+                        <p className="whitespace-pre-wrap break-words">{one.body}</p>
+                      ) : null}
+                    </li>
                   ))}
-                </span>
+                </ul>
               ) : null}
 
               <ul aria-label={t("pr.comments")} className="flex flex-col gap-1">
                 {pr.comments.length === 0 ? (
                   <li className="text-sm text-fg-subtle">{t("pr.noComments")}</li>
                 ) : (
-                  pr.comments.map((comment) => (
+                  shownRows(pr.comments, pages).rows.map((comment) => (
                     <li
                       key={comment.id}
                       data-testid="pr-comment"
@@ -204,27 +340,34 @@ export function PullRequestsPanel(props: {
                 )}
               </ul>
 
+              {hidden > 0 ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="self-start"
+                  onClick={() => setPages(pages + 1)}
+                >
+                  {t("ui.showMore", { count: hidden })}
+                </Button>
+              ) : null}
+
               <label className="flex flex-col gap-1 text-sm">
                 <span className="text-fg-muted">{t("pr.say")}</span>
                 <textarea
                   className="min-h-16 rounded border border-border bg-surface px-2 py-1"
                   value={note}
-                  onChange={(event) => setNote(event.target.value)}
+                  onChange={(event) => setNotes({ ...notes, [open]: event.target.value })}
                 />
               </label>
               <span className="flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  disabled={review.isPending}
-                  onClick={() => review.mutate("approve")}
-                >
+                <Button size="sm" disabled={review.isPending} onClick={() => send("approve")}>
                   {t("pr.approve")}
                 </Button>
                 <Button
                   size="sm"
                   variant="ghost"
                   disabled={review.isPending}
-                  onClick={() => review.mutate("request_changes")}
+                  onClick={() => send("request_changes")}
                 >
                   {t("pr.requestChanges")}
                 </Button>
@@ -232,21 +375,31 @@ export function PullRequestsPanel(props: {
                   size="sm"
                   variant="ghost"
                   disabled={review.isPending}
-                  onClick={() => review.mutate("comment")}
+                  onClick={() => send("comment")}
                 >
                   {t("pr.comment")}
                 </Button>
                 <Button
                   size="sm"
-                  disabled={address.isPending || pr.comments.length === 0}
+                  disabled={
+                    address.isPending || (started !== null && !over) || !asksForSomething(pr)
+                  }
                   onClick={() => address.mutate()}
                 >
                   {t("pr.address")}
                 </Button>
               </span>
               {started ? (
-                <span role="status" className="text-sm text-fg-muted">
-                  {started}
+                <span
+                  role={answer.data?.status === "error" ? "alert" : "status"}
+                  data-testid="pr-answer"
+                  className={`break-words text-sm ${
+                    answer.data?.status === "error" ? "text-danger" : "text-fg-muted"
+                  }`}
+                >
+                  {over
+                    ? (answer.data?.status_message ?? t("pr.addressDone"))
+                    : t("pr.addressStarted", { branch: started.branch })}
                 </span>
               ) : null}
               {review.error || address.error ? (
@@ -255,10 +408,6 @@ export function PullRequestsPanel(props: {
                 </span>
               ) : null}
             </>
-          ) : (
-            <p role="alert" className="text-sm text-danger">
-              {said(one.error)}
-            </p>
           )}
         </div>
       )}

@@ -7,17 +7,19 @@
  */
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { type Booted, boot } from "@perch/api/boot";
-import { loadEnv } from "@perch/api/env";
-import { repoIndexJobHandlers } from "@perch/api/jobs";
+import { type Booted, boot, shutdown } from "@perch/api/boot";
+import { loadEnv, urlHost } from "@perch/api/env";
+import { startInstanceWorkers } from "@perch/api/jobs";
+import { createLogger } from "@perch/api/logging";
 import { serve } from "@perch/api/server";
-import { REPO_INDEX_QUEUE } from "@perch/api/services/repo-index";
 import { createInProcessRunner } from "@perch/runner";
 import { lockDataDir } from "./data-lock.ts";
 import { dataDirFrom, laptopLayout, webDistDir } from "./paths.ts";
 import { pgliteRuntime } from "./pglite-runtime.ts";
 import { webAssets } from "./web-assets.gen.ts";
 
+export { errorText } from "@perch/db";
+export { ownDataDir } from "./data-lock.ts";
 export { dataDirFrom } from "./paths.ts";
 
 export type LaptopOptions = {
@@ -27,7 +29,7 @@ export type LaptopOptions = {
   port?: number;
   /** Address to bind (default 127.0.0.1). */
   host?: string;
-  /** PERCH_PUBLIC_URL when it differs from http://<host>:<port>. */
+  /** PERCH_PUBLIC_URL when it differs from http://<host>:<port>; unset, the environment's own. */
   publicUrl?: string;
   /** PERCH_PREVIEW_DOMAIN: previews get a hostname each instead of a path (spec §5.6). */
   previewDomain?: string;
@@ -41,6 +43,8 @@ export type LaptopOptions = {
   /** PERCH_PREVIEW_URL when browsers do not find that port at the public URL's own host. */
   previewUrl?: string;
   logLevel?: string;
+  /** Where the log goes when it is not stdout: a line at a time, as JSON. */
+  logTo?: { write(line: string): void };
 };
 
 export type Laptop = {
@@ -52,7 +56,7 @@ export type Laptop = {
   /** The booted instance, for a command that does more than serve it (`perch demo`, task 4.8). */
   booted: Booted;
   /**
-   * Stops the jobs worker and the server, which closes the instance (sessions, runners, bots, the
+   * Stops the server and the jobs workers and closes the instance (sessions, runners, bots, the
    * database; ADR-0109), and lets go of the data directory; idempotent.
    */
   stop(): Promise<void>;
@@ -60,7 +64,7 @@ export type Laptop = {
 
 /** A port from a flag or the environment; null when it is not a port. */
 export function laptopPort(value: string | number | undefined): number | null {
-  const port = Number(value ?? process.env.PORT ?? 3000);
+  const port = Number(value ?? (process.env.PORT || 3000));
   return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : null;
 }
 
@@ -95,7 +99,9 @@ async function bootLaptop(
   // Port 0 asks the OS for a free port; the env needs a real number, so PERCH_PUBLIC_URL is set after.
   const envPort = requestedPort === 0 ? 3000 : requestedPort;
   const publicUrl =
-    options.publicUrl ?? `http://${host === "0.0.0.0" ? "localhost" : host}:${envPort}`;
+    options.publicUrl ??
+    (process.env.PERCH_PUBLIC_URL || undefined) ??
+    `http://${urlHost(host)}:${envPort}`;
   const env = loadEnv({
     ...process.env,
     DATABASE_URL: layout.databaseUrl,
@@ -119,6 +125,9 @@ async function bootLaptop(
   }
   const booted = await boot({
     env,
+    ...(options.logTo
+      ? { log: createLogger({ level: env.logLevel, destination: options.logTo }) }
+      : {}),
     app: { webDist, ...(embedded ? { webAssets } : {}) },
     pglite: await pgliteRuntime(),
     // The public URL can be a port or a proxy that means nothing on this machine. (A host that is
@@ -127,8 +136,9 @@ async function bootLaptop(
       ? { localUrl: `http://127.0.0.1:${requestedPort}` }
       : {}),
   });
-  const runner = createInProcessRunner({ projectsDir: join(layout.dataDir, "projects") });
-  let running: ReturnType<typeof serve>;
+  const runner = createInProcessRunner({ projectsDir: layout.projects });
+  let running: ReturnType<typeof serve> | undefined;
+  let stopWorkers: () => Promise<void>;
   try {
     booted.runners.attach(runner);
     runner.heartbeat();
@@ -138,9 +148,10 @@ async function bootLaptop(
       hostname: host,
       ...(previewPort === undefined ? {} : { previewPort }),
     });
+    stopWorkers = await startInstanceWorkers(booted);
   } catch (error) {
     // The port was taken, say: the database is open and has to be closed before the lock goes.
-    await booted.close();
+    await shutdown(booted, { server: running });
     throw error;
   }
   const url = requestedPort === 0 ? running.url : publicUrl;
@@ -153,11 +164,6 @@ async function bootLaptop(
       "random port: PERCH_PUBLIC_URL does not match; use --port for real work",
     );
   }
-  const worker = booted.queue.worker({
-    queues: ["system", "bots", REPO_INDEX_QUEUE],
-    handlers: { ...booted.bots.jobHandlers(), ...repoIndexJobHandlers(booted) },
-  });
-  worker.start();
   let stopping: Promise<void> | null = null;
   return {
     url,
@@ -168,11 +174,11 @@ async function bootLaptop(
     stop() {
       stopping ??= (async () => {
         try {
-          await worker.stop();
-          // The server's stop closes the instance (Booted.close, ADR-0109): sessions, runners and
-          // their ptys, previews and agents, a bot's run settled, then the database — and only
-          // then may another Perch open the directory.
-          await running.stop();
+          // As a team's api stops: the requests that are running get their answers, the workers their
+          // jobs done, and then the instance closes (Booted.close, ADR-0109) — sessions, runners and
+          // their ptys, previews and agents, a bot's run settled, the database — and only then may
+          // another Perch open the directory.
+          await shutdown(booted, { server: running, stops: [stopWorkers] });
         } finally {
           lock.release();
         }

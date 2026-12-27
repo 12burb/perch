@@ -29,6 +29,14 @@ export {
   type Schema,
 } from "./client.ts";
 export { bytea, citext, tsvector } from "./columns.ts";
+export {
+  errorText,
+  isDatabaseError,
+  isQueryError,
+  type QueryError,
+  quotedParams,
+  withoutParams,
+} from "./errors.ts";
 export { newId } from "./id.ts";
 export {
   appliedMigrationCount,
@@ -38,6 +46,7 @@ export {
   type MigrateResult,
   migrateOnOneConnection,
   migrateTo,
+  NewerDatabase,
   runMigrations,
 } from "./migrate.ts";
 export * as schema from "./schema/index.ts";

@@ -2,12 +2,12 @@
  * Tagging elements with where they came from (spec §5.6 "@perch/inspector dev plugin … tagging
  * data-perch-src=\"src/components/Button.tsx:42:7\""; task 2.16).
  *
- * The transform is a scanner rather than a parser. A parser would mean a JSX toolchain in every
- * project's dev server, and the job is smaller than that: find the `<` that opens a JSX element,
- * and put one attribute after the tag name. Everything ambiguous is left alone — a tag that is not
- * tagged costs the inspector a source link and costs the build nothing, which is the right way for
- * this trade to fail (ADR-0107).
+ * The file is parsed, because in TSX only a parser can tell `<Button>` from `useRef<Button>`, and the
+ * elements it finds get one attribute each after the tag name. Nothing else in the file moves. A file
+ * the parser does not take is left alone: an element without a tag costs the inspector a source link,
+ * and a tag in the wrong place would cost the build (ADR-0217).
  */
+import { type ParserPlugin, parse } from "@babel/parser";
 
 /** Where an element was written, as the attribute carries it. */
 export const SOURCE_ATTRIBUTE = "data-perch-src";
@@ -20,8 +20,8 @@ export type TagOptions = {
 export type TagResult = { code: string; tagged: number };
 
 /**
- * The host elements a lowercase tag can be. A lowercase name that is not one of these is left
- * alone, because `a < b` and `x <div` are the same two characters and only one of them is JSX.
+ * The host elements a lowercase tag can be. One that is not of the DOM belongs to another renderer
+ * (a mesh in a three.js scene), where an attribute is a property to set and this one would be an error.
  */
 const HTML_TAGS = new Set(
   (
@@ -36,202 +36,85 @@ const HTML_TAGS = new Set(
   ).split(" "),
 );
 
-function isNameStart(ch: string): boolean {
-  return /[A-Za-z_$]/.test(ch);
-}
-
-function isNameChar(ch: string): boolean {
-  return /[A-Za-z0-9_$.:-]/.test(ch);
-}
-
 /** A tag Perch will tag: a component (uppercase or dotted) or a known host element. */
 export function taggable(name: string): boolean {
-  if (!name) return false;
+  // React refuses a fragment any prop but its key, and says so in the page's console.
+  if (/(^|\.)Fragment$/.test(name)) return false;
   const head = name.split(/[.:]/)[0] ?? "";
   if (/^[A-Z]/.test(head)) return true;
   if (name.includes(".")) return true;
   return HTML_TAGS.has(name);
 }
 
-type Mode =
-  | { kind: "code" }
-  | { kind: "line" }
-  | { kind: "block" }
-  | { kind: "quote"; ch: string }
-  | { kind: "template" };
+/** What is read of the parser's tree: every node has a type and its place, the rest is asked for. */
+type TreeNode = { type: string; start: number; end: number; [key: string]: unknown };
 
-/**
- * One pass over the file. Strings, comments and template literals are skipped so a `<div>` inside
- * one is left where it is; template substitutions are treated as code again, because that is what
- * they are.
- */
+function isNode(value: unknown): value is TreeNode {
+  return typeof value === "object" && value !== null && "type" in value && "start" in value;
+}
+
+/** Every opening element of the file, in no particular order; null when it does not parse. */
+function openingElements(code: string, file: string): TreeNode[] | null {
+  const types: ParserPlugin = file.endsWith(".jsx") ? "flow" : "typescript";
+  let tree: unknown;
+  try {
+    tree = parse(code, {
+      sourceType: "module",
+      plugins: ["jsx", types, "decorators-legacy", "decoratorAutoAccessors"],
+      allowUndeclaredExports: true,
+    }).program;
+  } catch {
+    return null;
+  }
+  const found: TreeNode[] = [];
+  const waiting: unknown[] = [tree];
+  while (waiting.length > 0) {
+    const one = waiting.pop();
+    if (Array.isArray(one)) for (const item of one) waiting.push(item);
+    else if (isNode(one)) {
+      if (one.type === "JSXOpeningElement") found.push(one);
+      for (const value of Object.values(one)) {
+        if (typeof value === "object" && value !== null) waiting.push(value);
+      }
+    }
+  }
+  return found;
+}
+
+/** The file with one attribute more in each of its elements, on the line the element was on. */
 export function tagSource(code: string, options: TagOptions): TagResult {
   const file = options.file.replace(/\\/g, "/");
+  const elements = openingElements(code, file)
+    ?.filter((element) => {
+      const { name, attributes } = element as TreeNode & { name: TreeNode; attributes: TreeNode[] };
+      return (
+        taggable(code.slice(name.start, name.end)) &&
+        !attributes.some((one) => isNode(one.name) && one.name.name === SOURCE_ATTRIBUTE)
+      );
+    })
+    .sort((a, b) => a.start - b.start);
+  if (!elements?.length) return { code, tagged: 0 };
+
   const out: string[] = [];
-  const stack: Mode[] = [{ kind: "code" }];
+  let copied = 0;
   let line = 1;
-  let column = 1;
-  let at = 0;
-  let tagged = 0;
-  /** Nesting of `${…}` inside template literals, so the closing brace returns to the template. */
-  const braces: number[] = [];
-  let depth = 0;
-
-  const top = (): Mode => stack[stack.length - 1] ?? { kind: "code" };
-
-  while (at < code.length) {
-    const ch = code[at] ?? "";
-    const next = code[at + 1] ?? "";
-    const mode = top();
-
-    if (mode.kind === "line") {
-      if (ch === "\n") stack.pop();
-    } else if (mode.kind === "block") {
-      if (ch === "*" && next === "/") {
-        stack.pop();
-        out.push(ch, next);
-        advance(2);
-        continue;
-      }
-    } else if (mode.kind === "quote") {
-      if (ch === "\\") {
-        out.push(ch, next);
-        advance(2);
-        continue;
-      }
-      if (ch === mode.ch || ch === "\n") stack.pop();
-    } else if (mode.kind === "template") {
-      if (ch === "\\") {
-        out.push(ch, next);
-        advance(2);
-        continue;
-      }
-      if (ch === "`") stack.pop();
-      else if (ch === "$" && next === "{") {
-        stack.push({ kind: "code" });
-        braces.push(depth);
-        depth += 1;
-        out.push(ch, next);
-        advance(2);
-        continue;
-      }
-    } else {
-      // code
-      if (ch === "/" && next === "/") {
-        stack.push({ kind: "line" });
-      } else if (ch === "/" && next === "*") {
-        stack.push({ kind: "block" });
-        out.push(ch, next);
-        advance(2);
-        continue;
-      } else if (ch === '"' || ch === "'") {
-        stack.push({ kind: "quote", ch });
-      } else if (ch === "`") {
-        stack.push({ kind: "template" });
-      } else if (ch === "{") {
-        depth += 1;
-      } else if (ch === "}") {
-        depth -= 1;
-        if (stack.length > 1 && braces.length > 0 && braces[braces.length - 1] === depth) {
-          braces.pop();
-          stack.pop();
-        }
-      } else if (ch === "<" && isNameStart(next)) {
-        const name = readName(code, at + 1);
-        if (taggable(name)) {
-          const after = at + 1 + name.length;
-          const attributes = readAttributes(code, after);
-          if (attributes !== null && !attributes.has) {
-            out.push(code.slice(at, after));
-            out.push(` ${SOURCE_ATTRIBUTE}="${file}:${line}:${column}"`);
-            tagged += 1;
-            advanceOver(code.slice(at, after));
-            continue;
-          }
-        }
-      }
+  let lineStart = 0;
+  for (const element of elements) {
+    // Lines as an editor and `parseSource` count them: by their line feeds.
+    for (let end = code.indexOf("\n", lineStart); end >= 0 && end < element.start; ) {
+      line += 1;
+      lineStart = end + 1;
+      end = code.indexOf("\n", lineStart);
     }
-
-    out.push(ch);
-    advance(1);
+    // `<Row<Item> …>`: the type argument belongs to the name.
+    const last = [element.typeParameters, element.typeArguments, element.name].find(isNode);
+    const after = last?.end ?? element.start;
+    const where = `${file}:${line}:${element.start - lineStart + 1}`;
+    out.push(code.slice(copied, after), ` ${SOURCE_ATTRIBUTE}="${where}"`);
+    copied = after;
   }
-
-  return { code: out.join(""), tagged };
-
-  function advance(by: number): void {
-    for (let i = 0; i < by; i++) {
-      if (code[at] === "\n") {
-        line += 1;
-        column = 1;
-      } else {
-        column += 1;
-      }
-      at += 1;
-    }
-  }
-
-  function advanceOver(text: string): void {
-    advance(text.length);
-  }
-}
-
-function readName(code: string, from: number): string {
-  let to = from;
-  while (to < code.length && isNameChar(code[to] ?? "")) to += 1;
-  return code.slice(from, to);
-}
-
-/**
- * Whether what follows a tag name really is an opening element, and whether it already says where
- * it came from. Null means "not a tag Perch understands", which is always safe: nothing is written.
- */
-function readAttributes(code: string, from: number): { has: boolean } | null {
-  let at = from;
-  let has = false;
-  let guard = 0;
-  while (at < code.length && guard < 20_000) {
-    guard += 1;
-    const ch = code[at] ?? "";
-    if (ch === ">") return { has };
-    if (ch === "/" && code[at + 1] === ">") return { has };
-    if (ch === '"' || ch === "'") {
-      const end = code.indexOf(ch, at + 1);
-      if (end < 0) return null;
-      at = end + 1;
-      continue;
-    }
-    if (ch === "{") {
-      // An expression attribute: skip to its matching brace, strings and all.
-      const end = matchBrace(code, at);
-      if (end < 0) return null;
-      at = end + 1;
-      continue;
-    }
-    if (ch === "<") return null;
-    if (code.startsWith(SOURCE_ATTRIBUTE, at)) has = true;
-    at += 1;
-  }
-  return null;
-}
-
-/** The index of the `}` closing the `{` at `from`, or -1. */
-function matchBrace(code: string, from: number): number {
-  let depth = 0;
-  for (let at = from; at < code.length; at++) {
-    const ch = code[at] ?? "";
-    if (ch === '"' || ch === "'" || ch === "`") {
-      const end = code.indexOf(ch, at + 1);
-      if (end < 0) return -1;
-      at = end;
-      continue;
-    }
-    if (ch === "{") depth += 1;
-    else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) return at;
-    }
-  }
-  return -1;
+  out.push(code.slice(copied));
+  return { code: out.join(""), tagged: elements.length };
 }
 
 /** Whether this file is one the transform should touch at all. */

@@ -10,11 +10,14 @@ import {
   fsReadResultSchema,
   fsSearchResultSchema,
   fsStatResultSchema,
+  fsWriteResultSchema,
 } from "@perch/events";
 import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { lookedFor } from "../services/limits.ts";
+import { afterWriting } from "../services/project-config.ts";
 import { getProject, projectRunnerLink, validateProjectPath } from "../services/projects.ts";
 import { runnerCall } from "../services/runners.ts";
 import { projectDeps } from "./projects.ts";
@@ -34,6 +37,8 @@ const listRoute = createRoute({
   path: "/api/workspaces/{ws}/projects/{project}/fs/list",
   tags: ["projects"],
   summary: "List a directory of the project (the root when path is empty)",
+  description:
+    "Directories first, then files. A directory with more than 10,000 entries is answered with the first of them and `truncated`.",
   middleware: [requireUser] as const,
   security: SESSION_OR_BEARER,
   request: { params: projectParam, query: pathQuery },
@@ -93,6 +98,10 @@ const writeRoute = createRoute({
             path: z.string().min(1).max(4096),
             content: z.string(),
             encoding: z.enum(["utf8", "base64"]).optional(),
+            if_match: z.string().min(1).max(200).nullable().optional().openapi({
+              description:
+                "The version fs/read gave for the file this content was made from, or null for a file that is not to be there yet. When the file is anything else by now nothing is written, and the answer is a 409 whose details say reason: file_changed. Without it the write replaces what is there.",
+            }),
           }),
         },
       },
@@ -100,8 +109,8 @@ const writeRoute = createRoute({
   },
   responses: {
     200: {
-      description: "Bytes written",
-      content: { "application/json": { schema: z.object({ bytes: z.number().int() }) } },
+      description: "Bytes written, and the version of the file they made",
+      content: { "application/json": { schema: fsWriteResultSchema } },
     },
     ...fsErrors,
   },
@@ -112,6 +121,8 @@ const searchRoute = createRoute({
   path: "/api/workspaces/{ws}/projects/{project}/fs/search",
   tags: ["projects"],
   summary: "Search the project's files (literal and smart-case unless told otherwise)",
+  description:
+    "Of a line longer than 500 characters, `text` is the part around the match, with `…` where it was cut; `line` and `column` are the match's place in the file. A regular expression or a glob that cannot be read is a 422.",
   middleware: [requireUser] as const,
   security: SESSION_OR_BEARER,
   request: {
@@ -159,6 +170,7 @@ export function registerProjectFs(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       user_id: userId,
       project: project.id,
       path: path ? validateProjectPath(path) : "",
+      cut: true,
     });
     return c.json(fsListResultSchema.parse(result), 200);
   });
@@ -172,6 +184,7 @@ export function registerProjectFs(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       user_id: userId,
       project: project.id,
       path: validateProjectPath(path),
+      version: true,
     });
     return c.json(fsReadResultSchema.parse(result), 200);
   });
@@ -193,20 +206,23 @@ export function registerProjectFs(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const { ws, project: id } = c.req.valid("param");
     const body = c.req.valid("json");
     const { link, project, userId } = await target(c, ws, id, "projects.update");
+    const path = validateProjectPath(body.path);
     const result = await runnerCall(link, "fs.write", {
       workspace_id: ws,
       user_id: userId,
       project: project.id,
-      path: validateProjectPath(body.path),
+      path,
       content: body.content,
       ...(body.encoding ? { encoding: body.encoding } : {}),
+      ...(body.if_match === undefined ? {} : { if_match: body.if_match }),
     });
     await deps.bus.publish(
       "project.updated",
       { workspaceId: ws, projectId: project.id, changes: ["files"] },
       actorOf(c),
     );
-    return c.json(z.object({ bytes: z.number().int() }).parse(result), 200);
+    await afterWriting(services, project, { paths: [path], userId, by: actorOf(c) });
+    return c.json(fsWriteResultSchema.parse(result), 200);
   });
 
   app.openapi(searchRoute, async (c) => {
@@ -217,8 +233,8 @@ export function registerProjectFs(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       workspace_id: ws,
       user_id: userId,
       project: project.id,
-      query: query.q,
-      ...(query.glob ? { glob: query.glob } : {}),
+      query: lookedFor(query.q),
+      ...(query.glob ? { glob: lookedFor(query.glob) } : {}),
       ...(query.limit ? { limit: query.limit } : {}),
       regex: query.regex,
       ignoreCase: query.ignore_case,

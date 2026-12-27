@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
+import { getMcpServer } from "../src/repos/mcp-servers.ts";
 import { type RunningServer, serve } from "../src/server.ts";
+import { LocalMcpService } from "../src/services/local-mcp.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /**
@@ -321,6 +323,112 @@ describe("MCP servers a runner hosts (task 3.24)", () => {
     expect(refused).toContain("tools:call");
     expect(await tool(["tools:call"])).toContain("ran on the runner");
   }, 120_000);
+
+  test("a token made for no workspace works where its owner is a member, and nowhere else", async () => {
+    const list = async (token: string, id: string) => {
+      const res = await fetch(`${base}/mcp/${id}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          origin: base,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "echo", arguments: { text: "from outside" } },
+        }),
+      });
+      return { status: res.status, text: await res.text() };
+    };
+    const unbound = async () => {
+      const minted = (await call("/api/me/tokens", {
+        method: "POST",
+        json: { name: "wide", scopes: ["tools:call"] },
+      })) as { status: number; text: string; body: { token: string } };
+      expect(minted.status, minted.text).toBe(201);
+      return minted.body.token;
+    };
+    const mine = await unbound();
+    const answered = await list(mine, serverId);
+    expect(answered.status, answered.text).toBe(200);
+    expect(answered.text).toContain("echo: from outside");
+    // Nothing of that id at all is the same answer as nothing of theirs.
+    expect((await list(mine, crypto.randomUUID())).status).toBe(404);
+
+    const robin = cookie;
+    const signUp = await fetch(`${base}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({
+        name: "Wren",
+        email: `wren-local-mcp-${Date.now()}@perch.test`,
+        password: "correct horse battery staple",
+      }),
+    });
+    cookie = cookiesFrom(signUp);
+    try {
+      expect((await list(await unbound(), serverId)).status).toBe(404);
+    } finally {
+      cookie = robin;
+    }
+  }, 120_000);
+
+  test("what became of a call here is in the audit log as well", async () => {
+    const server = await getMcpServer(booted.db.db, serverId);
+    if (!server) throw new Error("the server is gone");
+    const userId = ((await call("/api/me")) as { body: { id: string } }).body.id;
+    const outcome = async (service: LocalMcpService, tool: string, row = server) => {
+      const answer = await service
+        .call({
+          server: row,
+          allowList: null,
+          tool,
+          args: {},
+          by: { actor: { type: "user", id: userId }, meta: {} },
+          callerId: userId,
+          userId,
+        })
+        .catch((error: unknown) => error);
+      const audit = (await call(`/api/workspaces/${ws}/audit?action=tools.called`)) as {
+        body: { rows: { details: Record<string, unknown> }[] };
+      };
+      const found = audit.body.rows.find((one) => one.details.tool === tool);
+      return { answer, outcome: found?.details.outcome };
+    };
+    const refused = await outcome(booted.localMcp, "refuse");
+    expect(refused).toMatchObject({ answer: { isError: true }, outcome: "refused" });
+
+    const impatient = new LocalMcpService({
+      db: booted.db.db,
+      bus: booted.bus,
+      log: booted.log,
+      registry: booted.runners,
+      callMs: 3_000,
+    });
+    const late = await outcome(impatient, "hang");
+    expect(late).toMatchObject({ answer: { code: "upstream_failed" }, outcome: "timed_out" });
+    expect(String(late.answer)).toContain("project-tools to cancel it");
+
+    const gone = { ...server, command: { command: "no-such-program", args: [] } };
+    expect((await outcome(booted.localMcp, "gone", gone)).outcome).toBe("unreachable");
+  }, 120_000);
+
+  test("two servers of a workspace do not go by one name", async () => {
+    const write = (name: string) =>
+      call(`/api/workspaces/${ws}/mcp-servers`, {
+        method: "POST",
+        json: { name, project_id: project, command: "bun", args: ["tools/mcp.ts"] },
+      });
+    const twice = await write("Project-Tools");
+    expect(twice.status, twice.text).toBe(409);
+    expect(twice.text).toContain("project-tools");
+    // Of two asked for at once, one is written.
+    const both = await Promise.all([write("other-tools"), write("other-tools")]);
+    expect(both.map((one) => one.status).sort()).toEqual([201, 409]);
+  }, 60_000);
 
   test("an id of a shape no connection or server has is not found, not a database error", async () => {
     const minted = (await call("/api/me/tokens", {

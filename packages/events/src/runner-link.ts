@@ -34,8 +34,16 @@ export interface RunnerStream {
   send(data: string): void;
   onMessage(handler: (data: string) => void): () => void;
   onClose(handler: () => void): () => void;
-  close(): void;
+  /** `away`: what it carried goes on, and only this end leaves. */
+  close(why?: "away"): void;
   readonly closed: boolean;
+  /**
+   * Whether the other side closed it because what it carried is over. A connection that was cut, or
+   * that this side closed, says nothing of that (ADR-0216).
+   */
+  readonly ended?: boolean;
+  /** Bytes that were sent and are still here, where the transport can tell. */
+  readonly pending?: number;
 }
 
 /**

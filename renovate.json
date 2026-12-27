@@ -117,6 +117,30 @@
       "depNameTemplate": "https://github.com/nodejs/release-keys",
       "currentValueTemplate": "main",
       "datasourceTemplate": "git-refs"
+    },
+    {
+      "customType": "regex",
+      "description": "The Go modules Perch's Caddy is built with: the DNS provider, and what Caddy pins below a fixed version",
+      "managerFilePatterns": ["/^deploy/Dockerfile\\.caddy$/"],
+      "matchStrings": [
+        "ARG CADDY_DNS_MODULE=(?<depName>[^@\\s]+)@(?<currentValue>v[0-9.]+)",
+        "--replace [^=\\s]+=(?<depName>[^@\\s]+)@(?<currentValue>v[0-9.]+)"
+      ],
+      "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
+      "description": "The npx fallbacks of the runner's agent table: for what the image ships, the same versions as deploy/agents.json, so they move in the same pull request",
+      "managerFilePatterns": ["/^apps/runner/src/acp\\.ts$/"],
+      "matchStrings": ["package: \"(?<depName>@?[^@\"]+)@(?<currentValue>\\d[^\"]*)\""],
+      "datasourceTemplate": "npm"
+    },
+    {
+      "customType": "regex",
+      "description": "What the Python SDK is generated and built with, at release time",
+      "managerFilePatterns": ["/^scripts/build-python-sdk\\.ts$/"],
+      "matchStrings": ["\"(?<depName>[a-z-]+)==(?<currentValue>[0-9.]+)\""],
+      "datasourceTemplate": "pypi"
     }
   ]
 }

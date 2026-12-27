@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { schema } from "@perch/db";
@@ -60,10 +61,15 @@ async function workspace(cookie: string, name: string): Promise<string> {
   return created.body.id;
 }
 
-async function readyProject(cookie: string, ws: string, name: string): Promise<string> {
+async function readyProject(
+  cookie: string,
+  ws: string,
+  name: string,
+  runnerId?: string,
+): Promise<string> {
   const created = (await call(`/api/workspaces/${ws}/projects`, cookie, {
     method: "POST",
-    json: { name },
+    json: { name, ...(runnerId ? { runner_id: runnerId } : {}) },
   })) as { body: { id: string } };
   const id = created.body.id;
   const deadline = Date.now() + 20_000;
@@ -271,7 +277,7 @@ describe("project terminal (task 1.7)", () => {
     const connected = (await call(`/api/workspaces/${ws}/runners/connect`, owner.cookie, {
       method: "POST",
       json: { name: "Laptop" },
-    })) as { body: { token: string } };
+    })) as { body: { token: string; runner: { id: string } } };
     const projectsDir = mkdtempSync(join(tmpdir(), "perch-term-local-"));
     dirs.push(projectsDir);
     const agent = connectRunner({
@@ -284,8 +290,10 @@ describe("project terminal (task 1.7)", () => {
     });
     try {
       await agent.registered();
-      // The workspace's own runner wins over the shared in-process one: the project lands there.
-      const project = await readyProject(owner.cookie, ws, "Remote shell");
+      // Chosen: a project goes to the workspace's runner, here the shared in-process one, otherwise.
+      const machine = connected.body.runner.id;
+      const project = await readyProject(owner.cookie, ws, "Remote shell", machine);
+      expect(existsSync(join(projectsDir, ws, project))).toBe(true);
       const term = terminal(terminalUrl(ws, project), owner.cookie);
       await term.opened;
       const open = await term.openFrame();
@@ -303,6 +311,91 @@ describe("project terminal (task 1.7)", () => {
     }
   }, 60_000);
 });
+
+/** What is between a machine and the api: it passes everything on until it is told to drop it. */
+async function flakyNetwork(to: number) {
+  const open = new Set<Socket>();
+  const server = createServer((from) => {
+    const onward = connect(to, "127.0.0.1");
+    for (const [one, other] of [
+      [from, onward],
+      [onward, from],
+    ] as const) {
+      open.add(one);
+      one.pipe(other);
+      one.on("error", () => {});
+      one.on("close", () => {
+        open.delete(one);
+        other.destroy();
+      });
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const at = server.address();
+  if (!at || typeof at === "string") throw new Error("no address");
+  const drop = () => {
+    for (const socket of [...open]) socket.destroy();
+  };
+  return {
+    url: `http://127.0.0.1:${at.port}`,
+    drop,
+    close: () => {
+      server.close();
+      drop();
+    },
+  };
+}
+
+test("a connection that drops is not the shell's end, and the shell is there to come back to", async () => {
+  const owner = await signUp("Yan", "yan-term@perch.test");
+  const ws = await workspace(owner.cookie, "Train Nest");
+  const connected = (await call(`/api/workspaces/${ws}/runners/connect`, owner.cookie, {
+    method: "POST",
+    json: { name: "Laptop" },
+  })) as { body: { token: string; runner: { id: string } } };
+  const machine = connected.body.runner.id;
+  const root = mkdtempSync(join(tmpdir(), "perch-term-train-"));
+  dirs.push(root);
+  const network = await flakyNetwork(Number(new URL(base).port));
+  const agent = connectRunner({
+    apiUrl: network.url,
+    token: connected.body.token,
+    name: "Laptop",
+    kind: "local",
+    portsIntervalMs: 0,
+    reconnect: { minMs: 20, maxMs: 50 },
+    handlerOptions: { projects: { root }, pty: { tmux: false, graceMs: 60_000 } },
+  });
+  try {
+    await agent.registered();
+    const project = await readyProject(owner.cookie, ws, "On the train", machine);
+    const first = terminal(terminalUrl(ws, project), owner.cookie);
+    const { pty_id } = await first.openFrame();
+    first.send({ t: "i", d: "MARK=still-here; echo set-$MARK\r" });
+    await first.waitFor("set-still-here");
+
+    const before = booted.runners.get(machine)?.link;
+    network.drop();
+    expect(await first.closed).toBe(1012);
+    expect(first.frames.filter((frame) => frame.t === "x")).toEqual([]);
+    const deadline = Date.now() + 10_000;
+    while ((booted.runners.get(machine)?.link ?? before) === before) {
+      if (Date.now() > deadline) throw new Error("the runner did not come back");
+      await Bun.sleep(20);
+    }
+    const second = terminal(terminalUrl(ws, project, `?pty_id=${pty_id}`), owner.cookie);
+    expect(await second.openFrame()).toMatchObject({ pty_id, reattached: true });
+    second.send({ t: "i", d: "echo again-$MARK\r" });
+    await second.waitFor("again-still-here");
+    // The shell's own end is one, over the same socket.
+    second.send({ t: "i", d: "exit\r" });
+    expect(await second.closed).toBe(1000);
+    expect(second.frames.some((frame) => frame.t === "x")).toBe(true);
+  } finally {
+    await agent.close();
+    network.close();
+  }
+}, 60_000);
 
 /** A terminal lasts as long as the membership and the credential behind it (ADR-0199). */
 describe("the end of a terminal", () => {

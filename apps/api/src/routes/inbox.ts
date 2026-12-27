@@ -8,12 +8,14 @@
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import { INBOX_KINDS, INBOX_STATUSES, type InboxItem } from "@perch/db";
+import { actorOf } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import { boundWorkspace, tokenGate } from "../auth/token-gate.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
-import { getItem, listItems, setStatus } from "../repos/inbox.ts";
+import { countItems, getItem, listItems, setStatus } from "../repos/inbox.ts";
 import { findMembership } from "../repos/workspaces.ts";
+import { tellResolved, tellSnoozed } from "../services/inbox.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 
 const itemSchema = z
@@ -26,6 +28,8 @@ const itemSchema = z
     status: z.enum(INBOX_STATUSES),
     title: z.string(),
     body: z.string(),
+    /** For a permission, exactly what a yes would do. */
+    detail: z.string().nullable(),
     /** Where to go to deal with it, as a path in this Perch. */
     url: z.string().nullable(),
     snoozed_until: z.string().nullable(),
@@ -35,7 +39,11 @@ const itemSchema = z
   .openapi("InboxItem");
 
 const itemsSchema = z
-  .object({ items: z.array(itemSchema), open: z.number().int() })
+  .object({
+    items: z.array(itemSchema),
+    open: z.number().int().openapi({ description: "How many wait, whatever this asked for" }),
+    total: z.number().int().openapi({ description: "How many this asked for, on every page" }),
+  })
   .openapi("InboxItems");
 
 const snoozeBody = z
@@ -55,7 +63,13 @@ const listRoute = createRoute({
   request: {
     query: z.object({
       status: z.enum([...INBOX_STATUSES, "all"]).optional(),
-      kind: z.enum(INBOX_KINDS).optional(),
+      kind: z
+        .string()
+        .transform((raw) => raw.split(","))
+        .pipe(z.array(z.enum(INBOX_KINDS)))
+        .optional()
+        .openapi({ type: "string", description: "One kind, or several with commas between them" }),
+      before: z.uuid().optional().openapi({ description: "The page after this item" }),
       limit: z.coerce.number().int().min(1).max(200).optional(),
     }),
   },
@@ -106,6 +120,7 @@ function body(row: InboxItem) {
     status: row.status,
     title: row.payload.title ?? "",
     body: row.payload.body ?? "",
+    detail: row.payload.detail ?? null,
     url: row.payload.url ?? null,
     snoozed_until: row.snoozedUntil ? row.snoozedUntil.toISOString() : null,
     resolved_at: row.resolvedAt ? row.resolvedAt.toISOString() : null,
@@ -132,23 +147,20 @@ export function registerInbox(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   };
 
   app.openapi(listRoute, async (c) => {
-    const { status, kind, limit } = c.req.valid("query");
+    const { status, kind, limit, before } = c.req.valid("query");
     const user = currentUser(c);
     tokenGate(c, "read");
     const bound = boundWorkspace(c);
     const scope = bound === undefined ? {} : { workspaceId: bound };
-    const items = await listItems(deps.db.db, user.id, {
-      ...scope,
-      ...(status ? { status } : {}),
-      ...(kind ? { kinds: [kind] } : {}),
-      ...(limit ? { limit } : {}),
-    });
+    const asked = { ...scope, status, kinds: kind };
+    const items = await listItems(deps.db.db, user.id, { ...asked, limit, before });
+    const total = await countItems(deps.db.db, user.id, asked);
     // The count is what the rail's badge and the phone's launch tab read (spec §4).
     const open =
-      status === undefined || status === "open"
-        ? items.length
-        : (await listItems(deps.db.db, user.id, { ...scope, status: "open", limit: 200 })).length;
-    return c.json({ items: items.map(body), open }, 200);
+      kind === undefined && (status ?? "open") === "open"
+        ? total
+        : await countItems(deps.db.db, user.id, scope);
+    return c.json({ items: items.map(body), open, total }, 200);
   });
 
   app.openapi(resolveRoute, async (c) => {
@@ -159,11 +171,7 @@ export function registerInbox(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       resolvedAt: new Date(),
     });
     if (!saved) throw PerchError.notFound("inbox item");
-    await deps.bus.publish(
-      "inbox.resolved",
-      { workspaceId: saved.workspaceId, userId: saved.userId, inboxItemId: saved.id },
-      { actor: { type: "user", id: saved.userId }, topics: [`inbox:${saved.userId}`] },
-    );
+    await tellResolved(deps.bus, [saved], actorOf(c));
     return c.json(body(saved), 200);
   });
 
@@ -181,6 +189,7 @@ export function registerInbox(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       resolvedAt: null,
     });
     if (!saved) throw PerchError.notFound("inbox item");
+    await tellSnoozed(deps.bus, saved, actorOf(c));
     return c.json(body(saved), 200);
   });
 }

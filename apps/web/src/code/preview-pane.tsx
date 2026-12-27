@@ -10,9 +10,10 @@
  * link never carries it (§5.6).
  */
 import "@perch/ui/i18n/code";
-import { Button, EmptyState, Field, Input, t } from "@perch/ui";
+import { Button, EmptyState, Field, Input, ScrollText, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Loaded } from "../components/loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import { channelsQuery, previewReachQuery, previewsQuery } from "../lib/queries.ts";
 import { useContextChips } from "./context-store.ts";
@@ -133,69 +134,71 @@ function useAdmission(props: {
   });
 }
 
-/**
- * Start and stop the project's dev server (task 4.8). The command is the project's own — Perch
- * sends nothing but "start it" — so this button runs what `.perch/project.json` already says.
- */
-function RunControl(props: {
-  workspaceId: string;
-  projectId: string;
-  running: boolean;
-  command: string | null;
-}) {
+/** Stop, from either of its buttons, and what there is to say when the page is still there. */
+function useStop(props: { workspaceId: string; projectId: string }) {
   const queryClient = useQueryClient();
-  const [log, setLog] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const refresh = () =>
-    queryClient.invalidateQueries({
-      queryKey: ["workspace", props.workspaceId, "project", props.projectId, "previews"],
-    });
-  const start = useMutation({
-    mutationFn: async () =>
-      unwrap(
-        await api.POST("/api/workspaces/{ws}/projects/{project}/previews/start", {
-          params: { path: { ws: props.workspaceId, project: props.projectId } },
-        }),
-      ),
-    onSuccess: async (run) => {
-      setLog(run.serving ? null : run.log.slice(-2000));
-      setNotice(
-        run.serving && run.port !== null ? t("preview.started", { port: String(run.port) }) : null,
-      );
-      await refresh();
-    },
-    onError: (error: unknown) => {
-      setNotice(null);
-      setLog(error instanceof Error ? error.message : String(error));
-    },
-  });
+  const { workspaceId, projectId } = props;
   const stop = useMutation({
     mutationFn: async () =>
       unwrap(
         await api.POST("/api/workspaces/{ws}/projects/{project}/previews/stop", {
-          params: { path: { ws: props.workspaceId, project: props.projectId } },
+          params: { path: { ws: workspaceId, project: projectId } },
         }),
       ),
-    onSuccess: async () => {
-      setLog(null);
-      setNotice(t("preview.stopped"));
-      await refresh();
-    },
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: previewsQuery(workspaceId, projectId).queryKey }),
+  });
+  const problem = stop.error
+    ? message(stop.error)
+    : stop.data?.serving
+      ? t("preview.stopStillServing", { port: String(stop.data.port) })
+      : null;
+  return { stop, problem };
+}
+
+/**
+ * Start and stop the project's dev server (task 4.8). The command is the project's own — Perch
+ * sends nothing but "start it" — so this button runs what `.perch/project.json` already says.
+ */
+function RunControl(props: { workspaceId: string; projectId: string; command: string | null }) {
+  const { workspaceId, projectId } = props;
+  const queryClient = useQueryClient();
+  const { stop, problem } = useStop(props);
+  const start = useMutation({
+    mutationFn: async () =>
+      unwrap(
+        await api.POST("/api/workspaces/{ws}/projects/{project}/previews/start", {
+          params: { path: { ws: workspaceId, project: projectId } },
+        }),
+      ),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: previewsQuery(workspaceId, projectId).queryKey }),
   });
   if (!props.command) return null;
   const busy = start.isPending || stop.isPending;
+  const run = start.data;
+  // A dev server that did not get as far as its port is running all the same, and can be stopped.
+  const running = run?.running === true && !stop.isSuccess;
+  const notice =
+    run?.serving && run.port !== null
+      ? t("preview.started", { port: String(run.port) })
+      : running && run.port === null
+        ? t("preview.startedNoPort")
+        : stop.isSuccess && !problem
+          ? t("preview.stopped")
+          : null;
+  const failed = start.error
+    ? { why: message(start.error), log: "" }
+    : run && !run.running && !run.serving
+      ? { why: t("preview.startEnded", { code: String(run.exit_code ?? "?") }), log: run.log }
+      : running && run.port !== null && !run.serving
+        ? { why: t("preview.startFailed"), log: run.log }
+        : null;
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
-        {props.running ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() => {
-              stop.mutate();
-            }}
-          >
+        {running ? (
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => stop.mutate()}>
             {stop.isPending ? t("preview.stopping") : t("preview.stop")}
           </Button>
         ) : (
@@ -204,8 +207,7 @@ function RunControl(props: {
             size="sm"
             disabled={busy}
             onClick={() => {
-              setNotice(null);
-              setLog(null);
+              stop.reset();
               start.mutate();
             }}
           >
@@ -219,14 +221,21 @@ function RunControl(props: {
           {notice}
         </p>
       ) : null}
-      {log ? (
+      {problem ? (
+        <p role="alert" className="text-sm text-danger">
+          {problem}
+        </p>
+      ) : null}
+      {failed && !stop.isSuccess ? (
         <div className="flex flex-col gap-1">
           <p role="alert" className="text-sm text-danger">
-            {t("preview.startFailed")}
+            {failed.why}
           </p>
-          <pre className="max-h-40 overflow-auto rounded border border-border bg-surface p-2 font-mono text-xs">
-            {log}
-          </pre>
+          {failed.log ? (
+            <ScrollText className="max-h-40 rounded border border-border bg-surface p-2 font-mono text-xs">
+              {failed.log.slice(-2000)}
+            </ScrollText>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -240,6 +249,8 @@ export function PreviewPane(props: {
   /** The port to show; the first one serving otherwise. */
   port: number | null;
   onPort: (port: number) => void;
+  /** Shows a file in the editor, at a line. */
+  onOpenPath: (path: string, line: number) => void;
 }) {
   const previews = useQuery(previewsQuery(props.workspaceId, props.projectId));
   const channels = useQuery(channelsQuery(props.workspaceId));
@@ -276,21 +287,15 @@ export function PreviewPane(props: {
   // every address, which is exactly when the page it was talking to stopped existing.
   const inspector = useInspector(frame, nonce);
   const addChip = useContextChips((store) => store.add);
-  const queryClient = useQueryClient();
   // Stopping it from the toolbar (task 4.8); starting it is the empty state's button, because a
   // preview that is showing does not need one.
-  const stopPreview = useMutation({
-    mutationFn: async () =>
-      unwrap(
-        await api.POST("/api/workspaces/{ws}/projects/{project}/previews/stop", {
-          params: { path: { ws: props.workspaceId, project: props.projectId } },
-        }),
-      ),
-    onSuccess: () =>
-      queryClient.invalidateQueries({
-        queryKey: ["workspace", props.workspaceId, "project", props.projectId, "previews"],
-      }),
-  });
+  const { stop, problem: notStopped } = useStop(props);
+  const { reset: forgetStop } = stop;
+  const showing = chosen !== null;
+  useEffect(() => {
+    // What was said about a Stop is about what was showing then.
+    if (!showing) forgetStop();
+  }, [showing, forgetStop]);
   // Null from an instance that has no address for previews; the tab says so rather than guess one.
   const base = chosen?.url ?? "";
   const { origin, port: originPort, host, elsewhere } = originOf(base);
@@ -339,7 +344,7 @@ export function PreviewPane(props: {
     [cursor, history],
   );
 
-  // ⌘⇧C from the pane as well as from inside the page, so the shortcut works wherever focus is.
+  // ⌘⇧C with the focus here; pressed inside the page, the client there asks for the same thing.
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "c") {
@@ -351,8 +356,13 @@ export function PreviewPane(props: {
     return () => window.removeEventListener("keydown", onKey);
   }, [inspector.toggle]);
 
-  if (previews.isLoading) return <p className="p-4 text-sm text-fg-muted">{t("common.loading")}</p>;
-  const stopping = stopPreview.isPending;
+  if (!previews.data) {
+    return (
+      <Loaded query={previews} className="p-4">
+        {() => null}
+      </Loaded>
+    );
+  }
   if (!chosen) {
     // The same region either way: what changes is whether there is a dev server inside it.
     return (
@@ -361,12 +371,7 @@ export function PreviewPane(props: {
           title={t("preview.emptyTitle")}
           hint={command ? t("preview.startHint", { command }) : t("preview.emptyHint")}
         />
-        <RunControl
-          workspaceId={props.workspaceId}
-          projectId={props.projectId}
-          running={false}
-          command={command}
-        />
+        <RunControl workspaceId={props.workspaceId} projectId={props.projectId} command={command} />
       </section>
     );
   }
@@ -433,7 +438,7 @@ export function PreviewPane(props: {
           <label className="flex items-center gap-1 text-sm">
             <span className="sr-only">{t("preview.port")}</span>
             <select
-              className="h-8 rounded-md border border-border bg-bg px-2 text-sm"
+              className="h-8 rounded-md border border-border bg-surface px-2 text-sm"
               aria-label={t("preview.port")}
               value={chosen?.port ?? ""}
               onChange={(event) => props.onPort(Number(event.target.value))}
@@ -450,7 +455,7 @@ export function PreviewPane(props: {
         <label className="flex items-center gap-1 text-sm">
           <span className="sr-only">{t("preview.viewport")}</span>
           <select
-            className="h-8 rounded-md border border-border bg-bg px-2 text-sm"
+            className="h-8 rounded-md border border-border bg-surface px-2 text-sm"
             aria-label={t("preview.viewport")}
             value={viewport}
             onChange={(event) => setViewport(event.target.value as ViewportName)}
@@ -490,15 +495,8 @@ export function PreviewPane(props: {
           onChip={(chip) => addChip(props.projectId, chip)}
         />
         {command ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={stopping}
-            onClick={() => {
-              stopPreview.mutate();
-            }}
-          >
-            {stopping ? t("preview.stopping") : t("preview.stop")}
+          <Button variant="ghost" size="sm" disabled={stop.isPending} onClick={() => stop.mutate()}>
+            {stop.isPending ? t("preview.stopping") : t("preview.stop")}
           </Button>
         ) : null}
         <Button variant="ghost" size="sm" onClick={() => setSharing((value) => !value)}>
@@ -516,6 +514,12 @@ export function PreviewPane(props: {
         ) : null}
       </div>
 
+      {notStopped ? (
+        <p role="alert" className="text-sm text-danger">
+          {notStopped}
+        </p>
+      ) : null}
+
       {sharing && chosen ? (
         <SharePanel
           workspaceId={props.workspaceId}
@@ -525,7 +529,7 @@ export function PreviewPane(props: {
         />
       ) : null}
 
-      <div className="flex min-h-0 flex-1 justify-center overflow-auto rounded-md border border-border bg-bg-subtle">
+      <div className="flex min-h-0 flex-1 justify-center overflow-auto rounded-md border border-border bg-raised">
         {!src ? (
           <p role="alert" className="p-4 text-sm text-danger">
             {t("preview.noAddress")}
@@ -569,6 +573,7 @@ export function PreviewPane(props: {
           workspaceId={props.workspaceId}
           projectId={props.projectId}
           state={inspector}
+          onOpenPath={props.onOpenPath}
         />
       ) : null}
     </section>
@@ -651,7 +656,7 @@ function SharePanel(props: { workspaceId: string; projectId: string; port: numbe
       </div>
       {link ? (
         <div className="flex flex-col gap-1">
-          <p className="break-all rounded-md bg-bg-subtle p-2 font-mono text-xs">{link}</p>
+          <p className="break-all rounded-md bg-raised p-2 font-mono text-xs">{link}</p>
           <div className="flex items-center gap-2">
             <Button
               size="sm"
@@ -674,7 +679,9 @@ function SharePanel(props: { workspaceId: string; projectId: string; port: numbe
       ) : null}
       <ul className="flex flex-col gap-1">
         {shares.length === 0 ? (
-          <li className="text-sm text-fg-subtle">{t("preview.shareEmpty")}</li>
+          <li className="text-sm text-fg-subtle">
+            <Loaded query={previews}>{() => t("preview.shareEmpty")}</Loaded>
+          </li>
         ) : (
           shares.map((share) => (
             <li key={share.id} className="flex items-center justify-between gap-2 text-sm">

@@ -73,8 +73,9 @@ const address = sent.headers.get("location") ?? "";
 if (sent.status !== 302 || !address.endsWith(path) || address.startsWith(`${base}/`)) {
   throw new Error(`previews have no origin of their own: ${sent.status} ${address}`);
 }
+// Somebody without a session is not told whether there is such a workspace (ADR-0209).
 const stranger = await fetch(address);
-if (stranger.status !== 403) throw new Error(`the preview port answered ${stranger.status}`);
+if (stranger.status !== 404) throw new Error(`the preview port answered ${stranger.status}`);
 const beside = await fetch(`${new URL(address).origin}/api/me`, { headers: { cookie } });
 if (beside.status !== 404) throw new Error(`the preview port answers /api/me: ${beside.status}`);
 

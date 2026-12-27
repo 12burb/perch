@@ -100,6 +100,34 @@ export function isUniqueViolation(error: unknown, constraint?: string): boolean 
   return false;
 }
 
+/** What says no to a handle that is taken: by a person, by a bot, or by one of each (ADR-0220). */
+const HANDLE_CONSTRAINTS = [
+  "users_handle_unique",
+  "bots_workspace_handle_idx",
+  "workspace_handle_unique",
+];
+
+/** Whether the database refused a write because the handle in it is somebody else's. */
+export function isHandleTaken(error: unknown): boolean {
+  return HANDLE_CONSTRAINTS.some((constraint) => isUniqueViolation(error, constraint));
+}
+
+/**
+ * Runs a write whose name was looked for first and found free. Somebody may have taken it since, and
+ * then the index says so: that is the same conflict, not an internal error.
+ */
+export async function orConflict<T>(
+  write: Promise<T>,
+  constraint: string,
+  conflict: () => PerchError,
+): Promise<T> {
+  try {
+    return await write;
+  } catch (error) {
+    throw isUniqueViolation(error, constraint) ? conflict() : error;
+  }
+}
+
 /** Seconds a rate-limited caller should wait, when the error said so. */
 function retryAfter(details: Record<string, unknown> | undefined): number | null {
   const seconds = details?.retry_after;

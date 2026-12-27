@@ -6,6 +6,7 @@ import { api, RequestFailed } from "../lib/api.ts";
 import { shownRows } from "../lib/paged.ts";
 import { invitesQuery } from "../lib/queries.ts";
 import { getSocket } from "../lib/ws.ts";
+import { Loaded } from "./loaded.tsx";
 
 /**
  * The invites nobody has used yet, and the way to take one back (ADR-0199). An invite is a way into
@@ -61,9 +62,10 @@ export function PendingInvites(props: { workspaceId: string }) {
           {error}
         </p>
       ) : null}
-      {invites.isError ? <p className="text-sm text-danger">{t("common.error")}</p> : null}
-      {invites.isSuccess && shown.rows.length === 0 ? (
-        <p className="text-sm text-fg-muted">{t("invites.none")}</p>
+      {shown.rows.length === 0 ? (
+        <Loaded query={invites}>
+          {() => <p className="text-sm text-fg-muted">{t("invites.none")}</p>}
+        </Loaded>
       ) : null}
       {shown.rows.length > 0 ? (
         <ul aria-labelledby="pending-invites-heading" className="flex flex-col">

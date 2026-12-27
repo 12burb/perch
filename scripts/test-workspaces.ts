@@ -6,6 +6,9 @@
  * holds, and a failure names its workspace. The runs are sequential, as `bun test` itself is:
  * the point is the ceiling, not the clock.
  *
+ * What git knows about whoever runs them is left out, as on CI's machines, which know nobody: a
+ * test that commits without saying who does it fails here first.
+ *
  * Arguments go to every run (`bun run test -- --bail`). To run one file, call `bun test <path>`
  * directly, as before.
  */
@@ -35,6 +38,9 @@ export function workspaceDirs(rootDir = root): string[] {
   return dirs;
 }
 
+/** Git without the settings of this account or this machine. */
+const NOBODY = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+
 const SKIPPED = new Set(["node_modules", "dist", ".turbo", ".git"]);
 
 /** Every test file under a directory, the way `bun test` finds them. */
@@ -59,7 +65,8 @@ if (import.meta.main) {
     const run = Bun.spawnSync(["bun", "test", ...args], {
       cwd: dir,
       stdio: ["inherit", "inherit", "inherit"],
-      env: process.env,
+      // Git for Windows keeps in the system's file what it needs to work at all.
+      env: process.platform === "win32" ? process.env : { ...process.env, ...NOBODY },
     });
     if (run.exitCode !== 0) failed.push(rel);
   }

@@ -36,6 +36,28 @@ export function titleOf(text: string, untitled: string): string {
 }
 
 /**
+ * Which chat is open. One that has begun is its opening message. One that was begun here may have
+ * none yet, and is known by the id that message was given before it was sent; it keeps that name
+ * while it stays open. With neither, it is a new one, waiting for somebody to say something.
+ */
+export type OpenChat = { rootId: string | null; key: string | null };
+
+/**
+ * The chat a room opens with: one still waiting to be sent, one with something unread in it, or the
+ * one that was started last.
+ */
+export function openAtFirst(
+  started: readonly { chat: string | null }[],
+  chats: readonly { id: string }[],
+  unread: string | null = null,
+): OpenChat {
+  const waiting = started.at(-1)?.chat;
+  return waiting
+    ? { rootId: null, key: waiting }
+    : { rootId: unread ?? chats.at(-1)?.id ?? null, key: null };
+}
+
+/**
  * Where a message goes when it is said in a chat: under the chat's opening message. A room that is
  * not a chat, and a chat nobody has opened yet, have no such message, and the new one stands alone.
  */

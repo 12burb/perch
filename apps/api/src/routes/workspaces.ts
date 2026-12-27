@@ -39,6 +39,10 @@ const workspaceDetailSchema = workspaceSchema
   .extend({ role: membershipRoleSchema, settings: workspaceSettingsSchema })
   .openapi("WorkspaceDetail");
 
+/** What is set, in the settings there are: a row may have one from before it was taken away. */
+const settingsOf = (workspace: { settings: unknown }) =>
+  workspaceSettingsSchema.strip().parse(workspace.settings);
+
 const wsParam = z.object({ ws: z.uuid() });
 
 const listWorkspaces = createRoute({
@@ -460,7 +464,7 @@ export function registerWorkspaces(
     const { ws } = c.req.valid("param");
     const { role } = await authorize(c, deps, "workspace.read", { type: "workspace", id: ws });
     const workspace = await getWorkspace(deps.db.db, ws);
-    return c.json({ ...workspaceBody(workspace), role, settings: workspace.settings }, 200);
+    return c.json({ ...workspaceBody(workspace), role, settings: settingsOf(workspace) }, 200);
   });
 
   app.openapi(patchWorkspaceRoute, async (c) => {
@@ -471,7 +475,7 @@ export function registerWorkspaces(
       patch: c.req.valid("json"),
       by: actorOf(c),
     });
-    return c.json({ ...workspaceBody(workspace), role, settings: workspace.settings }, 200);
+    return c.json({ ...workspaceBody(workspace), role, settings: settingsOf(workspace) }, 200);
   });
 
   app.openapi(listMembersRoute, async (c) => {

@@ -11,6 +11,7 @@ import { actorOf, authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
+import { isWaiting } from "../repos/jobs.ts";
 import { getProject, projectRunnerLink } from "../services/projects.ts";
 import { hitView, REPO_INDEX_QUEUE, requireIndexed } from "../services/repo-index.ts";
 import { projectDeps } from "./projects.ts";
@@ -92,12 +93,16 @@ const reindexRoute = createRoute({
               embedded: z.number().int().nullable(),
               /** Why nothing was embedded, when nothing was. */
               embedding_skipped: z.string().nullable(),
+              /** Whether the project has more files than one pass reads. */
+              truncated: z.boolean().nullable(),
+              /** What is there and could not be read: the index has what it had of these. */
+              unread: z.array(z.string()).nullable(),
             })
             .openapi("ReindexStarted"),
         },
       },
     },
-    ...errorResponses(403, 404, 409, 422),
+    ...errorResponses(403, 404, 409, 422, 502),
   },
 });
 
@@ -140,6 +145,8 @@ const draftRoute = createRoute({
             .object({
               /** Write it into the project as AGENTS.md rather than only answering with it. */
               save: z.boolean().default(false),
+              /** With save: over the AGENTS.md that is there. Without it, one that is there is a 409. */
+              replace: z.boolean().default(false),
             })
             .openapi("AgentsDraft"),
         },
@@ -157,7 +164,7 @@ const draftRoute = createRoute({
         },
       },
     },
-    ...errorResponses(403, 404, 409, 422),
+    ...errorResponses(403, 404, 409, 422, 502),
   },
 });
 
@@ -196,12 +203,24 @@ export function registerRepoIndex(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const project = await target(ws, id);
     const user = currentUser(c);
     if (!body.wait) {
-      await deps.queue.enqueue({
-        queue: REPO_INDEX_QUEUE,
-        payload: { workspaceId: ws, projectId: project.id, userId: user.id },
-      });
+      // One that has not begun will read the project as it is by then: a second would only repeat it.
+      const about = { projectId: project.id, userId: user.id };
+      if (!(await isWaiting(deps.db.db, REPO_INDEX_QUEUE, about))) {
+        await deps.queue.enqueue({
+          queue: REPO_INDEX_QUEUE,
+          payload: { workspaceId: ws, ...about },
+        });
+      }
       return c.json(
-        { queued: true, chunks: null, files: null, embedded: null, embedding_skipped: null },
+        {
+          queued: true,
+          chunks: null,
+          files: null,
+          embedded: null,
+          embedding_skipped: null,
+          truncated: null,
+          unread: null,
+        },
         202,
       );
     }
@@ -219,6 +238,8 @@ export function registerRepoIndex(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         files: result.files,
         embedded: result.embedded,
         embedding_skipped: result.embeddingSkipped ?? null,
+        truncated: result.truncated,
+        unread: result.unread,
       },
       202,
     );
@@ -250,7 +271,14 @@ export function registerRepoIndex(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     const link = await projectRunnerLink(projectDeps(deps), project, user.id);
     const markdown = await deps.repoIndex.agentsDraft({ project, link, userId: user.id });
     if (!body.save) return c.json({ markdown, saved_to: null }, 200);
-    await deps.repoIndex.writeDraft({ project, link, userId: user.id, markdown });
-    return c.json({ markdown, saved_to: "AGENTS.md" }, 200);
+    const saved = await deps.repoIndex.writeDraft({
+      project,
+      link,
+      userId: user.id,
+      markdown,
+      replace: body.replace,
+      by: actorOf(c),
+    });
+    return c.json({ markdown, saved_to: saved }, 200);
   });
 }

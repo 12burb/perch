@@ -7,24 +7,35 @@
  * URL and a token of Perch's own minting — good for that session, that workspace, and nothing else.
  * The connection's real token is attached here, on the upstream call, and goes no further.
  */
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Bus } from "@perch/bus";
 import {
   allowed,
   argsHash,
+  callUpstreamTool,
   listUpstreamTools,
-  McpError,
+  type McpFailure,
+  mcpFailure,
+  mcpTokenHeaders,
   mcpUrlOf,
   openUpstream,
   permits,
   type UpstreamTool,
 } from "@perch/connect";
-import type { Connection, Db } from "@perch/db";
+import type { CodingSession, Connection, Db } from "@perch/db";
 import type { SessionMcpServer } from "@perch/events";
 import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import { getChannel } from "../repos/channels.ts";
-import { listGrants, upsertGrant } from "../repos/connections.ts";
+import {
+  deleteEndedSessionGrants,
+  deleteSessionGrants,
+  findGrant,
+  isUsable,
+  topicsOf,
+  upsertGrant,
+} from "../repos/connections.ts";
 import { getSession } from "../repos/sessions.ts";
 import type { ConnectionsService } from "./connections.ts";
 
@@ -35,7 +46,7 @@ export type ToolTokenClaims = {
   ws: string;
   /** The person the session runs as, or the bot when it runs as one (ADR-0196). */
   user: string;
-  /** The session this was minted for, so a leaked token dies with it. */
+  /** The session this was minted for. The token ends with it, and with the hours it has. */
   session: string;
   exp: number;
 };
@@ -108,6 +119,53 @@ export async function verifyToolToken(
   }
 }
 
+/** How long a tool call may take when nobody says otherwise: PERCH_TOOL_CALL_MINUTES. */
+export const TOOL_CALL_MS = 10 * 60_000;
+
+/** An error as whoever called a tool reads it: which server, and what to make of it. */
+export function toolFailure(
+  error: unknown,
+  what: { server: string; tool?: string; limitMs: number },
+): PerchError {
+  if (error instanceof PerchError) return error;
+  const { failure, status, message } = mcpFailure(error);
+  const said = message.length > 500 ? `${message.slice(0, 500)}…` : message;
+  const details = { reason: failure };
+  if (failure === "timed_out") {
+    const minutes = what.limitMs / 60_000;
+    const limit = minutes < 1 ? `${Math.round(what.limitMs / 1000)} s` : `${minutes} min`;
+    return new PerchError(
+      "upstream_failed",
+      `${what.tool} gave no answer in ${limit}, so Perch stopped waiting and told ${what.server} to cancel it. It may have been done all the same: look before asking for it again`,
+      details,
+      504,
+    );
+  }
+  if (status === 401) {
+    return new PerchError(
+      "upstream_failed",
+      `${what.server} does not accept this connection's sign-in (401); it has to be connected again in Settings, Connections`,
+      details,
+      502,
+    );
+  }
+  const text =
+    failure === "refused"
+      ? `${what.server} refused${what.tool ? ` ${what.tool}` : ""}: ${said}`
+      : `${what.server} could not be reached: ${said}`;
+  return new PerchError("upstream_failed", text, details, 502);
+}
+
+/** What the audit log says of a call that threw: nothing Perch raised itself reached the provider. */
+export function toolOutcome(error: unknown): McpFailure {
+  return error instanceof PerchError ? "unreachable" : mcpFailure(error).failure;
+}
+
+/** What it says of an answer. A tool that would not is a result like any other, marked `isError`. */
+export function answerOutcome(result: unknown): "ok" | "refused" {
+  return (result as { isError?: unknown } | null)?.isError === true ? "refused" : "ok";
+}
+
 export type McpDeps = {
   db: Db;
   bus: Bus;
@@ -118,12 +176,40 @@ export type McpDeps = {
   publicUrl: string;
   /** Perch as a process on this machine reaches it, for an agent of the in-process runner. */
   localUrl?: string;
+  /** The longest a tool call may take; `TOOL_CALL_MS` when nobody says. */
+  callMs?: number;
 };
 
 type SessionBot = { id: string; channel: { id: string; name: string | null } | null };
 
 export class McpGateway {
-  constructor(private readonly deps: McpDeps) {}
+  private readonly callMs: number;
+
+  constructor(private readonly deps: McpDeps) {
+    this.callMs = deps.callMs ?? TOOL_CALL_MS;
+  }
+
+  /**
+   * What a session was granted goes when it ends. The event for it is the session's own: nobody
+   * gave these grants, they came with it. Returns the way to stop.
+   */
+  start(): () => void {
+    return this.deps.bus.subscribe("session.status", async ({ payload }) => {
+      if (payload.status === "ended") await deleteSessionGrants(this.deps.db, payload.sessionId);
+    });
+  }
+
+  /** The same for sessions nobody was there to see the end of. */
+  async forgetEndedSessions(): Promise<void> {
+    const gone = await deleteEndedSessionGrants(this.deps.db);
+    if (gone > 0) this.deps.log.info({ grants: gone }, "grants of ended sessions removed");
+  }
+
+  /** The session a token was minted for, while it is still going. */
+  async sessionOf(claims: ToolTokenClaims): Promise<CodingSession | null> {
+    const session = await getSession(this.deps.db, claims.session);
+    return session?.workspaceId === claims.ws && session.status !== "ended" ? session : null;
+  }
 
   /**
    * The MCP servers to put in front of a session (spec §7.5 "downstream consumers via injected MCP
@@ -140,6 +226,7 @@ export class McpGateway {
   }): Promise<SessionMcpServer[]> {
     const base = (input.local && this.deps.localUrl) || this.deps.publicUrl;
     const rows = await this.deps.connections.connections(input.workspaceId, input.userId);
+    const names = await this.deps.connections.serverNames(input.workspaceId);
     const bot = await this.botOf(input.sessionId);
     const servers: SessionMcpServer[] = [];
     for (const row of rows) {
@@ -147,7 +234,7 @@ export class McpGateway {
       if (!manifest || !mcpUrlOf(manifest, row.metadata.mcpUrl)) continue;
       if (!(await this.granted(row, input.sessionId, bot))) continue;
       servers.push({
-        name: row.provider,
+        name: names.get(row.id) ?? row.provider,
         url: `${base.replace(/\/+$/, "")}/mcp/${row.id}`,
         token: await mintToolToken(this.deps.secret, {
           ws: input.workspaceId,
@@ -177,7 +264,7 @@ export class McpGateway {
     let granted = 0;
     for (const row of rows) {
       if (row.ownerType !== "user" || row.ownerId !== input.userId) continue;
-      if (row.status !== "active") continue;
+      if (!isUsable(row)) continue;
       const manifest = this.deps.connections.providers().find((m) => m.id === row.provider);
       if (!manifest || !mcpUrlOf(manifest, row.metadata.mcpUrl)) continue;
       await upsertGrant(this.deps.db, {
@@ -229,9 +316,10 @@ export class McpGateway {
     sessionId: string,
     bot: SessionBot | null,
   ): Promise<{ allowList: string[] | null; needsPerson: string[] } | null> {
-    const own = (await listGrants(this.deps.db, connection.id)).find(
-      (grant) => grant.subjectType === "session" && grant.subjectId === sessionId,
-    );
+    // An api token's caller has no session at all.
+    const own = sessionId
+      ? await findGrant(this.deps.db, connection.id, "session", sessionId)
+      : null;
     if (own) {
       return { allowList: own.allowedTools ?? null, needsPerson: own.requiresPermission ?? [] };
     }
@@ -250,11 +338,17 @@ export class McpGateway {
 
   /** What the caller may see: the upstream's tools, filtered by the grant (spec §7.5). */
   async tools(connection: Connection, allowList: string[] | null): Promise<UpstreamTool[]> {
-    const client = await this.upstream(connection);
+    let client: Client | undefined;
     try {
-      return allowed(await listUpstreamTools(client), allowList);
+      client = await this.upstream(connection);
+      const tools = allowed(await listUpstreamTools(client), allowList);
+      await this.deps.connections.worked(connection);
+      return tools;
+    } catch (error) {
+      await this.refused(connection, error);
+      throw toolFailure(error, this.what(connection));
     } finally {
-      await client.close().catch(() => undefined);
+      this.close(client);
     }
   }
 
@@ -275,7 +369,7 @@ export class McpGateway {
     callerId: string;
   }): Promise<unknown> {
     const hash = await argsHash(input.args);
-    const audit = (outcome: "ok" | "error" | "denied") =>
+    const audit = (outcome: "ok" | "denied" | McpFailure) =>
       this.deps.bus.publish(
         "tools.called",
         {
@@ -289,7 +383,7 @@ export class McpGateway {
           argsHash: hash,
           outcome,
         },
-        { ...input.by, topics: [`ws:${input.connection.workspaceId}`] },
+        { ...input.by, topics: topicsOf(input.connection) },
       );
     if (!permits(input.allowList, input.tool)) {
       await audit("denied");
@@ -305,38 +399,62 @@ export class McpGateway {
         tool: input.tool,
       });
     }
-    const client = await this.upstream(input.connection, input.params);
+    let client: Client | undefined;
+    let result: unknown;
     try {
-      const result = await client.callTool({ name: input.tool, arguments: input.args });
-      await audit("ok");
-      return result;
+      client = await this.upstream(input.connection, input.params);
+      result = await callUpstreamTool(client, {
+        tool: input.tool,
+        args: input.args,
+        timeoutMs: this.callMs,
+      });
     } catch (error) {
-      await audit("error");
-      throw this.upstreamError(error);
+      await this.refused(input.connection, error);
+      await audit(toolOutcome(error));
+      throw toolFailure(error, { ...this.what(input.connection), tool: input.tool });
     } finally {
-      await client.close().catch(() => undefined);
+      this.close(client);
     }
+    await this.deps.connections.worked(input.connection);
+    await audit(answerOutcome(result));
+    return result;
+  }
+
+  /**
+   * A server that no longer takes the sign-in it gave has said what the connection is worth. Of a
+   * pasted token it says less: the provider's REST API may go on taking one its MCP server does not.
+   */
+  private async refused(connection: Connection, error: unknown): Promise<void> {
+    if (connection.kind !== "mcp_oauth" || mcpFailure(error).status !== 401) return;
+    await this.deps.connections.failed(connection, error);
+  }
+
+  private what(connection: Connection): { server: string; limitMs: number } {
+    const server = this.deps.connections.manifest(connection.provider).name;
+    return { server, limitMs: this.callMs };
+  }
+
+  /** Not waited for: ending the session at the provider is a round trip the caller has no use for. */
+  private close(client: Client | undefined): void {
+    void client?.close().catch(() => undefined);
   }
 
   /** The upstream server, with the connection's own token on it and nothing of the caller's. */
-  private async upstream(connection: Connection, params: Record<string, string> = {}) {
+  private async upstream(
+    connection: Connection,
+    params: Record<string, string> = {},
+  ): Promise<Client> {
     const manifest = this.deps.connections.manifest(connection.provider);
     const server = mcpUrlOf(manifest, connection.metadata.mcpUrl);
     if (!server) throw PerchError.validation(`${manifest.name} publishes no MCP server`);
     const asked = new URL(server);
     for (const [name, value] of Object.entries(params)) asked.searchParams.set(name, value);
     const url = Object.keys(params).length > 0 ? asked.href : server;
-    const token = await this.deps.connections.tokenFor(connection);
-    // Whatever else this provider asks for on a request, from its manifest (task 3.11): Notion
-    // refuses one without `Notion-Version`, and its MCP server is no different from its REST.
-    const fetch = this.deps.connections.mcpFetch(connection);
-    return openUpstream({ url, token, headers: manifest.headers, ...(fetch ? { fetch } : {}) });
-  }
-
-  private upstreamError(error: unknown): PerchError {
-    if (error instanceof PerchError) return error;
-    const message =
-      error instanceof McpError || error instanceof Error ? error.message : String(error);
-    return new PerchError("upstream_failed", message, undefined, 502);
+    // The token, and whatever else this provider asks for on a request, from its manifest (task
+    // 3.11): Notion refuses one without `Notion-Version`, and its MCP server is no different.
+    const headers = mcpTokenHeaders(manifest, await this.deps.connections.tokenFor(connection));
+    // The request for a call lasts as long as the call may, and a little more for the cancelling.
+    const fetch = this.deps.connections.mcpFetch(connection, this.callMs + 60_000);
+    return openUpstream({ url, headers, ...(fetch ? { fetch } : {}) });
   }
 }

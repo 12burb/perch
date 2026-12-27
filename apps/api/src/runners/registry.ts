@@ -4,10 +4,14 @@
  * Every runner is a RunnerLink; the registry tracks heartbeats and publishes runner.* bus events.
  */
 import type { Bus } from "@perch/bus";
-import type { RunnerLink } from "@perch/events";
+import {
+  type ListeningPort,
+  mayPreview,
+  type RunnerLink,
+  type RunnerNotification,
+} from "@perch/events";
 import { ids, span } from "../telemetry/tracing.ts";
-
-export type ListeningPort = { port: number; pid?: number };
+import type { HostedRunners } from "./hosted.ts";
 
 export type RegisteredRunner = {
   link: RunnerLink;
@@ -19,6 +23,8 @@ export type RegisteredRunner = {
   ports: ListeningPort[];
   /** The workspace a hosted runner belongs to; null for the laptop runner (every workspace). */
   workspaceId: string | null;
+  /** Whose machine it is, and it serves nobody else; null for a hosted or in-process runner. */
+  ownerUserId: string | null;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -80,14 +86,49 @@ function never(): never {
   throw new Error("this runner stopped offering streams mid-call");
 }
 
+type Listener = (runner: RegisteredRunner, notification: RunnerNotification) => void;
 type Entry = RegisteredRunner & { raw: RunnerLink; unsubscribe: () => void };
+
+/** Hears of a runner's connections at once, before anything arrives on a new one (ADR-0213). */
+export type RunnerWatcher = {
+  attached: (link: RunnerLink) => void;
+  detached: (runnerId: string) => void;
+};
 
 export class RunnerRegistry {
   private readonly runners = new Map<string, Entry>();
+  private readonly listeners = new Set<Listener>();
+  /** What this process listens on: on its own machine the runner sees Perch too. */
+  private readonly own = new Set<number>();
+  /** The ports each runner last told of, kept while it is away: a list it repeats on its return is not news. */
+  private readonly told = new Map<string, Set<number>>();
+  private readonly watchers = new Set<RunnerWatcher>();
 
-  constructor(private readonly bus: Bus) {}
+  /** `hosted`: how to get a runner that is not here, on an instance with a supervisor to ask. */
+  constructor(
+    private readonly bus: Bus,
+    readonly hosted?: HostedRunners,
+  ) {}
 
-  attach(raw: RunnerLink, options: { workspaceId?: string | null } = {}): RegisteredRunner {
+  /** Says where Perch itself listens, once it does. */
+  listening(port: number): void {
+    this.own.add(port);
+  }
+
+  /** Whether a port on this runner's machine is Perch's own, which is nobody's preview. */
+  isOwnPort(link: RunnerLink, port: number): boolean {
+    return this.own.has(port) && isInProcess(link);
+  }
+
+  watch(watcher: RunnerWatcher): () => void {
+    this.watchers.add(watcher);
+    return () => this.watchers.delete(watcher);
+  }
+
+  attach(
+    raw: RunnerLink,
+    options: { workspaceId?: string | null; ownerUserId?: string | null } = {},
+  ): RegisteredRunner {
     // A runner that registers again while its previous socket lingers replaces it: the old link
     // is closed here (its own teardown then finds a newer entry and leaves it be, ADR-0163).
     const previous = this.runners.get(raw.id);
@@ -106,34 +147,51 @@ export class RunnerRegistry {
       sessions: [],
       ports: [],
       workspaceId: options.workspaceId ?? null,
+      ownerUserId: options.ownerUserId ?? null,
       unsubscribe: () => {},
     };
     entry.unsubscribe = link.onNotification((notification) => {
+      for (const listener of this.listeners) listener(entry, notification);
       if (notification.method === "runner.heartbeat") {
         entry.lastHeartbeatAt = new Date();
         entry.load = notification.params.load;
         entry.sessions = notification.params.sessions;
       } else if (notification.method === "ports.changed") {
-        const known = new Set(entry.ports.map((p) => p.port));
+        const known = this.told.get(raw.id) ?? new Set();
         entry.ports = notification.params.ports;
-        // A new port on a workspace's runner is a preview candidate (spec §5.6); the shared and
-        // in-process runners have no workspace to tell.
-        if (entry.workspaceId && UUID.test(link.id)) {
-          for (const { port } of notification.params.ports) {
-            if (known.has(port)) continue;
-            void this.bus
-              .publish(
-                "preview.port_detected",
-                { workspaceId: entry.workspaceId, runnerId: link.id, port },
-                { actor: { type: "runner", id: link.id } },
-              )
-              .catch(() => {});
-          }
+        this.told.set(raw.id, new Set(entry.ports.map((p) => p.port)));
+        // A new port is a preview candidate (spec §5.6). A runner without a workspace of its own says
+        // whose each port is, and one that is nobody's is told to nobody.
+        for (const one of notification.params.ports) {
+          const { port, owner } = one;
+          const workspaceId = entry.workspaceId ?? owner?.workspace_id;
+          if (known.has(port) || this.isOwnPort(link, port)) continue;
+          if (!workspaceId || !mayPreview(one, { workspaceId })) continue;
+          const row = isInProcess(link) ? undefined : link.id;
+          void this.bus
+            .publish(
+              "preview.port_detected",
+              {
+                workspaceId,
+                ...(row ? { runnerId: row } : {}),
+                ...(owner ? { projectId: owner.project } : {}),
+                port,
+              },
+              { actor: { type: "runner", ...(row ? { id: row } : {}) } },
+            )
+            .catch(() => {});
         }
       }
     });
     this.runners.set(link.id, entry);
+    for (const watcher of this.watchers) watcher.attached(link);
     return entry;
+  }
+
+  /** Hears what every runner says, the ones that are attached later included. */
+  onNotification(listener: Listener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
   }
 
   /** Removes a runner; with `only`, just when that is the link still registered under the id. */
@@ -143,6 +201,7 @@ export class RunnerRegistry {
     if (only && entry.raw !== only) return;
     entry.unsubscribe();
     this.runners.delete(id);
+    for (const watcher of this.watchers) watcher.detached(id);
     await entry.link.close();
   }
 
@@ -163,11 +222,21 @@ export class RunnerRegistry {
     return this.list().filter((r) => r.workspaceId === null || r.workspaceId === workspaceId);
   }
 
+  /**
+   * Of those, the ones that serve this member: a machine somebody connected serves only them. The
+   * workspace's own come first, since what runs there is there for everybody.
+   */
+  forMember(workspaceId: string, userId: string): RegisteredRunner[] {
+    return this.forWorkspace(workspaceId)
+      .filter((r) => r.ownerUserId === null || r.ownerUserId === userId)
+      .sort((a, b) => Number(a.ownerUserId !== null) - Number(b.ownerUserId !== null));
+  }
+
   async closeAll(): Promise<void> {
     for (const id of [...this.runners.keys()]) await this.detach(id);
   }
 
-  /** Kept for symmetry with the WS server: runner.* bus events arrive with the supervisor (1.2). */
+  /** Where what happens to runners, and to what is on them, is said. */
   get events(): Bus {
     return this.bus;
   }

@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { createInProcessRunner, findBrowser } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
+import { PreflightService } from "../src/services/preflight.ts";
+import { getProject } from "../src/services/projects.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /**
@@ -173,6 +175,23 @@ describe("preflight before push (task 3.21)", () => {
     expect(ran.body.passed).toBe(false);
   }, 180_000);
 
+  test("checks that take a while are waited for, with nothing said meanwhile", async () => {
+    writeFileSync(join(checkout(), "slow.sh"), "#!/bin/sh\nsleep 15\n");
+    await configure({ run: { lint: "sh slow.sh" } });
+    // With no body at all, which is how the web app asks.
+    const ran = await fetch(`${base}/api/workspaces/${ws}/projects/${project}/preflight`, {
+      method: "POST",
+      headers: { cookie, origin: base },
+    });
+    expect(ran.status).toBe(200);
+    expect(((await ran.json()) as { passed: boolean }).passed).toBe(true);
+    rmSync(join(checkout(), "slow.sh"));
+    await configure({
+      run: { lint: "sh lint.sh", test: "sh test.sh" },
+      preview: { port: dev?.port ?? 0, routes: ["/"], preflight: "block" },
+    });
+  }, 60_000);
+
   // Skipped where there is no browser, and CI says there must be one (PERCH_REQUIRE_BROWSER, set
   // by the job that installs it), so the acceptance cannot go quietly missing from every run.
   test.skipIf(!process.env.PERCH_REQUIRE_BROWSER)("the browser CI installed is found", () => {
@@ -228,6 +247,35 @@ describe("preflight before push (task 3.21)", () => {
       expect(pushed.status).not.toBe(409);
     },
     300_000,
+  );
+
+  test.skipIf(!browser)(
+    "a page that never opened, or whose own request nobody answered, says which",
+    async () => {
+      const gone = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+      const closed = gone.port ?? 0;
+      await gone.stop(true);
+      const row = await getProject(booted.db.db, ws, project);
+      const link = booted.runners.list()[0]?.link;
+      if (!row || !link) throw new Error("no project, or no runner");
+      const preflight = new PreflightService({ log: booted.log, previews: booted.previews });
+      const input = { project: row, link, userId: crypto.randomUUID() };
+      const looked = async (port: number) =>
+        (await preflight.run({ ...input, port })).rows.find((one) => one.kind === "route");
+
+      // The dev server went between the check for its port and the look at its page.
+      const never = await looked(closed);
+      expect(never?.ok).toBe(false);
+      expect(never?.detail).toContain("ERR_CONNECTION_REFUSED");
+
+      page = `<!doctype html><html><body><script>
+        fetch("http://127.0.0.1:${closed}/api").catch(() => console.error({ code: 7 }));
+      </script></body></html>`;
+      const refused = await looked(dev?.port ?? 0);
+      expect(refused?.ok).toBe(false);
+      expect(refused?.detail).toBe(`{code: 7}\nfailed http://127.0.0.1:${closed}/api`);
+    },
+    120_000,
   );
 
   test("a project that says nothing about preflight pushes without one", async () => {

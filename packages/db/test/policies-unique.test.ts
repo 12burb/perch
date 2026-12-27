@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import {
   createDb,
   type DbHandle,
@@ -60,14 +60,19 @@ describe("policies are unique per workspace and per project", () => {
       updatedAt: at(minute),
     });
     // What a double-submitted first save left behind, for the workspace and for a project.
-    await handle.db
-      .insert(schema.policies)
-      .values([
-        policy("first", 1, null),
-        policy("second", 2, null),
-        policy("project-old", 1, projectId),
-        policy("project-new", 3, projectId),
-      ]);
+    // Written with the columns there were then: the table has had others since.
+    const { policies } = schema;
+    for (const row of [
+      policy("first", 1, null),
+      policy("second", 2, null),
+      policy("project-old", 1, projectId),
+      policy("project-new", 3, projectId),
+    ]) {
+      await handle.db.execute(sql`
+        insert into ${policies} ("id", "workspace_id", "project_id", "yaml", "updated_by", "updated_at")
+        values (${newId()}, ${row.workspaceId}, ${row.projectId}, ${row.yaml}, ${row.updatedBy},
+          ${sql.param(row.updatedAt, policies.updatedAt)})`);
+    }
 
     await handle.migrate();
 

@@ -17,15 +17,12 @@ import {
   Separator,
   Textarea,
 } from "../components/primitives.tsx";
-import {
-  CommandPalette,
-  type PaletteCommand,
-  useCommandPaletteShortcut,
-} from "./command-palette.tsx";
+import { CommandPalette, type PaletteCommand } from "./command-palette.tsx";
 import { Composer, type MentionQuery } from "./composer.tsx";
 import { Drawer } from "./drawer.tsx";
 import { EmptyState } from "./empty-state.tsx";
 import { MobileTabBar } from "./mobile-tab-bar.tsx";
+import { useCommandPaletteShortcut } from "./palette-key.ts";
 import { Panel } from "./panel.tsx";
 import { Peek } from "./peek.tsx";
 import { Rail, type RailMode } from "./rail.tsx";
@@ -122,6 +119,38 @@ export function ShellDemo(props: { initial?: Partial<ShellState> }) {
         mobileTabBar={
           <MobileTabBar active={mobileTab} onSelect={setMobileTab} badges={{ inbox: 3 }} />
         }
+      />
+    </TooltipProvider>
+  );
+}
+
+/** Somewhere to type in every region, which none of them keeps anywhere but in itself. */
+export function ShellTypingDemo() {
+  const [state, setState] = useState<ShellState>({
+    sidebarOpen: false,
+    panelOpen: true,
+    drawerOpen: true,
+  });
+  return (
+    <TooltipProvider>
+      <Shell
+        state={state}
+        onStateChange={setState}
+        rail={<p>Rail</p>}
+        main={
+          <>
+            <ShellToggles state={state} onStateChange={setState} hasPanel hasDrawer />
+            <Input aria-label="In the page" />
+          </>
+        }
+        panelTitle="Item"
+        panel={
+          <>
+            <Input aria-label="In the panel" />
+            <Button>In the panel too</Button>
+          </>
+        }
+        drawer={<Input aria-label="In the drawer" />}
       />
     </TooltipProvider>
   );

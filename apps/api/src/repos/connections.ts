@@ -15,9 +15,25 @@ import {
   type OauthClient,
   schema,
 } from "@perch/db";
-import { and, asc, eq, isNull, or } from "drizzle-orm";
+import { and, asc, desc, eq, exists, isNull, ne, notExists, or, sql } from "drizzle-orm";
 
-const { connectionGrants, connections, oauthClients } = schema;
+const { codingSessions, connectionGrants, connections, memberships, oauthClients } = schema;
+
+/**
+ * Who hears what becomes of a connection: the workspace of one of its own, and of a person's own
+ * that person alone. It is invisible to everybody else, and so is what is done with it.
+ */
+export function topicsOf(row: Pick<Connection, "ownerType" | "ownerId" | "workspaceId">): string[] {
+  return [row.ownerType === "user" ? `inbox:${row.ownerId}` : `ws:${row.workspaceId}`];
+}
+
+/**
+ * Whether there is a point in using it. One whose provider could not be reached a moment ago is as
+ * good as any (ADR-0222).
+ */
+export function isUsable(row: Pick<Connection, "status">): boolean {
+  return row.status === "active" || row.status === "unreachable";
+}
 
 export async function insertConnection(
   db: Db,
@@ -59,21 +75,123 @@ export function listConnections(
     .orderBy(asc(connections.provider), asc(connections.createdAt));
 }
 
+/**
+ * Every connection in a workspace, whoever's it is: for giving out names that no two a caller can
+ * have together share. The workspace's own come first, because a bot has no others and knows its
+ * tools by the name; the oldest first among each. Nobody is shown this list.
+ */
+export function allConnections(db: Db, workspaceId: string): Promise<Connection[]> {
+  return db
+    .select()
+    .from(connections)
+    .where(eq(connections.workspaceId, workspaceId))
+    .orderBy(
+      desc(eq(connections.ownerType, "workspace")),
+      asc(connections.createdAt),
+      asc(connections.id),
+    );
+}
+
+/** What somebody connected as themselves in a workspace. */
+export function personalConnections(
+  db: Db,
+  workspaceId: string,
+  ownerId: string,
+): Promise<Connection[]> {
+  return db
+    .select()
+    .from(connections)
+    .where(
+      and(
+        eq(connections.workspaceId, workspaceId),
+        eq(connections.ownerType, "user"),
+        eq(connections.ownerId, ownerId),
+      ),
+    );
+}
+
+/** People's own connections in workspaces they are not in any more. */
+export function leaversConnections(db: Db): Promise<Connection[]> {
+  const member = db
+    .select({ id: memberships.id })
+    .from(memberships)
+    .where(
+      and(
+        eq(memberships.workspaceId, connections.workspaceId),
+        eq(memberships.userId, connections.ownerId),
+      ),
+    );
+  return db
+    .select()
+    .from(connections)
+    .where(and(eq(connections.ownerType, "user"), notExists(member)));
+}
+
+/**
+ * Whether another sign-in to the same account is kept, in any workspace: it hangs on the same
+ * permission at the provider. One whose account nobody knows may be to the same, so it counts.
+ */
+export async function hasSiblingSignIn(db: Db, row: Connection): Promise<boolean> {
+  const account = row.metadata.account;
+  const [other] = await db
+    .select({ id: connections.id })
+    .from(connections)
+    .where(
+      and(
+        eq(connections.kind, "oauth2"),
+        eq(connections.provider, row.provider),
+        ne(connections.id, row.id),
+        account
+          ? sql`coalesce(${connections.metadata} ->> 'account', ${account}) = ${account}`
+          : undefined,
+      ),
+    )
+    .limit(1);
+  return other !== undefined;
+}
+
+/** Gives a connection its MCP server's name, unless it already has one. */
+export async function nameConnectionServer(db: Db, id: string, name: string): Promise<void> {
+  const named: ConnectionMetadata = { serverName: name };
+  await db
+    .update(connections)
+    .set({ metadata: sql`${connections.metadata} || ${sql.param(named, connections.metadata)}` })
+    .where(and(eq(connections.id, id), sql`${connections.metadata} ->> 'serverName' is null`));
+}
+
 export async function getConnection(db: Db, id: string): Promise<Connection | null> {
   const [row] = await db.select().from(connections).where(eq(connections.id, id)).limit(1);
   return row ?? null;
 }
 
+/**
+ * What the last use of it said, and the account it speaks as when that is known now. A provider that
+ * could not be reached takes nothing back: one that had refused has still refused. Answers whether the
+ * state is another than it was, which of several calls that fail at once only the first is told.
+ */
 export async function setConnectionStatus(
   db: Db,
   id: string,
   status: ConnectionStatus,
-  metadata?: ConnectionMetadata,
-): Promise<void> {
-  await db
+  account?: string,
+): Promise<boolean> {
+  const known: ConnectionMetadata = account ? { account } : {};
+  const rows = await db
     .update(connections)
-    .set({ status, ...(metadata ? { metadata } : {}), updatedAt: new Date() })
-    .where(eq(connections.id, id));
+    .set({
+      status,
+      metadata: sql`${connections.metadata} || ${sql.param(known, connections.metadata)}`,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(connections.id, id),
+        status === "unreachable" ? eq(connections.status, "active") : undefined,
+        account ? undefined : ne(connections.status, status),
+      ),
+    )
+    .returning({ id: connections.id });
+  return rows.length > 0;
 }
 
 /** After a refresh: a new secret, a new expiry, and the moment it happened. */
@@ -109,6 +227,51 @@ export function listGrants(db: Db, connectionId: string): Promise<ConnectionGran
     .from(connectionGrants)
     .where(eq(connectionGrants.connectionId, connectionId))
     .orderBy(asc(connectionGrants.createdAt));
+}
+
+/** The one grant a subject has on a connection, when it has one. */
+export async function findGrant(
+  db: Db,
+  connectionId: string,
+  subjectType: GrantSubject,
+  subjectId: string,
+): Promise<ConnectionGrant | null> {
+  const [row] = await db
+    .select()
+    .from(connectionGrants)
+    .where(
+      and(
+        eq(connectionGrants.connectionId, connectionId),
+        eq(connectionGrants.subjectType, subjectType),
+        eq(connectionGrants.subjectId, subjectId),
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
+/** What a session was granted, which is over when it is. */
+export async function deleteSessionGrants(db: Db, sessionId: string): Promise<void> {
+  await db
+    .delete(connectionGrants)
+    .where(
+      and(eq(connectionGrants.subjectType, "session"), eq(connectionGrants.subjectId, sessionId)),
+    );
+}
+
+/** The grants of sessions that have ended, or are no longer there at all. */
+export async function deleteEndedSessionGrants(db: Db): Promise<number> {
+  const open = db
+    .select({ id: codingSessions.id })
+    .from(codingSessions)
+    .where(
+      and(eq(codingSessions.id, connectionGrants.subjectId), ne(codingSessions.status, "ended")),
+    );
+  const rows = await db
+    .delete(connectionGrants)
+    .where(and(eq(connectionGrants.subjectType, "session"), notExists(open)))
+    .returning({ id: connectionGrants.id });
+  return rows.length;
 }
 
 export async function upsertGrant(
@@ -201,6 +364,19 @@ export async function upsertOauthClient(
   return row;
 }
 
+/** Forgets the workspace's own app for a provider. The instance's, if there is one, is not its. */
+export async function deleteOauthClient(
+  db: Db,
+  workspaceId: string,
+  provider: string,
+): Promise<boolean> {
+  const rows = await db
+    .delete(oauthClients)
+    .where(and(eq(oauthClients.workspaceId, workspaceId), eq(oauthClients.provider, provider)))
+    .returning({ id: oauthClients.id });
+  return rows.length > 0;
+}
+
 export function listOauthClients(db: Db, workspaceId: string): Promise<OauthClient[]> {
   return db
     .select()
@@ -209,13 +385,39 @@ export function listOauthClients(db: Db, workspaceId: string): Promise<OauthClie
     .orderBy(asc(oauthClients.provider));
 }
 
-/** Every workspace-owned connection here (task 3.6): what a bot may be granted. */
-export function workspaceConnections(db: Db, workspaceId: string): Promise<Connection[]> {
+/**
+ * What a bot's spec may mean: every connection of the workspace, and people's own that one of them
+ * lent to this bot. Whether it may use one is the grant's to say, each time (`mayUse`).
+ */
+export function connectionsForBot(
+  db: Db,
+  workspaceId: string,
+  botId: string,
+): Promise<Connection[]> {
+  const lent = db
+    .select({ id: connectionGrants.id })
+    .from(connectionGrants)
+    .where(
+      and(
+        eq(connectionGrants.connectionId, connections.id),
+        eq(connectionGrants.subjectType, "bot"),
+        eq(connectionGrants.subjectId, botId),
+      ),
+    );
   return db
     .select()
     .from(connections)
-    .where(and(eq(connections.workspaceId, workspaceId), eq(connections.ownerType, "workspace")))
-    .orderBy(asc(connections.provider));
+    .where(
+      and(
+        eq(connections.workspaceId, workspaceId),
+        or(eq(connections.ownerType, "workspace"), exists(lent)),
+      ),
+    )
+    .orderBy(
+      desc(eq(connections.ownerType, "workspace")),
+      asc(connections.provider),
+      asc(connections.createdAt),
+    );
 }
 
 /** When this connection's token was last swapped for a new one (task 3.11). */

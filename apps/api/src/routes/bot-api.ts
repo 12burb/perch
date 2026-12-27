@@ -7,11 +7,13 @@
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import { type BOT_SCOPES, WORK_ITEM_STATES, WORK_ITEM_TYPES } from "@perch/db";
+import type { Context } from "hono";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import { type BotCaller, textOf } from "../services/bot-api.ts";
 import { storeUpload } from "../services/files.ts";
-import { parseBlocks, textBlocks } from "../services/messages.ts";
+import { messageText } from "../services/limits.ts";
+import { parseBlocks, parseEditedBlocks, textBlocks } from "../services/messages.ts";
 import { identifierOf } from "../services/work.ts";
 import { errorResponses } from "./shared.ts";
 
@@ -57,6 +59,13 @@ const blocksBody = z
   .max(50)
   .optional();
 
+/** A page of messages, and whether there is more where it came from. */
+const pageSchema = z.object({
+  ok: z.literal(true),
+  messages: z.array(historyMessageSchema),
+  has_more: z.boolean(),
+});
+
 const postMessageRoute = createRoute({
   method: "post",
   path: "/api/bot/chat.postMessage",
@@ -70,7 +79,7 @@ const postMessageRoute = createRoute({
           schema: z
             .object({
               channel: z.uuid(),
-              text: z.string().min(1).max(40_000).optional(),
+              text: messageText.min(1).optional(),
               blocks: blocksBody,
               thread_ts: z.uuid().optional(),
             })
@@ -98,7 +107,7 @@ const updateRoute = createRoute({
           schema: z
             .object({
               ts: z.uuid(),
-              text: z.string().min(1).max(40_000).optional(),
+              text: messageText.min(1).optional(),
               blocks: blocksBody,
             })
             .openapi("BotUpdateMessage"),
@@ -169,7 +178,7 @@ const historyRoute = createRoute({
       description: "Messages, oldest first",
       content: {
         "application/json": {
-          schema: z.object({ ok: z.literal(true), messages: z.array(historyMessageSchema) }),
+          schema: pageSchema,
         },
       },
     },
@@ -181,11 +190,13 @@ const repliesRoute = createRoute({
   method: "get",
   path: "/api/bot/conversations.replies",
   tags: ["bot-api"],
-  summary: "A thread, root first",
+  summary: "A thread: its root, then a page of its replies",
   security: BOT_BEARER,
   request: {
     query: z.object({
       ts: z.uuid(),
+      oldest: z.uuid().optional(),
+      latest: z.uuid().optional(),
       limit: z.coerce.number().int().min(1).max(200).optional(),
     }),
   },
@@ -194,7 +205,7 @@ const repliesRoute = createRoute({
       description: "The thread",
       content: {
         "application/json": {
-          schema: z.object({ ok: z.literal(true), messages: z.array(historyMessageSchema) }),
+          schema: pageSchema,
         },
       },
     },
@@ -304,7 +315,7 @@ const workCreateRoute = createRoute({
   method: "post",
   path: "/api/bot/work.create",
   tags: ["bot-api"],
-  summary: "Put a work item on a project's board",
+  summary: "Raise a work item: it waits in the project's intake until somebody accepts it",
   security: BOT_BEARER,
   request: {
     body: {
@@ -389,18 +400,17 @@ const sessionsOpenRoute = createRoute({
 });
 
 export function registerBotApi(app: OpenAPIHono<AppEnv>, deps: Deps): void {
-  /** Every Bot API call: the bearer, the scope it needs, and §7.3's 60-a-minute budget. */
-  const enter = async (
-    c: { req: { header: (name: string) => string | undefined } },
-    scope: (typeof BOT_SCOPES)[number],
-  ): Promise<BotCaller> => {
+  /**
+   * Every Bot API call: the bearer and §7.3's 60-a-minute budget, before the body is read or looked
+   * at. Whoever has no token is told that, and not what is wrong with a call they may not make.
+   */
+  app.use("/api/bot/*", async (c, next) => {
     const header = c.req.header("authorization") ?? "";
     const bearer = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
     if (!bearer) {
       throw new PerchError("forbidden", "this call needs a bot token", { rule: "bot.token" }, 401);
     }
     const caller = await deps.botApi.caller(bearer);
-    deps.botApi.require(caller, scope);
     const budget = deps.botApi.rateLimit(caller);
     if (!budget.ok) {
       throw new PerchError(
@@ -410,17 +420,26 @@ export function registerBotApi(app: OpenAPIHono<AppEnv>, deps: Deps): void {
         429,
       );
     }
+    c.set("botCaller", caller);
+    await next();
+  });
+
+  /** And the scope this one needs. */
+  const enter = (c: Context<AppEnv>, scope: (typeof BOT_SCOPES)[number]): BotCaller => {
+    const caller = c.get("botCaller");
+    if (!caller) throw new Error("a Bot API route ran without its caller");
+    deps.botApi.require(caller, scope);
     return caller;
   };
 
-  const blocksOf = (body: { text?: string; blocks?: unknown[] }) => {
-    if (body.blocks && body.blocks.length > 0) return parseBlocks(body.blocks);
+  const blocksOf = (body: { text?: string; blocks?: unknown[] }, parse = parseBlocks) => {
+    if (body.blocks && body.blocks.length > 0) return parse(body.blocks);
     if (body.text) return textBlocks(body.text);
     throw PerchError.validation("a message needs text or blocks");
   };
 
   app.openapi(postMessageRoute, async (c) => {
-    const caller = await enter(c, "chat:write");
+    const caller = enter(c, "chat:write");
     const body = c.req.valid("json");
     const message = await deps.botApi.postMessage(caller, {
       channelId: body.channel,
@@ -440,9 +459,13 @@ export function registerBotApi(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   });
 
   app.openapi(updateRoute, async (c) => {
-    const caller = await enter(c, "chat:write");
+    const caller = enter(c, "chat:write");
     const body = c.req.valid("json");
-    const message = await deps.botApi.updateMessage(caller, body.ts, blocksOf(body));
+    const message = await deps.botApi.updateMessage(
+      caller,
+      body.ts,
+      blocksOf(body, parseEditedBlocks),
+    );
     return c.json(
       {
         ok: true as const,
@@ -456,13 +479,13 @@ export function registerBotApi(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   });
 
   app.openapi(deleteRoute, async (c) => {
-    const caller = await enter(c, "chat:write");
+    const caller = enter(c, "chat:write");
     await deps.botApi.deleteMessage(caller, c.req.valid("json").ts);
     return c.json({ ok: true as const }, 200);
   });
 
   app.openapi(listRoute, async (c) => {
-    const caller = await enter(c, "channels:read");
+    const caller = enter(c, "channels:read");
     const channels = await deps.botApi.conversations(caller);
     return c.json(
       {
@@ -479,35 +502,43 @@ export function registerBotApi(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   });
 
   app.openapi(historyRoute, async (c) => {
-    const caller = await enter(c, "chat:read");
+    const caller = enter(c, "chat:read");
     const query = c.req.valid("query");
-    const messages = await deps.botApi.history(caller, {
+    const { messages, hasMore } = await deps.botApi.history(caller, {
       channelId: query.channel,
       ...(query.limit ? { limit: query.limit } : {}),
       ...(query.oldest ? { oldest: query.oldest } : {}),
       ...(query.latest ? { latest: query.latest } : {}),
     });
-    return c.json({ ok: true as const, messages: messages.map(historyBody) }, 200);
+    return c.json(
+      { ok: true as const, messages: messages.map(historyBody), has_more: hasMore },
+      200,
+    );
   });
 
   app.openapi(repliesRoute, async (c) => {
-    const caller = await enter(c, "chat:read");
+    const caller = enter(c, "chat:read");
     const query = c.req.valid("query");
-    const messages = await deps.botApi.replies(caller, {
+    const { messages, hasMore } = await deps.botApi.replies(caller, {
       ts: query.ts,
       ...(query.limit ? { limit: query.limit } : {}),
+      ...(query.oldest ? { oldest: query.oldest } : {}),
+      ...(query.latest ? { latest: query.latest } : {}),
     });
-    return c.json({ ok: true as const, messages: messages.map(historyBody) }, 200);
+    return c.json(
+      { ok: true as const, messages: messages.map(historyBody), has_more: hasMore },
+      200,
+    );
   });
 
   app.openapi(userInfoRoute, async (c) => {
-    const caller = await enter(c, "channels:read");
+    const caller = enter(c, "channels:read");
     const user = await deps.botApi.userInfo(caller, c.req.valid("query").user);
     return c.json({ ok: true as const, user }, 200);
   });
 
   app.openapi(toolsCallRoute, async (c) => {
-    const caller = await enter(c, "tools:call");
+    const caller = enter(c, "tools:call");
     const body = c.req.valid("json");
     const result = await deps.botApi.callTool(caller, {
       connectionId: body.connection_id,
@@ -518,7 +549,7 @@ export function registerBotApi(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   });
 
   app.openapi(filesUploadRoute, async (c) => {
-    const caller = await enter(c, "files:write");
+    const caller = enter(c, "files:write");
     const { file } = c.req.valid("form");
     if (!(file instanceof File)) throw PerchError.validation("send a file under `file`");
     const row = await storeUpload(deps, {
@@ -543,7 +574,7 @@ export function registerBotApi(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   });
 
   app.openapi(workCreateRoute, async (c) => {
-    const caller = await enter(c, "work:write");
+    const caller = enter(c, "work:write");
     const body = c.req.valid("json");
     const { project, threadRootId } = await deps.botApi.workTarget(caller, {
       projectId: body.project,
@@ -551,10 +582,11 @@ export function registerBotApi(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     });
     const item = await deps.work.create({
       project,
-      // The bot made it; `source: bot` is what the board shows, and the actor on every event.
+      // The bot is who made it, and the actor on every event. It waits in intake like anything else
+      // that arrives from outside: a bot asks for work, and a person decides whether it is any.
       userId: caller.bot.id,
       title: body.title,
-      source: "bot",
+      source: "intake",
       by: { actor: { type: "bot", id: caller.bot.id }, meta: {} },
       ...(body.description ? { description: body.description } : {}),
       ...(body.type ? { type: body.type } : {}),
@@ -581,7 +613,7 @@ export function registerBotApi(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   });
 
   app.openapi(sessionsOpenRoute, async (c) => {
-    const caller = await enter(c, "sessions:open");
+    const caller = enter(c, "sessions:open");
     const body = c.req.valid("json");
     const session = await deps.botApi.openSession(caller, {
       projectId: body.project,

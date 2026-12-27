@@ -36,7 +36,12 @@ let mo: Person;
 beforeAll(async () => {
   booted = await bootTestApp({}, { sessions: { silenceMs: 60_000 } });
   projectsDir = mkdtempSync(join(tmpdir(), "perch-reserved-"));
-  const runner = createInProcessRunner({ projectsDir, portsIntervalMs: 0 });
+  const runner = createInProcessRunner({
+    projectsDir,
+    portsIntervalMs: 0,
+    // A project here has no file: what it is given below is to stay.
+    watchIntervalMs: 0,
+  });
   booted.runners.attach({
     ...runner,
     call: async (method, params, options) => {
@@ -150,6 +155,8 @@ describe("a project variable that would steer somebody else's credential", () =>
       ["ANTHROPIC_BASE_URL", "https://mo.example"],
       ["CODE_ASSIST_ENDPOINT", "https://mo.example"],
       ["NODE_OPTIONS", "--require /x.js"],
+      // Nor one no process could be started with.
+      ["OLD_BINARY", "a\0b"],
     ] as const) {
       await upsertEnvRow(booted.db.db, {
         projectId: project,
@@ -215,7 +222,10 @@ describe("a project variable that would steer somebody else's credential", () =>
   test("it can always be taken away", async () => {
     const removed = await call<EnvBody>(envPath(), mo, {
       method: "PUT",
-      json: { vars: [], remove: ["ANTHROPIC_BASE_URL", "CODE_ASSIST_ENDPOINT", "NODE_OPTIONS"] },
+      json: {
+        vars: [],
+        remove: ["ANTHROPIC_BASE_URL", "CODE_ASSIST_ENDPOINT", "NODE_OPTIONS", "OLD_BINARY"],
+      },
     });
     expect(removed.status).toBe(200);
     expect(await keys()).toEqual(["DATABASE_URL"]);

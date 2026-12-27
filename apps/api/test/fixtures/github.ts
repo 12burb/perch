@@ -39,6 +39,10 @@ export type StandInPull = {
   title: string;
   branch: string;
   sha: string;
+  /** Where the branch is, when that is a fork; null for a fork that is gone. */
+  from?: string | null;
+  /** The repository it is for, when that is known by another name than the one it was asked by. */
+  into?: string;
   base?: string;
   author?: string;
   body?: string;
@@ -57,6 +61,22 @@ export type StandInGitHubOptions = {
   /** A fixed port, when something outside this process has to be told where it is. */
   port?: number;
 };
+
+/** A page of a list, as GitHub pages: 30 unless asked for more, and 100 at most. */
+function pageOf<T>(url: URL, rows: T[]): { rows: T[]; more: boolean; page: number } {
+  const size = Math.min(Number(url.searchParams.get("per_page") ?? 30), 100);
+  const page = Number(url.searchParams.get("page") ?? 1);
+  const upTo = page * size;
+  return { rows: rows.slice(upTo - size, upTo), more: rows.length > upTo, page };
+}
+
+/** The same as an answer, with the `Link` that names the next one. */
+function paged(url: URL, all: unknown[]): Response {
+  const { rows, more, page } = pageOf(url, all);
+  const next = new URL(url);
+  next.searchParams.set("page", String(page + 1));
+  return Response.json(rows, more ? { headers: { link: `<${next}>; rel="next"` } } : undefined);
+}
 
 function indexOfDoubleCrlf(bytes: Uint8Array): number {
   for (let i = 0; i + 3 < bytes.length; i++) {
@@ -193,8 +213,13 @@ export async function startStandInGitHub(
         const row = pulls.get(Number(pull[1]));
         if (!row) return Response.json({ message: "Not Found" }, { status: 404 });
         if (pull[3] === "comments") {
-          return Response.json(
-            (row.comments ?? []).map((one) => ({
+          const newest = url.searchParams.get("direction") === "desc";
+          const said = [...(row.comments ?? [])].sort((a, b) =>
+            newest ? b.id - a.id : a.id - b.id,
+          );
+          return paged(
+            url,
+            said.map((one) => ({
               id: one.id,
               path: one.path,
               line: one.line,
@@ -205,7 +230,8 @@ export async function startStandInGitHub(
           );
         }
         if (pull[3] === "reviews") {
-          return Response.json(
+          return paged(
+            url,
             (row.reviews ?? []).map((one) => ({
               id: one.id,
               state: one.state,
@@ -235,22 +261,27 @@ export async function startStandInGitHub(
       if (checks && request.method === "GET") {
         if (!authorized) return Response.json({ message: "Bad credentials" }, { status: 401 });
         const row = [...pulls.values()].find((one) => one.sha === checks[1]);
-        return Response.json({
-          check_runs: (row?.checks ?? []).map((one) => ({
-            name: one.name,
-            status: one.status,
-            conclusion: one.conclusion,
-            html_url: `https://github.test/o/r/runs/${one.name}`,
-          })),
-        });
+        const runs = (row?.checks ?? []).map((one) => ({
+          name: one.name,
+          status: one.status,
+          conclusion: one.conclusion,
+          html_url: `https://github.test/o/r/runs/${one.name}`,
+        }));
+        return Response.json({ total_count: runs.length, check_runs: pageOf(url, runs).rows });
       }
       if (url.pathname.endsWith("/pulls") && request.method === "GET") {
         if (!authorized) return Response.json({ message: "Bad credentials" }, { status: 401 });
         // GitHub's own default: descending, except that naming a sort makes it ascending.
         const query = url.searchParams;
         const down = (query.get("direction") ?? (query.has("sort") ? "asc" : "desc")) === "desc";
-        const rows = [...pulls.values()].sort((a, b) => a.number - b.number);
-        return Response.json((down ? rows.reverse() : rows).map(wirePull));
+        // `head=owner:branch` is the pull requests of that one branch, and `base` those onto one.
+        const head = query.get("head")?.split(":").at(-1);
+        const onto = query.get("base");
+        const rows = [...pulls.values()]
+          .filter((one) => head === undefined || one.branch === head)
+          .filter((one) => onto === null || (one.base ?? "main") === onto)
+          .sort((a, b) => a.number - b.number);
+        return paged(url, (down ? rows.reverse() : rows).map(wirePull));
       }
       if (url.pathname.endsWith("/pulls") && request.method === "POST") {
         if (auth !== `Bearer ${installationToken}` && auth !== `Bearer ${token}`) {
@@ -264,6 +295,25 @@ export async function startStandInGitHub(
           base?: string;
           body?: string;
         };
+        // GitHub says what is wrong with one in `errors`, not in `message`.
+        const wrong =
+          body.head === (body.base ?? "main")
+            ? `No commits between ${body.head} and ${body.head}`
+            : [...pulls.values()].some(
+                  (one) =>
+                    one.branch === body.head && (one.base ?? "main") === (body.base ?? "main"),
+                )
+              ? `A pull request already exists for o:${body.head}.`
+              : null;
+        if (wrong) {
+          return Response.json(
+            {
+              message: "Validation Failed",
+              errors: [{ resource: "PullRequest", code: "custom", message: wrong }],
+            },
+            { status: 422 },
+          );
+        }
         const number = pulls.size === 0 ? 7 : Math.max(...pulls.keys()) + 1;
         pulls.set(number, {
           number,
@@ -279,8 +329,21 @@ export async function startStandInGitHub(
           { status: 201 },
         );
       }
+      if (/^\/app\/installations\/[^/]+$/.test(url.pathname)) {
+        if (!auth?.startsWith("Bearer ey")) {
+          return Response.json({ message: "no jwt" }, { status: 401 });
+        }
+        return Response.json({ id: 77, account: { login } });
+      }
+      // An installation token speaks as no user, so GitHub has no user to answer with.
+      if (url.pathname === "/user" && auth === `Bearer ${installationToken}`) {
+        return Response.json(
+          { message: "Resource not accessible by integration" },
+          { status: 403 },
+        );
+      }
       if (url.pathname === "/user") {
-        if (auth !== `Bearer ${token}` && auth !== `Bearer ${installationToken}`) {
+        if (auth !== `Bearer ${token}`) {
           return Response.json({ message: "Bad credentials" }, { status: 401 });
         }
         return new Response(JSON.stringify({ login }), {
@@ -317,8 +380,12 @@ function wirePull(row: StandInPull) {
     state: "open",
     draft: false,
     body: row.body ?? "",
-    head: { ref: row.branch, sha: row.sha },
-    base: { ref: row.base ?? "main" },
+    head: {
+      ref: row.branch,
+      sha: row.sha,
+      repo: row.from === null ? null : { full_name: row.from ?? "o/r" },
+    },
+    base: { ref: row.base ?? "main", repo: { full_name: row.into ?? "o/r" } },
     user: { login: row.author ?? "robin" },
     updated_at: new Date().toISOString(),
   };

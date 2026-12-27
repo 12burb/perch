@@ -2,18 +2,23 @@ import "@perch/ui/i18n/code";
 import { Badge, Button, EmptyState, Field, Input, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type ChangeEvent, type FormEvent, useEffect, useId, useState } from "react";
+import { type ChangeEvent, type FormEvent, useId, useState } from "react";
+import { useConfirm } from "../components/confirm.tsx";
+import { Loaded } from "../components/loaded.tsx";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
+import { useLiveProjects } from "../lib/live-projects.ts";
+import { useLiveRunners } from "../lib/live-runners.ts";
 import { shownRows } from "../lib/paged.ts";
 import {
   connectionsQuery,
   deployKeyQuery,
+  meQuery,
   type ProjectRow,
   projectEnvQuery,
   projectsQuery,
+  runnersQuery,
   templatesQuery,
 } from "../lib/queries.ts";
-import { getSocket } from "../lib/ws.ts";
 
 /**
  * Projects in Code mode (spec §5.1, task 1.4): the workspace's projects with their live setup status,
@@ -23,20 +28,6 @@ import { getSocket } from "../lib/ws.ts";
 
 function message(err: unknown): string {
   return err instanceof RequestFailed ? err.message : t("common.error");
-}
-
-/** Refetches the list whenever a project.* event arrives on the workspace topic. */
-function useLiveProjects(workspaceId: string) {
-  const queryClient = useQueryClient();
-  useEffect(() => {
-    const socket = getSocket();
-    socket.subscribe(`ws:${workspaceId}`);
-    return socket.onEvent((envelope) => {
-      if (envelope.topic === `ws:${workspaceId}` && envelope.type.startsWith("project.")) {
-        void queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId, "projects"] });
-      }
-    });
-  }, [queryClient, workspaceId]);
 }
 
 const STATUS_TONE: Record<ProjectRow["status"], "neutral" | "success" | "danger" | "warning"> = {
@@ -71,11 +62,21 @@ export function ProjectList(props: {
     },
     onError: (err) => setError(message(err)),
   });
+  const { ask, question } = useConfirm();
   const rows = projects.data ?? [];
+  // Which of them are on somebody's own machine, where only that person can open them (ADR-0205).
+  const elsewhere = rows.some((row) => row.runner_id !== null);
+  const runners = useQuery({ ...runnersQuery(props.workspaceId), enabled: elsewhere }).data ?? [];
+  const machineOf = (project: ProjectRow) =>
+    runners.find((one) => one.id === project.runner_id && one.kind !== "hosted");
   const [pages, setPages] = useState(1);
   const shown = shownRows(rows, pages);
-  if (projects.isSuccess && rows.length === 0) {
-    return <EmptyState title={t("projects.empty")} hint={t("projects.emptyHint")} />;
+  if (rows.length === 0) {
+    return (
+      <Loaded query={projects}>
+        {() => <EmptyState title={t("projects.empty")} hint={t("projects.emptyHint")} />}
+      </Loaded>
+    );
   }
   return (
     // Not a named landmark: the sidebar's Projects section already is one (axe landmark-unique).
@@ -124,6 +125,11 @@ export function ProjectList(props: {
                     <span className="font-medium">{project.name}</span>
                   )}
                   <span className="ml-2 text-fg-muted">{project.key}</span>
+                  {machineOf(project) ? (
+                    <span className="ml-2 text-fg-muted" data-testid="project-machine">
+                      {t("projects.on", { name: machineOf(project)?.name ?? "" })}
+                    </span>
+                  ) : null}
                 </td>
                 <td className="py-2 pr-3">
                   <Badge tone={STATUS_TONE[project.status]} data-testid="project-status">
@@ -149,7 +155,14 @@ export function ProjectList(props: {
                       size="sm"
                       aria-label={t("projects.deleteOf", { name: project.name })}
                       disabled={remove.isPending}
-                      onClick={() => remove.mutate(project.id)}
+                      onClick={() =>
+                        ask({
+                          title: t("projects.deleteTitle", { name: project.name }),
+                          words: t("projects.deleteWords"),
+                          action: t("projects.deleteConfirm"),
+                          onConfirm: () => remove.mutate(project.id),
+                        })
+                      }
                     >
                       {t("projects.delete")}
                     </Button>
@@ -170,6 +183,7 @@ export function ProjectList(props: {
           {t("ui.showMore", { count: shown.hidden })}
         </Button>
       ) : null}
+      {question}
     </section>
   );
 }
@@ -195,6 +209,7 @@ function DeployKeyCard(props: { workspaceId: string; canRotate: boolean }) {
       });
     },
   });
+  const { ask, question } = useConfirm();
   async function copy() {
     if (!key.data) return;
     try {
@@ -207,15 +222,19 @@ function DeployKeyCard(props: { workspaceId: string; canRotate: boolean }) {
   return (
     <div className="flex flex-col gap-2 rounded border border-border bg-raised p-3">
       <h3 className="text-sm font-semibold">{t("projects.deployKeyHeading")}</h3>
-      <pre className="whitespace-pre-wrap break-all text-xs">
-        <code data-testid="deploy-key">{key.data?.public_key ?? t("common.loading")}</code>
-      </pre>
+      <Loaded query={key}>
+        {(data) => (
+          <pre className="whitespace-pre-wrap break-all text-xs">
+            <code data-testid="deploy-key">{data.public_key}</code>
+          </pre>
+        )}
+      </Loaded>
       <p className="text-xs text-fg-muted">
         {t("projects.deployKeyHint")}
         {key.data ? <span className="ml-1 font-mono">{key.data.fingerprint}</span> : null}
       </p>
       <div className="flex items-center gap-2">
-        <Button size="sm" onClick={() => void copy()}>
+        <Button size="sm" disabled={!key.data} onClick={() => void copy()}>
           {t("common.copy")}
         </Button>
         {copied ? (
@@ -228,48 +247,121 @@ function DeployKeyCard(props: { workspaceId: string; canRotate: boolean }) {
             size="sm"
             variant="ghost"
             disabled={rotate.isPending}
-            onClick={() => rotate.mutate()}
+            onClick={() =>
+              ask({
+                title: t("projects.rotateTitle"),
+                words: t("projects.rotateWords"),
+                action: t("projects.rotateKey"),
+                onConfirm: () => rotate.mutate(),
+              })
+            }
           >
             {t("projects.rotateKey")}
           </Button>
         ) : null}
       </div>
+      {rotate.error ? (
+        <p role="alert" className="text-sm text-danger">
+          {message(rotate.error)}
+        </p>
+      ) : null}
+      {question}
     </div>
   );
 }
 
-async function waitUntilReady(workspaceId: string, projectId: string): Promise<ProjectRow> {
-  const deadline = Date.now() + 60_000;
+/** How many answers in a row may be lost, half a second apart, before the wait is given up. */
+const LOST_ANSWERS = 60;
+
+/**
+ * Until the project's setup has ended, one way or the other. How long that may take is the api's to
+ * say, and it does end it: a first project waits for the runner image (ADR-0205). `onWait` hears
+ * what it is waiting for. A wait that long outlives a network that goes for a moment: only the api's own
+ * word that there is no such project, or a silence, ends it.
+ */
+async function waitUntilReady(
+  workspaceId: string,
+  projectId: string,
+  onWait: (message: string | null) => void,
+): Promise<ProjectRow> {
+  let lost = 0;
   for (;;) {
-    const project = unwrap(
-      await api.GET("/api/workspaces/{ws}/projects/{project}", {
-        params: { path: { ws: workspaceId, project: projectId } },
-      }),
-    );
-    if (project.status === "ready") return project;
-    if (project.status === "error") throw new Error(project.status_message ?? t("common.error"));
-    if (Date.now() > deadline) throw new Error(t("projects.notReady"));
+    let project: ProjectRow | null = null;
+    try {
+      project = unwrap(
+        await api.GET("/api/workspaces/{ws}/projects/{project}", {
+          params: { path: { ws: workspaceId, project: projectId } },
+        }),
+      );
+      lost = 0;
+    } catch (error) {
+      const refused = error instanceof RequestFailed && error.status < 500;
+      if (refused || ++lost > LOST_ANSWERS) throw error;
+    }
+    if (project?.status === "ready") return project;
+    if (project?.status === "error") throw new Error(project.status_message ?? t("common.error"));
+    if (project) onWait(project.status_message);
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
 }
 
-/** Each file is one multipart part named `file`; its filename carries the path inside the project. */
-function uploadForm(files: File[]): FormData {
-  const form = new FormData();
-  for (const file of files) {
-    const path = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-    form.append("file", file, path);
+/** Makes a file input pick a folder. Every browser knows it, and React's types do not. */
+const PICKS_A_FOLDER = { webkitdirectory: "" };
+
+/** Files on their way into a project, each at the path it gets there. */
+type Upload = { path: string; file: File };
+
+/**
+ * A chosen folder as a project: what is in it, where it is in it. The folder's own name is left off,
+ * since the project is that folder, and so is its `.git`, which the runner keeps for itself.
+ */
+export function folderUploads(files: readonly File[]): Upload[] {
+  return files
+    .map((file) => ({
+      // A phone's browser that picks files all the same says no path.
+      path: file.webkitRelativePath.split("/").slice(1).join("/") || file.name,
+      file,
+    }))
+    .filter(({ path }) => path.split("/")[0] !== ".git");
+}
+
+/** What one request holds before the next begins: the api takes 128 MB, and a folder can be more. */
+const UPLOAD_BYTES = 32 * 1024 * 1024;
+
+/** The devcontainer goes in the last one: its command runs once it is there, and needs the others. */
+export function uploadBatches(uploads: readonly Upload[]): Upload[][] {
+  const batches: Upload[][] = [];
+  let size = Number.POSITIVE_INFINITY;
+  const isLast = ({ path }: Upload) => /^\.devcontainer(\/devcontainer)?\.json$/.test(path);
+  const ordered = [...uploads.filter((one) => !isLast(one)), ...uploads.filter(isLast)];
+  for (const upload of ordered) {
+    if (size + upload.file.size > UPLOAD_BYTES) {
+      batches.push([]);
+      size = 0;
+    }
+    batches.at(-1)?.push(upload);
+    size += upload.file.size;
   }
+  return batches;
+}
+
+/** Each file is one multipart part named `file`; its filename carries the path inside the project. */
+function uploadForm(uploads: readonly Upload[]): FormData {
+  const form = new FormData();
+  for (const { path, file } of uploads) form.append("file", file, path);
   return form;
 }
 
 export function NewProjectSection(props: { workspaceId: string; canRotateKey: boolean }) {
+  useLiveRunners(props.workspaceId);
   const queryClient = useQueryClient();
   const [source, setSource] = useState<Source>("empty");
   const [auth, setAuth] = useState<Auth>("none");
   const [connectionId, setConnectionId] = useState("");
   const [templateId, setTemplateId] = useState("");
-  const [files, setFiles] = useState<File[]>([]);
+  const [machineId, setMachineId] = useState("");
+  const [files, setFiles] = useState<Upload[]>([]);
+  const [folder, setFolder] = useState<Upload[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const invalidate = () =>
@@ -277,6 +369,12 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
   // The services this workspace is connected to (task 1.16): cloning through one is how a private
   // repository arrives without anybody pasting a token into Perch a second time.
   const connections = useQuery(connectionsQuery(props.workspaceId));
+  // The machines this person has connected themselves: a project goes on one when they say so, and to
+  // the workspace's runner otherwise (ADR-0205).
+  const me = useQuery(meQuery).data;
+  const machines = (useQuery(runnersQuery(props.workspaceId)).data ?? []).filter(
+    (one) => one.kind !== "hosted" && me !== undefined && one.owner_user_id === me.id,
+  );
   // The starter stacks (task 4.8): the same list for every workspace, so it is fetched once.
   const templates = useQuery(templatesQuery());
 
@@ -284,6 +382,7 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
     mutationFn: async (form: FormData) => {
       const name = String(form.get("name") ?? "").trim();
       const branch = String(form.get("branch") ?? "").trim();
+      const where = machineId ? { runner_id: machineId } : {};
       if (source === "clone") {
         const token = String(form.get("token") ?? "");
         const authBody =
@@ -302,6 +401,7 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
               repo_url: String(form.get("repo_url") ?? "").trim(),
               ...(branch ? { branch } : {}),
               ...(authBody ? { auth: authBody } : {}),
+              ...where,
             },
           }),
         );
@@ -314,6 +414,7 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
               name,
               template: templateId || (templates.data?.[0]?.id ?? ""),
               ...(branch ? { default_branch: branch } : {}),
+              ...where,
             },
           }),
         );
@@ -325,28 +426,35 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
             name,
             source,
             ...(source === "empty" && branch ? { default_branch: branch } : {}),
+            ...where,
           },
         }),
       );
-      if (source === "upload" && files.length > 0) {
+      const uploads = [...folder, ...files];
+      if (source === "upload" && uploads.length > 0) {
         await invalidate();
-        setNotice(t("projects.uploading", { count: files.length }));
-        await waitUntilReady(props.workspaceId, created.id);
-        unwrap(
-          await api.POST("/api/workspaces/{ws}/projects/{project}/files", {
-            params: { path: { ws: props.workspaceId, project: created.id } },
-            // openapi-fetch serializes the typed body; the wire format is multipart.
-            body: { file: [] },
-            bodySerializer: () => uploadForm(files),
-          }),
-        );
-        setNotice(t("projects.uploaded", { count: files.length }));
+        const uploading = t("projects.uploading", { count: uploads.length });
+        setNotice(uploading);
+        await waitUntilReady(props.workspaceId, created.id, (why) => setNotice(why ?? uploading));
+        setNotice(uploading);
+        for (const batch of uploadBatches(uploads)) {
+          unwrap(
+            await api.POST("/api/workspaces/{ws}/projects/{project}/files", {
+              params: { path: { ws: props.workspaceId, project: created.id } },
+              // openapi-fetch serializes the typed body; the wire format is multipart.
+              body: { file: [] },
+              bodySerializer: () => uploadForm(batch),
+            }),
+          );
+        }
+        setNotice(t("projects.uploaded", { count: uploads.length }));
       }
       return created;
     },
     onSuccess: async () => {
       setError(null);
       setFiles([]);
+      setFolder([]);
       await invalidate();
     },
     onError: (err) => {
@@ -362,7 +470,11 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
     create.mutate(new FormData(form), { onSuccess: () => form.reset() });
   }
   function onFiles(event: ChangeEvent<HTMLInputElement>) {
-    setFiles(Array.from(event.currentTarget.files ?? []));
+    const chosen = Array.from(event.currentTarget.files ?? []);
+    setFiles(chosen.map((file) => ({ path: file.name, file })));
+  }
+  function onFolder(event: ChangeEvent<HTMLInputElement>) {
+    setFolder(folderUploads(Array.from(event.currentTarget.files ?? [])));
   }
 
   const sources: Source[] = ["empty", "template", "clone", "upload"];
@@ -389,7 +501,12 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
                   name="source"
                   value={value}
                   checked={source === value}
-                  onChange={() => setSource(value)}
+                  onChange={() => {
+                    setSource(value);
+                    // The pickers come back empty, so nothing they no longer show is sent.
+                    setFiles([]);
+                    setFolder([]);
+                  }}
                 />
                 {t(`projects.source.${value}`)}
               </label>
@@ -472,6 +589,7 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
                 )}
               </Field>
             ) : null}
+            {auth === "connection" ? <Loaded query={connections}>{() => null}</Loaded> : null}
             {auth === "deploy_key" ? (
               <DeployKeyCard workspaceId={props.workspaceId} canRotate={props.canRotateKey} />
             ) : null}
@@ -502,17 +620,52 @@ export function NewProjectSection(props: { workspaceId: string; canRotateKey: bo
             )}
           </Field>
         ) : null}
+        {source === "template" ? <Loaded query={templates}>{() => null}</Loaded> : null}
         {source === "upload" ? (
-          <Field id="project-files" label={t("projects.files")} hint={t("projects.filesHint")}>
+          <>
+            <Field id="project-folder" label={t("projects.folder")} hint={t("projects.folderHint")}>
+              {(control) => (
+                <input
+                  {...control}
+                  type="file"
+                  name="folder"
+                  {...PICKS_A_FOLDER}
+                  onChange={onFolder}
+                  className="text-sm"
+                />
+              )}
+            </Field>
+            <Field id="project-files" label={t("projects.files")} hint={t("projects.filesHint")}>
+              {(control) => (
+                <input
+                  {...control}
+                  type="file"
+                  name="files"
+                  multiple
+                  onChange={onFiles}
+                  className="text-sm"
+                />
+              )}
+            </Field>
+          </>
+        ) : null}
+        {machines.length > 0 ? (
+          <Field id="project-runner" label={t("projects.runsOn")} hint={t("projects.runsOnHint")}>
             {(control) => (
-              <input
+              <select
                 {...control}
-                type="file"
-                name="files"
-                multiple
-                onChange={onFiles}
-                className="text-sm"
-              />
+                name="runner_id"
+                value={machineId}
+                onChange={(event) => setMachineId(event.currentTarget.value)}
+                className="min-h-row rounded border border-border bg-surface px-2 text-md"
+              >
+                <option value="">{t("projects.runsOnWorkspace")}</option>
+                {machines.map((one) => (
+                  <option key={one.id} value={one.id} disabled={!one.connected}>
+                    {one.connected ? one.name : t("projects.runsOnOffline", { name: one.name })}
+                  </option>
+                ))}
+              </select>
             )}
           </Field>
         ) : null}
@@ -548,7 +701,9 @@ function EnvCard(props: { workspaceId: string }) {
   const ready = projects.filter((one) => one.status === "ready");
   const [chosen, setChosen] = useState("");
   const projectId = chosen || (ready[0]?.id ?? "");
-  const vars = useQuery(projectEnvQuery(props.workspaceId, projectId)).data ?? [];
+  const vars = useQuery(projectEnvQuery(props.workspaceId, projectId));
+  const rows = vars.data ?? [];
+  const { ask, question } = useConfirm();
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -597,11 +752,13 @@ function EnvCard(props: { workspaceId: string }) {
           ))}
         </select>
       </div>
-      {vars.length === 0 ? (
-        <p className="text-sm text-fg-subtle">{t("env.empty")}</p>
+      {rows.length === 0 ? (
+        <Loaded query={vars}>
+          {() => <p className="text-sm text-fg-subtle">{t("env.empty")}</p>}
+        </Loaded>
       ) : (
         <ul aria-label={t("env.title")} className="flex flex-col gap-1">
-          {vars.map((one) => (
+          {rows.map((one) => (
             <li
               key={one.key}
               data-testid="env-var"
@@ -617,7 +774,14 @@ function EnvCard(props: { workspaceId: string }) {
                 className="ml-auto"
                 aria-label={t("env.remove", { key: one.key })}
                 disabled={write.isPending}
-                onClick={() => write.mutate({ vars: [], remove: [one.key] })}
+                onClick={() =>
+                  ask({
+                    title: t("env.removeTitle", { key: one.key }),
+                    words: t("env.removeWords"),
+                    action: t("projects.delete"),
+                    onConfirm: () => write.mutate({ vars: [], remove: [one.key] }),
+                  })
+                }
               >
                 {t("projects.delete")}
               </Button>
@@ -625,6 +789,7 @@ function EnvCard(props: { workspaceId: string }) {
           ))}
         </ul>
       )}
+      {question}
       <form
         aria-label={t("env.title")}
         className="flex flex-wrap items-end gap-2"

@@ -23,5 +23,11 @@ what a program loads as it starts are nobody's to set for everybody (ADR-0196).
 `withoutReservedEnv(env)` drops them. A provider added to `packages/gateway`, or an agent added to the
 runner, belongs on that list too; `apps/api/test/project-env-reserved.test.ts` holds them in step.
 
+A policy document is asked with `evaluateLayers(workspace, project, request)`: the workspace's first, then
+the project's, which can only refuse more. `mergePolicies` is for showing the two as one. `policyProblems`
+names what in a document nobody could be held to, before it is saved, and `bindChannels` puts the channels
+in place of their names, so that a rule outlives a rename (ADR-0227). `scanDiff` looks for secrets in what
+a unified diff adds.
+
 `redact`, `redactDeep` and `redactStream` take listed secrets out of what is about to be written down;
 the last is for text that arrives in pieces, and holds back only an end that could still be one.

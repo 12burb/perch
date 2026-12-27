@@ -277,15 +277,18 @@ describe("the model a session runs on", () => {
     expect((await on(bare, "acp")).status).toBe(201);
   }, 30_000);
 
-  test("a member's own project policy cannot let it back in", async () => {
+  test("a project's own policy cannot let it back in, and is an admin's to write", async () => {
     await workspacePolicy(
       `models: { allow: ["ollama/*"], projects: { ${payroll.key}: { deny: ["openai/*"] } } }`,
     );
-    const saved = await call(`/api/workspaces/${ws}/projects/${payroll.id}/policy`, mo, {
-      method: "PUT",
-      json: { yaml: `models: { allow: ["**"], projects: { ${payroll.key}: {} } }` },
-    });
-    expect(saved.status).toBe(200);
+    const projectPolicy = (who: Person, yaml: string) =>
+      call(`/api/workspaces/${ws}/projects/${payroll.id}/policy`, who, {
+        method: "PUT",
+        json: { yaml },
+      });
+    const wide = `models: { allow: ["**"], projects: { ${payroll.key}: {} } }`;
+    expect((await projectPolicy(mo, wide)).status).toBe(403);
+    expect((await projectPolicy(ada, wide)).status).toBe(200);
     expect((await call(sessionsOf(payroll.id), mo, { json: { model: CLOUD } })).status).toBe(451);
     // The dry run is the same question, so it has the same answer without the project being named twice.
     const dry = await call<{ allow: boolean; rule: string }>(
@@ -295,15 +298,9 @@ describe("the model a session runs on", () => {
     );
     expect(dry.body).toMatchObject({ allow: false, rule: `models.projects.${payroll.key}.deny` });
     // What it may do is ask for less.
-    await call(`/api/workspaces/${ws}/projects/${payroll.id}/policy`, mo, {
-      method: "PUT",
-      json: { yaml: 'models: { deny: ["ollama/llama*"] }' },
-    });
+    await projectPolicy(ada, 'models: { deny: ["ollama/llama*"] }');
     expect((await call(sessionsOf(payroll.id), mo, { json: { model: LOCAL } })).status).toBe(451);
-    await call(`/api/workspaces/${ws}/projects/${payroll.id}/policy`, mo, {
-      method: "PUT",
-      json: { yaml: "version: 1" },
-    });
+    await projectPolicy(ada, "version: 1");
   }, 30_000);
 
   test("a brain named beside a model has to be that model, and one of this workspace's", async () => {

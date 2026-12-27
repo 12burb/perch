@@ -40,19 +40,41 @@ export type TriggerEvent =
       provider: string;
       /** What the provider calls it, which is what `match:` narrows on. */
       event: string | null;
+      /** What it sent, for the bot to read: nothing here matches on it. */
+      payload?: Record<string, unknown> | undefined;
     };
 
 export type TriggerMatch = { on: BotTriggerKind; trigger: BotTrigger };
 
-/** A `<@handle>` in the text, or a bare `@handle` somebody typed without the composer. */
+/**
+ * A `<@handle>`, or a bare `@handle` somebody typed without the composer: at the start of a word, in
+ * quotes or Markdown's emphasis too. `@scope/package` is code and names nobody.
+ */
+const HANDLE =
+  /<@([a-z0-9._-]{1,64})>|(?<=^|[\s(*_"'])@([a-z0-9._-]{1,64})(?![a-z0-9._-]|\/[a-z0-9])/gi;
+/** The same with the quotes or the emphasis that is around nothing else. */
+const DRESSED = /(?<=^|[\s(])([*_]{1,3}|["'])(?:<@[a-z0-9._-]{1,64}>|@[a-z0-9._-]{1,64})\1/gi;
+
+/**
+ * The handles a text names, lower case and in order. A bare one at the end of a sentence has the full
+ * stop on it, and a handle may end in one too: it is read both ways.
+ */
+export function handlesIn(text: string): string[] {
+  return [...text.matchAll(HANDLE)].flatMap(([, picked, typed]) => {
+    if (picked) return [picked.toLowerCase()];
+    const whole = (typed ?? "").toLowerCase();
+    const bare = whole.replace(/[._-]+$/, "");
+    return bare === "" || bare === whole ? [whole] : [whole, bare];
+  });
+}
+
 export function names(text: string, handle: string): boolean {
-  const wanted = handle.toLowerCase();
-  const pattern = /<@([a-z0-9._-]{1,64})>|(?:^|[\s(])@([a-z0-9._-]{1,64})/gi;
-  for (const match of text.matchAll(pattern)) {
-    const named = (match[1] ?? match[2] ?? "").toLowerCase();
-    if (named === wanted) return true;
-  }
-  return false;
+  return handlesIn(text).includes(handle.toLowerCase());
+}
+
+/** What is said in a text once the handles are out of it. */
+export function withoutHandles(text: string): string {
+  return text.replace(DRESSED, " ").replace(HANDLE, " ").replace(/\s+/g, " ").trim();
 }
 
 /** The longest `regex: true` pattern a bot may carry. */
@@ -232,7 +254,14 @@ function fires(
 ): boolean {
   switch (trigger.on) {
     case "dm":
-      return isSaid(event) && (event.channelType === "dm" || event.channelType === "group");
+      // Said by a person: two bots in one group would answer each other's every word, the
+      // placeholder first. Naming a bot is how another one reaches it (spec §5.4: bot-to-bot DMs are
+      // off by default).
+      return (
+        isSaid(event) &&
+        event.authorType === "user" &&
+        (event.channelType === "dm" || event.channelType === "group")
+      );
     case "mention":
       return isSaid(event) && event.mentions.includes(bot.handle.toLowerCase());
     case "keyword":
@@ -250,9 +279,14 @@ function fires(
       // `match:` narrows to one provider, or to `provider:event` when a bot wants only one thing.
       const want = trigger.match?.trim().toLowerCase();
       if (!want) return true;
-      const [provider, named] = want.split(":");
+      // Only the first colon divides: Jira calls an event `jira:issue_updated`, and that by itself
+      // is as good as `jira:jira:issue_updated`.
+      const colon = want.indexOf(":");
+      const provider = colon === -1 ? want : want.slice(0, colon);
+      const named = colon === -1 ? "" : want.slice(colon + 1);
       if (provider && provider !== event.provider.toLowerCase()) return false;
-      return !named || named === (event.event ?? "").toLowerCase();
+      const said = (event.event ?? "").toLowerCase();
+      return !named || named === said || want === said;
     }
     default:
       return false;

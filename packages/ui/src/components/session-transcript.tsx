@@ -20,6 +20,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { t } from "../i18n/index.ts";
 import { cn } from "../utils.ts";
 import { Badge, Button } from "./primitives.tsx";
+import { ScrollText } from "./scroll-text.tsx";
 
 export type TranscriptDiff = {
   path: string;
@@ -57,7 +58,7 @@ export type TranscriptItem =
     }
   | { kind: "error"; id: string; message: string };
 
-export type SessionStatusKind = "idle" | "running" | "needs_you" | "error" | "ended";
+export type SessionStatusKind = "idle" | "running" | "needs_you" | "stopped" | "error" | "ended";
 
 function short(value: unknown, max = 96): string {
   let text: string;
@@ -124,16 +125,16 @@ export function ToolCard(props: {
         <div className="space-y-2 border-border border-t px-2 py-2">
           <div>
             <p className="text-fg-muted text-xs">{t("session.tool.args")}</p>
-            <pre className="max-h-48 overflow-auto rounded bg-raised p-2 font-mono text-xs">
+            <ScrollText className="max-h-48 rounded bg-raised p-2 font-mono text-xs">
               {pretty(item.args)}
-            </pre>
+            </ScrollText>
           </div>
           {item.output ? (
             <div>
               <p className="text-fg-muted text-xs">{t("session.tool.output")}</p>
-              <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-raised p-2 font-mono text-xs">
+              <ScrollText className="max-h-64 whitespace-pre-wrap rounded bg-raised p-2 font-mono text-xs">
                 {item.output}
-              </pre>
+              </ScrollText>
             </div>
           ) : null}
           {item.diff?.map((diff) => (
@@ -144,9 +145,9 @@ export function ToolCard(props: {
                 <span className="text-danger">-{diff.deletions}</span>
               </p>
               {diff.patch ? (
-                <pre className="max-h-64 overflow-auto rounded bg-raised p-2 font-mono text-xs">
+                <ScrollText className="max-h-64 rounded bg-raised p-2 font-mono text-xs">
                   {diff.patch}
-                </pre>
+                </ScrollText>
               ) : null}
             </div>
           ))}
@@ -179,9 +180,9 @@ export function PermissionPrompt(props: {
         <ShieldQuestion aria-hidden className="size-4" />
         {t("session.permission.title", { tool: item.tool })}
       </p>
-      <pre className="mt-1 max-h-40 overflow-auto rounded bg-raised p-2 font-mono text-xs">
+      <ScrollText className="mt-1 max-h-40 rounded bg-raised p-2 font-mono text-xs">
         {pretty(item.args)}
-      </pre>
+      </ScrollText>
       {answered ? (
         <p className="mt-2 text-fg-muted">
           {t(`session.permission.answered.${item.answer ?? "deny"}`)}
@@ -466,7 +467,7 @@ function ReplyText(props: { text: string; onApply?: (block: CodeBlock) => void }
                 </Button>
               ) : null}
             </div>
-            <pre className="max-h-64 overflow-auto px-2 py-1 font-mono text-xs">{part.code}</pre>
+            <ScrollText className="max-h-64 px-2 py-1 font-mono text-xs">{part.code}</ScrollText>
           </div>
         ),
       )}

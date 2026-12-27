@@ -11,7 +11,7 @@ Open a project, open the drawer (⌘J), choose **Deploy**.
 | Field | What it is |
 |---|---|
 | **Through** | The Vercel connection to deploy on. Its token is minted for the call and goes nowhere else. |
-| **Announce in** | The channel the card is posted to. A deploy nobody can see is not a deploy anyone can act on. |
+| **Announce in** | The channel the card is posted to: one you are in, that is not archived. A deploy nobody can see is not a deploy anyone can act on. |
 | **What for** | A preview, or production. |
 
 Perch asks the provider to build the project's repository at its current branch — a git-based
@@ -21,13 +21,22 @@ deploy, so the build runs where the provider's builds run and nothing is uploade
 
 There is no deployments table. The **card posted in the channel is the deploy**: it carries the
 provider, the deployment's id, the branch, where it got to, and the preview URL once there is one.
-The panel keeps asking the provider while the build runs and rewrites that same card, so the thread
-fills itself in — the message says *Building* when it is posted and *Ready* with the URL when the
-build finishes, without a second message under it.
+Perch asks the provider while the build runs and rewrites that same card, whether or not anybody has the
+panel open, so the thread fills itself in — the message says *Building* when it is posted and *Ready*
+with the URL when the build finishes, without a second message under it.
+
+It asks every five seconds at first and once a minute later, for three hours at most, on the connection
+the deploy was made on. It stops when the card is deleted, when that connection is removed, and when
+whoever deployed is not in the workspace any more. A restart of Perch does not end it. The panel keeps
+the last deploy of each project while the tab of your browser is open, with **Check again** on it.
 
 That means scrolling back to a deploy from last week shows what happened, not what somebody hoped
 would happen. It also means a deploy is discussed where everything else is: in the thread under its
 own card.
+
+The card is changed by its own deploy and by nothing else. It knows its project and the connection it
+went through, and **Check again** asks that connection: whoever can see the card and use the connection
+may. A card from before it knew that is asked about through a connection of the whole workspace's.
 
 ### Requirements
 
@@ -61,6 +70,10 @@ db:
 ```
 
 So the next provider whose MCP server can list tables needs a YAML file, not a release.
+
+What the provider would not do is an error with its own words (`502`): a mistyped table is not a table with
+no rows, and a project the token may not read is not one with no tables. **No rows.** is said only when
+the statement ran. A `NULL` is shown as such, apart from an empty string, and `json` as `json`.
 
 ### Read-only by default
 
@@ -111,12 +124,21 @@ in read-only mode" is a promise somebody else made.
 
 | Action | owner | admin | member |
 |---|---|---|---|
-| Deploy a project | ✅ | ✅ | ❌ |
+| Deploy a project | ✅ | ✅ | ❌, unless the [policy](./policy.md) says so |
 | Check where a deploy got to | ✅ | ✅ | ✅ |
 | Browse a connection's database | ✅ | ✅ | ✅ |
 
-A member can see a deploy's card like anyone else in the channel; pressing the button is a project
-write, which is an admin's.
+A member can see a deploy's card like anyone else in the channel. Who may press the button is the
+workspace's policy to say, for previews and for production each:
+
+```yaml
+deploys:
+  preview: members      # admins, unless it says members
+  production: admins    # the default
+```
+
+A project's own policy can take it back from members, and cannot give it to them. A refusal is a `451`
+with the rule (`deploys.production`), and an audit line; the panel says it before anybody presses.
 
 ## Not here yet
 

@@ -5,6 +5,7 @@
  */
 import { existsSync } from "node:fs";
 import { OpenAPIHono } from "@hono/zod-openapi";
+import type { Context } from "hono";
 import { serveStatic } from "hono/bun";
 import { secureHeaders } from "hono/secure-headers";
 import { requireLiveCredential } from "./auth/credential.ts";
@@ -17,8 +18,10 @@ import {
   withResolvedClient,
 } from "./auth/edge.ts";
 import { authenticate, requireUser } from "./auth/middleware.ts";
+import { bodyLimit } from "./body-limit.ts";
+import { shapeAndText } from "./boundary.ts";
 import { API_VERSION, type AppEnv, type Deps, SUPPORTED_API_VERSIONS } from "./context.ts";
-import { errorHandler, fromZodError, PerchError } from "./errors.ts";
+import { errorHandler, PerchError } from "./errors.ts";
 import { requestLogger } from "./logging.ts";
 import { registerAdmin } from "./routes/admin.ts";
 import { registerAgents } from "./routes/agents.ts";
@@ -39,9 +42,10 @@ import { registerMcpServers } from "./routes/mcp-servers.ts";
 import { registerMe } from "./routes/me.ts";
 import { registerMergeQueue } from "./routes/merge-queue.ts";
 import { registerMessages } from "./routes/messages.ts";
+import { registerOutboundWebhooks } from "./routes/outbound-webhooks.ts";
 import { registerPlanning } from "./routes/planning.ts";
 import { registerPolicy } from "./routes/policy.ts";
-import { isPreviewRequest, registerPreview } from "./routes/preview.ts";
+import { isPreviewRequest, registerHostPreviews, registerMovedPreviews } from "./routes/preview.ts";
 import { registerPreviews } from "./routes/previews.ts";
 import { registerProjectEnv } from "./routes/project-env.ts";
 import { registerProjectFs } from "./routes/project-fs.ts";
@@ -81,16 +85,18 @@ export type AppOptions = {
   runnerChannel?: RunnerChannel;
 };
 
+/**
+ * What somebody nobody knows may send: a sign-in, a setup, a token to look at. A body is held in
+ * memory before anything looks at it, so past this it takes a signed-in caller, or a bot's token.
+ */
+const MAX_ANONYMOUS_BYTES = 1024 * 1024;
+
+const anonymousLimit = bodyLimit(MAX_ANONYMOUS_BYTES, () =>
+  PerchError.validation("that body is larger than a caller who is not signed in may send"),
+);
+
 export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<AppEnv> {
-  const app = new OpenAPIHono<AppEnv>({
-    defaultHook: (result, c) => {
-      if (!result.success) {
-        const requestId = c.get("requestId") ?? "unknown";
-        const error = fromZodError(result.error, "request");
-        return c.json(error.toBody(requestId), 422);
-      }
-    },
-  });
+  const app = new OpenAPIHono<AppEnv>({ defaultHook: shapeAndText });
 
   app.use("*", requestLogger(deps.log));
   // The edge (ADR-0172): a Host this instance answers to (against DNS rebinding), and the client's
@@ -103,6 +109,9 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
   app.use("*", (c, next) =>
     isPreviewRequest(c.req.header("host"), deps.env.previewDomain) ? next() : headers(c, next),
   );
+  // Wildcard mode is decided on the Host header, so the preview proxy stands before every route of
+  // Perch's own: on a preview hostname, "/" is the dev server's, and "/api/auth" is too (spec §5.6).
+  registerHostPreviews(app, deps, options.ws);
   app.use("/api/*", async (c, next) => {
     const requested = c.req.header("perch-version");
     if (requested && !SUPPORTED_API_VERSIONS.includes(requested)) {
@@ -117,16 +126,23 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
   app.onError(errorHandler);
   app.notFound((c) => {
     const error = PerchError.notFound("route", { path: c.req.path });
+    c.header("cache-control", "no-cache");
     return c.json(error.toBody(c.get("requestId") ?? "unknown"), 404);
   });
 
-  // Nobody signs up before the setup wizard has created the admin (ADR-0057).
-  app.post("/api/auth/sign-up/*", async (_c, next) => {
-    if (!(await isSetupComplete(deps.db.db))) {
-      throw PerchError.forbidden("complete setup before signing up", { reason: "setup_required" });
-    }
-    await next();
-  });
+  // Nobody has an account before the setup wizard has created the admin (ADR-0057), by whichever
+  // road: signing in through the provider makes one as signing up does.
+  for (const road of ["sign-up", "sign-in", "callback"]) {
+    app.on(["GET", "POST"], `/api/auth/${road}/*`, async (_c, next) => {
+      if (!(await isSetupComplete(deps.db.db))) {
+        throw PerchError.forbidden("complete setup before signing up", {
+          reason: "setup_required",
+        });
+      }
+      await next();
+    });
+  }
+  app.use("/api/auth/*", anonymousLimit);
   // better-auth owns /api/auth/* (spec §7.1); everything else resolves the caller first.
   // Its per-address limits see the address resolved at the edge, not a header a caller wrote.
   app.on(["GET", "POST"], "/api/auth/*", (c) => deps.auth.handler(withResolvedClient(c)));
@@ -136,14 +152,17 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
     app.get("/api/runner", options.runnerChannel.handler);
     app.get("/api/runner/stream/:token", options.runnerChannel.streamHandler);
   }
-  // Wildcard mode is decided on the Host header, so the preview proxy is mounted before the api's
-  // own routes: on a preview hostname, "/" is the dev server's, not Perch's (spec §5.6). Path mode
-  // has a listener of its own (preview-app.ts); this one only points the way there.
-  registerPreview(app, deps, options.ws);
+  // Path mode has a listener of its own (preview-app.ts); this one only points the way there.
+  registerMovedPreviews(app, deps);
   app.use("/api/*", authenticate(deps));
   // A write the session cookie authenticates comes from Perch's own pages (ADR-0172): a same-site
   // preview's requests carry the cookie too, and Origin is what tells them apart.
   app.use("/api/*", crossOriginWrites(deps.env));
+
+  // A bot's token is looked at by the Bot API itself, before it reads anything.
+  app.use("/api/*", (c, next) =>
+    c.get("user") || c.req.path.startsWith("/api/bot/") ? next() : anonymousLimit(c, next),
+  );
 
   if (options.ws) {
     // Upgrades need a signed-in user (cookie or bearer); the §7.8 forbidden body is returned otherwise.
@@ -203,6 +222,7 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
   registerRepoIndex(app, deps);
   registerSpecBots(app, deps);
   registerWebhooks(app, deps);
+  registerOutboundWebhooks(app, deps);
   registerPush(app, deps);
   registerSearch(app, deps);
 
@@ -232,15 +252,19 @@ export function createApp(deps: Deps, options: AppOptions = {}): OpenAPIHono<App
   // The web app answers everything that is not an api, preview, hook, MCP, or gateway path.
   const webDist = options.webDist;
   if (webDist && existsSync(webDist)) {
-    const files = serveStatic({ root: webDist });
-    const index = serveStatic({ root: webDist, path: "index.html" });
+    const onFound = (_path: string, c: Context) => c.header("cache-control", cacheOf(c.req.path));
+    const files = serveStatic({ root: webDist, onFound });
+    const index = serveStatic({ root: webDist, path: "index.html", onFound });
     app.use("/*", (c, next) => (isReservedPath(c.req.path) ? next() : files(c, next)));
-    app.get("/*", (c, next) => (isReservedPath(c.req.path) ? next() : index(c, next)));
+    app.get("/*", (c, next) => (isWebPage(c.req.path) ? index(c, next) : next()));
   } else if (options.webAssets?.["/index.html"]) {
     const assets = options.webAssets;
-    app.get("/*", (c, next) =>
-      isReservedPath(c.req.path) ? next() : serveEmbedded(assets, c.req.path),
-    );
+    app.get("/*", (c, next) => {
+      const { path } = c.req;
+      const file = assets[path] ?? (isWebPage(path) ? assets["/index.html"] : undefined);
+      if (!file || isReservedPath(path)) return next();
+      return new Response(Bun.file(file), { headers: { "cache-control": cacheOf(path) } });
+    });
   }
 
   return app;
@@ -251,15 +275,18 @@ export function isReservedPath(path: string): boolean {
   return /^\/(api|p|hooks|mcp|v1)(\/|$)/.test(path);
 }
 
-/** Serves an embedded asset map with the SPA fallback; hashed assets are immutable, index.html is not. */
-export function serveEmbedded(assets: Record<string, string>, path: string): Response {
-  const hit = assets[path];
-  const file = hit ?? assets["/index.html"];
-  if (!file) return new Response("not found", { status: 404 });
-  const headers = new Headers();
-  headers.set(
-    "cache-control",
-    hit && path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
-  );
-  return new Response(Bun.file(file), { headers });
+/** Where the build puts what it names by its content. */
+const HASHED = /^\/assets\//;
+
+/**
+ * A path the web app has a page for: every one the api does not own, but for the hashed assets. One of
+ * those that is not there is from another build, and a page in its place is a script that does not parse.
+ */
+function isWebPage(path: string): boolean {
+  return !isReservedPath(path) && !HASHED.test(path);
+}
+
+/** A hashed asset never changes under its name; everything else is asked for again on every load. */
+function cacheOf(path: string): string {
+  return HASHED.test(path) ? "public, max-age=31536000, immutable" : "no-cache";
 }

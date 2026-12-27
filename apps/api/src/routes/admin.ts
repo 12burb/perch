@@ -7,6 +7,7 @@
  */
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import { AUDIT_ACTOR_TYPES } from "@perch/db";
+import { actorOf } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import { type Caller, tokenGate } from "../auth/token-gate.ts";
 import type { AppEnv, Deps } from "../context.ts";
@@ -130,7 +131,8 @@ const auditRowSchema = z
   .object({
     id: z.uuid(),
     ts: z.string(),
-    workspace_id: z.uuid(),
+    /** Null for what belongs to the instance: a setting, a backup, an api token for every workspace. */
+    workspace_id: z.uuid().nullable(),
     actor_type: z.enum(AUDIT_ACTOR_TYPES),
     actor_id: z.uuid().nullable(),
     action: z.string(),
@@ -209,7 +211,7 @@ export function registerAdmin(app: OpenAPIHono<AppEnv>, deps: Deps): void {
 
   app.openapi(takeRoute, async (c) => {
     await guard(c);
-    const backup = await deps.backups.create();
+    const backup = await deps.backups.create({ by: actorOf(c) });
     return c.json(view(backup), 201);
   });
 
@@ -230,7 +232,7 @@ export function registerAdmin(app: OpenAPIHono<AppEnv>, deps: Deps): void {
 
   app.openapi(patchSettingsRoute, async (c) => {
     await guard(c);
-    await deps.audit.setRetentionDays(c.req.valid("json").audit_retention_days);
+    await deps.audit.setRetentionDays(c.req.valid("json").audit_retention_days, actorOf(c));
     return c.json(await settings(), 200);
   });
 

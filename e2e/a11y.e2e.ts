@@ -79,6 +79,24 @@ export const SCREENS: Screen[] = [
     },
   },
   {
+    route: "forgot-password.tsx",
+    path: "/forgot-password",
+    signedOut: true,
+    settled: async (page) => {
+      await expect(page.getByLabel("Email")).toBeVisible({ timeout: 30_000 });
+    },
+  },
+  {
+    route: "reset-password.tsx",
+    path: "/reset-password?token=abc",
+    signedOut: true,
+    settled: async (page) => {
+      await expect(page.getByLabel("New password", { exact: true })).toBeVisible({
+        timeout: 30_000,
+      });
+    },
+  },
+  {
     route: "invite.$token.tsx",
     path: "/invite/not-a-real-token",
     signedOut: true,

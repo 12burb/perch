@@ -1,11 +1,19 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  ToolListChangedNotificationSchema,
+} from "@modelcontextprotocol/sdk/types.js";
+import { type Connection, schema } from "@perch/db";
 import { createInProcessRunner } from "@perch/runner";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { upsertGrant } from "../src/repos/connections.ts";
 import { type RunningServer, serve } from "../src/server.ts";
@@ -38,33 +46,53 @@ const PAT = "github_pat_11ABCDE0000gateway0000wxyz";
 
 /** Every authorization header the stand-in was shown, so the test can prove what went out. */
 const seen: { path: string; auth: string | null }[] = [];
+/** What was in the requests it answered. */
+const seenBodies: string[] = [];
 /** The tools the stand-in was actually asked to run. */
 const called: string[] = [];
 
-/** The provider's MCP server: two tools, one of which the allow-list will take away. */
+/** The provider's MCP server: two tools on a page each, one of which the allow-list takes away. */
 function upstreamServer(): Server {
   const server = new Server({ name: "stand-in", version: "1" }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [
-      {
-        name: "list_issues",
-        description: "Issues on a repository",
-        inputSchema: { type: "object" as const, properties: { repo: { type: "string" } } },
-      },
-      {
-        name: "create_issue",
-        description: "Open an issue",
-        inputSchema: { type: "object" as const, properties: { title: { type: "string" } } },
-      },
-    ],
-  }));
+  server.setRequestHandler(ListToolsRequestSchema, async (request) =>
+    request.params?.cursor === "2"
+      ? {
+          tools: [
+            {
+              name: "create_issue",
+              description: "Open an issue",
+              inputSchema: { type: "object" as const, properties: { title: { type: "string" } } },
+            },
+          ],
+        }
+      : {
+          tools: [
+            {
+              name: "list_issues",
+              description: "Issues on a repository",
+              inputSchema: { type: "object" as const, properties: { repo: { type: "string" } } },
+            },
+          ],
+          nextCursor: "2",
+        },
+  );
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     called.push(request.params.name);
+    if (request.params.name === "delete_repo") {
+      return { isError: true, content: [{ type: "text" as const, text: "you may not" }] };
+    }
+    if (request.params.name === "migrate") await Bun.sleep(60_000);
     const repo = String(request.params.arguments?.repo ?? "?");
     return { content: [{ type: "text" as const, text: `#1 flaky test in ${repo}` }] };
   });
   return server;
 }
+
+/** Whether the provider is there at all, and whether it still takes the key. */
+let upstreamStatus = 200;
+
+/** Who the next connection to Vercel says it speaks as. */
+let accountName = "";
 
 /** The gateway tokens the runner was handed, in the order sessions were opened there. */
 const handed: string[] = [];
@@ -82,7 +110,10 @@ beforeAll(async () => {
         if (auth !== `Bearer ${PAT}`) return Response.json({ message: "no" }, { status: 401 });
         return Response.json({ login: "octocat" });
       }
+      if (url.pathname === "/v2/user") return Response.json({ user: { username: accountName } });
       if (url.pathname !== "/mcp") return Response.json({ message: "no" }, { status: 404 });
+      if (upstreamStatus !== 200) return new Response("not now", { status: upstreamStatus });
+      seenBodies.push(await request.clone().text());
       // The credential the gateway attaches: anything else gets nothing.
       if (auth !== `Bearer ${PAT}`) {
         return Response.json({ message: "Bad credentials" }, { status: 401 });
@@ -210,6 +241,14 @@ async function auditRows(cookie: string, ws: string): Promise<AuditBody["rows"]>
   return res.body.rows;
 }
 
+/** The grants written for one subject, whatever they are on. */
+function grantsOf(subjectId: string) {
+  return booted.db.db
+    .select({ id: schema.connectionGrants.id })
+    .from(schema.connectionGrants)
+    .where(eq(schema.connectionGrants.subjectId, subjectId));
+}
+
 /** The tool names in a `tools/list` answer. */
 function toolNames(json: Record<string, unknown> | null): string[] {
   const result = json?.result as { tools?: { name: string }[] } | undefined;
@@ -248,6 +287,27 @@ describe("the MCP gateway (task 1.17)", () => {
   let gatewayToken = "";
   let sessionId = "";
   let userId = "";
+
+  /** A session of somebody's, as a row: what its token stands on. */
+  const sessionOf = async (user: string, workspaceId = ws): Promise<string> => {
+    const [project] = await booted.db.db
+      .select({ id: schema.projects.id })
+      .from(schema.projects)
+      .where(eq(schema.projects.workspaceId, workspaceId))
+      .limit(1);
+    const [row] = await booted.db.db
+      .insert(schema.codingSessions)
+      .values({
+        workspaceId,
+        projectId: project?.id ?? "",
+        userId: user,
+        engine: "acp",
+        modelProvider: "fake",
+        modelId: "default",
+      })
+      .returning();
+    return row?.id ?? "";
+  };
 
   /** A gateway token as Perch mints one for a session. */
   const sessionToken = async (user = userId, session = sessionId) => ({
@@ -435,7 +495,7 @@ describe("the MCP gateway (task 1.17)", () => {
       },
     })) as { status: number; body: { id: string } };
     expect(shared.status).toBe(201);
-    const patSession = crypto.randomUUID();
+    const patSession = await sessionOf(patId);
     await upsertGrant(booted.db.db, {
       connectionId: shared.body.id,
       subjectType: "session",
@@ -456,6 +516,297 @@ describe("the MCP gateway (task 1.17)", () => {
     });
     expect(removed.status).toBe(204);
     expect((await rpc(url, token, list)).status).toBe(401);
+  }, 30_000);
+
+  test("an open session is told of a connection put in another's place, and gets a new bearer in time", async () => {
+    const owner = await signUp("Ida", "ida-mcp@perch.test");
+    const me = ((await call("/api/me", owner.cookie)) as { body: { id: string } }).body.id;
+    const nest = (
+      (await call("/api/workspaces", owner.cookie, {
+        method: "POST",
+        json: { name: "Swapping Nest" },
+      })) as { body: { id: string } }
+    ).body.id;
+    const connect = async () =>
+      (
+        (await call(`/api/workspaces/${nest}/connections`, owner.cookie, {
+          method: "POST",
+          json: {
+            kind: "token",
+            provider: "github",
+            token: PAT,
+            api_base: upstreamUrl,
+            mcp_url: `${upstreamUrl}/mcp`,
+          },
+        })) as { body: { id: string } }
+      ).body.id;
+    const first = await connect();
+    const project = await readyProject(owner.cookie, nest, "Swapping");
+    const { id } = (
+      (await call(`/api/workspaces/${nest}/projects/${project}/sessions`, owner.cookie, {
+        method: "POST",
+        json: { engine: "acp", model: { provider: "fake", model_id: "default" }, prompt: "hello" },
+      })) as { body: SessionBody }
+    ).body;
+    await untilStatus(owner.cookie, id, "idle");
+    /** One more turn: the bearers the runner was handed with it. */
+    const told = async (): Promise<string[]> => {
+      const before = handed.length;
+      const sent = await call(`/api/sessions/${id}/turns`, owner.cookie, {
+        method: "POST",
+        json: { text: "tools?" },
+      });
+      expect(sent.status).toBeLessThan(300);
+      await untilStatus(owner.cookie, id, "idle");
+      return handed.slice(before);
+    };
+    const issues = async () =>
+      (await transcript(owner.cookie, id)).split("mcp github issues: #1 flaky test").length - 1;
+    expect(await told()).toEqual([]);
+    expect(await issues()).toBe(1);
+
+    await call(`/api/workspaces/${nest}/connections/${first}`, owner.cookie, { method: "DELETE" });
+    await upsertGrant(booted.db.db, {
+      connectionId: await connect(),
+      subjectType: "session",
+      subjectId: id,
+      allowedTools: null,
+      requiresPermission: null,
+      channels: null,
+      obo: true,
+      grantedBy: me,
+    });
+    expect(await told()).toHaveLength(1);
+    expect(await issues()).toBe(2);
+    expect(await told()).toEqual([]);
+
+    try {
+      // A bearer lasts twelve hours, and a session that is worked in may last longer.
+      setSystemTime(new Date(Date.now() + 7 * 60 * 60_000));
+      expect(await told()).toHaveLength(1);
+    } finally {
+      setSystemTime();
+    }
+  }, 60_000);
+
+  test("what became of a call is in the audit log, and the caller is told which it was", async () => {
+    const { token } = await sessionToken();
+    await upsertGrant(booted.db.db, {
+      connectionId,
+      subjectType: "session",
+      subjectId: sessionId,
+      allowedTools: null,
+      requiresPermission: null,
+      channels: null,
+      obo: true,
+      grantedBy: userId,
+    });
+    const tool = async (name: string) =>
+      JSON.stringify(
+        (await rpc(gatewayUrl, token, { method: "tools/call", params: { name, arguments: {} } }))
+          .json,
+      );
+    const outcomes = async (name: string) =>
+      (await auditRows(cookie, ws))
+        .filter((row) => row.details.tool === name)
+        .map((row) => row.details.outcome);
+
+    // The provider's own no is an answer: it reaches the caller as it came.
+    expect(await tool("delete_repo")).toContain("you may not");
+    expect(await outcomes("delete_repo")).toEqual(["refused"]);
+
+    try {
+      upstreamStatus = 502;
+      expect(await tool("while_down")).toContain("GitHub could not be reached");
+      upstreamStatus = 401;
+      expect(await tool("key_rotated")).toContain("connected again in Settings, Connections");
+      // A list says so too.
+      const listed = await rpc(gatewayUrl, token, { method: "tools/list", params: {} });
+      expect(JSON.stringify(listed.json)).toContain("GitHub does not accept");
+    } finally {
+      upstreamStatus = 200;
+    }
+    expect(await outcomes("while_down")).toEqual(["unreachable"]);
+    expect(await outcomes("key_rotated")).toEqual(["refused"]);
+  }, 30_000);
+
+  test("a call that takes longer than it may is cancelled at the provider, and said to be", async () => {
+    const impatient = new McpGateway({
+      db: booted.db.db,
+      bus: booted.bus,
+      log: booted.log,
+      connections: booted.connections,
+      secret: booted.env.sessionSecret,
+      publicUrl: base,
+      callMs: 200,
+    });
+    const connection = await booted.connections.connectionFor(ws, userId, connectionId);
+    if (!connection) throw new Error("the connection is gone");
+    const failed = await impatient
+      .call({
+        connection,
+        allowList: null,
+        tool: "migrate",
+        args: {},
+        by: { actor: { type: "user", id: userId }, meta: {} },
+        callerId: userId,
+      })
+      .catch((error: unknown) => error);
+    expect(failed).toMatchObject({ code: "upstream_failed", status: 504 });
+    expect(String(failed)).toContain("may have been done all the same");
+    const rows = await auditRows(cookie, ws);
+    expect(rows.find((row) => row.details.tool === "migrate")?.details.outcome).toBe("timed_out");
+    const stop = Date.now() + 5_000;
+    while (!seenBodies.some((body) => body.includes("notifications/cancelled"))) {
+      if (Date.now() > stop) throw new Error("the provider was never told");
+      await Bun.sleep(20);
+    }
+  }, 60_000);
+
+  test("a client that listens is told of a change, asks for nothing meanwhile, and stops with the session", async () => {
+    const mine = await sessionOf(userId);
+    const grant = {
+      connectionId,
+      subjectType: "session" as const,
+      subjectId: mine,
+      allowedTools: ["list_issues"],
+      requiresPermission: null,
+      channels: null,
+      obo: true,
+      grantedBy: userId,
+    };
+    await upsertGrant(booted.db.db, grant);
+    const { token } = await sessionToken(userId, mine);
+    const gets: number[] = [];
+    let changes = 0;
+    const client = new Client({ name: "an-agent", version: "1" }, { capabilities: {} });
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+      changes += 1;
+    });
+    const listening = booted.mcpListeners.size;
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(gatewayUrl), {
+        requestInit: { headers: { authorization: `Bearer ${token}` } },
+        fetch: async (input, init) => {
+          const res = await fetch(input, init);
+          if (init?.method === "GET") gets.push(res.status);
+          return res;
+        },
+      }),
+    );
+    try {
+      // A client whose stream is ended opens another a second later, and Bun ends one that has been
+      // quiet for ten.
+      await Bun.sleep(13_000);
+      expect(gets).toEqual([200]);
+      expect(booted.mcpListeners.size).toBe(listening + 1);
+      expect((await client.listTools()).tools.map((one) => one.name)).toEqual(["list_issues"]);
+
+      await booted.connections.grant({
+        connection: (await booted.connections.connectionFor(
+          ws,
+          userId,
+          connectionId,
+        )) as Connection,
+        subjectType: "session",
+        subjectId: mine,
+        allowedTools: ["create_issue"],
+        grantedBy: userId,
+        shared: false,
+        by: { actor: { type: "user", id: userId }, meta: {} },
+      });
+      const stop = Date.now() + 5_000;
+      while (changes === 0) {
+        if (Date.now() > stop) throw new Error("the client was never told");
+        await Bun.sleep(20);
+      }
+      expect((await client.listTools()).tools.map((one) => one.name)).toEqual(["create_issue"]);
+      expect(gets).toEqual([200]);
+
+      const row = await booted.sessions.get(mine);
+      if (!row) throw new Error("the session is gone");
+      await booted.sessions.finish(row);
+      expect(booted.mcpListeners.size).toBe(listening);
+      // Its token is over, and so is what it was granted.
+      const list = { method: "tools/list", params: {} };
+      expect((await rpc(gatewayUrl, token, list)).status).toBe(401);
+      expect(await grantsOf(mine)).toEqual([]);
+    } finally {
+      await client.close();
+    }
+  }, 60_000);
+
+  test("grants of sessions that are over, or gone, are cleared at start, and of no others", async () => {
+    const open = await sessionOf(userId);
+    const ended = await sessionOf(userId);
+    await booted.db.db
+      .update(schema.codingSessions)
+      .set({ status: "ended" })
+      .where(eq(schema.codingSessions.id, ended));
+    const missing = crypto.randomUUID();
+    const bot = crypto.randomUUID();
+    for (const [subjectType, subjectId] of [
+      ["session", open],
+      ["session", ended],
+      ["session", missing],
+      ["bot", bot],
+    ] as const) {
+      await upsertGrant(booted.db.db, {
+        connectionId,
+        subjectType,
+        subjectId,
+        allowedTools: null,
+        requiresPermission: null,
+        channels: null,
+        obo: true,
+        grantedBy: userId,
+      });
+    }
+    await booted.mcp.forgetEndedSessions();
+    expect(await grantsOf(ended)).toEqual([]);
+    expect(await grantsOf(missing)).toEqual([]);
+    expect(await grantsOf(open)).toHaveLength(1);
+    expect(await grantsOf(bot)).toHaveLength(1);
+    // A token for a session nobody knows is worth nothing either.
+    const { token } = await sessionToken(userId, missing);
+    expect((await rpc(gatewayUrl, token, { method: "tools/list", params: {} })).status).toBe(401);
+  }, 30_000);
+
+  test("two connections to one provider have a name each, which they keep", async () => {
+    const mine = await sessionOf(userId);
+    const connect = async (account: string) => {
+      accountName = account;
+      const made = (await call(`/api/workspaces/${ws}/connections`, cookie, {
+        method: "POST",
+        json: {
+          kind: "token",
+          provider: "vercel",
+          token: PAT,
+          api_base: upstreamUrl,
+          mcp_url: `${upstreamUrl}/mcp`,
+        },
+      })) as { status: number; body: { id: string } };
+      expect(made.status).toBe(201);
+      return made.body.id;
+    };
+    const named = async () => {
+      await booted.mcp.grantSession({ workspaceId: ws, userId, sessionId: mine });
+      const servers = await booted.mcp.serversFor({ workspaceId: ws, userId, sessionId: mine });
+      return new Map(
+        servers.map((one) => ["url" in one ? (one.url.split("/").at(-1) ?? "") : "", one.name]),
+      );
+    };
+    const work = await connect("Acme Robin");
+    expect((await named()).get(work)).toBe("vercel");
+    const home = await connect("robin@home");
+    const again = await connect("robin@home");
+    const names = await named();
+    expect(names.get(work)).toBe("vercel");
+    expect(names.get(home)).toBe("vercel-robin-home");
+    expect(names.get(again)).toBe("vercel-robin-home-2");
+    // The first one goes: its name does not come to mean another account.
+    await call(`/api/workspaces/${ws}/connections/${work}`, cookie, { method: "DELETE" });
+    expect((await named()).get(home)).toBe("vercel-robin-home");
   }, 30_000);
 
   test("no token, no gateway", async () => {

@@ -56,9 +56,9 @@ function https(url: string): boolean {
  * one where they are not, because the provider's private key never reaches Perch (task 3.25).
  */
 async function keysFor(
-  kind: Manifest["webhook_signature"],
+  manifest: Pick<Manifest, "webhook_signature" | "webhook">,
 ): Promise<{ sign: string; verify: string; other: string }> {
-  if (kind === "ed25519") {
+  if (manifest.webhook_signature === "ed25519") {
     const provider = await ed25519Keypair();
     const somebodyElse = await ed25519Keypair();
     return {
@@ -66,6 +66,11 @@ async function keysFor(
       verify: provider.publicKey,
       other: somebodyElse.publicKey,
     };
+  }
+  if (manifest.webhook.secret_encoding === "base64") {
+    const { secret_prefix: prefix } = manifest.webhook;
+    const secret = `${prefix}${btoa("a secret only the provider has")}`;
+    return { sign: secret, verify: secret, other: `${prefix}${btoa("somebody else's secret")}` };
   }
   const secret = "whsec_a_secret_only_the_provider_has";
   return { sign: secret, verify: secret, other: `${secret}-else` };
@@ -84,7 +89,7 @@ async function checkWebhook(manifest: Manifest): Promise<Finding[]> {
       },
     ];
   }
-  const keys = await keysFor(manifest.webhook_signature);
+  const keys = await keysFor(manifest);
   const body = '{"hello":"there"}';
   const at = new Date();
   const headers = new Headers({
@@ -206,8 +211,8 @@ export async function checkManifest(source: string, id?: string): Promise<Manife
     }
   }
   // The paste lane is always available (§3.5), so a manifest that offers it should say how to
-  // check a pasted token. `/` is the schema's default, which means nobody said: hitting a
-  // provider's root proves the network works and nothing about the token.
+  // check a pasted token. `/` is no answer to that either: hitting a provider's root proves the
+  // network works and nothing about the token.
   if (manifest.auth.includes("token") && (!manifest.test_path || manifest.test_path === "/")) {
     findings.push({
       level: "warning",
@@ -229,11 +234,13 @@ export async function checkManifest(source: string, id?: string): Promise<Manife
       message: "the mcp_oauth lane needs the MCP server it authenticates to",
     });
   }
-  if (manifest.webhook_signature !== "none" && !manifest.webhook.id_header) {
+  const { id_header: idHeader, id_path: idPath } = manifest.webhook;
+  if (manifest.webhook_signature !== "none" && !idHeader && !idPath) {
     findings.push({
       level: "warning",
       field: "webhook.id_header",
-      message: "no header carries a delivery id, so the same delivery twice is two cards",
+      message:
+        "nothing says where a delivery's id is, so one sent again is recognised only when its body is the same",
     });
   }
   findings.push(...(await checkWebhook(manifest)));
@@ -247,6 +254,16 @@ export async function checkManifest(source: string, id?: string): Promise<Manife
       field: "git_hosts",
       message:
         "none named, so a connection made with this cannot clone, push or open pull requests; a git host needs them",
+    });
+  }
+  if (
+    manifest.mcp_url &&
+    manifest.token_header.toLowerCase() !== "authorization" &&
+    manifest.mcp_token_header.toLowerCase() === "authorization"
+  ) {
+    notes.push({
+      field: "mcp_token_header",
+      message: `not named, so the MCP server is sent the token as Authorization: Bearer, not in ${manifest.token_header}; name it if that server wants it there too`,
     });
   }
 

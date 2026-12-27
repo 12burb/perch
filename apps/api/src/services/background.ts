@@ -20,10 +20,11 @@ import type { Logger } from "pino";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import { getChannel } from "../repos/channels.ts";
-import { getMessage, insertMessage, updateMessageBlocks } from "../repos/messages.ts";
+import { getMessage } from "../repos/messages.ts";
 import { findProject } from "../repos/projects.ts";
 import { getSession, listEvents, updateSession } from "../repos/sessions.ts";
 import { findMembership, findWorkspaceById } from "../repos/workspaces.ts";
+import { type CardDeps, postCard, redrawCard } from "./cards.ts";
 import { notify } from "./push.ts";
 import type { SessionService } from "./sessions.ts";
 import { WakeMemory } from "./wake-memory.ts";
@@ -56,6 +57,8 @@ export type StartBackground = {
 /** When a run is allowed to reach a phone. */
 export type NotifyWhen = NonNullable<NonNullable<ProjectConfig["background"]>["notify"]>;
 
+type State = Extract<MessageBlock, { type: "background_card" }>["state"];
+
 type Counted = {
   tools: number;
   filesChanged: number;
@@ -63,6 +66,8 @@ type Counted = {
   deletions: number;
   text: string;
   waitingOn: string;
+  /** The last thing it asked, by its id: which of a run's waits this is. */
+  asked: string;
 };
 
 export class BackgroundService {
@@ -70,6 +75,10 @@ export class BackgroundService {
 
   private get db(): Db {
     return this.deps.db.db;
+  }
+
+  private get cards(): CardDeps {
+    return { db: this.db, bus: this.deps.bus };
   }
 
   /**
@@ -106,34 +115,25 @@ export class BackgroundService {
       ...(input.worktree ? { worktree: input.worktree } : {}),
     });
 
-    const card = await insertMessage(this.db, {
-      workspaceId: channel.workspaceId,
-      channelId: channel.id,
-      authorType: "system",
-      authorId: input.userId,
-      blocks: [
-        await this.block(session.id, {
-          state: "running",
-          prompt,
-          project: input.project,
-          turns: 0,
-        }),
-      ],
-      ...(threadRootId ? { threadRootId } : {}),
+    const { block } = await this.block(session.id, {
+      state: "running",
+      prompt,
+      project: input.project,
+      turns: 0,
     });
-    await updateSession(this.db, session.id, { cardMessageId: card.id });
-    await this.deps.bus.publish(
-      "message.created",
+    const card = await postCard(
+      this.cards,
       {
         workspaceId: channel.workspaceId,
         channelId: channel.id,
-        messageId: card.id,
         authorType: "system",
         authorId: input.userId,
+        blocks: [block],
         ...(threadRootId ? { threadRootId } : {}),
       },
       input.by,
     );
+    await updateSession(this.db, session.id, { cardMessageId: card.id });
 
     // The turn runs behind the response: a background session is not something a caller waits on.
     void this.deps.sessions
@@ -178,36 +178,38 @@ export class BackgroundService {
     const project = await findProject(this.db, session.workspaceId, session.projectId);
     if (!project) return;
 
-    const state =
-      session.status === "ended"
-        ? "done"
-        : session.status === "error"
-          ? "failed"
-          : session.status === "needs_you"
-            ? "needs_you"
-            : "running";
-    const block = await this.block(session.id, {
+    // A run somebody stopped has ended too, and was not done (ADR-0213).
+    const state: State =
+      session.stoppedAt !== null
+        ? "stopped"
+        : session.status === "ended"
+          ? "done"
+          : session.status === "error"
+            ? "failed"
+            : session.status === "needs_you"
+              ? "needs_you"
+              : "running";
+    const { block, asked } = await this.block(session.id, {
       state,
       prompt: session.title ?? "",
       project,
       turns: session.turns,
       costUsd: session.costUsd,
       ...(session.statusMessage ? { detail: session.statusMessage } : {}),
-      ...(state === "done" || state === "failed"
+      ...(state === "done" || state === "failed" || state === "stopped"
         ? { elapsedMs: Math.max(0, Date.now() - session.startedAt.getTime()) }
         : {}),
     });
 
     const card = await getMessage(this.db, session.cardMessageId);
     if (!card) return;
-    // Rewriting its own status line, not editing somebody's message: no edit history (task 3.15).
-    await updateMessageBlocks(this.db, card, [block], {
-      type: "system",
-      id: session.id,
-      history: false,
-    });
+    await redrawCard(this.cards, card, [block], { actor: { type: "system" }, meta: {} });
 
-    await this.maybeWake(project, session.id, state, block);
+    // What it waits for is news each time it is something else (ADR-0213): a permission by its id,
+    // and the testing loop's giving up by the turn it gave up on.
+    const wait = session.statusMessage === null ? asked : `turn ${session.turns}`;
+    const which = state === "needs_you" ? `${state} ${wait}` : state;
+    await this.maybeWake(project, session.id, state, which, block);
   }
 
   /**
@@ -218,15 +220,18 @@ export class BackgroundService {
   private async maybeWake(
     project: Project,
     sessionId: string,
-    state: "running" | "needs_you" | "done" | "failed",
+    state: State,
+    which: string,
     block: MessageBlock & { type: "background_card" },
   ): Promise<void> {
+    // Once per state: a card that is rewritten five times while it waits is still one wait. Noted
+    // whatever it is, so that a second failure after a second try is not the first one again.
+    const news = this.woke.note(sessionId, which);
     const when: NotifyWhen = project.config?.background?.notify ?? "needs_you";
     if (when === "never") return;
     const needed = state === "needs_you" || state === "failed";
     if (!needed && !(when === "always" && state === "done")) return;
-    // Once per state: a card that is rewritten five times while it waits is still one wait.
-    if (!this.woke.note(sessionId, state)) return;
+    if (!news) return;
 
     const session = await getSession(this.db, sessionId);
     if (!session) return;
@@ -235,7 +240,7 @@ export class BackgroundService {
     if (!(await findMembership(this.db, session.workspaceId, session.userId))) return;
     const body =
       state === "needs_you"
-        ? (block.waitingOn ?? "It is waiting on you")
+        ? (block.waitingOn ?? block.detail ?? "It is waiting on you")
         : state === "failed"
           ? (block.detail ?? "It stopped")
           : (block.text ?? "Finished");
@@ -265,7 +270,7 @@ export class BackgroundService {
   private async block(
     sessionId: string,
     input: {
-      state: "running" | "needs_you" | "done" | "failed";
+      state: State;
       prompt: string;
       project: Project;
       turns: number;
@@ -273,10 +278,10 @@ export class BackgroundService {
       detail?: string;
       elapsedMs?: number;
     },
-  ): Promise<MessageBlock & { type: "background_card" }> {
+  ): Promise<{ block: MessageBlock & { type: "background_card" }; asked: string }> {
     const counted = await this.count(sessionId);
     const workspace = await findWorkspaceById(this.db, input.project.workspaceId);
-    return {
+    const block: MessageBlock & { type: "background_card" } = {
       type: "background_card",
       sessionId,
       state: input.state,
@@ -290,11 +295,13 @@ export class BackgroundService {
       ...(input.costUsd === undefined ? {} : { costUsd: input.costUsd }),
       ...(input.elapsedMs === undefined ? {} : { elapsedMs: input.elapsedMs }),
       ...(counted.text ? { text: counted.text.slice(0, 4000) } : {}),
-      ...(input.state === "needs_you" && counted.waitingOn
+      // With a reason of its own it is not a permission that it waits for.
+      ...(input.state === "needs_you" && counted.waitingOn && !input.detail
         ? { waitingOn: counted.waitingOn.slice(0, 200) }
         : {}),
       ...(input.detail ? { detail: input.detail.slice(0, 2000) } : {}),
     };
+    return { block, asked: counted.asked };
   }
 
   /**
@@ -310,6 +317,7 @@ export class BackgroundService {
       deletions: 0,
       text: "",
       waitingOn: "",
+      asked: "",
     };
     const touched = new Set<string>();
     let said = "";
@@ -319,7 +327,10 @@ export class BackgroundService {
       for (const row of rows) {
         const event = row.event as SessionEvent;
         if (event.type === "tool_call") out.tools += 1;
-        if (event.type === "permission") out.waitingOn = event.tool;
+        if (event.type === "permission") {
+          out.waitingOn = event.tool;
+          out.asked = event.id;
+        }
         if (event.type === "text") said += event.delta;
         if (event.type === "turn") said = "";
         if (event.type === "tool_result" && event.diff) {

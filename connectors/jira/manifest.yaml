@@ -3,7 +3,8 @@
 # Atlassian's 3LO flow needs `audience=api.atlassian.com` on the authorize URL — without it the
 # token comes back for nothing in particular — and `offline_access` is the scope that earns a
 # refresh token. The API lives behind api.atlassian.com per site, so `/me` is the call that proves
-# a token works before anybody has picked a site.
+# a token works before anybody has picked a site. It is Atlassian's User Identity API, which wants
+# `read:me` whatever else a token may do, and has to be added to the app in Atlassian's console.
 #
 # The paste lane here wants an OAuth access token. An Atlassian API token is used with Basic auth
 # and an email address, which is a second field this schema does not have; use the Sign in lane.
@@ -27,6 +28,7 @@ oauth:
     - read:jira-work
     - write:jira-work
     - read:jira-user
+    - read:me
     - offline_access
   scope_separator: " "
   refresh: true
@@ -39,3 +41,5 @@ webhook:
   prefix: "sha256="
   encoding: hex
   signed: "{body}"
+  id_header: x-atlassian-webhook-identifier
+  event_path: webhookEvent

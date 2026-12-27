@@ -6,6 +6,8 @@
  * comes later.
  * Argument parsing is node:util's parseArgs; no dependency.
  */
+import { PortTaken } from "@perch/api/server";
+import { faultOf, whyNotStarted } from "@perch/api/startup";
 import { runBackup, runRestore } from "./commands/backup.ts";
 import { runConnectors } from "./commands/connectors.ts";
 import { runDemo } from "./commands/demo.ts";
@@ -48,6 +50,14 @@ function isUsageError(error: unknown): error is Error {
   );
 }
 
+/** What went wrong, for the person at the terminal; where in the code only when it is the code's. */
+function inWords(error: unknown): string {
+  const why = whyNotStarted(error);
+  if (!why) return faultOf(error);
+  const movable = error instanceof PortTaken && error.listener === "perch";
+  return movable ? `${why}. Stop that program, or choose another port with --port` : why;
+}
+
 export async function main(argv: string[]): Promise<number> {
   try {
     return await dispatch(argv);
@@ -56,9 +66,12 @@ export async function main(argv: string[]): Promise<number> {
       console.error(`perch: ${error.message}`);
       return EXIT_IN_USE;
     }
-    if (!isUsageError(error)) throw error;
-    console.error(`${error.message}\n\nRun "perch ${argv[0]} --help" for its options.`);
-    return 2;
+    if (isUsageError(error)) {
+      console.error(`${error.message}\n\nRun "perch ${argv[0]} --help" for its options.`);
+      return 2;
+    }
+    console.error(`perch: ${inWords(error)}`);
+    return 1;
   }
 }
 

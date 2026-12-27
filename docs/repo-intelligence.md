@@ -26,7 +26,9 @@ POST /api/workspaces/{ws}/projects/{project}/index
 ```
 
 Without `wait` the pass is queued and `project.updated` says when it landed — which is what you want
-for anything larger than a toy, because reading a repository takes longer than a request should.
+for anything larger than a toy, because reading a repository takes longer than a request should. Asking
+again before yours has begun adds no second one. Passes run one after the other on a worker of their own, so
+nothing else that Perch does on a schedule waits for them.
 With `wait: true` the pass runs inline and the reply says what it indexed; that is what the panel's
 button uses, and what a script should use.
 
@@ -49,7 +51,8 @@ A file is indexed when its extension is one Perch knows (source, config, or pros
 a directory that belongs to a tool. `node_modules`, `.git`, `dist`, `build`, `out`, `coverage`,
 `target`, `vendor`, `.next`, `.turbo`, `.venv` and `__pycache__` are never walked; lockfiles are
 never read. A file over 400 KB is skipped — a generated bundle is not what `@codebase` is for — and
-one pass reads at most 3,000 files, shallowest first.
+one pass reads at most 3,000 files, shallowest first. Where there are more, the answer says so
+(`truncated`), and so does the panel.
 
 ### How a file is cut
 
@@ -61,13 +64,18 @@ one pass reads at most 3,000 files, shallowest first.
 - A **doc** chunk is a section of Markdown, split at its headings, because that is where its meaning
   already is.
 
+A piece holds 4,000 characters. What is longer goes on in the next one, with the same name and its own
+lines, so the last method of a long class is found like the first.
+
 There is no parser. A declaration Perch's patterns miss is still inside a line window, so it is
 still findable — one level less precisely. (ADR-0107 makes the same trade for the inspector.)
 
 ### Rebuilding
 
-A pass writes every chunk for the current commit before dropping the rows of any other commit, so a
-search *during* a reindex finds the old answer rather than none. Perch does not watch the filesystem:
+A pass replaces the project's rows in one step at its end, so a search *during* a reindex finds the old
+answer rather than none, and a file that was deleted is gone from the index afterwards. A pass that loses
+its runner changes nothing: with `wait` the call fails, and from the queue it is tried again. A file or a
+directory that is there and cannot be read keeps the rows it had, and `unread` names it. Perch does not watch the filesystem:
 an index you press is one you can reason about, and the panel says how many files and when, so a
 stale answer is diagnosable rather than mysterious.
 
@@ -95,6 +103,12 @@ leaves the vault: the gateway makes the call, and the request is never repeated 
 The policy's model rules apply here too (ADR-0196): where they keep the embedding model out of a
 project, nothing of that project is sent to it, neither its files nor a question about them. The index
 is built on words alone and `embedding_skipped` says it was the policy.
+
+Embedding is a model call like any other, so each request is in the workspace's ledger under whoever
+asked, with the tokens the provider reports or an estimate ([`brains.md`](brains.md#the-ledger)). The
+budgets of the workspace and of that person are looked at before every request: once one is spent, the
+pass goes on without vectors for the rest, `embedding_skipped` says whose budget it was, and a question
+is answered from the words.
 
 ## `@codebase`
 
@@ -159,12 +173,17 @@ what it is (the first paragraph of the README), its layout, its commands (the sc
 manual nobody wrote is worse than none.
 
 **Save to the project** writes it as `AGENTS.md` in the project root, where an agent reads it at the
-start of every session. Over the API:
+start of every session, and says so. A project that has one already keeps it until you agree to replace
+all of it. Over the API:
 
 ```http
 POST /api/workspaces/{ws}/projects/{project}/agents-draft
-{ "save": true }
+{ "save": true, "replace": false }
 ```
+
+With an `AGENTS.md` there, `save` alone writes nothing and answers `409` with
+`"details": { "reason": "exists" }`; `"replace": true` writes over it. A write is announced with
+`project.updated`, like every other.
 
 ## Where it lives
 

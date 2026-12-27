@@ -4,7 +4,7 @@
  */
 
 import type { components, paths } from "@perch/api-client";
-import { queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { UNSETTLED_POLL_MS, unsettled } from "../code/project-status.ts";
 import { api, unwrap } from "./api.ts";
 
@@ -13,7 +13,9 @@ export type Me = components["schemas"]["Me"];
 export type Member = components["schemas"]["Member"];
 export type AuditRow = components["schemas"]["AuditRow"];
 /** Work mode's rows (task 3.26), named once so every layout agrees on what an item is. */
-export type WorkItemRow = components["schemas"]["WorkItem"];
+export type WorkItemRow = components["schemas"]["WorkItemRow"];
+/** One item with its description, which no list has. */
+export type WorkItemFull = components["schemas"]["WorkItem"];
 export type CycleRow = components["schemas"]["Cycle"];
 export type ModuleRow = components["schemas"]["Module"];
 export type SavedViewRow = components["schemas"]["SavedView"];
@@ -27,7 +29,9 @@ export type ModelProfileRow = components["schemas"]["ModelProfile"];
 export type CatalogModel = components["schemas"]["CatalogModel"];
 export type ProviderRow = components["schemas"]["Provider"];
 export type ConnectionRow = components["schemas"]["Connection"];
+export type ConnectionGrantRow = components["schemas"]["ConnectionGrant"];
 export type ConnectionProviderRow = components["schemas"]["ConnectionProvider"];
+export type WebhookRow = components["schemas"]["Webhook"];
 export type ChannelRow = components["schemas"]["Channel"];
 export type ChannelMemberRow = components["schemas"]["ChannelMember"];
 export type MessageRow = components["schemas"]["Message"];
@@ -83,9 +87,10 @@ export function auditParams(filters: AuditFilters): Record<string, string | numb
   const params: Record<string, string | number> = { limit: filters.limit ?? 100 };
   if (filters.action) params.action = filters.action;
   if (filters.actor_type) params.actor_type = filters.actor_type;
-  // A date input gives a day; the log is in instants, so a day means all of it.
-  if (filters.from) params.from = new Date(`${filters.from}T00:00:00Z`).toISOString();
-  if (filters.to) params.to = new Date(`${filters.to}T23:59:59Z`).toISOString();
+  // A date input gives a day; the log is in instants, so a day means all of it, and where this
+  // person is: the table shows their own time. A date with a time and no zone is a local one.
+  if (filters.from) params.from = new Date(`${filters.from}T00:00:00`).toISOString();
+  if (filters.to) params.to = new Date(`${filters.to}T23:59:59.999`).toISOString();
   return params;
 }
 
@@ -111,6 +116,11 @@ export function instanceSettingsQuery() {
   });
 }
 
+/** A hosted runner somebody is waiting for (ADR-0205). */
+export function onItsWay(runner: RunnerRow): boolean {
+  return runner.status === "starting" || runner.status === "pulling";
+}
+
 export function runnersQuery(workspaceId: string) {
   return queryOptions({
     queryKey: ["workspace", workspaceId, "runners"],
@@ -118,6 +128,8 @@ export function runnersQuery(workspaceId: string) {
       unwrap(
         await api.GET("/api/workspaces/{ws}/runners", { params: { path: { ws: workspaceId } } }),
       ).runners,
+    // The socket says when one starts and is there; how far a start is, only asking does.
+    refetchInterval: (query) => (query.state.data?.some(onItsWay) ? 3_000 : false),
   });
 }
 
@@ -134,7 +146,6 @@ export function projectsQuery(workspaceId: string) {
   });
 }
 
-/** A project's board (spec §4 "Work (Plane)"; task 3.13). */
 /**
  * What a finished item cost (task 3.22). Nothing is stored, so this is asked for per item and only
  * where it is shown — a board of two hundred cards does not roll up two hundred sessions.
@@ -147,23 +158,115 @@ export function workItemCostQuery(workItemId: string) {
   });
 }
 
-export function workItemsQuery(workspaceId: string, projectId: string, viewId?: string) {
+/** What a list of work items is narrowed by, and how it is ordered: the api does both. */
+export type WorkFilter = Omit<
+  NonNullable<
+    paths["/api/workspaces/{ws}/projects/{project}/work-items"]["get"]["parameters"]["query"]
+  >,
+  "cursor"
+>;
+
+/** One page of a column or a list; the next one comes when somebody asks for it. */
+const WORK_PAGE = 50;
+
+/**
+ * A list of a project's items, a page at a time (spec §4 "Work (Plane)"; task 3.13). A board is one of
+ * these for each of its columns, so no column can crowd another one out.
+ */
+export function workItemsQuery(workspaceId: string, projectId: string, filter: WorkFilter = {}) {
+  return infiniteQueryOptions({
+    queryKey: ["workspace", workspaceId, "work", projectId, filter],
+    queryFn: async ({ pageParam }) =>
+      unwrap(
+        await api.GET("/api/workspaces/{ws}/projects/{project}/work-items", {
+          params: {
+            path: { ws: workspaceId, project: projectId },
+            query: { limit: WORK_PAGE, ...filter, ...(pageParam ? { cursor: pageParam } : {}) },
+          },
+        }),
+      ),
+    initialPageParam: "",
+    getNextPageParam: (last) => last.next_cursor,
+    enabled: Boolean(projectId),
+  });
+}
+
+/**
+ * What a board is before any of its items: its columns, the view it is of, and how much there is. A view
+ * is part of the key: two views of one project are two lists, and switching between them should not show
+ * the other's for a frame (task 3.26).
+ */
+export function workBoardQuery(workspaceId: string, projectId: string, filter: WorkFilter) {
   return queryOptions({
-    // A view is part of the key: two views of one project are two lists, and switching between
-    // them should not show the other's rows for a frame (task 3.26).
-    queryKey: ["workspace", workspaceId, "work", projectId, viewId ?? ""],
+    queryKey: ["workspace", workspaceId, "work", projectId, "board", filter],
     queryFn: async () =>
       unwrap(
         await api.GET("/api/workspaces/{ws}/projects/{project}/work-items", {
-          // A board shows what is in front of you, urgent and oldest first. Past 200 the answer
-          // is a filter, not more cards, so the columns stay a size a browser can draw.
           params: {
             path: { ws: workspaceId, project: projectId },
-            query: { limit: 200, ...(viewId ? { view: viewId } : {}) },
+            query: { ...filter, limit: 1 },
           },
         }),
       ),
     enabled: Boolean(projectId),
+    retry: false,
+  });
+}
+
+/** The item called `KEY-123` in this project, wherever in its lists it is. */
+export async function itemNamed(
+  workspaceId: string,
+  projectId: string,
+  identifier: string,
+): Promise<WorkItemRow | null> {
+  const { items } = unwrap(
+    await api.GET("/api/workspaces/{ws}/projects/{project}/work-items", {
+      params: {
+        path: { ws: workspaceId, project: projectId },
+        query: { q: identifier, limit: 1 },
+      },
+    }),
+  );
+  const [found] = items;
+  return found?.identifier.toUpperCase() === identifier.toUpperCase() ? found : null;
+}
+
+export function workItemQuery(itemId: string) {
+  return queryOptions({
+    queryKey: ["work-item", itemId],
+    queryFn: async () =>
+      unwrap(await api.GET("/api/work-items/{id}", { params: { path: { id: itemId } } })),
+    enabled: Boolean(itemId),
+    retry: false,
+  });
+}
+
+/** The branches waiting to land on a project, and the ones that lately did or did not (ADR-0202). */
+export function mergeQueueQuery(workspaceId: string, projectId: string) {
+  return queryOptions({
+    queryKey: ["workspace", workspaceId, "merge-queue", projectId],
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/api/workspaces/{ws}/projects/{project}/merge-queue", {
+          params: { path: { ws: workspaceId, project: projectId } },
+        }),
+      ).entries,
+  });
+}
+
+/** The races run on one item, newest first. */
+export function itemRacesQuery(workspaceId: string, projectId: string, itemId: string) {
+  return queryOptions({
+    queryKey: ["workspace", workspaceId, "races", projectId, itemId],
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/api/workspaces/{ws}/projects/{project}/races", {
+          params: {
+            path: { ws: workspaceId, project: projectId },
+            query: { work_item_id: itemId },
+          },
+        }),
+      ).races,
   });
 }
 
@@ -210,21 +313,27 @@ export function viewsQuery(workspaceId: string, projectId: string) {
 }
 
 export function intakeQuery(workspaceId: string, projectId: string) {
-  return queryOptions({
+  return infiniteQueryOptions({
     queryKey: ["workspace", workspaceId, "intake", projectId],
-    queryFn: async () =>
+    queryFn: async ({ pageParam }) =>
       unwrap(
         await api.GET("/api/workspaces/{ws}/projects/{project}/intake", {
-          params: { path: { ws: workspaceId, project: projectId } },
+          params: {
+            path: { ws: workspaceId, project: projectId },
+            query: { limit: WORK_PAGE, ...(pageParam ? { cursor: pageParam } : {}) },
+          },
         }),
       ),
+    initialPageParam: "",
+    getNextPageParam: (last) => last.next_cursor,
     enabled: Boolean(projectId),
   });
 }
 
+/** Not under the item's own key: what an item's sub-items are changes when one of them does. */
 export function relationsQuery(itemId: string) {
   return queryOptions({
-    queryKey: ["work-item", itemId, "relations"],
+    queryKey: ["work-relations", itemId],
     queryFn: async () =>
       unwrap(await api.GET("/api/work-items/{id}/relations", { params: { path: { id: itemId } } })),
     enabled: Boolean(itemId),
@@ -241,15 +350,18 @@ export function burndownQuery(cycleId: string) {
 }
 
 /** What a workspace has spent, and the ceilings on it (task 4.2). */
+/** What was spent in the last thirty days, which is what Spending says that it shows. */
 export function usageQuery(workspaceId: string, groupBy: "model" | "provider" | "actor" | "day") {
   return queryOptions({
     queryKey: ["workspace", workspaceId, "usage", groupBy],
-    queryFn: async () =>
-      unwrap(
+    queryFn: async () => {
+      const from = new Date(Date.now() - 30 * 86_400_000).toISOString();
+      return unwrap(
         await api.GET("/api/workspaces/{ws}/usage", {
-          params: { path: { ws: workspaceId }, query: { group_by: groupBy } },
+          params: { path: { ws: workspaceId }, query: { group_by: groupBy, from } },
         }),
-      ),
+      );
+    },
   });
 }
 
@@ -285,7 +397,11 @@ export type FsFile = {
   encoding: "utf8" | "base64";
   size: number;
   truncated: boolean;
+  /** Which bytes these are; a save sends it back, and is refused when the file is others by then. */
+  version?: string;
 };
+/** What is in a directory; `truncated` when there is more in it than can be shown (ADR-0216). */
+export type FsListing = { entries: FsEntry[]; truncated?: boolean };
 export type FsMatch = { path: string; line: number; column: number; text: string };
 
 export function fsKey(workspaceId: string, projectId: string) {
@@ -295,12 +411,12 @@ export function fsKey(workspaceId: string, projectId: string) {
 export function fsListQuery(workspaceId: string, projectId: string, path: string) {
   return queryOptions({
     queryKey: [...fsKey(workspaceId, projectId), "list", path],
-    queryFn: async (): Promise<FsEntry[]> =>
+    queryFn: async (): Promise<FsListing> =>
       unwrap(
         await api.GET("/api/workspaces/{ws}/projects/{project}/fs/list", {
           params: { path: { ws: workspaceId, project: projectId }, query: { path } },
         }),
-      ).entries,
+      ),
   });
 }
 
@@ -432,18 +548,7 @@ export function catalogQuery(workspaceId: string, credentialId: string) {
 
 /** The channels this member can see, with what is unread in each (task 2.1). */
 /** The bots of a workspace (task 2.8). */
-export type BotRow = {
-  id: string;
-  handle: string;
-  name: string;
-  /** The parts of the spec the client reads by name; the rest is the api's business. */
-  spec: { brain?: { profile?: string; pick?: boolean } } & Record<string, unknown>;
-  owner_id: string;
-  visibility: "private" | "workspace";
-  status: "active" | "paused" | "disabled";
-  budget: Record<string, unknown>;
-  channels: string[];
-};
+export type BotRow = components["schemas"]["Bot"];
 
 export function botsQuery(workspaceId: string) {
   return queryOptions({
@@ -500,21 +605,38 @@ export function botRunsQuery(workspaceId: string, botId: string) {
 
 /**
  * What needs this person (spec §7.1 `/api/inbox?status`; task 2.10). The inbox is personal and
- * crosses workspaces, so the key has no workspace in it.
+ * crosses workspaces, so the key has no workspace in it. A page at a time; the counts are of all.
  */
 export function inboxQuery(options: { status?: InboxStatusFilter; kind?: InboxKindFilter } = {}) {
   const status = options.status ?? "open";
-  return queryOptions({
+  return infiniteQueryOptions({
     queryKey: ["inbox", status, options.kind ?? "any"],
-    queryFn: async () =>
+    queryFn: async ({ pageParam }) =>
       unwrap(
         await api.GET("/api/inbox", {
           params: {
-            query: { status, ...(options.kind ? { kind: options.kind } : {}), limit: 100 },
+            query: {
+              status,
+              ...(options.kind ? { kind: options.kind } : {}),
+              ...(pageParam ? { before: pageParam } : {}),
+              limit: INBOX_PAGE,
+            },
           },
         }),
       ),
+    initialPageParam: "",
+    getNextPageParam: ({ items }) => (items.length === INBOX_PAGE ? items.at(-1)?.id : undefined),
   });
+}
+
+const INBOX_PAGE = 100;
+
+/** What the api counted: how many wait at all, and how many are in what was asked for. */
+export function inboxCounts(queue: { pages: { open: number; total: number }[] } | undefined): {
+  open: number;
+  total: number;
+} {
+  return queue?.pages[0] ?? { open: 0, total: 0 };
 }
 
 export type InboxStatusFilter = NonNullable<
@@ -537,6 +659,22 @@ export function policyQuery(workspaceId: string) {
   });
 }
 
+/** Whether the person here may deploy this project, and where to (ADR-0227). */
+export function mayDeployQuery(workspaceId: string, projectId: string) {
+  const ask = async (target: "preview" | "production") =>
+    unwrap(
+      await api.POST("/api/workspaces/{ws}/policy/evaluate", {
+        params: { path: { ws: workspaceId } },
+        body: { request: { kind: "deploy", target }, project_id: projectId },
+      }),
+    ).allow;
+  return queryOptions({
+    queryKey: ["workspace", workspaceId, "policy", "deploy", projectId],
+    queryFn: async () => ({ preview: await ask("preview"), production: await ask("production") }),
+    enabled: workspaceId !== "" && projectId !== "",
+  });
+}
+
 /** What a project's environment carries — keys only, never values (task 2.13). */
 export function projectEnvQuery(workspaceId: string, projectId: string) {
   return queryOptions({
@@ -548,6 +686,36 @@ export function projectEnvQuery(workspaceId: string, projectId: string) {
         }),
       ).vars,
     enabled: workspaceId !== "" && projectId !== "",
+  });
+}
+
+/** The tools a connection's MCP server has, asked of the provider: what a grant can be limited to. */
+export function connectionToolsQuery(workspaceId: string, connectionId: string) {
+  return queryOptions({
+    queryKey: ["workspace", workspaceId, "connections", connectionId, "tools"],
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/api/workspaces/{ws}/connections/{id}/tools", {
+          params: { path: { ws: workspaceId, id: connectionId } },
+        }),
+      ).tools,
+    // One that has none, or cannot be reached, is not asked again and again behind a form.
+    retry: false,
+    staleTime: 60_000,
+  });
+}
+
+/** The apps registered with providers for signing in here, never their secrets. */
+export function oauthClientsQuery(workspaceId: string) {
+  return queryOptions({
+    queryKey: ["workspace", workspaceId, "oauth-clients"],
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/api/workspaces/{ws}/oauth-clients", {
+          params: { path: { ws: workspaceId } },
+        }),
+      ).clients,
+    enabled: workspaceId !== "",
   });
 }
 
@@ -593,6 +761,26 @@ export function channelsQuery(workspaceId: string) {
   });
 }
 
+/** What this person saved for later in a workspace, newest save first, a page at a time (spec §4). */
+export function bookmarksQuery(workspaceId: string) {
+  return infiniteQueryOptions({
+    queryKey: ["workspace", workspaceId, "bookmarks"],
+    queryFn: async ({ pageParam }) =>
+      unwrap(
+        await api.GET("/api/workspaces/{ws}/bookmarks", {
+          params: {
+            path: { ws: workspaceId },
+            query: { limit: LATER_PAGE, ...(pageParam ? { before: pageParam } : {}) },
+          },
+        }),
+      ).messages,
+    initialPageParam: "",
+    getNextPageParam: (last) => (last.length === LATER_PAGE ? last.at(-1)?.id : undefined),
+    enabled: workspaceId !== "",
+  });
+}
+const LATER_PAGE = 30;
+
 /** Who is in one channel (task 2.1). */
 export function channelMembersQuery(workspaceId: string, channelId: string) {
   return queryOptions({
@@ -604,34 +792,6 @@ export function channelMembersQuery(workspaceId: string, channelId: string) {
         }),
       ).members,
     enabled: workspaceId !== "" && channelId !== "",
-  });
-}
-
-/** A page of a channel, oldest first (task 2.2). */
-export function messagesQuery(workspaceId: string, channelId: string) {
-  return queryOptions({
-    queryKey: ["workspace", workspaceId, "messages", channelId],
-    queryFn: async () =>
-      unwrap(
-        await api.GET("/api/workspaces/{ws}/channels/{channel}/messages", {
-          params: { path: { ws: workspaceId, channel: channelId }, query: { limit: 200 } },
-        }),
-      ).messages,
-    enabled: workspaceId !== "" && channelId !== "",
-  });
-}
-
-/** A thread: its root and everything hanging off it (task 2.2). */
-export function threadQuery(workspaceId: string, rootId: string) {
-  return queryOptions({
-    queryKey: ["workspace", workspaceId, "thread", rootId],
-    queryFn: async () =>
-      unwrap(
-        await api.GET("/api/workspaces/{ws}/messages/{message}/thread", {
-          params: { path: { ws: workspaceId, message: rootId } },
-        }),
-      ).messages,
-    enabled: workspaceId !== "" && rootId !== "",
   });
 }
 

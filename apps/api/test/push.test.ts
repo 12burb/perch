@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { schema } from "@perch/db";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
+import { insertBot } from "../src/repos/bots.ts";
 import { insertMessage } from "../src/repos/messages.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { vapidKeys } from "../src/services/push.ts";
@@ -146,10 +149,10 @@ describe("web push (task 2.3)", () => {
     expect(subscribed.status).toBe(201);
 
     // Wren names Robin in a channel they are both in.
-    const said = await call(`/api/workspaces/${ws}/channels/${channel}/messages`, wren.cookie, {
+    const said = (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, wren.cookie, {
       method: "POST",
       json: { text: `over to you <@${robin.handle}>` },
-    });
+    })) as { status: number; body: { id: string } };
     expect(said.status).toBe(201);
 
     const push = await untilPushed(1);
@@ -167,7 +170,7 @@ describe("web push (task 2.3)", () => {
     };
     expect(note.title).toBe("Wren in #general");
     expect(note.body).toBe(`over to you @${robin.handle}`);
-    expect(note.url).toBe(`/${made.body.slug}/home/${channel}`);
+    expect(note.url).toBe(`/${made.body.slug}/home/${channel}?message=${said.body.id}`);
     expect(note.tag).toBe(`channel:${channel}`);
   }, 60_000);
 
@@ -190,6 +193,32 @@ describe("web push (task 2.3)", () => {
     const note = JSON.parse(await decryptPush(push.body, ua)) as { body: string };
     expect(note.body).toBe(`still here @${robin.handle}`);
     expect(sent).toHaveLength(before + 1);
+  }, 60_000);
+
+  test("a direct message and an answer in one's thread reach the phone without a name in them", async () => {
+    const say = (room: string, cookie: string, text: string, root?: string) =>
+      call(`/api/workspaces/${ws}/channels/${room}/messages`, cookie, {
+        method: "POST",
+        json: { text, ...(root ? { thread_root_id: root } : {}) },
+      }) as Promise<{ body: { id: string } }>;
+    const next = async (before: number) =>
+      JSON.parse(await decryptPush((await untilPushed(before + 1)).body, ua)) as {
+        title: string;
+        body: string;
+      };
+    const dm = (await call(`/api/workspaces/${ws}/channels`, wren.cookie, {
+      method: "POST",
+      json: { type: "dm", members: [robin.id] },
+    })) as { status: number; body: { id: string } };
+    expect(dm.status).toBe(201);
+    let before = sent.length;
+    await say(dm.body.id, wren.cookie, "have you a minute?");
+    expect(await next(before)).toMatchObject({ title: "Wren", body: "have you a minute?" });
+
+    const asked = await say(channel, robin.cookie, "where is the runbook?");
+    before = sent.length;
+    await say(channel, wren.cookie, "in the wiki", asked.body.id);
+    expect(await next(before)).toMatchObject({ title: "Wren in #general", body: "in the wiki" });
   }, 60_000);
 
   test("nothing is pushed for a card Perch posted, whoever its text names", async () => {
@@ -225,6 +254,90 @@ describe("web push (task 2.3)", () => {
     const note = JSON.parse(await decryptPush(push.body, ua)) as { body: string };
     expect(note.body).toBe(`a person this time @${robin.handle}`);
     expect(sent).toHaveLength(before + 1);
+  }, 60_000);
+
+  test("a bot's mention says which bot, and one added in an edit arrives as well", async () => {
+    const next = async (before: number) =>
+      JSON.parse(await decryptPush((await untilPushed(before + 1)).body, ua)) as {
+        title: string;
+        body: string;
+      };
+    const { db } = booted.db;
+    const bot = await insertBot(db, {
+      workspaceId: ws,
+      ownerId: wren.id,
+      handle: "deployer",
+      name: "Deployer",
+    });
+    const red = await insertMessage(db, {
+      workspaceId: ws,
+      channelId: channel,
+      authorType: "bot",
+      authorId: bot.id,
+      blocks: [{ type: "text", text: `<@${robin.handle}> the build is red` }],
+    });
+    let before = sent.length;
+    const about = { workspaceId: ws, channelId: channel, messageId: red.id };
+    await booted.bus.publish("message.created", { ...about, authorType: "bot", authorId: bot.id });
+    expect(await next(before)).toMatchObject({ title: "Deployer in #general" });
+
+    const said = (await call(`/api/workspaces/${ws}/channels/${channel}/messages`, wren.cookie, {
+      method: "POST",
+      json: { text: "who can look?" },
+    })) as { body: { id: string } };
+    const edit = (text: string) =>
+      call(`/api/workspaces/${ws}/messages/${said.body.id}`, wren.cookie, {
+        method: "PATCH",
+        json: { text },
+      });
+    before = sent.length;
+    await edit(`who can look? <@${robin.handle}>`);
+    expect(await next(before)).toMatchObject({ body: `who can look? @${robin.handle}` });
+    // Kept by the next edit, it is not said twice.
+    await edit(`who can look now? <@${robin.handle}>`);
+    await Bun.sleep(500);
+    expect(sent).toHaveLength(before + 1);
+  }, 60_000);
+
+  test("a device whose keys are no good is refused, and is nobody else's trouble", async () => {
+    const endpoint = `${pushService?.url.href}push/broken`;
+    const register = (keys: { p256dh: string; auth: string }) =>
+      call("/api/me/push-subscriptions", wren.cookie, { method: "POST", json: { endpoint, keys } });
+    const { p256dh, auth } = ua.subscription;
+    // The right length and not on the curve; not base64 at all; too short a secret.
+    const offCurve = Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 1)]).toString("base64url");
+    for (const keys of [
+      { p256dh: "AAAA", auth },
+      { p256dh: offCurve, auth },
+      { p256dh: "%%%", auth },
+      { p256dh, auth: "AAAA" },
+    ]) {
+      expect((await register(keys)).status).toBe(422);
+    }
+
+    // One from before they were looked at, for the person who happens to be told first.
+    const { db } = booted.db;
+    const [row] = await db
+      .insert(schema.pushSubscriptions)
+      .values({ userId: wren.id, endpoint, p256dh: "AAAA", auth: "AAAA" })
+      .returning();
+    const kim = await signUp("Kim", `kim-push-${Date.now()}@perch.test`);
+    await db.insert(schema.memberships).values({ workspaceId: ws, userId: kim.id, role: "member" });
+    await call(`/api/workspaces/${ws}/channels/${channel}/members`, kim.cookie, {
+      method: "POST",
+      json: {},
+    });
+    const before = sent.length;
+    await call(`/api/workspaces/${ws}/channels/${channel}/messages`, kim.cookie, {
+      method: "POST",
+      json: { text: `<@${wren.handle}> and <@${robin.handle}>` },
+    });
+    expect((await untilPushed(before + 1)).url).toEndWith("push/robin");
+    const [after] = await db
+      .select()
+      .from(schema.pushSubscriptions)
+      .where(eq(schema.pushSubscriptions.id, row?.id ?? ""));
+    expect(after?.expiredAt).toBeInstanceOf(Date);
   }, 60_000);
 
   test("a push service that says the device is gone retires the subscription", async () => {

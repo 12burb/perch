@@ -55,6 +55,8 @@ const profileSchema = z
     provider: z.string(),
     model_id: z.string(),
     credential_id: z.uuid().nullable(),
+    /** Its credential was removed: it runs nowhere until it is made again on another (ADR-0204). */
+    credential_removed: z.boolean(),
     default_for: z.enum(PROFILE_DEFAULTS).nullable(),
     /** The profiles to try when this one's provider will not answer, in order (task 4.1). */
     fallbacks: z.array(z.string()),
@@ -343,8 +345,8 @@ export function registerBrains(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   app.openapi(listProfilesRoute, async (c) => {
     const { ws } = c.req.valid("param");
     await authorize(c, deps, "brains.read", { type: "workspace", id: ws });
-    const rows = await brains.profiles(ws);
-    return c.json({ profiles: rows.map(toProfile) }, 200);
+    const [rows, removed] = await Promise.all([brains.profiles(ws), brains.removed(ws)]);
+    return c.json({ profiles: rows.map((row) => toProfile(row, removed)) }, 200);
   });
 
   app.openapi(addProfileRoute, async (c) => {
@@ -362,16 +364,16 @@ export function registerBrains(app: OpenAPIHono<AppEnv>, deps: Deps): void {
       ...(body.fallbacks ? { fallbacks: body.fallbacks } : {}),
       by: actorOf(c),
     });
-    return c.json(toProfile(row), 201);
+    return c.json(toProfile(row, await brains.removed(ws)), 201);
   });
 
   app.openapi(defaultProfileRoute, async (c) => {
     const { ws, id } = c.req.valid("param");
     const body = c.req.valid("json");
     await authorize(c, deps, "brains.admin", { type: "workspace", id: ws });
-    const row = await brains.setDefault(ws, id, body.for);
+    const row = await brains.setDefault(ws, id, body.for, actorOf(c));
     if (!row) throw PerchError.notFound("model profile");
-    return c.json(toProfile(row), 200);
+    return c.json(toProfile(row, await brains.removed(ws)), 200);
   });
 
   app.openapi(deleteProfileRoute, async (c) => {
@@ -379,7 +381,7 @@ export function registerBrains(app: OpenAPIHono<AppEnv>, deps: Deps): void {
     await authorize(c, deps, "brains.admin", { type: "workspace", id: ws });
     const row = await brains.profileFor(ws, id);
     if (!row) throw PerchError.notFound("model profile");
-    await brains.removeProfile(row);
+    await brains.removeProfile(row, actorOf(c));
     return c.body(null, 204);
   });
 }
@@ -400,22 +402,26 @@ function toCredential(view: ReturnType<Deps["brains"]["view"]>) {
   };
 }
 
-function toProfile(row: {
-  id: string;
-  name: string;
-  provider: string;
-  modelId: string;
-  credentialId: string | null;
-  defaultFor: ProfileDefault | null;
-  fallbacks: string[];
-  createdAt: Date;
-}) {
+function toProfile(
+  row: {
+    id: string;
+    name: string;
+    provider: string;
+    modelId: string;
+    credentialId: string | null;
+    defaultFor: ProfileDefault | null;
+    fallbacks: string[];
+    createdAt: Date;
+  },
+  removed: ReadonlySet<string>,
+) {
   return {
     id: row.id,
     name: row.name,
     provider: row.provider,
     model_id: row.modelId,
     credential_id: row.credentialId,
+    credential_removed: row.credentialId !== null && removed.has(row.credentialId),
     default_for: row.defaultFor,
     fallbacks: row.fallbacks,
     created_at: row.createdAt.toISOString(),

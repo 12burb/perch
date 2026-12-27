@@ -1,7 +1,7 @@
 # Discord (spec §5.5 seed list; task 3.11).
 #
-# A bot token is pasted, and goes on the wire as `Bot <token>` rather than `Bearer` — which is why
-# this connector is REST-only for now and not wired to the gateway.
+# A bot token is pasted, and goes on the wire as `Bot <token>` rather than `Bearer`; what the Sign in
+# lane gets is an ordinary bearer. Discord publishes no MCP server for the gateway to proxy.
 #
 # Discord signs what it sends with Ed25519 over `<timestamp><body>`, and the key is its own: an
 # endpoint for Discord is made by pasting the application's public key into Perch rather than
@@ -15,6 +15,7 @@ auth:
   - oauth2
   - token
 api_base: https://discord.com/api/v10
+token_scheme: bot
 test_path: /users/@me
 account_field: username
 oauth:
@@ -31,3 +32,5 @@ webhook:
   encoding: hex
   signed: "{timestamp}{body}"
   timestamp_header: x-signature-timestamp
+  event_path: event.type
+  secret_hint: the Public Key on the application's General Information page

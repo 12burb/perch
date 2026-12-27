@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { connectRunner, protectRunner, type RunnerLogger, runnerPolicy } from "@perch/runner";
 import { dataDirFrom } from "../paths.ts";
+import { stopSignals } from "../signals.ts";
 
 const HELP = `perch runner connect <api-url> [options]
 
@@ -135,8 +136,7 @@ async function runConnect(argv: string[]): Promise<number> {
     await client.close();
     process.exit(0);
   };
-  process.on("SIGINT", () => void stop());
-  process.on("SIGTERM", () => void stop());
+  for (const signal of stopSignals()) process.on(signal, () => void stop());
   try {
     const result = await client.registered();
     log("info", `connected to ${args.apiUrl} as ${args.name}`, { runnerId: result.runner_id });

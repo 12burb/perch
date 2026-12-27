@@ -58,9 +58,41 @@ export type WorkAssignee = (typeof WORK_ASSIGNEES)[number];
 export const WORK_ITEM_SOURCES = ["manual", "message", "bot", "intake"] as const;
 export type WorkItemSource = (typeof WORK_ITEM_SOURCES)[number];
 
+/**
+ * What an agent left in its worktree that is on no branch (ADR-0202): why it was not committed, and
+ * where it is. `secret`: the scan found something that looks like a credential. `refused`: git, or a
+ * hook of the project's, would not take it. `runner`: the machine it is on could not be asked.
+ */
+export const UNCOMMITTED_REASONS = ["secret", "refused", "runner"] as const;
+export type WorkItemUncommitted = {
+  branch: string;
+  /** From the project's directory, which is where a terminal opens. */
+  path: string;
+  reason: (typeof UNCOMMITTED_REASONS)[number];
+  detail: string;
+};
+
 /** Where a cycle is in its life: planned, running now, or over (spec §6 `cycles.status`). */
 export const CYCLE_STATUSES = ["planned", "active", "closed"] as const;
 export type CycleStatus = (typeof CYCLE_STATUSES)[number];
+
+/**
+ * How a cycle stood on the day it closed: what was in it, what of that was finished, and the chart. The
+ * rest of its items go on to the next one, so afterwards it cannot be counted any more.
+ */
+export type CycleClosing = {
+  scope: number;
+  scopeEstimate: number;
+  done: number;
+  days: {
+    date: string;
+    remaining: number;
+    remainingEstimate: number;
+    done: number;
+    ideal: number;
+  }[];
+  throughput: { date: string; byAgent: number; byPerson: number }[];
+};
 
 export const cycles = pgTable(
   "cycles",
@@ -73,6 +105,8 @@ export const cycles = pgTable(
     startsAt: timestamptz("starts_at"),
     endsAt: timestamptz("ends_at"),
     status: text("status").$type<CycleStatus>().notNull().default("planned"),
+    /** Null until it closes, and for a cycle that was closed before this was kept. */
+    closing: jsonb("closing").$type<CycleClosing>(),
     ...timestamps(),
   },
   (t) => [
@@ -138,6 +172,8 @@ export const workItems = pgTable(
      */
     completedAt: timestamptz("completed_at"),
     prUrl: text("pr_url"),
+    /** Work of its agent's that is only in the worktree; null when there is none (ADR-0202). */
+    uncommitted: jsonb("uncommitted").$type<WorkItemUncommitted>(),
     previewShareId: uuid("preview_share_id"),
     createdBy: uuid("created_by"),
     ...timestamps(),

@@ -23,10 +23,18 @@ import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import { findProject, projectById } from "../repos/projects.ts";
+import type { Burndown } from "../services/planning.ts";
 import { viewWorkItem } from "../services/work.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 // One direction only: the board's own schemas live beside the board (task 3.26).
-import { savedViewSchema, viewSaved, workItemSchema } from "./work.ts";
+import {
+  pageQuery,
+  savedViewSchema,
+  viewPage,
+  viewSaved,
+  workItemPage,
+  workItemSchema,
+} from "./work.ts";
 
 const projectParam = z.object({ ws: z.uuid(), project: z.uuid() });
 const wsParam = z.object({ ws: z.uuid() });
@@ -407,22 +415,22 @@ const intakeRoute = createRoute({
   method: "get",
   path: "/api/workspaces/{ws}/projects/{project}/intake",
   tags: ["work"],
-  summary: "What is waiting to be triaged",
+  summary: "What is waiting to be triaged, a page at a time",
   middleware: [requireUser] as const,
   security: SESSION_OR_BEARER,
-  request: { params: projectParam },
+  request: { params: projectParam, query: z.object(pageQuery) },
   responses: {
     200: {
       description: "The queue",
       content: {
         "application/json": {
           schema: z
-            .object({ items: z.array(workItemSchema), states: z.array(z.enum(WORK_ITEM_STATES)) })
+            .object({ ...workItemPage, states: z.array(z.enum(WORK_ITEM_STATES)) })
             .openapi("IntakeQueue"),
         },
       },
     },
-    ...errorResponses(403, 404),
+    ...errorResponses(403, 404, 422),
   },
 });
 
@@ -604,8 +612,8 @@ export function registerPlanning(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   });
 
   app.openapi(deleteModuleRoute, async (c) => {
-    const { module } = await moduleIn(c, c.req.valid("param").id, "work.write");
-    await deps.planning.removeModule(module);
+    const { module, project: owner } = await moduleIn(c, c.req.valid("param").id, "work.write");
+    await deps.planning.removeModule(owner.workspaceId, module, actorOf(c));
     return c.body(null, 204);
   });
 
@@ -672,14 +680,12 @@ export function registerPlanning(app: OpenAPIHono<AppEnv>, deps: Deps): void {
   app.openapi(intakeRoute, async (c) => {
     const { ws, project: id } = c.req.valid("param");
     const found = await project(c, ws, id, "work.read");
-    const items = await deps.work.intake(found.id);
-    return c.json(
-      {
-        items: items.map((item) => viewWorkItem(item, found.key)),
-        states: [...WORK_ITEM_STATES],
-      },
-      200,
-    );
+    const { limit, cursor } = c.req.valid("query");
+    const page = await deps.work.intake(found.id, {
+      ...(limit ? { limit } : {}),
+      ...(cursor ? { cursor } : {}),
+    });
+    return c.json({ ...viewPage(page, found.key), states: [...WORK_ITEM_STATES] }, 200);
   });
 
   app.openapi(acceptRoute, async (c) => {
@@ -711,20 +717,7 @@ export function registerPlanning(app: OpenAPIHono<AppEnv>, deps: Deps): void {
 }
 
 /** The burndown, in the wire's own spelling. */
-function viewBurndown(burndown: {
-  cycleId: string;
-  scope: number;
-  scopeEstimate: number;
-  done: number;
-  days: {
-    date: string;
-    remaining: number;
-    remainingEstimate: number;
-    done: number;
-    ideal: number;
-  }[];
-  throughput: { date: string; byAgent: number; byPerson: number }[];
-}) {
+function viewBurndown(burndown: Burndown) {
   return {
     cycle_id: burndown.cycleId,
     scope: burndown.scope,

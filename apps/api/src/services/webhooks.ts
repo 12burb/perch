@@ -12,7 +12,14 @@
  */
 
 import type { Bus } from "@perch/bus";
-import { keyIsTheProviders, verifyDelivery, webhookSecret } from "@perch/connect";
+import {
+  openDelivery,
+  readProviderSecret,
+  secretIsTheProviders,
+  valueAt,
+  verifyDelivery,
+  webhookSecret,
+} from "@perch/connect";
 import type { Db, MessageBlock, Webhook } from "@perch/db";
 import type { Vault } from "@perch/vault";
 import type { ActorContext } from "../auth/authorize.ts";
@@ -28,6 +35,7 @@ import {
   listWebhooks,
   touchWebhook,
 } from "../repos/webhooks.ts";
+import { channelFor } from "./channels.ts";
 import type { ConnectionsService } from "./connections.ts";
 
 /** A body bigger than this is not a webhook, it is somebody having a go. */
@@ -44,8 +52,8 @@ export type WebhooksDeps = {
 };
 
 /**
- * `secret` is what somebody pastes into the provider, and is null for a provider whose key is its
- * own: with Ed25519 the pasting goes the other way (task 3.25).
+ * `secret` is what somebody pastes into the provider, and is null for a provider that makes its own:
+ * there the pasting goes the other way (task 3.25, ADR-0221).
  */
 export type MadeWebhook = { webhook: Webhook; secret: string | null };
 
@@ -60,14 +68,23 @@ export type WebhookTrigger = {
   by: ActorContext;
 };
 
-export type Delivered = {
-  /** The message the card went into, when one was posted. */
-  messageId: string | null;
-  /** `duplicate` when the provider sent the same delivery twice. */
-  status: "posted" | "duplicate";
-};
+export type Delivered =
+  /** The card is in the channel, or was already: `duplicate` is the same delivery sent twice. */
+  | { status: "posted"; messageId: string }
+  | { status: "duplicate"; messageId: null }
+  /** The provider asked whether this endpoint is ours, and this is what it wants to hear. */
+  | { status: "challenge"; challenge: string };
+
+/**
+ * How often one endpoint's refusals go in the audit log. Anybody who has its address can cause them,
+ * and a log that a stranger can fill is no use to whoever reads it.
+ */
+const REFUSED_EVERY_MS = 10 * 60_000;
 
 export class WebhooksService {
+  /** When a refusal was last recorded, by endpoint. */
+  private readonly refusedAt = new Map<string, number>();
+
   constructor(private readonly deps: WebhooksDeps) {}
 
   /** Makes an endpoint and hands back its secret exactly once. */
@@ -77,17 +94,21 @@ export class WebhooksService {
     name: string;
     channelId: string;
     connectionId?: string | undefined;
-    /** The provider's own verifying key, for a scheme where the key is theirs (task 3.25). */
+    /** The provider's own secret or public key, for one that makes it itself (ADR-0221). */
     key?: string | undefined;
     createdBy: string;
     by: ActorContext;
   }): Promise<MadeWebhook> {
     // A provider Perch has no manifest for has no signature scheme either.
     const manifest = this.deps.connections.manifest(input.provider);
-    const channel = await getChannel(this.deps.db, input.channelId);
-    if (!channel || channel.workspaceId !== input.workspaceId) {
-      throw PerchError.notFound("channel");
-    }
+    // A private channel is wired up by somebody who is in it; to anybody else it is not there.
+    const channel = await channelFor(
+      { db: { db: this.deps.db }, bus: this.deps.bus },
+      input.workspaceId,
+      input.channelId,
+      input.createdBy,
+    );
+    if (channel.archivedAt) throw PerchError.conflict("this channel is archived");
     // A connection it names is one this person may use in this workspace (§3.5): an id that names
     // nothing, another workspace's, or somebody else's personal one is not found.
     const connection = input.connectionId
@@ -98,20 +119,18 @@ export class WebhooksService {
         )
       : null;
     if (input.connectionId && !connection) throw PerchError.notFound("connection");
-    const theirs = keyIsTheProviders(manifest);
+    const theirs = secretIsTheProviders(manifest);
     if (input.key !== undefined && !theirs) {
       throw PerchError.validation(
         `${manifest.name} is verified with a secret Perch generates, so there is no key to paste in`,
       );
     }
-    // Discord signs with a private key nobody else has; what Perch needs is the public half, which
-    // is on the application's own page. 32 bytes of hex, or it is not one.
-    if (theirs && !/^[0-9a-fA-F]{64}$/.test((input.key ?? "").trim())) {
-      throw PerchError.validation(
-        `${manifest.name} signs with a key of its own: paste its public key (64 hex characters)`,
-      );
+    let secret = webhookSecret();
+    if (theirs) {
+      const read = readProviderSecret(manifest, input.key ?? "");
+      if (!read.ok) throw PerchError.validation(read.reason, { field: "key" });
+      secret = read.secret;
     }
-    const secret = theirs ? (input.key ?? "").trim().toLowerCase() : webhookSecret();
     const webhook = await insertWebhook(this.deps.db, {
       workspaceId: input.workspaceId,
       provider: input.provider,
@@ -121,6 +140,16 @@ export class WebhooksService {
       ciphertext: await this.deps.vault.encrypt(secret),
       createdBy: input.createdBy,
     });
+    await this.deps.bus.publish(
+      "webhook.created",
+      {
+        workspaceId: webhook.workspaceId,
+        webhookId: webhook.id,
+        direction: "inbound",
+        provider: webhook.provider,
+      },
+      input.by,
+    );
     // Nothing to show once for a key that was theirs to begin with.
     return { webhook, secret: theirs ? null : secret };
   }
@@ -129,24 +158,30 @@ export class WebhooksService {
     return listWebhooks(this.deps.db, workspaceId);
   }
 
-  async remove(workspaceId: string, id: string): Promise<boolean> {
-    return await deleteWebhook(this.deps.db, workspaceId, id);
+  async remove(workspaceId: string, id: string, by: ActorContext): Promise<boolean> {
+    const gone = await deleteWebhook(this.deps.db, workspaceId, id);
+    if (!gone) return false;
+    this.refusedAt.delete(id);
+    await this.deps.bus.publish(
+      "webhook.deleted",
+      { workspaceId, webhookId: id, direction: "inbound", provider: gone.provider },
+      by,
+    );
+    return true;
   }
 
   /**
-   * One delivery, start to finish. Every refusal is the same shape so the provider's retry logic
+   * One delivery, start to finish. `read` is the body, and it is asked for only once there is an
+   * endpoint to check it against and something in the headers to check it with. Every refusal is the same shape so the provider's retry logic
    * has something to work with, and none of them says why in a way that helps a guesser.
    */
   async deliver(input: {
     provider: string;
     id: string;
     headers: Headers;
-    body: string;
+    read: () => Promise<string>;
     by: ActorContext;
   }): Promise<Delivered> {
-    if (input.body.length > MAX_DELIVERY_BYTES) {
-      throw PerchError.validation("that delivery is too big");
-    }
     const webhook = await getWebhook(this.deps.db, input.id);
     // A wrong id and a wrong provider are the same answer: this endpoint is not here.
     if (!webhook || webhook.provider !== input.provider) throw PerchError.notFound("webhook");
@@ -154,26 +189,30 @@ export class WebhooksService {
     const manifest = this.deps.connections.manifest(webhook.provider);
     const secret = await this.deps.vault.decryptString(webhook.ciphertext);
 
-    const verdict = await verifyDelivery({
+    const { header } = manifest.webhook;
+    if (manifest.webhook_signature !== "none" && !input.headers.has(header)) {
+      throw await this.refused(webhook, `no ${header} on this delivery`, input.by);
+    }
+    const body = await input.read();
+    const verdict = await verifyDelivery({ manifest, headers: input.headers, body, secret });
+    if (!verdict.ok) throw await this.refused(webhook, verdict.reason, input.by);
+
+    const { delivery, payload, challenge } = openDelivery({
       manifest,
       headers: input.headers,
-      body: input.body,
-      secret,
+      body,
+      delivery: verdict.delivery,
     });
-    if (!verdict.ok) {
-      this.deps.log.warn(
-        { webhookId: webhook.id, provider: webhook.provider, reason: verdict.reason },
-        "a webhook delivery was refused",
-      );
-      throw PerchError.forbidden(verdict.reason, { rule: "webhook.signature" });
-    }
+    if (challenge !== null) return { status: "challenge", challenge };
+    // An archived channel is a record nobody adds to, and a refusal is what the provider shows its own
+    // people: a 200 would leave the endpoint looking healthy with nobody reading what it sends.
+    const channel = await getChannel(this.deps.db, webhook.channelId);
+    if (!channel || channel.archivedAt) throw PerchError.conflict("this channel is archived");
 
     // The same delivery twice is one card. A provider that never heard the 200 will send again —
     // so the delivery is remembered with its card or not at all: remembered alone, a card that
     // could not be written would make the retry a duplicate of nothing.
-    const { delivery } = verdict;
-    const deliveryId = delivery.id ?? (await hashOf(input.body));
-    const payload = parse(input.body);
+    const deliveryId = delivery.id ?? (await hashOf(body));
     const card = cardFor(webhook.provider, delivery.event, payload);
     const message = await this.deps.db.transaction(async (tx) => {
       const seen = { webhookId: webhook.id, deliveryId, event: delivery.event };
@@ -188,6 +227,11 @@ export class WebhooksService {
     });
     if (!message) return { messageId: null, status: "duplicate" };
     await touchWebhook(this.deps.db, webhook.id);
+    await this.deps.bus.publish(
+      "webhook.received",
+      { workspaceId: webhook.workspaceId, webhookId: webhook.id, provider: webhook.provider },
+      input.by,
+    );
     await this.deps.bus.publish(
       "message.created",
       {
@@ -204,23 +248,34 @@ export class WebhooksService {
       workspaceId: webhook.workspaceId,
       channelId: webhook.channelId,
       provider: webhook.provider,
-      event: verdict.delivery.event,
+      event: delivery.event,
       messageId: message.id,
-      payload,
+      payload: payload ?? {},
       by: input.by,
     });
     return { messageId: message.id, status: "posted" };
   }
-}
 
-function parse(body: string): Record<string, unknown> {
-  try {
-    const value = JSON.parse(body) as unknown;
-    return value && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
+  /**
+   * What a delivery that is not the provider's is told, and what the operator, and now and then the
+   * audit log, reads about it.
+   */
+  private async refused(webhook: Webhook, reason: string, by: ActorContext): Promise<PerchError> {
+    this.deps.log.warn(
+      { webhookId: webhook.id, provider: webhook.provider, reason },
+      "a webhook delivery was refused",
+    );
+    const now = Date.now();
+    if (now - (this.refusedAt.get(webhook.id) ?? 0) >= REFUSED_EVERY_MS) {
+      this.refusedAt.set(webhook.id, now);
+      const { workspaceId, provider } = webhook;
+      await this.deps.bus.publish(
+        "webhook.failed",
+        { workspaceId, webhookId: webhook.id, provider, error: reason },
+        by,
+      );
+    }
+    return PerchError.forbidden(reason, { rule: "webhook.signature" });
   }
 }
 
@@ -228,38 +283,42 @@ function str(value: unknown, max = 300): string {
   return typeof value === "string" ? value.slice(0, max) : "";
 }
 
-function at(payload: Record<string, unknown>, path: string): unknown {
-  let here: unknown = payload;
-  for (const key of path.split(".")) {
-    if (!here || typeof here !== "object") return undefined;
-    here = (here as Record<string, unknown>)[key];
+/** The first of these paths with some words at it. */
+function firstAt(payload: Record<string, unknown>, paths: string[], max?: number): string {
+  for (const path of paths) {
+    const value = valueAt(payload, path);
+    const text = str(typeof value === "number" ? String(value) : value, max);
+    if (text) return text;
   }
-  return here;
+  return "";
 }
 
 /**
  * What the card says. Perch knows a handful of shapes well enough to write a line about them; for
- * anything else the event's own name is the line, which is still worth a card.
+ * anything else the event's own name is the title, with whatever id, words and link the payload has
+ * in the places providers put them. A payload nobody could read is said to be one.
  */
 export function cardFor(
   provider: string,
   event: string | null,
-  payload: Record<string, unknown>,
+  payload: Record<string, unknown> | null,
 ): MessageBlock {
   const fields: { label: string; value: string }[] = [];
   let title = event ?? "delivery";
-  let url = str(payload.url ?? at(payload, "data.url") ?? "", 2_000);
+  let url = "";
   let text = "";
 
-  if (event === "push") {
+  if (!payload) {
+    text = "Perch could not read what this delivery says: there is no JSON object in it.";
+  } else if (event === "push") {
     const ref = str(payload.ref).replace(/^refs\/heads\//, "");
     const commits = Array.isArray(payload.commits) ? payload.commits.length : 0;
-    const who = str(at(payload, "pusher.name") || at(payload, "sender.login"), 60);
+    const who = firstAt(payload, ["pusher.name", "sender.login"], 60);
     title = `${commits} commit${commits === 1 ? "" : "s"} on ${ref || "a branch"}`;
     if (who) fields.push({ label: "by", value: who });
-    const repo = str(at(payload, "repository.full_name"), 120);
+    const repo = str(valueAt(payload, "repository.full_name"), 120);
     if (repo) fields.push({ label: "repo", value: repo });
-    url = url || str(payload.compare, 2_000);
+    url = firstAt(payload, ["url", "data.url", "compare"], 2_000);
     const first = Array.isArray(payload.commits) ? payload.commits[0] : null;
     text = str(
       first !== null && first !== undefined && typeof first === "object"
@@ -267,13 +326,27 @@ export function cardFor(
         : "",
     );
   } else if (event?.startsWith("deployment")) {
-    title = str(at(payload, "payload.name") || at(payload, "name"), 120) || event;
-    url = url || str(at(payload, "payload.url"), 2_000);
-    const target = str(at(payload, "payload.target"), 60);
+    title = firstAt(payload, ["payload.name", "payload.deployment.name", "name"], 120) || event;
+    url = firstAt(
+      payload,
+      [
+        "url",
+        "data.url",
+        "payload.links.deployment",
+        "payload.url",
+        "deployment_status.target_url",
+      ],
+      2_000,
+    );
+    const target = str(valueAt(payload, "payload.target"), 60);
     if (target) fields.push({ label: "target", value: target });
-  } else if (event) {
-    const name = str(at(payload, "data.id") || payload.id, 120);
-    if (name) fields.push({ label: "id", value: name });
+  } else {
+    const action = str(payload.action, 60);
+    if (action) fields.push({ label: "action", value: action });
+    const id = firstAt(payload, ["data.object.id", "issue.key", "data.id", "id"], 120);
+    if (id) fields.push({ label: "id", value: id });
+    text = firstAt(payload, CARD_TEXT);
+    url = firstAt(payload, CARD_URL, 2_000);
   }
 
   return {
@@ -282,10 +355,35 @@ export function cardFor(
     event: event ?? "delivery",
     title: title.slice(0, 300),
     ...(text ? { text: text.slice(0, 2_000) } : {}),
-    ...(url ? { url } : {}),
+    ...(/^https?:\/\//i.test(url) ? { url } : {}),
     ...(fields.length > 0 ? { fields } : {}),
   } as MessageBlock;
 }
+
+/** Where providers put the words of what happened: Linear, Jira, GitHub, Sentry, Slack, Cloudflare. */
+const CARD_TEXT = [
+  "data.title",
+  "issue.fields.summary",
+  "issue.title",
+  "pull_request.title",
+  "data.issue.title",
+  "data.error.title",
+  "data.event.title",
+  "event.text",
+  "text",
+  "message",
+];
+
+/** And the link to it. */
+const CARD_URL = [
+  "url",
+  "data.url",
+  "pull_request.html_url",
+  "issue.html_url",
+  "data.issue.web_url",
+  "data.error.web_url",
+  "data.event.web_url",
+];
 
 /** A provider that sends no delivery id still gets replay protection, from what it sent. */
 async function hashOf(body: string): Promise<string> {
