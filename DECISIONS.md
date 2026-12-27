@@ -8082,8 +8082,9 @@ address and its connections were dropped by the engines that had no code for the
   that offers no such option is told by a variable (`modelEnv` in the agent table, `GEMINI_MODEL` for
   Gemini) or refuses. Claude's, Codex' and Gemini's agents and CLIs are held to their maker's brains
   (`providers` in the agent table): Claude's takes `anthropic/claude-opus-5` for its own Opus, and on an
-  OpenRouter brain of that name it answered on the person's own login. The refusal comes before the first turn and says what the agent has. *The engine's
-  own choice* in the new-session form is the way to ask for nothing.
+  OpenRouter brain of that name would answer on the person's own login. The refusal comes before the
+  first turn and says what the agent has. *The engine's own choice* in the new-session form is the way to
+  ask for nothing.
 - **What an engine cannot do is said**, in the new-session form where it is known there, and otherwise as
   a line of the transcript. The spec's events have no kind for such a line, so it is a tool card whose
   one line is the text; as `text` it would be read as the agent's answer, by the commit message too.
@@ -8103,8 +8104,10 @@ address and its connections were dropped by the engines that had no code for the
   some 600 MB per session with connections, twice what Claude's ACP agent takes. A server the
   operator runs (`PERCH_OPENCODE_URL`) is shared, so it is given none.
 - **The servers are asked for on every turn**, as ADR-0139 said they were, and an open session is told when
-  their names have changed: OpenCode moves to a server of its own with the conversation, an ACP agent is
-  resumed with the new list, and one that cannot resume goes on without. The inline lane gets none.
+  they have changed, by their addresses and not their names, since two connections to one provider share
+  its name; and every six hours, because a bearer lasts twelve. OpenCode moves to a server
+  of its own with the conversation, an ACP agent is resumed with the new list, and one that cannot resume
+  goes on without. The inline lane gets none.
 - **The CLIs get no connections and no browser.** Headless there is nobody to ask before a tool acts with
   somebody's sign-in. Claude Code refuses every such call then, so the tools would be there and never
   work; letting it make them all is not Perch's to decide for the person.

@@ -188,7 +188,7 @@ export class SessionManager {
         `${spec.name} is not installed on this runner (needs ${spec.command ?? spec.npx?.package ?? "a command"} on PATH${spec.npx ? " or npx" : ""})`,
       );
     }
-    const model = modelOf(params);
+    const model = modelOf(params, agentId);
     const endpoint = endpointOf(params);
     const refused = refusal(spec, model, endpoint);
     if (refused) throw new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, refused);
@@ -363,7 +363,7 @@ export class SessionManager {
     }
     const cwd = this.cwdOf(params);
     const sessionId = params.session_id;
-    const model = modelOf(params);
+    const model = modelOf(params, cliId);
     const endpoint = endpointOf(params);
     const refused = refusal(spec, model, endpoint);
     if (refused) throw new RunnerRpcError(JSON_RPC_ERRORS.invalidParams, refused);

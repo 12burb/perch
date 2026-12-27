@@ -9,9 +9,16 @@ type SessionParams = Pick<RunnerRequestParams<"session.create">, "model" | "env"
 /** A model as a session names it: the provider's own id, and whose it is. */
 export type SessionModel = { provider: string; modelId: string };
 
-/** The model a session names, or nothing: `engine` and `default` leave it to the agent. */
-export function modelOf(params: SessionParams): SessionModel | undefined {
+/**
+ * The model a session names, or nothing: `engine` and `default` leave it to the agent. One whose
+ * provider is the agent itself was written when that was how the agent was picked (ADR-0081): the
+ * model is one of the agent's own, and `default` was no choice at all.
+ */
+export function modelOf(params: SessionParams, agent?: string): SessionModel | undefined {
   const { provider, modelId } = params.model;
+  if (provider === agent) {
+    return modelId === "default" ? undefined : { provider: "custom", modelId };
+  }
   return provider === "engine" || provider === "default" ? undefined : { provider, modelId };
 }
 

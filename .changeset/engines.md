@@ -24,12 +24,13 @@ no longer goes silent for minutes while OpenCode audits a package it installs fo
 
 Brains on Ollama and on your own OpenAI-compatible endpoint run on OpenCode, with the endpoint's key if it
 has one; the settings form has a field for it now. A base URL for Anthropic or Google reaches the agent.
-Codex runs on a brain's key without signing in.
+Codex runs on a brain's key without signing in. Claude's, Codex' and Gemini's agents and CLIs refuse
+another provider's brain, where they used to answer on their own login; OpenCode runs on every provider.
 
-OpenCode sessions have your connections and the preview's browser, as ACP sessions do, and a preview or a
-connection that comes up while a session is open is there from its next turn. An OpenCode session that has
-any runs a server of its own, which takes about 600 MB while it is open. The CLIs on their own have neither,
-and say so.
+OpenCode sessions have your connections and the preview's browser, as ACP sessions do, and a preview
+that comes up while a session is open, or a connection it is granted or loses, counts from its next
+turn. An OpenCode session that has any runs a server of its own, which takes about 600 MB while it is
+open. The CLIs on their own have neither, and say so.
 
 Removing a credential no longer turns its brains into ones on the engine's own login: they are marked and
 refused until you add them again on another credential.

@@ -344,6 +344,12 @@ describe("the cli-harness adapter (task 1.11)", () => {
     await expect(
       open("0190f2d0-0000-7000-8000-0000000000ad", "claude", "build", { model }),
     ).rejects.toThrow("Claude Code does not run on openrouter brains");
+    // An older session has the CLI where the provider is now: that is no brain, and no choice.
+    const old = "0190f2d0-0000-7000-8000-0000000000ae";
+    await open(old, "codex", "build", { model: { provider: "codex", modelId: "default" } });
+    await manager.send({ ...ctx, session_id: old, turn: { text: "hello" } });
+    await until(() => ended(old));
+    expect(argvLines().at(-1)).not.toContain("--model");
   });
 
   test("the tools it goes without are named, once", async () => {
