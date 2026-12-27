@@ -23,18 +23,29 @@ import {
   WORK_ITEM_STATES,
   WORK_ITEM_TYPES,
   type WorkItem,
-  type WorkItemState,
-  type WorkItemType,
 } from "@perch/db";
 import type { Logger } from "pino";
+import { z } from "zod";
 import type { ActorContext } from "../auth/authorize.ts";
 import { PerchError } from "../errors.ts";
 import { getChannel, listChannelsFor } from "../repos/channels.ts";
 import { findProject } from "../repos/projects.ts";
 import { listWorkspacesForUser } from "../repos/workspaces.ts";
 import type { ConnectionsService } from "./connections.ts";
+import {
+  engineId,
+  firstPrompt,
+  messageText,
+  pullRequestUrl,
+  searchQuery,
+  workDescription,
+  workPriority,
+  workTitle,
+} from "./limits.ts";
 import type { McpGateway } from "./mcp.ts";
 import { post, textBlocks } from "./messages.ts";
+import { openSession } from "./open-session.ts";
+import type { RepoIndexService } from "./repo-index.ts";
 import { search } from "./search.ts";
 import type { SessionService } from "./sessions.ts";
 import { viewWorkItem, type WorkService } from "./work.ts";
@@ -43,7 +54,7 @@ import { viewWorkItem, type WorkService } from "./work.ts";
 export type PerchTool = {
   name: string;
   description: string;
-  inputSchema: { type: "object"; properties: Record<string, unknown>; required?: string[] };
+  inputSchema: { type: "object"; [key: string]: unknown };
   /** The api-token scope that buys it (spec §7.1). */
   scope: (typeof SCOPES)[number];
 };
@@ -67,121 +78,137 @@ export type PerchCaller = {
   scopes: ApiTokenScopes;
 };
 
-const str = (description: string) => ({ type: "string", description });
+/** An id, and where one comes from, for whoever passed the name of the thing instead. */
+const id = (from: string) =>
+  z.uuid({
+    error: (issue) => (issue.input === undefined ? "is missing" : `is not an id. ${from}`),
+  });
+const CHANNEL_ID = "channels.list has the ids of the channels you can see.";
+const WORKSPACE_ID = "channels.list has a workspace_id with every channel.";
+const PROJECT_ID = "It is in the project's address in Perch: /w/<workspace>/code/<project>.";
+const CONNECTION_ID = "GET /api/workspaces/<workspace>/connections lists them with their ids.";
+
+/**
+ * What each tool takes, which is what an agent is shown and what it is held to. The limits are the
+ * REST API's own (`limits.ts`). An argument that is not here, or not what it should be, is refused by
+ * name: dropping it would report as done something nobody did.
+ */
+const ARGS = {
+  "channels.list": z.strictObject({
+    workspace: id(WORKSPACE_ID).optional().describe("Only this workspace's channels, by id."),
+  }),
+  "messages.search": z.strictObject({
+    query: searchQuery.describe("What to look for."),
+    workspace: id(WORKSPACE_ID)
+      .optional()
+      .describe("Which workspace to search, by id. Needed if you are in more than one."),
+    channel: id(CHANNEL_ID).optional().describe("Only this channel, by id."),
+    limit: z.number().int().min(1).max(50).optional().describe("At most this many, 20 by default."),
+  }),
+  "messages.post": z.strictObject({
+    channel: id(CHANNEL_ID).describe("The channel id, from channels.list."),
+    text: messageText.trim().min(1).describe("What to say."),
+    thread: id("A message's id is in what messages.search and messages.post answer.")
+      .optional()
+      .describe("A message id to reply under, to keep it in that thread."),
+  }),
+  "sessions.open": z.strictObject({
+    project: id(PROJECT_ID).describe("The project id."),
+    prompt: firstPrompt.optional().describe("The first turn. Without one the session opens idle."),
+    engine: engineId.optional().describe("Which engine to run, if not the project's default."),
+  }),
+  "work.create": z.strictObject({
+    project: id(PROJECT_ID).describe("The project id."),
+    title: workTitle.describe("One line: what needs doing."),
+    description: workDescription.optional().describe("The detail, if there is any."),
+    type: z.enum(WORK_ITEM_TYPES).optional().describe("What kind of work it is, task by default."),
+    state: z.enum(WORK_ITEM_STATES).optional().describe("Where it starts, backlog by default."),
+    priority: workPriority.optional().describe("0 none, 1 urgent … 4 low."),
+  }),
+  "work.update": z.strictObject({
+    item: z.string().trim().min(1).max(100).describe("The work item id, or KEY-123."),
+    state: z.enum(WORK_ITEM_STATES).optional().describe("Where to move it on the board."),
+    title: workTitle.optional().describe("A new title."),
+    description: workDescription.optional().describe("A new description."),
+    priority: workPriority.optional().describe("0 none, 1 urgent … 4 low."),
+    pr_url: pullRequestUrl
+      .nullable()
+      .optional()
+      .describe("The pull request that did it; null takes the link away."),
+  }),
+  "connections.call": z.strictObject({
+    connection: id(CONNECTION_ID).describe("The connection id."),
+    tool: z.string().min(1).max(200).describe("The tool's name on that connection."),
+    args: z.record(z.string(), z.unknown()).optional().describe("The tool's own arguments."),
+  }),
+};
+
+type ToolName = keyof typeof ARGS;
+type ArgsOf<T extends ToolName> = z.output<(typeof ARGS)[T]>;
+
+function tool(name: ToolName, scope: PerchTool["scope"], description: string): PerchTool {
+  const { $schema: _dialect, ...schema } = z.toJSONSchema(ARGS[name], { io: "input" });
+  return { name, scope, description, inputSchema: { ...schema, type: "object" } };
+}
 
 /** The seven tools §7.5 names. */
 export const PERCH_TOOLS: PerchTool[] = [
-  {
-    name: "channels.list",
-    description:
-      "The channels you can see, across every workspace you are in. Start here: the ids the other tools take come from this.",
-    scope: "chat:read",
-    inputSchema: {
-      type: "object",
-      properties: { workspace: str("Only this workspace's channels, by id.") },
-    },
-  },
-  {
-    name: "messages.search",
-    description: "Search the chat you can see. Returns the message, who wrote it, and where.",
-    scope: "chat:read",
-    inputSchema: {
-      type: "object",
-      properties: {
-        query: str("What to look for."),
-        workspace: str("Which workspace to search, by id. Needed if you are in more than one."),
-        channel: str("Only this channel, by id."),
-        limit: { type: "number", description: "At most this many, up to 50." },
-      },
-      required: ["query"],
-    },
-  },
-  {
-    name: "messages.post",
-    description: "Say something in a channel, as the person whose token this is.",
-    scope: "chat:write",
-    inputSchema: {
-      type: "object",
-      properties: {
-        channel: str("The channel id, from channels.list."),
-        text: str("What to say."),
-        thread: str("A message id to reply under, to keep it in that thread."),
-      },
-      required: ["channel", "text"],
-    },
-  },
-  {
-    name: "sessions.open",
-    description:
-      "Open a coding session on a project: a real agent in a real checkout. Returns the session's id and where a person can watch it.",
-    scope: "sessions:open",
-    inputSchema: {
-      type: "object",
-      properties: {
-        project: str("The project id."),
-        prompt: str("The first turn. Without one the session opens idle."),
-        engine: str("Which engine to run, if not the project's default."),
-      },
-      required: ["project"],
-    },
-  },
-  {
-    name: "work.create",
-    description:
-      "Add a work item to a project's board: what needs doing, and who or which bot should do it.",
-    scope: "work:write",
-    inputSchema: {
-      type: "object",
-      properties: {
-        project: str("The project id."),
-        title: str("One line: what needs doing."),
-        description: str("The detail, if there is any."),
-        type: str("task (the default), bug, feature or epic."),
-        state: str("Where it starts. backlog by default."),
-        priority: { type: "number", description: "0 none, 1 urgent … 4 low." },
-      },
-      required: ["project", "title"],
-    },
-  },
-  {
-    name: "work.update",
-    description:
-      "Change a work item: move it on the board, reassign it, retitle it, or put a pull request on it.",
-    scope: "work:write",
-    inputSchema: {
-      type: "object",
-      properties: {
-        item: str("The work item id, or KEY-123."),
-        state: str("backlog, queued, running, needs_you, in_review, done or cancelled."),
-        title: str("A new title."),
-        description: str("A new description."),
-        priority: { type: "number", description: "0 none, 1 urgent … 4 low." },
-        pr_url: str("The pull request that did it."),
-      },
-      required: ["item"],
-    },
-  },
-  {
-    name: "connections.call",
-    description:
-      "Call a tool on one of this workspace's connections. Perch attaches the credential; you never see it.",
-    scope: "tools:call",
-    inputSchema: {
-      type: "object",
-      properties: {
-        connection: str("The connection id."),
-        tool: str("The tool's name on that connection."),
-        args: { type: "object", description: "The tool's own arguments." },
-      },
-      required: ["connection", "tool"],
-    },
-  },
+  tool(
+    "channels.list",
+    "chat:read",
+    "The channels you can see, across every workspace you are in. Start here: the ids the other tools take come from this.",
+  ),
+  tool(
+    "messages.search",
+    "chat:read",
+    "Search the chat you can see. Returns the message, who wrote it, and where.",
+  ),
+  tool(
+    "messages.post",
+    "chat:write",
+    "Say something in a channel, as the person whose token this is.",
+  ),
+  tool(
+    "sessions.open",
+    "sessions:open",
+    "Open a coding session on a project: a real agent in a real checkout. Returns the session's id, its status and where a person can watch it.",
+  ),
+  tool(
+    "work.create",
+    "work:write",
+    "Add a work item to a project's board: what needs doing, and where on the board it starts.",
+  ),
+  tool(
+    "work.update",
+    "work:write",
+    "Change a work item: move it on the board, retitle it, or put a pull request on it.",
+  ),
+  tool(
+    "connections.call",
+    "tools:call",
+    "Call a tool on one of this workspace's connections. Perch attaches the credential; you never see it.",
+  ),
 ];
+
+/** A tool's arguments, or a refusal that says which of them is wrong and what would be right. */
+function understood<T extends ToolName>(name: T, args: Record<string, unknown>): ArgsOf<T> {
+  const read = ARGS[name].safeParse(args);
+  if (read.success) return read.data as ArgsOf<T>;
+  const wrong = read.error.issues.map((issue) => {
+    if (issue.code === "unrecognized_keys") {
+      return `it does not take ${issue.keys.join(", ")}, only ${Object.keys(ARGS[name].shape).join(", ")}`;
+    }
+    const field = issue.path.join(".");
+    return `${field}: ${field in args ? issue.message : "is missing"}`;
+  });
+  throw PerchError.validation(`${name} was not called: ${wrong.join("; ")}`, { tool: name });
+}
 
 export type PerchMcpDeps = {
   db: DbHandle;
   log: Logger;
   sessions: SessionService;
+  repoIndex: RepoIndexService;
   connections: ConnectionsService;
   mcp: McpGateway;
   work: WorkService;
@@ -218,19 +245,19 @@ export class PerchMcpService {
     }
     switch (name) {
       case "channels.list":
-        return json(await this.channels(caller, text(args.workspace)));
+        return json(await this.channels(caller, understood(name, args).workspace));
       case "messages.search":
-        return json(await this.search(caller, args));
+        return json(await this.search(caller, understood(name, args)));
       case "messages.post":
-        return json(await this.post(caller, args, by));
+        return json(await this.post(caller, understood(name, args), by));
       case "sessions.open":
-        return json(await this.openSession(caller, args, by));
+        return json(await this.openSession(caller, understood(name, args), by));
       case "work.create":
-        return json(await this.createWork(caller, args, by));
+        return json(await this.createWork(caller, understood(name, args), by));
       case "work.update":
-        return json(await this.updateWork(caller, args, by));
+        return json(await this.updateWork(caller, understood(name, args), by));
       case "connections.call":
-        return json(await this.callConnection(caller, args, by));
+        return json(await this.callConnection(caller, understood(name, args), by));
       default:
         throw PerchError.validation(`there is no tool called ${name}`);
     }
@@ -283,20 +310,17 @@ export class PerchMcpService {
     return { channels: rows };
   }
 
-  private async search(caller: PerchCaller, args: Record<string, unknown>) {
-    const q = text(args.query);
-    if (!q) throw PerchError.validation("say what to search for");
-    const workspaceId = await this.oneWorkspace(caller, text(args.workspace));
-    const limit = typeof args.limit === "number" ? Math.min(Math.trunc(args.limit), 50) : 20;
+  private async search(caller: PerchCaller, args: ArgsOf<"messages.search">) {
+    const workspaceId = await this.oneWorkspace(caller, args.workspace);
     const results = await search(
       { db: this.deps.db, bus: this.deps.bus },
       {
         workspaceId,
         userId: caller.userId,
-        q,
+        q: args.query,
         type: "messages",
-        limit,
-        ...(text(args.channel) ? { channelId: text(args.channel) } : {}),
+        limit: args.limit ?? 20,
+        ...(args.channel ? { channelId: args.channel } : {}),
       },
     );
     return {
@@ -312,18 +336,16 @@ export class PerchMcpService {
     };
   }
 
-  private async post(caller: PerchCaller, args: Record<string, unknown>, by: ActorContext) {
-    const channel = await this.channel(caller, text(args.channel));
-    const body = text(args.text);
-    if (!body) throw PerchError.validation("say something");
+  private async post(caller: PerchCaller, args: ArgsOf<"messages.post">, by: ActorContext) {
+    const channel = await this.channel(caller, args.channel);
     const message = await post(
       { db: this.deps.db, bus: this.deps.bus },
       {
         channel,
         userId: caller.userId,
-        blocks: textBlocks(body),
+        blocks: textBlocks(args.text),
         by,
-        ...(text(args.thread) ? { threadRootId: text(args.thread) } : {}),
+        ...(args.thread ? { threadRootId: args.thread } : {}),
       },
     );
     return {
@@ -334,71 +356,54 @@ export class PerchMcpService {
     };
   }
 
-  private async openSession(caller: PerchCaller, args: Record<string, unknown>, by: ActorContext) {
-    const projectId = text(args.project);
-    if (!projectId) throw PerchError.validation("say which project");
-    const project = await this.project(caller, projectId);
-    const session = await this.deps.sessions.create({
-      project,
-      userId: caller.userId,
-      by,
-      ...(text(args.engine) ? { engine: text(args.engine) } : {}),
-    });
-    const prompt = text(args.prompt);
-    if (prompt) {
-      await this.deps.sessions.sendTurn(session, caller.userId, { text: prompt }, { by });
-    }
+  private async openSession(caller: PerchCaller, args: ArgsOf<"sessions.open">, by: ActorContext) {
+    const project = await this.project(caller, args.project);
+    const { sessions, repoIndex, log } = this.deps;
+    const session = await openSession(
+      { db: this.deps.db.db, sessions, repoIndex, log },
+      { project, userId: caller.userId, by, ...(args.engine ? { engine: args.engine } : {}) },
+      args.prompt,
+    );
     return {
       session_id: session.id,
       project_id: project.id,
       engine: session.engine,
       status: session.status,
+      ...(session.statusMessage ? { status_message: session.statusMessage } : {}),
       url: `${this.deps.env.publicUrl}/w/${project.workspaceId}/code/${project.id}?session=${session.id}`,
     };
   }
 
-  private async createWork(caller: PerchCaller, args: Record<string, unknown>, by: ActorContext) {
-    const projectId = text(args.project);
-    const title = text(args.title);
-    if (!projectId || !title) throw PerchError.validation("say which project, and a title");
+  private async createWork(caller: PerchCaller, args: ArgsOf<"work.create">, by: ActorContext) {
+    const { project: projectId, ...given } = args;
     const project = await this.project(caller, projectId);
     const item = await this.deps.work.create({
       project,
       userId: caller.userId,
-      title,
       // An agent asking for work to exist is `bot` however it got here: it is not a person typing.
       source: "bot",
       by,
-      ...(text(args.description) ? { description: text(args.description) } : {}),
-      ...(isType(args.type) ? { type: args.type } : {}),
-      ...(isState(args.state) ? { state: args.state } : {}),
-      ...(typeof args.priority === "number" ? { priority: Math.trunc(args.priority) } : {}),
+      ...given,
     });
     return viewWorkItem(item, project.key);
   }
 
-  private async updateWork(caller: PerchCaller, args: Record<string, unknown>, by: ActorContext) {
-    const item = await this.workItem(caller, text(args.item));
+  private async updateWork(caller: PerchCaller, args: ArgsOf<"work.update">, by: ActorContext) {
+    const { item: ref, pr_url: prUrl, ...given } = args;
+    const item = await this.workItem(caller, ref);
     const project = await this.deps.work.projectOf(item);
     const updated = await this.deps.work.update(
       item,
-      {
-        ...(isState(args.state) ? { state: args.state } : {}),
-        ...(text(args.title) ? { title: text(args.title) } : {}),
-        ...(typeof args.description === "string" ? { description: args.description } : {}),
-        ...(typeof args.priority === "number" ? { priority: Math.trunc(args.priority) } : {}),
-        ...(text(args.pr_url) ? { prUrl: text(args.pr_url) } : {}),
-      },
+      { ...given, ...(prUrl !== undefined ? { prUrl } : {}) },
       by,
     );
     return viewWorkItem(updated, project.key);
   }
 
   /** By its id, or by the `KEY-123` a person would have said (spec §7.8). */
-  private async workItem(caller: PerchCaller, ref: string | undefined): Promise<WorkItem> {
-    if (!ref) throw PerchError.validation("say which work item");
+  private async workItem(caller: PerchCaller, ref: string): Promise<WorkItem> {
     const workspaces = await this.workspaces(caller);
-    const direct = UUID.test(ref) ? await this.deps.work.item(ref) : null;
+    const direct = z.uuid().safeParse(ref).success ? await this.deps.work.item(ref) : null;
     if (direct && workspaces.includes(direct.workspaceId)) return direct;
     const named = /^([A-Za-z][\w-]*)-(\d+)$/.exec(ref);
     if (named?.[1] && named[2]) {
@@ -410,18 +415,15 @@ export class PerchMcpService {
 
   private async callConnection(
     caller: PerchCaller,
-    args: Record<string, unknown>,
+    args: ArgsOf<"connections.call">,
     by: ActorContext,
   ) {
-    const connectionId = text(args.connection);
-    const tool = text(args.tool);
-    if (!connectionId || !tool) throw PerchError.validation("say which connection and which tool");
     const workspaces = await this.workspaces(caller);
     for (const workspaceId of workspaces) {
       const connection = await this.deps.connections.connectionFor(
         workspaceId,
         caller.userId,
-        connectionId,
+        args.connection,
       );
       if (!connection) continue;
       // The gateway's own path, audit included: the credential is attached there and never
@@ -432,8 +434,8 @@ export class PerchMcpService {
       return this.deps.mcp.call({
         connection,
         allowList: null,
-        tool,
-        args: (args.args as Record<string, unknown>) ?? {},
+        tool: args.tool,
+        args: args.args ?? {},
         by,
         callerId: caller.userId,
       });
@@ -442,8 +444,7 @@ export class PerchMcpService {
   }
 
   /** A channel this caller can actually see, or the same answer a stranger gets. */
-  private async channel(caller: PerchCaller, id: string | undefined): Promise<Channel> {
-    if (!id) throw PerchError.validation("say which channel");
+  private async channel(caller: PerchCaller, id: string): Promise<Channel> {
     const channel = await getChannel(this.deps.db.db, id);
     if (!channel) throw PerchError.notFound("channel");
     const workspaces = await this.workspaces(caller);
@@ -487,18 +488,4 @@ function plain(blocks: unknown): string {
     )
     .filter(Boolean)
     .join("\n");
-}
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function isState(value: unknown): value is WorkItemState {
-  return typeof value === "string" && (WORK_ITEM_STATES as readonly string[]).includes(value);
-}
-
-function isType(value: unknown): value is WorkItemType {
-  return typeof value === "string" && (WORK_ITEM_TYPES as readonly string[]).includes(value);
-}
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }

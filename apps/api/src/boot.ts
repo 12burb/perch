@@ -395,6 +395,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     db,
     log,
     sessions,
+    repoIndex,
     connections,
     mcp,
     work,

@@ -335,6 +335,12 @@ describe("work items and the board (task 3.13)", () => {
     expect(closed.status).toBe(200);
     expect(closed.body.state).toBe("done");
     expect(closed.body.pr_url).toBe("https://github.com/acme/site/pull/7");
+    // The board shows it as a link, so it is one to a page.
+    const odd = await call(`/api/work-items/${itemId}`, {
+      method: "PATCH",
+      json: { pr_url: "ftp://github.com/acme/site/pull/7" },
+    });
+    expect(odd.status).toBe(422);
   }, 120_000);
 
   // A stranger is told 404, not 403: somebody who is not in the workspace does not learn that the

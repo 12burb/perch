@@ -26,6 +26,7 @@ import type { AppEnv, Deps } from "../context.ts";
 import { PerchError } from "../errors.ts";
 import { findProject } from "../repos/projects.ts";
 import { optionsFrom } from "../repos/work.ts";
+import { pullRequestUrl, workDescription, workPriority, workTitle } from "../services/limits.ts";
 import { viewWorkItem } from "../services/work.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
 
@@ -130,11 +131,11 @@ const boardSchema = z
 
 const createBody = z
   .object({
-    title: z.string().trim().min(1).max(300),
+    title: workTitle,
     type: z.enum(WORK_ITEM_TYPES).optional(),
-    description: z.string().max(100_000).optional(),
+    description: workDescription.optional(),
     state: z.enum(WORK_ITEM_STATES).optional(),
-    priority: z.number().int().min(0).max(4).optional(),
+    priority: workPriority.optional(),
     assignee: assigneeSchema.optional(),
     labels: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
     /** The thread this came out of, so the conversation and the work stay one thing. */
@@ -150,14 +151,14 @@ const createBody = z
 
 const patchBody = z
   .object({
-    title: z.string().trim().min(1).max(300).optional(),
+    title: workTitle.optional(),
     type: z.enum(WORK_ITEM_TYPES).optional(),
-    description: z.string().max(100_000).optional(),
+    description: workDescription.optional(),
     state: z.enum(WORK_ITEM_STATES).optional(),
-    priority: z.number().int().min(0).max(4).optional(),
+    priority: workPriority.optional(),
     assignee: assigneeSchema.optional(),
     labels: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
-    pr_url: z.url().max(500).nullable().optional(),
+    pr_url: pullRequestUrl.nullable().optional(),
     /** The Tiptap document §4 asks for; `null` takes it away and leaves the text. */
     description_doc: z.unknown().optional(),
     cycle_id: z.uuid().nullable().optional(),

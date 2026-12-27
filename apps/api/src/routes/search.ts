@@ -8,6 +8,7 @@ import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import { authorize } from "../auth/authorize.ts";
 import { currentUser, requireUser } from "../auth/middleware.ts";
 import type { AppEnv, Deps } from "../context.ts";
+import { searchQuery } from "../services/limits.ts";
 import { SEARCH_TYPES, search } from "../services/search.ts";
 import { fileBody, fileSchema } from "./files.ts";
 import { errorResponses, SESSION_OR_BEARER } from "./shared.ts";
@@ -69,7 +70,7 @@ const searchRoute = createRoute({
   request: {
     params: z.object({ ws: z.uuid() }),
     query: z.object({
-      q: z.string().min(1).max(200),
+      q: searchQuery,
       type: z.enum(SEARCH_TYPES).optional(),
       channel: z.uuid().optional(),
       from: z.uuid().optional(),

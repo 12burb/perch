@@ -7,10 +7,11 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { echoScript, FakeEngine } from "@perch/engines";
+import { EngineError, echoScript, FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
+import { PERCH_TOOLS } from "../src/services/perch-mcp.ts";
 import { bootTestApp } from "../src/testing.ts";
 
 /**
@@ -32,6 +33,13 @@ let channel = "";
 let project = "";
 
 const fake = new FakeEngine({ script: (turn, ctx) => echoScript(turn, ctx) });
+/** Makes the next session the engine is asked for one it cannot open. */
+let failNext = false;
+const open = fake.createSession.bind(fake);
+fake.createSession = async (...args) => {
+  if (failNext) throw new EngineError("the engine is out of order", "unavailable");
+  return open(...args);
+};
 
 /** A provider with an MCP server, and the credential only it should ever see. */
 const PAT = "sbp_perchmcp0000000000000000000000000000";
@@ -369,6 +377,148 @@ describe("Perch as an MCP server (task 3.12)", () => {
       await client.close();
     }
   }, 60_000);
+
+  test("what a tool does not understand it refuses by name, and does nothing", async () => {
+    const client = await agent(
+      await tokenWith(["chat:write", "chat:read", "work:write", "tools:call"]),
+    );
+    /** What a call was refused with; anything that is not a refusal fails here. */
+    const refusal = async (name: string, args: Record<string, unknown>): Promise<string> => {
+      const answer = await client.callTool({ name, arguments: args });
+      expect(answer.isError, `${name} ${JSON.stringify(args).slice(0, 80)}: ${said(answer)}`).toBe(
+        true,
+      );
+      return said(answer);
+    };
+    try {
+      const item = parsed<{ identifier: string }>(
+        await client.callTool({ name: "work.create", arguments: { project, title: "Untouched" } }),
+      ).identifier;
+
+      expect(await refusal("work.update", { item, state: "in review" })).toMatch(
+        /state.*in_review/,
+      );
+      expect(await refusal("work.create", { project, title: "x", type: "story" })).toMatch(
+        /type.*feature/,
+      );
+      expect(await refusal("work.create", { project, title: "x", state: "todo" })).toMatch(
+        /state.*backlog/,
+      );
+      expect(await refusal("work.create", { project, title: "x", priority: 9 })).toContain(
+        "priority",
+      );
+      expect(await refusal("work.create", { project, title: "x".repeat(301) })).toContain("title");
+      expect(await refusal("work.create", { project: "Site", title: "x" })).toMatch(
+        /project.*not an id/,
+      );
+      expect(await refusal("work.create", { project })).toContain("title: is missing");
+      expect(await refusal("work.update", { item, pr_url: "ftp://example.com/12" })).toContain(
+        "pr_url",
+      );
+      // An argument nobody has heard of, with the ones there are.
+      expect(await refusal("work.update", { item, status: "done" })).toMatch(
+        /does not take status.*state/,
+      );
+      expect(await refusal("messages.post", { channel: "general", text: "hello" })).toMatch(
+        /channel.*not an id.*channels\.list/,
+      );
+      expect(await refusal("messages.post", { channel, text: "x".repeat(100_001) })).toContain(
+        "text",
+      );
+      expect(await refusal("messages.post", { channel, text: "hi", thread: "x" })).toContain(
+        "thread",
+      );
+      expect(await refusal("messages.search", { query: "x", limit: 0 })).toContain("limit");
+      expect(await refusal("channels.list", { workspace: "Outside" })).toContain("workspace");
+      expect(await refusal("connections.call", { connection: "github", tool: "x" })).toMatch(
+        /connection.*not an id/,
+      );
+
+      // The same rules are in the tools' own schemas, where an agent reads them before it calls.
+      const tools = (await client.listTools()).tools;
+      const update = tools.find((one) => one.name === "work.update")?.inputSchema as unknown as {
+        additionalProperties?: boolean;
+        properties: { state: { enum: string[]; description: string } };
+      };
+      expect(update.properties.state.enum).toContain("needs_you");
+      expect(update.properties.state.description).toMatch(/\S/);
+      expect(update.additionalProperties).toBe(false);
+
+      // Nothing of it was done.
+      const board = (await call(`/api/workspaces/${ws}/projects/${project}/work-items`)) as {
+        body: { items: { identifier: string; title: string; state: string }[] };
+      };
+      expect(board.body.items.map((one) => one.title)).not.toContain("x");
+      expect(board.body.items.find((one) => one.identifier === item)?.state).toBe("backlog");
+      // A link that is taken away over REST can be taken away here.
+      const linked = (value: string | null) =>
+        client.callTool({ name: "work.update", arguments: { item, pr_url: value } });
+      expect(parsed<{ pr_url: string }>(await linked("https://example.com/12")).pr_url).toBe(
+        "https://example.com/12",
+      );
+      expect(parsed<{ pr_url: string | null }>(await linked(null)).pr_url).toBeNull();
+    } finally {
+      await client.close();
+    }
+  }, 60_000);
+
+  test("a session whose first turn cannot start is answered with, not lost", async () => {
+    const client = await agent(await tokenWith(["sessions:open"]));
+    try {
+      failNext = true;
+      const opened = parsed<{ session_id: string; status: string; status_message: string }>(
+        await client.callTool({
+          name: "sessions.open",
+          arguments: { project, prompt: "have a look", engine: "fake" },
+        }),
+      );
+      expect(opened.status).toBe("error");
+      expect(opened.status_message).toContain("out of order");
+    } finally {
+      failNext = false;
+      await client.close();
+    }
+  }, 60_000);
+
+  test("a connection that cannot be reached is named, and there is nothing to listen for here", async () => {
+    const made = (await call(`/api/workspaces/${ws}/connections`, {
+      method: "POST",
+      json: {
+        kind: "token",
+        provider: "supabase",
+        owner_type: "workspace",
+        token: PAT,
+        api_base: upstreamUrl,
+        mcp_url: `${upstreamUrl}/nothing-here`,
+      },
+    })) as { status: number; text: string; body: { id: string } };
+    expect(made.status, made.text).toBe(201);
+    const token = await tokenWith(["tools:call"]);
+    const client = await agent(token);
+    try {
+      const answer = await client.callTool({
+        name: "connections.call",
+        arguments: { connection: made.body.id, tool: "execute_sql" },
+      });
+      expect(answer.isError).toBe(true);
+      expect(said(answer)).toContain("Supabase");
+    } finally {
+      await client.close();
+    }
+    const listening = await fetch(`${base}/mcp/perch`, {
+      headers: { authorization: `Bearer ${token}`, accept: "text/event-stream" },
+    });
+    expect(listening.status).toBe(405);
+    expect(listening.headers.get("allow")).toBe("POST");
+  }, 60_000);
+
+  test("docs/mcp-gateway.md lists the tools there are, with the scope each needs", async () => {
+    const page = await Bun.file(join(import.meta.dir, "../../../docs/mcp-gateway.md")).text();
+    const rows = [...page.matchAll(/^\| `([a-z]+\.[a-z]+)` \|.*\| `([a-z:]+)` \|$/gm)];
+    expect(rows.map((row) => [row[1], row[2]])).toEqual(
+      PERCH_TOOLS.map((tool) => [tool.name, tool.scope]),
+    );
+  });
 
   test("no token is a challenge, not a page", async () => {
     const res = await fetch(`${base}/mcp/perch`, {
