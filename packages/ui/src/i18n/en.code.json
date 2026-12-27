@@ -36,6 +36,7 @@
   "projects.uploading": "Uploading {count} files…",
   "projects.uploaded": "Uploaded {count} files.",
   "projects.readConfig": "Read it again",
+  "files.cut": "Showing the first {count} entries of {folder}.",
   "projects.status": "Status",
   "projects.status.pending": "Pending",
   "projects.status.setting_up": "Setting up",

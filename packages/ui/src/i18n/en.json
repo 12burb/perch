@@ -222,7 +222,6 @@
   "files.searchPlaceholder": "Search in project",
   "files.searchEmpty": "No matches",
   "files.searchResults": "{count} matches",
-  "files.cut": "Showing the first {count} entries of {folder}.",
   "files.searchTruncated": "Showing the first {count} matches.",
   "files.backToProjects": "All projects",
   "files.expand": "Expand {name}",

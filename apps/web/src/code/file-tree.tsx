@@ -1,3 +1,4 @@
+import "@perch/ui/i18n/code";
 import { Button, Input, t } from "@perch/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
