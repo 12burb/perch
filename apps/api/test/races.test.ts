@@ -293,6 +293,7 @@ describe("race mode (task 3.16)", () => {
       [
         "#!/bin/sh",
         "[ ! -f slow.txt ] || sleep 4",
+        "echo ran >> checks.log",
         "for file in header.txt footer.txt; do",
         "  [ -f $file ] || continue",
         "  lines=$(wc -l < $file)",
@@ -449,6 +450,8 @@ describe("race mode (task 3.16)", () => {
     await isState(id, "writes-more", "finished");
     await isState(id, "breaks", "failed");
     const good = await entrantOf(id, "writes-more");
+    // What is in its directory is what it is: the checks' own leavings would keep it from landing.
+    expect(git(worktree(good.branch), "status", "--porcelain")).toBe("");
     for (const engine of ["breaks", "hold"]) {
       const one = await entrantOf(id, engine);
       const refused = await call(`/api/races/${id}/pick/${one.id}`, { method: "POST" });

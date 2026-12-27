@@ -8099,7 +8099,8 @@ four doors.
   forked the session.
 - **An entrant's work is committed before it is measured**, by the engine that wrote it, scanned like any
   commit. A finding fails the entrant, with the reason on the card. Its directory goes only once its work is on
-  its branch.
+  its branch. What the project's checks leave behind in it, ignored files apart, is cleared when they are done:
+  a branch does not land around a rewritten lock file, and the winner would have been the one not to land.
 - **A race's decision can be cut short and taken up again**: claim it, queue the winner, then give up the
   others. When the queue does not take the branch, the race is open again. Only a finished entrant can be
   picked. The checks never pick one that changed nothing. A race ends as `cancelled` when every entrant failed

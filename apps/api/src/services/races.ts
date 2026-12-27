@@ -87,6 +87,8 @@ export type StartRace = {
 
 const CHECK_TIMEOUT_MS = 10 * 60_000;
 const RESUME_EVERY_MS = 60_000;
+/** Puts a directory back to its last commit. */
+const AS_COMMITTED = "git reset -q --hard && git clean -fdq";
 /** Who a race's own steps are by. */
 const SYSTEM: ActorContext = { actor: { type: "system" }, meta: {} };
 
@@ -555,27 +557,49 @@ export class RaceService {
     // And the project's own checks, the same ones the merge queue would hold it to.
     const checks = MergeQueueService.checkCommand(project);
     if (fell || !checks) return out;
+    const at = { workspace_id: project.workspaceId, user_id: userId };
     try {
       const raw = await runnerCall(link, "worktree.create", {
-        workspace_id: project.workspaceId,
-        user_id: userId,
+        ...at,
         project: project.id,
         branch: entrant.branch,
       });
+      const cwd = worktreeCreateResultSchema.parse(raw).path;
       const ran = await runnerCall(link, "exec", {
-        workspace_id: project.workspaceId,
-        user_id: userId,
+        ...at,
         command: checks.command,
-        cwd: worktreeCreateResultSchema.parse(raw).path,
+        cwd,
         timeout: this.deps.raceCheckTimeoutMs ?? CHECK_TIMEOUT_MS,
       });
       const result = execResultSchema.parse(ran);
       out.checksExitCode = result.exitCode ?? 1;
       out.checksOutput = tail(`${result.stdout}\n${result.stderr}`);
+      await this.asCommitted(race, session, link, { ...at, cwd });
     } catch (error) {
       this.deps.log.warn({ err: error, entrantId: entrant.id }, "an entrant's checks did not run");
     }
     return out;
+  }
+
+  /**
+   * An entrant's directory after the project's checks, as it was before them. Its work had been
+   * committed, so what they left is a report or a rewritten lock file, and no branch lands around
+   * that. What .gitignore hides stays: the queue runs the same checks, on what is installed there.
+   * Not when somebody has forked the session and is at work in the directory.
+   */
+  private async asCommitted(
+    race: Race,
+    session: CodingSession,
+    link: RunnerLink,
+    at: { workspace_id: string; user_id: string; cwd: string },
+  ): Promise<void> {
+    if (!session.worktree) return;
+    const forks = await sessionsInWorktree(this.db, race.projectId, session.worktree, session.id);
+    if (forks.length > 0) return;
+    const raw = await runnerCall(link, "exec", { ...at, command: AS_COMMITTED, timeout: 60_000 });
+    const { exitCode, stderr } = execResultSchema.parse(raw);
+    if (exitCode === 0) return;
+    this.deps.log.warn({ sessionId: session.id, stderr }, "what an entrant's checks left is there");
   }
 
   /**
