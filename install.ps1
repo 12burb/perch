@@ -28,10 +28,22 @@
   $curl = Get-Command curl.exe, curl -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   if (-not $curl) { throw 'perch: this installer needs curl.exe, which comes with Windows 10 and later' }
 
+  # The way out, as Windows' own download commands have it: curl.exe knows a proxy from the environment
+  # only, and looks up whether a certificate was revoked, which cannot be done behind a proxy that
+  # makes its own. What is downloaded is held to its checksum either way.
+  function Get-Route($url) {
+    '--ssl-no-revoke'
+    $windows = [System.Net.WebRequest]::DefaultWebProxy
+    if (-not $windows -or $env:HTTPS_PROXY -or $env:ALL_PROXY) { return }
+    $proxy = $windows.GetProxy($url)
+    if ($proxy -and $proxy -ne [uri]$url) { '--proxy', $proxy.AbsoluteUri }
+  }
+
   # The URL into the file, tried again when what went wrong may pass. Returns '' or what went wrong.
   function Get-Download($url, $file) {
+    $route = @(Get-Route $url)
     foreach ($attempt in 1..4) {
-      $status = & $curl.Source -sSL --connect-timeout 15 --speed-limit 1024 --speed-time $stall -o $file -w '%{http_code}' $url
+      $status = & $curl.Source @route -sSL --connect-timeout 15 --speed-limit 1024 --speed-time $stall -o $file -w '%{http_code}' $url
       if ($LASTEXITCODE -eq 0 -and $status -match '^(2|000)') { return '' }
       if ($LASTEXITCODE -eq 23) { return 'it could not be written; is the disk full?' }
       $why = if ($LASTEXITCODE -ne 0) { "the connection failed, curl $LASTEXITCODE" } else { "HTTP $status" }

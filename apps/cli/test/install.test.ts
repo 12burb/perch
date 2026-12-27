@@ -94,10 +94,14 @@ function withOldPerch() {
  * Spawned rather than spawnSync'd: the stand-in release server answers on this process's event
  * loop, and a synchronous wait would leave `curl` talking to something that cannot reply.
  */
-async function install(env: Record<string, string>, command = ["sh", script]) {
+async function install(
+  env: Record<string, string>,
+  command = ["sh", script],
+  inherited: Record<string, string | undefined> = process.env,
+) {
   const proc = Bun.spawn(command, {
     // Whether the machine these run on has a cosign is not what most of them are about.
-    env: { ...process.env, PERCH_ALLOW_UNSIGNED: "1", ...env },
+    env: { ...inherited, PERCH_ALLOW_UNSIGNED: "1", ...env },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -396,12 +400,17 @@ describe.skipIf(process.platform === "win32")("install.sh (task 4.3)", () => {
 describe.skipIf(process.platform !== "win32")("install.ps1 (task 4.3)", () => {
   const asset = "perch-windows-x64.exe";
   const powershell = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass"];
+  // CI's shell is the newer PowerShell, which leaves its own modules' path to every program under it, and
+  // Windows PowerShell cannot load those. Without the variable it finds the ones it came with.
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PSMODULEPATH"),
+  );
   // The long name: Windows PowerShell makes one of the RUNNER~1 a temporary directory may be under.
   const work = realpathSync.native(mkdtempSync(join(tmpdir(), "perch-install-ps1-")));
   const environment = (does: string, env: Record<string, string> = {}): string => {
     const open = "$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')";
     const proc = Bun.spawnSync([...powershell, "-Command", `${open}; ${does}`], {
-      env: { ...process.env, ...env },
+      env: { ...inherited, ...env },
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -432,6 +441,7 @@ describe.skipIf(process.platform !== "win32")("install.ps1 (task 4.3)", () => {
     return await install(
       { PERCH_RELEASES_API: where.releases, PERCH_DOWNLOAD_BASE: where.downloads, ...env },
       [...powershell, "-File", join(root, "install.ps1")],
+      inherited,
     );
   };
 
@@ -471,6 +481,22 @@ describe.skipIf(process.platform !== "win32")("install.ps1 (task 4.3)", () => {
     const ran = Bun.spawnSync([join(dir, "perch.exe"), "--version"], { stdout: "pipe" });
     expect(ran.stdout.toString().trim()).toBe("0.3.9");
   }, 180_000);
+
+  test("goes through the proxy that Windows, and not the environment, knows", async () => {
+    const dir = join(work, "proxied");
+    const { downloads } = serve("v0.3.9", await files());
+    const env = {
+      ...{ PERCH_INSTALL_DIR: dir, PERCH_VERSION: "v0.3.9", VIA: new URL(downloads).origin },
+      // Nobody's: only the proxy can answer for it.
+      PERCH_DOWNLOAD_BASE: "http://releases.invalid/download",
+      SCRIPT: join(root, "install.ps1"),
+    };
+    const through = "[Net.WebRequest]::DefaultWebProxy = New-Object Net.WebProxy($env:VIA)";
+    const command = [...powershell, "-Command", `${through}; & $env:SCRIPT`];
+    const done = await install(env, command, inherited);
+    expect(done.code, done.out).toBe(0);
+    expect(readdirSync(dir)).toEqual(["perch.exe"]);
+  }, 60_000);
 
   test("a tampered binary, one that does not run, and an unsigned one with cosign here install nothing", async () => {
     const dir = join(work, "refused");

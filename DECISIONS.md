@@ -8471,6 +8471,7 @@ have to learn it.
 `refused-form.test.tsx`. Claude's and Codex' ACP agents, Gemini CLI and both CLIs, at the versions in
 `deploy/agents.json`, were run by hand against stand-in providers on one machine: the model asked for
 was the model called, with the brain's key and at the brain's address.
+
 ## ADR-0226: A release is public when all of it is there, and an installer tries what it installs
 
 **Status:** accepted; amends ADR-0022, ADR-0149 and ADR-0195 · **Task:** code review, releases · **Spec:** §1.3, §2, §8, §9.1, ADR-0058, ADR-0170, ADR-0171
@@ -8511,7 +8512,9 @@ signature that could not be had for a release that has none.
   on after thirty seconds of silence and tried four times. The Linux binary stays glibc's and AVX2's; the
   container image has Bun's baseline build and needs neither, and the installer says so.
 - **`install.ps1` downloads with `curl.exe`**, which every Windows that Bun runs on has: Windows PowerShell's
-  own command has no limit on a transfer that has stopped. The user's PATH is edited in the registry, unexpanded.
+  own command has no limit on a transfer that has stopped. It is told of the proxy in Windows' settings, and
+  not to look up revoked certificates, which is how that command goes out. The user's PATH is edited in the
+  registry, unexpanded.
 - **The npm package depends on `bun-pty`** instead of bundling it, since the library for each platform is in
   that package, and finds its embedded files beside itself. The tarball that was tried is the one published.
 - **The Python SDK is built**, as ADR-0022 decided: a wheel from the committed `openapi.json`, on the release
