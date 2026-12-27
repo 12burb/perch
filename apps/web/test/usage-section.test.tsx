@@ -44,11 +44,10 @@ test("the last 30 days, as the total is called, is what is asked for", async () 
   } as never);
   try {
     await new QueryClient().fetchQuery(usageQuery("w", "model"));
-    const [, asked] = get.mock.calls[0] as unknown as [
-      string,
-      { params: { query: { from?: string } } },
-    ];
-    const from = Date.parse(asked.params.query.from ?? "");
+    // By its route: a retry that another file's page left behind can be asking as well.
+    const calls = get.mock.calls as unknown as [string, { params: { query: { from?: string } } }][];
+    const [, asked] = calls.find(([route]) => route.endsWith("/usage")) ?? [];
+    const from = Date.parse(asked?.params.query.from ?? "");
     expect(Math.abs(Date.now() - 30 * 86_400_000 - from)).toBeLessThan(60_000);
   } finally {
     get.mockRestore();
