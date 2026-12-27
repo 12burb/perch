@@ -3,7 +3,7 @@
  * resume over the bus's per-topic seqs and replay buffer. One authenticated user per connection; every
  * topic is authorized on subscribe; events are fanned out as { type, topic, seq, ts, payload }.
  */
-import type { Bus, Unsubscribe } from "@perch/bus";
+import { type Bus, personalTopic, type Stream, type Unsubscribe } from "@perch/bus";
 import type { Db, User } from "@perch/db";
 import {
   type BusEvent,
@@ -13,6 +13,7 @@ import {
   type WsServerEnvelope,
   wsClientOpSchema,
 } from "@perch/events";
+import type { ServerWebSocket } from "bun";
 import type { Context } from "hono";
 import { createBunWebSocket } from "hono/bun";
 import type { WSContext } from "hono/ws";
@@ -20,6 +21,7 @@ import type { Logger } from "pino";
 import type { CredentialWatch, HeldCredential } from "../auth/credential.ts";
 import { type TokenScope, tokenAllows } from "../auth/token-gate.ts";
 import type { AppEnv } from "../context.ts";
+import { audienceOf } from "./audience.ts";
 import { PresenceRegistry } from "./presence.ts";
 import {
   authorizeTopic,
@@ -56,12 +58,38 @@ export function createWsServer(deps: WsServerDeps) {
   const { upgradeWebSocket, websocket } = createBunWebSocket();
   const presence = new PresenceRegistry();
   const connections = new Map<string, Connection>();
+  deps.bus.route(audienceOf(deps.db));
   /** Counts the times anybody was taken out of anything; see `grantFor`. */
   let departures = 0;
 
+  /**
+   * A client that reads slower than it is written to is not sent the rest: past what a socket may
+   * have waiting, a frame is dropped without a word. So it is hung up on, which it does notice, and
+   * it asks for what it missed when it is back (ADR-0220). Hono's own `send` does not say what
+   * became of a frame; Bun's does, with a 0.
+   */
   function send(conn: Connection, envelope: WsServerEnvelope): void {
     if (conn.ws.readyState !== 1) return;
-    conn.ws.send(JSON.stringify(envelope));
+    const raw = conn.ws.raw as Pick<ServerWebSocket<unknown>, "send" | "terminate">;
+    if (raw.send(JSON.stringify(envelope)) !== 0) return;
+    deps.log.warn({ connection: conn.id }, "a websocket client reads too slowly: closing it");
+    raw.terminate();
+  }
+
+  /**
+   * What a topic is on the bus. A workspace's is two there, and one stream to whoever listens: what
+   * everybody in it hears, and what only this person may.
+   */
+  function streamOf(conn: Connection, topic: string): Stream {
+    const parsed = parseTopic(topic);
+    return parsed?.kind === "ws" ? [topic, personalTopic(parsed.id, conn.user.id)] : topic;
+  }
+
+  /** The topic is open. `quiet` when there was nothing on it that a page could have read too early. */
+  function confirm(conn: Connection, topic: string): void {
+    const stream = streamOf(conn, topic);
+    const payload = { topic, ...(deps.bus.quiet(stream) ? { quiet: true } : {}) };
+    control(conn, WS_CONTROL_TYPES.subscribed, payload, topic, deps.bus.seq(stream));
   }
 
   function control(conn: Connection, type: string, payload: unknown, topic = "", seq = 0): void {
@@ -93,7 +121,7 @@ export function createWsServer(deps: WsServerDeps) {
   async function subscribe(conn: Connection, topics: string[]): Promise<void> {
     for (const topic of topics) {
       if (conn.subscriptions.has(topic)) {
-        control(conn, WS_CONTROL_TYPES.subscribed, { topic }, topic, deps.bus.seq(topic));
+        confirm(conn, topic);
         continue;
       }
       const parsed = parseTopic(topic);
@@ -114,12 +142,18 @@ export function createWsServer(deps: WsServerDeps) {
       // Subscribing anyway would leave a handler on the bus that nothing ever takes off.
       if (!connections.has(conn.id)) return;
       if (conn.subscriptions.has(topic)) {
-        control(conn, WS_CONTROL_TYPES.subscribed, { topic }, topic, deps.bus.seq(topic));
+        confirm(conn, topic);
         continue;
       }
-      const off = deps.bus.subscribeTopic(topic, (event, seq) => fanout(conn, topic, event, seq));
+      const stream = streamOf(conn, topic);
+      const offs = (typeof stream === "string" ? [stream] : stream).map((one) =>
+        deps.bus.subscribeTopic(one, (event) => fanout(conn, topic, event, deps.bus.seq(stream))),
+      );
+      const off = () => {
+        for (const stop of offs) stop();
+      };
       conn.subscriptions.set(topic, { off, workspaceId: grant.workspaceId });
-      control(conn, WS_CONTROL_TYPES.subscribed, { topic }, topic, deps.bus.seq(topic));
+      confirm(conn, topic);
       if (parsed.kind === "ws") {
         conn.workspaces.add(parsed.id);
         control(
@@ -127,7 +161,7 @@ export function createWsServer(deps: WsServerDeps) {
           WS_CONTROL_TYPES.presence_snapshot,
           { workspaceId: parsed.id, users: presence.snapshot(parsed.id) },
           topic,
-          deps.bus.seq(topic),
+          deps.bus.seq(stream),
         );
       }
     }
@@ -144,7 +178,8 @@ export function createWsServer(deps: WsServerDeps) {
         conn.workspaces.delete(parsed.id);
         await leaveWorkspace(conn, parsed.id);
       }
-      control(conn, WS_CONTROL_TYPES.unsubscribed, { topic }, topic, deps.bus.seq(topic));
+      const seq = deps.bus.seq(streamOf(conn, topic));
+      control(conn, WS_CONTROL_TYPES.unsubscribed, { topic }, topic, seq);
     }
   }
 
@@ -208,20 +243,12 @@ export function createWsServer(deps: WsServerDeps) {
       fail(conn, "resume", "validation", "subscribe to the topic before resuming", op.topic);
       return;
     }
-    const result = deps.bus.replay(op.topic, op.after_seq);
-    if (result.kind === "unknown_topic") {
-      // Nothing was ever published on it; the client is up to date.
-      control(conn, WS_CONTROL_TYPES.subscribed, { topic: op.topic, resumed: true }, op.topic, 0);
-      return;
-    }
-    if (result.kind === "gap") {
-      control(
-        conn,
-        WS_CONTROL_TYPES.resync,
-        { oldest: result.oldest, latest: result.latest },
-        op.topic,
-        result.latest,
-      );
+    const stream = streamOf(conn, op.topic);
+    const latest = deps.bus.seq(stream);
+    const result = deps.bus.replay(stream, op.after_seq);
+    if (result.kind !== "events") {
+      const oldest = result.kind === "gap" ? result.oldest : latest + 1;
+      control(conn, WS_CONTROL_TYPES.resync, { oldest, latest }, op.topic, latest);
       return;
     }
     for (const { seq, event } of result.events) fanout(conn, op.topic, event, seq);
@@ -230,7 +257,7 @@ export function createWsServer(deps: WsServerDeps) {
       WS_CONTROL_TYPES.subscribed,
       { topic: op.topic, resumed: true, replayed: result.events.length },
       op.topic,
-      deps.bus.seq(op.topic),
+      latest,
     );
   }
 

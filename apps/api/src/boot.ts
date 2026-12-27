@@ -158,6 +158,7 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
     log.info({ applied: result.applied, total: result.total, driver: db.driver }, "migrations");
   }
   const bus = createBus({
+    firstSeq: Date.now,
     onError: (error, event) => log.error({ err: error, type: event.type }, "bus subscriber failed"),
   });
   // Bot API events travel their own seam (spec §7.3): the socket and the signed webhook subscribe

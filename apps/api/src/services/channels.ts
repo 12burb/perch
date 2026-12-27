@@ -284,7 +284,8 @@ export async function leaveChannel(
   await deps.bus.publish(
     "channel.updated",
     { workspaceId: channel.workspaceId, channelId: channel.id, changes: ["members"] },
-    input.by,
+    // Whoever is out of it hears that as well, on every screen that still lists it.
+    { ...input.by, alsoFor: [targetId] },
   );
   return true;
 }

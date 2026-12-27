@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { BusEvent } from "@perch/events";
-import { createBus, InProcessBus, topicsFor } from "../src/index.ts";
+import { createBus, InProcessBus, personalTopic, topicsFor } from "../src/index.ts";
 
 const WS = "01926a1e-0000-7000-8000-000000000001";
 const USER = "01926a1e-0000-7000-8000-000000000002";
@@ -106,6 +106,81 @@ describe("@perch/bus in-process", () => {
     // Only the last 3 are buffered: after_seq 0 is a gap the client must refetch.
     expect(bus.replay(topic, 0)).toEqual({ kind: "gap", oldest: 3, latest: 5 });
     expect(bus.replay("session:nope", 0)).toEqual({ kind: "unknown_topic" });
+  });
+
+  const rename = (bus: InProcessBus, topics?: string[]) =>
+    bus.publish("workspace.updated", { workspaceId: WS }, topics ? { topics } : {});
+
+  test("a seq that was never given out here is a gap, not something up to date", async () => {
+    const bus = new InProcessBus();
+    for (let i = 0; i < 3; i++) await rename(bus);
+    expect(bus.replay(`ws:${WS}`, 10)).toEqual({ kind: "gap", oldest: 1, latest: 3 });
+    expect(bus.replay(`ws:${WS}`, 3)).toEqual({ kind: "events", events: [] });
+  });
+
+  test("a count that begins again is past every seq from before it", async () => {
+    // Two lives of one api: the second has said more than the first had when the client went.
+    let clock = 1_000;
+    const life = () => new InProcessBus({ firstSeq: () => clock });
+    const before = life();
+    for (let i = 0; i < 3; i++) await rename(before);
+    const seen = before.seq(`ws:${WS}`);
+    clock = 9_000;
+    const after = life();
+    after.subscribeTopic(`ws:${WS}`, () => {});
+    expect(after.quiet(`ws:${WS}`)).toBe(true);
+    for (let i = 0; i < 6; i++) await rename(after);
+    expect(after.quiet(`ws:${WS}`)).toBe(false);
+    expect(after.replay(`ws:${WS}`, seen)).toEqual({ kind: "gap", oldest: 9_001, latest: 9_006 });
+  });
+
+  test("two topics heard as one are counted and replayed as one", async () => {
+    const bus = new InProcessBus({ replayBuffer: 3 });
+    const [everybody, ada] = [`ws:${WS}`, personalTopic(WS, USER)];
+    const stream = [everybody, ada];
+    const live: number[] = [];
+    for (const topic of stream) bus.subscribeTopic(topic, () => void live.push(bus.seq(stream)));
+    const order = [everybody, ada, everybody, ada, ada];
+    const ids: string[] = [];
+    for (const topic of order) ids.push((await rename(bus, [topic])).event.id);
+    expect(live).toEqual([1, 2, 3, 4, 5]);
+    // Somebody else hears the workspace's two, and nothing that says there were more.
+    expect(bus.seq([everybody, personalTopic(WS, CHANNEL)])).toBe(2);
+    const tail = bus.replay(stream, 1);
+    expect(tail).toEqual({
+      kind: "events",
+      events: ids.slice(1).map((id, i) => ({ seq: i + 2, event: expect.objectContaining({ id }) })),
+    });
+    // One more of hers, and the first of hers is not kept: what came before that is a gap, though
+    // the workspace's own buffer still has it.
+    await rename(bus, [ada]);
+    expect(bus.replay(stream, 1)).toEqual({ kind: "gap", oldest: 3, latest: 6 });
+    expect(bus.replay(stream, 2).kind).toBe("events");
+  });
+
+  test("a router says where an event goes that names no topic, and no topic is an answer", async () => {
+    const errors: unknown[] = [];
+    const bus = new InProcessBus({ onError: (error) => errors.push(error) });
+    let heard = 0;
+    bus.subscribe("workspace.updated", () => void heard++);
+    bus.route((_type, _payload, options) => [...(options.alsoFor ?? [])].map((one) => `x:${one}`));
+    expect((await rename(bus)).event.topics).toEqual([]);
+    expect((await rename(bus, ["a"])).event.topics).toEqual(["a"]);
+    const also = await bus.publish(
+      "workspace.updated",
+      { workspaceId: WS },
+      { alsoFor: ["ada", "ada"] },
+    );
+    expect(also.event.topics).toEqual(["x:ada"]);
+    bus.route(async () => null);
+    expect((await rename(bus)).event.topics).toEqual([`ws:${WS}`]);
+    // Who may hear it could not be found out: then nobody does, and it still happened.
+    bus.route(async () => {
+      throw new Error("the database is away");
+    });
+    expect((await rename(bus)).event.topics).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(heard).toBe(5);
   });
 
   test("unsubscribe stops delivery", async () => {

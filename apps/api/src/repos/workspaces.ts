@@ -7,7 +7,7 @@ import {
   type Workspace,
   type WorkspaceSettings,
 } from "@perch/db";
-import { and, count, eq } from "drizzle-orm";
+import { and, count, eq, inArray } from "drizzle-orm";
 
 const { workspaces, memberships, users } = schema;
 
@@ -82,6 +82,19 @@ export async function listMembers(db: Db, workspaceId: string): Promise<MemberRo
     .innerJoin(users, eq(memberships.userId, users.id))
     .where(eq(memberships.workspaceId, workspaceId))
     .orderBy(memberships.createdAt);
+}
+
+/** Everybody in a workspace whose role is one of these. */
+export async function membersWithRole(
+  db: Db,
+  workspaceId: string,
+  roles: readonly MembershipRole[],
+): Promise<string[]> {
+  const rows = await db
+    .select({ userId: memberships.userId })
+    .from(memberships)
+    .where(and(eq(memberships.workspaceId, workspaceId), inArray(memberships.role, [...roles])));
+  return rows.map((row) => row.userId);
 }
 
 /** Holds the workspace's row until the transaction ends, so changes to who owns it take turns. */

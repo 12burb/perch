@@ -470,7 +470,7 @@ export type BusEvent<T extends BusEventName = BusEventName> = {
   payload: BusPayload<T>;
   actor?: Actor;
   meta?: EventMeta;
-  /** WS topics the event fans out to (ws:<id>, channel:<id>, session:<id>, inbox:<user>). */
+  /** WS topics the event fans out to (ws:<id>, channel:<id>, session:<id>, inbox:<user>), if any. */
   topics: string[];
 };
 

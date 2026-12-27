@@ -276,6 +276,15 @@ export async function listMembers(db: Db, channelId: string): Promise<MemberRow[
   }));
 }
 
+/** The people in a channel, by id: who may read one that is not the whole workspace's. */
+export async function peopleOf(db: Db, channelId: string): Promise<string[]> {
+  const rows = await db
+    .select({ userId: channelMembers.memberId })
+    .from(channelMembers)
+    .where(and(eq(channelMembers.channelId, channelId), eq(channelMembers.memberType, "user")));
+  return rows.map((row) => row.userId);
+}
+
 /** Whether a bot is one of the two in a DM: every message in such a room is a chat of its own. */
 export async function isBotChat(db: Db, channel: Channel): Promise<boolean> {
   if (channel.type !== "dm") return false;

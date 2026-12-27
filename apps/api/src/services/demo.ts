@@ -231,7 +231,7 @@ export async function seedDemo(deps: DemoDeps, input: SeedDemoInput): Promise<De
         authorType: "user" as const,
         authorId: input.userId,
       },
-      { ...input.by, topics: [`channel:${general.id}`] },
+      input.by,
     );
   }
   return result;
