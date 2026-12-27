@@ -15,6 +15,8 @@ export const instanceResponseSchema = z
       passkeys: z.boolean(),
       oidc: z.boolean(),
     }),
+    /** Whether this instance can send mail; without it nobody can be mailed a link for a new password. */
+    mail: z.boolean(),
   })
   .openapi("Instance");
 
@@ -44,6 +46,7 @@ export function registerInstance(app: OpenAPIHono<AppEnv>, deps: Pick<Deps, "env
         setup_complete: setupComplete,
         telemetry: deps.env.telemetry || telemetrySetting === true,
         auth: { email_password: true, passkeys: true, oidc: deps.env.oidc !== undefined },
+        mail: Boolean(deps.env.smtpUrl),
       },
       200,
     );

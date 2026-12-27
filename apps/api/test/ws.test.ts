@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { schema } from "@perch/db";
-import { eq } from "drizzle-orm";
+import { eq, like } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
@@ -533,12 +533,45 @@ describe("the end of a credential", () => {
     // That was every session of hers, the one this suite signed up with included.
     ada = { ...ada, cookie: await signIn("ada-ends@example.test") };
 
-    // The cookie itself still reads as signed in for a few minutes (better-auth keeps the session
-    // in it), so a socket asks the session's row before it opens.
+    // The cookie still has the session in it, and is not believed: a socket asks the session's row
+    // before it opens.
     const res = await fetch(`${base}/api/ws`, {
       headers: { cookie: laptop, upgrade: "websocket", connection: "upgrade" },
     });
     expect(res.status).toBe(403);
+  }, 30_000);
+
+  test("a new password closes the sockets of every other session", async () => {
+    const email = "cleo-ends@example.test";
+    const cleo = await signUp("Cleo", email);
+    await booted.db.db
+      .insert(schema.memberships)
+      .values({ workspaceId: ws, userId: cleo.id, role: "member" });
+    const [lost, here] = [await signIn(email), await signIn(email)];
+    const [lostSocket, bos] = [
+      await listening({ cookie: lost }),
+      await listening({ cookie: bo.cookie }),
+    ];
+    const changed = await auth("change-password", here, {
+      currentPassword: "correct horse battery staple",
+      newPassword: "another good password",
+    });
+    expect(changed.status).toBe(200);
+    expect(await lostSocket.within(1_000)).toBe(1008);
+
+    // The browser it was changed in goes on with the session it was given for it, until a reset.
+    const kept = await listening({ cookie: cookiesFrom(changed) });
+    await auth("request-password-reset", "", { email });
+    const [asked] = await booted.db.db
+      .select()
+      .from(schema.authVerification)
+      .where(like(schema.authVerification.identifier, "reset-password:%"));
+    const token = asked?.identifier.replace("reset-password:", "");
+    const reset = await auth("reset-password", "", { token, newPassword: "a third password" });
+    expect(reset.status).toBe(200);
+    expect(await kept.within(1_000)).toBe(1008);
+    expect(await bos.within(100)).toBeUndefined();
+    await bos.client.close();
   }, 30_000);
 
   test("signing out everywhere closes every socket at once, however many old sessions there are", async () => {

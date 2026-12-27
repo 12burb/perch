@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRouter, RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { RouteError } from "./components/route-error.tsx";
 import { ensureWorker } from "./lib/push.ts";
 import { routeTree } from "./routeTree.gen";
 import "./styles.css";
@@ -15,7 +16,12 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
 });
 
-const router = createRouter({ routeTree, defaultPreload: "intent", context: { queryClient } });
+const router = createRouter({
+  routeTree,
+  defaultPreload: "intent",
+  defaultErrorComponent: RouteError,
+  context: { queryClient },
+});
 
 declare module "@tanstack/react-router" {
   interface Register {

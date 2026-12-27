@@ -15302,6 +15302,7 @@ export type components = {
                 passkeys: boolean;
                 oidc: boolean;
             };
+            mail: boolean;
         };
         Backups: {
             directory: string | null;

@@ -8,64 +8,12 @@ import { createLogger } from "../src/logging.ts";
 import { mailerFor } from "../src/mail.ts";
 import { completeSetup } from "../src/services/setup.ts";
 import { TEST_ADMIN } from "../src/testing.ts";
+import { decoded, fakeSmtp } from "./fixtures/smtp.ts";
 
 /**
  * PERCH_SMTP_URL (spec §8; review findings X-secu-14, A-co-13): invite and password-reset links go
  * out by mail when a mail server is configured, and in no case into a log line (spec §1.6).
  */
-
-/** A mail server that accepts everything and keeps each message's DATA. */
-function fakeSmtp() {
-  const messages: string[] = [];
-  type State = { buffer: string; inData: boolean };
-  const server = Bun.listen<State>({
-    hostname: "127.0.0.1",
-    port: 0,
-    socket: {
-      open(socket) {
-        socket.data = { buffer: "", inData: false };
-        socket.write("220 fake ESMTP\r\n");
-      },
-      data(socket, chunk) {
-        const state = socket.data;
-        state.buffer += chunk.toString();
-        for (;;) {
-          if (state.inData) {
-            const end = state.buffer.indexOf("\r\n.\r\n");
-            if (end < 0) return;
-            messages.push(state.buffer.slice(0, end));
-            state.buffer = state.buffer.slice(end + 5);
-            state.inData = false;
-            socket.write("250 queued\r\n");
-            continue;
-          }
-          const newline = state.buffer.indexOf("\r\n");
-          if (newline < 0) return;
-          const line = state.buffer.slice(0, newline);
-          state.buffer = state.buffer.slice(newline + 2);
-          const verb = line.slice(0, 4).toUpperCase();
-          if (verb === "EHLO") socket.write("250-fake\r\n250 8BITMIME\r\n");
-          else if (verb === "DATA") {
-            state.inData = true;
-            socket.write("354 go ahead\r\n");
-          } else if (verb === "QUIT") {
-            socket.write("221 bye\r\n");
-            socket.end();
-            return;
-          } else socket.write("250 ok\r\n");
-        }
-      },
-    },
-  });
-  return { port: server.port, messages, stop: () => server.stop(true) };
-}
-
-/** Quoted-printable, undone: soft breaks joined and `=XX` escapes decoded. */
-function decoded(raw: string): string {
-  return raw
-    .replace(/=\r\n/g, "")
-    .replace(/=([0-9A-F]{2})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
-}
 
 async function until<T>(read: () => T | undefined, ms = 10_000): Promise<T> {
   const deadline = Date.now() + ms;
@@ -117,6 +65,43 @@ afterAll(async () => {
 });
 
 describe("mail over PERCH_SMTP_URL", () => {
+  test("the mailed link leads to the page that sets a new password, once", async () => {
+    const instance = (await (await booted.app.request(`${BASE}/api/instance`)).json()) as {
+      mail: boolean;
+    };
+    expect(instance.mail).toBe(true);
+    const post = (path: string, body: unknown) =>
+      booted.app.request(`${BASE}/api/auth/${path}`, {
+        method: "POST",
+        headers: { origin: BASE, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const before = smtp.messages.length;
+    // As apps/web asks for it (lib/password.ts).
+    await post("request-password-reset", {
+      email: TEST_ADMIN.email,
+      redirectTo: "/reset-password",
+    });
+    const mail = decoded(await until(() => smtp.messages[before]));
+    const link = /http:\S+/.exec(mail)?.[0] ?? "";
+    const opened = await booted.app.request(link);
+    expect(opened.status).toBe(302);
+    const page = new URL(opened.headers.get("location") ?? "");
+    expect(page.origin + page.pathname).toBe(`${BASE}/reset-password`);
+    const token = page.searchParams.get("token") ?? "";
+    expect(token).not.toBe("");
+    expect(logs.text()).not.toContain(token);
+    // The same password again: the test below signs in with it.
+    const set = { token, newPassword: TEST_ADMIN.password };
+    expect((await post("reset-password", set)).status).toBe(200);
+    const again = await post("reset-password", set);
+    expect(again.status).toBe(400);
+    expect(((await again.json()) as { code: string }).code).toBe("INVALID_TOKEN");
+    // The link is spent too, and says so to the same page.
+    const spent = await booted.app.request(link);
+    expect(spent.headers.get("location")).toBe(`${BASE}/reset-password?error=INVALID_TOKEN`);
+  });
+
   test("a password reset is mailed, and the link is in no log line", async () => {
     const res = await booted.app.request(`${BASE}/api/auth/request-password-reset`, {
       method: "POST",

@@ -12,7 +12,13 @@ import { projectNamed } from "../code/links.ts";
 import { useOpenInEditor } from "../code/open-in-editor.ts";
 import { SessionsSection } from "../code/sessions-list.tsx";
 import { askFor, type InboxFilter, isFilter } from "../inbox/inbox.tsx";
-import { inboxQuery, type MyWorkspace, previewsQuery, projectsQuery } from "../lib/queries.ts";
+import {
+  botsQuery,
+  inboxQuery,
+  type MyWorkspace,
+  previewsQuery,
+  projectsQuery,
+} from "../lib/queries.ts";
 import {
   CyclesSection,
   IntakeSection,
@@ -47,9 +53,9 @@ const SECTIONS: Record<RailMode, Section[]> = {
   bots: [
     { title: "shell.bots.agents", empty: "shell.bots.agentsEmpty" },
     { title: "shell.bots.bots", empty: "shell.bots.botsEmpty" },
-    { title: "shell.bots.templates", empty: "shell.bots.templatesEmpty" },
-    { title: "shell.bots.skills", empty: "shell.bots.skillsEmpty" },
-    { title: "shell.bots.connections", empty: "shell.bots.connectionsEmpty" },
+    { title: "shell.bots.templates", empty: "shell.bots.inHub" },
+    { title: "shell.bots.skills", empty: "shell.bots.inHub" },
+    { title: "shell.bots.connections", empty: "shell.bots.inSettings" },
   ],
   inbox: [
     { title: "shell.inbox.needsYou", empty: "shell.inbox.needsYouEmpty" },
@@ -58,6 +64,13 @@ const SECTIONS: Record<RailMode, Section[]> = {
     { title: "shell.inbox.later", empty: "shell.inbox.laterEmpty" },
   ],
   search: [{ title: "shell.search.filters", empty: "shell.search.filtersEmpty" }],
+};
+
+/** Bots mode's sections that are a page of their own, and where each one is. */
+const BOTS_PAGES: Partial<Record<MessageKey, string>> = {
+  "shell.bots.templates": "hub",
+  "shell.bots.skills": "hub",
+  "shell.bots.connections": "settings#connections-heading",
 };
 
 /** Work mode's five sections (spec §4), each one drawn by its own component (task 3.26). */
@@ -173,6 +186,15 @@ export function ModeSidebar(props: { mode: RailMode; workspace: MyWorkspace | nu
             workspace={props.workspace}
             empty={section.empty}
           />
+        ) : section.title === "shell.bots.bots" && props.workspace ? (
+          <WorkspaceBots key={section.title} workspace={props.workspace} empty={section.empty} />
+        ) : BOTS_PAGES[section.title] && props.workspace ? (
+          <SidebarSection key={section.title} title={t(section.title)}>
+            <SidebarItem
+              label={t(section.empty)}
+              href={`/${props.workspace.slug}/${BOTS_PAGES[section.title]}`}
+            />
+          </SidebarSection>
         ) : (
           <SidebarSection key={section.title} title={t(section.title)}>
             <li className="px-2 py-1 text-sm text-fg-subtle">{t(section.empty)}</li>
@@ -212,8 +234,35 @@ function OpenProjectPreviews(props: { workspace: MyWorkspace; empty: MessageKey 
   );
 }
 
-/** The sidebar draws this many projects; the rest are one click away in the Projects table. */
+/** The sidebar draws this many projects, or bots; the rest are one click away in main. */
 const SIDEBAR_ROWS = 30;
+
+/** Bots mode's Bots section: each one leads to its card in the settings. */
+function WorkspaceBots(props: { workspace: MyWorkspace; empty: MessageKey }) {
+  const bots = useQuery(botsQuery(props.workspace.id)).data;
+  const home = `/${props.workspace.slug}`;
+  return (
+    <SidebarSection title={t("shell.bots.bots")}>
+      {bots?.length === 0 ? (
+        <li className="px-2 py-1 text-sm text-fg-subtle">{t(props.empty)}</li>
+      ) : null}
+      {(bots ?? []).slice(0, SIDEBAR_ROWS).map((bot) => (
+        <SidebarItem
+          key={bot.id}
+          label={`@${bot.handle}`}
+          href={`${home}/settings#bot-${bot.id}`}
+          muted={bot.status !== "active"}
+        />
+      ))}
+      {bots && bots.length > SIDEBAR_ROWS ? (
+        <SidebarItem
+          label={t("shell.bots.allBots", { count: bots.length })}
+          href={`${home}/bots`}
+        />
+      ) : null}
+    </SidebarSection>
+  );
+}
 
 /**
  * Code mode's Projects section: the workspace's projects (task 1.4), and, with a project open, that

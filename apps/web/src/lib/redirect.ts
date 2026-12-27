@@ -1,8 +1,18 @@
-/** Only same-origin absolute paths may be used as post-auth redirects. */
+/** Any address: only whether a value stays on it is asked, never what it is. */
+const HERE = "http://perch.invalid";
+
+/**
+ * Where somebody goes after signing in, or nothing when it is not a path of this app. The value
+ * comes from the address bar, so it is read as a browser reads it: a browser drops tabs and line
+ * breaks, takes a backslash for a slash, and takes two slashes for another site. What comes back is
+ * the value itself, not a parsed path: that can begin with the two slashes the value did not have.
+ */
 export function safeRedirect(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  if (!value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return undefined;
-  return value;
+  if (typeof value !== "string" || !value.startsWith("/") || value.includes("\\")) return undefined;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: the control characters are the point.
+  if (/[\u0000-\u001f\u007f]/.test(value) || !URL.canParse(value, HERE)) return undefined;
+  const url = new URL(value, HERE);
+  return url.origin === HERE && !url.pathname.startsWith("//") ? value : undefined;
 }
 
 export type RedirectSearch = { redirect?: string };

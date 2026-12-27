@@ -517,18 +517,26 @@ export function registerConnections(app: OpenAPIHono<AppEnv>, deps: Deps): void 
   app.openapi(callbackRoute, async (c) => {
     const { provider } = c.req.valid("param");
     const query = c.req.valid("query");
-    const back = `${deps.env.publicUrl.replace(/\/+$/, "")}/connections`;
+    const page = `${deps.env.publicUrl.replace(/\/+$/, "")}/connections`;
+    // Whoever is signed in on this browser, if anybody.
+    const signedIn = c.get("user");
+    // The page it goes back to is that of the workspace it was started in, which the browser may
+    // have left since for another one.
+    const workspace = connections.startedIn(query.state, signedIn?.id ?? null);
+    const back = (how: "connected" | "error", said: string) => {
+      const where = workspace ? `&workspace=${workspace}` : "";
+      return c.redirect(`${page}?${how}=${encodeURIComponent(said)}${where}`, 302);
+    };
     // A provider that refuses, or a state Perch is not waiting for, is a message on the page the
     // person came from — never a stack trace on a URL they were redirected to.
     if (query.error || !query.code || !query.state) {
       const reason = query.error_description ?? query.error ?? "the provider sent nothing back";
-      return c.redirect(`${back}?error=${encodeURIComponent(reason)}`, 302);
+      return back("error", reason);
     }
     try {
-      // Whoever is signed in on this browser, if anybody. The service finishes only for the person
-      // who started the flow (RFC 6749 §10.12), and records the connection as theirs, from the
-      // state — this browser's session is checked against it, never trusted in its place.
-      const signedIn = c.get("user");
+      // The service finishes only for the person who started the flow (RFC 6749 §10.12), and
+      // records the connection as theirs, from the state — this browser's session is checked
+      // against it, never trusted in its place.
       const row = await connections.finishOAuth({
         state: query.state,
         code: query.code,
@@ -536,10 +544,10 @@ export function registerConnections(app: OpenAPIHono<AppEnv>, deps: Deps): void 
         userId: signedIn?.id ?? null,
         meta: signedIn ? actorOf(c).meta : { requestId: c.get("requestId") },
       });
-      return c.redirect(`${back}?connected=${encodeURIComponent(row.provider)}`, 302);
+      return back("connected", row.provider);
     } catch (error) {
       const reason = error instanceof PerchError ? error.message : `could not connect ${provider}`;
-      return c.redirect(`${back}?error=${encodeURIComponent(reason)}`, 302);
+      return back("error", reason);
     }
   });
 

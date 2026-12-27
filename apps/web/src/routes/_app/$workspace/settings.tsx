@@ -49,6 +49,7 @@ function WorkspaceSettings() {
           workspaceId={workspace.id}
           workspaceSlug={workspace.slug}
           canAdmin={canAdmin}
+          myId={me.id}
         />
         <ConnectionsSection workspaceId={workspace.id} canAdmin={canAdmin} />
         <PolicySection workspaceId={workspace.id} canAdmin={canAdmin} />
@@ -68,7 +69,6 @@ function GeneralSection(props: {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
   const update = useMutation({
     mutationFn: async (body: { name: string; slug: string }) =>
       unwrap(
@@ -79,7 +79,6 @@ function GeneralSection(props: {
       ),
     onSuccess: async (ws) => {
       setError(null);
-      setSaved(true);
       await queryClient.invalidateQueries({ queryKey: ["workspaces"] });
       if (ws.slug !== props.slug) {
         await navigate({ to: "/$workspace/settings", params: { workspace: ws.slug } });
@@ -131,7 +130,7 @@ function GeneralSection(props: {
             <Button type="submit" variant="primary" disabled={update.isPending}>
               {t("common.save")}
             </Button>
-            {saved ? (
+            {update.isSuccess ? (
               <span role="status" className="text-sm text-success">
                 {t("settings.saved")}
               </span>

@@ -142,7 +142,9 @@ the others for that address, and an invite never gives more than its sender coul
 - **Mail.** Set `PERCH_SMTP_URL` (`smtp://user:pass@host:587`, or `smtps://` for port 465) and
   optionally `PERCH_SMTP_FROM`, and invites and password resets are mailed. Without it nothing is
   sent: an invite's link is still returned to the inviter to pass on by hand, and a password reset
-  cannot be delivered. Either way the links, which carry tokens, never reach the log.
+  cannot be delivered, which is what the "Forgot your password?" page then says. Either way the links,
+  which carry tokens, never reach the log. To let somebody back in on a Perch without mail, set up a
+  mail server for it and restart; a passkey keeps working without one.
 - **Proxies.** The api believes `X-Forwarded-For` only from the proxies `PERCH_TRUSTED_PROXIES`
   names (IPs, CIDR ranges or hostnames; loopback always). The compose file names `caddy`, so a
   runner container that reaches `api:3000` directly is recorded, and rate-limited, as itself. Behind

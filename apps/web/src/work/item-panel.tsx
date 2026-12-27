@@ -54,7 +54,6 @@ export function ItemPanel(props: ItemPanelProps) {
 function OneItem(props: ItemPanelProps) {
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
   const related = useQuery(relationsQuery(props.item.id));
 
   const refresh = () => {
@@ -64,21 +63,23 @@ function OneItem(props: ItemPanelProps) {
     void queryClient.invalidateQueries({ queryKey: ["work-item", props.item.id, "relations"] });
   };
 
+  const change = async (body: Record<string, unknown>) =>
+    unwrap(
+      await api.PATCH("/api/work-items/{id}", {
+        params: { path: { id: props.item.id } },
+        body: body as never,
+      }),
+    );
   const patch = useMutation({
-    mutationFn: async (body: Record<string, unknown>) =>
-      unwrap(
-        await api.PATCH("/api/work-items/{id}", {
-          params: { path: { id: props.item.id } },
-          body: body as never,
-        }),
-      ),
+    mutationFn: change,
     onSuccess: () => {
       setError(null);
-      setSaved(true);
       refresh();
     },
     onError: (err) => setError(message(err)),
   });
+  // On its own, because the description says for itself whether it was saved, beside its button.
+  const describe = useMutation({ mutationFn: change, onSuccess: refresh });
 
   const relate = useMutation({
     mutationFn: async (input: { related_id: string; kind: Kind }) =>
@@ -203,6 +204,11 @@ function OneItem(props: ItemPanelProps) {
             className="min-h-touch w-24 rounded border border-border bg-surface px-2 py-1"
             defaultValue={item.estimate ?? ""}
             onBlur={(event) => {
+              // A number the browser cannot read is an empty value here, which would clear it.
+              if (event.currentTarget.validity.badInput) {
+                setError(t("work.estimate.unread"));
+                return;
+              }
               const raw = event.currentTarget.value.trim();
               patch.mutate({ estimate: raw === "" ? null : Number(raw) });
             }}
@@ -233,9 +239,9 @@ function OneItem(props: ItemPanelProps) {
         <Description
           doc={item.description_doc}
           text={item.description}
-          saving={patch.isPending}
-          saved={saved}
-          onSave={(next) => patch.mutate({ description: next.text, description_doc: next.doc })}
+          onSave={(next) =>
+            describe.mutateAsync({ description: next.text, description_doc: next.doc })
+          }
         />
       </Suspense>
 

@@ -8471,3 +8471,52 @@ have to learn it.
 `refused-form.test.tsx`. Claude's and Codex' ACP agents, Gemini CLI and both CLIs, at the versions in
 `deploy/agents.json`, were run by hand against stand-in providers on one machine: the model asked for
 was the model called, with the brain's key and at the brain's address.
+
+## ADR-0210: A new password ends the sessions, and not being told is not being told no
+
+**Status:** accepted · **Task:** code review, sign-in and settings · **Spec:** §1.6, §3.2, §4, §5.3, §7.1, §8 · **Amends:** ADR-0056, ADR-0098, ADR-0172, ADR-0199
+
+**Context.** The api could reset and change a password, and no page did. A reset left every session as
+it was. The pages took any failure of the session check for "signed out" and any failure of a sign-in
+for a wrong password, so an upgrade looked like both. Several settings read "it did not load" or "I
+cannot read that" as an empty value, where empty means no limit.
+
+**Decision.**
+
+- **Two public pages.** `/forgot-password` asks better-auth for the mail, and `/reset-password` is where
+  the mailed link leads. The first never says whether there is such an account. `/api/instance` has
+  `mail`, additive to §7.1, so that a Perch without a mail server says so and promises nothing.
+- **A reset ends every session, a change every other one**, and the api sees to it whatever the caller
+  asked. Sockets close by ADR-0199's hook. Api tokens stay: they are made on purpose, listed, and used by
+  programs that nobody is there to sign in again. So do passkeys, which are listed beside them.
+- **The cookie does not outlive the session.** better-auth's cookie answers for its session for five
+  minutes without asking anybody, which is long enough to make an api token. It now carries a version
+  that moves when any session of that person ends, so an older one is checked against the row. The
+  versions are in the process: a second process still believes a cookie for up to five minutes, and a
+  restart makes every browser ask once.
+- **Only an answer is an answer.** An error from the session check keeps a tab that knows who it belongs
+  to on its page. A tab that knows nothing yet shows an error with a "Try again". That error page is in
+  the first download, since there may be nobody to ask for it later.
+- **The address after signing in is resolved as a browser would**, and given back as it was written.
+  A parsed path is not used, because it can begin with the two slashes the value did not have.
+- **An amount that cannot be read is an error.** One mark with three digits after it (`1,234`) is the only
+  text with two readings, and the person's language decides there.
+- **Bots are edited on their card in the settings**, with the Forge's form, which ADR-0098 had left out.
+  Bots mode lists them and leads there, so there is one place a bot is changed. The api takes a spec
+  whole, so the form sends back what it does not show. A bot from a repository is changed there.
+- **Notifications are on for whoever is signed in**, which their own list of devices says. The browser's
+  subscription alone may be one that never arrived, was given up, or was made for somebody else.
+- **A provider's callback says which workspace it was for**, and only to the person who started it.
+
+**Rejected.** Turning the cookie cache off: a query for every request, for something that happens rarely.
+Revoking api tokens with a reset: it stops people's automations over a password they only forgot.
+Formatting every time in the zone from the profile: the browser knows where the person is.
+
+**Not built.** There is no way to set somebody else's password without mail, neither for an admin nor on
+the command line, and no list of one's sessions. The profile's `tz` and `locale` columns (§6) are kept and
+checked by the api, and nothing reads them, so the form no longer offers them. A bot's skills, schedules
+and MCP servers are not in its form.
+
+**Evidence.** `apps/api/test/` (auth, mail, ws, connections-oauth), `apps/web/test/` (redirect, signed-in,
+settings-forms, amount, audit-days, kept-saying-so, bot-form, connect-outcome, push) and `e2e/` (auth,
+forge, work, connections, a11y) on both viewports.

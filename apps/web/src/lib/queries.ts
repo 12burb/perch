@@ -83,9 +83,10 @@ export function auditParams(filters: AuditFilters): Record<string, string | numb
   const params: Record<string, string | number> = { limit: filters.limit ?? 100 };
   if (filters.action) params.action = filters.action;
   if (filters.actor_type) params.actor_type = filters.actor_type;
-  // A date input gives a day; the log is in instants, so a day means all of it.
-  if (filters.from) params.from = new Date(`${filters.from}T00:00:00Z`).toISOString();
-  if (filters.to) params.to = new Date(`${filters.to}T23:59:59Z`).toISOString();
+  // A date input gives a day; the log is in instants, so a day means all of it, and where this
+  // person is: the table shows their own time. A date with a time and no zone is a local one.
+  if (filters.from) params.from = new Date(`${filters.from}T00:00:00`).toISOString();
+  if (filters.to) params.to = new Date(`${filters.to}T23:59:59.999`).toISOString();
   return params;
 }
 
@@ -444,18 +445,7 @@ export function catalogQuery(workspaceId: string, credentialId: string) {
 
 /** The channels this member can see, with what is unread in each (task 2.1). */
 /** The bots of a workspace (task 2.8). */
-export type BotRow = {
-  id: string;
-  handle: string;
-  name: string;
-  /** The parts of the spec the client reads by name; the rest is the api's business. */
-  spec: { brain?: { profile?: string; pick?: boolean } } & Record<string, unknown>;
-  owner_id: string;
-  visibility: "private" | "workspace";
-  status: "active" | "paused" | "disabled";
-  budget: Record<string, unknown>;
-  channels: string[];
-};
+export type BotRow = components["schemas"]["Bot"];
 
 export function botsQuery(workspaceId: string) {
   return queryOptions({

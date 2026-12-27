@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { UsageSection } from "../src/components/usage-section.tsx";
 import { api } from "../src/lib/api.ts";
-import { budgetsQuery, usageQuery } from "../src/lib/queries.ts";
+import { botsQuery, budgetsQuery, membersQuery, usageQuery } from "../src/lib/queries.ts";
 import { mount } from "./mini-dom.ts";
 
 /** Spending: a list that leaves some of it out says so, because the total beside it does not. */
@@ -23,6 +23,8 @@ test("a list of only the most expensive says that it is one", async () => {
       truncated,
     });
     client.setQueryData(budgetsQuery("w").queryKey, { budgets: [] });
+    client.setQueryData(membersQuery("w").queryKey, []);
+    client.setQueryData(botsQuery("w").queryKey, []);
     const page = await mount(
       <QueryClientProvider client={client}>
         <UsageSection workspaceId="w" canAdmin={false} />
@@ -38,7 +40,10 @@ test("a list of only the most expensive says that it is one", async () => {
 });
 
 test("the last 30 days, as the total is called, is what is asked for", async () => {
-  const get = spyOn(api, "GET").mockResolvedValue({
+  const get = spyOn(api, "GET");
+  // All the files run in one process, and one before this may have left its own calls on it.
+  get.mockClear();
+  get.mockResolvedValue({
     data: { group_by: "model", total_usd: 0, slices: [], truncated: false },
     response: new Response(),
   } as never);

@@ -120,9 +120,15 @@ test("an MCP server that registers clients on the spot, and who may use it after
   await expect(connections.getByRole("region", { name: "Use my own app" })).toBeVisible();
   await form.getByLabel("MCP server (optional)").fill(standInMcp());
 
+  // Another workspace is opened in another tab while the provider's page is up.
+  const other = await page.context().newPage();
+  await createWorkspace(other, "Elsewhere Nest");
+  await other.close();
+
   // Out to the provider and back: Perch discovers, registers itself, and trades the code.
   await form.getByRole("button", { name: "Connect" }).click();
   await expect(page).toHaveURL(/settings\?connected=supabase/, { timeout: 30_000 });
+  expect(new URL(page.url()).pathname).toBe(`/${slug}/settings`);
   await expect(connections.getByRole("status").first()).toContainText("Connected Supabase");
 
   const row = connections.getByRole("listitem").filter({ hasText: "Supabase" });

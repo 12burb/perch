@@ -92,7 +92,12 @@ function CredentialList(props: { workspaceId: string; canAdmin: boolean; rows: C
       setTested((seen) => ({ ...seen, [row.id]: t("brains.tested", { count: models.length }) }));
       void invalidate();
     },
-    onError: (err) => setError(message(err)),
+    onError: (err, row) => {
+      setError(message(err));
+      // What it said the last time is over, and the api may have marked the row.
+      setTested(({ [row.id]: _over, ...others }) => others);
+      void invalidate();
+    },
   });
   const remove = useMutation({
     mutationFn: async (row: CredentialRow) =>

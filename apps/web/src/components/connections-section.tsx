@@ -9,7 +9,7 @@ import "@perch/ui/i18n/settings";
 import { Badge, Button, EmptyState, Field, Input, t } from "@perch/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
-import { type FormEvent, useId, useState } from "react";
+import { type ChangeEvent, type FormEvent, type KeyboardEvent, useId, useState } from "react";
 import { api, RequestFailed, unwrap } from "../lib/api.ts";
 import type { ConnectOutcome } from "../lib/connect-outcome.ts";
 import {
@@ -33,8 +33,10 @@ export function ConnectionsSection(props: { workspaceId: string; canAdmin: boole
   const connections = useQuery(connectionsQuery(props.workspaceId));
   // How a provider's callback went, carried here by /connections (task 2.14).
   const outcome = useSearch({ strict: false }) as ConnectOutcome;
-  const connectedName =
-    providers.data?.find((row) => row.id === outcome.connected)?.name ?? outcome.connected;
+  // Said of what this workspace's own list has, and not of the address alone.
+  const connectedName = connections.data?.find(
+    (row) => row.provider === outcome.connected,
+  )?.provider_name;
   return (
     <section aria-labelledby="connections-heading" className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
@@ -63,7 +65,7 @@ export function ConnectionsSection(props: { workspaceId: string; canAdmin: boole
   );
 }
 
-function ConnectionList(props: { workspaceId: string; rows: ConnectionRow[] }) {
+export function ConnectionList(props: { workspaceId: string; rows: ConnectionRow[] }) {
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
@@ -87,7 +89,12 @@ function ConnectionList(props: { workspaceId: string; rows: ConnectionRow[] }) {
       }));
       void invalidate();
     },
-    onError: (err) => setError(message(err)),
+    onError: (err, row) => {
+      setError(message(err));
+      // What it said the last time is over, and the api has marked the row by now.
+      setTested(({ [row.id]: _over, ...others }) => others);
+      void invalidate();
+    },
   });
   const remove = useMutation({
     mutationFn: async (row: ConnectionRow) => {
@@ -433,6 +440,8 @@ function Connect(props: {
 
       {chosen === "token" ? (
         <Field
+          // A token typed for one service is not sent to the next one.
+          key={provider?.id}
           id={`${formId}-token`}
           label={t("connections.token")}
           hint={provider?.token_prefix.join(", ")}
@@ -509,24 +518,50 @@ function Connect(props: {
  * prefers an app somebody registered here over registering one itself, so this is the first lane
  * tried once it is filled in.
  */
-function ByoApp(props: { workspaceId: string; provider: ConnectionProviderRow }) {
+export function ByoApp(props: { workspaceId: string; provider: ConnectionProviderRow }) {
+  // One service's app is not another's: its fields and its "saved" go with the service.
+  return <OneApp key={props.provider.id} {...props} />;
+}
+
+function OneApp(props: { workspaceId: string; provider: ConnectionProviderRow }) {
   const id = useId();
+  const [clientId, setClientId] = useState("");
+  const [secret, setSecret] = useState("");
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const save = useMutation({
-    mutationFn: async (body: { client_id: string; client_secret?: string }) =>
+    mutationFn: async () =>
       unwrap(
         await api.POST("/api/workspaces/{ws}/oauth-clients", {
           params: { path: { ws: props.workspaceId } },
-          body: { provider: props.provider.id, ...body },
+          body: {
+            provider: props.provider.id,
+            client_id: clientId.trim(),
+            ...(secret ? { client_secret: secret } : {}),
+          },
         }),
       ),
     onSuccess: () => {
       setError(null);
       setSaved(true);
+      setClientId("");
+      setSecret("");
     },
     onError: (err) => setError(message(err)),
   });
+  const submit = () => {
+    if (clientId.trim() && !save.isPending) save.mutate();
+  };
+  // These fields are inside the form that connects, and Enter in them is for this Save.
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    submit();
+  };
+  const typed = (set: (value: string) => void) => (event: ChangeEvent<HTMLInputElement>) => {
+    set(event.currentTarget.value);
+    setSaved(false);
+  };
   return (
     <section
       aria-label={t("connections.byoApp")}
@@ -539,26 +574,31 @@ function ByoApp(props: { workspaceId: string; provider: ConnectionProviderRow })
       </p>
       <div className="flex flex-wrap items-end gap-2">
         <Field id={`${id}-client`} label={t("connections.clientId")}>
-          {(control) => <Input {...control} name="client_id" autoComplete="off" />}
+          {(control) => (
+            <Input
+              {...control}
+              name="client_id"
+              autoComplete="off"
+              value={clientId}
+              onChange={typed(setClientId)}
+              onKeyDown={onKeyDown}
+            />
+          )}
         </Field>
         <Field id={`${id}-secret`} label={t("connections.clientSecret")}>
           {(control) => (
-            <Input {...control} name="client_secret" type="password" autoComplete="off" />
+            <Input
+              {...control}
+              name="client_secret"
+              type="password"
+              autoComplete="off"
+              value={secret}
+              onChange={typed(setSecret)}
+              onKeyDown={onKeyDown}
+            />
           )}
         </Field>
-        <Button
-          size="sm"
-          disabled={save.isPending}
-          onClick={(event) => {
-            const form = (event.currentTarget as HTMLElement).closest("section");
-            const clientId =
-              form?.querySelector<HTMLInputElement>('input[name="client_id"]')?.value.trim() ?? "";
-            const secret =
-              form?.querySelector<HTMLInputElement>('input[name="client_secret"]')?.value ?? "";
-            if (!clientId) return;
-            save.mutate({ client_id: clientId, ...(secret ? { client_secret: secret } : {}) });
-          }}
-        >
+        <Button size="sm" disabled={save.isPending} onClick={submit}>
           {t("connections.saveApp")}
         </Button>
         {saved ? (

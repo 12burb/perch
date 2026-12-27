@@ -34,13 +34,23 @@ export function supported(): boolean {
   );
 }
 
-/** Where this device stands: told off, never asked, or already subscribed. */
+/**
+ * Where this device stands: told off, never asked, or already subscribed. A subscription Perch does
+ * not have for whoever is signed in brings them nothing, so it is not "on"; `turnOn` makes another.
+ */
 export async function state(): Promise<PushState> {
   if (!supported()) return "unsupported";
   if (Notification.permission === "denied") return "denied";
   const worker = await ensureWorker();
   const subscription = await worker?.pushManager.getSubscription();
-  return subscription ? "on" : "off";
+  if (!subscription) return "off";
+  try {
+    const { subscriptions } = unwrap(await api.GET("/api/me/push-subscriptions", {}));
+    return subscriptions.some((one) => one.endpoint === subscription.endpoint) ? "on" : "off";
+  } catch {
+    // Not told: what the browser says is all there is.
+    return "on";
+  }
 }
 
 /** The VAPID key as the buffer `pushManager.subscribe` wants. */
@@ -68,23 +78,29 @@ export async function turnOn(): Promise<PushState> {
   const worker = await ensureWorker();
   if (!worker) return "unsupported";
   const { public_key } = unwrap(await api.GET("/api/me/push-key", {}));
-  const subscription =
-    (await worker.pushManager.getSubscription()) ??
-    (await worker.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: keyBuffer(public_key),
-    }));
-  unwrap(
-    await api.POST("/api/me/push-subscriptions", {
-      body: {
-        endpoint: subscription.endpoint,
-        keys: {
-          p256dh: keyString(subscription.getKey("p256dh")),
-          auth: keyString(subscription.getKey("auth")),
+  // One that is there while this device is "off" is not ours, or its push service has given it up.
+  await (await worker.pushManager.getSubscription())?.unsubscribe();
+  const subscription = await worker.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: keyBuffer(public_key),
+  });
+  try {
+    unwrap(
+      await api.POST("/api/me/push-subscriptions", {
+        body: {
+          endpoint: subscription.endpoint,
+          keys: {
+            p256dh: keyString(subscription.getKey("p256dh")),
+            auth: keyString(subscription.getKey("auth")),
+          },
         },
-      },
-    }),
-  );
+      }),
+    );
+  } catch (error) {
+    // The browser's half says "on" by itself (`state`), and Perch has nowhere to send anything.
+    await subscription.unsubscribe().catch(() => false);
+    throw error;
+  }
   return "on";
 }
 

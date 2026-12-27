@@ -1,8 +1,7 @@
-import { Avatar, Badge, EmptyState, type RailMode, t } from "@perch/ui";
+import { Avatar, Badge, type RailMode, t } from "@perch/ui";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, notFound, redirect, useSearch } from "@tanstack/react-router";
-import { Bot, Code, Inbox, MessageSquare, Search, SquareKanban } from "lucide-react";
-import type { ComponentType } from "react";
+import { lazy, Suspense } from "react";
 import { ChannelsMain } from "../../../chat/channels.tsx";
 import { SearchMain } from "../../../chat/search.tsx";
 import { projectOfSession } from "../../../code/links.ts";
@@ -16,7 +15,10 @@ import { WorkMain } from "../../../work/board.tsx";
 
 const MODES: RailMode[] = ["home", "code", "work", "bots", "inbox", "search"];
 
-/** One route for the six rail tabs; each mode renders its empty state until its phase lands. */
+/** On its own: its words are the settings page's, which no other mode needs. */
+const BotsTab = lazy(async () => await import("../../../components/bots-tab.tsx"));
+
+/** One route for the six rail tabs. */
 export const Route = createFileRoute("/_app/$workspace/$mode")({
   beforeLoad: async ({ params, search, context }) => {
     if (!MODES.includes(params.mode as RailMode)) throw notFound();
@@ -36,15 +38,6 @@ export const Route = createFileRoute("/_app/$workspace/$mode")({
   component: ModeRoute,
 });
 
-const ICONS: Record<RailMode, ComponentType<{ className?: string; "aria-hidden"?: "true" }>> = {
-  home: MessageSquare,
-  code: Code,
-  work: SquareKanban,
-  bots: Bot,
-  inbox: Inbox,
-  search: Search,
-};
-
 function ModeRoute() {
   const { mode } = Route.useRouteContext();
   const { shell, workspace } = useAppShell();
@@ -53,7 +46,6 @@ function ModeRoute() {
   const filter: InboxFilter = isFilter(search.filter) ? search.filter : "needs-you";
   const me = useQuery(meQuery);
   if (!workspace) return null;
-  const Icon = ICONS[mode];
   return (
     <ModePage title={t(`ui.mode.${mode}`)} subtitle={workspace.name} shell={shell}>
       {mode === "home" ? (
@@ -76,17 +68,11 @@ function ModeRoute() {
       {mode === "work" ? (
         <WorkMain workspaceId={workspace.id} workspaceSlug={workspace.slug} />
       ) : null}
-      {mode === "code" ||
-      mode === "home" ||
-      mode === "search" ||
-      mode === "inbox" ||
-      mode === "work" ? null : (
-        <EmptyState
-          icon={<Icon className="size-8" aria-hidden="true" />}
-          title={t(`shell.${mode}.emptyTitle`)}
-          hint={t(`shell.${mode}.emptyHint`)}
-        />
-      )}
+      {mode === "bots" ? (
+        <Suspense fallback={<p className="p-4 text-sm text-fg-subtle">{t("common.loading")}</p>}>
+          <BotsTab workspaceId={workspace.id} workspaceSlug={workspace.slug} />
+        </Suspense>
+      ) : null}
     </ModePage>
   );
 }

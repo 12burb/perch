@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import auth from "../src/i18n/en.auth.json" with { type: "json" };
 import code from "../src/i18n/en.code.json" with { type: "json" };
 import core from "../src/i18n/en.json" with { type: "json" };
 import settings from "../src/i18n/en.settings.json" with { type: "json" };
@@ -29,6 +30,7 @@ describe("i18n", () => {
   test("every catalog value is a non-empty string, in every fragment", async () => {
     await import("../src/i18n/code.ts");
     await import("../src/i18n/settings.ts");
+    await import("../src/i18n/auth.ts");
     for (const key of loadedKeys()) expect(t(key).length).toBeGreaterThan(0);
     expect(t("invite.body", { email: "d@x", workspace: "Nest", role: "member" })).toBe(
       "d@x was invited to join Nest as member.",
@@ -36,7 +38,7 @@ describe("i18n", () => {
   });
 
   test("no key is in two catalogs, and the split is where it says it is", () => {
-    const fragments = { code, settings } as Record<string, Record<string, string>>;
+    const fragments = { auth, code, settings } as Record<string, Record<string, string>>;
     const seen = new Map<string, string>();
     for (const [name, catalog] of Object.entries({ core, ...fragments })) {
       for (const key of Object.keys(catalog)) {

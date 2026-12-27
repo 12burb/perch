@@ -14,7 +14,10 @@ rows, and three filters, because those are the three things somebody knows when 
 |---|---|
 | **Action** | one kind of event — `channel.created`, `session.done`, `policy.violation` — chosen from the ones this workspace has actually recorded |
 | **Actor** | a person, a bot, a runner, or Perch itself |
-| **From / To** | a day, or a range of days |
+| **From / To** | a day, or a range of days, in your own time zone, which is also the one the table shows |
+
+People and bots are named as they are now. Somebody who has left, and a bot that is not yours to see, is
+shown by the whole id, which is also what the export carries.
 
 The filters AND together, and the page is capped rather than paged: reach further back with the
 dates, and take the answer away with **Export CSV**, which carries the same filters and at most

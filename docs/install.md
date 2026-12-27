@@ -154,7 +154,7 @@ way ([`ci.md`](ci.md)).
 Invites and password resets are mailed when `PERCH_SMTP_URL` is set (`smtp://user:pass@host:587`,
 or `smtps://` on 465), from `PERCH_SMTP_FROM` or `Perch <no-reply@<your host>>`. Without it,
 nothing is sent: the inviter gets the invite link to pass on by hand, and a password reset cannot be
-delivered. The links carry tokens, so they are never written to the log, with or without mail
+delivered, which the "Forgot your password?" page says. The links carry tokens, so they are never written to the log, with or without mail
 ([`deploy.md`](deploy.md#mail-proxies-and-host-names)).
 
 A laptop instance answers only to `localhost`, IP addresses, `PERCH_PUBLIC_URL`'s host and the names

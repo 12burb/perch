@@ -6,7 +6,8 @@
  * revoked here, on the hour when a token has one, and otherwise as soon as somebody looks. The look
  * is taken before a client's op is acted on, and at every open socket once a minute, which is what
  * finds a row that went some other way. It is a look at the row itself: better-auth keeps the
- * session in the cookie for a few minutes, and a signed-out one still reads as good there.
+ * session in the cookie for a few minutes, and one that another process ended, or that nobody told
+ * better-auth of, still reads as good there.
  *
  * Nothing is asked of the database when an event is delivered.
  */
@@ -198,9 +199,9 @@ export class CredentialWatch {
 }
 
 /**
- * For an upgrade: the credential's own row has to be there. A request with a signed-out session's
- * cookie is let through for as long as better-auth's cookie cache says so; a socket opened on it
- * would last for ever.
+ * For an upgrade: the credential's own row has to be there. A request with the cookie of a session
+ * that ended elsewhere is let through for as long as better-auth's cookie cache says so (ADR-0210);
+ * a socket opened on it would last for ever.
  */
 export function requireLiveCredential(watch: CredentialWatch): MiddlewareHandler<AppEnv> {
   return async (c, next) => {

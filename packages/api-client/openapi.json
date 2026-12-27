@@ -153,6 +153,9 @@
               "passkeys",
               "oidc"
             ]
+          },
+          "mail": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -160,7 +163,8 @@
           "mode",
           "setup_complete",
           "telemetry",
-          "auth"
+          "auth",
+          "mail"
         ]
       },
       "Backups": {
