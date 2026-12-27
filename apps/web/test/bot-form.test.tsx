@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BotForm, bodyOf, draftOf, EMPTY } from "../src/components/bots-section.tsx";
 import { api } from "../src/lib/api.ts";
@@ -9,6 +9,10 @@ import { fire, mount, settled } from "./mini-dom.ts";
 
 const post = spyOn(api, "POST");
 const patch = spyOn(api, "PATCH");
+afterAll(() => {
+  post.mockRestore();
+  patch.mockRestore();
+});
 afterEach(() => {
   post.mockReset();
   patch.mockReset();

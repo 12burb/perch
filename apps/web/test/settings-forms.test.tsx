@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { AuditSection } from "../src/components/audit-section.tsx";
@@ -36,6 +36,9 @@ const answers = (status: number, data?: unknown) =>
     ...(status < 400 ? { data } : { error: "Bad Gateway" }),
     response: new Response(null, { status }),
   }) as never;
+afterAll(() => {
+  for (const spy of spies) spy.mockRestore();
+});
 afterEach(() => {
   globalThis.FormData = RealFormData;
   for (const spy of spies) spy.mockReset();

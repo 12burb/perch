@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { createAuthClient } from "better-auth/react";
 import { api } from "../src/lib/api.ts";
@@ -15,6 +15,9 @@ import { refused } from "../src/lib/refused.ts";
 const get = spyOn(api, "GET");
 afterEach(() => {
   get.mockReset();
+});
+afterAll(() => {
+  get.mockRestore();
 });
 
 /** Better-auth's client, whose fetch answers as told. */

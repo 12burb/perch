@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrainsSection } from "../src/components/brains-section.tsx";
 import { ByoApp, ConnectionList } from "../src/components/connections-section.tsx";
@@ -17,6 +17,10 @@ import { button, fire, mount, settled, typeInto } from "./mini-dom.ts";
 
 const post = spyOn(api, "POST");
 const get = spyOn(api, "GET");
+afterAll(() => {
+  post.mockRestore();
+  get.mockRestore();
+});
 afterEach(() => {
   post.mockReset();
   get.mockReset();

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { api } from "../src/lib/api.ts";
 import { releaseForSignOut, state, turnOn } from "../src/lib/push.ts";
 
@@ -106,6 +106,9 @@ describe("turning notifications on", () => {
   const [get, post] = spies;
   afterEach(() => {
     for (const spy of spies) spy.mockReset();
+  });
+  afterAll(() => {
+    for (const spy of spies) spy.mockRestore();
   });
 
   /** A browser that subscribes when it is asked, and forgets when it is told. */
