@@ -8702,15 +8702,19 @@ kernel's buffers, where it had been all 200.
 
 ## ADR-0229: The app may be larger, its first paint may not
 
-- **Date:** 2026-12-27
-- **Context:** `bun run perf` holds the first paint to 180 KB and all of the app's own JavaScript,
-  every screen added up, to 700 KB (ADR-0072, ADR-0104, ADR-0145). Saving a file safely, keeping
-  what somebody wrote in a chat until it has arrived, and saying what is wrong where it is wrong
-  brought the sum to 705.7 KB. No one of them is large, and each is loaded with the screen it is on.
-- **Decision:** The sum may be 800 KB. The first paint stays at 180 KB (it is 179.4), and so do the
-  others. Whatever is not needed to draw the first screen goes in a chunk of its own.
-- **Why:** The sum grows with the number of screens, which is not what a limit should fight, and nobody
-  downloads it at once. It stays as a guard against a library that arrives by accident. The first
-  paint is what everybody waits for, on a phone too.
-- **Consequences:** `scripts/perf-budget.ts` and docs/ci.md say 800. A change that adds to the first
-  paint has to take something else out of it.
+**Status:** accepted; amends ADR-0072, ADR-0104 and ADR-0145 · **Task:** code review, budgets · **Spec:** §4, §8
+
+**Context.** `bun run perf` holds the first paint to 180 KB (gzip) and all of the app's own JavaScript,
+every screen added up, to 700 KB. Saving a file safely, keeping what somebody wrote in a chat until it has
+arrived, and saying what is wrong where it is wrong brought the sum to 705.7 KB. No one of them is large,
+and each is loaded with the screen it is on.
+
+**Decision.** The sum may be 800 KB. The first paint stays at 180 KB (it is 179.4), and so do the other
+limits. Whatever is not needed to draw the first screen goes in a chunk of its own.
+
+**Why.** The sum grows with the number of screens, which is not what a limit should fight, and nobody
+downloads all of it at once. It stays as a guard against a library that arrives by accident. The first
+paint is what everybody waits for, on a phone too.
+
+**Consequences.** `scripts/perf-budget.ts` and docs/ci.md say 800. A change that adds to the first paint
+has to take something else out of it.
