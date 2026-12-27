@@ -209,6 +209,13 @@ describe("work items and the board (task 3.13)", () => {
     expect(made.body.state).toBe("backlog");
     expect(made.body.thread_root_id).toBe(threadRootId);
 
+    // A message nobody here can open is no thread to hang work on.
+    const nowhere = await call(`/api/workspaces/${ws}/projects/${project}/work-items`, {
+      method: "POST",
+      json: { title: "From nowhere", thread_root_id: crypto.randomUUID() },
+    });
+    expect(nowhere.status).toBe(404);
+
     // The next one is 2, per project and never reused.
     const second = (await call(`/api/workspaces/${ws}/projects/${project}/work-items`, {
       method: "POST",
