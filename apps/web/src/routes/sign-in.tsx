@@ -8,7 +8,7 @@ import { useInstance } from "../lib/instance.ts";
 import { passkeyAuth } from "../lib/passkeys.ts";
 import { instanceQuery } from "../lib/queries.ts";
 import { redirectSearch } from "../lib/redirect.ts";
-import { type Refusal, refused } from "../lib/refused.ts";
+import { type Refusal, refused, signInRefusal } from "../lib/refused.ts";
 
 export const Route = createFileRoute("/sign-in")({
   validateSearch: redirectSearch,
@@ -35,7 +35,7 @@ function SignIn() {
           email: String(form.get("email") ?? ""),
           password: String(form.get("password") ?? ""),
         }),
-      () => t("auth.invalidCredentials"),
+      signInRefusal,
     );
   }
 

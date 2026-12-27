@@ -5,7 +5,7 @@ import { api } from "../src/lib/api.ts";
 import type { authClient } from "../src/lib/auth-client.ts";
 import { enter, signedIn } from "../src/lib/enter.ts";
 import { meQuery, workspacesQuery } from "../src/lib/queries.ts";
-import { refused } from "../src/lib/refused.ts";
+import { refused, signInRefusal } from "../src/lib/refused.ts";
 
 /**
  * Not being told is not being told no: while the api restarts, limits or cannot be reached, nobody
@@ -64,6 +64,10 @@ describe("going to a page", () => {
         me: { id: "u1" },
         workspaces: [],
       });
+      // Whether Perch is set up is forgotten after some minutes on one page, and is not asked again.
+      const later = client(true);
+      later.removeQueries({ queryKey: ["instance"] });
+      expect(await enter(later, here, ask)).toMatchObject({ me: { id: "u1" } });
       // Nothing is known yet in a tab that was just opened: an error to try again from.
       const thrown = await enter(client(false), here, ask).catch((error: unknown) => error);
       expect(thrown).toBeInstanceOf(Error);
@@ -84,6 +88,15 @@ describe("what a refused sign-in is called", () => {
     for (const status of [500, 502, 503, 504, 0, undefined]) {
       expect(await answer({ status })).toContain("did not answer");
     }
+  });
+
+  test("a sign-in refused for another reason than the password says that reason", async () => {
+    const say = (error: unknown) => refused(async () => ({ error }) as never, signInRefusal);
+    expect(await say({ status: 401, code: "INVALID_EMAIL_OR_PASSWORD" })).toContain("do not match");
+    expect(await say({ status: 403, code: "INVALID_ORIGIN", message: "Invalid origin" })).toBe(
+      "Invalid origin",
+    );
+    expect(await say({ status: 403 })).toBe("Something went wrong");
   });
 
   test("no network is an answer to the form as well, so that it can be sent again", async () => {
