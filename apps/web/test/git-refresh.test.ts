@@ -1,8 +1,9 @@
-import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement, type ReactNode } from "react";
 import { editorFor, useEditorStore } from "../src/code/editor-store.ts";
 import { refreshAfterGit } from "../src/code/git-refresh.ts";
+import { forgetUnsaved } from "../src/code/unsaved.ts";
 import { api } from "../src/lib/api.ts";
 import {
   connectionsQuery,
@@ -14,6 +15,9 @@ import {
   projectsQuery,
 } from "../src/lib/queries.ts";
 import { button, fire, mount, PlainDialog, settled, typeInto } from "./mini-dom.ts";
+
+// What a test typed and did not save is not the next file's.
+afterEach(forgetUnsaved);
 
 /** What the Git panel refreshes after it changed the working tree (A-wc-06). */
 
