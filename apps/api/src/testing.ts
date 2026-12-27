@@ -24,6 +24,8 @@ export async function bootTestApp(
     runnerChannel?: BootOptions["runnerChannel"];
     engines?: BootOptions["engines"];
     sessions?: BootOptions["sessions"];
+    /** For a test that reads what would have been logged; silent otherwise. */
+    log?: BootOptions["log"];
   } = {},
 ): Promise<Booted> {
   const env = loadEnv({
@@ -35,7 +37,7 @@ export async function bootTestApp(
   });
   const booted = await boot({
     env,
-    log: silentLogger(),
+    log: options.log ?? silentLogger(),
     runnerChannel: options.runnerChannel,
     ...(options.engines ? { engines: options.engines } : {}),
     ...(options.sessions ? { sessions: options.sessions } : {}),

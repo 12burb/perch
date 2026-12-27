@@ -43,6 +43,7 @@ import {
   createDb,
   dumpGzipped,
   embeddedMigrations,
+  errorText,
   linesOf,
   openPglite,
   restoreDatabase,
@@ -355,7 +356,7 @@ export async function runBackup(argv: string[]): Promise<number> {
     );
     return 0;
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(errorText(error));
     return 1;
   }
 }
@@ -399,7 +400,7 @@ export async function runRestore(argv: string[]): Promise<number> {
     }
     return 0;
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(errorText(error));
     return 1;
   }
 }

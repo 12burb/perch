@@ -152,7 +152,11 @@ export async function boot(options: BootOptions = {}): Promise<Booted> {
       log.error({ err: error, type: event.type, botId: event.botId }, "bot event handler failed"),
   });
   const vault = createVault({ masterKey: env.masterKey });
-  const queue = createQueue({ db: db.db });
+  const queue = createQueue({
+    db: db.db,
+    onError: (error, job) => log.error({ err: error, queue: job.queue, job: job.id }, "job failed"),
+    onLoopError: (error) => log.error({ err: error }, "the jobs worker could not reach the queue"),
+  });
   // A socket ends with the session or api token that opened it (ADR-0199).
   const credentials = new CredentialWatch({ db: db.db, log });
   const auth = createAuth({

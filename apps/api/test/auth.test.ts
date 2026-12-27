@@ -1,8 +1,10 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { Writable } from "node:stream";
 import { errorResponseSchema } from "@perch/events";
 import { Events, type MutableToken, OAuth2Server } from "oauth2-mock-server";
 import type { Booted } from "../src/boot.ts";
-import { bootTestApp } from "../src/testing.ts";
+import { createLogger } from "../src/logging.ts";
+import { bootTestApp, TEST_ADMIN } from "../src/testing.ts";
 
 /**
  * Task 0.8 at the HTTP level: email + password through better-auth's routes, the users profile row,
@@ -287,4 +289,52 @@ describe("auth (task 0.8)", () => {
     expect(body.handle).toBe("kimi");
     expect(body.name).toBe("Kimi");
   });
+});
+
+describe("a database that went away takes no token to the log (spec §1.6)", () => {
+  test("neither the reset link's nor the session's, in Perch's lines or beside them", async () => {
+    const lines: string[] = [];
+    const destination = new Writable({
+      write(chunk, _encoding, done) {
+        lines.push(String(chunk));
+        done();
+      },
+    });
+    const app = await bootTestApp(
+      { PERCH_LOG_LEVEL: "info" },
+      { log: createLogger({ level: "info", destination }) },
+    );
+    const printed = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const signedIn = await app.app.request(`${BASE}/api/auth/sign-in/email`, {
+        method: "POST",
+        headers: { origin: BASE, "content-type": "application/json" },
+        body: JSON.stringify({ email: TEST_ADMIN.email, password: TEST_ADMIN.password }),
+      });
+      // Without the cached copy, which is what a cookie older than five minutes is like.
+      const cookie = cookiesFrom(signedIn)
+        .split("; ")
+        .filter((one) => one.startsWith("better-auth.session_token="))
+        .join("; ");
+      const session = decodeURIComponent(cookie.split("=")[1] ?? "").split(".")[0] ?? "";
+      expect(session.length).toBeGreaterThan(16);
+      await app.db.close();
+      const reset = await app.app.request(`${BASE}/api/auth/reset-password`, {
+        method: "POST",
+        headers: { origin: BASE, "content-type": "application/json" },
+        body: JSON.stringify({ token: "TheTokenInTheMail", newPassword: "a new long passphrase" }),
+      });
+      expect(reset.status).toBe(500);
+      const me = await app.app.request(`${BASE}/api/me`, { headers: { cookie } });
+      expect(me.status).toBe(500);
+      const written = lines.join("") + JSON.stringify(printed.mock.calls.map((c) => c.map(String)));
+      expect(written).toContain("Failed query");
+      expect(written).not.toContain("TheTokenInTheMail");
+      expect(written).not.toContain(session);
+      expect(printed).not.toHaveBeenCalled();
+    } finally {
+      printed.mockRestore();
+      await app.close().catch(() => undefined);
+    }
+  }, 60_000);
 });

@@ -34,6 +34,7 @@ import {
   type DbHandle,
   databaseIsEmpty,
   dumpGzipped,
+  errorText,
   linesOf,
   type RestoreResult,
   restoreDatabase,
@@ -444,7 +445,7 @@ export async function restoreEntrypoint(argv: string[]): Promise<number> {
     }
     return 0;
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(errorText(error));
     return 1;
   } finally {
     await db.close();

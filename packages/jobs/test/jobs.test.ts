@@ -1,6 +1,6 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { getEventListeners } from "node:events";
-import type { DbHandle } from "@perch/db";
+import { type DbHandle, schema } from "@perch/db";
 import { createPostgresTestDb, createTestDb } from "@perch/db/testing";
 import {
   abortableSleep,
@@ -275,6 +275,37 @@ function queueSuite(name: string, open: () => Promise<DbHandle | null>) {
         "connection terminated while recording",
       ]);
       await worker.stop();
+    });
+
+    test("a job that fails on a query keeps no value of it: not on its row, not on the console", async () => {
+      if (skipped || !handle) return;
+      clock = new Date("2026-09-24T14:00:00Z");
+      const { db } = handle;
+      const job = await queue.enqueue({ queue: "leaky" });
+      const printed = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const worker = queue.worker({
+          queues: ["leaky"],
+          handlers: {
+            // The row is there already, so the insert is refused with its values in hand.
+            leaky: async () => {
+              await db
+                .insert(schema.jobs)
+                .values({ id: job.id, queue: "leaky", payload: { text: "the salary list" } });
+            },
+          },
+        });
+        await worker.tick();
+        expect(printed).toHaveBeenCalledTimes(1);
+        const said = [String(printed.mock.calls[0]), (await queue.get(job.id))?.lastError ?? ""];
+        for (const text of said) {
+          expect(text).toContain("duplicate key");
+          expect(text).toContain('insert into "jobs"');
+          expect(text).not.toContain("salary");
+        }
+      } finally {
+        printed.mockRestore();
+      }
     });
 
     test("a worker's sleep leaves no listener on the abort signal behind (ADR-0165)", async () => {

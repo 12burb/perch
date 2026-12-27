@@ -12,6 +12,7 @@
  *   bun src/index.ts restore <dir> [--force]
  */
 import { resolve } from "node:path";
+import { errorText } from "@perch/db";
 import { boot, shutdown } from "./boot.ts";
 import {
   auditJobHandlers,
@@ -103,7 +104,7 @@ if (entrypoint === "backup") {
     await booted.close();
     process.exit(0);
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(errorText(error));
     await booted.close();
     process.exit(1);
   }

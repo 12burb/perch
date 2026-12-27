@@ -5,7 +5,7 @@
  * and after a run whose retries all failed, so a bad night costs that night and not the schedule
  * (ADR-0175).
  */
-import { type Db, type Job, newId, schema } from "@perch/db";
+import { type Db, errorText, type Job, newId, schema } from "@perch/db";
 import { Cron } from "croner";
 import { and, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 
@@ -49,6 +49,7 @@ export type WorkerOptions = {
   /** A lock older than this is considered abandoned (crashed worker) and can be reclaimed. */
   lockTimeoutMs?: number;
   concurrency?: number;
+  /** Unset, the queue's own `onError` is told. */
   onError?: (error: unknown, job: Job) => void;
   /**
    * The queue itself failed (a claim, or recording a job's outcome), usually because the database
@@ -69,6 +70,9 @@ export type Worker = {
 export type QueueOptions = {
   db: Db;
   now?: () => Date;
+  /** Where the queue's workers report unless they are told otherwise: the process's log. */
+  onError?: (error: unknown, job: Job) => void;
+  onLoopError?: (error: unknown) => void;
 };
 
 export type Queue = {
@@ -141,6 +145,13 @@ export function abortableSleep(signal: AbortSignal, ms: number): Promise<void> {
 export function createQueue(options: QueueOptions): Queue {
   const { db } = options;
   const now = options.now ?? (() => new Date());
+  const reportJob =
+    options.onError ??
+    ((error: unknown, job: Job) =>
+      console.error(`[jobs] ${job.queue}/${job.id} failed: ${errorText(error)}`));
+  const reportLoop =
+    options.onLoopError ??
+    ((error: unknown) => console.error(`[jobs] the worker loop failed: ${errorText(error)}`));
 
   const queue: Queue = {
     async enqueue(o) {
@@ -261,7 +272,8 @@ export function createQueue(options: QueueOptions): Queue {
     },
 
     async fail(job, error) {
-      const message = error instanceof Error ? error.message : String(error);
+      // Kept on the row, in every backup, and shown beside a schedule: never what a query was given.
+      const message = errorText(error);
       const exhausted = job.attempts >= job.maxAttempts;
       const at = now();
       // A cron row out of retries starts over at its next occurrence rather than dying: the claim
@@ -287,11 +299,8 @@ export function createQueue(options: QueueOptions): Queue {
       const pollIntervalMs = o.pollIntervalMs ?? 1_000;
       const lockTimeoutMs = o.lockTimeoutMs ?? 60_000;
       const concurrency = o.concurrency ?? 1;
-      const onError =
-        o.onError ??
-        ((error, job) => console.error(`[jobs] ${job.queue}/${job.id} failed:`, error));
-      const onLoopError =
-        o.onLoopError ?? ((error) => console.error("[jobs] the worker loop failed:", error));
+      const onError = o.onError ?? reportJob;
+      const onLoopError = o.onLoopError ?? reportLoop;
       const abort = new AbortController();
       let running = false;
       let inFlight = 0;

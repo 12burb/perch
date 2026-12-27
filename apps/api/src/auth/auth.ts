@@ -46,6 +46,9 @@ export function createAuth(options: CreateAuthOptions) {
         log[level](fields, `[better-auth] ${message}`);
       },
     },
+    // What it did not expect is thrown on to Perch's own error handler, which logs it like any other;
+    // left to itself its router prints the error as it came, beside the log and its redaction.
+    onAPIError: { throw: true },
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 10,
