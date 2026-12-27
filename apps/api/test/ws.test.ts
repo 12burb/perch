@@ -6,6 +6,7 @@ import { eq, like } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { bootTestApp } from "../src/testing.ts";
+import { PresenceRegistry } from "../src/ws/presence.ts";
 
 /**
  * Task 0.10 (spec §7.2) against a real Bun.serve: subscribe with authorization, presence between two
@@ -433,6 +434,24 @@ describe("/api/ws (task 0.10)", () => {
     await a.close();
     await b.close();
   }, 20_000);
+});
+
+describe("presence", () => {
+  test("a person is away once every tab of theirs is, and online while one is not", () => {
+    const presence = new PresenceRegistry();
+    const said = (tab: string, status: "online" | "away") => presence.set("w", "cy", tab, status);
+    expect(said("laptop", "online")).toEqual({ userId: "cy", status: "online" });
+    expect(said("phone", "online")).toBeNull();
+    expect(said("laptop", "away")).toBeNull();
+    expect(said("phone", "away")).toEqual({ userId: "cy", status: "away" });
+    expect(presence.snapshot("w")).toEqual([{ userId: "cy", status: "away" }]);
+    expect(said("phone", "online")).toEqual({ userId: "cy", status: "online" });
+    // The one that was looking closes: what is left of them is a tab nobody looks at.
+    expect(presence.leave("w", "cy", "phone")).toEqual({ userId: "cy", status: "away" });
+    expect(presence.leave("w", "cy", "laptop")).toEqual({ userId: "cy", status: "offline" });
+    expect(presence.leave("w", "cy", "laptop")).toBeNull();
+    expect(presence.snapshot("w")).toEqual([]);
+  });
 });
 
 /** Who may read a thing decides who hears of it (ADR-0220). */
