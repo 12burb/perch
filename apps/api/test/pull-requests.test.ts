@@ -523,6 +523,30 @@ describe("the Pull Requests page (task 3.20)", () => {
     github.pulls.delete(12);
   }, 120_000);
 
+  test("a review that is words alone is one to address, and an approval is not", async () => {
+    git(checkout(), "branch", "words");
+    const asked = (state: string) =>
+      github.pulls.set(13, {
+        number: 13,
+        title: "Rename it",
+        branch: "words",
+        sha: "0".repeat(40),
+        reviews: [{ id: 51, state, body: "The whole module should be 7", author: "wren" }],
+      });
+    asked("APPROVED");
+    expect((await address(13)).status).toBe(422);
+    asked("CHANGES_REQUESTED");
+    const taken = await address(13);
+    expect(taken.status, taken.text).toBe(201);
+    const events = JSON.stringify(
+      (await call(`/api/sessions/${taken.body.session_id}/events`)).body,
+    );
+    expect(events).toContain("wren: The whole module should be 7");
+    expect(events).not.toContain("each on the line");
+    await untilOver(taken.body.session_id);
+    github.pulls.delete(13);
+  }, 120_000);
+
   test("a protected branch is refused as the branch that would be pushed, by every way to push", async () => {
     const checkout = join(projectsDir, ws, project);
     const current = git(checkout, "branch", "--show-current").trim();

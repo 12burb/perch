@@ -31,6 +31,19 @@ function isOver(status: string | undefined): boolean {
 }
 
 /** Green, red, or still going. */
+/**
+ * Whether there is anything in a review for the agent to do, by the api's own rule: a comment on a line,
+ * or what a review says itself, which is all that Request changes writes. An approval asks for nothing.
+ */
+function asksForSomething(pr: {
+  comments: unknown[];
+  reviews: { state: string; body: string }[];
+}): boolean {
+  const asks = (one: { state: string; body: string }) =>
+    one.body.trim() !== "" && one.state.toUpperCase() !== "APPROVED";
+  return pr.comments.length > 0 || pr.reviews.some(asks);
+}
+
 function checkTone(conclusion: string | null, status: string) {
   if (status !== "completed") return "warning" as const;
   return conclusion === "success" ? ("success" as const) : ("danger" as const);
@@ -271,7 +284,7 @@ export function PullRequestsPanel(props: {
                 <Button
                   size="sm"
                   disabled={
-                    address.isPending || (started !== null && !over) || pr.comments.length === 0
+                    address.isPending || (started !== null && !over) || !asksForSomething(pr)
                   }
                   onClick={() => address.mutate()}
                 >
