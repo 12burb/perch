@@ -70,7 +70,9 @@ export function cloneEnv(
   for (const [key, value] of Object.entries(childEnv(base))) {
     if (!STRIPPED_GIT_ENV.test(key)) env[key] = value;
   }
-  return { ...env, GIT_TERMINAL_PROMPT: "0", ...extra };
+  // `git status` and `git diff` write down what they found, for the next one to be quicker, and hold the
+  // index's lock to do it: a commit somebody makes at that moment is refused.
+  return { ...env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", ...extra };
 }
 
 /** Credentials embedded in a URL (https://user:token@host/…) must never reach a log or an error. */

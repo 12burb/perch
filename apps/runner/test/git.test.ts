@@ -6,8 +6,10 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -111,6 +113,43 @@ describe("git methods (task 1.5)", () => {
     });
     await expect(gitBranch(opts, { ...ctx, name: "nope" })).rejects.toThrow();
   }, 30_000);
+
+  test("looking at a project takes no lock that somebody's commit could meet", async () => {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy() };
+    writeFileSync(join(dir, "notes.md"), "one\n");
+    await gitCommit(opts, { ...ctx, message: "notes", paths: ["notes.md"], author });
+    // The same words at another time: git would like to write down that they are the same.
+    const index = join(dir, ".git", "index");
+    const written = () => [statSync(index).ino, statSync(index).mtimeMs];
+    const before = written();
+    utimesSync(join(dir, "notes.md"), new Date(), new Date(Date.now() - 60_000));
+    expect(await gitStatus(opts, ctx)).toMatchObject({ clean: true });
+    expect(written()).toEqual(before);
+  });
+
+  test("a commit waits for another git that is at the index, and not for ever", async () => {
+    const { root, dir } = await project();
+    const opts = { root, policy: runnerPolicy() };
+    const lock = join(dir, ".git", "index.lock");
+    const held = async (paths: string[] | undefined, ms: number) => {
+      writeFileSync(lock, "");
+      const freed = Bun.sleep(ms).then(() => rmSync(lock, { force: true }));
+      try {
+        return await gitCommit(opts, { ...ctx, message: "notes", author, ...(paths && { paths }) });
+      } finally {
+        await freed;
+      }
+    };
+    writeFileSync(join(dir, "a.md"), "one\n");
+    expect((await held(["a.md"], 400)).summary.changes).toBe(1);
+    writeFileSync(join(dir, "b.md"), "two\n");
+    expect((await held(undefined, 400)).summary.changes).toBe(1);
+    // One that a git left behind as it died is for a person to look at.
+    writeFileSync(join(dir, "c.md"), "three\n");
+    await expect(held(["c.md"], 4_000)).rejects.toThrow("index.lock");
+    expect(git(dir, "log", "--oneline").split("\n")).toHaveLength(2);
+  }, 20_000);
 
   test("a commit of named files holds those files, whatever else is staged", async () => {
     const { root, dir } = await project();

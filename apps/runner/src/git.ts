@@ -249,6 +249,24 @@ export async function gitChange(
   return { change, diff, next };
 }
 
+/** How long a commit waits for another git to be done with the index. */
+const LOCK_MS = 3_000;
+
+/**
+ * One git at a time writes the index, and one that meets another gives up at once. The other is an
+ * agent's `git status` as often as not, or somebody's in a terminal, and is done in a moment. `work` is
+ * done again from its beginning, so whatever it makes sure of still holds when it gets through.
+ */
+async function whenIndexIsFree<T>(work: () => Promise<T>): Promise<T> {
+  for (const until = Date.now() + LOCK_MS; ; await Bun.sleep(100)) {
+    try {
+      return await work();
+    } catch (error) {
+      if (Date.now() > until || !/index\.lock\b/.test(String(error))) throw error;
+    }
+  }
+}
+
 export async function gitCommit(options: GitOptions, params: RunnerRequestParams<"git.commit">) {
   const dir = dirOf(options, params);
   enforce(options.policy, {
@@ -258,12 +276,14 @@ export async function gitCommit(options: GitOptions, params: RunnerRequestParams
   });
   const git = gitAt(dir, params.user_id, identity(params.author ?? undefined));
   const paths = params.paths?.length ? params.paths : undefined;
-  if (params.change && (await changeOf(dir, params.user_id, paths)) !== params.change) {
-    throw changedSince();
-  }
-  const result = paths
-    ? await commitOnly(git, params.message, await namedFiles(dir, params.user_id, paths))
-    : await commitAll(git, params.message);
+  const result = await whenIndexIsFree(async () => {
+    if (params.change && (await changeOf(dir, params.user_id, paths)) !== params.change) {
+      throw changedSince();
+    }
+    return paths
+      ? commitOnly(git, params.message, await namedFiles(dir, params.user_id, paths))
+      : commitAll(git, params.message);
+  });
   if (!result.commit) throw new Error("nothing to commit");
   return committed(result);
 }
@@ -685,10 +705,12 @@ export async function worktreeCommit(
   const branch = await branchIn(path, user);
   if (!branch) throw new Error("the worktree is on no branch, so there is nowhere to commit to");
   const git = gitAt(path, user, identity(params.author));
-  await git.raw(["add", "-A", "--", "."]);
-  const tree = (await git.raw(["write-tree"])).trim();
-  if (tree !== params.tree) throw changedSince();
-  await git.raw(["commit", "--quiet", "-m", params.message]);
+  await whenIndexIsFree(async () => {
+    await git.raw(["add", "-A", "--", "."]);
+    const tree = (await git.raw(["write-tree"])).trim();
+    if (tree !== params.tree) throw changedSince();
+    await git.raw(["commit", "--quiet", "-m", params.message]);
+  });
   return { commit: (await git.revparse(["HEAD"])).trim(), branch };
 }
 

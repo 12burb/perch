@@ -145,6 +145,7 @@ describe("projects on a runner", () => {
       PATH: "/bin",
       HOME: "/home/x",
       GIT_TERMINAL_PROMPT: "0",
+      GIT_OPTIONAL_LOCKS: "0",
       PERCH_GIT_SECRET: "t",
     });
     expect(scrubUrl("fatal: unable to access 'https://u:tok@example.com/r.git/'")).toBe(
