@@ -434,9 +434,12 @@ it acts; a refusal is JSON-RPC `-32451` on the wire and a 451 `policy_violation`
 built-in rules are the floor a runner enforces on its own (spec §5.7's examples):
 
 - `exec`: denied command patterns (`rm -rf` on `/`, `~`, `..`, `.`, or `*`; `git push --force`/`-f`/
-  `--delete`/`+ref`; `npm|pnpm|yarn|bun|cargo publish`, `gem push`, `twine upload`, `docker push`;
-  `mkfs`, `dd if=`, `shutdown|reboot|halt|poweroff`, the fork bomb, `chmod 777 /`), and `cwd`
-  inside the projects root (`perch runner connect` sets `execAnywhere` on your own machine).
+  `--delete`/`--mirror`/`+ref`/`:ref`; `npm|pnpm|yarn|bun|cargo publish`, `gem push`, `twine upload`,
+  `docker push`; `mkfs`, `dd if=`, `shutdown|reboot|halt|poweroff`, the fork bomb, `chmod 777 /`), and
+  `cwd` inside the projects root (`perch runner connect` sets `execAnywhere` on your own machine). Each
+  line of a script is looked at, with the options a program is given before its subcommand and short
+  flags in a bundle. It is a net for what is usually an accident, not a sandbox: a script can do
+  anything the runner's account can.
 - `fs.write`: `.git/**` is read-only through the file methods; git.* manages it.
 - `git.push`: `protectedBranches` refuse a push before it starts (none by default).
 

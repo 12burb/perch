@@ -29,25 +29,45 @@ export type PolicyRules = {
   execAnywhere?: boolean;
 };
 
-/** What no agent gets to run through a runner by default (spec §5.7's examples and their kin). */
-/** Where a command word starts: the line, after a separator, or after sudo/env/nohup/time. */
-const CMD = String.raw`(^|[;&|(]\s*|\b(sudo|env|nohup|time|exec)\s+)`;
+/**
+ * Where a command word starts: a line, after a separator, or after sudo/env/nohup/time, with what
+ * those are given and the variables a command is given in front of it.
+ */
+const GIVEN = String.raw`(?:(?:-\S+|\w+=\S*)\s+)*`;
+const CMD = String.raw`(?:(?:^|[\n;&|({${"`"}])\s*${GIVEN}|\b(?:sudo|env|nohup|time|exec)\s+${GIVEN})`;
+/** Where a word ends: at the next one, a separator, or the end. */
+const END = String.raw`(?=[\s;&|)}${"`"}]|$)`;
+/**
+ * A program's subcommand, with the program's own options before it, each with a value or not. None of
+ * them is the program again: that is where the next look starts, so a long line is read once.
+ */
+const sub = (program: string, word: string) =>
+  String.raw`\b(?:${program})(?:\s+[-+]\S+(?:\s+(?!(?:${word}|${program})\b)(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|"'+-][^\s;&|]*))?)*\s+(?:${word})\b`;
+/** More words of the same command, as few as will do; what is in quotes separates nothing. */
+const WORDS = String.raw`(?:[ \t]+(?!git\s+push\b)(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|"'])+)*?[ \t]+`;
 
+/** What no agent gets to run through a runner by default (spec §5.7's examples and their kin). */
 export const DEFAULT_DENIED_COMMANDS: RegExp[] = [
   // rm -r/-f (any flag order) on the root, a home, the parent, the project itself, or everything
-  new RegExp(String.raw`${CMD}rm\s+(-\S+\s+)*(\/\*?|~\/?|\$HOME\/?|\.\.\/?|\.|\*)(\s|$)`),
-  /\bgit\s+push\b.*\s(--force|-f|--force-with-lease(=\S*)?|--delete|-d)(\s|$)/,
-  /\bgit\s+push\b.*\s\+\S+/,
-  /\b(npm|pnpm|yarn|bun)\s+publish\b/,
-  /\bcargo\s+publish\b/,
+  new RegExp(
+    String.raw`${CMD}rm\s+(?:[^\s;&|]+\s+)*["']?(\/\*?|~\/?|\$\{?HOME\}?\/?|\.\.\/?|\.|\*)["']?${END}`,
+  ),
+  // A force push or the removal of a branch: long, shortened as git allows, in a bundle (-uf), or as
+  // a refspec (`+main`, `:main`)
+  new RegExp(
+    String.raw`${sub("git", "push")}${WORDS}["']?(?:(?:--(?:for|de|m|pru)[\w-]*(?:=\S*)?|-(?!-)\w*[fd]\w*)["']?${END}|[+:]\S)`,
+  ),
+  new RegExp(sub("npm|pnpm|yarn|bun", "publish")),
+  /\byarn\s+workspace\s+\S+\s+publish\b/,
+  new RegExp(sub("cargo", "publish")),
   /\bgem\s+push\b/,
   /\btwine\s+upload\b/,
-  /\bdocker\s+push\b/,
-  new RegExp(String.raw`${CMD}mkfs(\.\w+)?(\s|$)`),
+  new RegExp(sub("docker", String.raw`(?:(?:image|manifest|compose)\s+)?push`)),
+  new RegExp(String.raw`${CMD}mkfs(\.\w+)?${END}`),
   new RegExp(String.raw`${CMD}dd\s+.*\bif=`),
-  new RegExp(String.raw`${CMD}(shutdown|reboot|halt|poweroff)(\s|$)`),
+  new RegExp(`${CMD}(shutdown|reboot|halt|poweroff)${END}`),
   /:\(\)\s*\{\s*:\|:&\s*\};:/,
-  new RegExp(String.raw`${CMD}chmod\s+(-R\s+)?[0-7]*777\s+\/(\s|$)`),
+  new RegExp(String.raw`${CMD}chmod\s+(-R\s+)?[0-7]*777\s+\/${END}`),
 ];
 
 /** git internals are managed by git.*; fs.write keeps its hands off them. */
@@ -85,7 +105,9 @@ export function runnerPolicy(rules: PolicyRules = {}): RunnerPolicy {
   return (request) => {
     switch (request.kind) {
       case "exec": {
-        const hit = denied.find((re) => re.test(request.command));
+        // A line that ends in a backslash goes on in the next one.
+        const command = request.command.replace(/\\\r?\n/g, " ");
+        const hit = denied.find((re) => re.test(command));
         if (hit)
           return { allow: false, reason: `command matches a denied pattern (${hit.source})` };
         if (!rules.execAnywhere && !inside(request.root, request.cwd)) {
