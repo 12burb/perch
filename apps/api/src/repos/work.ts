@@ -32,6 +32,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { isUniqueViolation, PerchError } from "../errors.ts";
+import { storable } from "./storable.ts";
 
 const { workItems } = schema;
 
@@ -56,7 +57,7 @@ export async function insertWorkItem(
       const [row] = await db
         .insert(workItems)
         .values({
-          ...values,
+          ...storable(values),
           number: sql`(select coalesce(max(${workItems.number}), 0) + 1 from ${workItems} where ${workItems.projectId} = ${sql.param(values.projectId, workItems.projectId)})`,
         })
         .returning();
@@ -415,7 +416,7 @@ export async function updateWorkItem(
 ): Promise<WorkItem | null> {
   const [row] = await db
     .update(workItems)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({ ...storable(patch), updatedAt: new Date() })
     .where(and(eq(workItems.id, id), was ? eq(workItems.description, was) : undefined))
     .returning();
   return row ?? null;

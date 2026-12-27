@@ -6,6 +6,7 @@ import { PerchBot } from "@perch/bot-sdk";
 import { schema } from "@perch/db";
 import { echoScript, FakeEngine } from "@perch/engines";
 import { createInProcessRunner } from "@perch/runner";
+import { eq } from "drizzle-orm";
 import type { Booted } from "../src/boot.ts";
 import { insertRace } from "../src/repos/races.ts";
 import { sessionsForWorkItem } from "../src/repos/sessions.ts";
@@ -239,6 +240,40 @@ describe("work items and the board (task 3.13)", () => {
     // Urgent first: priority 1 beats the one with none, whichever was made first.
     expect(board.body.items[0]?.id).toBe(itemId);
   }, 60_000);
+
+  test("a zero byte is refused where it was written, and replaced in what Perch writes itself", async () => {
+    const items = `/api/workspaces/${ws}/projects/${project}/work-items`;
+    const send = (path: string, method: string, json: unknown) => call(path, { method, json });
+    const inTitle = await send(items, "POST", { title: "cut \u0000 here" });
+    expect(inTitle.status).toBe(422);
+    expect(inTitle.text).toContain("title has a zero byte in it");
+    const inText = await send(items, "POST", { title: "fine", description: "GIF89a\u0000" });
+    expect(inText.status).toBe(422);
+    expect(inText.text).toContain("description has a zero byte in it");
+    const patched = await send(`/api/work-items/${itemId}`, "PATCH", { labels: ["a\u0000"] });
+    expect(patched.status).toBe(422);
+    const cycles = `/api/workspaces/${ws}/projects/${project}/cycles`;
+    const cycle = await send(cycles, "POST", {
+      name: "wk\u0000",
+      starts_on: "2026-01-05",
+      ends_on: "2026-01-09",
+    });
+    expect(cycle.status).toBe(422);
+    expect(cycle.text).toContain("name has a zero byte in it");
+    // In an address as well, where it is no name of anything.
+    expect((await call(`/api/workspaces/${ws}/projects/a%00b`)).status).toBe(422);
+    // A provider's words, or a bot's: nobody is there to be told.
+    const own = await insertWorkItem(booted.db.db, {
+      workspaceId: ws,
+      projectId: project,
+      title: "from a hook \u0000",
+      source: "bot",
+    });
+    expect(own.title).toBe("from a hook \ufffd");
+    const renamed = await updateWorkItem(booted.db.db, own.id, { title: "again \u0000" });
+    expect(renamed?.title).toBe("again \ufffd");
+    await booted.db.db.delete(schema.workItems).where(eq(schema.workItems.id, own.id));
+  });
 
   test("the board and the intake inbox run from urgent to low, and unset comes last", async () => {
     const made = (await call(`/api/workspaces/${ws}/projects`, {

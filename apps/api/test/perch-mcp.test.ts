@@ -437,6 +437,12 @@ describe("Perch as an MCP server (task 3.12)", () => {
       expect(await refusal("messages.post", { channel, text: "hi", thread: "x" })).toContain(
         "thread",
       );
+      expect(await refusal("messages.post", { channel, text: "GIF89a\u0000" })).toContain(
+        "text has a zero byte in it",
+      );
+      // Looked for, it is only never found.
+      const search = { name: "messages.search", arguments: { query: "hel\u0000lo" } };
+      expect((await client.callTool(search)).isError ?? false).toBe(false);
       expect(await refusal("messages.search", { query: "x", limit: 0 })).toContain("limit");
       expect(await refusal("channels.list", { workspace: "Outside" })).toContain("workspace");
       expect(await refusal("connections.call", { connection: "github", tool: "x" })).toMatch(

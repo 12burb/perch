@@ -4,7 +4,12 @@ import { eq, sql } from "drizzle-orm";
 import type { ActorContext } from "../src/auth/authorize.ts";
 import type { Booted } from "../src/boot.ts";
 import { getChannel } from "../src/repos/channels.ts";
-import { getMessage, messagePage, updateMessageBlocks } from "../src/repos/messages.ts";
+import {
+  getMessage,
+  insertMessage,
+  messagePage,
+  updateMessageBlocks,
+} from "../src/repos/messages.ts";
 import { upsertThreadFacts } from "../src/repos/threads.ts";
 import { type RunningServer, serve } from "../src/server.ts";
 import { edit, mentionedHandles, parseBlocks, remove } from "../src/services/messages.ts";
@@ -647,11 +652,29 @@ describe("messages (task 2.2)", () => {
     expect(told.filter((id) => id === first.body.id)).toHaveLength(1);
   });
 
-  test("a message with a NUL or half an emoji in it is posted, not a 500", async () => {
-    const posted = await say(wren.cookie, "cut here \ud83d and \u0000 there");
+  test("a message with half an emoji in it is posted, and one with a NUL is told where it is", async () => {
+    const posted = await say(wren.cookie, "cut here \ud83d there");
     expect(posted.status).toBe(201);
     const stored = await getMessage(booted.db.db, posted.body.id);
-    expect(stored?.blocks[0]).toMatchObject({ text: "cut here \ufffd and \ufffd there" });
+    expect(stored?.blocks[0]).toMatchObject({ text: "cut here \ufffd there" });
+    const refused = await say(wren.cookie, "and \u0000 there");
+    expect(refused.status).toBe(422);
+    expect(JSON.stringify(refused.body)).toContain("text has a zero byte in it");
+    const inBlocks = await call(`/api/workspaces/${ws}/channels/${channel}/messages`, wren.cookie, {
+      method: "POST",
+      json: { blocks: [{ type: "code", code: "GIF89a\u0000" }] },
+    });
+    expect(inBlocks.status).toBe(422);
+    expect(inBlocks.text).toContain("blocks.0.code");
+    // What Perch writes itself, out of a tool's output or an answer, is kept with the byte replaced.
+    const own = await insertMessage(booted.db.db, {
+      workspaceId: ws,
+      channelId: channel,
+      authorType: "system",
+      authorId: wren.id,
+      blocks: [{ type: "text", text: "printed \u0000" }],
+    });
+    expect(own.blocks[0]).toMatchObject({ text: "printed \ufffd" });
   });
 
   test("two edits from one stale copy keep every version (X-data-26)", async () => {
