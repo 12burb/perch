@@ -189,8 +189,8 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 ## Open items, in order
 
 1. **Release 0.5.0**, when the maintainer says so (see above).
-2. **Unit-test memory and time.** Watch the check job: it takes about 20 of its 40 minutes. If PGlite runs out of memory again inside the api
-   workspace's own process, split that run further (by directory) or close what its tests open.
+2. **Unit-test time.** The check job takes about 20 of its 40 minutes. Memory ran out in it again on
+   2026-12-28, in the api's own process, so a workspace with more than 30 test files runs in several.
 3. **Renovate's regex managers** (`deploy/agents.json`, the Dockerfile's `BUN_VERSION`,
    `PLAYWRIGHT_VERSION`, `HERMES_VERSION`, and `apps/runner/src/hermes.ts`) have not seen a
    Renovate run yet. After the next Monday run, check the dependency dashboard; if Renovate rejects

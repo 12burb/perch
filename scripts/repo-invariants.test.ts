@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { workspaceDirs as runnerWorkspaceDirs, testFilesUnder } from "./test-workspaces.ts";
+import { workspaceDirs as runnerWorkspaceDirs, runsOf, testFilesUnder } from "./test-workspaces.ts";
 
 /**
  * Repository invariants from the spec (§0 license split, §1 ground rules, §2 stack).
@@ -145,6 +145,16 @@ describe("repository invariants", () => {
     expect(everywhere.length).toBeGreaterThan(100);
     const orphans = everywhere.filter((file) => !walked.some((dir) => file.startsWith(`${dir}/`)));
     expect(orphans).toEqual([]);
+  });
+
+  test("a workspace with many test files runs in several processes, and each file in one of them", () => {
+    const api = join(root, "apps", "api");
+    const runs = runsOf(api);
+    expect(runs.length).toBeGreaterThan(1);
+    expect(Math.max(...runs.map((run) => run.length))).toBeLessThanOrEqual(30);
+    expect(runs.flat().map((file) => join(api, file))).toEqual(testFilesUnder(api));
+    // Where one process is enough, bun looks for the files itself.
+    expect(runsOf(join(root, "packages", "db"))).toEqual([[]]);
   });
 
   test("the local gate runs what CI runs in the same way, and every variable it names does something", () => {

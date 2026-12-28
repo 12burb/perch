@@ -6672,6 +6672,11 @@ ceiling is what changed, not the clock; and a workspace's tests still run direct
 have had to be opened for every variable a test keys off, and a variable missed is a test that
 silently skips.
 
+**Amended 2026-12-28: and one per 30 files where a workspace has more.** The api's own process ran out of
+memory in the same way, a hundred files and as many databases later (run 52256264612, green on the same
+commit an hour before). `runsOf` splits a workspace's files in order, and `repo-invariants.test.ts` holds it to
+every file, once.
+
 **Third-party binaries come from their releases, verified.** The runner image ran `curl | bash`
 for Bun and `curl | sh` for uv, at pinned versions but through scripts fetched from a second origin
 and executed unread. Both now come from their GitHub releases the way Node already came from
