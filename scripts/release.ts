@@ -14,7 +14,7 @@
  * Each can be run again after a failure further on, which is what "Re-run failed jobs" does. Everything
  * goes through `git`, `gh`, `docker` and `npm`, so scripts/release.test.ts puts stand-ins on the PATH.
  */
-import { appendFileSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -186,19 +186,33 @@ function releasesFor(repo: string, tag: string): GitHubRelease[] {
   return all.filter((one) => one.tag_name === tag);
 }
 
+/**
+ * What somebody wrote about a version, as `<version>.md`: what is new, and what to do. It comes before the
+ * pull requests GitHub lists, which say nothing of what landed on `main` without one (ADR-0065).
+ */
+const NOTES = join(import.meta.dir, "..", ".github", "release-notes");
+
 /** The draft, made anew each time, holding exactly the files of a directory. */
-export function draft(options: { asked: string; sha: string; repo: string; dir: string }): string {
+export function draft(options: {
+  asked: string;
+  sha: string;
+  repo: string;
+  dir: string;
+  notes?: string;
+}): string {
   const { version, prerelease } = parseVersion(options.asked);
-  const { repo, sha, dir } = options;
+  const { repo, sha, dir, notes = NOTES } = options;
   const tag = `v${version}`;
   for (const old of releasesFor(repo, tag)) {
     if (!old.draft) throw new Error(`${tag} is already released: ${old.html_url}`);
     run("gh", "api", "-X", "DELETE", `repos/${repo}/releases/${old.id}`);
   }
   const names = readdirSync(dir).sort();
+  const written = join(notes, `${version.replace(/-.*/, "")}.md`);
   run(
     ...["gh", "release", "create", tag, "--repo", repo, "--draft", "--target", sha],
-    ...["--title", tag, "--generate-notes", ...(prerelease ? ["--prerelease"] : [])],
+    ...["--title", tag, ...(existsSync(written) ? ["--notes-file", written] : [])],
+    ...["--generate-notes", ...(prerelease ? ["--prerelease"] : [])],
     ...names.map((name) => join(dir, name)),
   );
   const [made] = releasesFor(repo, tag);

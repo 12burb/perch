@@ -39,8 +39,8 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   round is run, and `.review/build.py` which findings are done.
 - **The release workflow is new and has not run for real** (ADR-0226): it builds, signs, scans and tries
   everything before it moves a tag anybody uses. Make its first run a pre-release, such as `0.5.0-rc.1`.
-  `docs/upgrading.md` is what people have to do for 0.5; GitHub's generated notes do not say it, so link it
-  from the release.
+  `docs/upgrading.md` is what people have to do for 0.5, and `.github/release-notes/0.5.0.md` what the
+  release's page says first; GitHub's own notes list pull requests, and most of this landed without one.
 - A team deployment made before v0.3.1 has to take the new `supervisor` section of
   `deploy/docker-compose.yml`.
 - **Perch in one container** (D.2, ADR-0195): `deploy/Dockerfile.runner --target one`, published as

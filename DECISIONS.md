@@ -9949,6 +9949,12 @@ releases. Not seen yet, because only a release shows it: the workflow on GitHub'
 among them, GHCR taking an index by its digest, cosign's part, and a draft with every file. The first run of
 it should be a pre-release, which moves nothing people use.
 
+**Amended 2026-12-28: the page says what somebody wrote about the version first.** GitHub lists the pull
+requests since the last release, and what lands on `main` without one (ADR-0065) is in none of them: the page
+of 0.5.0 would have said neither what is new nor that a backup comes first. So the draft begins with
+`.github/release-notes/<version>.md` when there is one, a pre-release with its version's. The changelogs stay
+where every change is; one of them as the text would be thirty pages.
+
 ## ADR-0227: A policy is held by what it is about, and what is committed is what was read
 
 **Status:** accepted; amends ADR-0101, ADR-0102, ADR-0106, ADR-0174, ADR-0196, ADR-0202 and ADR-0203 · **Task:** code review, policy and deploys · **Spec:** §1.6, §5.5, §5.7, §6 (`policies`), §7.1, §7.6, §7.7

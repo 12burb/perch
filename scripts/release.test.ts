@@ -106,6 +106,8 @@ if (args[0] === "release") {
   s.releases.push({
     id: s.releases.length + 1, tag_name: args[2], draft: args.includes("--draft"), sha: after("--target"),
     html_url: "https://github.test/" + args[2], prerelease: args.includes("--prerelease"), assets,
+    generated: args.includes("--generate-notes"),
+    notes: args.includes("--notes-file") ? readFileSync(after("--notes-file"), "utf8") : "",
   });
 } else if (args.includes("DELETE")) {
   s.releases = s.releases.filter((one) => !args.at(-1).endsWith("/" + one.id));
@@ -333,6 +335,20 @@ describe("the GitHub release", () => {
     draft(options);
     publish(options);
     expect(read().releases).toMatchObject([{ prerelease: true, latest: false }]);
+  });
+
+  test("says first what was written about the version, and a pre-release says its version's", () => {
+    const notes = join(work, "notes");
+    mkdirSync(notes, { recursive: true });
+    writeFileSync(join(notes, "0.5.0.md"), "Back up first.");
+    const options = { sha, repo: REPO, dir: files(), notes };
+    for (const asked of ["0.5.0-rc.1", "0.5.0", "0.5.1"]) draft({ ...options, asked });
+    expect(read().releases).toMatchObject([
+      { tag_name: "v0.5.0-rc.1", notes: "Back up first.", generated: true },
+      { tag_name: "v0.5.0", notes: "Back up first.", generated: true },
+      { tag_name: "v0.5.1", notes: "", generated: true },
+    ]);
+    expect(read().releases[2]?.assets).toHaveLength(2);
   });
 
   test("a file that did not arrive whole fails the draft", () => {

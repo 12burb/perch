@@ -68,7 +68,8 @@ first, and only then, from step 6 on, put where people get it:
    `scripts/packaging.ts` generates (Homebrew formula, the three winget files, an AUR `PKGBUILD`, a nix
    `flake.nix`); `SHA256SUMS` over all of them; a cosign keyless signature over that (`SHA256SUMS.sig`,
    `SHA256SUMS.pem`, `SHA256SUMS.bundle`), verified both ways; and a draft of the GitHub release with all of
-   it, which nobody else sees.
+   it, which nobody else sees. Its text is `.github/release-notes/<version>.md` when there is one, for a
+   pre-release its version's, and under it the pull requests GitHub lists.
 6. `names`: the images get their tags on GHCR, `ghcr.io/<owner>/perch-<image>:<version>` and
    `ghcr.io/<owner>/perch:<version>`, all four before `<major>.<minor>` and `latest`, which only a stable
    version moves. A tag that is there already as another image is refused.
