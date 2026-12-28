@@ -6,7 +6,7 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 
 ## Where things stand (2026-12-27)
 
-- **v0.4.0 is the current release**, and every task in `TASKS.md` is checked. (v0.3.1 was versioned and
+- **v0.4.0 is the current release**, with 0.5.0-rc.1 out on trial, and every task in `TASKS.md` is checked. (v0.3.1 was versioned and
   never published: the Release workflow has to be run. v0.4.0 carries both.) Verify CI before trusting
   any line here:
   `curl -s https://api.github.com/repos/12burb/perch/commits/main/check-runs | jq '.check_runs[] | [.name, .conclusion]'`.
@@ -37,10 +37,15 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
   inbox, the panels of Code mode, and the audit log. What a round left out on purpose is in its ADRs;
   ADR-0223 has the largest, commands a running session does not have yet. `.review/README.md` says how a
   round is run, and `.review/build.py` which findings are done.
-- **The release workflow is new and has not run for real** (ADR-0226): it builds, signs, scans and tries
-  everything before it moves a tag anybody uses. Make its first run a pre-release, such as `0.5.0-rc.1`.
-  `docs/upgrading.md` is what people have to do for 0.5, and `.github/release-notes/0.5.0.md` what the
+- **0.5.0-rc.1 is out, since 2026-12-28**, and it was the new release workflow's first run (ADR-0226): built,
+  tried, scanned, signed, drafted, named and published in that order, and `latest` stayed on 0.4.0. A data
+  directory made with the released 0.4.0 opens in it with everything there. **0.5.0 is next, when the
+  maintainer says so**; `bun run version` first, since the changesets are still waiting.
+  `docs/upgrading.md` is what people have to do for it, and `.github/release-notes/0.5.0.md` what the
   release's page says first; GitHub's own notes list pull requests, and most of this landed without one.
+- **GitHub often has no Mac free.** A `macos-latest` job that gets no machine is cancelled after 15 minutes,
+  without a runner and without a step; it took the release four attempts. "Re-run failed jobs" builds nothing
+  twice. A job that did get a machine and failed is another matter.
 - A team deployment made before v0.3.1 has to take the new `supervisor` section of
   `deploy/docker-compose.yml`.
 - **Perch in one container** (D.2, ADR-0195): `deploy/Dockerfile.runner --target one`, published as
@@ -183,7 +188,7 @@ picks Perch up next, person or agent, whatever the model. Read it after `AGENTS.
 
 ## Open items, in order
 
-1. **Release 0.5**, when the maintainer says so: `0.5.0-rc.1` first, then `0.5.0` (see above).
+1. **Release 0.5.0**, when the maintainer says so (see above).
 2. **Unit-test memory and time.** Watch the check job: it takes about 20 of its 40 minutes. If PGlite runs out of memory again inside the api
    workspace's own process, split that run further (by directory) or close what its tests open.
 3. **Renovate's regex managers** (`deploy/agents.json`, the Dockerfile's `BUN_VERSION`,

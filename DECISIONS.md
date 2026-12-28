@@ -9949,6 +9949,10 @@ releases. Not seen yet, because only a release shows it: the workflow on GitHub'
 among them, GHCR taking an index by its digest, cosign's part, and a draft with every file. The first run of
 it should be a pre-release, which moves nothing people use.
 
+**Seen on 2026-12-28, with 0.5.0-rc.1** (run 52245262552): all of that, on its first run, and `latest` where it
+was. The Apple silicon job got no machine three times, and each time nothing was public and nothing was built
+again.
+
 **Amended 2026-12-28: the page says what somebody wrote about the version first.** GitHub lists the pull
 requests since the last release, and what lands on `main` without one (ADR-0065) is in none of them: the page
 of 0.5.0 would have said neither what is new nor that a backup comes first. So the draft begins with

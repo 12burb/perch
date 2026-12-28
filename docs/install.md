@@ -163,7 +163,7 @@ pre-release newer than the newest release is left alone unless you pass `--force
 
 An upgrade never touches `~/.perch`, so your data, projects and workspaces survive it. The first start
 after one can move the database there on to a newer schema, and an older Perch then refuses to open it,
-with nothing changed. The [desktop app](desktop.md) uses the same directory and is updated separately, so
+with nothing changed (0.4 and before do not notice, so do not open it with one of those). The [desktop app](desktop.md) uses the same directory and is updated separately, so
 update both. Stop
 `perch dev` first if it is running, the same as you would for any other program you are replacing.
 

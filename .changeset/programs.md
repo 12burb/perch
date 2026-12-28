@@ -16,8 +16,8 @@ programs are.
 nothing, and names the port only when it was the port. `perch dev` says it in one line, with
 `--port` when another program has the port, and so do the containers of a team instance.
 
-**An older Perch leaves a newer one's database alone.** It says that the database is from a newer release
-and changes nothing. That can happen when the desktop app and `perch` are not updated together, or when
+**An older Perch leaves a newer one's database alone, from this version on.** It says that the database is
+from a newer release and changes nothing. That can happen when the desktop app and `perch` are not updated together, or when
 `PERCH_IMAGE_TAG` is set back.
 
 **Ending the desktop app ends everything it started**, also with Quit on macOS, a logout or `kill`: no

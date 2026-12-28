@@ -3,9 +3,10 @@
 0.5 changes who a session, a bot and a connection act for, where previews are, and how a runner is
 spoken to. What is new is in the changelog; this page is what to do. Read your part, and the last one.
 
-**Back up first.** The database is brought up to date at the first start, and 0.4 does not start on it
-afterwards. The way back is the backup ([backups](backups.md)). The first start takes longer on an
-instance with many messages: count on a few seconds for every million.
+**Back up first.** The database is brought up to date at the first start, and the way back is the backup
+([backups](backups.md)). Do not open the same data with 0.4 afterwards: it starts, because only 0.5 and
+later look whether a database is from a newer Perch, and it knows nothing of what is new in there. The
+first start takes longer on an instance with many messages: count on a few seconds for every million.
 
 ## On your own computer
 
